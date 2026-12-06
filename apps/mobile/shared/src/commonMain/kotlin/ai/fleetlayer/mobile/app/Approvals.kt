@@ -11,6 +11,7 @@ import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.Decided
 import ai.fleetlayer.mobile.core.ListedApproval
 import ai.fleetlayer.mobile.core.OtherFleet
+import ai.fleetlayer.mobile.core.SealKeyAdds
 import ai.fleetlayer.mobile.core.SecretPuts
 import ai.fleetlayer.mobile.core.Transport
 import ai.fleetlayer.mobile.core.approval
@@ -205,6 +206,13 @@ class Approver(
     suspend fun signPut(body: String, reason: String): ByteArray =
         signer.sign(SecretPuts.deviceMessage(body), ApproverKeyKind.SIGN, reason)
 
+    /**
+     * Signs an add of this phone as a reader of the person's machines (sc-10382) with the key that approves, after her
+     * face or finger, under the seal-key domain ([SealKeyAdds.message]) only.
+     */
+    suspend fun signSealKey(body: String, reason: String): ByteArray =
+        signer.sign(SealKeyAdds.message(body), ApproverKeyKind.SIGN, reason)
+
     /** Approves (with the person's face or finger, showing `reason`) or refuses (no prompt) the request as it was fetched. */
     suspend fun decide(fetched: ApprovalAnswer, approve: Boolean, reason: String): Decided {
         val fleet = fleet ?: throw NoFleet()
@@ -231,6 +239,8 @@ class Approvals(
     private val signIn: SignIn,
     /** What the control plane lists this phone as. */
     private val deviceName: String,
+    /** Adding this phone as a reader of the person's machines (sc-10382): null where it can't be (the demo). */
+    val reading: SummaryReading? = null,
     private val now: () -> Instant = { Clock.System.now() },
 ) {
     var enrolment: Enrolment? by mutableStateOf(null)
@@ -253,6 +263,12 @@ class Approvals(
     /** What went wrong setting up, until the next try. */
     var problem: String? by mutableStateOf(null)
         private set
+
+    /**
+     * True when this phone's key came to count while the app watched (just set up): Settings then offers adding the
+     * phone as a reader by itself, once.
+     */
+    var justActive: Boolean by mutableStateOf(false)
 
     /** True once the sign-in page has been shown for this key: what's left then may be another device's yes. */
     var confirmed: Boolean by mutableStateOf(false)
@@ -310,6 +326,7 @@ class Approvals(
                 // A key enrolled before decisions named their fleet: save it once, from this fleet's control plane.
                 val fleet = enrolled.fleet ?: runCatching { client.approverFleet() }.getOrNull()
                 save(enrolled.copy(active = true, fleet = fleet))
+                if (!enrolled.active) justActive = true
             }
         } catch (e: CancellationException) {
             throw e
@@ -364,6 +381,7 @@ class Approvals(
         pending = emptyList()
         ended = why
         confirmed = false
+        justActive = false
     }
 
     private fun save(enrolled: Enrolment) {

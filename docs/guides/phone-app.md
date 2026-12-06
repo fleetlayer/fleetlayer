@@ -351,14 +351,28 @@ Files of any kind take three things the pictures didn't:
 ## Reading your own summaries: the key goes to the sign-in service, signed by the device
 
 A phone opens sealed summaries with its own sealing key (`SealingKey`: kept on the phone, never synced). An admin's
-phone binds it to the plane root (the plane root settings). A person's own phone will record it at the sign-in service
-instead ([summaries](../plugins/summaries.md#sealed-summaries)), so her machines seal to it. Nodes already ask for those
-keys; the app's part and the sign-in service's page come next (sc-10382), like this: the app signs the key with the
-device's approver key, which the sign-in service already pinned to her, and the sign-in service's page will confirm it
-with her passkey, showing the device's name and a short fingerprint the app shows too. It will be part of her sign-in,
-never a button she has to find, and the screens never say "sealing key". The key is sent by POST from the app, never in
-a link, since a link someone else sent her could carry their key. The page returns to the app's callback scheme, which
-the sign-in service takes only from its own list.
+phone binds it to the plane root (the plane root settings). A person's own phone records it at the fleet's sign-in
+service instead ([summaries](../plugins/summaries.md#sealed-summaries)), and her machines learn of it from there,
+never from the control plane (sc-10382):
+
+- **When:** right after her approver key comes to count on this phone (Settings, Approve from this phone), the app
+  offers it by itself, once. The same page keeps a row for it (**Read sealed sessions here**) until the sign-in service
+  has taken it. The screens never say "sealing key".
+- **What's signed:** a `SealKeyAdd` (`fleetlayer_protocol::seal_key`): the issuer exactly as the sign-in service's
+  discovery names it, the tenant and person from its record of the phone's approver key, that key's ID, the phone's
+  `age1pq1…` recipient, its name (cut to 64 characters, control and invisible characters dropped) and the time. The
+  approver key that approves signs it behind Face ID or a fingerprint, under its own domain
+  (`fleetlayer-seal-key/device/1`), so the signature can't stand for an approval or a secret.
+- **Where:** the app opens `/account/devices/add` with the body and signature (base64url, no padding) in the system's
+  sign-in sheet, where her passkey confirms it within ten minutes. The page shows the phone's name and a fingerprint,
+  the first 8 bytes of SHA-256 of the recipient in groups of 4; the app shows the same under the row. A link someone
+  else made can't add their key to her account: it's signed by an approver key the sign-in service pinned to someone.
+- **Back:** the page sends her to `ai.fleetlayer.mobile://seal-key?status=added` (or `cancelled`); the callback scheme
+  comes from the sign-in service's own list (`workload.device_callbacks`). The phone keeps which approver key and
+  recipient were added, so a new approver key offers it again. A removal at the sign-in service's devices page
+  (`/account/devices`) isn't seen by the phone.
+
+`core/SealKeyAdd.kt`, `app/SummaryReading.kt`, `ui/ApprovalsScreen.kt`.
 
 ## Approving with Touch ID or Face ID: what's read is what's signed
 

@@ -103,8 +103,8 @@ once. A sign-in service restored from a backup with an older version is refused 
 node's state folder is deleted. A machine owned by a team, the organisation or nobody seals to no one's own devices (the
 admins' devices follow `adminDevices`, above), and neither does one whose owner isn't confirmed. Session names don't
 follow yet: on her phone they stay unreadable until the sealed directory does the same. She records a device on the sign-in
-service's `/account/devices/add`, which the app opens (the app's part, sc-10382, comes next; until then a member's
-phone shows her own machines' summaries as sealed), and lists or removes them on `/account/devices`.
+service's `/account/devices/add`, which the phone app opens by itself once its approver key counts (and from Settings,
+Approve from this phone, later), and lists or removes them on `/account/devices`.
 
 
 **Once on, it stays on.** The first time a node hears that summaries are sealed, it records when

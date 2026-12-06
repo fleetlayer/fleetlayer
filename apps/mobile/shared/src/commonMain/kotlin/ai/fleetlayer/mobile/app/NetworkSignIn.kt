@@ -129,6 +129,8 @@ class NetworkSignIn(
 
     override suspend fun open(page: String, callbackScheme: String) = sheet.open(page, callbackScheme)
 
+    override suspend fun visit(page: String, callbackScheme: String): String? = sheet.authenticate(page, callbackScheme)
+
     /**
      * The made-up fleets (answered inside the app) ask for nothing. For any other fleet the control plane takes a chat
      * share only with a passkey used in the last ten minutes in the sign-in session that added this device (its

@@ -50,6 +50,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The phone adds itself as a reader of your own machines (sc-10382).** Once a phone's approver key counts, it offers
+  to add its key at the fleet's sign-in service, signed by that approver key and confirmed there with your passkey, so
+  your machines seal summaries to it. The sign-in page and the app show the same short fingerprint.
 - **Transcripts can be sealed to their reader (sc-10323, step 2).** With `transcripts: {sealed: true}` in node.yaml, a
   node seals every transcript page and search hit to the one reader that asked, for that one request: the asking
   node's anchored key, or the owner's devices recorded at the sign-in service. The control plane carries only

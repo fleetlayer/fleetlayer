@@ -32,6 +32,12 @@ interface SignIn {
     suspend fun open(page: String, callbackScheme: String)
 
     /**
+     * Shows a page of the sign-in service in the system's sheet until it sends the person back to `callbackScheme`:
+     * the address it sent them back to, or null when the sheet was closed or can't be shown.
+     */
+    suspend fun visit(page: String, callbackScheme: String): String? = null
+
+    /**
      * Has the person use their passkey again at the sign-in service of the fleet at `fleet`, which tells the control
      * plane, before something that needs a recent one (a chat share: the control plane refuses it without one). Only
      * a [PasskeyAgain.Done] lets the app go on; the control plane still checks for itself.

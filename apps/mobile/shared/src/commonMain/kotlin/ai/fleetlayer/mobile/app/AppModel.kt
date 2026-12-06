@@ -140,6 +140,8 @@ class AppModel(
      * phone can't (no approver key that counts yet, no sign-in service, no sealing on this platform).
      */
     private val secretSenderFor: (Client<Transport>, Approver?) -> SecretSender? = { _, _ -> null },
+    /** Reads from a fleet's sign-in service, to add this phone as a reader of the person's machines (sc-10382). */
+    private val issuerReads: IssuerReads? = null,
 ) {
     /** Every fleet the phone is signed in to, and the one being shown. */
     var accounts: List<Account> by mutableStateOf(accounts)
@@ -467,7 +469,10 @@ class AppModel(
         this.client = client
         val store = stores(account)
         chats = Chats(scope, client, store, pictures(account), fleet = { fleet }, settings = { settings }, jitter = jitter, me = account.handle)
-        approvals = Approvals(scope, client, signers(account), store, account.address, account.handle, signIn, deviceName)
+        val reading = issuerReads?.takeIf { sealingKey !== NoSealingKey }?.let { reads ->
+            SummaryReading(reads, sealingKey, signIn, store, deviceName) { kotlin.time.Clock.System.now().toEpochMilliseconds() }
+        }
+        approvals = Approvals(scope, client, signers(account), store, account.address, account.handle, signIn, deviceName, reading)
         link = Link.CONNECTING
         mismatch = null
         capabilities = emptySet()

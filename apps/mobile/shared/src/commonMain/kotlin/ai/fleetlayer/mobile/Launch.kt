@@ -123,6 +123,7 @@ fun launch(
         summaryCrypto = platformPlaneRootCrypto(),
         senderPins = phone.secrets,
         secretSenderFor = { client, approver -> secretPutter(fetch, client, approver) },
+        issuerReads = issuerReads(fetch),
         keepHandoff = { change ->
             phone.handoff?.let { folder ->
                 val changed = Handoff.read(folder).change()
@@ -282,9 +283,12 @@ private fun secretPutter(fetch: Fetch, client: Client<*>, approver: Approver?): 
     val issuer = approver?.fleet?.issuer?.takeIf { it.startsWith("https://") } ?: return null
     val sealer = platformNodeSealer() ?: return null
     val crypto = platformPlaneRootCrypto() ?: return null
-    val reads = IssuerReads { url -> fetch.get(url, timeoutMillis = 15_000, most = 64_000).let { it.status to it.body.decodeToString() } }
-    return SecretPutter(reads, client, approver, issuer, sealer, crypto) { kotlin.time.Clock.System.now().toEpochMilliseconds() }
+    return SecretPutter(issuerReads(fetch), client, approver, issuer, sealer, crypto) { kotlin.time.Clock.System.now().toEpochMilliseconds() }
 }
+
+/** Reads from a fleet's sign-in service: at most 64 KB, within 15 seconds. */
+private fun issuerReads(fetch: Fetch): IssuerReads =
+    IssuerReads { url -> fetch.get(url, timeoutMillis = 15_000, most = 64_000).let { it.status to it.body.decodeToString() } }
 
 /** Any address but the made-up fleets' in the made-up fleet's launch: no answer. */
 private object NoNetwork : ai.fleetlayer.mobile.core.Transport {

@@ -1,6 +1,8 @@
 package ai.fleetlayer.mobile.ui
 
 import ai.fleetlayer.mobile.app.ApprovalDetail
+import ai.fleetlayer.mobile.app.Approvals
+import ai.fleetlayer.mobile.app.SummaryReading
 import ai.fleetlayer.mobile.core.ApprovalAnswer
 import ai.fleetlayer.mobile.core.ApproverKey
 import ai.fleetlayer.mobile.core.DisplayClock
@@ -433,6 +435,7 @@ fun ApproverSettings(back: () -> Unit) {
                 if (!enrolment.active) {
                     FormSection { row { ButtonRow(it, "Open the sign-in page", enabled = !busy) { scope.launch { approvals.confirm() } } } }
                 }
+                approvals.reading?.takeIf { enrolment.active }?.let { reading -> Reader(approvals, reading, enrolment.key) }
                 FormSection { row { ButtonRow(it, "Remove from this phone", colours.red, enabled = !busy) { scope.launch { approvals.removeHere() } } } }
                 val others = approvals.devices.filter { it.id != enrolment.key }
                 if (others.isNotEmpty()) {
@@ -479,6 +482,35 @@ private fun Fingerprint(place: Place, name: String, value: String) {
             Txt(value, monoBody, colours.secondary)
         }
     }
+}
+
+/**
+ * This phone as a reader of what the person's machines seal for her (sc-10382): offered by itself once, right after
+ * the key comes to count here, and a row to do it later. The fingerprint is the one the sign-in page shows.
+ */
+@Composable
+private fun Reader(approvals: Approvals, reading: SummaryReading, keyID: String) {
+    val scope = rememberCoroutineScope()
+    val added = reading.isAdded(keyID)
+    LaunchedEffect(approvals.justActive) {
+        val approver = approvals.approver
+        if (approvals.justActive && !added && approver != null) {
+            approvals.justActive = false
+            reading.add(approver)
+        }
+    }
+    if (added) {
+        FormSection { row { ValueRow(it, "Sealed sessions", "Read here") } }
+    } else {
+        FormSection(footer = reading.fingerprint?.let { "The sign-in page shows $it." }) {
+            row {
+                ButtonRow(it, "Read sealed sessions here", enabled = !reading.busy) {
+                    approvals.approver?.let { approver -> scope.launch { reading.add(approver) } }
+                }
+            }
+        }
+    }
+    reading.problem?.let { problem -> FormSection { row { FormRow(it) { Txt(problem, Type.body, colours.red) } } } }
 }
 
 /** One line about another device: whether it approves yet, and when it last did. */
