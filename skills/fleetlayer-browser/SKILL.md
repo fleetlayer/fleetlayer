@@ -54,7 +54,7 @@ or passkey)", and an earlier ordinary approval doesn't count.
   Pass `password_manager: true` only when the tab shows a sign-in or credential form for the person to fill (a login,
   a 2FA code, a new API key). Their password manager is kept out of your tabs otherwise, on purpose: its menu makes
   Chrome take the tab away from you, even on a name or year field. Never pass it for a form you fill yourself. Once
-  you type or click in that tab again, it's kept out there too.
+  you type, click or open another page in that tab, it's kept out there too.
 
   Get the page ready first (navigate, fill in what you can), then call it once, and say in your reply what you put in
   front and what's left for them to do. If the tool isn't in your list, the sharing machine doesn't offer it: tell the

@@ -56,6 +56,11 @@ Most releases need only the installer or a node's own update. These need more, o
 - **The push relay's image honours `FLEETLAYER_PUSH_CONFIG`.** Its image passed `--config /etc/fleetlayer-push/push.yaml`
   itself, which overrode the variable, so a deployment that set it crash-looped looking for the default path. The
   path now comes from the variable, else that default.
+- **The person's password manager stays out of agents' tabs on pages that focus a field as they load.** A page that
+  adds a field and focuses it in the same moment (Apple's new-key page, sign-up and token pages) had 1Password's menu
+  open before Fleetlayer marked the field, and Chrome took the tab from the agent. Fields are now marked as they take
+  focus, inside open shadow roots too, and an agent's `browser_navigate` ends a sign-in it showed the person, so the
+  next page isn't left open to the password manager (sc-10201).
 - **A request you see but don't decide says "Someone else decides", not "An admin decides".** Since requests go to
   whoever owns what they're about, an admin sees others' browser takeovers without deciding them, and a member's
   agents' requests may go to an admin or to a team: the dashboard and the phone no longer name an admin (sc-10143).

@@ -1560,8 +1560,15 @@ managers, machines that sleep.
   alone also come when the person cancelled Chrome's debugging bar (`canceled_by_user`: telling the agent to reopen
   would go against them), when a tab was closed, and when a page's script throws them; so the bridge notes each
   detach with its reason and each closed tab, and the node explains only what those notes show. Not covered: fields
-  in another site's frame or a shadow root, a password manager's save-login and passkey frames, and extensions other
-  than password managers.
+  in another site's frame or a closed shadow root, a password manager's save-login and passkey frames, and extensions
+  other than password managers.
+  A MutationObserver isn't soon enough (6 Dec 2026, sc-10201): a page that adds a field and focuses it in the same task
+  (React's autofocus; Apple's new-key page) focuses it before the observer's callback runs, so 1Password's focus
+  listener saw an unmarked field and the tab went on every load, though the field was marked a moment later. Found by
+  moving to the page inside its own app with `focus()` switched off: every field marked, no menu. Now the script also
+  marks a field from a capturing `focus`/`focusin` listener on `window`, added at document start, which runs before an
+  extension's listener; and it walks and observes open shadow roots. And an "opt in for this sign-in" that holds for
+  the tab must end on the agent's own navigation too, not only on its next click or key.
   Then the trap the other way (2 Dec 2026): the marks hide the menu from the person too, so they couldn't fill a
   sign-in in a tab an agent opened for them. Now the script takes them off on the person's own click or key press
   and the bridge puts them back just before the agent's input. The page can't tell the two apart (input sent through

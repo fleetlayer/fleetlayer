@@ -108,50 +108,7 @@ const FILL_MARK: &str = "fleetlayer-fill:";
 /// them off itself when `browser_focus` shows the tab with `password_manager: true` (a sign-in form for the person),
 /// and on again just before the agent's next input to it
 /// (`__fleetlayerQuiet.agent`). A detach while the person fills is then undone by the bridge ([`Bridge`] re-attaches).
-pub const QUIET_AUTOFILL: &str = r#"(() => {
-  if (globalThis.__fleetlayerQuiet) return;
-  const marks = [["data-1p-ignore", ""], ["data-lpignore", "true"], ["data-bwignore", ""]];
-  const fields = "input, textarea, select";
-  const state = { on: true, agentUntil: 0 };
-  // What each field had before it was marked, put back when the marks come off.
-  const before = new WeakMap();
-  const mark = el => {
-    if (!before.has(el)) before.set(el, marks.map(([k]) => el.getAttribute(k)));
-    for (const [k, v] of marks) if (el.getAttribute(k) !== v) el.setAttribute(k, v);
-  };
-  const unmark = el => {
-    const was = before.get(el);
-    if (!was) return;
-    before.delete(el);
-    marks.forEach(([k], i) => { if (was[i] === null) el.removeAttribute(k); else el.setAttribute(k, was[i]); });
-  };
-  const within = (node, f) => {
-    if (node.nodeType !== 1) return;
-    if (node.matches(fields)) f(node);
-    node.querySelectorAll(fields).forEach(f);
-  };
-  const set = on => {
-    if (state.on === on) return;
-    state.on = on;
-    if (document.documentElement) within(document.documentElement, on ? mark : unmark);
-  };
-  new MutationObserver(records => {
-    if (!state.on) return;
-    for (const r of records) {
-      if (r.type === "attributes") { if (r.target.matches(fields)) mark(r.target); }
-      else r.addedNodes.forEach(n => within(n, mark));
-    }
-  }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: marks.map(m => m[0]) });
-  const person = e => {
-    if (!e.isTrusted || !state.on || Date.now() < state.agentUntil) return;
-    set(false);
-    try { globalThis.__fleetlayerPerson?.(""); } catch {}
-  };
-  addEventListener("pointerdown", person, true);
-  addEventListener("keydown", person, true);
-  globalThis.__fleetlayerQuiet = { set, agent: ms => { state.agentUntil = Date.now() + ms; set(true); } };
-  if (document.documentElement) within(document.documentElement, mark);
-})();"#;
+pub const QUIET_AUTOFILL: &str = include_str!("browser_bridge_quiet.js");
 
 /// The isolated world [`QUIET_AUTOFILL`] runs in.
 const WORLD: &str = "fleetlayer";
@@ -168,7 +125,8 @@ const AGENT_PING: Duration = Duration::from_secs(1);
 fn agent_input(method: &str, params: &Value) -> bool {
     const FIELD_CALLS: [&str; 5] = [".fill(", ".focusNode(", ".selectText(", ".selectOptions(", ".setInputFiles("];
     method.starts_with("Input.")
-        || matches!(method, "DOM.focus" | "DOM.setFileInputFiles")
+        // Opening a page is the agent acting on the tab too: a sign-in shown to the person ends there.
+        || matches!(method, "DOM.focus" | "DOM.setFileInputFiles" | "Page.navigate" | "Page.navigateToHistoryEntry")
         || (method == "Runtime.callFunctionOn"
             && params["functionDeclaration"].as_str().is_some_and(|f| FIELD_CALLS.iter().any(|c| f.contains(c))))
 }
@@ -2615,6 +2573,16 @@ mod tests {
         let other = json!({"method": "chrome.debugger.onEvent", "params": [{"tabId": 7}, "Runtime.bindingCalled",
             {"name": "__playwright__binding__", "payload": "{}", "executionContextId": 31}]});
         assert_eq!(b.on_extension(other.to_string()).relay.len(), 1);
+        // The person signs in again, then the agent opens another page in the tab: that ends it (sc-10201), so the
+        // next document keeps its marks, where a page that focuses a field on load would otherwise bring the
+        // person's password manager in and take the tab.
+        assert_eq!(b.on_extension(person.to_string()), Out::default());
+        let go = command(44, 7, "Page.navigate", json!({"url": "https://example.com/add"}));
+        let out = b.on_relay(go.clone());
+        assert_eq!(calls(&out), [(32, format!("globalThis.__fleetlayerQuiet?.agent({AGENT_QUIET_MS})"))]);
+        assert_eq!(*out.extension.last().unwrap(), go);
+        let out = b.on_extension(world_created(7, 33, "fleetlayer"));
+        assert!(calls(&out).is_empty(), "the new page isn't the person's: {out:?}");
     }
 
     #[test]
@@ -2677,7 +2645,22 @@ mod tests {
   editor.innerHTML = '<span><input id="y" inputmode="numeric" placeholder="Year" autocomplete="bday-year"><input id="dt" type="date"></span>';
   document.body.append(editor);
   queueMicrotask(() => out.push("editor " + marked(document.getElementById("y")) + " " + marked(document.getElementById("dt"))));
+  // A password manager's focus listener, added after the script as an extension's is: a field a page adds and focuses
+  // in the same task (a React autofocus, Apple's key name) is marked by the time it hears of it.
+  addEventListener("focusin", ev => {{ if (ev.composedPath()[0].id === "n") out.push("focused " + marked(ev.composedPath()[0])); }}, true);
+  const n = document.createElement("input");
+  n.id = "n";
+  document.body.append(n);
+  n.focus();
+  // A component's fields, in its open shadow root: there when it's added, and added to it later.
+  const host = document.createElement("div");
+  const shadow = host.attachShadow({{mode: "open"}});
+  shadow.innerHTML = '<input id="s1">';
+  document.body.append(host);
+  const s2 = document.createElement("input");
+  setTimeout(() => shadow.append(s2), 0);
   setTimeout(() => {{
+    out.push("shadow " + marked(shadow.getElementById("s1")) + " " + marked(s2));
     out.push("added " + marked(document.getElementById("c")) + " " + marked(document.getElementById("d")) + " " + marked(e));
     document.getElementById("a").setAttribute("data-lpignore", "false");
     document.getElementById("a").removeAttribute("data-1p-ignore");
@@ -2714,7 +2697,7 @@ mod tests {
         let result = dom.split("RESULT[").nth(1).and_then(|r| r.split(']').next()).unwrap_or_default();
         assert_eq!(
             result,
-            "start true true|editor true true|added true true true|changed true|off false false false|added false|on true true true",
+            "start true true|focused true|editor true true|shadow true true|added true true true|changed true|off false false false|added false|on true true true",
             "{dom}"
         );
     }
