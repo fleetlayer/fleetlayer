@@ -1318,8 +1318,9 @@ impl Compiled {
     /// - An agent of the tenant's own node (the services everyone uses: sign-in, pages, the AI auth hub, a secrets
     ///   source), and a service of the tenant sending as itself: everything, as the tenant's infrastructure. Shared
     ///   agent sessions go on a team's node instead.
-    /// - Its owner's own things: always. Things nobody owns: always, but a channel only for an admin's agent once
-    ///   the tenant has several people (sc-10255; channels filtered per subscriber stay open).
+    /// - Its owner's own things: always. Things nobody owns: always while one person signs in; once there are more, a
+    ///   channel only for an admin's agent (sc-10255; channels filtered per subscriber stay open), and what's on a
+    ///   machine only for an admin's agent or one nobody owns (sc-10253).
     /// - The tenant's own things, for anyone else: only [`TENANT_SHARED_VERBS`] once the tenant has more than one
     ///   person who signs in (everything before that).
     /// - A message to a person: always (it's how people are told things; whether they may read what it points at is
@@ -1352,8 +1353,19 @@ impl Compiled {
             return true;
         }
         let channel = verb == "subscribe" && target.starts_with("channel:");
+        // Nobody's (sc-10253, sc-10255): every agent's while one person signs in. Once there are more, a channel
+        // nobody owns is the admins' agents' (those filtered per subscriber stay open), and what's on a machine
+        // nobody owns is the admins' agents' and other agents nobody owns: a member's agent reading the admin's
+        // sessions on a machine he never gave an owner would be the leak. Nobody's things that aren't on a machine
+        // and aren't channels (leases, shared pages) stay everyone's.
         if target_owner.is_empty() {
-            return !channel || FILTERED_CHANNELS.contains(&target) || one_person || Compiled::admin(s, who_owner);
+            if channel {
+                return FILTERED_CHANNELS.contains(&target) || one_person || Compiled::admin(s, who_owner);
+            }
+            return crate::directory::node_of(target).is_none()
+                || one_person
+                || who_owner.is_empty()
+                || Compiled::admin(s, who_owner);
         }
         if target_owner == "tenant" {
             return one_person || TENANT_SHARED_VERBS.contains(&verb);
@@ -1380,7 +1392,7 @@ impl Compiled {
     }
 
     /// Whether `owner` (`person:<handle>`) is one of the tenant's admins.
-    fn admin(s: Scope, owner: &str) -> bool {
+    pub fn admin(s: Scope, owner: &str) -> bool {
         owner.strip_prefix("person:").and_then(|h| s.tenant.people.get(h)).is_some_and(|p| p.role == "admin")
     }
 
@@ -1533,10 +1545,16 @@ impl Compiled {
             .filter(|r| self.covers(scope, (&r.who, &r.except, &r.can, &r.to), (who, verb, target)))
             .find_map(|r| r.approvers.clone());
         let owned = |o: String| (o.starts_with("person:") || o.starts_with("team:")).then_some(o);
+        // Nobody's thing goes to the asking agent's owner only while one person signs in, or when that owner is an
+        // admin: a member never approves her own agent into a machine nobody owns (sc-10253).
+        let asker_decides = |o: &str| scope.is_none_or(|s| Compiled::one_person(s) || Compiled::admin(s, o));
         match named.as_deref() {
             Some("admins") => None,
             Some("owner") | None => match self.owner_of(scope, target) {
-                o if o.is_empty() && !sensitive => owned(self.owner_of(scope, who)),
+                o if o.is_empty() && !sensitive => {
+                    let asker = self.owner_of(scope, who);
+                    if asker_decides(&asker) { owned(asker) } else { None }
+                }
                 o => owned(o),
             },
             Some(_) => named,
@@ -2406,6 +2424,50 @@ owners:
         assert!(!deny.decide_in(s, "person:a", "sign_in", "service:hub", false).unwrap().allowed);
         let none = Compiled::parse("version: 2\ndefault: allow\ndefault_people: deny\n").unwrap();
         assert!(!none.decide_in(s, "person:a", "sign_in", "service:hub", false).unwrap().allowed);
+    }
+
+    /// sc-10253: once a tenant has more than one person, what's on a machine nobody owns is the admins' alone: a
+    /// member's agent (or a team's) can't reach it, and her agent's requests about it go to the admins, never to her.
+    #[test]
+    fn a_machine_nobody_owns_is_out_of_a_members_agents_reach() {
+        let mut f = crate::directory::tests::example();
+        f.set_node_owner("t_acme", "d-mac", Some(crate::people::Owner::Person("p_d".into())));
+        let acme_t = f.tenants.iter_mut().find(|t| t.slug == "acme").unwrap();
+        acme_t.agents.extend(["*@d-mac".to_string(), "*@laptop".to_string()]);
+        let s = Some(acme(&f));
+        // D's and A's agents are acme's: what's below is the reach's doing, not a stranger's or nobody's.
+        for who in ["work@d-mac", "work@laptop"] {
+            assert!(f.tenant("acme").unwrap().is_member(&f, who), "{who}");
+        }
+        let p = Compiled::parse("version: 2\ndefault: allow\n").unwrap();
+        let ok = |who: &str, can: &str, to: &str| p.decide_in(s, who, can, to, false).unwrap().allowed;
+        // web has no owner. D is a member, A an admin.
+        assert!(!ok("work@d-mac", "read", "s1@web"), "a member's agent");
+        assert!(!ok("work@d-mac", "message", "s1@web"));
+        assert!(ok("work@laptop", "read", "s1@web"), "an admin's agent");
+        assert!(ok("x@web", "read", "s2@web"), "nobody's agents among themselves");
+        assert!(!ok("app@build-vm", "read", "s1@web"), "a team's agent: anyone in the team steers it");
+        // Nobody's things that aren't on a machine stay everyone's, but a channel is the admins' (sc-10255).
+        assert!(!ok("work@d-mac", "subscribe", "channel:ci"));
+        assert!(ok("work@laptop", "subscribe", "channel:ci"));
+        assert!(ok("work@d-mac", "use_tool", "service:leases/build/1"));
+        // Approvals about nobody's things: an admin's own agent's go to the admin, a member's to the admins.
+        assert_eq!(p.approvers_in(s, ("work@laptop", "read", "s1@web"), false).as_deref(), Some("person:a"));
+        assert_eq!(p.approvers_in(s, ("work@d-mac", "read", "s1@web"), false), None);
+        assert_eq!(p.approvers_in(s, ("work@d-mac", "read", "s1@web"), true), None, "sensitive: the admins");
+        let named = Compiled::parse(
+            "version: 2\ndefault: allow\nask:\n  - { who: \"*\", can: read, to: \"*@web\", for: 1h, approvers: owner }\n",
+        )
+        .unwrap();
+        assert_eq!(named.approvers_in(s, ("work@d-mac", "read", "s1@web"), false), None, "approvers: owner");
+        // A plane of one person: its person decides, as before.
+        let mut one = crate::directory::tests::example();
+        one.tenants.iter_mut().find(|t| t.slug == "acme").unwrap().people.retain(|h, _| h == "d");
+        one.set_node_owner("t_acme", "d-mac", Some(crate::people::Owner::Person("p_d".into())));
+        one.tenants.iter_mut().find(|t| t.slug == "acme").unwrap().agents.push("*@d-mac".into());
+        let s1 = Some(acme(&one));
+        assert!(p.decide_in(s1, "work@d-mac", "read", "s1@web", false).unwrap().allowed);
+        assert_eq!(p.approvers_in(s1, ("work@d-mac", "read", "s1@web"), false).as_deref(), Some("person:d"));
     }
 
     #[test]

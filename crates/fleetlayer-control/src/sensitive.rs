@@ -693,7 +693,8 @@ mod tests {
     }
 
     /// A tool nobody owns is someone else's for every agent on a plane of several people, and nobody else's on a plane
-    /// of one (sc-9039 review).
+    /// of one (sc-9039 review). With several people, a member's agent doesn't reach a machine nobody owns at all
+    /// (sc-10253): refused, with no request to approve.
     #[tokio::test]
     async fn an_ownerless_tool_is_someone_elses_with_several_people_and_not_with_one() {
         let app = plane().await;
@@ -703,11 +704,8 @@ mod tests {
         store(&app.db, "default", "spare", &tools).await.unwrap();
         app.links.tools.lock().await.insert(("default".into(), "spare".into()), tools);
         crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\n").await.unwrap();
-        ask(&app, "review@laptop", "tool:browser@spare").await.unwrap_err();
-        assert!(
-            request(&app, "review@laptop").await.0,
-            "sam's agent, nobody's browser: strong, from the default's ask"
-        );
+        let e = ask(&app, "review@laptop", "tool:browser@spare").await.unwrap_err();
+        assert!(e.contains("may not use_tool tool:browser@spare"), "sam's agent, nobody's browser: {e}");
         let found =
             grants(&app, "version: 2\ndefault: allow\nallow:\n  - { who: \"*@laptop\", can: use_tool }\n").await;
         assert_eq!(found.len(), 1, "{found:?}");
@@ -866,8 +864,9 @@ mod tests {
 
         let e = ask(&app, "ci@dmac", "tool:browser@hub").await.unwrap_err();
         assert!(e.contains("a sensitive tool on the tenant's node needs a rule with confirm_sensitive: true"), "{e}");
+        // A member's agent doesn't reach a node nobody owns at all (sc-10253).
         let e = ask(&app, "review@laptop", "tool:browser@spare").await.unwrap_err();
-        assert!(e.contains("a sensitive tool on a node nobody owns"), "{e}");
+        assert!(e.contains("may not use_tool tool:browser@spare"), "{e}");
         ask(&app, "ci@dmac", "tool:notes@hub").await.unwrap();
         ask(&app, "ci@hub", "tool:browser@hub").await.unwrap();
         ask(&app, "ci@spare", "tool:browser@spare").await.unwrap();

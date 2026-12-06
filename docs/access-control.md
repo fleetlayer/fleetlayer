@@ -234,8 +234,8 @@ until a rule allows it or the session is shared:
 
 | The agent's node is owned by | It reaches |
 |---|---|
-| a person | that person's nodes and things; things their teams own, to `read` and `message` (and their channels, to `subscribe`); the tenant's and nobody's, but a channel nobody owns only if the person is an admin (below) |
-| a team | that team's nodes and things; the tenant's and nobody's; its members' sessions, to `message` only (the rule `default_team_message`: a shared 'ci' session telling whoever pushed) |
+| a person | that person's nodes and things; things their teams own, to `read` and `message` (and their channels, to `subscribe`); the tenant's; nobody's, but what's on a machine nobody owns and a channel nobody owns only while one person signs in, or when the person is an admin (below) |
+| a team | that team's nodes and things; the tenant's; nobody's, but what's on a machine nobody owns and a channel nobody owns only while one person signs in; its members' sessions, to `message` only (the rule `default_team_message`: a shared 'ci' session telling whoever pushed) |
 | the tenant (or the agent is one of the tenant's services sending as itself, `service:<name>` with a send token of this tenant) | everything in the tenant: the tenant's own infrastructure (sign-in, pages, the AI auth hub, a secrets source) |
 | nobody | everything while the tenant has at most one person who signs in; otherwise only the tenant's things and nobody's, never a channel nobody owns |
 | someone who doesn't belong to this tenant: a person who isn't a member, another tenant, or another tenant's team (and any node another tenant enrolled) | nothing here, even when admitted (unlike a node nobody owns), until a rule or a share allows it |
@@ -437,11 +437,13 @@ A request goes to whoever owns what it's about, never to every admin by default:
   A team's goes to the team's members.
 - **The tenant's admins**, when the tenant owns it: the household's shared machines, its hub, a provisioner that
   spends its money.
-- **The asking agent's owner**, when nobody owns it (and the admins when nobody owns the agent either). A sensitive
-  tool nobody owns goes to the admins: nobody approves an agent of theirs into it.
+- **The asking agent's owner**, when nobody owns it and that owner is an admin, or the only person who signs in.
+  Otherwise the admins: a member never approves her own agent into something nobody owns, and a sensitive tool nobody
+  owns always goes to the admins.
 
-The tenant's first admin becomes the owner of every node nobody owned when they joined, so requests about those go to
-them alone, not to every admin: give a node to the tenant (`fleetlayer-control node owner <node> tenant`) to share its
+Once a tenant has more than one person, a machine nobody owns is the admins' alone: a member's agents don't reach it.
+Give every machine an owner before you invite someone. The tenant's first admin becomes the owner of every node nobody
+owned when they joined, so requests about those go to them alone, not to every admin: give a node to the tenant (`fleetlayer-control node owner <node> tenant`) to share its
 requests among the admins.
 
 Whoever it goes to sees it (`GET /v1/approvals`, the app, their phone's push) and decides it, with their device, approve

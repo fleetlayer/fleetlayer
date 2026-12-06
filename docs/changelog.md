@@ -143,6 +143,16 @@ Most releases need only the installer or a node's own update. These need more, o
   back (the welcome had begun sealing) still sent it. Now each request is held to the moment it worked out a clear
   name: the link refuses it ("try again") if the node began sealing since, for a task it hands the name to as well, and
   notifications held from before sealing are dropped. Found by a model of sealed names.
+- **A machine nobody owns is the admins' once a second person joins** (security, sc-10253). A member's agents reached
+  any node with no owner, and their requests about it went to her: on a home plane whose machines were never given
+  owners, her agent could read the admin's sessions there and approve itself. Now, with more than one person, only the
+  admins' agents (and agents nobody owns) reach a machine nobody owns, and requests about it go to the admins. A plane
+  of one person is unchanged.
+
+- **A guide for adding your family** ([Your family on your fleet](guides/family.md)): what the technical person runs,
+  in order, and what the other person sees on their phone at each step; a project you build together, split into a
+  shared session and one for each person's questions, each muted by whoever doesn't want its pings.
+
 - **The push relay's `/healthz` reports real failures** (sc-10203). It used to answer "ok" whenever the process was
   up. It now answers JSON with each platform's sends over the last hour (`sent`, `gone`, `failedPhone`,
   `failedProvider`, `refused`, `lastError`). It answers 503 when Apple or Google refuses the relay's own key or
