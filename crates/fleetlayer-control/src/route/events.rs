@@ -224,7 +224,8 @@ pub async fn publish_matching(
     }
     let _ = db::event_delivered(&app.db, id, &serde_json::to_value(&deliveries).unwrap_or_default()).await;
     // Subscriptions that stopped or apply again are said after the event went out, never holding it up (sc-10305).
-    super::lapses::note(app, tenant, &e.channel, granted).await;
+    // Boxed, to keep every publish's future small.
+    Box::pin(super::lapses::note(app, tenant, &e.channel, granted)).await;
     Ok((Some(id), PublishResult { duplicate: false, deliveries }))
 }
 
