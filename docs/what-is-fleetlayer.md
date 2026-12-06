@@ -85,9 +85,10 @@ source (Apache 2.0), and you run all of it yourself.
   see your sessions, not even their names, until you share one.
 - The **access policy** decides which person or agent may read, attach to, message or start which session, and which
   tool each agent may use. Approvals make risky steps wait for a person's Face ID or Touch ID.
-- **Secrets never touch the control plane.** Tokens are sealed to each node's own key and relayed as ciphertext. Session
-  summaries, transcripts and the names of the sessions messages go to can be sealed too, so a plane someone else runs
-  can route them without reading them ([Sealed envelopes](envelopes.md)).
+- **Secrets never touch the control plane.** Tokens are encrypted end to end, to each machine's own key, so
+  the control plane passes them on without being able to read them. Session summaries, transcripts and the names of
+  the sessions messages go to can be encrypted the same way, so a plane someone else runs can route them without
+  reading them ([Sealed envelopes](envelopes.md)).
 - Admins are trusted. Privacy between people comes from who owns what, and whoever runs a machine can reach what's
   on it, so tell the people you invite how you've set things up for them.
 

@@ -1,6 +1,6 @@
 # Sealed envelopes
 
-A sealed envelope carries something a control plane passes along and stores but mustn't read: a summary, a session's
+Sealing is end-to-end encryption: a sealed envelope carries something a control plane passes along and stores but mustn't read: a summary, a session's
 name, a webhook body. Its sender signs it and seals it to each reader's own key, so only those readers can open it,
 and each of them can tell who sent it and that nobody changed it on the way. A plane run for you by someone else sees
 who sent an envelope and how many readers it has, never what's inside.
