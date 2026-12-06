@@ -1079,7 +1079,7 @@ mod tests {
             [
                 crate::views::overview(&s, &c),
                 crate::views::sessions(&s, &c, Default::default()),
-                crate::views::machines(&s, &c),
+                crate::views::machines_with(&s, &c, None),
                 crate::views::events(&s, &c),
                 crate::views::access(&s, &c),
                 crate::capacity::page(&s, &c),
@@ -1100,7 +1100,7 @@ mod tests {
         let s = super::Demo::new().snapshot();
         let c =
             crate::views::Ctx { can_act: true, csrf: "t", now: super::now_ms(), stepup: &|_: &str| None, here: "/" };
-        let o = crate::views::machines(&s, &c);
+        let o = crate::views::machines_with(&s, &c, None);
         let laptop = s.sessions_on("laptop").len();
         assert!(o.contains(&format!("{laptop} of 12 sessions")), "{o}");
         assert!(
@@ -1136,7 +1136,7 @@ mod tests {
         assert!(o.contains(">Shared with you <span") && o.contains("shared by dana"), "{o}");
         assert!(o.contains(r#"href="/sessions/dana-mac/6d2b""#), "{o}");
         assert!(crate::views::sessions(&s, &c, Default::default()).contains("shared by dana"));
-        assert!(!crate::views::machines(&s, &c).contains("dana-mac"), "not a machine");
+        assert!(!crate::views::machines_with(&s, &c, None).contains("dana-mac"), "not a machine");
     }
 
     /// The api-refactor session's page shows its share with sam and the Share pane; a session shared with the viewer

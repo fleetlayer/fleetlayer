@@ -180,6 +180,24 @@ fleetlayer secrets put openai --node laptop --env OPENAI_API_KEY --session app-b
   **Send a secret** in a session's menu (on your own machines, once the phone approves): a name, the secret, and the
   variable its sessions get, then Face ID or a fingerprint. The session is told the secret is there, never what it is.
 
+- **From a browser, with your passkey.** The dashboard's Machines page links to a form on your sign-in service
+  (`/account/secrets`) that puts a secret on one of your machines from any browser. The page seals it in the browser
+  to the machine's two keys as the machine bound them at the sign-in service (signed with its workload key, never the
+  control plane's copy), and your passkey signs it through WebAuthn: its challenge is the SHA-256 of
+  `fleetlayer-secret-put/passkey/1\0` and the put, so no sign-in or other assertion can stand for one. The sign-in
+  service passes the sealed copy to the control plane (`POST /v1/signin/secrets/put`, its own token, audited as through
+  the put form), which hands it to the machine. The machine asks the sign-in service for that passkey's public key
+  (`/workload/passkeys/<tenant>/<id>`, every time, so a removed passkey stops at once, and someone who left as soon
+  as the control plane says so) and checks the assertion itself:
+  a `webauthn.get` from the sign-in service's own origin, never inside another site's page, for its relying party, with
+  you present and verified, over exactly this put. Then the same rules as a device's put: your own machine, or one
+  whose `put_secrets_from` lists you. The page says it's done only when the machine's receipt (a hash of the nonce
+  sealed inside) comes back, never on the control plane's word alone, and a link to a machine that isn't yours says
+  whose it is. Two things to know: whoever serves the page (your sign-in service) could read the
+  value as you type it, the same trust it already has as the keeper of your passkeys; and your passkey's prompt shows
+  only the site, never what it signs, so the page decides what you approve: check the machine and the name before you
+  use it.
+
 ### Scrubbing what leaves a node
 
 The node knows exactly which secrets it delivered, so it removes exact matches, with no

@@ -127,7 +127,7 @@ pub fn fingerprint(recipient: &str) -> String {
 
 /// JSON to put inside an inline `<script>`: entities aren't decoded there, so nothing is escaped as HTML, and `<`
 /// (which could close the script) and the two line separators JavaScript once refused are written as escapes.
-fn script_json(v: &Value) -> String {
+pub(crate) fn script_json(v: &Value) -> String {
     v.to_string().replace('<', "\\u003c").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029")
 }
 

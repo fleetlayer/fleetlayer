@@ -303,6 +303,25 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
             }),
         )
         .route(
+            "/v1/signin/secrets/put",
+            post({
+                let s = seen.clone();
+                move |Json(b): Json<Value>| {
+                    let s = s.clone();
+                    async move {
+                        s.lock().unwrap().events.push(format!(
+                            "secret_put {} {} {} {}",
+                            b["tenant"].as_str().unwrap_or("-"),
+                            b["person"].as_str().unwrap_or("-"),
+                            b["put"]["target"].as_str().unwrap_or("-"),
+                            b["put"]["sealed"].as_str().unwrap_or("-")
+                        ));
+                        Json(json!({"ok": true, "receipt": "r"}))
+                    }
+                }
+            }),
+        )
+        .route(
             "/v1/signin/check",
             post(|Json(b): Json<Value>| async move {
                 let ok = (b["tenant"] == "t_acme" || b["tenant"] == "t_home")
@@ -3702,3 +3721,6 @@ async fn someone_new_from_an_invite_is_welcomed_with_what_fleetlayer_is() {
 
 #[path = "devices_tests.rs"]
 mod devices;
+
+#[path = "puts_tests.rs"]
+mod puts;

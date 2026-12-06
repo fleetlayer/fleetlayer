@@ -5,6 +5,7 @@ extend-exclude = [
   "**/fixtures/**",          # recorded sessions, sealed keys and other captured bytes, kept exactly as captured
   "*.age",                   # ciphertext
   "plugins/pages/web/editor.js",  # bundled and minified CodeMirror (plugins/pages/editor/build.mjs)
+  "plugins/signin/web/age.js",    # bundled and minified typage (plugins/signin/age/build.mjs)
   "**/PhosphorFill.json",    # the Phosphor icon set's own metadata, copied unchanged
   "**/phosphor_fill.json",
   ".jscpd-baseline.json",    # jscpd's hex fingerprints of the copies already on main
@@ -23,6 +24,7 @@ harnesss = "harnesss"        # "harness's" in test names
 childs = "childs"            # "child's" in a test name
 theyre = "theyre"            # "they're" in a test name
 wronly = "wronly"            # O_WRONLY
+Encrypter = "Encrypter"        # typage's class (age-encryption), in the put form's sealing
 mergable = "mergable"        # Lockbook's test names (crates/fleetlayer-sync), kept as forked
 unmergable = "unmergable"
 inital = "inital"            # a Lockbook method name (inital_sync_state), kept as forked

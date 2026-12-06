@@ -2927,6 +2927,7 @@ async fn serve(
         .route("/v1/signin/enrol_confirm", axum::routing::post(signin::post_enrol_confirm))
         .route("/v1/signin/join", axum::routing::post(signin::post_join))
         .route("/v1/signin/teams_sync", axum::routing::post(signin::post_teams_sync))
+        .route("/v1/signin/secrets/put", axum::routing::post(secret_put::post_signin_put))
         .route("/", get(home))
         .layer(axum::middleware::from_fn(app_contract::layer))
         .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))

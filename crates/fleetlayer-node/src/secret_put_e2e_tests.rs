@@ -41,6 +41,15 @@ impl Phone {
 /// A stand-in sign-in service. `owners` names each node's owner (a node it doesn't list can't be checked: 503);
 /// `keys` the approver keys it pinned, each with its tenant, person and public key.
 async fn sign_in(owners: HashMap<&'static str, Option<&'static str>>, keys: Vec<(&'static str, &'static str, &'static str, String)>) -> String {
+    sign_in_with(owners, keys, Arc::new(std::sync::Mutex::new(vec![]))).await
+}
+
+/// [`sign_in`], also serving the passkeys in `passkeys` (which a test can change while it runs).
+async fn sign_in_with(
+    owners: HashMap<&'static str, Option<&'static str>>,
+    keys: Vec<(&'static str, &'static str, &'static str, String)>,
+    passkeys: Arc<std::sync::Mutex<Vec<l::PasskeyKey>>>,
+) -> String {
     use axum::extract::{Form, Path};
     use axum::http::StatusCode;
     use axum::routing::{get, post};
@@ -81,6 +90,18 @@ async fn sign_in(owners: HashMap<&'static str, Option<&'static str>>, keys: Vec<
                             StatusCode::OK,
                             axum::Json(json!({"key": id, "tenant": tenant, "person": person, "signKey": sign_key})),
                         ),
+                        None => (StatusCode::NOT_FOUND, axum::Json(json!({}))),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/workload/passkeys/{tenant}/{id}",
+            get(move |Path((tenant, id)): Path<(String, String)>| {
+                let found = passkeys.lock().unwrap().iter().find(|k| k.passkey == id && k.tenant == tenant).cloned();
+                async move {
+                    match found {
+                        Some(k) => (StatusCode::OK, axum::Json(serde_json::to_value(k).unwrap())),
                         None => (StatusCode::NOT_FOUND, axum::Json(json!({}))),
                     }
                 }
@@ -126,7 +147,7 @@ fn plain(target: &str, person: &str, nonce: &str) -> SecretPlain {
 /// Sealed to `node`'s two keys as the app seals it, with the device's signature, and delivered as the plane relays a
 /// person's put (`by` `person:<id>`).
 fn sealed(node: &Node, p: &SecretPlain, device: DeviceSigner, sig: String) -> SecretDeliver {
-    let signed = SignedPut { body: serde_json::to_string(p).unwrap(), sig, device: Some(device) };
+    let signed = SignedPut { body: serde_json::to_string(p).unwrap(), sig, device: Some(device), passkey: None };
     let bytes = serde_json::to_vec(&signed).unwrap();
     let sealed = crate::pq::seal_nested(&node.identity.to_public().to_string(), &node.pq_public_key, &bytes).unwrap();
     SecretDeliver { name: p.name.clone(), action: p.action, sealed, by: p.signer.clone() }
@@ -194,7 +215,7 @@ async fn a_phones_put_is_opened_checked_and_stored_only_when_everything_holds() 
     // A node's signature (no device) naming a person.
     let p = plain("e2e-hers", "p_a", "n5");
     let mut d = sealed(&hers, &p, device("p_a", "apk_a"), signed_by(&phone, &p));
-    let signed = SignedPut { body: serde_json::to_string(&p).unwrap(), sig: signed_by(&phone, &p), device: None };
+    let signed = SignedPut { body: serde_json::to_string(&p).unwrap(), sig: signed_by(&phone, &p), device: None, passkey: None };
     d.sealed = crate::pq::seal_nested(&hers.identity.to_public().to_string(), &hers.pq_public_key, &serde_json::to_vec(&signed).unwrap()).unwrap();
     refused(&hers, d, "a node's signature can't put a secret as a person").await;
 
@@ -215,4 +236,70 @@ async fn a_phones_put_is_opened_checked_and_stored_only_when_everything_holds() 
     let p = plain("e2e-listed", "p_a", "n9");
     let r = deliver(&listed, sealed(&listed, &p, device("p_a", "apk_a"), signed_by(&phone, &p))).await;
     assert!(r.ok, "{:?}", r.error);
+}
+
+/// A put from the sign-in service's form, signed with her passkey through WebAuthn (sc-10117 option C): opened,
+/// checked against the passkey's key as the sign-in service serves it at that moment, and stored only for her own
+/// machine; a passkey removed before the put arrives, a relayed person who isn't the passkey's, or a put carrying both
+/// a device's and a passkey's signature, refused.
+#[tokio::test]
+async fn a_put_signed_with_a_passkey_is_checked_against_the_sign_in_services_key() {
+    crate::test_watchdog::watch();
+    use super::passkey::tests::{Authenticator, client_data, rp_of};
+    const PK: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let a = Authenticator::p256();
+    let passkeys = Arc::new(std::sync::Mutex::new(vec![]));
+    let owners = HashMap::from([("e2e-pk-hers", Some("p_a")), ("e2e-pk-his", Some("p_b"))]);
+    let issuer = sign_in_with(owners, vec![], passkeys.clone()).await;
+    let mut key = a.key(TENANT, "p_a", PK);
+    key.rp_id = rp_of(&issuer);
+    passkeys.lock().unwrap().push(key);
+    let homes: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+    let hers = node_at(homes[0].path(), "e2e-pk-hers", &issuer, &[]);
+
+    let by_passkey = |node: &Node, p: &SecretPlain, person: &str| {
+        let body = serde_json::to_string(p).unwrap();
+        let pk = a.assert(person, PK, client_data(body.as_bytes(), &issuer), &rp_of(&issuer), 0x05);
+        let signed = SignedPut { body, sig: String::new(), device: None, passkey: Some(pk) };
+        let sealed = crate::pq::seal_nested(&node.identity.to_public().to_string(), &node.pq_public_key, &serde_json::to_vec(&signed).unwrap()).unwrap();
+        (SecretDeliver { name: p.name.clone(), action: p.action, sealed, by: p.signer.clone() }, signed)
+    };
+
+    let p = plain("e2e-pk-hers", "p_a", "k1");
+    let (d, _) = by_passkey(&hers, &p, "p_a");
+    let r = deliver(&hers, d).await;
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(metas(homes[0].path())["openai"].by, "person:p_a");
+
+    let refused = |node: &Arc<Node>, d: SecretDeliver, why: &'static str| {
+        let node = node.clone();
+        async move {
+            let r = deliver(&node, d).await;
+            let e = r.error.unwrap_or_default();
+            assert!(!r.ok && e.contains(why), "expected {why:?}, got {e:?}");
+        }
+    };
+    // Relayed as someone other than the person who signed.
+    let p = plain("e2e-pk-hers", "p_a", "k2");
+    let (mut d, _) = by_passkey(&hers, &p, "p_a");
+    d.by = l::person_signer("p_b");
+    refused(&hers, d, "came from").await;
+    // The passkey's person and the put's signer differ.
+    let (d, _) = by_passkey(&hers, &plain("e2e-pk-hers", "p_b", "k3"), "p_a");
+    refused(&hers, d, "another signer").await;
+    // A device's signature beside the passkey's.
+    let p = plain("e2e-pk-hers", "p_a", "k4");
+    let (mut d, mut signed) = by_passkey(&hers, &p, "p_a");
+    signed.device = Some(device("p_a", "apk_a"));
+    d.sealed = crate::pq::seal_nested(&hers.identity.to_public().to_string(), &hers.pq_public_key, &serde_json::to_vec(&signed).unwrap()).unwrap();
+    refused(&hers, d, "not both").await;
+    // Her machine? Not his.
+    let his = node_at(homes[1].path(), "e2e-pk-his", &issuer, &[]);
+    let (d, _) = by_passkey(&his, &plain("e2e-pk-his", "p_a", "k5"), "p_a");
+    refused(&his, d, "p_b's").await;
+    // Removed at the sign-in service after she signed and before it arrived: refused at once.
+    let p = plain("e2e-pk-hers", "p_a", "k6");
+    let (d, _) = by_passkey(&hers, &p, "p_a");
+    passkeys.lock().unwrap().clear();
+    refused(&hers, d, "isn't one").await;
 }

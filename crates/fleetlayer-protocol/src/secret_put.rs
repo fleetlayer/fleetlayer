@@ -73,12 +73,60 @@ pub struct SecretPutResult {
 /// - **A person's device's** (`device` set, sc-10117 stage 2): the device's approver key's ES256 signature (ASN.1 DER,
 ///   base64url) over [`device_put_message`], which the target checks with that key as the sign-in service pins it for
 ///   the person, in the target's own fleet. Never a key carried here.
+/// - **A person's passkey's** (`passkey` set, `sig` empty: the dashboard's put form at the sign-in service): a WebAuthn
+///   assertion whose challenge is the SHA-256 of [`passkey_put_message`], which the target checks with the passkey's public key as
+///   the sign-in service serves it for the person in the target's fleet (`/workload/passkeys/<tenant>/<id>`).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedPut {
     pub body: String,
     pub sig: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<DeviceSigner>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkey: Option<PasskeySigner>,
+}
+
+/// A person's passkey that signed a put through WebAuthn: who, which passkey, and the assertion as the browser gave it
+/// (each base64url without padding).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PasskeySigner {
+    /// The person's ID (`p_…`); the put's [`SecretPlain::signer`] is `person:<id>`.
+    pub person: String,
+    /// The passkey's ID at the sign-in service: the SHA-256 of its credential ID, in hex.
+    pub passkey: String,
+    pub authenticator_data: String,
+    #[serde(rename = "clientDataJSON")]
+    pub client_data_json: String,
+    pub signature: String,
+}
+
+/// What a passkey's assertion signs for a put: its challenge is the SHA-256 of [`passkey_put_message`], so no other
+/// assertion of the same passkey (a sign-in, a confirmation) can stand for a put.
+pub const PASSKEY_PUT_DOMAIN: &[u8] = b"fleetlayer-secret-put/passkey/1\0";
+
+/// The bytes whose SHA-256 is the WebAuthn challenge for a put whose [`SignedPut::body`] is `body`.
+pub fn passkey_put_message(body: &[u8]) -> Vec<u8> {
+    let mut m = PASSKEY_PUT_DOMAIN.to_vec();
+    m.extend_from_slice(body);
+    m
+}
+
+/// `GET /workload/passkeys/<tenant>/<id>` at the sign-in service: a passkey's public key, for whom and in which fleet. `alg` is
+/// `ES256` (`key`: the uncompressed P-256 point), `EdDSA` (the Ed25519 key) or `RS256` (`key`: the modulus, `e`: the
+/// exponent, big-endian); every byte string base64url without padding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasskeyKey {
+    pub passkey: String,
+    pub tenant: String,
+    pub person: String,
+    /// The WebAuthn relying party ID the passkey is for (the sign-in service's passkey domain).
+    pub rp_id: String,
+    pub alg: String,
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub e: Option<String>,
 }
 
 /// The person's device that signed a put: who, and which approver key (its ID at the sign-in service).

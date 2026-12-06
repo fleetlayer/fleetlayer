@@ -12,6 +12,11 @@
 //! `person:<handle>`, relayed with `by` `person:<id>`. The put inside is signed by the device's approver key, which the
 //! target checks with the key the sign-in service pinned for that person, never one the plane hands it, and takes only
 //! from its owner or a person its node.yaml lists.
+//!
+//! `POST /v1/signin/secrets/put` comes from the sign-in service's put form (the dashboard links to it), with the
+//! sign-in service's own token and nothing else, for a person signed in there: checked as `person:<handle>` (audited as
+//! through the sign-in service), relayed with `by` `person:<id>`. The put inside is signed by the person's passkey
+//! through WebAuthn, which the target checks with that passkey's key as the sign-in service serves it.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,7 +39,7 @@ fn refused(error: String) -> SecretPutResult {
 
 /// Check, relay and answer one put from `by` in `tenant`.
 pub async fn relay(app: &Arc<App>, tenant: &str, by: &str, r: SecretPut) -> SecretPutResult {
-    relay_as(app, tenant, by, by, r).await
+    relay_as(app, tenant, by, by, None, r).await
 }
 
 /// `POST /v1/secrets/put` [`SecretPut`]: a put from a person's own device, sealed and signed there; answers what the
@@ -52,12 +57,46 @@ pub async fn post_put(
     };
     tracing::info!(person = %device.handle, device = %device.id, target = %r.target, name = %r.name, "a person puts a secret");
     let by = l::person_signer(&device.person);
-    Ok(axum::Json(relay_as(&app, crate::db::DEFAULT_TENANT, &device.who(), &by, r).await))
+    Ok(axum::Json(relay_as(&app, crate::db::DEFAULT_TENANT, &device.who(), &by, None, r).await))
 }
 
-/// [`relay`], checked in the policy as `who` and handed to the target as from `by` (a person: their handle, and their
-/// ID, which no one else can take later).
-async fn relay_as(app: &Arc<App>, tenant: &str, who: &str, by: &str, r: SecretPut) -> SecretPutResult {
+/// What the sign-in service's put form relays: a person signed in there, the tenant she put in, and the put.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SigninPut {
+    pub tenant: String,
+    /// The person's ID (`p_…`).
+    pub person: String,
+    pub put: SecretPut,
+}
+
+/// Why the audit log shows a put from the sign-in service's form.
+const VIA_SIGNIN: &str = "through the sign-in service's put form, signed with the person's passkey";
+
+/// `POST /v1/signin/secrets/put` [`SigninPut`]: a put from the sign-in service's form, sealed and signed with the
+/// person's passkey in her browser; answers what the target said. Only the sign-in service's token: no person's,
+/// device's or node's.
+pub async fn post_signin_put(
+    axum::extract::State(app): axum::extract::State<Arc<App>>,
+    headers: axum::http::HeaderMap,
+    axum::Json(r): axum::Json<SigninPut>,
+) -> Result<axum::Json<SecretPutResult>, (axum::http::StatusCode, String)> {
+    let via = crate::signin::guard(&app, &headers).await?;
+    let fleet = app.authz.fleet(&app.db).await.map_err(|e| (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let Some(tenant) = fleet.tenant(&r.tenant) else {
+        return Err((axum::http::StatusCode::NOT_FOUND, format!("no tenant {}", r.tenant)));
+    };
+    let Some(handle) = tenant.handles.get(&r.person) else {
+        return Ok(axum::Json(refused(format!("{} isn't a member of this fleet", r.person))));
+    };
+    tracing::info!(%via, person = %handle, target = %r.put.target, name = %r.put.name, "a person puts a secret through the sign-in service");
+    let (tenant, who, by) = (tenant.id.clone(), format!("person:{handle}"), l::person_signer(&r.person));
+    Ok(axum::Json(relay_as(&app, &tenant, &who, &by, Some(VIA_SIGNIN), r.put).await))
+}
+
+/// [`relay`], checked in the policy as `who` (with `why` in the audit log) and handed to the target as from `by` (a
+/// person: their handle, and their ID, which no one else can take later).
+async fn relay_as(app: &Arc<App>, tenant: &str, who: &str, by: &str, why: Option<&str>, r: SecretPut) -> SecretPutResult {
     if !l::secret_name_ok(&r.name) {
         return refused(format!(
             "{:?} isn't a secret name: letters, digits, -, _ and ., starting with a letter or digit, at most 64",
@@ -74,7 +113,7 @@ async fn relay_as(app: &Arc<App>, tenant: &str, who: &str, by: &str, r: SecretPu
         return refused(format!("a sealed copy over {} KiB", SEALED_MAX >> 10));
     }
     let target = format!("secret:{}@{}", r.name, r.target);
-    if let Err(e) = crate::authz::check(app, tenant, who, "put_secret", &target).await {
+    if let Err(e) = crate::authz::check_why(app, tenant, who, "put_secret", &target, why).await {
         return refused(e.message);
     }
     let Some(peer) = app.links.peer(tenant, &r.target).await else { return refused(offline(&r.target)) };
@@ -129,5 +168,30 @@ mod tests {
         let mut stranger = HeaderMap::new();
         stranger.insert("authorization", HeaderValue::from_static("Bearer fld_nonsense"));
         assert!(post_put(State(app.clone()), stranger, axum::Json(put("laptop"))).await.is_err());
+    }
+
+    /// The sign-in service's form puts as the person it names, in her tenant, with the sign-in token alone: a device's
+    /// or no token is refused, and someone who isn't a member gets nothing relayed.
+    #[tokio::test]
+    async fn the_sign_in_services_form_puts_as_its_person_with_its_own_token_only() {
+        let (app, sam, _) = crate::notify::tests::family().await;
+        let token = crate::signin::token_add(&app.db, "signin").await.unwrap();
+        let mut signin = HeaderMap::new();
+        signin.insert("authorization", HeaderValue::from_str(&format!("Bearer {token}")).unwrap());
+        let body = |person: &str, target: &str| {
+            axum::Json(SigninPut { tenant: crate::db::DEFAULT_TENANT.into(), person: person.into(), put: put(target) })
+        };
+        let own = post_signin_put(State(app.clone()), signin.clone(), body(&sam, "laptop")).await.unwrap().0;
+        assert!(!own.ok && own.error.as_deref() == Some(offline("laptop").as_str()), "{own:?}");
+        let theirs = post_signin_put(State(app.clone()), signin.clone(), body(&sam, "kitchen")).await.unwrap().0;
+        assert!(!theirs.ok && !theirs.error.unwrap().contains("offline"));
+        let stranger = post_signin_put(State(app.clone()), signin.clone(), body("p_nobody", "laptop")).await.unwrap().0;
+        assert!(stranger.error.unwrap().contains("isn't a member"));
+        // A device's token, or none: refused before anything is looked at.
+        let (_, device) = crate::devices::add(&app.db, crate::db::DEFAULT_TENANT, &sam, "Sam's phone", None, "test").await.unwrap();
+        let mut phone = HeaderMap::new();
+        phone.insert("authorization", HeaderValue::from_str(&format!("Bearer {device}")).unwrap());
+        assert_eq!(post_signin_put(State(app.clone()), phone, body(&sam, "laptop")).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
+        assert_eq!(post_signin_put(State(app.clone()), HeaderMap::new(), body(&sam, "laptop")).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
     }
 }

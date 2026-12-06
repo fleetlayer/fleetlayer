@@ -3779,3 +3779,19 @@ docs. Rough edges still open are stories on the Fleetlayer board.
   offsets), which is written down as what it still sees.
 - **Where it lives now:** docs/envelopes.md (Sealed transcripts), crates/fleetlayer-node/src/sealed_transcripts.rs.
   The guide: end-to-end sealing through a relay you don't run, and the metadata it still sees.
+
+## Signing something other than a sign-in with a passkey, and checking it somewhere else
+
+- **What it is:** you want a person's passkey to approve one specific thing (a secret going to a machine) and a third
+  party (the machine) to check that approval itself, not the website that showed the prompt. WebAuthn only signs a
+  challenge, and the passkey's prompt names only the site, never what's being approved.
+- **How it was solved:** make the challenge the SHA-256 of a domain string and the exact bytes being approved, so the
+  assertion can't stand for a sign-in or anything else. The checker fetches the passkey's public key from the site that
+  registered it (by the SHA-256 of the credential ID) and checks the assertion the way a relying party does, by
+  parsing the client data as JSON: `type` exactly `webauthn.get`, the challenge an exact base64url match, the origin
+  exactly the site's, `crossOrigin` false and no `topOrigin`; the authenticator data's relying party hash, user present
+  and verified; then the signature over the authenticator data and the client data's hash (ES256 as ASN.1 DER, EdDSA,
+  RS256). Ignore the signature counter: synced passkeys send 0. Gotcha in tests: webauthn-authenticator-rs's software
+  passkey writes the origin with a trailing `/`, which a browser never does.
+- **Where it lives now:** crates/fleetlayer-node/src/secret_put_passkey.rs, plugins/signin/src/workload/puts.rs,
+  docs/credentials.md. The guide: approving a specific action with a passkey, checked by someone other than the site.

@@ -26,4 +26,4 @@
 2050 plugins/leases/src/runner.rs
 3500 plugins/machines/src/engine.rs
 4200 plugins/pages/src/web.rs
-3720 plugins/signin/src/tests.rs
+3730 plugins/signin/src/tests.rs

@@ -34,6 +34,7 @@ use crate::web::{App, Mark, bad, esc, page, page_with, random};
 
 pub mod devices;
 pub mod owners;
+pub mod puts;
 
 /// A pending enrolment waits this long for a person.
 const ENROL_MS: i64 = 15 * 60_000;
@@ -148,6 +149,8 @@ pub struct Workload {
     enrolments: Mutex<Windows>,
     /// When the last sealing-key bindings came, overall and per source address.
     bindings_posted: Mutex<Windows>,
+    /// When nodes last asked for a passkey's key (`puts::passkey_key`), overall and per source address.
+    passkeys_asked: Mutex<Windows>,
     /// Approver devices' public keys, pinned when their person confirmed the fingerprints with their passkey here
     /// (`/stepup`), by the key's ID: what an approval's device signature is checked with, never the control plane's
     /// copy.
@@ -289,6 +292,7 @@ impl Workload {
             nonces: Mutex::new(HashMap::new()),
             enrolments: Mutex::new(Default::default()),
             bindings_posted: Mutex::new(Default::default()),
+            passkeys_asked: Mutex::new(Default::default()),
         })
     }
 

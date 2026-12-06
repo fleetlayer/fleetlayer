@@ -563,6 +563,19 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
   again after she removes or replaces that phone, it's refused. The app is sent back to `ai.fleetlayer.mobile://seal-key?status=added` (or `cancelled`); another app's
   scheme goes in `workload: device_callbacks: [<scheme>]`, which takes the place of the default. Kept in
   `workload/devices.json`.
+- **The put form** (sc-10117), `/account/secrets` (the dashboard's Machines page links to it): a person puts a
+  secret on one of her machines from a browser, signed in with this service's passkey. It lists the machines she owns
+  (or the one `?node=` names) whose sealing-key binding is kept here, seals the put in the browser to those keys with
+  typage (`/account/secrets/age.js`, built from `plugins/signin/age/` and pinned in the page by its hash; the page's
+  scripts and requests stay on this site), and asks her passkey to sign it through WebAuthn.
+  `POST /account/secrets/put` relays the sealed copy, from this site's page only, to the control plane's
+  `/v1/signin/secrets/put` with this service's token. Nodes check the assertion with
+  `GET /workload/passkeys/<tenant>/<id>`: a passkey's public key (`{passkey, tenant, person, rpId, alg, key, e}`,
+  ES256, EdDSA or RS256), served only for a passkey that counts here (its person's alone, not held) of a member of
+  that tenant, as the control plane says at that moment; anything else is the same 404, and a 503 while the control
+  plane can't be asked; 60 a minute from one address. A form for a machine that isn't hers (a `?node=` link) says
+  whose it is, and the page reports a put done only when the machine's receipt checks out in the browser. Whoever serves the form could read what's typed into it: this service, trusted already as the
+  keeper of every passkey ([credentials](../credentials.md)).
 - `/workload/nodes`: the trusted node keys in an admin's fleets, each with a button to stop trusting it
   (`workload_key_revoked`).
 - **Who may.** Confirming a key, stopping trusting one, and approving an ask-each-time read need someone on this

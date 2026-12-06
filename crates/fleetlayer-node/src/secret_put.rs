@@ -186,7 +186,7 @@ pub async fn put(node: &Arc<Node>, p: Value) -> Result<Value, RpcError> {
     };
     let body = zeroize::Zeroizing::new(serde_json::to_string(&plain).map_err(|e| RpcError::internal(e.to_string()))?);
     drop(plain);
-    let signed = SignedPut { sig: key.sign_secret_put(body.as_bytes()), body: body.to_string(), device: None };
+    let signed = SignedPut { sig: key.sign_secret_put(body.as_bytes()), body: body.to_string(), device: None, passkey: None };
     let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&signed).map_err(|e| RpcError::internal(e.to_string()))?);
     drop(signed);
     let sealed = crate::sync::seal_planned(&target, &plan, &bytes).map_err(|e| RpcError::refused(e.to_string()))?;
@@ -371,9 +371,11 @@ async fn receive(node: &Arc<Node>, d: &SecretDeliver) -> Result<SecretPutResult,
     let me = my_names(node).await;
     // A first look before anything is fetched; checked again under the lock against what's held then.
     check_plain(&plain, d, &me, now, None)?;
-    match &signed.device {
-        Some(device) => device_check(node, device, &plain, &signed).await?,
-        None => {
+    match (&signed.device, &signed.passkey) {
+        (Some(_), Some(_)) => return Err("a put is signed by a device or a passkey, not both".into()),
+        (Some(device), None) => device_check(node, device, &plain, &signed).await?,
+        (None, Some(pk)) => passkey::passkey_check(node, pk, &plain, &signed).await?,
+        (None, None) => {
             if plain.signer.contains(':') {
                 return Err("a node's signature can't put a secret as a person".into());
             }
@@ -704,6 +706,9 @@ async fn tell(node: &Node, session: &str, text: &str) -> bool {
     }
 }
 
+#[path = "secret_put_passkey.rs"]
+mod passkey;
+
 #[cfg(test)]
 #[path = "secret_put_e2e_tests.rs"]
 mod e2e_tests;
@@ -731,7 +736,7 @@ mod tests {
         let sign = |k: &EcdsaKeyPair, msg: &[u8]| {
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(k.sign(&rng, msg).unwrap().as_ref())
         };
-        let signed = |sig: String, body: &str| SignedPut { body: body.into(), sig, device: Some(device.clone()) };
+        let signed = |sig: String, body: &str| SignedPut { body: body.into(), sig, device: Some(device.clone()), passkey: None };
         let good = signed(sign(&phone, &l::device_put_message(body.as_bytes())), body);
         assert_eq!(check_device(&device, &pin, "t_home", &good), Ok(()));
         // Another fleet, another person's key, another key, a tampered body, a signature without the device domain.

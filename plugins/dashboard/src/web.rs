@@ -382,6 +382,13 @@ impl App {
         Some(format!("{issuer}/stepup?tenant={}&approval={}&return={}", e(&person.tenant), e(id), e(&back)))
     }
 
+    /// The sign-in service's form for putting a secret on one of the viewer's machines (sc-10117), for a person.
+    fn put_secret_url(&self, v: &Viewer) -> Option<String> {
+        let (issuer, person) = (self.issuer.as_deref()?, v.person.as_ref()?);
+        let e = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+        Some(format!("{issuer}/account/secrets?tenant={}", e(&person.tenant)))
+    }
+
     /// Cookies are Secure unless the site is plain HTTP on loopback.
     pub(crate) fn secure_cookies(&self) -> bool {
         !self.base_url.as_deref().is_some_and(|b| b.starts_with("http://"))
@@ -987,7 +994,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     let c = Ctx { can_act: powers.act, csrf: &v.csrf, now: views::now_ms(), stepup: &stepup, here: path };
     let mut main = match which {
         Page::Overview => views::overview(&snap, &c),
-        Page::Machines => views::machines(&snap, &c),
+        Page::Machines => views::machines_with(&snap, &c, app.put_secret_url(&v).as_deref()),
         Page::Capacity => crate::capacity::page(&snap, &c),
         Page::Leases => crate::leases::page(&snap, &c, q.kind.as_deref()),
         Page::Usage => crate::usage::page(&snap, &c, q.tag.as_deref()),
@@ -3829,6 +3836,14 @@ mod tests {
         h.insert(header::COOKIE, cookie.parse().unwrap());
         let csrf = app.auth.viewer(&h).await.unwrap().csrf;
         (app, cookie, csrf, seen)
+    }
+
+    /// A person signed in through the sign-in service sees the link to its put form on Machines, for her tenant.
+    #[tokio::test]
+    async fn machines_link_a_person_to_the_put_form_at_her_sign_in_service() {
+        let (app, sam, _, _) = signed_in_person("delegate").await;
+        let page = get_page(&app, "/machines", &sam).await;
+        assert!(page.contains(r#"href="https://signin.example/account/secrets?tenant=home""#), "{page}");
     }
 
     async fn post_form(app: &Arc<App>, path: &str, cookie: &str, body: String) -> Response {

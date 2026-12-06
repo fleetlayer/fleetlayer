@@ -69,3 +69,23 @@ fn a_file_sealed_here_opens_with_go_age() {
     dec.decrypt(std::iter::once(&go_identity() as &dyn age::Identity)).unwrap().read_to_string(&mut plain).unwrap();
     assert_eq!(plain, "fleetlayer interop: sealed by Rust age 0.13.0");
 }
+
+/// The sign-in service's put form seals in the browser with typage (plugins/signin/web/age.js), as a node's
+/// `seal_nested` does: the post-quantum recipient inside, the X25519 one outside, armoured. A file it sealed opens here
+/// with age, layer by layer.
+#[test]
+fn a_file_the_put_form_sealed_in_a_browser_opens_here() {
+    let keys = fixture("browser-test.key");
+    let line = |p: &str| keys.lines().find_map(|l| l.strip_prefix(p)).unwrap().to_string();
+    #[allow(deprecated, reason = "age's classic X25519 keys: the outer layer of the hybrid seal is the node's classic key")]
+    let x25519: age::x25519::Identity = format!("AGE-SECRET-KEY-1{}", line("x25519 ")).parse().unwrap();
+    let pq: age::pq::Identity = format!("AGE-SECRET-KEY-PQ-1{}", line("pq ")).parse().unwrap();
+    let text = fixture("browser-sealed.age");
+    let dec = age::Decryptor::new(age::armor::ArmoredReader::new(text.as_bytes())).unwrap();
+    let mut inner = vec![];
+    dec.decrypt(std::iter::once(&x25519 as &dyn age::Identity)).unwrap().read_to_end(&mut inner).unwrap();
+    let dec = age::Decryptor::new(&inner[..]).unwrap();
+    let mut plain = String::new();
+    dec.decrypt(std::iter::once(&pq as &dyn age::Identity)).unwrap().read_to_string(&mut plain).unwrap();
+    assert_eq!(plain, r#"{"body":"sealed in a browser"}"#);
+}

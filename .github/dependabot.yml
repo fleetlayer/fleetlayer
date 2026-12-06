@@ -48,7 +48,7 @@ updates:
     groups:
       actions: { patterns: ["*"] }
   - package-ecosystem: npm
-    directories: ["/site", "/plugins/pages/editor"]
+    directories: ["/site", "/plugins/pages/editor", "/plugins/signin/age"]
     schedule: { interval: weekly }
     cooldown: { default-days: 7 }
     open-pull-requests-limit: 3

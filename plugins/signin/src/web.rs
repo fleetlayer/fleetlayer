@@ -526,6 +526,10 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .route("/account/devices", get(crate::workload::devices::page_get))
         .route("/account/devices/add", get(crate::workload::devices::add_page).post(crate::workload::devices::add))
         .route("/account/devices/remove", post(crate::workload::devices::remove))
+        .route("/account/secrets", get(crate::workload::puts::page_get))
+        .route("/account/secrets/age.js", get(crate::workload::puts::age_js))
+        .route("/account/secrets/put", post(crate::workload::puts::post))
+        .route("/workload/passkeys/{tenant}/{id}", get(crate::workload::puts::passkey_key))
         .route("/workload/owners", get(crate::workload::owners::page_get).post(crate::workload::owners::post))
         .route("/workload/nodes", get(crate::workload::nodes_page))
         .route("/workload/revoke", post(crate::workload::revoke))
@@ -1820,7 +1824,14 @@ impl Mark {
 /// An icon for a passkey button.
 pub(crate) const KEY_ICON: &str = "<svg class=\"i\" viewBox=\"0 0 24 24\"><circle cx=\"8\" cy=\"15\" r=\"4\"/><path d=\"M11 12l8-8M16 7l2 2M14 9l2 2\"/></svg>";
 
+/// Every page's content security policy: its own inline scripts and styles, its fonts, requests to itself only.
+const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'";
+
 fn document(status: StatusCode, title: &str, body_class: &str, inner: &str) -> Response {
+    document_csp(status, title, body_class, inner, CSP)
+}
+
+fn document_csp(status: StatusCode, title: &str, body_class: &str, inner: &str, csp: &'static str) -> Response {
     let html = format!(
         "<!doctype html><html lang=\"en\"><head>{head}<meta name=\"robots\" content=\"noindex\">\
          <title>{title} · Fleetlayer</title><style>{CSS}</style></head><body class=\"{body_class}\">{inner}</body></html>",
@@ -1833,7 +1844,7 @@ fn document(status: StatusCode, title: &str, body_class: &str, inner: &str) -> R
     h.insert("x-frame-options", HeaderValue::from_static("DENY"));
     h.insert(
         "content-security-policy",
-        HeaderValue::from_static("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'"),
+        HeaderValue::from_static(csp),
     );
     resp
 }
@@ -1851,6 +1862,19 @@ pub(crate) fn page_with(status: StatusCode, mark: Option<Mark>, title: &str, bod
         esc(title)
     );
     document(status, title, "login-body", &inner)
+}
+
+/// [`page_with`], also allowing scripts this service serves itself (the put form's sealing, pinned by its hash in the
+/// page).
+pub(crate) fn page_with_own_scripts(status: StatusCode, mark: Option<Mark>, title: &str, body: &str) -> Response {
+    const OWN: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'";
+    let inner = format!(
+        "<main class=\"login\"><a class=\"login-brand\" href=\"/\">{MARK}<span class=\"brand-name\">Fleetlayer</span></a>\
+         <section class=\"login-card\">{}<h1>{}</h1>{body}</section></main>",
+        mark.map(Mark::html).unwrap_or(""),
+        esc(title)
+    );
+    document_csp(status, title, "login-body", &inner, OWN)
 }
 
 /// Fleetlayer's shared look, then what only sign-in shows.

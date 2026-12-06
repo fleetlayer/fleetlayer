@@ -770,7 +770,9 @@ fn event_row(e: &Event, now: i64, compact: bool) -> String {
 
 // ------------------------------------------------------------------ machines
 
-pub fn machines(s: &Snapshot, c: &Ctx) -> String {
+/// The Machines page, with a link to the sign-in service's form for putting a secret on one of the viewer's machines
+/// (`put`), when there's a sign-in service.
+pub fn machines_with(s: &Snapshot, c: &Ctx, put: Option<&str>) -> String {
     let mut o = errors(s);
     let ms = s.machines();
     o.push_str(&page_head(
@@ -789,6 +791,13 @@ pub fn machines(s: &Snapshot, c: &Ctx) -> String {
             if n == 1 { "1 node has".to_string() } else { format!("{n} nodes have") },
             esc(&s.ownerless.join(", ")),
             if n == 1 { "it" } else { "them" }
+        );
+    }
+    if let Some(put) = put {
+        let _ = write!(
+            o,
+            r#"<p class="hint"><a href="{}">Put a secret on one of your machines</a>: sealed in your browser to the machine's own keys and signed with your passkey, on your sign-in page.</p>"#,
+            esc(put)
         );
     }
     o.push_str(&machine_list(s, &ms, c.now, true));
@@ -1769,7 +1778,7 @@ mod tests {
         assert!(o.contains(r#"action="/_/approvals/ap_7d21""#));
         assert!(o.contains("old-mini") && o.contains("is offline"));
         for page in [
-            machines(&s, &c),
+            machines_with(&s, &c, None),
             sessions(&s, &c, Default::default()),
             sessions(&s, &c, SessionsFilter { node: Some("build"), ..Default::default() }),
             events(&s, &c),

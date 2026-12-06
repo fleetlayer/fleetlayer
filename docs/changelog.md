@@ -50,6 +50,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Put a secret from any browser, signed with your passkey (sc-10117).** The dashboard's Machines page links to a
+  form on your sign-in service that seals a secret in the browser to one of your machines' own keys and signs it with
+  your passkey; the machine checks the passkey's assertion itself against the key the sign-in service serves, and the
+  control plane passes on ciphertext only ([credentials](credentials.md)). Needs the machine enrolled for workload
+  identity, and the control plane, the sign-in service and the machine all on this release.
 - **The phone offers Send anyway for a message it already counted as sent (sc-10460).** When Claude Code puts one of
   your messages back in its input box after the phone saw it go through, or a message you sent from another device is
   held there, the session's chat shows it above the box with Send anyway and Clear, rather than only a Clear for

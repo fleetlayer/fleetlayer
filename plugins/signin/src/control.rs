@@ -218,6 +218,15 @@ impl Control {
         Ok(Some(serde_json::from_str(&text)?))
     }
 
+    /// Relay a put from the put form (`workload::puts`) for `person` in `tenant`: the control plane's answer, which is
+    /// the machine's ([`fleetlayer_protocol::link::SecretPutResult`]). Never tried again after it was sent: the machine
+    /// would refuse the same put twice anyway.
+    pub async fn secret_put(&self, tenant: &str, person: &str, put: &fleetlayer_protocol::link::SecretPut) -> anyhow::Result<Value> {
+        self.post("/v1/signin/secrets/put", json!({"tenant": tenant, "person": person, "put": put}))
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("the control plane doesn't take puts from the sign-in service yet: upgrade it"))
+    }
+
     pub async fn person(&self, id: &str) -> anyhow::Result<Option<Person>> {
         match self.post("/v1/signin/person", json!({"person": id})).await? {
             Some(v) => {

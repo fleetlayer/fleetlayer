@@ -66,7 +66,7 @@ fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
 }
 
 /// Only a sign-in token passes. Returns its name, which audit entries record as `signin:<name>`.
-async fn guard(app: &App, headers: &HeaderMap) -> Result<String, (StatusCode, String)> {
+pub(crate) async fn guard(app: &App, headers: &HeaderMap) -> Result<String, (StatusCode, String)> {
     let token = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
