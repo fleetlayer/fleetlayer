@@ -483,18 +483,21 @@ fn name_of(session: &Value) -> &str {
 
 /// The fleet as one person may see it: the sessions and nodes the policy lets them read, each session with their
 /// `mark`. A session's parent, and the other end of a handoff, are named only when they may read those too.
-pub async fn fleet_for(app: &App, device: &Device) -> anyhow::Result<Value> {
+pub async fn fleet_for(app: &App, device: &Device, reader: Option<&str>) -> anyhow::Result<Value> {
     let marks = marks(&app.db, DEFAULT_TENANT, &device.person).await?;
     let mut fleet = fleet_as(app, &device.who(), Some(&marks)).await?;
     // What reaches them from each session, all their notification settings applied (`notify.rs`).
     let notify = crate::notify::Settings::of(&app.db, DEFAULT_TENANT, &device.person).await?;
-    // Sealed directory entries are for nodes, which open them (sc-9581, 2b): a device can't yet, and each is a
-    // kilobyte or more per reader.
+    // A sealed directory entry (sc-9581, 2b) goes to a device only when the device named its sealing key and the entry
+    // is sealed to it (sc-10403): each is a kilobyte or more per reader, and one it can't open is no use to it. Which
+    // key a device names only trims what it's sent: it can open none it isn't sealed to.
     for s in fleet.get_mut("sessions").and_then(Value::as_array_mut).into_iter().flatten() {
         let (node, id) = (s["node"].as_str().unwrap_or_default(), s["sessionId"].as_str().unwrap_or_default());
         let e = notify.effective(node, id, s["mark"]["muted"] == json!(true));
         if let Some(o) = s.as_object_mut() {
-            o.remove("directory");
+            if !reader.is_some_and(|r| sealed_to(o.get("directory"), r)) {
+                o.remove("directory");
+            }
             o.insert("notify".into(), e.json());
         }
     }
@@ -505,6 +508,11 @@ pub async fn fleet_for(app: &App, device: &Device) -> anyhow::Result<Value> {
         fleet["viewRev"] = json!(rev);
     }
     Ok(fleet)
+}
+
+/// Whether a sealed envelope names `kid` among its readers.
+fn sealed_to(entry: Option<&Value>, kid: &str) -> bool {
+    entry.and_then(|e| e["to"].as_array()).is_some_and(|to| to.iter().any(|k| k.as_str() == Some(kid)))
 }
 
 /// The fleet as `who` (`person:<handle>`) may read it: what a device of theirs gets without their marks and view, and
@@ -628,7 +636,7 @@ pub async fn fleet_when_changed(
             signed_in().await?;
         }
         changed.borrow_and_update();
-        let mut fleet = fleet_for(app, device).await.map_err(crate::api::internal)?;
+        let mut fleet = fleet_for(app, device, q.reader.as_deref()).await.map_err(crate::api::internal)?;
         let etag = fleet_etag(&fleet);
         if q.unless.as_deref() != Some(etag.as_str()) {
             fleet["etag"] = json!(etag);
@@ -1338,6 +1346,29 @@ mod tests {
             .person
     }
 
+    /// A device gets a session's sealed directory entry only when it names its sealing key and the entry is sealed to
+    /// that key (sc-10403); without a key, none.
+    #[tokio::test]
+    async fn a_device_gets_the_directory_entries_sealed_to_it() {
+        let (app, sam, _) = crate::notify::tests::family().await;
+        let live = |id: &str, to: &str| {
+            json!({"sessionId": id, "meta": {"running": true}, "ended": null,
+                   "directory": {"v": 1, "kind": "session.directory", "to": [to], "sealed": "x"}})
+        };
+        db::replace_sessions(&app.db, DEFAULT_TENANT, "laptop", &[live("s1", "SAMSPHONEKID0000"), live("s2", "SOMEONEELSE00000")])
+            .await
+            .unwrap();
+        let (_, token) = add(&app.db, DEFAULT_TENANT, &sam, "Sam's phone", None, "test").await.unwrap();
+        let device = of(&app, &bearer(&token)).await.unwrap().unwrap();
+        let with = |fleet: &Value| -> Vec<String> {
+            let list = fleet["sessions"].as_array().unwrap().iter();
+            list.filter(|s| s.get("directory").is_some()).map(|s| s["sessionId"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!(with(&fleet_for(&app, &device, Some("SAMSPHONEKID0000")).await.unwrap()), ["s1"]);
+        assert!(with(&fleet_for(&app, &device, None).await.unwrap()).is_empty());
+        assert!(with(&fleet_for(&app, &device, Some("UNKNOWN000000000")).await.unwrap()).is_empty());
+    }
+
     /// Signing out everywhere at the sign-in service removes every device the person had by then, and only theirs;
     /// one added afterwards (they signed in again) stays, and only the sign-in service's token may ask (sc-9587).
     #[tokio::test]
@@ -1542,7 +1573,7 @@ mod tests {
         let fleet = |unless: Option<String>, wait: u64| {
             let (app, token) = (app.clone(), token.clone());
             async move {
-                let q = crate::api::FleetQuery { unless, wait: Some(wait) };
+                let q = crate::api::FleetQuery { unless, wait: Some(wait), reader: None };
                 crate::api::get_fleet(State(app), bearer(&token), Query(q)).await.unwrap().0
             }
         };

@@ -741,7 +741,9 @@ enrolled with its token) are removed with it, however it goes. With it:
   doesn't count). `?unless=<etag>&wait=<seconds>` (at most 60) holds the request until the person's fleet differs
   from the one that etag named and answers with the new one, or with `{unchanged: true, etag}` when the wait ends:
   how an open app follows the fleet without asking again and again. A change to something they may not read never
-  answers them.
+  answers them. `?reader=<kid>` names the device's sealing key (its key ID, as an envelope's `to` lists it): a
+  session's sealed directory entry (`directory`, [sealed session names](envelopes.md#sealed-session-names)) comes only
+  when it's sealed to that key, and without `reader` none does (sc-10403).
 - `GET /v1/readings` → readings from nodes they may read.
 - `POST /v1/sessions/say` and `POST /v1/sessions/resume`, as below, with no `Fleetlayer-Person` (a header naming
   someone else is ignored); what's said arrives exactly as written. A say can

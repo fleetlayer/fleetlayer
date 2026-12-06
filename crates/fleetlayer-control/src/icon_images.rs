@@ -266,7 +266,7 @@ async fn serve(app: &App, headers: &HeaderMap, hash: &str) -> Result<Vec<u8>, (S
         return Err(gone());
     }
     let fleet = match crate::devices::of(app, headers).await? {
-        Some(device) => crate::devices::fleet_for(app, &device)
+        Some(device) => crate::devices::fleet_for(app, &device, None)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
         None => crate::devices::fleet_of(app, headers).await?,

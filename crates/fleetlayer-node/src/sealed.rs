@@ -409,14 +409,12 @@ fn note_left_out(mine: &Owner, left: &[(String, String)]) {
     }
 }
 
-async fn seal_now(node: &Node, r: &SummaryRecord) -> Result<SummaryRecord, String> {
-    let signer = node.audit.envelope_signer().ok_or("this node has no sign key")?;
+/// Who reads this node's summaries and session names (its sealed directory, sc-10403), in key ID order, one per key:
+/// itself, the anchored nodes with its owner ([`same_owner`]), the plane's admin devices only on a machine the plane
+/// says is the admins', and its owner's own devices when a person owns it.
+pub(crate) async fn readers(node: &Node) -> Result<Vec<Reader>, String> {
     let mut readers = vec![Reader::trusted(&node.pq_public_key)?];
-    for (_, pin) in same_owner(node).await {
-        if let Some(pq) = &pin.pq {
-            readers.push(Reader::trusted(pq)?);
-        }
-    }
+    readers.extend(same_owner(node).await.into_iter().filter_map(|(_, pin)| Reader::trusted(&pin.pq?).ok()));
     // The plane's admin devices, bound to the root this node's user pinned (sc-9683), only on a machine the plane says
     // is the admins' (one person, or owned by an admin, the tenant or nobody): a member's sessions stay hers. A plane
     // that doesn't say (`adminDevices` missing) gets none.
@@ -425,9 +423,20 @@ async fn seal_now(node: &Node, r: &SummaryRecord) -> Result<SummaryRecord, Strin
     }
     // Its owner's own devices, when a person owns it, as she recorded them at the sign-in service (sc-10321).
     readers.extend(crate::person_devices::readers(node).await);
-    // One reader per key: an admin's phone can be both an admin device and her own.
-    let mut seen = std::collections::HashSet::new();
-    readers.retain(|r| seen.insert(r.kid().to_string()));
+    Ok(one_per_key(readers))
+}
+
+/// One reader per key (an admin's phone can be both an admin device and her own), in key ID order, so the same readers
+/// read in any order are the same list.
+fn one_per_key(mut readers: Vec<Reader>) -> Vec<Reader> {
+    readers.sort_by(|a, b| a.kid().cmp(b.kid()));
+    readers.dedup_by(|a, b| a.kid() == b.kid());
+    readers
+}
+
+async fn seal_now(node: &Node, r: &SummaryRecord) -> Result<SummaryRecord, String> {
+    let readers = readers(node).await?;
+    let signer = node.audit.envelope_signer().ok_or("this node has no sign key")?;
     seal_record(&signer, &node.name, r, &readers)
 }
 

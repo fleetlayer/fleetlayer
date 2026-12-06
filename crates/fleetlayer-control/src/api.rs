@@ -518,6 +518,10 @@ pub struct FleetQuery {
     /// Seconds to wait for a change, at most [`MAX_EVENTS_WAIT_S`].
     #[serde(default)]
     pub wait: Option<u64>,
+    /// From a device: its sealing key's ID, so the sealed directory entries it's a reader of come with its fleet
+    /// (sc-10403). Without it, none do.
+    #[serde(default)]
+    pub reader: Option<String>,
 }
 
 pub async fn get_fleet(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<FleetQuery>) -> ApiResult {

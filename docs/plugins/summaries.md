@@ -101,8 +101,9 @@ removed phone) is never taken again. A removed device stops getting new summarie
 while the sign-in service can't be reached (the last answer serves that long); a refusal from it means no devices at
 once. A sign-in service restored from a backup with an older version is refused until `person-devices-seen.json` in the
 node's state folder is deleted. A machine owned by a team, the organisation or nobody seals to no one's own devices (the
-admins' devices follow `adminDevices`, above), and neither does one whose owner isn't confirmed. Session names don't
-follow yet: on her phone they stay unreadable until the sealed directory does the same. She records a device on the sign-in
+admins' devices follow `adminDevices`, above), and neither does one whose owner isn't confirmed. Session names follow
+the same readers ([sealed session names](../envelopes.md#sealed-session-names)), so her phone shows her own sessions'
+names too. She records a device on the sign-in
 service's `/account/devices/add`, which the phone app opens by itself once its approver key counts (and from Settings,
 Approve from this phone, later), and lists or removes them on `/account/devices`.
 

@@ -224,8 +224,11 @@ work is still known by its session ID.
   clear, and handing off a session on another node names it in the prompt.
 
 Each node also puts its sessions' names (tab, title, folder and workspace) in its session reports as a **sealed
-directory entry** (kind `session.directory`, subject `<node> <session id>`), sealed to itself and the nodes it anchored
-(only those with its owner, once there are several), as summaries are, and sends none of them in the clear, nor the fields that can carry a name or a folder (the session
+directory entry** (kind `session.directory`, subject `<node> <session id>`), sealed to the same readers as its
+summaries: itself, the nodes it anchored (only those with its owner, once there are several), its owner's own devices
+when a person owns it (once she has added them at the sign-in service's `/account/devices`; until then her phone
+shows those sessions by their IDs), and the admins' devices on a machine the plane says is the admins'
+([summaries](plugins/summaries.md#sealed-summaries)), and sends none of them in the clear, nor the fields that can carry a name or a folder (the session
 manager's open link and resume command). The plane passes the entry on unread; a node opens it in the fleet it lists
 (`fleetlayer fleet`, the MCP `fleet` tool, and plugins such as the dashboard through it), believing an entry only from
 the node it names and never an older one after a newer (remembered until that node restarts).
@@ -237,7 +240,9 @@ the node it names and never an older one after a newer (remembered until that no
   opens entries itself once it's a reader (sc-10459), with a node's checks: the sender is the node the session is on,
   by the key the sign-in service vouches for (as for [sealed transcripts](#sealed-transcripts)), the subject that node
   and session, never an older entry after a newer (for the app's run), and no clear name for a session of a node that
-  sent it an entry. Nodes don't seal entries to the owner's phones yet, nor does the plane pass them on to devices, so until both do the phone shows IDs too.
+  sent it an entry. The plane passes an entry on to a device only when the device names its sealing key
+  (`GET /v1/fleet?reader=<kid>`) and the entry is sealed to it; a device that names none, or isn't a reader of that
+  machine's names (another person's machine), shows its sessions by their IDs.
 - **Also left out:** the project a session is grouped under (sealed in its entry), and who last spoke to it (its
   turn's and its refused messages' senders). A node learns that the plane seals names from its welcome, so even its
   first report goes without them. Subscriptions, watches and event reads a session sets on itself, and the starts a

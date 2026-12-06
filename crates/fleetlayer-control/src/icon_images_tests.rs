@@ -84,7 +84,7 @@ async fn icons_are_served_only_to_people_who_see_them() {
     let (_, token) = crate::devices::add(&app.db, T, &sam, "Sam's phone", None, "test").await.unwrap();
     let mut h = HeaderMap::new();
     h.insert("authorization", HeaderValue::from_str(&format!("Bearer {token}")).unwrap());
-    let fleet = crate::devices::fleet_for(&app, &crate::devices::of(&app, &h).await.unwrap().unwrap()).await.unwrap();
+    let fleet = crate::devices::fleet_for(&app, &crate::devices::of(&app, &h).await.unwrap().unwrap(), None).await.unwrap();
     assert!(fleet.to_string().contains(&format!("{PREFIX}{shown}")));
     assert!(!fleet.to_string().contains("tracker.example"), "the source never reaches a viewer");
     assert_eq!(serve(&app, &h, &shown).await.unwrap(), png(8, 8));

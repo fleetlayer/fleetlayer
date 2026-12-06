@@ -1,7 +1,8 @@
 //! The sealed directory (sc-9581, step 2b; docs/envelopes.md): with session names sealed, a node puts each session's
 //! names (its tab, title and folder) in its session reports as an envelope (kind `session.directory`, subject
-//! `<node> <session id>`) sealed to the same readers as summaries ([`crate::sealed`]): itself and the nodes it anchored
-//! that have its owner. A reader's node opens them in the fleet it lists (`fleetlayer fleet`, the MCP `fleet` tool, the apps through it).
+//! `<node> <session id>`) sealed to the same readers as summaries ([`crate::sealed::readers`]): itself, the nodes it
+//! anchored that have its owner, its owner's own devices when a person owns it, and the admins' devices on the admins'
+//! machines (sc-10403). A reader's node opens them in the fleet it lists (`fleetlayer fleet`, the MCP `fleet` tool, the apps through it).
 //! The control plane passes them on unread. The clear fields aren't sent while names are sealed (step 2b-ii C3), nor
 //! the ones that can carry a name or a folder (`openUrl`, `resumeCommand`); a reader whose own node seals names shows
 //! no name for a session whose entry doesn't open, never one the plane put in the clear.
@@ -113,17 +114,14 @@ pub async fn add_entries(node: &Node, sessions: &mut [Value]) {
     }
 }
 
-async fn seal_entries(node: &Node, sessions: &mut [Value]) {
+pub(crate) async fn seal_entries(node: &Node, sessions: &mut [Value]) {
     let Some(signer) = node.audit.envelope_signer() else { return };
-    let mut keys = vec![node.pq_public_key.clone()];
-    keys.extend(crate::sealed::same_owner(node).await.into_iter().filter_map(|(_, pin)| pin.pq));
-    // In one order whatever order the pins are read in, so the same readers are the same set.
-    keys.sort();
-    keys.dedup();
-    let readers: Vec<Reader> = keys.iter().filter_map(|k| Reader::trusted(k).ok()).collect();
-    if readers.is_empty() {
-        return;
-    }
+    // The same readers as its summaries: its owner's machines and devices, and the admins' devices on theirs.
+    let readers = match crate::sealed::readers(node).await {
+        Ok(r) => r,
+        Err(e) => return tracing::warn!("session names can't be sealed: {e}"),
+    };
+    let keys: Vec<String> = readers.iter().map(|r| r.kid().to_string()).collect();
     let mut cache = SEALED.lock().unwrap_or_else(|e| e.into_inner());
     let cache = cache.get_or_insert_with(HashMap::new);
     if cache.len() > MAX_REMEMBERED {
@@ -145,6 +143,10 @@ async fn seal_entries(node: &Node, sessions: &mut [Value]) {
         let seq = now.max(last.map_or(0, |l| l.seq + 1));
         match seal(&signer, &node.name, &id, &names, &readers, seq) {
             Ok(entry) => {
+                // One post-quantum stanza per reader, about 1.6 KB each: past what a reader opens, nobody would see it.
+                if entry.to_string().len() > MAX_SEALED {
+                    tracing::warn!(session = %id, readers = readers.len(), "a session's sealed names are too large to open");
+                }
                 s["directory"] = entry.clone();
                 cache.insert(id, Last { names, readers: keys.clone(), seq, entry });
             }
@@ -283,7 +285,13 @@ mod tests {
         let mut senders = HashMap::new();
         senders.insert(home.admin().kid.clone(), ("home".to_string(), home.admin().clone()));
         senders.insert(other.admin().kid.clone(), ("other".to_string(), other.admin().clone()));
-        let names = Names { tab: Some("review".into()), title: Some("Fix CI".into()), cwd: Some("/srv/app".into()), workspace: None, project: None };
+        let names = Names {
+            tab: Some("review".into()),
+            title: Some("Fix CI".into()),
+            cwd: Some("/srv/app".into()),
+            workspace: None,
+            project: None,
+        };
         let env = seal(&home, "home", "s1", &names, &readers, 100).unwrap();
         let mut seen = HashMap::new();
         assert_eq!(open_one(&me, &senders, "home", "s1", &env, &mut seen).unwrap(), names);

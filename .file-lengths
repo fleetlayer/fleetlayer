@@ -1,7 +1,7 @@
 # Source files longer than scripts/check-file-length's limit (2,000 lines), each with the most lines it may have.
 # Lower a cap when a file shrinks; raise one only in the commit that needs it, or split the file instead.
 4100 crates/fleetlayer-cli/src/main.rs
-4250 crates/fleetlayer-control/src/api.rs
+4260 crates/fleetlayer-control/src/api.rs
 3200 crates/fleetlayer-control/src/authz.rs
 2850 crates/fleetlayer-control/src/db.rs
 2700 crates/fleetlayer-control/src/devices.rs

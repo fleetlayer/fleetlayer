@@ -79,9 +79,9 @@ team), each machine seals its summaries and session names only to machines with 
 machines, a home server you use included, to you rather than leaving them nobody's: a machine nobody owns is the
 admins', another owner than yours, so once it starts it seals only to other machines nobody owns (and the admins'
 phones), and your laptop stops reading its summaries. Give it an owner, you or a team, rather than turning the rule off.
-Your phone keeps reading your machines' summaries. Theirs will read their own once the app can record its key at the
-sign-in service (coming next); until then their phone shows their summaries as sealed, and session names on it stay
-unreadable for longer.
+Your phone keeps reading your machines' summaries and session names. Theirs reads their own once they record it at the
+sign-in service (the app opens `/account/devices/add` for them once it can approve); until then their phone shows
+their summaries as sealed and their sessions by their IDs.
 
 **Their transcripts are theirs** too, once same-owner sealing is on, which happens by itself as above. A machine owned
 by a person shows its sessions' transcripts, and transcript searches over them, only to that person's own machines and

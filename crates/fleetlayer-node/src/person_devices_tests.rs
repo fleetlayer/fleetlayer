@@ -181,3 +181,54 @@ async fn an_older_set_than_the_one_on_disk_is_refused() {
     let path = crate::sync::state_dir(&node).join("person-devices-seen.json");
     assert_eq!(floor_of(&crate::sync::read_map(&path)["p_dev5"]), Some((3, set(&[&r]))));
 }
+
+/// A node like [`node_at`], with a sign key, so it can seal.
+fn sealing_node(dir: &std::path::Path, name: &str, issuer: &str, seed: u8) -> Arc<Node> {
+    let mut node = node_at(dir, name, issuer);
+    let n = Arc::get_mut(&mut node).unwrap();
+    n.audit = crate::audit::NodeAudit::new(Some(wl::NodeKey::from_seed([seed; 32])), crate::audit::dir(dir), None);
+    node
+}
+
+/// One session's directory entry, as `node` seals it.
+async fn entry(node: &Node, session: &str) -> fleetlayer_plane::envelope::Envelope {
+    let mut s = [json!({"sessionId": session, "title": "Fix CI", "meta": {"tab": "review"}})];
+    crate::sealed_directory::seal_entries(node, &mut s).await;
+    serde_json::from_value(s[0]["directory"].clone()).expect("sealed")
+}
+
+/// Session names follow summaries (sc-10403): two people on one plane, each machine's entries open on its owner's own
+/// devices and never on the other person's; a team's machine seals them to no one's devices.
+#[tokio::test]
+async fn session_names_reach_their_owners_devices_only() {
+    crate::test_watchdog::watch();
+    let (hers, his) = (age::pq::Identity::generate(), age::pq::Identity::generate());
+    let devices = |owner: &str, phone: &age::pq::Identity| {
+        json!({"owner": owner, "version": 1, "devices": [{"recipient": phone.to_public().to_string()}]})
+    };
+    let (her_issuer, _) = sign_in(Some("p_names_masha"), Some(devices("p_names_masha", &hers))).await;
+    let (his_issuer, _) = sign_in(Some("p_names_nathan"), Some(devices("p_names_nathan", &his))).await;
+    let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let her_laptop = sealing_node(d1.path(), "nameslaptop1", &her_issuer, 7);
+    let his_laptop = sealing_node(d2.path(), "nameslaptop2", &his_issuer, 8);
+    let opens = |env: &fleetlayer_plane::envelope::Envelope, who: &age::pq::Identity| {
+        fleetlayer_plane::envelope::peek_subject(env, who).is_ok()
+    };
+
+    let e = entry(&her_laptop, "names-s1").await;
+    assert!(opens(&e, &hers), "her phone reads her session's names");
+    assert!(!opens(&e, &his), "his phone doesn't");
+    assert!(opens(&e, &her_laptop.pq_identity), "her machine still does");
+    let e = entry(&his_laptop, "names-s2").await;
+    assert!(opens(&e, &his) && !opens(&e, &hers));
+    assert_eq!(e.to.len(), 2, "his machine and his phone");
+
+    // A team's machine: the names stay on the machine.
+    let (team_issuer, asked) = sign_in(Some("team:ops"), Some(devices("team:ops", &hers))).await;
+    let d3 = tempfile::tempdir().unwrap();
+    let team = sealing_node(d3.path(), "namesteam1", &team_issuer, 9);
+    let e = entry(&team, "names-s3").await;
+    assert!(!opens(&e, &hers) && !opens(&e, &his));
+    assert_eq!(e.to.len(), 1);
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "no one's devices asked for");
+}

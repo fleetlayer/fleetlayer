@@ -304,7 +304,7 @@ async fn device_canary(app: &Arc<App>) -> Measured {
     let (app2, token) = (app.clone(), token);
     let fleet = move |unless: Option<String>, wait| {
         let (app, headers) = (app2.clone(), bearer(&token));
-        let q = crate::api::FleetQuery { unless, wait };
+        let q = crate::api::FleetQuery { unless, wait, reader: None };
         async move { crate::api::get_fleet(State(app), headers, Query(q)).await.map(|j| j.0) }
     };
     let ids = [id];
