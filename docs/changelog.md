@@ -60,6 +60,7 @@ Most releases need only the installer or a node's own update. These need more, o
   it waited behind it with "Send this first"; it now reads "Its machine didn't answer in time: it may or may not have
   been sent" with Send again, and the messages after it go. Only a message held in the session's input box keeps the
   rest waiting. The share sheet's waiting state is called Queued.
+- **The dashboard names shared tools as tools.** Machines' Shared tools list called each tool "the session “browser” on laptop" and ran its allowed callers together into one garbled name; it now reads "the browser tool on laptop", with each caller in plain words ("every session on workers").
 - **The phone app selects text the usual way, and addresses are links** (sc-10509, sc-10515). A long press on a
   message starts a selection in place with handles and the system's Copy menu, instead of a Copy / Select Text menu
   and a sheet. A question's text can be selected too, and `https://` addresses in messages and questions open with a

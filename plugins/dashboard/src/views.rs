@@ -817,14 +817,20 @@ pub fn machines_with(s: &Snapshot, c: &Ctx, put: Option<&str>) -> String {
                 .map(|w| format!("Not offered now: {w}"))
                 .or_else(|| t.description.clone())
                 .unwrap_or_default();
-            let to = if t.allow.is_empty() { "anyone the policy allows".to_string() } else { t.allow.join(", ") };
+            // Each allowed caller in plain words, one by one ("every session on workers"), never the joined list as
+            // one address; and the tool itself as a tool, not a session.
+            let to = if t.allow.is_empty() {
+                esc("anyone the policy allows")
+            } else {
+                t.allow.iter().map(|a| if a == "*" { esc("anyone") } else { addr(a) }).collect::<Vec<_>>().join(", ")
+            };
             let _ = write!(
                 o,
                 r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">for {}</span></div></div>"#,
                 tile("bolt", if t.online { "" } else { "bad" }),
-                addr(&format!("{}@{}", t.name, t.node)),
+                addr(&format!("tool:{}@{}", t.name, t.node)),
                 esc(&line),
-                addr(&to)
+                to
             );
         }
         o.push_str("</div></section>");
