@@ -173,6 +173,12 @@ Most releases need only the installer or a node's own update. These need more, o
   tenant's own subscribe to those; give a channel an owner (`owners: {"channel:ci": team:eng}`) or a rule to open it
   to others. Channels a team owns are open to its members' agents. `session.status`, `access` and `secrets` stay open
   (their events are filtered per subscriber), and a plane of one person is unchanged.
+- **A pages or app space nobody owns is the admins' once a second person joins** (security, sc-10302, from hosted
+  audit's re-review). A space not named after someone's handle (`personal`, say) counted as nobody's, and nobody's
+  things off a machine reached every agent, so a member's agents could read an admin's `personal` pages. On a plane
+  with more than one person, such a space, and a path of a service that names owners (`owner_paths:`) that names
+  nobody, is now reached only by admins' agents. Give each space its owner with `owners:`. Leases and workloads,
+  which name no owner by design, stay open.
 - **New Session suggests your own machine first** (sc-10256). It suggested the emptiest machine you may start on, so
   a private session could open on the team's machine, where the team reads it, because that machine had more room.
   `GET /v1/sessions/start` now suggests the emptiest of your own machines, else one no team owns, never a team's; a

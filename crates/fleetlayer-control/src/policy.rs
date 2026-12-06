@@ -1206,6 +1206,17 @@ impl Compiled {
             .collect()
     }
 
+    /// Whether `target` is of a kind whose name says its owner: a pages or app space, or a service path whose service
+    /// names owners (`owner_paths:`). One of those that names nobody is someone's all the same (sc-10302).
+    fn names_owners(&self, target: &str) -> bool {
+        target.starts_with("page:")
+            || target.starts_with("app:")
+            || target
+                .strip_prefix("service:")
+                .and_then(|r| r.split_once('/'))
+                .is_some_and(|(service, _)| self.owner_in_path(service))
+    }
+
     /// Whether `service`'s targets name their owner first (`owner_paths:`).
     fn owner_in_path(&self, service: &str) -> bool {
         match &self.file.owner_paths {
@@ -1319,8 +1330,9 @@ impl Compiled {
     ///   source), and a service of the tenant sending as itself: everything, as the tenant's infrastructure. Shared
     ///   agent sessions go on a team's node instead.
     /// - Its owner's own things: always. Things nobody owns: always while one person signs in; once there are more, a
-    ///   channel, and what's on a machine, only for an admin's agent or one on a machine nobody owns (sc-10253,
-    ///   sc-10255, sc-10305; channels filtered per subscriber stay open).
+    ///   channel, what's on a machine, and a page or app space or a service path that names nobody, only for an admin's
+    ///   agent or one on a machine nobody owns (sc-10253, sc-10255, sc-10302, sc-10305; channels filtered per subscriber
+    ///   stay open).
     /// - The tenant's own things, for anyone else: only [`TENANT_SHARED_VERBS`] once the tenant has more than one
     ///   person who signs in (everything before that).
     /// - A message to a person: always (it's how people are told things; whether they may read what it points at is
@@ -1336,6 +1348,7 @@ impl Compiled {
         (who, verb, target): (&str, &str, &str),
         who_owner: &str,
         target_owner: &str,
+        names_owners: bool,
     ) -> bool {
         let Some(s) = scope else { return true };
         // Its node's owner doesn't belong here (a person outside the tenant, another tenant or its team), or it's
@@ -1357,12 +1370,17 @@ impl Compiled {
         // Nobody's (sc-10253, sc-10255): every agent's while one person signs in. Once there are more, a channel
         // nobody owns, and what's on a machine nobody owns, are for the admins' agents and the agents on machines
         // nobody owns (only an admin enrols one; sc-10305: their subscriptions mustn't stop when a second person
-        // joins). Channels filtered per subscriber stay open. Nobody's things that aren't on a machine and aren't
-        // channels (leases, shared pages) stay everyone's.
+        // joins). Channels filtered per subscriber stay open. Nobody's things that aren't on a machine, aren't
+        // channels and don't name an owner (leases, workloads, hosts) stay everyone's.
         if target_owner.is_empty() {
             let admins = one_person || who_owner.is_empty() || Compiled::admin(s, who_owner);
-            let open =
-                if channel { FILTERED_CHANNELS.contains(&target) } else { crate::directory::node_of(target).is_none() };
+            // A page or app space, or a service path, of a kind that names its owner but names nobody here (a space
+            // called `personal`, say) is someone's, unsaid: never open to everyone (sc-10302).
+            let open = if channel {
+                FILTERED_CHANNELS.contains(&target)
+            } else {
+                !names_owners && crate::directory::node_of(target).is_none()
+            };
             return admins || open;
         }
         if target_owner == "tenant" {
@@ -1782,7 +1800,8 @@ impl Compiled {
         // The default leaves out a sensitive tool given to someone else's agent (`default_leaves_out`): it takes a rule
         // with `confirm_sensitive: true`, or a strong approval (sc-9039). A plane of one person keeps it.
         let sensitive = scope.is_some_and(|s| s.sensitive && !Compiled::one_person_exempt(s, who));
-        let reach = !person && Compiled::agent_reach(scope, (who, verb, target), &who_owner, &target_owner);
+        let reach = !person
+            && Compiled::agent_reach(scope, (who, verb, target), &who_owner, &target_owner, self.names_owners(target));
         let member_of_team = !person && Compiled::team_agent_to_member(scope, &who_owner, &target_owner);
         let context = Context::from_pairs([
             ("reply".to_string(), RestrictedExpression::new_bool(reply)),
@@ -2477,6 +2496,18 @@ owners:
         // Nobody's things that aren't on a machine stay everyone's, but a channel is the admins' (sc-10255).
         assert!(!ok("work@d-mac", "subscribe", "channel:ci"));
         assert!(ok("work@laptop", "subscribe", "channel:ci"));
+        // A space or a service path that names its owner but names nobody: the admins' (sc-10302). `personal` is no
+        // one's handle, so it's someone's, unsaid.
+        for t in ["page:personal/notes.md", "app:personal/budget", "service:mail/Not_A_Slug/inbox"] {
+            assert!(!ok("work@d-mac", "read", t), "{t}");
+            assert!(!ok("work@d-mac", "write", t), "{t}");
+            assert!(!ok("app@build-vm", "read", t), "a team's agent: {t}");
+            assert!(ok("work@laptop", "read", t), "{t}");
+        }
+        assert!(ok("work@d-mac", "write", "page:d/notes.md"), "her own space");
+        // `owners:` gives a space its owner, whose agents reach it again.
+        let given = Compiled::parse("version: 2\ndefault: allow\nowners:\n  \"page:family/*\": person:d\n").unwrap();
+        assert!(given.decide_in(s, "work@d-mac", "write", "page:family/list.md", false).unwrap().allowed);
         assert!(ok("work@d-mac", "use_tool", "service:leases/build/1"));
         // Approvals about nobody's things: an admin's own agent's go to the admin, a member's to the admins.
         assert_eq!(p.approvers_in(s, ("work@laptop", "read", "s1@web"), false).as_deref(), Some("person:a"));
@@ -2495,6 +2526,7 @@ owners:
         let s1 = Some(acme(&one));
         assert!(p.decide_in(s1, "work@d-mac", "read", "s1@web", false).unwrap().allowed);
         assert_eq!(p.approvers_in(s1, ("work@d-mac", "read", "s1@web"), false).as_deref(), Some("person:d"));
+        assert!(p.decide_in(s1, "work@d-mac", "read", "page:personal/notes.md", false).unwrap().allowed);
     }
 
     #[test]
@@ -3155,7 +3187,8 @@ owners:
         assert!(!ok(&p, "api@nmac", "write", "app:david/calc"));
         assert!(ok(&p, "api@dmac", "write", "page:david/notes"));
         assert!(ok(&p, "person:david", "write", "page:david/notes"), "their own, by the people's default");
-        assert!(ok(&p, "api@nmac", "write", "page:handbook/start"), "a space nobody owns");
+        // A space nobody owns is the admins' once there are two people (sc-10302); both here are members.
+        assert!(!ok(&p, "api@nmac", "write", "page:handbook/start"), "a space nobody owns");
         let owned = Compiled::parse("version: 2\ndefault: allow\nowners:\n  \"page:david/*\": team:eng\n").unwrap();
         assert_eq!(owned.owner_of(scope, "page:david/notes"), "team:eng");
         assert!(!ok(&owned, "api@dmac", "write", "page:david/notes"), "the team's now: members only read it");

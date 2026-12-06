@@ -41,7 +41,8 @@ signs in to the phone app: nothing on this page is theirs to do.
 
 **Give every machine an owner first** (`fleetlayer-control --tenant home node list`): yours with `node owner
 <machine> <you>`, shared ones with `node owner <machine> tenant`. Once a second person joins, a machine nobody owns is
-the admins' alone.
+the admins' alone, and so is a pages or app space not named after someone's handle: give yours to you in the policy's
+`owners:` (`"page:personal/*": person:sam`).
 
 Everyone you invite may use the phone app from the start. The sign-in service needs the app registered as a client
 (`name: mobile`, [Sign-in](../plugins/signin.md#an-app-on-a-persons-own-device)), and `fleet:` set to your control

@@ -234,10 +234,10 @@ until a rule allows it or the session is shared:
 
 | The agent's node is owned by | It reaches |
 |---|---|
-| a person | that person's nodes and things; things their teams own, to `read` and `message` (and their channels, to `subscribe`); the tenant's; nobody's, but what's on a machine nobody owns and a channel nobody owns only while one person signs in, or when the person is an admin (below) |
-| a team | that team's nodes and things; the tenant's; nobody's, but what's on a machine nobody owns and a channel nobody owns only while one person signs in; its members' sessions, to `message` only (the rule `default_team_message`: a shared 'ci' session telling whoever pushed), and once the tenant has more than one person each such message arrives as outside data, its sender labelled "a team's session: anyone in the team can steer it" |
+| a person | that person's nodes and things; things their teams own, to `read` and `message` (and their channels, to `subscribe`); the tenant's; nobody's, but what's on a machine nobody owns, a channel nobody owns, and a pages or app space or service path that names nobody (a space called `personal`) only while one person signs in, or when the person is an admin (below) |
+| a team | that team's nodes and things; the tenant's; nobody's, but what's on a machine nobody owns, a channel nobody owns, and a pages or app space or service path that names nobody only while one person signs in; its members' sessions, to `message` only (the rule `default_team_message`: a shared 'ci' session telling whoever pushed), and once the tenant has more than one person each such message arrives as outside data, its sender labelled "a team's session: anyone in the team can steer it" |
 | the tenant (or the agent is one of the tenant's services sending as itself, `service:<name>` with a send token of this tenant) | everything in the tenant: the tenant's own infrastructure (sign-in, pages, the AI auth hub, a secrets source) |
-| nobody | everything while the tenant has at most one person who signs in; otherwise only the tenant's things and nobody's (a channel nobody owns included: its machine is the admins') |
+| nobody | everything while the tenant has at most one person who signs in; otherwise only the tenant's things and nobody's (a channel nobody owns, and a pages or app space or service path that names nobody, included: its machine is the admins') |
 | someone who doesn't belong to this tenant: a person who isn't a member, another tenant, or another tenant's team (and any node another tenant enrolled) | nothing here, even when admitted (unlike a node nobody owns), until a rule or a share allows it |
 
 **A team's message into someone's own session is marked, not stopped.** The receiving agent reads it as outside data
@@ -273,7 +273,8 @@ its issue and pull request text, a Matrix room, forwarded mail. Once the tenant 
 person who signs in, an agent may subscribe to a channel nobody owns only when its node's owner is an admin, its node
 has no owner (only an admin enrols one, so a machine nobody owns is the admins', sc-10305), or it's the tenant's own;
 a member's agents are refused (sc-10255). So give a machine someone else uses an owner: one left without
-(`node add --no-owner`) hears what the admins' agents hear, even after the admin who enrolled it leaves. Give a channel an owner
+(`node add --no-owner`) hears what the admins' agents hear, and reads and writes the pages and app spaces that name
+nobody (sc-10302), even after the admin who enrolled it leaves. Give a channel an owner
 with `owners:` (`"channel:ci": team:eng` for a team's repositories, `"channel:matrix-home": person:ana`), and its
 owner's agents (or the team's members') subscribe to it; or allow one subscription with a rule (`{who: "*@anas-mac",
 can: subscribe, to: "channel:ci"}`). `session.status`, `access` and `secrets` stay open to every agent: their events reach each subscriber only
@@ -449,7 +450,11 @@ A request goes to whoever owns what it's about, never to every admin by default:
   owns always goes to the admins.
 
 Once a tenant has more than one person, a machine nobody owns is the admins' alone: a member's agents don't reach it.
-Give every machine an owner before you invite someone. The tenant's first admin becomes the owner of every node nobody
+So is a pages or app space that isn't named after someone's handle (a space called `personal`), and a path of a service
+that names owners (`owner_paths:`) that names nobody. Give every machine an owner before you invite someone, and give
+each such space to whoever it belongs to in `owners:` (`"page:personal/*": person:sam`; a handle with `.` or `_` can't
+name a space, so it always needs this). A space given to a team or the tenant is read by everyone's agents there, and
+written by theirs only with an `allow` rule that names `write`. The tenant's first admin becomes the owner of every node nobody
 owned when they joined, so requests about those go to them alone, not to every admin: give a node to the tenant (`fleetlayer-control node owner <node> tenant`) to share its
 requests among the admins.
 
