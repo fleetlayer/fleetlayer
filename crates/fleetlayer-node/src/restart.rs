@@ -160,14 +160,18 @@ pub async fn start(node: &Arc<Node>, ask: Ask, caller: Option<&Session>) -> Resu
     let hold =
         Hold::take(&s.session_id).ok_or_else(|| RpcError::refused(format!("{who} is being restarted already")))?;
     let job = Job { node: node.clone(), s, tab, cwd, harness, ask, by, hold };
-    if job.ask.wait {
-        return Ok(json!(job.run().await));
-    }
-    let when = if job.ask.now { "now" } else { "once it's idle: if it's you, end your turn now" };
-    tokio::spawn(crate::link::carry(async move {
+    let (wait, now) = (job.ask.wait, job.ask.now);
+    // Its own task even when the caller waits: a caller that goes away mid-restart never leaves it closed.
+    let task = tokio::spawn(crate::link::carry(async move {
         let o = job.run().await;
         tracing::info!(session = %o.session, result = o.result, detail = ?o.detail, "a restart ended");
+        o
     }));
+    if wait {
+        let o = task.await.map_err(|e| RpcError::internal(format!("the restart stopped: {e}")))?;
+        return Ok(json!(o));
+    }
+    let when = if now { "now" } else { "once it's idle: if it's you, end your turn now" };
     Ok(json!({"restarting": who, "when": when}))
 }
 

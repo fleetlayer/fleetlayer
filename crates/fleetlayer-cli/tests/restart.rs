@@ -79,7 +79,14 @@ fn parent_of(m: &Machine, id: &str) -> Value {
 
 #[test]
 fn a_restarted_session_comes_back_in_its_tab_with_its_parent() {
-    let tmux_program = std::env::var("FLEETLAYER_TMUX").unwrap_or_else(|_| "tmux".into());
+    // By its full path: the node's PATH is only this machine's own folders and the system's.
+    let tmux_program = std::env::var("FLEETLAYER_TMUX").unwrap_or_else(|_| {
+        let found = Command::new("sh").args(["-c", "command -v tmux"]).output().ok();
+        found
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|p| !p.is_empty())
+            .unwrap_or("tmux".into())
+    });
     if !Command::new(&tmux_program).arg("-V").output().is_ok_and(|o| o.status.success()) {
         assert!(std::env::var_os("FLEETLAYER_REQUIRE_TMUX").is_none(), "tmux isn't installed, and CI needs it");
         eprintln!("tmux isn't installed: skipped");
