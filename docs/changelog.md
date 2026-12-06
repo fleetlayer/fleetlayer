@@ -358,6 +358,10 @@ Most releases need only the installer or a node's own update. These need more, o
 - **This build is tried against the last release** (sc-10181, step 7). A new Compat workflow links this build's
   control plane with the last release's node and the other way round, on each push to main, and says on its summary
   page whether each pair linked or was refused cleanly. Information only during alpha.
+- **A node refuses state a newer node wrote** (sc-10181, step 8). `~/.local/state/fleetlayer/FORMAT` records the
+  format of the node's state; a node rolled back past a change to it stops at start and says to run the newer build,
+  instead of misreading the files. A key in node.yaml that the node doesn't know now says which build the node is, and
+  to upgrade it if the key is from a newer Fleetlayer.
 - **A message of several paragraphs from the phone is sent again, instead of stopping half-typed in the input box.**
   Claude Code, when busy, shows a long typed line as a pasted block (`[Pasted text #4]`), and Fleetlayer waited for
   the line itself before pasting the rest, so a message with a long first paragraph stopped with only that paragraph

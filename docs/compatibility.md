@@ -52,6 +52,14 @@ speaks before it connects. It answers:
 Two formats version themselves and aren't listed: the control plane's database (its version is its newest migration,
 and a build refuses a database a newer build has migrated) and MCP (the node speaks MCP's own dated versions).
 
+Files have no handshake, so they say their version themselves:
+
+- **The node's state** (`~/.local/state/fleetlayer`) has a `FORMAT` file holding the `node-state` version that last
+  wrote it. A node refuses a folder a newer node wrote (after a rollback, say), and one in a format it no longer reads,
+  saying which; one from an older node that it still reads, it marks as its own.
+- **node.yaml** refuses keys it doesn't know, which catches typos. Since a key it doesn't know may instead come from a
+  newer Fleetlayer, the error names the node's build and says to upgrade it if so.
+
 ## The handshake
 
 Every connection that starts with a handshake settles on a version and a set of capabilities the same way:

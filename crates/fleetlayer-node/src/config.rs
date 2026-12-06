@@ -377,13 +377,27 @@ pub fn default_socket() -> PathBuf {
     fleetlayer_protocol::local::default_node_socket()
 }
 
+/// Why node.yaml can't be read. A key this build doesn't know is often one a newer Fleetlayer added (the file was
+/// written for, or by, a newer node), so that error says which build this is (docs/compatibility.md).
+fn unreadable(path: &Path, e: &str) -> anyhow::Error {
+    if e.contains("unknown field") {
+        anyhow::anyhow!(
+            "reading {}: {e}. This node is {}: if that key is from a newer Fleetlayer, upgrade the node (or take the key \
+             out until it's upgraded); otherwise it's a typo",
+            path.display(),
+            fleetlayer_protocol::build::VERSION_LINE
+        )
+    } else {
+        anyhow::anyhow!("reading {}: {e}", path.display())
+    }
+}
+
 impl NodeConfig {
     /// Read the config file; a missing file is the empty config.
     pub fn load(path: &Path) -> anyhow::Result<NodeConfig> {
         match std::fs::read_to_string(path) {
             Ok(text) => {
-                let c: NodeConfig =
-                    yaml_serde::from_str(&text).map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))?;
+                let c: NodeConfig = yaml_serde::from_str(&text).map_err(|e| unreadable(path, &e.to_string()))?;
                 if let Some(h) = &c.heartbeat {
                     reqwest::Url::parse(&h.url).map_err(|e| anyhow::anyhow!("heartbeat url {}: {e}", h.url))?;
                 }
@@ -470,6 +484,11 @@ mod tests {
     #[test]
     fn unknown_fields_are_an_error_not_silently_ignored() {
         assert!(yaml_serde::from_str::<NodeConfig>("plugin: []\n").is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.yaml");
+        std::fs::write(&path, "name: laptop\nfrom_a_newer_node: true\n").unwrap();
+        let e = NodeConfig::load(&path).unwrap_err().to_string();
+        assert!(e.contains("from_a_newer_node") && e.contains("upgrade the node"), "{e}");
     }
 
     #[test]
