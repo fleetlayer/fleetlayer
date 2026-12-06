@@ -151,7 +151,7 @@ outside them.
 
 **Check:** `fleetlayer lease list` shows both kinds with their slot counts. Run `scripts/on-dev check` and, while it
 runs, `fleetlayer lease list` in another shell shows a `build-server-light` lease with the reason
-`fleetlayer on-dev check (<checkout>)`. Press Ctrl-C on the build, and within a few seconds the lease is gone.
+"fleetlayer on-dev check (<checkout>)". Press Ctrl-C on the build, and within a few seconds the lease is gone.
 
 ## 3. Make each build cheaper
 
@@ -323,7 +323,8 @@ stuck, whose session holds it, whether its process still exists.
   the front and held the only slot, idle, for 30 minutes. Fix: tie every lease to the process doing the work (the
   helper does, through `FLEETLAYER_LEASE_PID`), so a killed process leaves the queue within seconds; keep TTLs short
   for the class (an hour for light commands); and set `stuck_after` so a queue that stops moving is an alert. On the
-  authority's machine, `fleetlayer-leases release <id>` ends a stray lease by hand.
+  authority's machine, `fleetlayer-leases release <id>` ends a stray lease by hand, and **Release** on the dashboard's
+  Leases page does the same from anywhere for the holder's owner or an admin.
 - **Conflict markers in the build script.** A merge left them in, and the script failed for everyone until someone
   read it. Fix: a CI step and a pre-commit hook that fail on them, and `bash -n` over every script:
 

@@ -3,8 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-/// The files agents read: every skill in the repo, the basics every session starts with, and the guide whose block goes
-/// in a person's instructions.
+/// The files agents and people read: every skill in the repo, the basics every session starts with, and every page of
+/// the docs (fleetlayer.ai/docs/). The changelog is left out, since it names commands as they were, and so is the list
+/// of guides to write, which quotes what went wrong.
 pub fn agent_docs(root: &Path) -> Vec<PathBuf> {
     let mut out = vec![];
     walk(root, &mut |p| {
@@ -12,11 +13,14 @@ pub fn agent_docs(root: &Path) -> Vec<PathBuf> {
             out.push(p.to_path_buf());
         }
     });
-    let guide = root.join("docs/guides/agents-know-fleetlayer.md");
-    if guide.exists() {
-        out.push(guide);
-    }
+    walk(&root.join("docs"), &mut |p| {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.ends_with(".md") && name != "changelog.md" && name != "guides-to-write.md" {
+            out.push(p.to_path_buf());
+        }
+    });
     out.sort();
+    out.dedup();
     out
 }
 
@@ -75,6 +79,13 @@ fn words(s: &str) -> Vec<String> {
                 started = true;
             }
             None if c == '#' && !started => break,
+            None if c == ';' => {
+                if started {
+                    out.push(std::mem::take(&mut cur));
+                    started = false;
+                }
+                out.push(";".to_string());
+            }
             None if c.is_whitespace() => {
                 if started {
                     out.push(std::mem::take(&mut cur));
@@ -93,20 +104,42 @@ fn words(s: &str) -> Vec<String> {
     out
 }
 
-/// Every `<program> …` invocation in a line of code, as its words after the program's name.
+/// Every `<program> …` invocation in a line of code, as its words after the program's name. A choice written
+/// `start|resume` gives one invocation per choice. Left out: the program's name as another command's argument (a flag's
+/// value, after a placeholder or a script), and the header of a signed format (`fleetlayer browser key v1`).
 pub fn invocations(line: &str, program: &str) -> Vec<Vec<String>> {
     let w = words(line);
     let mut out = vec![];
     for (i, word) in w.iter().enumerate() {
-        if word == program {
-            let rest: Vec<String> = w[i + 1..]
-                .iter()
-                .take_while(|t| !matches!(t.as_str(), "|" | "||" | "&&" | ";" | ">" | "<" | "2>&1"))
-                .cloned()
-                .collect();
-            if !rest.is_empty() {
-                out.push(rest);
+        if word != program {
+            continue;
+        }
+        if i > 0
+            && ((w[i - 1].starts_with('-') && w[i - 1] != "--")
+                || w[i - 1].starts_with('<')
+                || w[i - 1].ends_with(".sh"))
+        {
+            continue;
+        }
+        let rest: Vec<String> = w[i + 1..]
+            .iter()
+            .take_while(|t| !matches!(t.as_str(), "|" | "||" | "&&" | ";" | ">" | "<" | "2>&1" | "…" | "..."))
+            .cloned()
+            .collect();
+        let header = |t: &String| t.len() > 1 && t.starts_with('v') && t[1..].chars().all(|c| c.is_ascii_digit());
+        if rest.is_empty() || rest.iter().any(header) {
+            continue;
+        }
+        // One invocation per choice in the first word that offers some (`session start|resume`).
+        match rest.iter().position(|t| t.len() > 1 && t.contains('|') && !t.starts_with('-')) {
+            Some(at) => {
+                for choice in rest[at].split('|') {
+                    let mut one = rest.clone();
+                    one[at] = choice.trim_matches('\\').to_string();
+                    out.push(one);
+                }
             }
+            None => out.push(rest),
         }
     }
     out

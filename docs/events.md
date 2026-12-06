@@ -20,14 +20,16 @@ was offline with `fleetlayer events`. A subject matches exactly, with one wideni
 `owner/repo`, also hears every `owner/repo@<branch or commit>` event (CircleCI jobs, GitHub runs on any branch), while
 `owner/repo@main` hears only `main`; and a subject ending in `/*` hears every subject that starts with what comes
 before the `*` (`visualci/*` hears `visualci/RendersFailing`, an Alertmanager endpoint's `namespace/alertname`). The
-same holds for watches, `fleetlayer events --subject` and what counts as
-heard. Filters narrow a subscription: `--kind` (repeat it, or a comma list) keeps
+same holds for watches and for what counts as heard. Filters narrow a subscription: `--kind` (repeat it, or a comma list) keeps
 only events of those kinds, and `--failures` keeps CI results (GitHub workflow runs, check suites and runs, commit
 statuses, CircleCI) only when they failed, timed out or didn't start, leaving other kinds alone. `--actions` keeps only
 events with those GitHub actions (`opened,created,submitted`: no edits, no `synchronize`), `--skip-bots` drops what a
 bot did or wrote, and `--skip-author <login>` what that login did or wrote; none of those three touches an event
 without that field or a CI result. Subscribing again to the same channel and subject replaces its filters; `fleetlayer subscriptions` shows them. A subscription is to a tab, and remembers the session that made it: while that session runs, its events reach it under whatever name it has now, so renaming it keeps them; once it's gone, they go to the tab, and so to a new session there. A check suite or check run
-that GitHub Actions reports is never delivered to a subscriber: its workflow runs say the same, one message each. A plugin with the `event.subscribe` grant subscribes itself and gets each event
+that GitHub Actions reports is never delivered to a subscriber: its workflow runs say the same, one message each.
+`fleetlayer subscribe ci --commit`, in a checkout after a push, hears that commit's CI only: a failure at once, and
+the rest as one summary once every workflow for the commit has finished (what passed, failed or was cancelled), and
+then the subscription ends; `--each` sends each result as it comes. A plugin with the `event.subscribe` grant subscribes itself and gets each event
 as data ([Plugin protocol](protocol.md#receiving-events-plugins-as-subscribers)): a runner acting on alerts, a bridge
 copying a room into another app. The [CI results guide](guides/ci-results.md) shows the whole path for one kind
 of event.
@@ -154,7 +156,7 @@ events, recognised by its headers and shape:
 | `github` | `X-GitHub-Event` | `github.<event>`, subject `<owner/repo>@<branch>`; a pull request's or issue's events reach `<owner/repo>#<number>` too, and reviews, comments, merges and releases read as one line each ([CI results](guides/ci-results.md)) |
 | `alertmanager` | its body (`version`, `groupKey`, `alerts[]`), or `?kind=alertmanager` | one per alert, `alertmanager.alert`, subject the alert's name |
 | `sentry` | `Sentry-Hook-Resource`, or the legacy webhook's body | `sentry.alert` (an issue alert), `sentry.issue` (an issue created, resolved, assigned…), `sentry.<resource>` for the rest; subject the project's slug |
-| `circleci` | `circleci-event-type`, or its body | `circleci.workflow-completed`, `circleci.job-completed`; subject `<owner/repo>@<branch>`, and the commit's subscribers (`--commit`) hear each workflow's result; every workflow's result but only failed jobs by default |
+| `circleci` | `circleci-event-type`, or its body | `circleci.workflow-completed`, `circleci.job-completed`; subject `<owner/repo>@<branch>`, and the commit's subscribers (`--commit`) hear a failed workflow at once and the rest in one summary; every workflow's result but only failed jobs by default |
 | `postmark` | its body (`RecordType`, `MessageStream`) | `postmark.bounce` (`hard` true for a permanent one), `postmark.spam_complaint`, `postmark.delivery`; subject the address's domain. The address itself is never in the event, only its SHA-256 (`addressSha256`), with the mail plugin's key for the email (`messageKey`). Postmark signs nothing: its webhook URL's basic auth password is checked against the endpoint's secret (`--secret-file`) |
 | `generic` | anything else | `webhook` (or `?kind=`), summary from a `summary`, `text`, `message` or `title` field, or the text |
 
@@ -253,11 +255,13 @@ address, `null` without one), besides what's listed:
 |---|---|---|
 | `signin.signed_in` | They signed in to a service (passkey, an invite, an upstream provider) | `client`, `detail`, `ip`, `device` |
 | `signin.signed_out` | They signed out (`detail: everywhere` for every browser at once) | `client`, `detail`, `ip`, `device` |
-| `signin.passkey_added` | A passkey was added | `detail`, `ip`, `device` |
-| `signin.upstream_linked` | An upstream account (Google, the company's provider) was linked | `detail` |
+| `signin.refused` | A sign-in of theirs was refused | `client`, `detail`, `ip`, `device` |
+| `signin.passkey_added`, `signin.passkey_removed`, `signin.passkey_renamed` | A passkey was added, removed or renamed | `detail`, `ip`, `device` |
+| `signin.upstream_linked`, `signin.upstream_unlinked` | An upstream account (Google, the company's provider) was linked or unlinked | `detail` |
 | `signin.stepup` | They confirmed an approval with their passkey | `detail` |
 | `signin.approver_enrolled` | They approved enrolling an approver key with their passkey | `detail` |
-| `signin.workload_key_confirmed`, `signin.workload_key_revoked` | They confirmed or revoked a node's workload key | `detail` |
+| `signin.workload_key_confirmed`, `signin.workload_key_revoked`, `signin.workload_owner_recorded` | They confirmed or revoked a node's workload key, or recorded its owner | `detail` |
+| `signin.seal_key_added`, `signin.seal_key_removed` | A device of theirs (a phone) was added as a reader of their own machines, or removed | `detail` |
 | `signin.workload_admin_added`, `signin.workload_admin_removed` | They changed a fleet's workload admins | `detail` |
 | `approver.activated` | An approver key started deciding requests as them | `id`, `device`, `node`, `usableAt`, `signFingerprint` |
 | `approver.removed` | An approver key stopped deciding: removed, or its enrolment refused | `id`, `device`, `node`, `by` |
@@ -332,6 +336,8 @@ The control plane publishes, on `access`:
 - `node.token_rotated` when a node's token is rotated;
 - `node.join_token` when the operator makes a join token.
 - `node.added` when the control plane adds a node from `join_at_start` in `control.yaml`, waiting to join.
+- `node.provisioned`, `node.suspended` and `node.deprovisioned` when a provisioner (the [machines
+  plugin](plugins/machines.md)) makes a node for a machine it rents, suspends it (a paused machine) or removes it.
 - `node.link_refused` when a node's hello is refused for a new reason (a key that doesn't match its pin, say), once
   until one is welcomed: the node can't link whatever build it runs. Its summary says whether the refused link had
   been the node's, or was a new one while the node was away, which anyone holding its token could have opened.
@@ -350,7 +356,9 @@ None of them names a token. [Machines you delete and recreate](guides/recreated-
 The control plane publishes `usage.forecast` on the `usage` channel when the last day's rate would run every account
 of a harness dry before the first one resets, and `usage.ok` when that's no longer so, once each per episode. The
 subject is the harness (`claude`). Only the control plane publishes on `usage`, as on `session.status` and `access`.
-[Usage](usage.md) has the figures in its body.
+[Usage](usage.md) has the figures in its body, and the channel's other events: sessions paused and resumed for
+usage (`usage.paused`, `usage.resumed`, `usage.dropped`), a session switched to another harness (`usage.switch_asked`,
+`usage.switched`) and extra usage (`usage.overflow`, `usage.overflow_ended`, `usage.overflow_limit`).
 
 ## Nodes trusting the wrong bundle key: `secrets`
 

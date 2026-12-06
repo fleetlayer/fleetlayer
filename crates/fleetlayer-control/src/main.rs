@@ -3124,7 +3124,7 @@ mod skill_command_tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let (seen, problems) = problems(&root, "fleetlayer-control", &Cli::command());
         assert!(seen > 5, "found only {seen} fleetlayer-control commands in the skills: is the search broken?");
-        assert!(problems.is_empty(), "skills name commands that don't exist:\n{}", problems.join("\n"));
+        assert!(problems.is_empty(), "skills or docs name commands that don't exist:\n{}", problems.join("\n"));
     }
 
     #[test]

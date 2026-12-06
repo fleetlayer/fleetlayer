@@ -30,16 +30,17 @@ separate **sealing key**:
 - **A node** has one already (`node-pq.key`, beside its other keys), the one secrets are [sealed to](credentials.md).
 - **The command line**, as one of a plane's admin devices, makes one beside its admin key when you run
   `fleetlayer plane root init` or `recover`, sealed in the same file with the same passphrase.
-- **The phone and Mac apps** will make one on first use and keep it in the Keychain on that device only (not built
-  yet; until then the apps show a sealed payload as sealed). It's a software key: whatever can read the app's Keychain
-  items can open envelopes sealed to it.
+- **The phone app** makes one on first use and keeps it on that device only (the Keychain on the iPhone, a file
+  sealed by the Keystore on Android), and binds it when you ask it to read sealed summaries
+  ([summaries](plugins/summaries.md#sealed-summaries)). The Mac app doesn't have one yet. It's a software key: whatever
+  can read the app's Keychain items can open envelopes sealed to it.
 
 Each admin device's sealing key is tied to it by a **binding**: the plane root's ID, the sealing key and the time,
 signed by the device's admin key. The plane stores bindings and serves them, but it can't make one, and a sender seals
 only to a key whose binding is signed by an admin listed in the [plane root](plane-root.md). A node's sealing key is
 trusted when the sender has anchored it at the sign-in service, where a person confirmed the node's keys; never just
-because the control plane lists the node. Until people other than admins have device
-chains of their own, envelopes go only to admin devices and nodes.
+because the control plane lists the node. A person who isn't an admin gets envelopes about her own machines on the
+devices she recorded at the sign-in service herself ([summaries](plugins/summaries.md#sealed-summaries)).
 
 A sealing key belongs to one device: the plane refuses a binding for a key another device has bound already.
 
@@ -55,9 +56,9 @@ key file made before sealing keys existed gets one the first time you run it.
 ## When readers change
 
 The epoch changes whenever the set of readers does: a device removed from the root, a node gone, a sealing key
-replaced. New envelopes go only to the new set. Stored payloads are to be sealed again by whoever wrote them (the node
-that owns the session), since only it has the plaintext, with the plane then dropping copies sealed to the old set;
-that comes with the first payloads.
+replaced. New envelopes go only to the new set. Stored payloads aren't sealed again yet: that's for whoever wrote them
+(the node that owns the session), since only it has the plaintext, with the plane then dropping copies sealed to the
+old set.
 
 Two checks are the reader's and the sender's, not the plane's, since the plane is what they guard against:
 
@@ -245,8 +246,7 @@ work is still known by its session ID.
   characters), and opens each kind of sealed address only where it belongs: a start's tab can't be resolved or
   delivered to as a message's address, nor the other way round.
 - **A handoff's prompt** names the session it takes over, and the session that asked, by session ID while names are
-  sealed. Not sealed yet: a handoff onto the same node sends its new tab (by default the old session's name) in the
-  clear, and handing off a session on another node names it in the prompt.
+  sealed.
 
 Each node also puts its sessions' names (tab, title, folder and workspace) in its session reports as a **sealed
 directory entry** (kind `session.directory`, subject `<node> <session id>`), sealed to the same readers as its
@@ -275,8 +275,7 @@ the node it names and never an older one after a newer (remembered until that no
   tab too, and a handoff from a session on another node names it in the new session's prompt only as "a session on
   <node>", whose ID `fleetlayer session handoff-note` gives.
 - **What the plane can still see:** each session's ID, node, status and timing, and the terminal pane's address,
-  which names nothing. A start's folder and prompt go in the clear (sc-10058). Transcript searches still carry names the plane
-  reads; they move to sealed addresses in a later release.
+  which names nothing. A start's folder goes in the clear (sc-10058).
 - **Subscriptions that start their session** (`fleetlayer subscribe --start`) work by session ID: a session that
   subscribes itself is named by its ID, the plane finds it running by that ID, and resumes it by ID under the tab its
   node knows it by. One its harness can't resume any more starts fresh in a tab named from its ID (`sub-1a2b3c4d`).
@@ -299,6 +298,6 @@ the node it names and never an older one after a newer (remembered until that no
 
 ## The format
 
-What's signed is a few lines of `name length:value` under `fleetlayer envelope v1` (a binding: `fleetlayer seal key
-v1`), the same format as the plane root, so the command line, the nodes and the apps build identical bytes. A test
-vector shared by the Rust library (`fleetlayer_plane::envelope`) and the apps' core (`Envelope.swift`) checks them.
+What's signed is a few lines of `name length:value` under `fleetlayer envelope v1` (a binding: `fleetlayer seal key v1`), the same format as the plane root, so the command line, the nodes and the apps build identical bytes. A test
+vector shared by the Rust library (`fleetlayer_plane::envelope`) and the phone app (`Envelope.kt`, and the earlier
+Swift core's `Envelope.swift`) checks them.
