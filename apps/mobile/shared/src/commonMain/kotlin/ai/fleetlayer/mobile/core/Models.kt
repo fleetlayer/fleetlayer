@@ -155,6 +155,8 @@ data class Session(
     val mark: SessionMark = SessionMark(),
     /** What's typed ahead in it and not yet taken in, oldest first; null when its harness doesn't say. */
     val queued: List<QueuedMessage>? = null,
+    /** Why it should be restarted to pick up a change (a newer Claude Code, Fleetlayer's tools), in words (sc-10469). */
+    val restartNeeded: List<String> = emptyList(),
     /** What its node would carry out for it; null from a node that doesn't say yet (before 0.4.22). */
     val capabilities: Capabilities? = null,
     /** Its usage tier (1 pauses first), when the person gave it one. */
@@ -326,6 +328,7 @@ data class Session(
                 sealedDirectory = sealedDirectory,
                 mark = mark,
                 queued = lenient { m.optional("queued") { q -> q.asList { QueuedMessage.fromJson(it) } } },
+                restartNeeded = lenient { m.optional("restartNeeded") { l -> l.asList { it.asString() } } }.orEmpty(),
                 capabilities = lenient { m.optional("capabilities") { Capabilities.fromJson(it) } },
                 usageTier = usageTier,
                 pausedForUsage = pausedForUsage,

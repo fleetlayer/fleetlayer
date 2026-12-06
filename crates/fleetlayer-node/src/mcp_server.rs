@@ -434,7 +434,7 @@ fn plan(name: &str, a: &Args, caller: &Value) -> Result<Plan, String> {
 
 /// One tool call, as the CLI command it comes from would make it.
 /// The tools this node's sessions get: on an interviewer node, only an interviewer's (`start::INTERVIEWER_TOOLS`).
-fn offered(node: &Node) -> Value {
+pub(crate) fn offered(node: &Node) -> Value {
     if node.role.is_none() { mcp::tools() } else { mcp::interviewer_tools() }
 }
 
@@ -470,7 +470,8 @@ async fn call(node: &Arc<Node>, caller: &Caller, name: &str, args: &Value) -> Re
                 |e| format!("{e} (asking needs the questions plugin on {}: docs/plugins/questions.md)", node.name),
             )?;
             let id = v["id"].as_str().unwrap_or("?");
-            let text = format!("Asked: question {id} is on this session. Carry on: the answer comes here as a message.");
+            let text =
+                format!("Asked: question {id} is on this session. Carry on: the answer comes here as a message.");
             Ok(Answer { text, data: v })
         }
     }
@@ -798,7 +799,8 @@ mod tests {
             Ok(_) => panic!("not a question"),
             Err(e) => Err(e),
         };
-        let f = form(json!({"question": "Which region?", "options": ["eu", "us"], "recommend": 1, "to": "alice"})).unwrap();
+        let f =
+            form(json!({"question": "Which region?", "options": ["eu", "us"], "recommend": 1, "to": "alice"})).unwrap();
         assert_eq!(
             f,
             json!({"questions": [{"question": "Which region?", "kind": "one", "options": [{"label": "eu"}, {"label": "us"}],

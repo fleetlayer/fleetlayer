@@ -15,7 +15,8 @@ pub struct RestartArgs {
     /// Restart every running session on this node, one at a time, waiting for each to come back before the next.
     #[arg(long)]
     pub all: bool,
-    /// Roll through the sessions on this node of the fleet instead of this one.
+    /// Roll through the sessions on these nodes of the fleet instead of this one: a name, a pattern (`*` matches any run
+    /// of characters, so `agents-*` is every role node named so) or several, comma-separated.
     #[arg(long, conflicts_with = "fleet")]
     pub on: Option<String>,
     /// Roll through the sessions on every node of the fleet you may restart (each checked there as `close`).
@@ -30,6 +31,10 @@ pub struct RestartArgs {
     /// Roll through this node's sessions whose tab matches (`*` matches any run of characters).
     #[arg(long)]
     pub tab: Option<String>,
+    /// Roll through the sessions that say they need a restart to pick up a change (a newer Claude Code, Fleetlayer's
+    /// MCP tools changed): `fleetlayer sessions` shows why.
+    #[arg(long)]
+    pub needed: bool,
     /// Only sessions whose agent started before this time (RFC 3339): to carry on a rolling restart that stopped, give
     /// the time it printed.
     #[arg(long)]
@@ -61,6 +66,7 @@ impl RestartArgs {
             || self.harness.is_some()
             || self.project.is_some()
             || self.tab.is_some()
+            || self.needed
     }
 }
 
@@ -95,7 +101,7 @@ pub async fn run(peer: &Peer, a: RestartArgs, caller: Value, json_out: bool) -> 
     }
     anyhow::ensure!(
         a.session.is_none(),
-        "name one session, or choose sessions with --all, --harness, --project or --tab"
+        "name one session, or choose sessions with --all, --harness, --project, --tab or --needed"
     );
     let idle = fleetlayer_protocol::mcp::duration_secs(&a.idle_wait, "--idle-wait").map_err(|e| anyhow::anyhow!(e))?;
     let list: Value = peer.request_within("node/sessions", &json!({}), Duration::from_secs(30)).await?;
@@ -105,14 +111,14 @@ pub async fn run(peer: &Peer, a: RestartArgs, caller: Value, json_out: bool) -> 
     let before = a.started_before.as_deref().map(str::parse::<jiff::Timestamp>).transpose()?;
     // (node, session), this node's from its own list and the rest from the fleet's.
     let mut pool: Vec<(String, Value)> = vec![];
-    if a.on.as_deref().is_none_or(|n| n == here) {
+    if a.on.as_deref().is_none_or(|o| on(o, &here)) {
         pool.extend(list["sessions"].as_array().into_iter().flatten().map(|s| (here.clone(), s.clone())));
     }
-    if a.fleet || a.on.as_deref().is_some_and(|n| n != here) {
+    if a.fleet || a.on.as_deref().is_some_and(|o| o.split(',').any(|p| p.trim() != here)) {
         let f: Value = peer.request_within("node/fleet", &json!({"summaries": false}), Duration::from_secs(30)).await?;
         for s in f["sessions"].as_array().into_iter().flatten() {
             let n = s["node"].as_str().unwrap_or_default();
-            if n != here && a.on.as_deref().is_none_or(|o| o == n) {
+            if n != here && a.on.as_deref().is_none_or(|o| on(o, n)) {
                 pool.push((n.to_string(), s.clone()));
             }
         }
@@ -276,6 +282,9 @@ fn chosen_by(s: &Value, a: &RestartArgs, before: Option<jiff::Timestamp>) -> boo
     if a.harness.as_deref().is_some_and(|h| h != harness) || a.project.as_deref().is_some_and(|p| m["project"] != p) {
         return false;
     }
+    if a.needed && m["restartNeeded"].as_array().is_none_or(|r| r.is_empty()) {
+        return false;
+    }
     if let Some(t) = &a.tab {
         let f = fleetlayer_protocol::session_list::Filter { tab: Some(t.clone()), ..Default::default() };
         if !fleetlayer_protocol::session_list::keep(&fleetlayer_protocol::session_list::flat(s, ""), &f) {
@@ -284,6 +293,11 @@ fn chosen_by(s: &Value, a: &RestartArgs, before: Option<jiff::Timestamp>) -> boo
     }
     let started = m["startedAt"].as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok());
     !matches!((before, started), (Some(b), Some(st)) if st >= b)
+}
+
+/// Whether `--on`'s names and patterns take in `node`.
+fn on(names: &str, node: &str) -> bool {
+    names.split(',').map(str::trim).any(|p| fleetlayer_protocol::session_list::glob(p, node))
 }
 
 /// What would hold a session's restart back now, as the node decides it (`restart::not_safe`).
@@ -349,6 +363,7 @@ mod tests {
             harness: None,
             project: None,
             tab: None,
+            needed: false,
             started_before: None,
             dry_run: false,
             reason: None,
@@ -377,6 +392,22 @@ mod tests {
         let earlier: jiff::Timestamp = "2026-12-06T09:00:00Z".parse().unwrap();
         assert!(chosen_by(&session("ci", "idle", json!({})), &a, Some(later)));
         assert!(!chosen_by(&session("ci", "idle", json!({})), &a, Some(earlier)), "restarted since: done already");
+        let n = RestartArgs { needed: true, all: false, ..args() };
+        assert!(n.rolling());
+        assert!(chosen_by(
+            &session("ci", "idle", json!({"restartNeeded": ["Claude Code 2.1.338 is installed"]})),
+            &n,
+            None
+        ));
+        assert!(!chosen_by(&session("ci", "idle", json!({"restartNeeded": []})), &n, None), "nothing to pick up");
+        assert!(!chosen_by(&session("ci", "idle", json!({})), &n, None), "not known: left alone");
+    }
+
+    #[test]
+    fn on_takes_names_patterns_and_lists() {
+        assert!(on("server", "server") && !on("server", "server-2"));
+        assert!(on("agents-*", "agents-triage") && !on("agents-*", "agents"));
+        assert!(on("laptop, agents-*", "laptop") && on("laptop,agents-*", "agents-talira"));
     }
 
     #[test]

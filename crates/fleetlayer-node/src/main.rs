@@ -49,6 +49,7 @@ mod pq;
 mod projects;
 mod readings;
 mod restart;
+mod restart_needed;
 mod says;
 mod seal_devices;
 mod sealed;
@@ -516,6 +517,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     if cfg.names.sealed {
         crate::sealed_names::seal_by_config(&node);
     }
+    restart_needed::at_start(&node);
     for p in &node.plugins {
         tokio::spawn(plugins::supervise(node.clone(), p.clone()));
     }

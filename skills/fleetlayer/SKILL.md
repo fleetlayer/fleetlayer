@@ -302,7 +302,7 @@ fleetlayer session handoff-note h0123456789abcdef   # the note again (the new se
 by its ID in the same tab once it's idle with nothing typed and no prompt, keeping its subscriptions, watches and
 parent. A session restarted mid-work or with background tasks gets a line saying so and naming the tasks that stopped:
 start again those you still need, and carry on. `--all --dry-run`, then `--all`, rolls through a machine's sessions; `--fleet` through every machine's (each checked
-as `close` there).
+as `close` there). After an update, `--needed` takes only the sessions that say they need one (`meta.restartNeeded`).
 
 A handoff that says the new session "may have started all the same" may well have: find it with `fleetlayer sessions`
 before you hand off again, or there may be two.

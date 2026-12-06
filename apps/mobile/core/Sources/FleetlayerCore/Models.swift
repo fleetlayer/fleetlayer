@@ -50,6 +50,8 @@ public struct Session: Equatable, Sendable, Identifiable {
     public var mark: SessionMark
     /// What's typed ahead in it and not yet taken in, oldest first; nil when its harness doesn't say.
     public var queued: [QueuedMessage]?
+    /// Why it should be restarted to pick up a change (a newer Claude Code, Fleetlayer's tools), in words (sc-10469).
+    public var restartNeeded: [String] = []
     /// What its node would carry out for it; nil from a node that doesn't say yet (before 0.4.22).
     public var capabilities: Capabilities?
     /// Its usage tier (1 pauses first), when the person gave it one.
@@ -214,7 +216,7 @@ public struct QueuedMessage: Codable, Equatable, Sendable {
 extension Session: Decodable {
     private enum Keys: String, CodingKey { case node, sessionId, title, cwd, meta, summary, mark, ended, usageTier, pausedForUsage }
     private enum MetaKeys: String, CodingKey {
-        case harness, tab, order, status, statusChangedAt, running, prompt, queued, capabilities
+        case harness, tab, order, status, statusChangedAt, running, prompt, queued, capabilities, restartNeeded
     }
     private enum SummaryKeys: String, CodingKey { case text, line, summary }
 
@@ -251,6 +253,7 @@ extension Session: Decodable {
             prompt = (try? m.decodeIfPresent(BlockedPrompt.self, forKey: .prompt)) ?? nil
             queued = (try? m.decodeIfPresent([QueuedMessage].self, forKey: .queued)) ?? nil
             capabilities = (try? m.decodeIfPresent(Capabilities.self, forKey: .capabilities)) ?? nil
+            restartNeeded = ((try? m.decodeIfPresent([String].self, forKey: .restartNeeded)) ?? nil) ?? []
         } else {
             harness = nil
             tab = nil

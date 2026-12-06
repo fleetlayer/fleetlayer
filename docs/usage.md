@@ -135,8 +135,17 @@ was idle with nothing running is told nothing, and opens idle.
 
 **Another machine's.** `fleetlayer session restart worker@server` restarts a session on another node through the
 control plane, decided as `close` on it (asked by default, like a close). `--on server` rolls through that node's
-sessions, and `--fleet` through every node's, each restarted where it runs; a node on an older Fleetlayer refuses
+sessions (a pattern or a list too: `--on 'agents-*'` takes every role node named so, `--on laptop,server` both), and
+`--fleet` through every node's, each restarted where it runs; a node on an older Fleetlayer refuses
 with what to do.
+
+**When one is needed.** A session says so when it should be restarted to pick up a change: a newer Claude Code is
+installed than the one it runs, or the node was updated and Fleetlayer's MCP tools changed since it started (a
+session keeps the tools it listed at start). `fleetlayer sessions --json` shows why in each session's
+`meta.restartNeeded`; the dashboard marks it "Restart needed" and names the reasons beside Restart, and the phone's
+menu says "Restart (update waiting)". `fleetlayer session restart --needed` rolls through just those (with `--fleet`
+or `--on`, everywhere). The installed Claude Code is read from where `claude` on the node's PATH leads (the native
+installer's `versions/` folder, or npm's package), without running it; anything else isn't known and flags nothing.
 
 **From the dashboard or your phone.** A running Claude Code or Codex session's page on the dashboard has Restart in
 its Details (tick "Now, even mid-turn" to cut its turn short), and the phone app has Restart in its menu. Both ask the

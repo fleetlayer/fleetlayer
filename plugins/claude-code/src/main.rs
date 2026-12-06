@@ -19,6 +19,7 @@ mod managed;
 mod queue;
 mod socket;
 mod trust;
+mod version;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -179,9 +180,11 @@ impl Handler for Shared {
                         tracker.event(&event, at);
                     }
                 }
+                let installed = version::installed();
                 let sessions = regs
                     .into_iter()
                     .map(|r| {
+                        let restart = version::reason(r.version.as_deref(), installed.as_deref());
                         let waiting = plugin.tracker.lock().expect("tracker").get(&r.session_id).cloned();
                         let meta = SessionMeta {
                             harness: Some("claude".into()),
@@ -191,6 +194,7 @@ impl Handler for Shared {
                             background: waiting.and_then(|w| w.background),
                             started_at: r.started_at.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok()),
                             queued: plugin.queued.lock().expect("queued").get(&r.session_id).cloned(),
+                            restart_needed: Some(restart.into_iter().collect()),
                             ..Default::default()
                         };
                         SessionInfo {
@@ -305,7 +309,9 @@ fn set_own_hooks(home: &Path, settings: &Path, (basics, ask): (bool, bool)) {
         Ok(exe) => own.push((ask_hook::hook(exe, home), ask, "claude-askuserquestion-hook")),
         Err(e) if ask => tracing::warn!("the AskUserQuestion hook: can't find this plugin's own path: {e}"),
         // Taking it out goes by its mark alone, so any path does.
-        Err(_) => own.push((ask_hook::hook(Path::new("fleetlayer-claude-code"), home), false, "claude-askuserquestion-hook")),
+        Err(_) => {
+            own.push((ask_hook::hook(Path::new("fleetlayer-claude-code"), home), false, "claude-askuserquestion-hook"))
+        }
     }
     for (hook, want, mark) in own {
         match managed::at_start(&hook, settings, want, &home.join(".local/state/fleetlayer").join(mark)) {
@@ -317,14 +323,7 @@ fn set_own_hooks(home: &Path, settings: &Path, (basics, ask): (bool, bool)) {
 }
 
 /// Install (or take out) the hooks, keep them installed, and follow what they report.
-async fn start_hooks(
-    plugin: Arc<Plugin>,
-    peer: Peer,
-    home: PathBuf,
-    settings: PathBuf,
-    want: bool,
-    own: (bool, bool),
-) {
+async fn start_hooks(plugin: Arc<Plugin>, peer: Peer, home: PathBuf, settings: PathBuf, want: bool, own: (bool, bool)) {
     {
         let mut started = plugin.hooks_started.lock().await;
         if *started {

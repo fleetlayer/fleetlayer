@@ -2920,6 +2920,10 @@ mod tests {
         assert!(seen.lock().unwrap().contains(&("interrupt s1@laptop".into(), Some("p_sam".into()))));
         // Restart (sc-10353), in Details: as Sam, mid-turn only when ticked, and a skip says why.
         assert!(page.contains(r#"action="/_/sessions/laptop/s1/restart""#), "{page}");
+        assert!(
+            page.contains("Restart it to pick up: Claude Code 2.1.338 is installed, and it runs 2.1.337."),
+            "{page}"
+        );
         let r = post_form(&app, "/_/sessions/laptop/s1/restart", &sam, format!("csrf={csrf}&now=1")).await;
         assert!(r.headers()[header::LOCATION].to_str().unwrap().contains("said=Restarted"));
         let r = post_form(&app, "/_/sessions/laptop/s1/restart", &sam, format!("csrf={csrf}")).await;
@@ -3532,6 +3536,7 @@ mod tests {
                     // (Sam: api; Kim: invoices); the token alone, or another scope, every one.
                     let h = if scope == "delegate" { h } else { HeaderMap::new() };
                     let api = serde_json::json!({"sessionId": "s1", "node": "laptop", "meta": {"tab": "api-tab", "status": "idle", "harness": "claude", "running": true,
+                        "restartNeeded": ["Claude Code 2.1.338 is installed, and it runs 2.1.337"],
                         "capabilities": {"say": {"pictures": {}, "files": {}}, "prompts": {"answer": {}}},
                         "prompt": {"id": "p1", "kind": "permission", "tool": {"name": "Bash", "kind": "shell", "command": "make deploy"},
                             "options": [{"n": 1, "label": "Yes"}, {"n": 2, "label": "No, and tell Claude what to do differently"}]}}});

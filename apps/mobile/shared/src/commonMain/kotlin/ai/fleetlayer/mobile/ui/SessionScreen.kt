@@ -232,7 +232,7 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
                             if (sharing?.mayShare == true) add(MenuItem("Share", Symbols.share) { sharingShown = true })
                             if (secrets != null) add(MenuItem("Send a secret", Symbols.lockFill) { secretShown = true })
                             if (standing !is Standing.Ended && session.running && session.harness in setOf("claude", "codex")) {
-                                add(MenuItem("Restart", Symbols.arrowClockwise) {
+                                add(MenuItem(if (session.restartNeeded.isEmpty()) "Restart" else "Restart (update waiting)", Symbols.arrowClockwise) {
                                     scope.launch {
                                         restartSaid = try {
                                             model.client?.restart(session.address)

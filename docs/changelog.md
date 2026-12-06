@@ -54,6 +54,14 @@ Most releases need only the installer or a node's own update. These need more, o
   your messages back in its input box after the phone saw it go through, or a message you sent from another device is
   held there, the session's chat shows it above the box with Send anyway and Clear, rather than only a Clear for
   unknown text. Your later messages wait until one of them is done.
+
+- **Sessions say when they need a restart (sc-10469).** A running session's meta lists why it should be restarted to
+  pick up a change (`restartNeeded`): Claude Code's plugin says when a newer Claude Code is installed than the one it
+  runs, and the node says when Fleetlayer's MCP tools changed since the session started (a session keeps the tools it
+  listed at start). The dashboard marks such a session "Restart needed" and names the reasons beside Restart, and the
+  phone's menu says "Restart (update waiting)". `fleetlayer session restart --needed` rolls through just those, and
+  `--on` takes a pattern or a list of nodes (`--on 'agents-*'`).
+
 - **A person's phone shows her own sessions' names (sc-10403).** A machine now seals each session's names (its
   sealed directory entry) to the same readers as its summaries: its owner's machines, her own devices as she recorded
   them at the sign-in service, and the admins' devices on the admins' machines. The phone app names its sealing key

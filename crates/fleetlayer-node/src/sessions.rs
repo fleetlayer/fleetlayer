@@ -726,6 +726,9 @@ impl Registry {
                     }
                     take_turn(&mut entry.meta.turn, meta.turn.clone());
                     entry.meta.started_at = meta.started_at.or(entry.meta.started_at);
+                    let (plugin_says, harness) = (meta.restart_needed.clone(), entry.meta.harness.as_deref());
+                    entry.meta.restart_needed =
+                        crate::restart_needed::reasons(plugin_says, entry.meta.started_at, harness);
                     if entry.manager.is_none() {
                         entry.cwd = info.cwd.or(entry.cwd.take());
                         entry.meta.harness = meta.harness.or(entry.meta.harness.take());

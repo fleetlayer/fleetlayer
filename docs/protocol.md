@@ -64,6 +64,10 @@ Fleetlayer's extensions is still a valid ACP agent to any other ACP client.
   `link/session_restart` (a `SessionActRequest` with action `restart` `{reason?, now?}`) asks for it from another
   node, decided as `close`, and only to a node that agreed the link capability `restart`; the serving node answers
   `done` `restarted`, `skipped` or `failed` (why in `note`) when it's over within 25 seconds, else `restarting`.
+  `meta.restartNeeded` lists, in words, why a running session should be restarted to pick up a change (sc-10469):
+  its harness plugin's reasons (Claude Code's plugin: a newer Claude Code is installed than the one it runs) and the
+  node's own (Fleetlayer's MCP tools changed since its agent started: the node keeps the tools' hash and when it last
+  changed in `mcp-tools-seen.json` in its state folder). `[]` is none; absent is not known (an older node or plugin).
   A node that drops held messages (`reason`: `ended`, the session ended while
   paused; `cap`, past the cap of 50; `failed`, one couldn't be handed over when it carried on) says so with `link/usage_dropped` `{sessionId, count, senders, reason}`, which the
   control plane publishes as `usage.dropped`. `link/session_tier` `{to, tier?, unpause?, caller, callerSessionId?, why?}` sets

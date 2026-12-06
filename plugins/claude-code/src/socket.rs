@@ -34,6 +34,9 @@ pub struct Registration {
     /// When the process started, in milliseconds since the epoch.
     #[serde(default)]
     pub started_at: Option<i64>,
+    /// The Claude Code version the process runs.
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -539,6 +542,7 @@ mod tests {
             peer_protocol: Some(0),
             messaging_socket_path: Some("/x".into()),
             started_at: None,
+            version: None,
         };
         assert!(matches!(send(home.path(), &reg, "x", "y").await, Err(SendError::NoChannel(_))));
     }

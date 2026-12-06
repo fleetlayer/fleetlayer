@@ -71,7 +71,8 @@ them where.
   they didn't ask for, and can land on top of a draft they left in the input box.
 - **Restart a session to pick up a change it loaded at start** (a harness upgrade, a new MCP server, a plugin, an
   edit to its CLAUDE.md or AGENTS.md): `fleetlayer session restart <tab> --reason "…"`, or `--all` (with `--dry-run`
-  first) for a machine's sessions one at a time. Skills, hooks and settings apply without one. It keeps everything
+  first) for a machine's sessions one at a time, or `--needed` for those that say they need one (a newer Claude Code,
+  Fleetlayer's tools changed). Skills, hooks and settings apply without one. It keeps everything
   the session had and waits until it's idle with nothing typed; never close and resume by hand for this.
 - **Close sessions whose work is done** (`fleetlayer session close`), after noting their session IDs
   (`fleetlayer sessions --json`), so they can come back. Close only your own, or ones the person said may go; never

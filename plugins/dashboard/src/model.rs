@@ -168,6 +168,8 @@ pub struct SessionMeta {
     pub project: Option<String>,
     /// The messages waiting in its queue, oldest first (`[{text, at, from?, messageId?}]`), when the harness says.
     pub queued: Option<Vec<Value>>,
+    /// Why it should be restarted to pick up a change (a newer Claude Code, Fleetlayer's MCP tools), in words.
+    pub restart_needed: Option<Vec<String>>,
     /// What its harness and node can do from elsewhere (`{say, prompts: {answer: {only, multiQuestion, …}}, …}`).
     pub capabilities: Option<Value>,
 }

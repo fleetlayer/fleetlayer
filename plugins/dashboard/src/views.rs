@@ -476,11 +476,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
                 esc(&enc(&x.node)),
                 esc(&enc(&x.session_id)),
                 addr(&x.address()),
-                esc(&[x.share_line(), x.sentence()]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · ")),
+                esc(&[x.share_line(), x.sentence()].into_iter().flatten().collect::<Vec<_>>().join(" · ")),
                 esc(&ago_iso(x.meta.status_changed_at.as_deref().or(x.updated_at.as_deref()), now)),
             );
         }
@@ -965,12 +961,13 @@ fn session_row(x: &Session, now: i64) -> String {
         addr(&x.address()),
         esc(x.harness()),
         x.prompt_line().map(|p| format!(r#" <span class="tag is-warn">{}</span>"#, esc(&p))).unwrap_or_default()
-            + &usage_tag(x),
-        esc(&[x.share_line(), x.parent_line(), x.sentence()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ")),
+            + &usage_tag(x)
+            + if x.meta.restart_needed.as_ref().is_some_and(|r| !r.is_empty()) {
+                r#" <span class="tag">Restart needed</span>"#
+            } else {
+                ""
+            },
+        esc(&[x.share_line(), x.parent_line(), x.sentence()].into_iter().flatten().collect::<Vec<_>>().join(" · ")),
         esc(&ago_iso(x.meta.status_changed_at.as_deref().or(x.updated_at.as_deref()), now)),
     )
 }
@@ -1698,7 +1695,10 @@ mod tests {
         assert!(plain.contains(r#"<div class="n-ver">v0.4.27</div>"#) && !plain.contains("too old"), "{plain}");
         n.version_problem = Some("v0.4.27 is older than <v0.4.28>".into());
         let marked = node_row(&s, &n, 0, false);
-        assert!(marked.contains(r#"class="n-ver too-old" title="v0.4.27 is older than &lt;v0.4.28&gt;">v0.4.27 · too old"#), "{marked}");
+        assert!(
+            marked.contains(r#"class="n-ver too-old" title="v0.4.27 is older than &lt;v0.4.28&gt;">v0.4.27 · too old"#),
+            "{marked}"
+        );
     }
 
     /// A multi-line detail keeps its lines; only a diff hunk's + and - lines are marked, never a list's "- item".

@@ -309,8 +309,14 @@ pub(super) fn restart_form(x: &crate::model::Session, base: &str, csrf: &str, ca
     if !can || x.meta.running != Some(true) || !matches!(harness, "claude" | "codex") {
         return String::new();
     }
+    let needed = x.meta.restart_needed.as_deref().unwrap_or_default();
+    let why = if needed.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<p class="restart-needed" role="note">Restart it to pick up: {}.</p>"#, esc(&needed.join("; ")))
+    };
     format!(
-        r#"<section aria-labelledby="s-restart" class="restart">{}<p class="hint">Closes it and resumes it by its ID in the same tab and folder: after a new MCP server or an upgrade. A session that's working restarts when its turn ends.</p><form class="restart-form" method="post" action="{}/restart"><input type="hidden" name="csrf" value="{}"><label class="choice"><input type="checkbox" name="now" value="1"><span class="choice-title">Now, even mid-turn</span></label><button type="submit" class="btn btn-sm">{}Restart</button></form></section>"#,
+        r#"<section aria-labelledby="s-restart" class="restart">{}{why}<p class="hint">Closes it and resumes it by its ID in the same tab and folder: after a new MCP server or an upgrade. A session that's working restarts when its turn ends.</p><form class="restart-form" method="post" action="{}/restart"><input type="hidden" name="csrf" value="{}"><label class="choice"><input type="checkbox" name="now" value="1"><span class="choice-title">Now, even mid-turn</span></label><button type="submit" class="btn btn-sm">{}Restart</button></form></section>"#,
         views::sec_head("s-restart", "Restart", None, None),
         esc(base),
         esc(csrf),

@@ -130,7 +130,7 @@ struct SessionView: View {
                         Button("Subagents (\(agents.count))", systemImage: "arrow.triangle.branch") { choosingAgent = true }
                     }
                     if session.running, ["claude", "codex"].contains(session.harness ?? "") {
-                        Button("Restart", systemImage: "arrow.clockwise") {
+                        Button(session.restartNeeded.isEmpty ? "Restart" : "Restart (update waiting)", systemImage: "arrow.clockwise") {
                             Task {
                                 restartSaid = await model.restart(session)
                                 try? await Task.sleep(for: .seconds(4))

@@ -853,6 +853,11 @@ pub struct SessionMeta {
     /// Fleetlayer), oldest first, until it takes them in. `[]`: none; absent: not known (the harness doesn't say).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<Vec<QueuedMessage>>,
+    /// Why the running agent should be restarted to pick up a change, in words (`Claude Code 2.1.338 is installed, and
+    /// it runs 2.1.337`): its harness plugin's reasons and the node's own (Fleetlayer's MCP tools changed since it
+    /// started). `[]`: none; absent: not known. Set by the node from its plugin's list (sc-10469).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart_needed: Option<Vec<String>>,
     /// What Fleetlayer can do with the session now. Set by the node alone, from its harness plugin's
     /// [`HarnessRole::capabilities`], its session manager's role and its own config: whatever a plugin puts here is
     /// replaced.

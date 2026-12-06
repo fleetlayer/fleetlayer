@@ -96,6 +96,10 @@ class ReadingJsonTest {
         assertFailsWith<JsonShapeException> { readJson("""{"node":"n","sessionId":"s","mark":{"unread":true}}""") { Session.fromJson(it) } }
         assertFailsWith<JsonShapeException> { readJson("""{"node":"n","sessionId":"s","meta":{"running":"true"}}""") { Session.fromJson(it) } }
         assertFailsWith<JsonShapeException> { readJson("not json") { Session.fromJson(it) } }
+        // Why it needs a restart (sc-10469): what it says, or none when it's of the wrong shape.
+        val needs = readJson("""{"node":"n","sessionId":"s","meta":{"restartNeeded":["Claude Code 2.1.338 is installed"]}}""") { Session.fromJson(it) }
+        assertEquals(listOf("Claude Code 2.1.338 is installed"), needs.restartNeeded)
+        assertEquals(emptyList(), readJson("""{"node":"n","sessionId":"s","meta":{"restartNeeded":"yes"}}""") { Session.fromJson(it) }.restartNeeded)
         // A prompt, a queue or capabilities that don't read are none; a usage tier in quotes is none.
         val s = readJson(
             """{"node":"n","sessionId":"s","usageTier":"1","meta":{"prompt":{"kind":"question"},"queued":[{"at":"x"}],"capabilities":{"say":{"whileWorking":1}}}}""",

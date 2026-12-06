@@ -483,6 +483,7 @@ main.wrap:has(> .session-top) {
 .restart-form { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-sm); margin-top: var(--space-xs); }
 .restart-form .choice { align-items: center; }
 .restart-form .choice input { margin-top: 0; }
+.restart-needed { margin: var(--space-xs) 0 0; font-weight: 550; color: var(--color-ink); }
 
 /* The chat: the person's words as bubbles on the right, the agent's answers as text, its work folded into a line. */
 .chat { position: relative; max-width: 50rem; margin-top: 0; flex: 1; display: flex; flex-direction: column; }

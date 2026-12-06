@@ -81,6 +81,9 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         }
         // A node that doesn't say: everything as the app always behaved, and its version decides about pictures.
         let old = try session(#""status":"idle""#)
+        // Why it needs a restart (sc-10469): none when the node doesn't say, or says something of the wrong shape.
+        #expect(try old.restartNeeded.isEmpty && session(#""restartNeeded":"yes""#).restartNeeded.isEmpty)
+        #expect(try session(#""restartNeeded":["Claude Code 2.1.338 is installed, and it runs 2.1.337"]"#).restartNeeded.count == 1)
         #expect(old.takesMessages && old.canBeStopped && old.queueCanBeEdited && old.promptsCanBeAnswered && old.listsSubagents)
         #expect(old.takesPictures == nil)
         // One that says everything.
