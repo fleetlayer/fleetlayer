@@ -862,6 +862,7 @@ impl<'a> Seer<'a> {
                     self.app,
                     DEFAULT_TENANT,
                     &channel,
+                    e["kind"].as_str().unwrap_or_default(),
                     subject.as_deref(),
                     &e["body"],
                     who,

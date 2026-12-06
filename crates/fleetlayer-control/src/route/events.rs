@@ -115,7 +115,8 @@ pub async fn publish_matching(
     }
     .map_err(RpcError::internal)?;
     let mut targets = still_granted(app, tenant, &e.channel, matched).await;
-    let readable = async |t: &str| may_have_event(app, tenant, &e.channel, e.subject.as_deref(), &e.body, t).await;
+    let readable =
+        async |t: &str| may_have_event(app, tenant, &e.channel, &e.kind, e.subject.as_deref(), &e.body, t).await;
     // Decided and delivered for every target at once: one after another, a busy fleet's status events (each waiting on
     // every subscriber in turn, up to DELIVER_TIMEOUT each) came in faster than they went out, and the queue of
     // waiting changes grew the control plane's memory until it was killed (3 Dec 2026).
@@ -137,7 +138,9 @@ pub async fn publish_matching(
         };
         // A subject's own fallback comes first: a repository's failures reach the session that owns it (sc-10217).
         let subject = match e.subject.as_deref() {
-            Some(s) => crate::unheard::subject_fallback(&app.db, tenant, &e.channel, s).await.map_err(RpcError::internal)?,
+            Some(s) => {
+                crate::unheard::subject_fallback(&app.db, tenant, &e.channel, s).await.map_err(RpcError::internal)?
+            }
             None => None,
         };
         let counts = crate::unheard::counts(&e);
@@ -257,10 +260,15 @@ pub async fn may_have_event(
     app: &App,
     tenant: &str,
     channel: &str,
+    kind: &str,
     subject: Option<&str>,
     body: &serde_json::Value,
     target: &str,
 ) -> bool {
+    // An agent on `access` or `secrets` (a person's own reads are `api::Reader::show`'s).
+    if super::private_events::CHANNELS.contains(&channel) && !target.starts_with("person:") {
+        return super::private_events::may_have(app, tenant, channel, kind, subject, body, target).await;
+    }
     match subject.filter(|_| channel == crate::status::CHANNEL) {
         Some(about) => {
             let node = body["node"].as_str().unwrap_or_default();

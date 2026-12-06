@@ -1884,6 +1884,7 @@ pub async fn denied(app: &App, tenant: &str, from: &str, to: &str, what: &str) {
 }
 
 mod events;
+mod private_events;
 pub use events::*;
 
 #[cfg(test)]

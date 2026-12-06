@@ -174,7 +174,11 @@ Anything a node checks with the control plane can wait for you. Plugins and acti
 Each request is an `access.ask` event on the `access` channel, with the request's ID, access control's line, who
 asked, the verb, the target and the agent's detail (marked as outside data). Each answer is an `access.decided`
 event, with the ID, whether it was approved and who decided. Whatever shows requests elsewhere (a chat bot, a pager)
-can subscribe to both.
+can subscribe to both. With more than one person who signs in, an agent subscribed to `access` gets only what's about
+its own person (or team): requests, refusals and new approver keys of theirs and their agents, and the requests they
+decide (an admin's agents also get the requests that go to nobody in particular). Another person's agents never read
+them, nor their agents' words. The `secrets` channel works the same way: a redacted secret reaches the agents of its
+machine's owner, and the admins' agents when nobody owns the machine. A tenant's own machine counts as the admins'.
 
 ## The device API
 

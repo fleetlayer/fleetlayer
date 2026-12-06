@@ -71,6 +71,11 @@ Most releases need only the installer or a node's own update. These need more, o
   address over again. A delivery by sealed address is now remembered until its address can't be used, never pushed out
   by others, kept across a restart; past 4,096 at once a new one is refused. A sealed start's ID is kept on disk too
   (`sealed-starts.json`), so a restart can't serve it twice. Found by a model of sealed addresses.
+- **One person's requests stay theirs** (sc-10254). On a plane with more than one person, an agent subscribed to the
+  `access` or `secrets` channel gets only what's about its own person or team: their agents' requests (with the agent's
+  own words) and refusals, the requests they decide, and their machines' redacted secrets (a machine nobody owns: the
+  admins'). Before, every subscriber got every request, so one person's approval plugin could read another person's
+  agents' requests. A plane with one person who signs in is unchanged ([Approvals](approvals.md#for-plugins-and-actions-asking-the-person)).
 - **A name worked out just before a node began sealing isn't sent (sc-10145).** sc-10036 held a request to the moment it
   began waiting for the link; one that worked out a session's tab while the link was down and found the link already
   back (the welcome had begun sealing) still sent it. Now each request is held to the moment it worked out a clear

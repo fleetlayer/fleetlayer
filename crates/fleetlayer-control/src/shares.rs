@@ -2679,6 +2679,7 @@ mod tests {
                     app,
                     "default",
                     status,
+                    "session.status",
                     Some("review@laptop"),
                     &event("s1", "review"),
                     who
@@ -2687,8 +2688,16 @@ mod tests {
                 "{who}"
             );
             assert!(
-                !crate::route::may_have_event(app, "default", status, Some("other@laptop"), &event("s2", "other"), who)
-                    .await,
+                !crate::route::may_have_event(
+                    app,
+                    "default",
+                    status,
+                    "session.status",
+                    Some("other@laptop"),
+                    &event("s2", "other"),
+                    who
+                )
+                .await,
                 "{who}"
             );
         }
