@@ -124,8 +124,24 @@ pub struct Says {
     outcomes: Mutex<HashMap<String, Outcomes>>,
 }
 
-/// Reasons a person is expected to wait out (the agent is busy or asks something): not a problem however long.
-const EXPECTED: &[&str] = &["working", "prompt", "digit_while_working"];
+/// Reasons that are about one session, never the node's delivery: the agent is busy or asks something, or its input box
+/// holds text (an earlier message left there, someone's typing, a menu). Not a problem however long: one session's
+/// stuck input box isn't a node failure, and turned the node's uptime check red (6 Dec 2026). The person sees them on
+/// the message and the session instead. What stays a problem: the session manager unreachable, keys or pastes failing,
+/// says running out of time.
+const EXPECTED: &[&str] = &[
+    "working",
+    "prompt",
+    "digit_while_working",
+    "earlier_left",
+    "left_gone",
+    "left_unchecked",
+    "typing",
+    "menu",
+    "screen_changed",
+    "state_unknown",
+    "harness",
+];
 /// A failure older than this no longer counts towards a problem, and a session not said to for this long is forgotten.
 const RECENT: SignedDuration = SignedDuration::from_mins(10);
 const FORGET_OUTCOMES: SignedDuration = SignedDuration::from_hours(1);
@@ -344,22 +360,29 @@ mod tests {
     fn says_that_keep_failing_for_no_good_reason_are_a_problem() {
         let d = tempfile::tempdir().unwrap();
         let s = Says::new(d.path().to_path_buf());
-        let r = s.record("s1", Some("review"), "refused", Some("typing"));
+        let r = s.record("s1", Some("review"), "refused", Some("paste_failed"));
         assert_eq!(r["key"], "review");
         assert_eq!(r["data"]["refused"], 1);
         assert!(s.problems().is_empty(), "not yet two minutes");
         let back = Timestamp::now() - SignedDuration::from_mins(3);
         s.outcomes.lock().unwrap().get_mut("s1").unwrap().failing_since = Some(back);
         assert!(s.problems().is_empty(), "one failed try isn't a problem");
-        s.record("s1", Some("review"), "refused", Some("typing"));
-        assert_eq!(s.problems(), ["says to review have failed for 3 min (typing)"]);
+        s.record("s1", Some("review"), "refused", Some("paste_failed"));
+        assert_eq!(s.problems(), ["says to review have failed for 3 min (paste_failed)"]);
         // Nothing failed lately: no longer a problem.
         s.outcomes.lock().unwrap().get_mut("s1").unwrap().last_failure = Some(back - SignedDuration::from_mins(10));
         assert!(s.problems().is_empty());
-        s.record("s1", None, "refused", Some("typing"));
+        s.record("s1", None, "refused", Some("paste_failed"));
         // Waiting on the agent's own prompt isn't a fault.
         s.record("s1", None, "refused", Some("prompt"));
         assert!(s.problems().is_empty());
+        // Nor is one session's input box holding an earlier message or someone's typing: the node delivers fine.
+        for reason in ["earlier_left", "typing", "left_unchecked"] {
+            s.record("s1", None, "refused", Some(reason));
+            s.outcomes.lock().unwrap().get_mut("s1").unwrap().failing_since = Some(back);
+            s.record("s1", None, "refused", Some(reason));
+            assert!(s.problems().is_empty(), "{reason}");
+        }
         // One that goes in clears it.
         s.record("s1", None, "said", None);
         assert_eq!(s.outcomes.lock().unwrap()["s1"].failing_since, None);

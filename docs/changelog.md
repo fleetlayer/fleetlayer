@@ -47,6 +47,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A message of several paragraphs from the phone is sent again, instead of stopping half-typed in the input box.**
+  Claude Code, when busy, shows a long typed line as a pasted block (`[Pasted text #4]`), and Fleetlayer waited for
+  the line itself before pasting the rest, so a message with a long first paragraph stopped with only that paragraph
+  in the box and "the line then read something else". A long first line now counts as ours in either form. One
+  session's stuck input box (an earlier message left there, someone typing) also no longer marks its node unhealthy;
+  the node's health shows only delivery failures (the session manager unreachable, keys or pastes failing).
 - **Internals: browser keys are model-checked** (sc-10103). A new section shows a tab's sign-in as a state machine and
   checks that a challenge signs in once, that no page is shown on a "yes" older than a "no" the dashboard heard, and
   that the idle sweep spares a key used since it read it. The model found two races, both now fixed: the sweep revoked

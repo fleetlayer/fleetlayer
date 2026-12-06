@@ -1443,10 +1443,11 @@ async fn type_in(
         }
     }
     let mut paste_failed = None;
-    // The first line has to be there letter for letter: a placeholder in its place isn't proof of anything.
+    // The first line has to be there letter for letter, or (a long one) as the bare pill Claude Code collapses it
+    // into when it reads the typed line in one go: either way the box is Claude Code's and held nothing before.
     if let Some(rest) = &rest
         && !adopting
-        && line.as_deref().is_some_and(|l| squashed(l) == squashed(first))
+        && line.as_deref().is_some_and(|l| first_reads(l, first))
     {
         let pasted = peer
             .request_within::<_, Value>(
@@ -1516,6 +1517,9 @@ async fn type_in(
                 backspaces(text)
             } else if ends_with(l, first) {
                 backspaces(first)
+            } else if collapsible(first) && bare_pill(l.trim()) {
+                // The first line alone, collapsed into a pill, and nothing else in the box.
+                Some(1)
             } else {
                 None
             }
@@ -1690,13 +1694,30 @@ pub(crate) fn backspaces_for(line: &str, text: &str, pill_ok: bool, pills: &[u32
     match text.split_once('\n') {
         // One long line, collapsed into a pill: one backspace.
         None => (pill(line) && reads_as(line, text)).then_some(1),
-        // The first line typed, the rest pasted as a pill after it: one for the pill, one per character before it.
         Some((first, rest)) => {
+            let rest = format!("\n{rest}");
+            if !pasted_reads_as(line, first, &rest) {
+                return None;
+            }
+            // The first line collapsed into a pill (a long line Claude Code read in one go), then the rest: one for
+            // that pill, then one for the rest's pill or one per character of the rest shown in full.
+            if collapsible(first)
+                && let Some(end) = line.find(']').map(|i| i + 1)
+                && bare_pill(&line[..end])
+            {
+                let after = &line[end..];
+                return if pill(after) {
+                    Some(2)
+                } else if wrapped_eq(after.trim_start_matches(' '), &rest) {
+                    backspaces(&rest).map(|n| n + 1)
+                } else {
+                    None
+                };
+            }
+            // The first line typed, the rest pasted as a pill after it: one for the pill, one per character before it.
             let at = line.rfind("[Pasted text #")?;
             let (head, tail) = line.split_at(at);
-            (pill(tail) && wrapped_eq(head, first) && pasted_reads_as(line, first, &format!("\n{rest}")))
-                .then(|| backspaces(first).map(|n| n + 1))
-                .flatten()
+            (pill(tail) && wrapped_eq(head, first)).then(|| backspaces(first).map(|n| n + 1)).flatten()
         }
     }
 }
@@ -2011,6 +2032,24 @@ fn squashed(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
+/// Whether typing `line` (one line, no break) may show as Claude Code's pill for a paste. A busy Claude Code reads a
+/// typed line in one go, and takes anything that long arriving at once as a paste: `[Pasted text #N]` with no line
+/// count (seen on Claude Code 2.1.336 for lines of 815 characters and more, never for one under 200).
+fn collapsible(line: &str) -> bool {
+    line.chars().count() >= 200
+}
+
+/// Claude Code's pill for a paste with no line break in it: `[Pasted text #3]`.
+fn bare_pill(s: &str) -> bool {
+    pasted_placeholder(s) && !s.contains(" +")
+}
+
+/// Whether the box shows `first` (one line, just typed into an empty box): letter for letter however it wrapped, or,
+/// a long line, the bare pill Claude Code collapsed it into.
+pub(crate) fn first_reads(line: &str, first: &str) -> bool {
+    squashed(line) == squashed(first) || (collapsible(first) && bare_pill(line.trim()))
+}
+
 /// How many backspaces take `text` out again, one for each character, or None when a backspace may take more than
 /// one of its characters at once (an emoji made of several, a letter with a combining mark): counting those wrong
 /// would eat into someone else's text beside it, so such text is left for the person to clear.
@@ -2030,12 +2069,18 @@ pub(crate) fn pasted_reads_as(input: &str, first: &str, rest: &str) -> bool {
     if rest.is_empty() {
         return false;
     }
-    if shown == squash(first) + &squash(rest) {
+    // The first line letter for letter, or (a long one) the bare pill it was collapsed into.
+    let after = shown.strip_prefix(&squash(first)).or_else(|| {
+        let p = shown.strip_prefix("[Pastedtext#")?;
+        let digits = p.find(|c: char| !c.is_ascii_digit())?;
+        (collapsible(first) && digits > 0).then(|| p[digits..].strip_prefix(']')).flatten()
+    });
+    let Some(after) = after else { return false };
+    if after == squash(rest) {
         return true;
     }
     let newlines = rest.matches('\n').count();
-    shown
-        .strip_prefix(&squash(first))
+    Some(after)
         .and_then(|p| p.strip_prefix("[Pastedtext#"))
         .and_then(|p| p.strip_suffix(&format!("+{newlines}lines]")))
         .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
@@ -5047,6 +5092,62 @@ pub(crate) mod live_tests {
         assert_eq!(backspaces_for("look at this [Image #1]", "look at this", false, &[1]), Some(15), "a space first");
         assert_eq!(backspaces_for("[Image #1] [Image #2] [Image #3]", "", false, &[1, 2, 3]), Some(8));
         assert_eq!(backspaces_for("look at this[Image #1] [Image #4]", "look at this", false, &[1, 2]), None);
+    }
+
+    /// Nathan's first paragraph, as long as the one that failed on 6 Dec 2026: Claude Code, busy, read the typed line in
+    /// one go and showed it as `[Pasted text #N]`, so the rest was never pasted and Enter never pressed.
+    fn long_paragraph() -> String {
+        "damn it even the process of selecting a big block of text from a message is broken! ".repeat(10).trim().into()
+    }
+
+    #[test]
+    fn a_long_first_line_collapsed_into_a_pill_still_reads_as_ours() {
+        let first = long_paragraph();
+        let rest = "\n\ndoes every mobile app invent all these primitives from scratch?";
+        // The first line alone, as the pill Claude Code made of it: the box is live and held nothing else.
+        assert!(first_reads("[Pasted text #4]", &first));
+        assert!(first_reads(&first, &first));
+        assert!(!first_reads("[Pasted text #4 +2 lines]", &first), "a paste with lines isn't one line typed");
+        assert!(!first_reads("[Pasted text #4]", "look at the footer"), "a short line is never collapsed");
+        assert!(!first_reads("[Pasted text #4] and more", &first));
+        // Then the rest pasted after it: as its own counted pill, or in full (blank lines aren't rows on screen).
+        assert!(pasted_reads_as("[Pasted text #4][Pasted text #5 +3 lines]", &first, &format!("\n{rest}")));
+        assert!(pasted_reads_as(
+            "[Pasted text #4]\ndoes every mobile app invent all these primitives from scratch?",
+            &first,
+            rest
+        ));
+        assert!(!pasted_reads_as("[Pasted text #4][Pasted text #5 +9 lines]", &first, rest), "not our paste");
+        assert!(!pasted_reads_as("[Pasted text #4]hi[Pasted text #5 +2 lines]", &first, rest), "typed between");
+        assert!(!pasted_reads_as("[Pasted text #4][Pasted text #5 +2 lines]", "look", rest), "short line");
+        // And taken back with a backspace per pill, or per character of a rest shown in full.
+        let text = format!("{first}{rest}");
+        assert_eq!(backspaces_for("[Pasted text #4][Pasted text #5 +2 lines]", &text, true, &[]), Some(2));
+        let full = "[Pasted text #4]\ndoes every mobile app invent all these primitives from scratch?";
+        assert_eq!(backspaces_for(full, &text, true, &[]), Some(1 + rest.chars().count()));
+        assert_eq!(backspaces_for("[Pasted text #4][Pasted text #5 +2 lines]", &text, false, &[]), None);
+        assert_eq!(backspaces_for("x[Pasted text #4][Pasted text #5 +2 lines]", &text, true, &[]), None);
+    }
+
+    #[tokio::test]
+    async fn a_message_whose_long_first_paragraph_shows_as_a_pill_is_still_sent() {
+        crate::test_watchdog::watch();
+        let first = long_paragraph();
+        let text = format!("{first}\n\ndoes every mobile app invent all these primitives from scratch?");
+        let (node, fake, peer, s) = setup(
+            Status::Idle,
+            None,
+            &[
+                screen_with("❯ ", ""),
+                screen_with("❯ [Pasted text #4]", ""),
+                screen_with("❯ [Pasted text #4][Pasted text #5 +2 lines]", ""),
+            ],
+        )
+        .await;
+        say_into(&node, &peer, &s, &text, Some("m-1"), true, soon(), &[]).await.unwrap();
+        let rest = "\n\ndoes every mobile app invent all these primitives from scratch?";
+        assert_eq!(keys(&fake), [format!("text:{first}"), format!("paste:{rest}"), "key:enter".into()]);
+        assert_eq!(node.says.left("s1"), None);
     }
 
     #[tokio::test]

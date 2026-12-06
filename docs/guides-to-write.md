@@ -1508,6 +1508,14 @@ managers, machines that sleep.
   checks. Written: `fleetlayer_protocol::link::sayable`, `plugins/herdr/src/herdr.rs`,
   `plugins/tmux/src/tmux.rs`, `crates/fleetlayer-node/src/act.rs`. Not tested: programs that don't ask for
   bracketed pastes, where the lines arrive as plain text.
+  A busy Claude Code turns typed text into a paste too: when the session is slow to read its input, a long typed line
+  arrives in one read, and Claude Code takes anything around 800 characters or more arriving at once as a paste, so
+  the box shows `[Pasted text #4]` (no line count) instead of the line. A check that waits for the first line letter
+  for letter then never pastes the rest, and the message sits half-typed in the box (6 Dec 2026: every message whose
+  first paragraph was long, sent from a phone to a long-running session, stuck this way; an idle session shows the
+  same line typed out). So a long first line's read-back also accepts a bare pill (the box was empty a moment before),
+  and the full message can read as two pills, `[Pasted text #4][Pasted text #5 +3 lines]`, or the first's pill
+  followed by the rest in full; each pill is one backspace.
 - **Building the iOS app.** The app (`apps/mobile/ios`) is SwiftUI over the core package, and its Xcode project is
   generated, not kept in git: `xcodegen generate` in that folder writes `Fleetlayer.xcodeproj` from `project.yml`,
   so two sessions never fight over a project file. A simulator build is
