@@ -116,6 +116,8 @@ pub fn start(node: &Node) {
     if flag_file(node).exists() {
         return;
     }
+    // A request waiting for the link may have worked out a session's name in the clear (sc-10036).
+    node.link.began_sealing();
     let why = if BY_CONFIG.load(std::sync::atomic::Ordering::Relaxed) {
         "names: sealed in node.yaml"
     } else {

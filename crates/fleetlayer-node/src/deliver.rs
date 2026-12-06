@@ -578,7 +578,7 @@ async fn link_within(node: &Node, deadline: Option<Instant>) -> Result<fleetlaye
     }
     let Some(d) = deadline else { return node.link.peer_or_wait(&node.name).await };
     let until = d.checked_sub(DELIVER_TIMEOUT * 2 + HOP_MARGIN * 3).unwrap_or_else(Instant::now);
-    match node.link.peer_within(until.min(Instant::now() + crate::link::CALL_WAIT)).await {
+    match node.link.peer_within(until.min(Instant::now() + crate::link::CALL_WAIT)).await? {
         Some(p) => Ok(p),
         None => Err(RpcError::not_here(
             "not linked to the control plane, and it didn't come back in time to deliver, so nothing was sent: send it \
@@ -810,6 +810,10 @@ pub async fn release(node: &Node, session_id: String) {
 
 /// Says how many held messages were dropped, and from whom: the control plane publishes it as `usage.dropped`.
 async fn tell_dropped(node: &Node, session_id: &str, count: usize, mut senders: Vec<String>, reason: &str) {
+    // A sender's label is the one its sealed address carried: with names sealed, the plane gets the count alone.
+    if crate::sealed_names::on(node) {
+        senders.clear();
+    }
     senders.sort();
     senders.dedup();
     let d = fleetlayer_protocol::link::UsageDropped {

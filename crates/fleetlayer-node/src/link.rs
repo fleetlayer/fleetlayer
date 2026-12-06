@@ -64,6 +64,8 @@ pub struct Link {
     relink: tokio::sync::Notify,
     /// Told each time the node links, for callers waiting out a restart ([`Link::peer_within`]).
     linked: tokio::sync::Notify,
+    /// Goes up each time the node begins sealing session names ([`Link::began_sealing`]).
+    sealed_generation: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Debug, Clone)]
@@ -129,22 +131,48 @@ impl Link {
         *self.welcomed.lock().await = Some(name.to_string());
     }
 
+    /// The node began sealing session names: a request waiting for the link may name a session as it was named
+    /// before, so it isn't sent ([`Link::peer_within`], sc-10036).
+    pub fn began_sealing(&self) {
+        self.sealed_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn sealed_generation(&self) -> u64 {
+        self.sealed_generation.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub async fn peer(&self) -> Option<Peer> {
         self.peer.lock().await.clone().filter(|p| !p.is_closed())
     }
 
     /// The link once it's up, waiting until `until` for it: None if it isn't back by then.
-    pub async fn peer_within(&self, until: tokio::time::Instant) -> Option<Peer> {
+    ///
+    /// Refused if the node began sealing session names while it waited (the new link's control plane seals them,
+    /// sc-10036): what's waiting may name a session by the tab it was worked out with, before, which the plane
+    /// mustn't read. Asked again, it's worked out sealed.
+    pub async fn peer_within(&self, until: tokio::time::Instant) -> Result<Option<Peer>, RpcError> {
+        self.peer_within_since(until, self.sealed_generation()).await
+    }
+
+    /// [`Link::peer_within`], refused if the node began sealing names since `sealed_before` (a request asked again
+    /// keeps the generation it was first asked under).
+    async fn peer_within_since(&self, until: tokio::time::Instant, sealed_before: u64) -> Result<Option<Peer>, RpcError> {
         loop {
             let linked = self.linked.notified();
             tokio::pin!(linked);
             linked.as_mut().enable();
             if let Some(p) = self.peer().await {
-                return Some(p);
+                if self.sealed_generation() != sealed_before {
+                    return Err(RpcError::not_here(
+                        "session names became sealed on this fleet while this waited for the control plane, so it \
+                         wasn't sent: it may name a session as it was named before. Try again",
+                    ));
+                }
+                return Ok(Some(p));
             }
             let now = tokio::time::Instant::now();
             if now >= until {
-                return None;
+                return Ok(None);
             }
             tokio::select! {
                 _ = linked => {}
@@ -161,7 +189,7 @@ impl Link {
             return Ok(p);
         }
         tracing::info!("not linked to the control plane: waiting up to {}s for it", CALL_WAIT.as_secs());
-        match self.peer_within(tokio::time::Instant::now() + CALL_WAIT).await {
+        match self.peer_within(tokio::time::Instant::now() + CALL_WAIT).await? {
             Some(p) => Ok(p),
             None => Err(self.unreachable(node).await),
         }
@@ -188,8 +216,9 @@ impl Link {
         params: &P,
     ) -> Result<R, RpcError> {
         let until = tokio::time::Instant::now() + CALL_WAIT;
+        let sealed_before = self.sealed_generation();
         loop {
-            let Some(peer) = self.peer_within(until).await else {
+            let Some(peer) = self.peer_within_since(until, sealed_before).await? else {
                 return Err(self.unreachable(node).await);
             };
             match peer.request(method, params).await {
@@ -220,8 +249,9 @@ impl Link {
         plane_only: bool,
     ) -> Result<R, RpcError> {
         let until = tokio::time::Instant::now() + RELINK_WAIT;
+        let sealed_before = self.sealed_generation();
         loop {
-            let Some(peer) = self.peer_within(until).await else {
+            let Some(peer) = self.peer_within_since(until, sealed_before).await? else {
                 return Err(RpcError::new(
                     fleetlayer_protocol::rpc::code::CLOSED,
                     format!("not linked to it, and it wasn't back within {}s", RELINK_WAIT.as_secs()),
@@ -1014,6 +1044,47 @@ mod tests {
         let (plane_end, _) = fleetlayer_plugin::connect(br, bw, Arc::new(plane));
         std::mem::forget(plane_end);
         node_end
+    }
+
+    /// sc-10036: a request that waited for the link while the node began sealing names isn't sent (it may name a
+    /// session by its tab, worked out before); one asked afresh goes.
+    #[tokio::test]
+    async fn a_request_that_waited_while_names_became_sealed_isnt_sent() {
+        crate::test_watchdog::watch();
+        let link = Arc::new(Link::default());
+        let asking = {
+            let link = link.clone();
+            tokio::spawn(async move { link.ask_again::<_, Value>("home", l::method::COMMAND_CALL, &json!({})).await })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!asking.is_finished(), "it waits for the link");
+        // The new control plane seals names: the node begins sealing before the link is up, as its welcome does.
+        link.began_sealing();
+        link.set_peer_for_test(Some(plane(Allows))).await;
+        let e = tokio::time::timeout(Duration::from_secs(5), asking).await.unwrap().unwrap().unwrap_err();
+        assert!(e.message.contains("became sealed"), "{}", e.message);
+        let got = link.ask_again::<_, Value>("home", l::method::COMMAND_CALL, &json!({})).await.unwrap();
+        assert_eq!(got["decision"], "allowed", "asked again, it goes");
+
+        // Asked once over a link that then closed: asked again over the new link only if the node didn't begin sealing
+        // in between, whenever it loops round.
+        use tokio::io::AsyncBufReadExt;
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let (ar, aw) = tokio::io::split(a);
+        let (going, _) = fleetlayer_plugin::connect(ar, aw, Arc::new(Nothing));
+        link.set_peer_for_test(Some(going)).await;
+        let asking = {
+            let link = link.clone();
+            tokio::spawn(async move { link.ask_again::<_, Value>("home", l::method::COMMAND_CALL, &json!({})).await })
+        };
+        let mut old = tokio::io::BufReader::new(b);
+        let mut line = String::new();
+        old.read_line(&mut line).await.unwrap();
+        link.began_sealing();
+        link.set_peer_for_test(Some(plane(Allows))).await;
+        drop(old);
+        let e = tokio::time::timeout(Duration::from_secs(5), asking).await.unwrap().unwrap().unwrap_err();
+        assert!(e.message.contains("became sealed"), "{}", e.message);
     }
 
     /// sc-9348: a check asked while the control plane restarts (it took the request and went away, then the link was

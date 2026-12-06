@@ -50,8 +50,8 @@ pub struct Ended {
 
 /// Whether `node` seals names, as the control plane says (asked at most once a minute, and again on each new link), or
 /// as this node last heard when it can't ask: work that stays on this node needs no plane, so it isn't held up.
-/// Narrow gap: a name worked out while the link is down, sent once it's back to a plane that started sealing meanwhile,
-/// is the clear one (a node that has once heard names are sealed always seals them).
+/// A name worked out while the link is down is the clear one if this node hasn't heard names are sealed; a request that
+/// waits for the link with it isn't sent if the plane it links to seals them (`Link::peer_within`, sc-10036).
 async fn sealed(node: &crate::Node) -> Result<bool, RpcError> {
     Ok(crate::sealed_names::sealing(node).await.unwrap_or_else(|_| crate::sealed_names::on(node)))
 }

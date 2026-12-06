@@ -75,6 +75,9 @@ pub async fn open(
             } else {
                 started.tab.clone()
             };
+            // Worked out again now the link is up: the one from before the start may be the clear tab, from while the
+            // link was down, and the plane may seal names now (sc-10036).
+            let Ok(wire_caller) = Session::caller_on(node, caller).await else { return Ok(started) };
             let p = l::SessionParent {
                 tab,
                 session_id: started.session_id.clone(),

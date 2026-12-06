@@ -47,6 +47,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A request that waited out a link outage isn't sent in the clear to a plane that began sealing names (sc-10036).**
+  A node that hadn't heard names were sealed worked out a session's name as its tab while its link was down, and a
+  request that waited for the link sent it once the link came back, even to a plane restarted with `sealed_names`
+  on meanwhile. Now the node refuses to send such a request ("try again"), and the second try names the session by
+  its ID.
 - **A late "yes" about a browser key no longer undoes a "no".** The dashboard's answer cache took whichever answer
   arrived last, so an older check's "yes" landing after a newer "no" let a browser that was signing in just then see
   pages for up to a minute after its key stopped working. Answers are now numbered by when they were asked, and an
