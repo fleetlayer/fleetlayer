@@ -186,8 +186,10 @@ async fn only_this_planes_root_admins_enrol_for_its_dashboard_now() {
     for change in [
         |e: &mut Enrol| e.plane = "fp_zzzzzzzzzzzzzzzzzzzzzzzzzz".into(),
         |e: &mut Enrol| e.root = "fr_other".into(),
-        |e: &mut Enrol| e.at -= 301,
-        |e: &mut Enrol| e.at += 301,
+        // Well past the allowed skew: a statement one second past it passed once the clock had ticked on a slow
+        // runner (CI, 6 Dec 2026).
+        |e: &mut Enrol| e.at -= SKEW_SECS + 60,
+        |e: &mut Enrol| e.at += SKEW_SECS + 60,
     ] {
         let mut e = st();
         change(&mut e);
