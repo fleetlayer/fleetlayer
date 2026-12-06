@@ -3604,3 +3604,18 @@ docs. Rough edges still open are stories on the Fleetlayer board.
   short gap; tell the operators first, and update the plane and nodes together.
 - **Where the knowledge lives now:** [Versions and compatibility](compatibility.md); guide to write: "Upgrading a
   fleet and the fleets it's connected to", once the handshakes use contracts.
+
+## Compose Multiplatform's text field on a new iOS: paste stopped working
+
+- **What it is:** on iOS, Compose Multiplatform draws the screen itself and rebuilds text input over it (the keyboard
+  connection, the edit menu, selection, copy and paste). On iOS 27 pasting into the phone app's message box put
+  nothing in it, and copying a selection from a message put nothing on the pasteboard, while the same UI tests all
+  passed on iOS 26. Turning on Compose's experimental native text input didn't fix it.
+- **How it was solved (sc-10158):** the message box became a `UITextView` inside a `UIKitView`, so iOS does the
+  text editing itself; Android keeps Compose's field, which is Android's own. Footguns in the join: Compose has to set
+  the height (the text view reports it), Compose's focus has to follow the text view or "tap outside to dismiss" stops
+  working, the view has to be placed as an overlay or its rounded corners show the window behind, and Kotlin/Native has
+  no `accessibilityIdentifier` on `UIView` (set it by key-value coding). Selecting text in messages goes the same way
+  (sc-10159): a native read-only text view in a sheet.
+- **Where the knowledge lives now:** [The phone app](guides/phone-app.md) (Screens); guide to write: "Text input in
+  a Compose Multiplatform app on iOS: when to use a native text view".

@@ -98,6 +98,19 @@ The fix:
 - turn scrolling on only past six lines;
 - correct `contentOffset` after each change and each selection change.
 
+**On iOS the message box is a `UITextView`, not Compose's field** (sc-10158). Compose Multiplatform draws the whole
+screen itself on iOS and rebuilds text input over it (the keyboard, the edit menu, selection). On iOS 27 pasting into
+that field put nothing in it, while every paste test passed on iOS 26. The box is now a native text view in a
+`UIKitView` (`MessageField.ios.kt`), so paste, dictation, autocorrect and selection come from iOS. Android keeps
+Compose's field, which is Android's own. What the join needs:
+- Compose sets the height: the text view measures its words and reports one to six lines, then scrolls.
+- Compose's focus follows the text view (a tap into it requests focus; clearing focus resigns it), so "a tap outside
+  hides the keyboard" still works.
+- `placedAsOverlay = true`: placed under Compose's drawing, the rounded box's corners show the window behind the app.
+- `NonCooperative` touches, so the text view's own selection dragging isn't held back to see whether the chat scrolls.
+- `accessibilityIdentifier` isn't on `UIView` in Kotlin/Native, and casting to the protocol that has it throws: set it
+  with `setValue(_, forKey = "accessibilityIdentifier")`.
+
 SwiftUI gestures placed outside the representable never fired. `apps/mobile/ios/Fleetlayer/MessageField.swift`.
 
 **A chat that never blanks.** The plane's list of sessions leaves a live one out for a moment while its node

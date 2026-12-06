@@ -47,6 +47,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Pasting into the phone's message box works on iOS 27 (sc-10158).** The box on iOS is now iOS's own text view, so
+  paste, the edit menu, dictation and selection behave as in any iPhone app. Android is unchanged.
+- **The phone shows Send anyway and Retry only where the node has them.** A message held in a session's input box gets
+  them when its node's link agreed `send-left` (`link.capabilities` in `GET /v1/fleet`); an older node's gets Send
+  again and Delete.
 - **A name worked out just before a node began sealing isn't sent (sc-10145).** sc-10036 held a request to the moment it
   began waiting for the link; one that worked out a session's tab while the link was down and found the link already
   back (the welcome had begun sealing) still sent it. Now each request is held to the moment it worked out a clear

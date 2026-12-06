@@ -1127,6 +1127,24 @@ class DeliveryContractTest {
     }
 
     @Test
+    fun sendAnywayIsOfferedOnlyWhereTheNodesLinkAgreedIt() {
+        val fleet = readJson(
+            """
+            {"nodes": [{"name": "new", "link": {"name": "link", "version": 1, "capabilities": ["sealed-names", "send-left"]}},
+                       {"name": "sealed", "link": {"name": "link", "version": 1, "capabilities": ["sealed-names"]}},
+                       {"name": "old"},
+                       {"name": "odd", "link": "send-left"}],
+             "sessions": []}
+            """,
+            { Fleet.fromJson(it) },
+        )
+        assertEquals(listOf(true, false, false, false), fleet.nodes.map { it.sendsLeft })
+        // Kept with the fleet on the phone, and read back the same.
+        val kept = fleet.nodes.first()
+        assertEquals(kept, readJson(kept.toJson().toString()) { Node.fromJson(it) })
+    }
+
+    @Test
     fun retryKeepsTheIDAndASayThatEnteredItFirstClearsIt() {
         val box = Outbox()
         box.enqueue(held("m1"))

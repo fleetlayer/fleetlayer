@@ -407,6 +407,10 @@ private fun MineView(message: SentMessage, state: OutboxMessage.State?, chats: C
         FileRows(message.files ?: emptyList())
         if (message.text.isNotEmpty()) Bubble(message.text)
         val held = chats.outbox.messages.firstOrNull { it.id == message.id }
+        // Send anyway and Retry only where the session's node agreed them on its link (`send-left`); the message's
+        // address is `<tab>@<node>`.
+        val node = held?.to?.substringAfterLast('@')
+        val sendsLeft = LocalModel.current.fleet.nodes.firstOrNull { it.name == node }?.sendsLeft == true
         when (state) {
             null -> {}
             OutboxMessage.State.Queued, OutboxMessage.State.Sending -> {
@@ -420,7 +424,7 @@ private fun MineView(message: SentMessage, state: OutboxMessage.State?, chats: C
                     Txt("Not delivered yet: $why", Type.caption, colours.secondary, align = TextAlign.End)
                 }
             }
-            is OutboxMessage.State.Held -> if (held?.isHeldInBox == true) {
+            is OutboxMessage.State.Held -> if (held?.isHeldInBox == true && sendsLeft) {
                 // Its text is in the session's input box with something beside it (sc-10153): Send anyway enters the
                 // box as it is, Retry sends this message again under its own ID.
                 Txt(held.waiting ?: "It's in the session's input box, not sent yet", Type.caption, colours.orange, align = TextAlign.End)

@@ -259,9 +259,17 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
     }
 }
 
-/** The message box itself: as many lines as are typed, up to six, then it scrolls. */
+/**
+ * The message box itself: as many lines as are typed, up to six, then it scrolls. On iOS a UIKit text view
+ * (`MessageField.ios.kt`), so paste, the edit menu, dictation and selection are iOS's own (sc-10158); elsewhere
+ * [ComposeMessageField].
+ */
 @Composable
-private fun MessageField(text: String, change: (String) -> Unit, modifier: Modifier = Modifier) {
+internal expect fun MessageField(text: String, change: (String) -> Unit, modifier: Modifier = Modifier)
+
+/** Compose's own text field as the message box: Android's and the desktop build's. */
+@Composable
+internal fun ComposeMessageField(text: String, change: (String) -> Unit, modifier: Modifier = Modifier) {
     val style = Type.body.copy(color = colours.label)
     BasicTextField(
         text,

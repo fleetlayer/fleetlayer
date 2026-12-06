@@ -697,12 +697,21 @@ data class Node(
      * the fleet says of it. Its sessions show as shared with them, and it's no machine of theirs.
      */
     val shared: Boolean? = null,
+    /**
+     * The capabilities its link to the control plane settled on (`link.capabilities`): null for a node linked before
+     * the control plane started, or older than contracts, which is taken as having none.
+     */
+    val linkCapabilities: List<String>? = null,
 ) {
     val id: String get() = name
+
+    /** It enters a message held in a session's input box when asked, and retries it (`send-left`: Send anyway, Retry). */
+    val sendsLeft: Boolean get() = linkCapabilities?.contains("send-left") == true
 
     fun toJson(): JsonElement = jsonObjectOf(
         "name" to name.json, "machine" to machine.json, "user" to user.json, "version" to version.json, "online" to online.json,
         "shared" to shared.json,
+        "link" to linkCapabilities?.let { jsonObjectOf("capabilities" to JsonArray(it.map(::JsonPrimitive))) },
     )
 
     companion object {
@@ -715,6 +724,9 @@ data class Node(
                 version = o.optional("version") { it.asString() },
                 online = o.optional("online") { it.asBoolean() },
                 shared = lenient { o.optional("shared") { it.asBoolean() } },
+                linkCapabilities = lenient {
+                    o.optional("link") { link -> link.asObject().optional("capabilities") { list -> list.asList { it.asString() } } }
+                },
             )
         }
     }
