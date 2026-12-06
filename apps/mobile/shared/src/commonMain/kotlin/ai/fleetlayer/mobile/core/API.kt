@@ -38,6 +38,7 @@ class APIRequest(
      */
     fun allHeaders(token: String?): Map<String, String> = buildMap {
         if (token != null) put("Authorization", "Bearer $token")
+        put(CONTRACT_HEADER, APP_API_OFFER)
         putAll(headers)
         if (body != null) put("Content-Type", "application/json")
     }
@@ -52,6 +53,9 @@ class APIRequest(
 
     companion object {
         val me = APIRequest(path = "v1/me")
+
+        /** What the control plane speaks, and its capabilities: answered whatever the request offers, with no sign-in. */
+        val contracts = APIRequest(path = "v1/contracts")
         val fleet = APIRequest(path = "v1/fleet")
         val devices = APIRequest(path = "v1/devices")
 
@@ -231,6 +235,16 @@ sealed class APIError(message: String) : Exception(message) {
     /** An answer this version of the app can't read. */
     data object Unreadable : APIError("unreadable")
 
+    /**
+     * 426: the control plane and this app speak no version of the app API in common. [reason] is the plane's sentence
+     * saying which to upgrade; [upgrade] names that side (`app` or `control plane`), [release] the first release that
+     * would do, when it's known.
+     */
+    data class VersionMismatch(val reason: String, val upgrade: String? = null, val release: String? = null) : APIError(reason) {
+        /** Whether it's this app that has to be updated. */
+        val appIsBehind: Boolean get() = upgrade == "app"
+    }
+
     /** Whether asking again later, unchanged, may work. */
     val isTemporary: Boolean
         get() = when (this) {
@@ -250,6 +264,14 @@ sealed class APIError(message: String) : Exception(message) {
             val text = parsed?.first ?: parsed?.second ?: body.copyOf(minOf(400, body.size)).decodeToString()
             return when (status) {
                 in 200 until 300 -> null
+                426 -> {
+                    val data = lenient { readJson(body.decodeToString()) { json -> json.asObject().optional("data") { it.asObject() } } }
+                    VersionMismatch(
+                        reason = text.ifBlank { "This app and the control plane don't speak the same version." },
+                        upgrade = data?.let { d -> lenient { d.optional("upgrade") { it.asString() } } },
+                        release = data?.let { d -> lenient { d.optional("release") { it.asString() } } },
+                    )
+                }
                 401 -> SignedOut
                 404 -> NotFound
                 409 -> Conflict(text)
@@ -313,6 +335,9 @@ class Client<T : Transport>(val transport: T) {
     suspend fun putView(view: FleetView, rev: Int?): ViewAnswer = get(APIRequest.putView(view, rev)) { ViewAnswer.fromJson(it) }
 
     suspend fun me(): Me = get(APIRequest.me) { Me.fromJson(it) }
+
+    /** The capabilities the control plane's app API has: what this app may use beyond the version it offers. */
+    suspend fun capabilities(): Set<String> = get(APIRequest.contracts) { appApiCapabilities(it) }
 
     suspend fun fleet(): Fleet = get(APIRequest.fleet) { Fleet.fromJson(it) }
 
@@ -680,3 +705,17 @@ fun subagentOrder(list: List<Subagent>, now: Instant): List<Subagent> =
         val sb = b.value.startedAt ?: ""
         if (sa != sb) compareCodePoints(sb, sa) else a.index.compareTo(b.index)
     }.map { it.value }
+
+/** The header that offers, and answers, the versions of a contract an HTTP request speaks. */
+const val CONTRACT_HEADER = "Fleetlayer-Contract"
+
+/** The versions of the app API this app speaks: the oldest and newest, or one. */
+const val APP_API_OFFER = "app-api=1"
+
+/** The app API's capabilities in an answer from `GET /v1/contracts`; none when it isn't listed or can't be read. */
+internal fun appApiCapabilities(json: JsonElement): Set<String> {
+    val contracts = lenient { json.asObject().optional("contracts") { it.asArray() } } ?: return emptySet()
+    val app = contracts.firstOrNull { c -> lenient { c.asObject().optional("name") { it.asString() } } == "app-api" } ?: return emptySet()
+    val caps = lenient { app.asObject().optional("capabilities") { it.asArray() } } ?: return emptySet()
+    return caps.mapNotNull { c -> lenient { c.asObject().optional("name") { it.asString() } } }.toSet()
+}

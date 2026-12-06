@@ -50,6 +50,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The phone app offers the app API's version on every request (sc-10181).** It sends `Fleetlayer-Contract:
+  app-api=1`. A control plane that speaks no version in common answers 426, and the app shows its sentence at the top
+  of Sessions, with Update (the App Store) when it's the app that's behind; it asks again after a wait, so the notice
+  goes once either side is upgraded. It reads the control plane's capabilities from `GET /v1/contracts` once connected,
+  so newer features can check before they're offered.
 - **The phone's New Session says which machines are shared (sc-10260).** A team's machine shows as "shared" in the
   machine menu, and once chosen the form says which team can read and message sessions there ("everyone" for the
   organisation's own machines). Your own machines, and one nobody owns, say nothing.

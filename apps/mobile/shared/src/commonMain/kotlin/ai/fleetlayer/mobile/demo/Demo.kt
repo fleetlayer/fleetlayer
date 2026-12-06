@@ -414,6 +414,9 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
             "GET" to "/v1/sessions/timeline" -> timeline(query)
             "GET" to "/v1/sessions/image" -> image(query)
             "POST" to "/v1/sessions/say" -> say(body)
+            "GET" to "/v1/contracts" -> 200 to obj(
+                "contracts" to JsonArray(listOf(obj("name" to "app-api", "stability" to "alpha", "versions" to JsonArray(listOf(JsonPrimitive(1), JsonPrimitive(1)))))),
+            )
             "GET" to "/v1/sessions/start" -> 200 to START_OPTIONS
             "POST" to "/v1/sessions/start" -> lock.withLock {
                 val node = body.str("node") ?: "server"

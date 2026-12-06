@@ -64,11 +64,12 @@ class AppModelTests {
         settings: ViewSettings = ViewSettings(),
         kept: MutableList<ViewSettings> = mutableListOf(),
         transport: ((Endpoint) -> Transport)? = null,
+        wrap: (Transport) -> Transport = { it },
     ): AppModel {
         DisplayClock.fixed = options.launched
         val server = DemoServer(options, backgroundScope)
         val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
-        return AppModel(scope, transport ?: { DemoTransport(server, it.address) }, accounts, settings, keepSettings = { kept += it }, jitter = { 0.0 })
+        return AppModel(scope, transport ?: { wrap(DemoTransport(server, it.address)) }, accounts, settings, keepSettings = { kept += it }, jitter = { 0.0 })
     }
 
     @Test
@@ -153,6 +154,53 @@ class AppModelTests {
         assertEquals(listOf("docs@server"), model.fleet.view?.groups?.single()?.sessions)
         assertEquals(listOf("Work", "Ungrouped"), model.sections.map { it.title })
         assertEquals(listOf("g1"), model.view.groups.map { it.id })
+    }
+
+    @Test
+    fun aControlPlaneThatSpeaksNoVersionInCommonIsSaidAndAskedAgainLater() = runTest {
+        var upgraded = false
+        val model = model(
+            transport = {
+                object : Transport {
+                    override suspend fun send(request: APIRequest): TransportResponse {
+                        if (upgraded) return TransportResponse(404, ByteArray(0))
+                        val body = """{"error":"version_mismatch","message":"This app is older than the control plane: update the app.","data":{"upgrade":"app"}}"""
+                        return TransportResponse(426, body.encodeToByteArray())
+                    }
+                }
+            },
+        )
+        runCurrent()
+        assertEquals(Link.OUTDATED, model.link)
+        assertEquals("This app is older than the control plane: update the app.", model.mismatch?.reason)
+        assertTrue(model.mismatch!!.appIsBehind)
+        assertEquals(emptySet(), model.capabilities)
+        // Asked again after a wait: once the plane answers otherwise, the notice goes.
+        upgraded = true
+        advanceTimeBy(60.seconds)
+        runCurrent()
+        assertEquals(Link.WAITING, model.link)
+        assertNull(model.mismatch)
+    }
+
+    @Test
+    fun theControlPlanesCapabilitiesAreAskedOnceItAnswers() = runTest {
+        val asked = mutableListOf<String>()
+        var listed = """{"contracts":[{"name":"app-api","versions":[1,1],"capabilities":[{"name":"forms","since":1}]}]}"""
+        val model = model(wrap = { inner -> object : Transport {
+            override suspend fun send(request: APIRequest): TransportResponse {
+                asked += request.path
+                if (request.path == "v1/contracts") return TransportResponse(200, listed.encodeToByteArray())
+                return inner.send(request)
+            }
+        } })
+        runCurrent()
+        assertTrue(model.planeCan("forms"))
+        assertFalse(model.planeCan("sealed-summaries"))
+        listed = "{}"
+        advanceTimeBy(60.seconds)
+        runCurrent()
+        assertEquals(1, asked.count { it == "v1/contracts" }, "asked once")
     }
 
     @Test

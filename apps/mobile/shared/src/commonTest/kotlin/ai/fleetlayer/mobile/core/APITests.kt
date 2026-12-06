@@ -359,6 +359,40 @@ class ALeftMessageTheNodeCantCheckTest {
     }
 }
 
+/** The app API's version, offered on every request and checked by the control plane (docs/compatibility.md, On HTTP). */
+class ContractTest {
+    @Test
+    fun everyRequestOffersTheAppApiVersionsItSpeaks() {
+        assertEquals("app-api=1", APIRequest.me.allHeaders("fld_abc")["Fleetlayer-Contract"])
+        assertEquals("app-api=1", APIRequest.contracts.allHeaders(null)["Fleetlayer-Contract"])
+    }
+
+    @Test
+    fun noVersionInCommonIsTheControlPlanesSentenceAndWhichSideUpgrades() {
+        val body = """{"error":"version_mismatch","message":"This app is older than the control plane: update the app (0.6.0 or later).",
+            "data":{"contract":"app-api","ours":[2,2],"theirs":[1,1],"upgrade":"app","release":"0.6.0"}}"""
+        val e = assertIs<APIError.VersionMismatch>(APIError.from(426, body.encodeToByteArray()))
+        assertEquals("This app is older than the control plane: update the app (0.6.0 or later).", e.reason)
+        assertEquals("0.6.0", e.release)
+        assertTrue(e.appIsBehind)
+        assertFalse(e.isTemporary)
+        val plane = assertIs<APIError.VersionMismatch>(APIError.from(426, """{"message":"Upgrade the control plane.","data":{"upgrade":"control plane"}}""".encodeToByteArray()))
+        assertFalse(plane.appIsBehind)
+        // A bare 426 still says something.
+        assertIs<APIError.VersionMismatch>(APIError.from(426, ByteArray(0)))
+    }
+
+    @Test
+    fun theAppApisCapabilitiesAreReadFromTheContractsList() = runTest {
+        val list = """{"build":{"version":"0.5.0"},"contracts":[
+            {"name":"link","versions":[1,1],"capabilities":[{"name":"sealed-names","since":1}]},
+            {"name":"app-api","versions":[1,2],"capabilities":[{"name":"forms","since":1},{"name":"sealed-summaries","since":2}]}]}"""
+        assertEquals(setOf("forms", "sealed-summaries"), Client(Scripted { 200 to list }).capabilities())
+        assertEquals(emptySet(), Client(Scripted { 200 to """{"contracts":[{"name":"app-api","versions":[1,1]}]}""" }).capabilities())
+        assertEquals(emptySet(), Client(Scripted { 200 to "{}" }).capabilities())
+    }
+}
+
 /** Not in the Swift tests: the parts of an answer the iPhone app's own types read, read the same way here. */
 class AnswersReadAsBeforeTest {
     @Test

@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.ui
 
+import androidx.compose.ui.platform.LocalUriHandler
 import ai.fleetlayer.mobile.app.Link
 import ai.fleetlayer.mobile.app.Reach
 import ai.fleetlayer.mobile.app.justFinishedFor
@@ -119,6 +120,7 @@ private data class Found(val text: String, val answer: TranscriptSearch? = null,
             APIError.Unreachable -> "Couldn't reach the fleet."
             is APIError.Refused -> error.reason
             is APIError.Conflict -> error.reason
+            is APIError.VersionMismatch -> error.reason
             APIError.SignedOut -> "This device was removed."
             APIError.NodeOffline, is APIError.Server -> "The search failed. Try again in a moment."
             APIError.Unreadable -> "The answer couldn't be read."
@@ -207,6 +209,10 @@ fun SessionsScreen(open: (String) -> Unit, questions: () -> Unit = {}, startSear
         Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { origin = it.positionInRoot() }) {
           CompositionLocalProvider(LocalDrag provides lifting) {
             LazyColumn(Modifier.headerFade { list.scrolled() }, state = list, contentPadding = PaddingValues(top = 4.dp, bottom = LocalBottomClearance.current)) {
+                val mismatch = model.mismatch
+                if (model.link == Link.OUTDATED && mismatch != null) {
+                    item("outdated") { Outdated(mismatch) }
+                }
                 if (model.link == Link.WAITING || model.link == Link.SIGNED_OUT) {
                     item("link") {
                         CardRow(Place.alone, Modifier.padding(top = 16.dp), minHeight = 44.dp) {
@@ -936,6 +942,25 @@ private fun Link(title: String, place: Place, go: () -> Unit) {
     CardRow(place, onClick = go, minHeight = 52.dp) {
         Txt(title, Type.body, modifier = Modifier.weight(1f))
         Chevron()
+    }
+}
+
+/**
+ * The control plane and this app speak no version in common: the plane's own sentence says which to upgrade, and when
+ * it's the app, a tap opens where it's updated.
+ */
+@Composable
+private fun Outdated(mismatch: APIError.VersionMismatch) {
+    val uri = LocalUriHandler.current
+    val update = appUpdateLink.takeIf { mismatch.appIsBehind }
+    CardRow(Place.alone, Modifier.padding(top = 16.dp), minHeight = 44.dp, onClick = update?.let { link -> { uri.openUri(link) } }) {
+        Symbol(Symbols.exclamationTriangle, colours.orange, 16.dp)
+        Spacer(Modifier.width(10.dp))
+        Txt(mismatch.reason, Type.footnote, colours.secondary, modifier = Modifier.weight(1f))
+        if (update != null) {
+            Spacer(Modifier.width(10.dp))
+            Txt("Update", Type.footnote.weight(FontWeight.SemiBold), colours.accent)
+        }
     }
 }
 

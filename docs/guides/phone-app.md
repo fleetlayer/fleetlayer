@@ -148,6 +148,15 @@ code point, and keep only the icon's name on the server, so another client can d
 inside a form row kept its old height when the results changed, leaving a gap; plain rows of fixed-height cells
 don't. `apps/mobile/ios/Fleetlayer/IconSet.swift`, `Icons.swift`, and the font's notice in `NOTICE`.
 
+## Which version of the API it speaks
+
+Every request carries `Fleetlayer-Contract: app-api=1` (`APP_API_OFFER` in `core/API.kt`), the versions of the app API
+this build speaks ([Compatibility](../compatibility.md)). A control plane with no version in common answers 426 with a
+sentence saying which side to upgrade; the app shows it as is at the top of Sessions (`Link.OUTDATED`), with a tap to
+the store when `upgrade` is `app`, and keeps asking on its usual backoff. Once the fleet answers, the app reads the
+plane's capabilities from `GET /v1/contracts` (`AppModel.planeCan`): a feature newer than the version it offers checks
+there before it's shown. When the app API's version goes up, raise `APP_API_OFFER` to the range this build speaks.
+
 ## Notification settings and icons come from the plane
 
 What notifies the person, on which devices, and their mutes are kept on the control plane

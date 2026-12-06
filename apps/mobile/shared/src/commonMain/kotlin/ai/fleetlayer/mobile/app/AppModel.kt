@@ -41,7 +41,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** How the link to the control plane is, for the one quiet line the lists show when it isn't fine. */
-enum class Link { FINE, CONNECTING, WAITING, SIGNED_OUT }
+/** The connection to the fleet. OUTDATED: the app and the control plane speak no version in common ([AppModel.mismatch]). */
+enum class Link { FINE, CONNECTING, WAITING, SIGNED_OUT, OUTDATED }
 
 /** One fleet the phone is signed in to. */
 data class Account(
@@ -147,6 +148,37 @@ class AppModel(
         private set
     var link: Link by mutableStateOf(Link.CONNECTING)
         private set
+
+    /** Why the control plane refused this app's version, while it does (426): its sentence, and which side upgrades. */
+    var mismatch: APIError.VersionMismatch? by mutableStateOf(null)
+        private set
+
+    /** The capabilities the fleet's control plane has beyond the app API's version: features ask [planeCan]. */
+    var capabilities: Set<String> by mutableStateOf(emptySet())
+        private set
+
+    /** Whether the control plane has a capability of the app API (`GET /v1/contracts`): a newer feature checks first. */
+    fun planeCan(capability: String): Boolean = capability in capabilities
+
+    /** Whether the control plane's capabilities were asked for, or are being: once it answers, after a failed try again. */
+    private var askedCapabilities = false
+
+    private fun askCapabilities(client: Client<Transport>) {
+        if (askedCapabilities) return
+        askedCapabilities = true
+        scope.launch {
+            try {
+                val heard = client.capabilities()
+                // Another fleet may have been opened meanwhile.
+                if (this@AppModel.client === client) capabilities = heard
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: APIError) {
+                // Asked again only when another try may answer: a plane older than the list has no capabilities.
+                if (e.isTemporary && this@AppModel.client === client) askedCapabilities = false
+            }
+        }
+    }
 
     private var settingsState by mutableStateOf(settings)
     var settings: ViewSettings
@@ -256,6 +288,7 @@ class AppModel(
             return when (e) {
                 APIError.SignedOut -> "That token isn't one of this fleet's devices."
                 APIError.Unreachable -> "No answer from that address."
+                is APIError.VersionMismatch -> e.reason
                 else -> "That address didn't answer as a Fleetlayer control plane."
             }
         }
@@ -397,6 +430,9 @@ class AppModel(
         chats = Chats(scope, client, store, pictures(account), fleet = { fleet }, settings = { settings }, jitter = jitter, me = account.handle)
         approvals = Approvals(scope, client, signers(account), store, account.address, account.handle, signIn, deviceName)
         link = Link.CONNECTING
+        mismatch = null
+        capabilities = emptySet()
+        askedCapabilities = false
         following = scope.launch { follow(client) }
         watchOthers()
         refreshPush()
@@ -467,6 +503,8 @@ class AppModel(
                     chats?.prefetch()
                 }
                 link = Link.FINE
+                mismatch = null
+                askCapabilities(client)
                 backoff.succeeded()
                 // Back online: anything waiting in the outbox goes now.
                 chats?.send()
@@ -477,7 +515,9 @@ class AppModel(
                     link = Link.SIGNED_OUT
                     return
                 }
-                link = Link.WAITING
+                // Asked again after a wait, as when offline: the control plane may be upgraded meanwhile.
+                mismatch = e as? APIError.VersionMismatch
+                link = if (e is APIError.VersionMismatch) Link.OUTDATED else Link.WAITING
                 delay(backoff.next(jitter()))
             }
         }
