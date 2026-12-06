@@ -134,7 +134,7 @@ async fn a_token_apple_or_google_refuses_removes_the_registration() {
 async fn a_failure_is_reported_and_the_registration_kept() {
     let (app, fake, _) = relay(Default::default()).await;
     let (handle, _) = registered(&app).await;
-    *fake.answer.lock().unwrap() = Some(Outcome::Failed("Apple answered 503".into()));
+    *fake.answer.lock().unwrap() = Some(Outcome::Failed(Blame::Provider, "Apple answered 503".into()));
     let (s, v) = call(&app, "POST", "/v1/push", None, json!({"handle": handle, "sealed": sealed()})).await;
     assert_eq!((s, v["message"].as_str()), (StatusCode::BAD_GATEWAY, Some("Apple answered 503")));
     let (s, _) = call(&app, "POST", "/v1/push", None, json!({"handle": handle, "sealed": sealed()})).await;
@@ -232,6 +232,7 @@ async fn the_check_sends_a_silent_push_to_each_test_phone() {
         registrations: limits::Buckets::new(10, 10, Duration::from_secs(60)),
         client_address_header: None,
         check: Some((hash("check-token"), vec![handle])),
+        health: Default::default(),
     });
     let app = router(relay);
     assert_eq!(call(&app, "POST", "/v1/check", Some("wrong"), Value::Null).await.0, StatusCode::UNAUTHORIZED);
@@ -239,10 +240,19 @@ async fn the_check_sends_a_silent_push_to_each_test_phone() {
     assert_eq!((s, v["ok"].as_bool()), (StatusCode::OK, Some(true)), "{v}");
     assert!(fake.sent.lock().unwrap()[0].1.sealed.is_none(), "the check's push is silent");
 
-    *fake.answer.lock().unwrap() = Some(Outcome::Failed("Apple answered 403 InvalidProviderToken".into()));
+    *fake.answer.lock().unwrap() =
+        Some(Outcome::Failed(Blame::Relay, "Apple answered 403 InvalidProviderToken".into()));
     let (s, v) = call(&app, "POST", "/v1/check", Some("check-token"), Value::Null).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(v["results"][0]["error"], "Apple answered 403 InvalidProviderToken");
+    // And /healthz says so until a send gets through.
+    let (s, v) = call(&app, "GET", "/healthz", None, Value::Null).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    assert_eq!(v["platforms"]["apns"]["refused"], 1);
+    call(&app, "POST", "/v1/check", Some("check-token"), Value::Null).await;
+    let (s, v) = call(&app, "GET", "/healthz", None, Value::Null).await;
+    assert_eq!((s, v["ok"].as_bool()), (StatusCode::OK, Some(true)), "{v}");
+    assert_eq!(v["platforms"]["apns"]["sent"], 2);
 }
 
 #[tokio::test]
@@ -259,6 +269,7 @@ async fn behind_a_proxy_the_rate_limits_count_by_the_header_it_names() {
         registrations: limits::Buckets::new(10, 10, Duration::from_secs(60)),
         client_address_header: Some("CF-Connecting-IP".into()),
         check: None,
+        health: Default::default(),
     };
     assert_eq!(client(&behind, &headers, peer), "203.0.113.5");
     assert_eq!(client(&behind, &HeaderMap::new(), peer), "10.0.0.7", "the header missing: the connection's");

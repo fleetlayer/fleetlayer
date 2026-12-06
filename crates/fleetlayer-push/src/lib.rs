@@ -10,6 +10,7 @@
 pub mod apns;
 pub mod config;
 pub mod fcm;
+pub mod health;
 pub mod limits;
 
 use std::collections::HashMap;
@@ -48,7 +49,18 @@ pub enum Outcome {
     Sent,
     /// The token is no longer valid: the registration is removed.
     Gone,
-    Failed(String),
+    Failed(Blame, String),
+}
+
+/// Whose failure a send's is, for `/healthz`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Blame {
+    /// This one phone's (its own rate limit, a token Google says belongs to another sender): health doesn't mind.
+    Phone,
+    /// Apple's or Google's side, or the way there (unreachable, a 5xx, a request it wouldn't take).
+    Provider,
+    /// Apple or Google refused the relay itself: its key, its account or its rights.
+    Relay,
 }
 
 /// A registration, as delivery needs it.
@@ -124,6 +136,8 @@ pub struct Relay {
     pub client_address_header: Option<String>,
     /// The health check: its token's hash and the test phones' handles.
     pub check: Option<(String, Vec<String>)>,
+    /// Recent sends, for `/healthz`.
+    pub health: std::sync::Mutex<health::Health>,
 }
 
 impl Relay {
@@ -152,6 +166,11 @@ impl Relay {
             ),
             client_address_header: c.client_address_header.clone(),
             check,
+            health: std::sync::Mutex::new(health::Health::new(
+                c.apps
+                    .values()
+                    .flat_map(|a| a.apns.as_ref().map(|_| "apns").into_iter().chain(a.fcm.as_ref().map(|_| "fcm"))),
+            )),
         })
     }
 }
@@ -246,8 +265,12 @@ fn token_ok(platform: &str, token: &str) -> bool {
     }
 }
 
-async fn healthz() -> &'static str {
-    "ok"
+/// 503 with the reasons when Apple or Google refuses the relay's key or account, or most of a platform's recent sends
+/// failed for reasons that aren't one phone's; each platform's counts over the last hour either way.
+async fn healthz(State(relay): State<Arc<Relay>>) -> Response {
+    let (ok, body) = relay.health.lock().unwrap_or_else(|e| e.into_inner()).report(std::time::Instant::now());
+    let status = if ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
+    (status, Json(body)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -393,6 +416,7 @@ async fn device(relay: &Relay, handle_hash: &str) -> Result<Option<Device>, Box<
 /// Send `push` to the registration, removing it if the token is gone.
 async fn send(relay: &Relay, h: &str, d: &Device, push: &Push) -> Outcome {
     let out = relay.deliver.deliver(d, push).await;
+    relay.health.lock().unwrap_or_else(|e| e.into_inner()).record(&d.platform, &out, std::time::Instant::now());
     let q = match out {
         Outcome::Gone => sqlx::query("DELETE FROM devices WHERE handle_hash = ?").bind(h),
         // At most one write a day per registration, for the sweep.
@@ -436,7 +460,7 @@ async fn push(State(relay): State<Arc<Relay>>, Json(p): Json<PushBody>) -> Respo
     match send(&relay, &h, &d, &push).await {
         Outcome::Sent => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
         Outcome::Gone => err(StatusCode::GONE, "gone", "the phone is no longer registered: forget the handle"),
-        Outcome::Failed(m) => err(StatusCode::BAD_GATEWAY, "not_delivered", m),
+        Outcome::Failed(_, m) => err(StatusCode::BAD_GATEWAY, "not_delivered", m),
     }
 }
 
@@ -463,7 +487,7 @@ async fn check(State(relay): State<Arc<Relay>>, headers: HeaderMap) -> Response 
         let r = match out {
             Outcome::Sent => json!({"app": app, "ok": true}),
             Outcome::Gone => json!({"app": app, "ok": false, "error": "the test phone's handle is gone"}),
-            Outcome::Failed(m) => json!({"app": app, "ok": false, "error": m}),
+            Outcome::Failed(_, m) => json!({"app": app, "ok": false, "error": m}),
         };
         ok &= r["ok"] == true;
         results.push(r);

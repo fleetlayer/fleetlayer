@@ -47,6 +47,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The push relay's `/healthz` reports real failures** (sc-10203). It used to answer "ok" whenever the process was
+  up. It now answers JSON with each platform's sends over the last hour (`sent`, `gone`, `failedPhone`,
+  `failedProvider`, `refused`, `lastError`). It answers 503 when Apple or Google refuses the relay's own key or
+  account and nothing has got through since, or when more than half of a platform's recent sends failed for reasons
+  that aren't one phone's. Error messages no longer carry the request URL, which held a phone's push token. New page:
+  [The push relay](push-relay.md).
 - **A passkey made during a hold is never the agent's** (sc-10206). When a person takes over a browser from their
   phone, the bridge removes every virtual authenticator the agent added beforehand (`WebAuthn.disable` in every tab and every other site's frame in it)
   before anything is shown, and ends the hold if the browser won't; the agent can't add one back until the hold ends.

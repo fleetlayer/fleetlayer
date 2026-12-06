@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::Mutex;
 
-use crate::{Outcome, Push};
+use crate::{Blame, Outcome, Push};
 
 const SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
 
@@ -71,7 +71,7 @@ impl Fcm {
     pub async fn send(&self, device_token: &str, push: &Push) -> Outcome {
         let token = match self.access_token().await {
             Ok(t) => t,
-            Err(e) => return Outcome::Failed(format!("signing in to Firebase: {e}")),
+            Err(e) => return Outcome::Failed(Blame::Relay, format!("signing in to Firebase: {e}")),
         };
         let mut android = json!({"priority": if push.urgent { "HIGH" } else { "NORMAL" }, "ttl": "86400s"});
         if let Some(c) = &push.collapse {
@@ -85,7 +85,7 @@ impl Fcm {
         let url = format!("https://fcm.googleapis.com/v1/projects/{}/messages:send", self.account.project_id);
         let resp = match self.http.post(url).bearer_auth(token).json(&body).send().await {
             Ok(r) => r,
-            Err(e) => return Outcome::Failed(format!("reaching Firebase: {e}")),
+            Err(e) => return Outcome::Failed(Blame::Provider, format!("reaching Firebase: {}", e.without_url())),
         };
         let status = resp.status().as_u16();
         if status == 200 {
@@ -105,7 +105,16 @@ fn classify(status: u16, body: &str) -> Outcome {
             .ok()
             .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
             .unwrap_or_default();
-        Outcome::Failed(format!("Firebase answered {status} {message}"))
+        let blame =
+            if body.contains("\"SENDER_ID_MISMATCH\"") || (status == 400 && body.contains("\"INVALID_ARGUMENT\"")) {
+                // The token belongs to another sender, or Google won't take it: this phone's.
+                Blame::Phone
+            } else if status == 401 || status == 403 {
+                Blame::Relay
+            } else {
+                Blame::Provider
+            };
+        Outcome::Failed(blame, format!("Firebase answered {status} {message}"))
     }
 }
 
@@ -119,7 +128,10 @@ mod tests {
         let unregistered = r#"{"error":{"code":400,"details":[{"errorCode":"UNREGISTERED"}]}}"#;
         assert!(matches!(classify(400, unregistered), Outcome::Gone));
         assert!(
-            matches!(classify(401, r#"{"error":{"message":"bad auth"}}"#), Outcome::Failed(m) if m.contains("bad auth"))
+            matches!(classify(401, r#"{"error":{"message":"bad auth"}}"#), Outcome::Failed(Blame::Relay, m) if m.contains("bad auth"))
         );
+        let mismatch = r#"{"error":{"code":403,"details":[{"errorCode":"SENDER_ID_MISMATCH"}]}}"#;
+        assert!(matches!(classify(403, mismatch), Outcome::Failed(Blame::Phone, _)));
+        assert!(matches!(classify(503, ""), Outcome::Failed(Blame::Provider, _)));
     }
 }

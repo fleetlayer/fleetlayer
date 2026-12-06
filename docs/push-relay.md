@@ -1,0 +1,58 @@
+# The push relay
+
+Apple and Google deliver notifications to an App Store or Play app only when they're signed with the app maker's
+keys. The push relay, `fleetlayer-push`, holds those keys, so no control plane has to. The control plane never sends
+it a readable notification:
+
+- **A phone registers its push token with the relay** and gets back a handle. The phone gives the handle only to its
+  own control plane, together with a key the phone made.
+- **The control plane seals each notification to the phone's key** and sends the sealed push to the handle. The
+  relay, Apple and Google see only that something arrived for that phone.
+- **The handle is the permission.** There are no sender accounts. Whoever holds a handle can send sealed pushes to
+  that one phone and do nothing else. The relay keeps only the handle's hash.
+
+The phone apps use the public relay at push.fleetlayer.ai. You only run your own if you build and sign the apps
+yourself.
+
+## Running it
+
+`fleetlayer-push --config push.yaml` reads one settings file:
+
+- the apps it serves, each with its Apple key (`.p8`) or Firebase service account file;
+- the directory for its one SQLite database;
+- its rate limits;
+- optionally, the uptime check described below.
+
+## Knowing it works
+
+There are two checks. Use both.
+
+- **`GET /healthz`** answers from the sends the relay has made in the last hour. It answers 503 in two cases:
+  - **Apple or Google refused the relay itself** (an expired or revoked key, a wrong team or topic, a Firebase account
+    that lost its rights), and no send has got through since.
+  - **More than half of a platform's last 20 sends failed for reasons that aren't one phone's.** This takes at least 5
+    such sends, and covers Apple or Google being unreachable, answering 5xx, or refusing the request.
+
+  Failures that belong to one phone never fail health: a token that's gone, a phone at its own rate limit, or a token
+  that belongs to another sender. The body is JSON:
+
+  ```json
+  {
+    "ok": false,
+    "problems": ["apns: the relay's key or account is refused: Apple answered 403 ExpiredProviderToken"],
+    "windowSeconds": 3600,
+    "platforms": {
+      "apns": {"sent": 41, "gone": 2, "failedPhone": 0, "failedProvider": 0, "refused": 1,
+               "lastError": {"at": "2026-12-06T03:10:00Z", "message": "Apple answered 403 ExpiredProviderToken"}},
+      "fcm": {"sent": 12, "gone": 0, "failedPhone": 1, "failedProvider": 0, "refused": 0, "lastError": null}
+    }
+  }
+  ```
+
+  An uptime checker asserts `[STATUS] == 200` and `[BODY].ok == true`. The relay can only judge from sends it has
+  made, so a quiet relay looks healthy.
+- **`POST /v1/check`** (with the check's bearer token) sends a real silent push to each test phone set up under
+  `check:` and answers 503 if any doesn't go through. It catches a broken key even when nobody is sending. Run it
+  every half hour or so: each run is a real push.
+
+`lastError` carries Apple's or Google's reason, never a phone's push token.

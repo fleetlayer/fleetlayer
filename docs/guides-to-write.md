@@ -2861,8 +2861,11 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   - Rust's `age` crate (0.13) has `age::pq` built in; no extra crate is needed to seal.
   - The relay's uptime check sends a real silent push (APNs background, FCM `validate_only`): a health endpoint alone
     doesn't notice an expired key.
-- **Where it lives now:** `crates/fleetlayer-push`, `crates/fleetlayer-control/src/push.rs`; `docs/push.md` once the
-  phone apps use it.
+  - Its `/healthz` judges from the last hour's real sends: an APNs 403 or a Firebase 401/403 means the relay's own key
+    or account is refused (unhealthy until a send gets through), while BadDeviceToken, Unregistered, a phone's own 429
+    or SENDER_ID_MISMATCH are one phone's problem. reqwest's errors include the URL, and APNs puts the device token in
+    the path, so log and return `e.without_url()`.
+- **Where it lives now:** `crates/fleetlayer-push`, `crates/fleetlayer-control/src/push.rs`; `docs/push-relay.md`.
 
 ## Keeping the last word on a plane someone else runs
 

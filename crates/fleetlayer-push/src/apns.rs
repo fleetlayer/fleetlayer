@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde_json::json;
 
-use crate::{Outcome, Push};
+use crate::{Blame, Outcome, Push};
 
 const PRODUCTION: &str = "https://api.push.apple.com";
 const SANDBOX: &str = "https://api.sandbox.push.apple.com";
@@ -60,7 +60,7 @@ impl Apns {
     pub async fn send(&self, sandbox: bool, device_token: &str, push: &Push) -> Outcome {
         let token = match self.provider_token() {
             Ok(t) => t,
-            Err(e) => return Outcome::Failed(format!("signing the provider token: {e}")),
+            Err(e) => return Outcome::Failed(Blame::Relay, format!("signing the provider token: {e}")),
         };
         let base = if sandbox { SANDBOX } else { PRODUCTION };
         let (body, kind, priority) = match &push.sealed {
@@ -93,7 +93,8 @@ impl Apns {
         }
         let resp = match req.send().await {
             Ok(r) => r,
-            Err(e) => return Outcome::Failed(format!("reaching Apple: {e}")),
+            // Without the URL: it holds the phone's token.
+            Err(e) => return Outcome::Failed(Blame::Provider, format!("reaching Apple: {}", e.without_url())),
         };
         let status = resp.status().as_u16();
         if status == 200 {
@@ -113,8 +114,11 @@ impl Apns {
 fn classify(status: u16, reason: &str) -> Outcome {
     match (status, reason) {
         (410, _) | (400, "BadDeviceToken" | "DeviceTokenNotForTopic") => Outcome::Gone,
-        (429, _) => Outcome::Failed("Apple is limiting pushes to this phone".into()),
-        _ => Outcome::Failed(format!("Apple answered {status} {reason}")),
+        (429, "TooManyProviderTokenUpdates") | (403, _) => {
+            Outcome::Failed(Blame::Relay, format!("Apple answered {status} {reason}"))
+        }
+        (429, _) => Outcome::Failed(Blame::Phone, "Apple is limiting pushes to this phone".into()),
+        _ => Outcome::Failed(Blame::Provider, format!("Apple answered {status} {reason}")),
     }
 }
 
@@ -127,7 +131,11 @@ mod tests {
         assert!(matches!(classify(410, "Unregistered"), Outcome::Gone));
         assert!(matches!(classify(400, "BadDeviceToken"), Outcome::Gone));
         assert!(matches!(classify(400, "DeviceTokenNotForTopic"), Outcome::Gone));
-        assert!(matches!(classify(403, "InvalidProviderToken"), Outcome::Failed(_)));
-        assert!(matches!(classify(400, "PayloadTooLarge"), Outcome::Failed(_)));
+        assert!(matches!(classify(403, "InvalidProviderToken"), Outcome::Failed(Blame::Relay, _)));
+        assert!(matches!(classify(403, "ExpiredProviderToken"), Outcome::Failed(Blame::Relay, _)));
+        assert!(matches!(classify(429, "TooManyProviderTokenUpdates"), Outcome::Failed(Blame::Relay, _)));
+        assert!(matches!(classify(429, "TooManyRequests"), Outcome::Failed(Blame::Phone, _)));
+        assert!(matches!(classify(400, "PayloadTooLarge"), Outcome::Failed(Blame::Provider, _)));
+        assert!(matches!(classify(503, "ServiceUnavailable"), Outcome::Failed(Blame::Provider, _)));
     }
 }
