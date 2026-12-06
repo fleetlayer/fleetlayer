@@ -148,8 +148,11 @@ pub async fn set_summarized(
     Ok(())
 }
 
-/// The newest commit on `branch` of `repo` with a workflow run heard after `since` (ms), other than `sha`: the push
-/// that usually replaced a cancelled run.
+/// The push that usually replaced a cancelled run: of the commits on `branch` of `repo` with a workflow run heard after
+/// `since` (ms), the one pushed last, and only one pushed after `sha`. Pushed later means its first run has a higher run
+/// ID: GitHub's run IDs only grow, and a rerun keeps its run's ID, so a run started again on an older commit (heard
+/// late) never makes that commit look newer. The control plane can't ask git which commit contains which; on a branch
+/// that's only pushed to, the later push is the descendant.
 pub async fn newer_commit(
     db: &Db,
     tenant: &str,
@@ -160,15 +163,24 @@ pub async fn newer_commit(
     since: i64,
 ) -> anyhow::Result<Option<String>> {
     let row = sqlx::query(
-        "SELECT json_extract(body, '$.sha') FROM events WHERE tenant = ? AND channel = ? AND kind = 'github.workflow_run'
-         AND json_extract(body, '$.repository') = ? AND json_extract(body, '$.branch') = ?
-         AND json_extract(body, '$.sha') != ? AND at >= ? ORDER BY id DESC LIMIT 1",
+        "WITH firsts AS (SELECT sha, MIN(run_id) AS first FROM commit_runs
+           WHERE tenant = ? AND channel = ? AND repo = ? GROUP BY sha)
+         SELECT f.sha FROM firsts f
+         WHERE f.sha != ? AND f.first > COALESCE((SELECT first FROM firsts WHERE sha = ?), 0)
+           AND EXISTS (SELECT 1 FROM events e WHERE e.tenant = ? AND e.channel = ? AND e.kind = 'github.workflow_run'
+             AND json_extract(e.body, '$.repository') = ? AND json_extract(e.body, '$.branch') = ?
+             AND json_extract(e.body, '$.sha') = f.sha AND e.at >= ?)
+         ORDER BY f.first DESC LIMIT 1",
     )
     .bind(tenant)
     .bind(channel)
     .bind(repo)
-    .bind(branch)
     .bind(sha)
+    .bind(sha)
+    .bind(tenant)
+    .bind(channel)
+    .bind(repo)
+    .bind(branch)
     .bind(since)
     .fetch_optional(db)
     .await?;

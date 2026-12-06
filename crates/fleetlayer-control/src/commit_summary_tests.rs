@@ -54,6 +54,30 @@ async fn a_cancelled_run_names_the_push_that_took_over() {
     assert!(got[0].1.contains(&format!("fleetlayer subscribe ci --commit {newer}")), "{}", got[0].1);
 }
 
+/// A run started again on an older commit is heard after the newer push's, but that commit isn't the one that took over.
+#[tokio::test]
+async fn a_rerun_on_an_older_commit_isnt_named_as_the_push_that_took_over() {
+    let (app, inbox, ep) = fleet().await;
+    let older = "cccccccccccccccccccccccccccccccccccccccc";
+    let newer = "ffffffffffffffffffffffffffffffffffffffff";
+    let on = |mut r: serde_json::Value, sha: &str| {
+        r["workflow_run"]["head_sha"] = json!(sha);
+        r
+    };
+    hook(&app, &ep, "d0", on(run("Site", 5, "completed", Some("success")), older)).await;
+    subscribe(&app, "default", &gathering("pusher@laptop"), None).await.unwrap();
+    hook(&app, &ep, "d1", run("CI", 10, "requested", None)).await;
+    hook(&app, &ep, "d2", on(run("Lint", 20, "completed", Some("success")), newer)).await;
+    let mut again = on(run("Site", 5, "completed", Some("success")), older);
+    again["workflow_run"]["run_attempt"] = json!(2);
+    hook(&app, &ep, "d3", again).await;
+    hook(&app, &ep, "d4", run("CI", 10, "completed", Some("cancelled"))).await;
+    let got = taken(&inbox).await;
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].1.contains(&format!("--commit {newer}")), "{}", got[0].1);
+    assert!(!got[0].1.contains("ccccccc"), "{}", got[0].1);
+}
+
 #[tokio::test]
 async fn subscribing_after_the_results_shows_them_without_messages() {
     let (app, inbox, ep) = fleet().await;
