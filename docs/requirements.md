@@ -59,7 +59,7 @@ your home folder. What that trusts, and how to check a release yourself first, i
 Fleetlayer keeps everything in a few folders in your home, so taking it off a machine is stopping its services and
 removing those folders. Have your agent do it, or follow these steps on each machine.
 
-1. **Take its hooks out of Claude Code** (on a machine with the Claude Code plugin). Set `hooks: false` in the
+1. **Take its hooks out of Claude Code** (on a machine with the Claude Code plugin). Set `hooks: false` and `basics: false` in the
    plugin's `config:` in `~/.config/fleetlayer/node.yaml` and restart the node once: the plugin removes its hooks from
    `~/.claude/settings.json` and leaves every other setting alone. If you skip this, the leftover hooks do nothing
    (each exits at once when the plugin isn't there), but they stay in the file until you remove the entries whose

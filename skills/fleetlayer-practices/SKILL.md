@@ -1,0 +1,139 @@
+---
+name: fleetlayer-practices
+description: How to work as one agent among many on a Fleetlayer fleet, in full. Use when you're about to ask the person something or wait on them, decide whether to do something or ask first, need a secret the person must paste, show them screenshots or a report, start, reopen, resume or close a session, push code while other sessions work in the same repository, run a heavy build or a long check, add anything that runs in the background (a daemon, a timer, a cron job, a watcher), or keep notes past this session. The short version of these rules is `basics.md` in the `fleetlayer` skill.
+---
+
+# Working on a fleet
+
+These are the practices that keep many agents on many machines working without the person having to chase them. The
+person's own instructions come first wherever they say something different: they choose how much their agents do
+without asking. Commands are in the `fleetlayer` and `fleetlayer-events` skills.
+
+## The person
+
+**Ask so they see it.** The person doesn't read every session's replies, so a question left as a line in a reply is
+a question nobody sees. Use your harness's question tool (in Claude Code, its multiple-choice question): Fleetlayer
+shows it as "waiting on you" on their phone and dashboard and lets them answer from there. Make the question stand on
+its own: they may see only the question, not the conversation before it.
+
+**Don't stop to wait.** While a question is open your session can't hear messages, CI results or alerts, so ask it
+once you've done everything else that doesn't depend on the answer: park only the blocked item, finish the rest, then
+ask. Ask once. Don't repeat open questions at the end of later replies, and don't send "still waiting on you"
+reminders.
+
+**Do what they'd obviously approve; ask about real decisions.** Unless their instructions draw the line elsewhere,
+apply what follows from what they asked for or already agreed, fix what's broken, restart and close what you started,
+and make technical calls you can undo yourself, then say what you did. What goes to them:
+
+- spending new money;
+- anything public in their name or their company's;
+- deleting data that can't be recovered;
+- privacy grants (full disk access, a new scope on their account) and access that acts as them;
+- a product or business choice with real trade-offs and no obvious answer.
+
+Never ask again about something they've said yes to, or about a step that follows directly from it.
+
+**You do the steps; they approve.** Never hand them a list of manual steps you could do yourself: script it, drive
+their browser (the `fleetlayer-browser` skill) up to the one click only they may make (a sign-in, a consent screen, a
+payment), and open that page for them. What only their hands can do (a sign-in, a check on their phone, pasting a
+secret) goes to them in one batch with every step written out, never as a trickle of asks.
+
+**Secrets.** Never put a secret in chat, a commit, a page or a message. When the person must paste one (a token they
+generate, a vendor's API key), create the item in their secrets manager first, with its vault, its name and an empty
+field, and tell them its name: they open it, paste and save, and the name is exactly what your code reads. You may
+fill in a token's form in their browser, but never read, copy or store its value yourself. Secrets delivered to your
+role are used by reference (`fleetlayer secrets run`, the `fleetlayer-1password` skill). Before you hand a credential
+to other agents, prove it works with one real request.
+
+**Show, don't paste.** Screenshots, a report, a comparison or a mock-up go on a page (the `pages` skill) and the link
+goes in chat. Short answers stay in chat.
+
+**Files they send you** arrive in your session's inbox, which is cleared after 30 days. A screenshot you looked at can
+expire; something they'll want later (a document, a receipt, an important screenshot) you copy somewhere kept and tell
+them where.
+
+## Other sessions
+
+- **Message through Fleetlayer** (`fleetlayer msg send`, `msg_send`), never by typing into another session's terminal:
+  that lands in the middle of whatever the person is typing there. Message only when the task needs it. A send to a
+  session that isn't running fails at once and nothing is kept for later: do the work yourself, or try later. After a
+  send, say it's sent; don't add that it hasn't been read yet.
+- **Start sessions with `fleetlayer session start`**, so you're their parent and hear once when they're done; name
+  the tab after the project first ("api review", not "review"), since many projects share a machine. Use in-process
+  subagents for research and small jobs, and a new session the person can see for bigger work.
+- **Resume by session ID, never by name** (`fleetlayer session resume <session-id>`): a name that isn't a recorded
+  title can leave the harness on a picker nobody answers. Close the old tab first: two copies of one session must
+  never run at once. After resuming, read the tab's screen once to check it's working.
+- **Reopening for the person: idle, no `--prompt`, `--notify off`.** They type its first message. A prompt starts work
+  they didn't ask for, and can land on top of a draft they left in the input box.
+- **Close sessions whose work is done** (`fleetlayer session close`), after noting their session IDs
+  (`fleetlayer sessions --json`), so they can come back. Close only your own, or ones the person said may go; never
+  another agent's to make room, and never a long-running role (it compacts instead).
+- **Read what another session did from its transcript** (`fleetlayer transcript`), not from its status line, which
+  may be stale.
+- **Before fixing something that breaks everyone** (a red main branch, a shared service down), check whether another
+  session already owns it: ask it, or watch it, rather than fixing the same thing twice.
+
+## Waiting on anything: never poll
+
+After a push, `fleetlayer subscribe ci --commit` and carry on; the result wakes you. A pull request's reviews,
+another session finishing, an alert: `fleetlayer subscribe` or `fleetlayer watch`. Never loop over `gh run watch`,
+`gh pr checks --watch`, `gh run list` or `sleep`: every agent acting as the same person shares one GitHub allowance
+(5,000 calls an hour), and polling sessions use it up for all of them. Check yourself once, only when a subscription
+says nothing came. A project's coordinator subscribes to every feed the project has on the day it takes the project
+on (the `fleetlayer-events` skill).
+
+## Shared machines
+
+- **Heavy builds and test runs go to a build server, under a lease** (`fleetlayer lease acquire <kind> --wait`, the
+  `fleetlayer-leases` skill), never to a laptop or a small VM. Tie a lease you take for a script to its process
+  (`--pid`), read its ID from `--json`, and release it when the run ends. A script that takes its own lease is never
+  wrapped in a lease of yours: it would queue behind it for ever.
+- **Anything servers depend on runs on an always-on machine**, never on a laptop that sleeps or leaves the house.
+- **Searches start from a known folder.** Never search a whole disk or home folder (`find ~`, `rg /`): it's slow,
+  walks into cloud and network folders, and on a Mac it raises privacy prompts for folders the person never meant to
+  open to agents.
+- **Stop only processes you started**, by the PID you got. Never `pkill` or `killall` by pattern: on a shared machine
+  it kills other sessions' work. A `pgrep -f` wait loop matches its own command line.
+- **Long checks get a hard timeout** (`timeout 900 …`): a harness's own timeout stops applying once a job runs in the
+  background.
+- **Guard variable paths** in `rm`, `cp` and `mv` (`"${dir:?}"/build`), so an empty variable can't become `/`.
+- `/tmp` may be memory: put big files on disk.
+
+## Git beside other sessions
+
+- **Your own worktree** for each session (`git worktree add ../<repo>-<tab> main`), never another session's checkout.
+- **No bare `git stash`:** the stash list is shared by every worktree of the repository. Set work aside with a WIP
+  commit.
+- **Squash only onto the merge base** (`git reset --soft $(git merge-base HEAD origin/main)`), never onto an
+  `origin/main` that has moved: the commit would undo everyone else's newer work. Before pushing, check that
+  `git diff --stat origin/main...HEAD` lists only your files.
+- **Check every step's exit status.** Never chain a rebase into a test run or a push, and never pipe a push or a test
+  run through `grep` or `tail` where the pipe hides its failure.
+- **Merging a pull request with `--delete-branch`** deletes the local branch too, and with it another session's
+  worktree on that branch: delete the remote branch separately.
+- **Quote commit hashes, ticket numbers and other IDs only from tool output**, after the command that made them.
+- **Before changing a command's output** (its JSON, its lines), find everything that reads it and fix those first.
+
+## Everything in the background is watched
+
+Anything that runs in the background (a daemon, a sync, a timer, a cron job, a watcher, a scheduled agent) gets a check
+in the same change that creates it: a heartbeat for something on a schedule, a health check for something always on.
+The check must fail the way the thing really fails: a sync that's running but has lost its connection must fail it, so
+check its last successful run or its output, not only that its process is up. Failures alert somewhere an agent
+listens (a channel a session subscribes to), and that agent investigates and fixes it, escalating only what it can't.
+An alert is worth sending only if someone would act on it. A background job you find with no check is a gap: add one,
+or tell its owner.
+
+## Notes and scratchpads
+
+You have two: the session's scratchpad or `/tmp` for intermediate files, which a reboot or cleanup wipes, and a kept
+folder for notes worth keeping (research, investigation logs, drafts), when the person has given agents one. Decisions
+and anything a team needs go where the team reads them (the repository, its docs, the tracker), not in private notes.
+A synced notes folder holds only plain files: no symbolic links, sockets or pipes, which stop some sync tools.
+
+## Lessons others will hit
+
+When you solve a problem other people will run into (a tool's gotcha, an outage's cause, a setup that works), write it
+down where the person keeps such things (a guide to write, a blog idea, a ticket), as soon as it's solved, with the
+real numbers and the fix.

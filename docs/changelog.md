@@ -47,6 +47,16 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Every Claude Code session starts with Fleetlayer's basics.** The `fleetlayer` skill gains `basics.md`, a short
+  index of how to work on a fleet (ask the person so they see it, then keep going; message by address; never poll;
+  resume by session ID; leases before heavy builds; secrets never in chat; checks on everything in the background;
+  git beside other sessions) and which skill to read for what. The Claude Code plugin adds a `SessionStart` hook to
+  `~/.claude/settings.json` that prints it, so it's in context from the start and again after compaction; nobody's
+  `CLAUDE.md` changes. `basics: false` in the plugin's config takes the hook out. Codex and other agents read the file
+  from `~/.agents/skills/fleetlayer/basics.md` through the block in [Tell your agents about
+  Fleetlayer](guides/agents-know-fleetlayer.md).
+- **Two new skills.** `fleetlayer-practices` has those practices in full, and `fleetlayer-events` takes the
+  channels, CI results, webhook endpoints and watches out of the `fleetlayer` skill, which is shorter for it.
 - **Pasting into the phone's message box works on iOS 27 (sc-10158).** The box on iOS is now iOS's own text view, so
   paste, the edit menu, dictation and selection behave as in any iPhone app. Android is unchanged.
 - **The phone shows Send anyway and Retry only where the node has them.** A message held in a session's input box gets

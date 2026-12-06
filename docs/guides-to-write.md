@@ -3619,3 +3619,22 @@ docs. Rough edges still open are stories on the Fleetlayer board.
   (sc-10159): a native read-only text view in a sheet.
 - **Where the knowledge lives now:** [The phone app](guides/phone-app.md) (Screens); guide to write: "Text input in
   a Compose Multiplatform app on iOS: when to use a native text view".
+
+## Rules a person writes for their own agents that every fleet needs
+
+- **What it is:** someone running many agents on several machines ends up writing the same rules into their own
+  global instructions and their agents' memories, one incident at a time: ask questions where they'll be seen and
+  don't freeze the session doing it, never poll CI, resume sessions by ID, reopen them without a prompt, take a build
+  slot before heavy work, monitor everything in the background, never put secrets in chat, squash onto the merge base,
+  never search a whole home folder on a Mac (privacy prompts). An audit of one fleet's personal setup found about forty
+  such rules spread over hundreds of memory files, mostly duplicated across projects, while the published skills
+  described commands but not habits.
+- **How it was solved:** the generic ones became Fleetlayer's: a short `basics.md` that Claude Code loads in every
+  session through a `SessionStart` hook (whose output Claude Code adds to the context, and again after compaction, so
+  no one's `CLAUDE.md` is edited), and a `fleetlayer-practices` skill with each rule in full. Footguns: Claude Code's
+  question tool blocks the session until it's answered, so the rule is to ask after everything else is done, not to
+  ask and wait; Codex has hooks too, but a new hook stops each new Codex TUI at its "hooks need review" screen, so
+  Codex reads the file through a line in its `AGENTS.md` for now.
+- **Where the knowledge lives now:** [Tell your agents about Fleetlayer](guides/agents-know-fleetlayer.md),
+  `skills/fleetlayer/basics.md`, `skills/fleetlayer-practices/`; guide to write: "The habits a fleet of agents needs,
+  and how to teach them once".

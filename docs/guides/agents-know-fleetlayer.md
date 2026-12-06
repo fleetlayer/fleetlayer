@@ -6,24 +6,53 @@ knows it can. Without being told, it asks you to copy a screenshot across, or sa
 door. And when a message arrives marked as outside data, or a call waits for your approval, it should know what that
 means without you explaining it each time.
 
-Two things fix that, and both are small:
+Three things fix that:
 
+- **The basics**, a page of the rules that matter most, in every session from its start: how to ask you something so
+  you see it, how to reach other sessions, never polling, leases before heavy builds, secrets, and which skill to read
+  for what. Claude Code sessions get it automatically ([below](#the-basics-in-every-session)).
 - **Skills**, which an agent reads when the task calls for them: how to message, start sessions, use a shared tool,
   and what each refusal or mark means.
-- **A few lines in your global instructions**, loaded in every session, that say the machine is on Fleetlayer and
-  name the one command that lists what's available.
+- **For other agents, a few lines in your global instructions** that say the machine is on Fleetlayer and where the
+  basics are.
+
+## The basics in every session
+
+The `fleetlayer` skill carries `basics.md`: about forty lines with the practices every agent on a fleet should
+follow, written for any fleet, and the list of detailed skills. Your own instructions come first: the basics say so,
+and they say which choices are yours (how much your agents do without asking you).
+
+**Claude Code** reads it at the start of every session, after `/clear` and after compaction, through one
+`SessionStart` hook that Fleetlayer's Claude Code plugin adds to `~/.claude/settings.json` beside its other hooks. The
+hook prints `~/.claude/skills/fleetlayer/basics.md`, which the node installs with the skills, and Claude Code adds
+what it prints to the session's context. Your `CLAUDE.md` isn't touched. To turn it off, set `basics: false` in the
+Claude Code plugin's `config:` in `node.yaml` and restart the node: the plugin takes the hook out and leaves every
+other setting and hook as it was. With `skills: false` the file isn't installed, so the hook prints nothing.
+
+```yaml
+plugins:
+  - name: claude-code
+    command: fleetlayer-claude-code
+    config:
+      basics: false
+```
+
+**Codex and other agents** have the file at `~/.agents/skills/fleetlayer/basics.md` (Codex's skills folder) but no
+hook that loads it yet: paste the block below into their global instructions.
 
 ## The block for your global instructions
 
-Paste this into the global instructions every agent loads on every machine: `~/.claude/CLAUDE.md` for Claude Code,
-`~/.codex/AGENTS.md` for Codex (or `$CODEX_HOME/AGENTS.md`). Keep it this short, since it's read in every session.
+For agents without the hook, paste this into the global instructions every agent loads on every machine
+(`~/.codex/AGENTS.md` for Codex, or `$CODEX_HOME/AGENTS.md`). Claude Code doesn't need it. Keep it this short, since
+it's read in every session.
 
 ```markdown
 ## Fleetlayer
 This machine is on Fleetlayer: every agent session on every machine is `<tab>@<node>`, and `fleetlayer me` lists
 what you may use from here (sessions to message, shared tools such as a signed-in browser or a laptop's folders,
-your pages space). Read the `fleetlayer` skill before messaging, starting or resuming sessions, using a shared tool,
-or when a message says it carries outside data or a call waits for approval.
+your pages space). At the start of a session, read `~/.agents/skills/fleetlayer/basics.md`: the rules for working on
+the fleet. Read the `fleetlayer` skill before messaging, starting or resuming sessions, using a shared tool, or when a
+message says it carries outside data or a call waits for approval.
 ```
 
 If you keep one shared global file and a file per machine ([Instructions that follow your agents to every
@@ -33,7 +62,9 @@ machine](agent-instructions.md)), this block goes in the shared one: it's true e
 
 | Skill | Where it lives in the repo | What it's for |
 |---|---|---|
-| `fleetlayer` | `skills/fleetlayer/` | Addresses, messages and replies, who's running and what they did (summaries), starting and resuming sessions, shared tools, readings, outside-data lines, what to do when a call is held or refused |
+| `fleetlayer` | `skills/fleetlayer/` | Addresses, messages and replies, who's running and what they did (summaries), starting and resuming sessions, shared tools, readings, outside-data lines, what to do when a call is held or refused; and `basics.md`, the short version every session starts with |
+| `fleetlayer-practices` | `skills/fleetlayer-practices/` | How to work as one agent among many: asking you so you see it, what to do without asking, secrets you paste, sessions and their IDs, git beside other sessions, shared machines, monitoring what runs in the background |
+| `fleetlayer-events` | `skills/fleetlayer-events/` | Subscriptions and watches instead of polling: CI results after a push, a project's feeds, webhook endpoints and their parsers, catching up on missed events |
 | `fleetlayer-browser` | `skills/fleetlayer-browser/` | Using your signed-in Chrome from any machine: adding it, its own tab group, what to ask you before doing |
 | `fleetlayer-shared-folders` | `plugins/shared-folders/skill/` | Your screenshots and downloads: the latest screenshot in one call, uploads and deletes where allowed, the refusals only you can fix |
 | `fleetlayer-ai-accounts` | `plugins/ai-auth/skill/` | Setup-token sessions: never `/login`, what's missing and what replaces it, reading usage |

@@ -12,13 +12,14 @@
 //! A machine whose sessions run in bypass-permissions mode needs `"crossSessionInbound": "accept"` in
 //! `~/.claude/settings.json`, or Claude Code holds every message for the person's approval in the tab.
 
+mod basics;
 mod hooks;
 mod queue;
 mod socket;
 mod trust;
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,6 +45,9 @@ struct Config {
     claude_json: Option<PathBuf>,
     /// Install the hooks that report blocked prompts and background work (default true); false takes them out.
     hooks: Option<bool>,
+    /// Put Fleetlayer's basics in every session's context through a `SessionStart` hook (default true); false takes
+    /// the hook out (`basics.rs`).
+    basics: Option<bool>,
 }
 
 #[derive(Default)]
@@ -96,10 +100,19 @@ impl Handler for Shared {
                 });
                 *plugin.claude_json.lock().await = Some(claude_json);
                 let want_hooks = config.hooks.unwrap_or(true);
+                let want_basics = config.basics.unwrap_or(true);
                 *plugin.claude_dir.lock().await =
                     Some(config.claude_dir.unwrap_or_else(|| PathBuf::from(&node.home).join(".claude")));
                 let settings_file = plugin.dir().await?.join("settings.json");
-                start_hooks(plugin.clone(), peer.clone(), PathBuf::from(&node.home), settings_file, want_hooks).await;
+                start_hooks(
+                    plugin.clone(),
+                    peer.clone(),
+                    PathBuf::from(&node.home),
+                    settings_file,
+                    want_hooks,
+                    want_basics,
+                )
+                .await;
                 let meta = PluginMeta {
                     protocol: fleetlayer_protocol::PROTOCOL,
                     roles: Roles {
@@ -282,7 +295,30 @@ impl Handler for Shared {
 }
 
 /// Install (or take out) the hooks, keep them installed, and follow what they report.
-async fn start_hooks(plugin: Arc<Plugin>, peer: Peer, home: PathBuf, settings: PathBuf, want: bool) {
+/// Put the basics hook in or take it out, as `want` says (`basics.rs`).
+fn set_basics(settings: &Path, want: bool) {
+    match basics::set(settings, want) {
+        Ok(true) if want => tracing::info!("installed the basics hook in {}", settings.display()),
+        Ok(true) => tracing::info!("took the basics hook out of {}", settings.display()),
+        Ok(false) => {}
+        Err(e) => tracing::warn!("the basics hook in {}: {e}", settings.display()),
+    }
+}
+
+/// Without the prompt hooks: only the basics hook, put back every 5 minutes if something rewrote the settings file.
+fn keep_basics(settings: PathBuf, want: bool) {
+    set_basics(&settings, want);
+    if want {
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(300)).await;
+                set_basics(&settings, true);
+            }
+        });
+    }
+}
+
+async fn start_hooks(plugin: Arc<Plugin>, peer: Peer, home: PathBuf, settings: PathBuf, want: bool, basics: bool) {
     {
         let mut started = plugin.hooks_started.lock().await;
         if *started {
@@ -291,6 +327,7 @@ async fn start_hooks(plugin: Arc<Plugin>, peer: Peer, home: PathBuf, settings: P
         *started = true;
     }
     if !want {
+        keep_basics(settings.clone(), basics);
         match hooks::uninstall(&settings) {
             Ok(true) => tracing::info!("took Fleetlayer's hooks out of {}", settings.display()),
             Ok(false) => {}
@@ -303,6 +340,7 @@ async fn start_hooks(plugin: Arc<Plugin>, peer: Peer, home: PathBuf, settings: P
         Ok(exe) => hooks::command(&exe, &home),
         Err(e) => {
             tracing::warn!("can't tell where fleetlayer-claude-code is ({e}); not installing the prompt hooks");
+            keep_basics(settings, basics);
             return;
         }
     };
@@ -314,6 +352,8 @@ async fn start_hooks(plugin: Arc<Plugin>, peer: Peer, home: PathBuf, settings: P
                 Ok(false) => {}
                 Err(e) => tracing::warn!("installing the prompt hooks in {}: {e}", settings.display()),
             }
+            // In the same task as the prompt hooks, so the two never write the settings file at once.
+            set_basics(&settings, basics);
             tokio::time::sleep(Duration::from_secs(300)).await;
         }
     });

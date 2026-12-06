@@ -3,11 +3,12 @@
 
 use std::path::{Path, PathBuf};
 
-/// The files agents read: every skill in the repo, and the guide whose block goes in a person's instructions.
+/// The files agents read: every skill in the repo, the basics every session starts with, and the guide whose block goes
+/// in a person's instructions.
 pub fn agent_docs(root: &Path) -> Vec<PathBuf> {
     let mut out = vec![];
     walk(root, &mut |p| {
-        if p.file_name().is_some_and(|n| n == "SKILL.md") {
+        if p.file_name().is_some_and(|n| n == "SKILL.md" || n == "basics.md") {
             out.push(p.to_path_buf());
         }
     });

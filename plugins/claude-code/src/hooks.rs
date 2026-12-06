@@ -101,23 +101,48 @@ fn ours(entry: &Value) -> bool {
     })
 }
 
-fn edit(settings: &Path, want: Option<&str>) -> Result<bool, String> {
-    // Through a symlink to the file it names, so a synced or linked settings file stays linked.
+/// Claude Code's settings file, read through a symlink to the file it names (so a synced or linked settings file
+/// stays linked): its real path and its JSON. None when it doesn't exist and `create` is false.
+pub(crate) fn read_settings(settings: &Path, create: bool) -> Result<Option<(PathBuf, Value)>, String> {
     let path = std::fs::canonicalize(settings).unwrap_or_else(|_| settings.to_path_buf());
-    let before: Value = match std::fs::read(&path) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{} isn't JSON: {e}", path.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if want.is_none() {
-                return Ok(false);
-            }
-            Value::Object(Map::new())
+    match std::fs::read(&path) {
+        Ok(b) => {
+            let v = serde_json::from_slice(&b).map_err(|e| format!("{} isn't JSON: {e}", path.display()))?;
+            Ok(Some((path, v)))
         }
-        Err(e) => return Err(format!("reading {}: {e}", path.display())),
-    };
-    let mut after = before.clone();
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(create.then(|| (path, Value::Object(Map::new())))),
+        Err(e) => Err(format!("reading {}: {e}", path.display())),
+    }
+}
+
+/// The `hooks` object of a settings file's JSON, made if it's missing.
+pub(crate) fn hooks_of<'a>(after: &'a mut Value, path: &Path) -> Result<&'a mut Map<String, Value>, String> {
     let root = after.as_object_mut().ok_or_else(|| format!("{} isn't a JSON object", path.display()))?;
     let hooks = root.entry("hooks").or_insert_with(|| Value::Object(Map::new()));
-    let hooks = hooks.as_object_mut().ok_or_else(|| format!("hooks in {} isn't an object", path.display()))?;
+    hooks.as_object_mut().ok_or_else(|| format!("hooks in {} isn't an object", path.display()))
+}
+
+/// Write the settings back if they changed, dropping events left empty and a `hooks` left empty. True when written.
+pub(crate) fn write_settings(path: &Path, before: &Value, mut after: Value) -> Result<bool, String> {
+    if let Some(root) = after.as_object_mut() {
+        if let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) {
+            hooks.retain(|_, v| v.as_array().is_none_or(|a| !a.is_empty()));
+        }
+        if root.get("hooks").and_then(Value::as_object).is_some_and(Map::is_empty) {
+            root.remove("hooks");
+        }
+    }
+    if after == *before {
+        return Ok(false);
+    }
+    crate::trust::write_atomic(path, &serde_json::to_vec_pretty(&after).map_err(|e| e.to_string())?)?;
+    Ok(true)
+}
+
+fn edit(settings: &Path, want: Option<&str>) -> Result<bool, String> {
+    let Some((path, before)) = read_settings(settings, want.is_some())? else { return Ok(false) };
+    let mut after = before.clone();
+    let hooks = hooks_of(&mut after, &path)?;
     for event in RETIRED {
         if let Some(list) = hooks.get_mut(*event).and_then(Value::as_array_mut) {
             list.retain(|e| !ours(e));
@@ -135,15 +160,7 @@ fn edit(settings: &Path, want: Option<&str>) -> Result<bool, String> {
             list.push(entry);
         }
     }
-    hooks.retain(|_, v| v.as_array().is_none_or(|a| !a.is_empty()));
-    if root.get("hooks").and_then(Value::as_object).is_some_and(Map::is_empty) {
-        root.remove("hooks");
-    }
-    if after == before {
-        return Ok(false);
-    }
-    crate::trust::write_atomic(&path, &serde_json::to_vec_pretty(&after).map_err(|e| e.to_string())?)?;
-    Ok(true)
+    write_settings(&path, &before, after)
 }
 
 /// Per session: the prompt it's blocked on and the background work it reported.
