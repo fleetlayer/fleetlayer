@@ -158,6 +158,16 @@ sender's name and label to what the plane holds a clear one to, and keeps only t
   remembers as many as it keeps (4,096), it refuses a new one ("try again") rather than forget one early. A start by
   sealed tab is served once in the same way. Until names stop reaching the plane in the clear
   (session lists, the plane's own notices), a plane could still deliver to a session by name without one.
+- **The message's words are sealed with its address** (sc-10391): the plane passes on an empty text and never reads
+  them. They're inside the signed envelope, so the plane can't take them out or swap them for its own: a message whose
+  address carries words and that also comes with words in the clear is refused. What the plane still sees of a
+  sealed message: its size (the envelope's), the sender's and the target's session IDs and nodes, the delivery's ID,
+  its marks (outside data, untrusted sender, queue, subkind, repeat key), any reason given (`--why`, which access
+  rules can require) and when it was sent. A message sealed this way is at most 2 MiB. A message to a connected
+  fleet, or a start's first prompt, still crosses in the clear for now. People's says from the phone, the dashboard
+  or a page's chat reach the plane over HTTPS and are read there in transit until the apps seal them to the session's
+  node themselves (sc-10486); a plane keeps none of them for a node that seals its transcripts (`sealedTranscripts` in its
+  hello), since that node names the speakers itself.
 - **An offline node** gets the same refusal as without sealed names: the message isn't held for it.
 - **A name that matches no session there, or several,** gets that node's refusal, in words that don't repeat the
   name, suggest others or list session IDs, since the plane passes them on. A sender the policy doesn't let message

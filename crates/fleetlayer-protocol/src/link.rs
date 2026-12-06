@@ -461,6 +461,11 @@ pub struct Hello {
     /// others.
     #[serde(rename = "sealedNames", default, skip_serializing_if = "std::ops::Not::not")]
     pub sealed_names: bool,
+    /// The node seals its transcripts (`transcripts: {sealed: true}`, sc-10323): the control plane keeps none of what
+    /// people say to its sessions (named_says), since the node names speakers itself (sc-10391). Only ever used to
+    /// keep less.
+    #[serde(rename = "sealedTranscripts", default, skip_serializing_if = "std::ops::Not::not")]
+    pub sealed_transcripts: bool,
 }
 
 /// `link/challenge`'s answer: a random string, good for one hello on this link.

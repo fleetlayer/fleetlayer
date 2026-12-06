@@ -605,6 +605,7 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
         sign_key: node.audit.sign_key(),
         sign_key_proof,
         sealed_names: crate::sealed_names::on(node),
+        sealed_transcripts: crate::sealed_transcripts::on(),
         contract: Some(fleetlayer_protocol::contract::get("link").offer()),
     };
     // Kept as the RpcError, so a refusal for the node's keys can be told apart (`Link::key_refused`).
@@ -833,7 +834,13 @@ impl Handler for FromControl {
                 let sealed = r.address.is_some();
                 // A message by sealed address: only if the address was sealed for this very message (sc-9581).
                 if let Some(raw) = r.address.take()
-                    && let Some((name, label)) = crate::sealed_names::check_delivery(&self.node, &raw, &r).await?
+                    && let Some((name, label)) = {
+                        let checked = crate::sealed_names::check_delivery(&self.node, &raw, &r).await?;
+                        if let Some(t) = checked.text {
+                            r.text = t;
+                        }
+                        checked.sender
+                    }
                 {
                     // The sender as its node sealed it: the plane saw only its session ID (step 2b-ii C2).
                     let sender_node = r.from.node.clone().unwrap_or_default();

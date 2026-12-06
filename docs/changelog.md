@@ -50,6 +50,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A message to a session on another machine is sealed whole (sc-10391).** With sealed names on, the sending
+  machine seals the message's words with its address to the target machine, so the control plane passes them on
+  without reading them, and can't swap them. A control plane keeps nothing of what people say to the sessions of a
+  machine that seals its transcripts. Every machine should run this release before sealed names are switched on:
+  an older machine shows a sealed message's words as empty.
+
 - **A sealed machine's conversations name who said what, and a finished child's notice quotes it again
   (sc-10441).** The session's own machine now keeps who the control plane named in front of each person's message
   and fills in `speaker` itself, inside the seal, so the phone shows the name on a sealed timeline too. A parent

@@ -1022,6 +1022,34 @@ async fn speaker_line(
     Ok(Some(Speaker { line, name, via: via.unwrap_or_default() }))
 }
 
+/// The nodes that said in their hello that they seal their transcripts, by tenant (sc-10391): what people say to their
+/// sessions isn't kept here. Held while the plane runs; a node says it again each time it links.
+static SEALING_TRANSCRIPTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<(String, String)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Record whether `node` seals its transcripts, from its hello. One that does has what was kept of its says forgotten.
+pub async fn seals_transcripts(db: &crate::db::Db, tenant: &str, node: &str, on: bool) -> sqlx::Result<()> {
+    let key = (tenant.to_string(), node.to_string());
+    {
+        let mut set = SEALING_TRANSCRIPTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if on {
+            set.insert(key);
+        } else {
+            set.remove(&key);
+            return Ok(());
+        }
+    }
+    sqlx::query("DELETE FROM named_says WHERE tenant = ? AND node = ?").bind(tenant).bind(node).execute(db).await?;
+    Ok(())
+}
+
+fn transcripts_sealed(tenant: &str, node: &str) -> bool {
+    SEALING_TRANSCRIPTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&(tenant.to_string(), node.to_string()))
+}
+
 /// How long a named say is remembered for its timeline.
 const NAMED_KEEP_MS: i64 = 30 * 24 * 3600 * 1000;
 
@@ -1034,6 +1062,10 @@ async fn record_named(
     s: &Speaker,
     text: &str,
 ) -> Result<(), RpcError> {
+    // A node that seals its transcripts names speakers itself (sc-10441): nothing of what was said is kept here.
+    if transcripts_sealed(tenant, node) {
+        return Ok(());
+    }
     let now = crate::db::now_ms();
     sqlx::query("DELETE FROM named_says WHERE at < ?")
         .bind(now - NAMED_KEEP_MS)

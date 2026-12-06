@@ -74,6 +74,7 @@ impl FromNode {
         }
         // A node that seals its own names: recorded for good, and refused while the policy names some of its
         // sessions and not others, which the plane couldn't hold for it (sc-10086).
+        crate::route::seals_transcripts(&app.db, tenant, &self.node, h.sealed_transcripts).await.map_err(RpcError::internal)?;
         crate::authz::record_node_sealing(&app.db, tenant, &self.node, h.sealed_names)
             .await
             .map_err(RpcError::internal)?;

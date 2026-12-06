@@ -514,6 +514,7 @@ async fn send_as(
     let deadline = Some(deadline);
     let (name, target_node) = parse_address(to);
     let mut address = None;
+    let mut sealed_text = false;
     let mut to = to.to_string();
     if let Some(n) = target_node
         && n != node.name
@@ -547,7 +548,16 @@ async fn send_as(
             purpose: None,
             from_name: sealed_from.as_ref().map(|(n, _, _)| n.clone()),
             from_label: sealed_from.as_ref().map(|(_, l, _)| l.clone()),
+            // Its words too, so the plane never reads them (sc-10391).
+            text: Some(text.to_string()),
         };
+        if text.len() > crate::sealed_names::TEXT_MAX {
+            return Err(RpcError::invalid_params(format!(
+                "a message sealed to its node is at most {} MiB, so nothing was sent",
+                crate::sealed_names::TEXT_MAX >> 20
+            )));
+        }
+        sealed_text = true;
         address = Some(within(deadline, crate::sealed_names::seal(node, n, &a)).await?);
         to = format!("@{n}");
         if let Some((_, _, id)) = sealed_from {
@@ -565,7 +575,7 @@ async fn send_as(
             delivery_id,
             deadline_ms: budget_ms(deadline)?,
             from,
-            text: text.into(),
+            text: if sealed_text { String::new() } else { text.into() },
             justification: why,
             untrusted: marks.untrusted,
             subkind: marks.subkind,

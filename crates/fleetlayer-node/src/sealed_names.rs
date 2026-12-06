@@ -33,8 +33,11 @@ pub const KIND: &str = "session.address";
 /// How old an address may be when it's resolved: a send asks at once.
 pub const MAX_AGE_MS: i64 = 10 * 60 * 1000;
 
-/// The largest sealed address opened, whole: a name and two IDs, sealed to one reader.
-const MAX_SEALED: usize = 16 * 1024;
+/// The largest sealed address opened, whole: a name, two IDs and a message's words ([`TEXT_MAX`]), sealed to one reader.
+const MAX_SEALED: usize = 4 << 20;
+
+/// The longest message sealed in its address (sc-10391): longer is refused, never sent in the clear.
+pub const TEXT_MAX: usize = 2 << 20;
 
 /// Inside a sealed address.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +60,11 @@ pub struct Address {
     pub from_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_label: Option<String>,
+    /// The message's words, sealed with its address so the plane never reads them (sc-10391). Inside the signed
+    /// envelope, so the plane can't take them out or swap them: a message whose address carries words and that also
+    /// comes with words in the clear is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// The label a sealed sender carries on the wire in place of its own: its session ID and node. The receiving node puts
@@ -190,7 +198,7 @@ pub async fn name_on(node: &Node, target: &str, name: &str) -> Result<(String, O
              yet, so nothing was sent",
         ));
     }
-    let a = Address { to: name.to_string(), from_session: None, delivery: None, purpose: None, from_name: None, from_label: None };
+    let a = Address { to: name.to_string(), from_session: None, delivery: None, purpose: None, from_name: None, from_label: None, text: None };
     Ok((String::new(), Some(seal(node, target, &a).await?)))
 }
 
@@ -290,7 +298,7 @@ pub async fn seal_start(node: &Node, req: &mut l::SessionStart) -> Result<Option
     let mut b = [0u8; 8];
     getrandom::fill(&mut b).map_err(|e| RpcError::internal(format!("no randomness for a start ID: {e}")))?;
     let id = format!("s{}", hex::encode(b));
-    let a = Address { to: tab, from_session: None, delivery: Some(id.clone()), purpose: Some("start".into()), from_name: None, from_label: None };
+    let a = Address { to: tab, from_session: None, delivery: Some(id.clone()), purpose: Some("start".into()), from_name: None, from_label: None, text: None };
     req.address = Some(seal(node, &req.node, &a).await?);
     req.spec.tab = None;
     Ok(Some(id))
@@ -398,7 +406,7 @@ fn take_start(
 pub async fn seal_started(node: &Node, caller_node: &str, id: &str, started: &mut l::SessionStarted) {
     let tab = std::mem::take(&mut started.tab);
     let a =
-        Address { to: tab.clone(), from_session: None, delivery: Some(id.to_string()), purpose: Some("started".into()), from_name: None, from_label: None };
+        Address { to: tab.clone(), from_session: None, delivery: Some(id.to_string()), purpose: Some("started".into()), from_name: None, from_label: None, text: None };
     match seal(node, caller_node, &a).await {
         Ok(sealed) => started.sealed_tab = Some(sealed),
         Err(e) => tracing::warn!(caller = %caller_node, "sealing a started session's tab back: {}", e.message),
@@ -426,6 +434,7 @@ fn label_address(session_id: &str, tab: &str) -> Address {
         purpose: Some("label".into()),
         from_name: None,
         from_label: None,
+        text: None,
     }
 }
 
@@ -493,7 +502,7 @@ pub async fn check_delivery(
     node: &Node,
     raw: &Value,
     r: &fleetlayer_protocol::link::DeliverRequest,
-) -> Result<Option<(String, String)>, RpcError> {
+) -> Result<Checked, RpcError> {
     let moved = || RpcError::refused("a message whose sealed address wasn't sealed for it: not delivered");
     let (sealer, a) = open(node, raw).await?;
     if a.purpose.is_some() || !sealed_for(&sealer, &a, r) {
@@ -506,9 +515,27 @@ pub async fn check_delivery(
     if target.tab() != Some(a.to.as_str()) && target.session_id != a.to {
         return Err(moved());
     }
+    let text = words(a.text, &r.text)?;
     match a.from_name.zip(a.from_label) {
         Some((name, label)) if !sealed_sender_ok(&name, &label) => Err(moved()),
-        sender => Ok(sender),
+        sender => Ok(Checked { sender, text }),
+    }
+}
+
+/// What a message's sealed address says, once checked: its sender's name and label, and its words when they were
+/// sealed with it.
+pub struct Checked {
+    pub sender: Option<(String, String)>,
+    pub text: Option<String>,
+}
+
+/// The words a message goes in with: the sealed ones, and then none may come in the clear beside them.
+fn words(sealed: Option<String>, clear: &str) -> Result<Option<String>, RpcError> {
+    match sealed {
+        Some(_) if !clear.is_empty() => Err(RpcError::refused(
+            "a message whose words were sealed came with other words in the clear: not delivered",
+        )),
+        sealed => Ok(sealed),
     }
 }
 
@@ -530,13 +557,40 @@ mod tests {
         Senders::from([(a.kid.clone(), (node.to_string(), a))])
     }
 
+    /// sc-10391: a message's words sealed in its address never show to the plane, open on the target node, and can't
+    /// be swapped for words in the clear.
+    #[test]
+    fn a_messages_words_are_sealed_in_its_address_and_none_come_beside_them() {
+        let laptop = signer(1);
+        let server = age::pq::Identity::generate();
+        let now = jiff::Timestamp::now();
+        let a = Address {
+            to: "deploy".into(),
+            from_session: Some("p1".into()),
+            delivery: Some("laptop-7".into()),
+            purpose: None,
+            from_name: None,
+            from_label: None,
+            text: Some("ship the release".into()),
+        };
+        let sealed = seal_with(&laptop, "server", &server.to_public().to_string(), &a, now).unwrap();
+        assert!(!sealed.to_string().contains("ship the release"));
+        let ms = now.as_millisecond();
+        let (_, got) = open_with("server", &server, &trusting(&laptop, "laptop"), &sealed, ms).unwrap();
+        assert_eq!(got.text.as_deref(), Some("ship the release"));
+        assert_eq!(words(got.text.clone(), "").unwrap().as_deref(), Some("ship the release"));
+        let e = words(got.text, "the plane's own words").unwrap_err();
+        assert!(e.message.contains("other words in the clear"), "{}", e.message);
+        assert_eq!(words(None, "an older sender's words").unwrap(), None, "words in the clear from an address without");
+    }
+
     #[test]
     fn an_address_opens_only_on_its_node_from_a_trusted_sender_while_fresh() {
         let laptop = signer(1);
         let server = age::pq::Identity::generate();
         let other = age::pq::Identity::generate();
         let now = jiff::Timestamp::now();
-        let a = Address { to: "deploy".into(), from_session: Some("p1".into()), delivery: Some("laptop-7".into()), purpose: None, from_name: None, from_label: None };
+        let a = Address { to: "deploy".into(), from_session: Some("p1".into()), delivery: Some("laptop-7".into()), purpose: None, from_name: None, from_label: None, text: None };
         let sealed = seal_with(&laptop, "server", &server.to_public().to_string(), &a, now).unwrap();
         // The plane sees no name.
         let text = sealed.to_string();
@@ -557,14 +611,14 @@ mod tests {
         assert!(e.message.contains("too old"), "{}", e.message);
         // Anything too large is refused before it's parsed.
         let mut big = sealed.clone();
-        big["to"] = json!(vec!["x".repeat(64); 300]);
+        big["to"] = json!("x".repeat(MAX_SEALED));
         let e = open_with("server", &server, &trusting(&laptop, "laptop"), &big, ms).unwrap_err();
         assert!(e.message.contains("too large"), "{}", e.message);
     }
 
     #[test]
     fn an_address_is_good_only_for_the_message_it_was_sealed_for() {
-        let a = Address { to: "deploy".into(), from_session: Some("p1".into()), delivery: Some("laptop-7".into()), purpose: None, from_name: None, from_label: None };
+        let a = Address { to: "deploy".into(), from_session: Some("p1".into()), delivery: Some("laptop-7".into()), purpose: None, from_name: None, from_label: None, text: None };
         let r = |node: &str, session: &str, delivery: &str| {
             let mut r: fleetlayer_protocol::link::DeliverRequest = serde_json::from_value(json!({
                 "name": "s1", "deliveryId": delivery, "kind": "message", "untrusted": false, "text": "hi",
@@ -615,6 +669,7 @@ mod tests {
             purpose: Some("start".into()),
             from_name: None,
             from_label: None,
+            text: None,
         };
         let mut used = std::collections::HashMap::new();
         assert_eq!(take_start("laptop", a("s01"), "laptop", 0, &mut used).unwrap(), ("review".into(), "s01".into()));
@@ -677,6 +732,7 @@ mod tests {
             purpose: purpose.map(str::to_string),
             from_name: None,
             from_label: None,
+            text: None,
         };
         assert_eq!(label_address("abc123", "billing tests"), label(Some("label"), Some("abc123")));
         let good = label(Some("label"), Some("abc123"));

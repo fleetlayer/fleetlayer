@@ -1624,6 +1624,17 @@ pub(super) mod start {
         assert!(speaker_of(&app, "default", "home", "From Nathan B: ship it").await.is_none(), "never recorded");
         let typed = "From Dana Scully (dash board): something she never sent";
         assert!(speaker_of(&app, "default", "home", typed).await.is_none(), "a look-alike typed at the terminal");
+        // sc-10391: once home says it seals its transcripts, what was kept of its says goes and nothing more is kept;
+        // home itself is still told who said it.
+        crate::route::seals_transcripts(&app.db, "default", "home", true).await.unwrap();
+        assert!(speaker_of(&app, "default", "home", served[1]["text"].as_str().unwrap()).await.is_none(), "forgotten");
+        say_as_person_via(&app, "default", "person:dana", "review@home", "again", None, vec![], vec![], None, None)
+            .await
+            .unwrap();
+        let again = home.served.lock().await.last().cloned().unwrap();
+        assert_eq!(again["speaker"]["person"], "person:dana");
+        assert!(speaker_of(&app, "default", "home", again["text"].as_str().unwrap()).await.is_none(), "not kept");
+        crate::route::seals_transcripts(&app.db, "default", "home", false).await.unwrap();
         // A tenant's node: everyone is named, its people included.
         let tenant = crate::people::Owner::Tenant("default".into());
         crate::people::node_owner(&app.db, "default", "home", Some(&tenant), "admin", "default").await.unwrap();
@@ -1649,7 +1660,7 @@ pub(super) mod start {
         .await
         .unwrap();
         let served = home.served.lock().await.clone();
-        assert_eq!(served[2]["text"], "From Nathan B: now named");
+        assert_eq!(served.last().unwrap()["text"], "From Nathan B: now named");
     }
 
     /// Someone a page was shared with for asking (a `chat` share) may say something to the page's session through
