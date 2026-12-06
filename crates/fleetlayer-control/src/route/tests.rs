@@ -2495,6 +2495,7 @@ pub(super) mod start {
             timestamp: Some(at.into()),
             excerpt: String::new(),
             score,
+            sealed: None,
         };
         let a = l::TranscriptHits {
             node: "a".into(),

@@ -188,7 +188,9 @@ pub async fn outgoing(node: &std::sync::Arc<Node>, event: Value) -> Option<Value
     };
     if sealed_since(node).is_none() {
         match fleet(node).await {
-            Some(f) if f["sealedSummaries"] == json!(true) => start_sealing(node, "the control plane's sealed_summaries"),
+            Some(f) if f["sealedSummaries"] == json!(true) => {
+                start_sealing(node, "the control plane's sealed_summaries")
+            }
             Some(_) => return Some(event),
             None => {
                 // Never heard from the control plane: decide once it answers, off the plugin's path. An event held
@@ -241,7 +243,7 @@ pub(crate) async fn anchored(node: &Node) -> Vec<(String, crate::pq::Pin)> {
 }
 
 /// Whether the fleet answer says this node's summaries may be sealed to the admins' devices.
-fn admin_devices(fleet: Option<&Value>) -> bool {
+pub(crate) fn admin_devices(fleet: Option<&Value>) -> bool {
     fleet.is_some_and(|f| f["adminDevices"] == true)
 }
 
@@ -377,10 +379,7 @@ type Pins = Vec<(String, crate::pq::Pin)>;
 
 /// Which pins share `mine`: both owners known and equal (nobody's, the admins', is equal only to nobody's). The rest by
 /// name, with why.
-fn owned_alike(
-    mine: &Owner,
-    theirs: Vec<(String, crate::pq::Pin, Owner)>,
-) -> (Pins, Vec<(String, String)>) {
+fn owned_alike(mine: &Owner, theirs: Vec<(String, crate::pq::Pin, Owner)>) -> (Pins, Vec<(String, String)>) {
     let mut kept = Vec::new();
     let mut left = Vec::new();
     for (name, pin, owner) in theirs {
@@ -717,7 +716,9 @@ mod tests {
                 let named = owner.filter(|o| *o != "-");
                 // Asked about itself, a node gets its own key's pin, which the answer names.
                 let kid = if req["aud"] == req["node"] { req["kid"].clone() } else { Value::Null };
-                axum::Json(json!({"node": req["aud"], "kid": kid, "pinned": owner.is_some(), "owner": named, "ownerAt": 1}))
+                axum::Json(
+                    json!({"node": req["aud"], "kid": kid, "pinned": owner.is_some(), "owner": named, "ownerAt": 1}),
+                )
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -773,7 +774,8 @@ mod tests {
         let mut node = crate::Node::for_test(&dir2);
         let n = std::sync::Arc::get_mut(&mut node).unwrap();
         n.name = "so2b".into();
-        n.workload_identity = Some(crate::config::IdentityConfig { issuer: owners_service(&[]).await, ..Default::default() });
+        n.workload_identity =
+            Some(crate::config::IdentityConfig { issuer: owners_service(&[]).await, ..Default::default() });
         assert!(same_owner_file(&node).exists());
         assert!(same_owner(&node).await.is_empty());
     }

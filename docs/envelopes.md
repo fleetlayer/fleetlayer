@@ -5,10 +5,10 @@ name, a webhook body. Its sender signs it and seals it to each reader's own key,
 and each of them can tell who sent it and that nobody changed it on the way. A plane run for you by someone else sees
 who sent an envelope and how many readers it has, never what's inside.
 
-This page describes the format and the keys. Two payloads use it so far, each off until you turn it on in
-control.yaml: session summaries, with [`sealed_summaries`](plugins/summaries.md#sealed-summaries) (which a node can
-also turn on from its own node.yaml), and the names of the
-sessions messages go to, with [`sealed_names`](#sealed-session-names).
+This page describes the format and the keys. Three payloads use it so far, each off until you turn it on: session
+summaries, with [`sealed_summaries`](plugins/summaries.md#sealed-summaries) in control.yaml (which a node can also turn
+on from its own node.yaml), the names of the sessions messages go to, with [`sealed_names`](#sealed-session-names),
+and [transcripts](#sealed-transcripts), from each node's node.yaml.
 
 ## What the plane sees, and what's inside
 
@@ -68,6 +68,48 @@ Two checks are the reader's and the sender's, not the plane's, since the plane i
 
 There's no forward secrecy: a reader that has left can still open what was sealed to it while it was a reader, if it
 kept a copy. Replacing a sealing key protects what comes after.
+
+## Sealed transcripts
+
+With `transcripts: {sealed: true}` in a node's node.yaml, the node never shows a session's transcript to the control
+plane. Every page it serves (lines, a timeline, a record, a list of subagents, a piece of an image) and every search hit
+goes back in an envelope sealed to the one reader that asked, for that one request:
+
+```yaml
+transcripts:
+  sealed: true
+```
+
+- **Who reads it.** A node that asks (`fleetlayer transcript`, the MCP `transcript` tool, a search) gets it sealed to
+  the key the serving node anchored for it at the sign-in service, or to its own key when it reads itself. A person
+  reading through the control plane (the phone and Mac apps) gets it sealed to her own devices, as she recorded them
+  at the sign-in service; on a machine nobody owns (the admins'), to the admins' devices too. A node whose keys aren't
+  anchored there, or a person with no device recorded, is refused, never served in the clear.
+- **One request, one page.** The reader puts a fresh `nonce` in each request. The envelope (kind `transcript.page`, or
+  `transcript.hit` for a search hit; subject `<node> <nonce>`) holds the page with the range it answers and the names
+  its session goes by (its ID, tab and pane), or the hit with the text searched for. The reader checks the sender is
+  the node it asked, the nonce and the range or text are its own, the session is the one it asked for, and the session
+  and offset match what's outside. So the plane can't replay an old page, move a page between requests, nodes or
+  sessions, or swap hits. A hit that doesn't open is left out; a page that doesn't open is an error.
+  Asked for by tab, a page of an earlier session that ran in the same tab still opens: the same machine, its own tab.
+- **No clear pages from a sealing node.** Once a node has sent a sealed page or hit that opened, the reader refuses
+  one from it in the clear from then on (`sealed-transcripts-seen.json` in its state folder), so the plane can't answer
+  for it in its own words.
+- **Only nodes open sealed pages so far.** The person routes pass a sealed page on as `{sessionId, format, sealed}`,
+  but no app opens one yet, so a sealing machine's conversations show as sealed in the apps. Turn it on for a machine
+  once its owner's app opens them. An app that opens them makes the same checks, and believes a node's sign key only
+  as the sign-in service vouches for it, never as the plane lists it.
+- **Older readers are refused with what to update:** a node or app that sends no nonce, and a read through a share
+  (the person it's shared with has no devices this node can seal to yet).
+- **The dashboard** reads through the control plane with a delegate token, so it can't open what's sealed to a
+  person's devices: a sealing machine's conversations show there as sealed.
+- **What the plane still sees:** who reads which session and when; each request's range (offsets, tail, kinds and
+  types, a subagent's ID, an image's path and record); each page's format and size; a search's text, and of each hit
+  its session, subagent, offset, tab and score, how many per session and the envelope's size (it holds hits to the
+  searcher's `read` rule by them); and a refusal's words.
+- **What stops working:** the plane can't name who said a message in a sealed timeline (`speaker`), left out until
+  the session's node records it itself, and a parent session's notice that its child finished comes without the
+  child's last message.
 
 ## Sealed session names
 

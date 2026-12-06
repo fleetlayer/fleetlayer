@@ -50,6 +50,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Transcripts can be sealed to their reader (sc-10323, step 2).** With `transcripts: {sealed: true}` in node.yaml, a
+  node seals every transcript page and search hit to the one reader that asked, for that one request: the asking
+  node's anchored key, or the owner's devices recorded at the sign-in service. The control plane carries only
+  ciphertext, and can't replay or swap pages. Every node now sends a nonce with its reads and searches and opens what
+  comes back; the person routes pass sealed pages on as `{sessionId, format, sealed}`. Off by default: turn it on for
+  a machine once its owner's app opens sealed pages ([envelopes](envelopes.md#sealed-transcripts)).
+
 - **The share sheet never strands a message (sc-10411, sc-10412).** A long message held in the session's input box
   (its first line shown as a pasted block) says **Held** and offers **Send Anyway**, instead of "Not Sent". Send again
   goes under the same message ID, so a message is never typed twice; a try with no answer can be left to the app after

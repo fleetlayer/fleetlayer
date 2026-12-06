@@ -12,8 +12,8 @@ pub use settings::{Icon, NotifySettings};
 #[path = "link_search.rs"]
 mod search;
 pub use search::{
-    TRANSCRIPT_QUERY_CHARS, TRANSCRIPT_QUERY_WORDS, TRANSCRIPT_SEARCH_MAX, TranscriptHit, TranscriptHits, TranscriptQuery,
-    TranscriptSearch, TranscriptSearchAll, TranscriptSearchServe, transcript_query_problem,
+    TRANSCRIPT_QUERY_CHARS, TRANSCRIPT_QUERY_WORDS, TRANSCRIPT_SEARCH_MAX, TranscriptHit, TranscriptHits,
+    TranscriptQuery, TranscriptSearch, TranscriptSearchAll, TranscriptSearchServe, transcript_query_problem,
 };
 
 pub mod method {
@@ -2332,6 +2332,11 @@ pub struct TranscriptRange {
     /// bytes of the image; `agent_id` says whose transcript names it. Nothing else in the range applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<ImageAsk>,
+    /// A fresh random value the reader makes for this one request (sc-10323 step 2): a node that seals its transcripts
+    /// (`transcripts: {sealed: true}`) seals the answer to the reader for this nonce and this range, so the control
+    /// plane can't replay an old page or swap pages between requests. One that seals refuses a read without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
 }
 
 /// An image a transcript shows: an assistant message in the record at `at` has a line that is only
@@ -2488,6 +2493,10 @@ pub struct TranscriptChunk {
     /// drops them (the file was replaced), since their IDs no longer mean the same records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epoch: Option<String>,
+    /// From a node that seals its transcripts: the whole answer, sealed to its reader (a sealed envelope, kind
+    /// `transcript.page`, docs/envelopes.md). Outside it only `sessionId` and `format` are filled in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<serde_json::Value>,
 }
 
 fn is_zero(n: &u64) -> bool {

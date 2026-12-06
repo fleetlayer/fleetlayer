@@ -54,6 +54,7 @@ mod seal_devices;
 mod sealed;
 mod sealed_directory;
 mod sealed_names;
+mod sealed_transcripts;
 mod secret_put;
 mod secrets;
 mod service;
@@ -509,6 +510,9 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     }
     sealed::note_same_owner_off(&node);
     // Before it links, so its first session report already goes without names.
+    if cfg.transcripts.sealed {
+        crate::sealed_transcripts::seal_by_config();
+    }
     if cfg.names.sealed {
         crate::sealed_names::seal_by_config(&node);
     }

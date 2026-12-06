@@ -158,6 +158,20 @@ pub struct NodeConfig {
     /// on, whatever the control plane says (sc-10086).
     #[serde(default)]
     pub names: NamesConfig,
+    /// Its sessions' transcripts (`crate::sealed_transcripts`): `sealed: true` seals every page and search hit to the
+    /// reader who asked, so the control plane carries only ciphertext (sc-10323). Turn it on once its owner's app
+    /// opens sealed pages: until then the apps show its conversations as sealed.
+    #[serde(default)]
+    pub transcripts: TranscriptsConfig,
+}
+
+/// `transcripts:` in node.yaml.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TranscriptsConfig {
+    /// Seal every transcript page and search hit to its reader.
+    #[serde(default)]
+    pub sealed: bool,
 }
 
 /// `names:` in node.yaml.
@@ -417,7 +431,9 @@ impl NodeConfig {
                 }
                 for p in c.identity.iter().flat_map(|i| &i.put_secrets_from) {
                     anyhow::ensure!(
-                        p.starts_with("p_") && p.len() <= 64 && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                        p.starts_with("p_")
+                            && p.len() <= 64
+                            && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
                         "{}: identity.put_secrets_from lists {p:?}, which isn't a person's ID (p_…, as `fleetlayer-control \
                          people list` shows it)",
                         path.display()

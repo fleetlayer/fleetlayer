@@ -11,7 +11,8 @@
 //! - **A share:** a read the control plane makes through a share of the session it holds.
 //!
 //! A terminal on a session (`link/terminal_serve`) is held to the same readers, since its scrollback shows the same
-//! conversation (sc-10390); it's opened only by sessions, never by a person through the control plane.
+//! conversation (sc-10390); it's opened only by sessions, never by a person through the control plane. A person route
+//! that ever opens one must fill in `reader`, as the transcript routes do, or a node a person owns refuses it.
 //!
 //! The caller and the person are the control plane's word: this guards against a wrong policy, not a control plane
 //! that lies. Sealing pages to the reader (step 2) closes that. A node owned by nobody, a team or the tenant, or one

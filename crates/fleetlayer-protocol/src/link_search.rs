@@ -49,6 +49,10 @@ pub struct TranscriptQuery {
     pub limit: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_session: Option<u32>,
+    /// A fresh random value for this search ([`super::TranscriptRange::nonce`]): a node that seals its transcripts
+    /// seals each hit to the searcher for it, and refuses a search without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
 }
 
 /// The most hits a transcript search returns.
@@ -116,4 +120,9 @@ pub struct TranscriptHit {
     /// a nudge to the recent. Absent from a scan, which answers newest first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub score: Option<u64>,
+    /// From a node that seals its transcripts: the whole hit, sealed to the searcher (kind `transcript.hit`). Outside
+    /// it `excerpt` is empty and `kind` and `timestamp` are left out; what the control plane needs to hold hits to the
+    /// searcher's `read` (the session, its tab, the offset) and to rank them stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<serde_json::Value>,
 }

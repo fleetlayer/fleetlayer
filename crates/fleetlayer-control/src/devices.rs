@@ -1020,6 +1020,15 @@ pub struct TimelineQuery {
     kinds: Option<String>,
     /// One of the session's subagents' transcripts instead.
     agent_id: Option<String>,
+    /// A fresh random value for this read ([`fleetlayer_protocol::link::TranscriptRange::nonce`]).
+    nonce: Option<String>,
+}
+
+/// A page a node sealed to the person's devices (sc-10323), passed on as it came: `{sessionId, format, sealed}`. The
+/// app opens it and finds the answer the route would have given inside.
+fn sealed_answer(chunk: &fleetlayer_protocol::link::TranscriptChunk) -> Option<Json<Value>> {
+    let sealed = chunk.sealed.as_ref()?;
+    Some(Json(json!({"sessionId": chunk.session_id, "format": chunk.format, "sealed": sealed})))
 }
 
 /// The items in a timeline chunk's `data`.
@@ -1052,11 +1061,16 @@ pub async fn get_timeline(
         agent_id: q.agent_id,
         timeline: Some(true),
         kinds,
+        nonce: q.nonce,
         ..Default::default()
     };
     let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &who, &q.to, range)
         .await
         .map_err(crate::api::rpc_status)?;
+    // Sealed: the app opens it, and no speaker is named (the control plane can't read the items).
+    if let Some(sealed) = sealed_answer(&chunk) {
+        return Ok(sealed);
+    }
     let mut items = chunk_items(&chunk)?;
     // Who said a person's message, when the control plane named them in front of it (`route::speaker_of`).
     if let Some((_, node)) = crate::route::split_target(&q.to) {
@@ -1082,6 +1096,7 @@ pub async fn get_timeline(
 pub struct SubagentsQuery {
     /// `<tab or session ID>@<node>`.
     to: String,
+    nonce: Option<String>,
 }
 
 /// `GET /v1/sessions/subagents?to=<tab>@<node>`: the agents a session started that have conversations of their own (a
@@ -1094,10 +1109,14 @@ pub async fn get_subagents(
     Query(q): Query<SubagentsQuery>,
 ) -> ApiResult {
     let who = transcript_reader(&app, &headers).await?;
-    let range = fleetlayer_protocol::link::TranscriptRange { subagents: Some(true), ..Default::default() };
+    let range =
+        fleetlayer_protocol::link::TranscriptRange { subagents: Some(true), nonce: q.nonce, ..Default::default() };
     let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &who, &q.to, range)
         .await
         .map_err(crate::api::rpc_status)?;
+    if let Some(sealed) = sealed_answer(&chunk) {
+        return Ok(sealed);
+    }
     subagents_answer(&q.to, &chunk)
 }
 
@@ -1125,6 +1144,7 @@ pub struct RecordQuery {
     /// The record's offset: the part of an item's `id` before the dot.
     at: u64,
     agent_id: Option<String>,
+    nonce: Option<String>,
 }
 
 /// `GET /v1/sessions/record?to=<tab>@<node>&at=<offset>`: the whole record an item came from, as its harness wrote it
@@ -1137,11 +1157,16 @@ pub async fn get_record(State(app): State<Arc<App>>, headers: HeaderMap, Query(q
         offset: Some(q.at),
         lines: Some(1),
         agent_id: q.agent_id,
+        nonce: q.nonce,
         ..Default::default()
     };
     let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &who, &q.to, range)
         .await
         .map_err(crate::api::rpc_status)?;
+    // Sealed: the app opens it and checks the record starts at `at` itself.
+    if let Some(sealed) = sealed_answer(&chunk) {
+        return Ok(sealed);
+    }
     let data = base64::engine::general_purpose::STANDARD.decode(&chunk.data).map_err(internal)?;
     // A read from inside a record starts at the next one: only a record that starts at `at` is the one asked for.
     let line = data.split(|b| *b == b'\n').next().filter(|l| !l.is_empty() && chunk.offset == q.at);
@@ -1163,6 +1188,7 @@ pub struct ImageQuery {
     agent_id: Option<String>,
     /// Where in the image to read from (0: its start).
     offset: Option<u64>,
+    nonce: Option<String>,
 }
 
 /// The most image bytes one person's devices are sent a minute: a conversation full of images can't be used to keep
@@ -1222,9 +1248,15 @@ pub async fn get_image(State(app): State<Arc<App>>, headers: HeaderMap, Query(q)
         image: Some(l::ImageAsk { at: q.at, path: q.path.clone() }),
         offset: q.offset,
         agent_id: q.agent_id,
+        nonce: q.nonce,
         ..Default::default()
     };
     let answer = match crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &who, &q.to, range).await {
+        // Sealed: counted by its size, and the app checks the piece itself.
+        Ok(chunk) if chunk.sealed.is_some() => {
+            let bytes = chunk.sealed.as_ref().map_or(0, |v| v.to_string().len() as u64);
+            Ok((bytes, sealed_answer(&chunk).unwrap_or_else(|| Json(Value::Null))))
+        }
         Ok(chunk) => image_answer(&q.to, q.offset.unwrap_or(0), &chunk),
         Err(e) => Err(match crate::api::rpc_status(e) {
             // The same words whatever is or isn't there.
@@ -2238,6 +2270,7 @@ mod tests {
             cut: 0,
             skipped: 0,
             epoch: Some("e".into()),
+            sealed: None,
         };
         let items = chunk_items(&chunk).unwrap();
         assert_eq!(items.len(), 2);
@@ -2354,6 +2387,7 @@ mod tests {
             cut: 0,
             skipped: 0,
             epoch: None,
+            sealed: None,
         };
         let (bytes, Json(v)) = image_answer("api@laptop", 0, &chunk("fleetlayer-image/png", 0, &png)).unwrap();
         assert_eq!(
@@ -2401,6 +2435,7 @@ mod tests {
             cut: 0,
             skipped: 0,
             epoch: None,
+            sealed: None,
         };
         let lines = concat!(
             r#"{"agentId":"a1","startedAt":"2026-11-28T10:00:00Z","finished":true}"#,

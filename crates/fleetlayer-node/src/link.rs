@@ -786,13 +786,27 @@ impl Handler for FromControl {
                 let r: l::TranscriptServe = params(p)?;
                 tracing::info!(session = %r.session, caller = %r.caller, "transcript read");
                 crate::transcript_readers::check(&self.node, &r.caller, r.reader.as_ref(), r.shared).await?;
-                answer(&crate::transcripts::read_here(&self.node, &r.session, &r.range).await?)
+                // Sealed to the reader who asked, for this one request (sc-10323 step 2), when this node seals.
+                let sealing =
+                    crate::sealed_transcripts::sealing(&self.node, &r.caller, r.shared, r.range.nonce.as_deref())
+                        .await?;
+                let chunk = crate::transcripts::read_here(&self.node, &r.session, &r.range).await?;
+                match sealing {
+                    Some(s) => answer(&crate::sealed_transcripts::seal_page(&self.node, &s, &r.range, chunk).await?),
+                    None => answer(&chunk),
+                }
             }
             l::method::TRANSCRIPT_SEARCH_SERVE => {
                 let r: l::TranscriptSearchServe = params(p)?;
                 tracing::info!(caller = %r.caller, "transcript search");
                 crate::transcript_readers::check(&self.node, &r.caller, r.reader.as_ref(), false).await?;
-                answer(&crate::transcripts::search_here(&self.node, &r.query).await?)
+                let sealing =
+                    crate::sealed_transcripts::sealing(&self.node, &r.caller, false, r.query.nonce.as_deref()).await?;
+                let mut hits = crate::transcripts::search_here(&self.node, &r.query).await?;
+                if let Some(s) = sealing {
+                    crate::sealed_transcripts::seal_hits(&self.node, &s, &r.query.text, &mut hits)?;
+                }
+                answer(&hits)
             }
             l::method::INSTRUCTIONS => crate::instructions::serve(&self.node, params(p)?).await,
             l::method::OWN_FILE_READ => crate::own_files::serve_read(&self.node, params(p)?),

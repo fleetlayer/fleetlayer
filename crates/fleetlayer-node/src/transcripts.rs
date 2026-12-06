@@ -127,6 +127,7 @@ async fn read_transcript(
         cut: read.cut,
         skipped: read.skipped,
         epoch,
+        sealed: None,
     })
 }
 
@@ -166,6 +167,7 @@ async fn image_here(
         cut: 0,
         skipped: 0,
         epoch: None,
+        sealed: None,
     })
 }
 
@@ -327,6 +329,7 @@ async fn subagents_here(node: &Node, name: &str) -> Result<TranscriptChunk, RpcE
         cut: 0,
         skipped: 0,
         epoch: None,
+        sealed: None,
     })
 }
 
@@ -440,9 +443,20 @@ pub async fn read(
                 .await
                 .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
             let (session, address) = crate::sealed_names::name_on(node, n, name).await?;
-            let req =
-                l::TranscriptRead { node: n.into(), session, range, caller, caller_session_id, justification: why, address };
-            peer.request_within(l::method::TRANSCRIPT_READ, &req, Duration::from_secs(45)).await
+            // A fresh nonce, so a node that seals its transcripts seals the page to this node for this request alone.
+            let range = TranscriptRange { nonce: Some(crate::sealed_transcripts::nonce()?), ..range };
+            let req = l::TranscriptRead {
+                node: n.into(),
+                session,
+                range: range.clone(),
+                caller,
+                caller_session_id,
+                justification: why,
+                address,
+            };
+            let chunk: TranscriptChunk =
+                peer.request_within(l::method::TRANSCRIPT_READ, &req, Duration::from_secs(45)).await?;
+            crate::sealed_transcripts::open_page(node, n, name, &range, chunk).await
         }
     }
 }
@@ -1089,8 +1103,12 @@ pub async fn search(
                 .peer()
                 .await
                 .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
-            let req = l::TranscriptSearch { node: n.into(), query, caller };
-            peer.request_within(l::method::TRANSCRIPT_SEARCH, &req, Duration::from_secs(45)).await
+            let query = l::TranscriptQuery { nonce: Some(crate::sealed_transcripts::nonce()?), ..query };
+            let req = l::TranscriptSearch { node: n.into(), query: query.clone(), caller };
+            let mut found: l::TranscriptHits =
+                peer.request_within(l::method::TRANSCRIPT_SEARCH, &req, Duration::from_secs(45)).await?;
+            crate::sealed_transcripts::open_hits(node, n, &query, &mut found.hits).await;
+            Ok(found)
         }
     }
 }
@@ -1103,8 +1121,11 @@ pub async fn search_all(node: &Node, query: l::TranscriptQuery, caller: String) 
         .peer()
         .await
         .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
-    let req = l::TranscriptSearchAll { query, caller };
-    peer.request_within(l::method::TRANSCRIPT_SEARCH_ALL, &req, Duration::from_secs(50)).await
+    let query = l::TranscriptQuery { nonce: Some(crate::sealed_transcripts::nonce()?), ..query };
+    let req = l::TranscriptSearchAll { query: query.clone(), caller };
+    let mut found: Value = peer.request_within(l::method::TRANSCRIPT_SEARCH_ALL, &req, Duration::from_secs(50)).await?;
+    crate::sealed_transcripts::open_fleet_hits(node, &query, &mut found).await;
+    Ok(found)
 }
 
 /// Look through `files`, newest first, for `text` whatever its case: at most one hit a line, `per` in one file and
@@ -1256,6 +1277,7 @@ fn hit_at(
         timestamp: top_level_str(head, b"timestamp"),
         excerpt: excerpt(&window, hit_in, lo > line, finder, clean)?,
         score: None,
+        sealed: None,
     })
 }
 

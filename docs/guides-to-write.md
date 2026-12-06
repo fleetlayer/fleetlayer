@@ -3758,3 +3758,17 @@ docs. Rough edges still open are stories on the Fleetlayer board.
 - **Where it lives now:** `site/scripts/tabs.mjs` (and its tests), the `.fl-tabs` rules in `site/src/styles/docs.css`,
   the script in `site/astro.config.mjs`, `docs/what-is-fleetlayer.md`.
 
+
+## Keeping a shared relay from reading what it carries back to one reader
+
+- **What it is:** a hub that relays one machine's private data (a conversation, search results) to whoever asked can
+  read it on the way, even if the data is only ever meant for one reader. Encrypting to a fixed key isn't enough: the
+  hub can replay an old answer for a new request, move an answer between requests, or answer in the clear in the
+  source's name.
+- **How it was solved (sc-10323):** each request carries a fresh random nonce; the source signs and seals the answer to
+  that one reader, with the nonce and the request's own parameters inside; the reader checks the signer, the nonce,
+  the parameters and what the hub could see outside. A reader that once got a sealed answer from a source refuses a
+  clear one from it. The hub keeps only what it needs to route and to apply its access rules (which session, which
+  offsets), which is written down as what it still sees.
+- **Where it lives now:** docs/envelopes.md (Sealed transcripts), crates/fleetlayer-node/src/sealed_transcripts.rs.
+  The guide: end-to-end sealing through a relay you don't run, and the metadata it still sees.

@@ -867,6 +867,7 @@ pub fn hits(found: Vec<Found>) -> Vec<l::TranscriptHit> {
             timestamp: f.at,
             excerpt: f.excerpt,
             score: Some((f.score * 1000.0).max(0.0).round() as u64),
+            sealed: None,
         })
         .collect()
 }

@@ -1049,10 +1049,12 @@ pub struct SearchBody {
     limit: Option<u32>,
     #[serde(rename = "perSession")]
     per_session: Option<u32>,
+    /// A fresh random value a node that seals its transcripts seals each hit for (sc-10323).
+    nonce: Option<String>,
 }
 
-/// `POST /v1/search` `{q, limit?, perSession?}`: every node's transcripts searched as a person, at once, best first:
-/// only hits in sessions they may read, and the nodes that couldn't answer named (`missing`). The text is in the body,
+/// `POST /v1/search` `{q, limit?, perSession?, nonce?}`: every node's transcripts searched as a person, at once, best
+/// first: only hits in sessions they may read, and the nodes that couldn't answer named (`missing`). The text is in the body,
 /// never the address, so no access log keeps it, and it's never logged here. It runs as a person: a device, a read
 /// token scoped to one, or a delegate request naming one; any other token is refused, since a search reads into
 /// transcripts and has to be filtered for someone.
@@ -1083,7 +1085,8 @@ pub async fn post_search(State(app): State<Arc<App>>, headers: HeaderMap, Json(b
             }
         }
     };
-    let q = fleetlayer_protocol::link::TranscriptQuery { text: b.q, limit: b.limit, per_session: b.per_session };
+    let (text, limit, per_session, nonce) = (b.q, b.limit, b.per_session, b.nonce);
+    let q = fleetlayer_protocol::link::TranscriptQuery { text, limit, per_session, nonce };
     if let Some(why) = fleetlayer_protocol::link::transcript_query_problem(&q.text) {
         return Err((StatusCode::BAD_REQUEST, why));
     }

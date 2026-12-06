@@ -1164,14 +1164,24 @@ A parent session's notice that its child finished carries the child's last messa
 it to the parent: the control plane reads it with the parent as the caller, so a parent on another person's machine
 gets the notice without it. A dashboard's view or delegate token names the person it reads for
 (`Fleetlayer-Person`), so whoever holds one (the dashboard's host, an agent that can read its token) can read as any
-person, this check included ([browser keys](browser-keys.md)). Sealing each page to the reader's own device (next)
+person, this check included ([browser keys](browser-keys.md)). Sealing each page to the reader's own device (below)
 leaves such tokens out.
 
 Anyone else gets a refusal that names the rule, and the node notes it in its audit log. A terminal on one of its
 sessions (`link/terminal_serve`, to watch or type) is held to the same readers, since its scrollback shows the same
 conversation. A node whose owner the sign-in
 service can't confirm serves only itself. This holds even when the policy is wrong. It takes the control plane's word
-for who is asking, and transcripts still cross the control plane unsealed (sealing each page to its reader is next).
+for who is asking. On a node that seals its transcripts (below), the control plane carries only ciphertext.
+
+**Sealed transcripts** (sc-10323): a node with `transcripts: {sealed: true}` in node.yaml seals every answer to
+`link/transcript_serve` and every hit of `link/transcript_search_serve` to the reader that asked, for that one request
+([envelopes](envelopes.md#sealed-transcripts)). Each request carries a fresh `nonce` in its range or query
+(`TranscriptRange.nonce`, `TranscriptQuery.nonce`); a page comes back as `{sessionId, format, sealed}` (the other
+fields empty) and a hit with `sealed`, an empty `excerpt` and no `kind` or `timestamp`. A node fills the nonce in
+itself for every read and search it sends, and opens what comes back. The person routes take it as `?nonce=` (timeline,
+subagents, record, image) or `nonce` in the body (`POST /v1/search`), and answer a sealed page as `{sessionId, format,
+sealed}` for the app to open (no app does yet); a sealed timeline names no `speaker`, and a child's finished notice
+carries no last message. A request without a nonce is refused with what to update, and so is a read through a share.
 
 `POST /v1/search` `{q, limit?, perSession?}` does the same over HTTP for a person: the control plane asks every node
 that person may read (`read` on `-@<node>`; the others are neither asked nor named) at once (35 seconds each), keeps the hits in sessions they may read, and answers `{hits: [{node, sessionId,

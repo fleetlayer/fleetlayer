@@ -88,8 +88,11 @@ by a person shows its sessions' transcripts, and transcript searches over them, 
 to her through the app and the dashboard. As an admin, you don't read a member's transcripts, not even from the
 dashboard, though you can still change the policy: privacy between people is by who owns the machine. A dashboard's
 token can name any person, so keep the dashboard on a machine only you run. The control plane checks its policy as well,
-but transcripts still cross it unsealed: the machine takes the control plane's word for who is asking. Sealing each page
-to its reader comes next.
+but on its own the machine takes the control plane's word for who is asking, and transcripts cross it unsealed. Add
+`transcripts: {sealed: true}` to a machine's node.yaml to seal each page and search hit to the one reader that asked: her
+own machines, or her devices recorded at the sign-in service. The control plane then carries only ciphertext. Turn it
+on once her phone's app opens sealed pages: until then the app shows that machine's conversations as sealed to her
+devices, and the dashboard always does ([sealed transcripts](../envelopes.md#sealed-transcripts)).
 
 A machine of theirs can also be their own Unix user on a shared computer: its own node, with its own token, and the
 agent's harness installed and signed in for that user (a new user's login shell must find `claude`). Its sessions are
