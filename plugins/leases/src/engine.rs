@@ -219,6 +219,8 @@ pub enum EndReason {
     KindRemoved,
     /// The service that applies the kind's leases reported that it couldn't apply this one.
     NotApplied,
+    /// A person ended it (the dashboard's Release or Cancel): its holder's owner, or an admin (sc-10266).
+    EndedByPerson,
 }
 
 impl EndReason {
@@ -235,6 +237,7 @@ impl EndReason {
             EndReason::Cancelled => "its caller stopped waiting",
             EndReason::KindRemoved => "its kind was removed from the settings",
             EndReason::NotApplied => "the service that applies it couldn't",
+            EndReason::EndedByPerson => "a person ended it",
         }
     }
 }
@@ -897,6 +900,29 @@ impl Engine {
         let mut changes: Vec<Change> = self.end(id, why, Some(detail.to_string()), None, now).into_iter().collect();
         changes.extend(self.promote(settings, now));
         changes
+    }
+
+    /// End a lease for a person the access policy lets close its holder's session (`by`, `person:<handle>`), held or
+    /// waiting: the authority has checked that. Its holder is told who.
+    pub fn end_for_person(
+        &mut self,
+        settings: &Settings,
+        id: u64,
+        by: &str,
+        now: Timestamp,
+    ) -> Result<Vec<Change>, String> {
+        if !self.state.leases.contains_key(&id) {
+            return Err(match self.ended(id) {
+                Some(_) => format!("lease #{id} has already ended"),
+                None => format!("no lease #{id}"),
+            });
+        }
+        let who = by.strip_prefix("person:").unwrap_or(by);
+        let detail = format!("by {who}");
+        let mut changes: Vec<Change> =
+            self.end(id, EndReason::EndedByPerson, Some(detail), Some(by.to_string()), now).into_iter().collect();
+        changes.extend(self.promote(settings, now));
+        Ok(changes)
     }
 
     /// End a lease on its holder's (or the authority's admin's) request. `caller` must be on the holder's node, or

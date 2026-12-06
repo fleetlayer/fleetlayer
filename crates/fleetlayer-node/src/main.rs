@@ -43,6 +43,7 @@ mod openbao;
 mod own_files;
 mod pages;
 mod parsers;
+mod person_calls;
 mod person_devices;
 mod placement;
 mod plane;

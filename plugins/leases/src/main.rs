@@ -34,6 +34,7 @@ use fleetlayer_protocol::acp::{self, Capabilities, Implementation, InitializeReq
 use fleetlayer_protocol::ext::{
     self, Event, MessageSend, NodeMeta, PluginMeta, PluginStatusReport, Reading, Roles, meta_key,
 };
+use fleetlayer_protocol::ext::{PeopleRole, PersonCall};
 use fleetlayer_protocol::link::{AccessCheck, AccessDecision};
 use fleetlayer_protocol::rpc::RpcError;
 use jiff::Timestamp;
@@ -125,6 +126,19 @@ impl runner::Node for ToNode {
         self.0.request_within(ext::method::ACCESS_CHECK, &req, NODE_TIMEOUT).await
     }
 
+    async fn may_close(&self, who: &str, whose: &str) -> Result<bool, RpcError> {
+        let req = AccessCheck {
+            tenant: String::new(),
+            who: who.into(),
+            can: "close".into(),
+            to: whose.into(),
+            why: Some("end a lease it holds".into()),
+            peek: true,
+        };
+        let d: AccessDecision = self.0.request_within(ext::method::ACCESS_CHECK, &req, NODE_TIMEOUT).await?;
+        Ok(d.allowed)
+    }
+
     async fn may_read(&self, who: &str, whose: &str) -> Result<bool, RpcError> {
         let req = AccessCheck {
             tenant: String::new(),
@@ -175,6 +189,8 @@ impl runner::Node for ToNode {
 #[derive(Default)]
 struct Plugin {
     started: Mutex<bool>,
+    /// The authority, once started: what a person's call reaches.
+    authority: Mutex<Option<Arc<Authority>>>,
 }
 
 struct Shared(Arc<Plugin>);
@@ -205,9 +221,12 @@ impl Handler for Shared {
                         .map_err(RpcError::internal)?;
                     let listener = bind(&paths.socket()).map_err(RpcError::internal)?;
                     *started = true;
+                    *self.0.authority.lock().await = Some(authority.clone());
                     start(authority, listener, peer.clone());
                 }
-                let meta = PluginMeta::new(Roles::default());
+                // People reach it from the dashboard, through the control plane (sc-10266).
+                let people = PeopleRole { methods: runner::PERSON_METHODS.iter().map(|m| m.to_string()).collect() };
+                let meta = PluginMeta::new(Roles { people: Some(people), ..Roles::default() });
                 answer(&InitializeResponse {
                     protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
                     agent_capabilities: Capabilities {
@@ -221,6 +240,12 @@ impl Handler for Shared {
                     }),
                     auth_methods: vec![],
                 })
+            }
+            ext::method::PERSON_CALL => {
+                let c: PersonCall = params(p)?;
+                let authority = self.0.authority.lock().await.clone();
+                let authority = authority.ok_or_else(|| RpcError::refused("the leases plugin hasn't started yet"))?;
+                authority.person_call(&c.person, &c.method, &c.args).await.map_err(RpcError::refused)
             }
             ext::method::PING => Ok(json!({})),
             _ => Err(RpcError::method_not_found(method)),

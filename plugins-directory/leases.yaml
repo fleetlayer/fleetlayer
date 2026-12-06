@@ -28,7 +28,8 @@ config: |
       call_targets: { acquire: ["/kind"] }
 security: >-
   Agents reach the authority only through the tool its node shares, as the caller the control plane recorded, so every
-  call is checked by the access policy and audited. Only a lease's own node may release it. Approvals are requests in
+  call is checked by the access policy and audited. Of agents, only a lease's own node may release it; a person may
+  from the dashboard when the policy lets them close its holder's session (its owner, an admin). Approvals are requests in
   the plugin's own name, decided by the access policy. Keeps its state in one directory and reads only its settings
   file; it's as trusted as its node's Unix user.
 docs: plugins/leases

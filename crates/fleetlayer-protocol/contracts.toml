@@ -36,6 +36,9 @@ capabilities = [
   # The node restarts a session for a caller elsewhere (`link/session_restart`, a session action `restart`): the plane
   # sends it only to a node that agreed it.
   { name = "restart", since = 1 },
+  # The node passes a signed-in person's call to one of its plugins (`link/plugin_call_serve`): the plane sends one only
+  # to a node that agreed it.
+  { name = "plugin-call", since = 1 },
 ]
 
 [contract.plugin]

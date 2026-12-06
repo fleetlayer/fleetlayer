@@ -50,6 +50,15 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Release and Cancel on the dashboard's Leases page** (sc-10266). The holder's owner, or an admin, ends a held lease
+  or cancels a waiting one from its row; the holder is told who ended it (`ended_by_person`). The page gets each
+  lease's payload and reason from the leases plugin as the person looking, so another person's lease shows what it
+  claims only to someone who may read the holder's session. Built on a new way for a signed-in person to call a plugin:
+  `POST /v1/plugins/call`, audited as `call` on `plugin:<name>@<node>`, passed to plugins that list the method in a
+  new `people` role (`_fleetlayer.dev/person/call`), and decided by the plugin with the access policy. Both the control
+  plane and the plugin's node need this release (link capability `plugin-call`); the dashboard needs its delegate
+  token for either.
+
 - **A message to a session on another machine is sealed whole (sc-10391).** With sealed names on, the sending
   machine seals the message's words with its address to the target machine, so the control plane passes them on
   without reading them, and can't swap them. A start's first prompt (a handoff's note included) is sealed the same

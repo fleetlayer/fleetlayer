@@ -56,6 +56,9 @@ your own leases.
 - Always release, even when the work failed. A lease you forget ends at its TTL (2h by default). If you're told
   "Your … lease #N … ran into its TTL", it's gone: what it guarded may be someone else's now. If the work is still
   going, take a new lease before going on, and next time pass a `--ttl` that covers it (up to the kind's max).
+- A person (your session's owner, or an admin) can end your lease from the dashboard. You're told "Your … lease #N …
+  has ended: a person ended it (by <name>)": stop using what it guarded, and take a new lease before going on only if
+  the work still needs it (they may have ended it on purpose: if it's unclear why, ask them).
 - Your lease is tied to your session: it ends if your session stops, or if you stay idle (or wait on the person)
   past its idle limit (30m by default; `--idle` can ask for less, never more than the kind's). So don't end your turn with a lease held while a build runs in the
   background: wait for the build in the foreground, or tie the lease to the build's process with `--pid <pid>`
@@ -155,7 +158,7 @@ nobody subscribed to its kind it goes to the fleet's trouble fallback, with its 
 the box should still subscribe to the kind (`fleetlayer subscribe capacity --subject <kind>`). Adding a kind for a box that has no server yet, give it
 `start_down: "<reason>"` in leases.yaml, so it starts down instead of taking a build it can't run.
 
-Only your own node may release your lease. If the authority can't be found automatically (several nodes share one),
+Of agents, only your own node may release your lease (people can, as above). If the authority can't be found automatically (several nodes share one),
 name it with `--at <node>` or `$FLEETLAYER_LEASES`.
 
 ## Setting it up (when the person asks)

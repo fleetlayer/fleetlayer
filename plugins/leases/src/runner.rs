@@ -29,6 +29,10 @@ use crate::admit::NoRoom;
 use crate::engine::{Change, EndReason, Engine, FleetView, Phase, Refusal, Request, SessionInfo, State, Tie, short};
 use crate::settings::{self, Settings};
 
+#[path = "people.rs"]
+mod people;
+pub use people::METHODS as PERSON_METHODS;
+
 /// How the authority reaches its node. The real one is `ToNode` in `main.rs`; tests use a fake.
 #[async_trait]
 pub trait Node: Send + Sync {
@@ -39,6 +43,9 @@ pub trait Node: Send + Sync {
     /// Whether `who` may read the session `whose` (`_fleetlayer.dev/access/check`, `read`, only looked at): whether
     /// it sees that holder's leases whole (sc-10309).
     async fn may_read(&self, who: &str, whose: &str) -> Result<bool, RpcError>;
+    /// Whether `who` may close the session `whose` (`_fleetlayer.dev/access/check`, `close`, only looked at): whether a
+    /// person may end that holder's lease (sc-10266).
+    async fn may_close(&self, who: &str, whose: &str) -> Result<bool, RpcError>;
     async fn publish(&self, event: Event) -> Result<(), RpcError>;
     async fn send(&self, to: &str, text: &str) -> Result<(), RpcError>;
     fn readings(&self, readings: Vec<Reading>);
@@ -826,6 +833,8 @@ impl Authority {
                     at: now,
                     node: None,
                     data: json!({
+                        // The plugin's name on its node: where the dashboard sends a person's call (sc-10266).
+                        "plugin": self.me.strip_prefix("plugin:").and_then(|m| m.rsplit_once('@')).map(|(n, _)| n),
                         "slots": k.slots,
                         "description": k.description,
                         "approval": k.approval,
@@ -1734,6 +1743,12 @@ impl Authority {
         for l in lease_slots(v) {
             if l["holder"].as_str().is_some_and(|h| hidden.contains(h)) && !own(l) {
                 hide(l);
+                // A person sees whose machine it's on, never the session's name, which their fleet view hides from
+                // them too (sc-10266); agents keep it for the queue.
+                if caller.starts_with("person:") {
+                    let node = node_of(l["holder"].as_str().unwrap_or_default());
+                    l["holder"] = json!(format!("another person's session@{node}"));
+                }
             }
         }
     }

@@ -723,6 +723,15 @@ pub async fn access_check(
     check_as(app, &fleet, tenant, req).await
 }
 
+/// The handle of a member of `tenant` named by their ID or as `person:<handle>`.
+fn person_handle(tenant: &crate::directory::Tenant, who: &str) -> Option<String> {
+    if let Some(h) = tenant.handles.get(who) {
+        return Some(h.clone());
+    }
+    let h = who.strip_prefix("person:")?;
+    tenant.handles.values().any(|x| x == h).then(|| h.to_string())
+}
+
 /// [`access_check`] once the asker may ask about the tenant: the sign-in service (`signin.rs`), or a member node.
 pub async fn check_as(
     app: &App,
@@ -742,6 +751,31 @@ pub async fn check_as(
         // Only yes or no: no approval request IDs, and no renewal of an approval in use (looking isn't using).
         let allowed =
             matches!(dry(app, &tenant.id, &format!("person:{h}"), "attach", &req.to).await, Dry::Allowed { .. });
+        let reason = if allowed { "allowed" } else { "not allowed" };
+        return Ok(fleetlayer_protocol::link::AccessDecision { allowed, reason: reason.into(), ..Default::default() });
+    }
+    // A person's read or close of a session (or a node's own `-@<node>`), only looked at: the leases plugin asks it
+    // before showing a person what a lease claims, or ending it for them (sc-10266). The person is named by their ID or
+    // as `person:<handle>`.
+    if matches!(req.can.as_str(), "read" | "close")
+        && crate::directory::is_agent_side(&req.to)
+        && !req.to.contains(':')
+        && let Some(h) = person_handle(tenant, &req.who)
+    {
+        if !req.peek {
+            return Err(RpcError::invalid_params(format!(
+                "a person's {} on a session is only looked at: send peek",
+                req.can
+            )));
+        }
+        let who = format!("person:{h}");
+        // A share opens a say or a read, never the session's end.
+        let d = if req.can == "close" {
+            crate::shares::without(dry(app, &tenant.id, &who, &req.can, &req.to)).await
+        } else {
+            dry(app, &tenant.id, &who, &req.can, &req.to).await
+        };
+        let allowed = matches!(d, Dry::Allowed { .. });
         let reason = if allowed { "allowed" } else { "not allowed" };
         return Ok(fleetlayer_protocol::link::AccessDecision { allowed, reason: reason.into(), ..Default::default() });
     }
@@ -2002,6 +2036,8 @@ mod tests {
 
     use crate::people::{self, NewInvite, Owner, Redeemer};
 
+    mod peek;
+
     async fn app() -> App {
         App {
             db: crate::db::open_memory().await.unwrap(),
@@ -2818,31 +2854,6 @@ mod tests {
         assert!(last.last().unwrap().starts_with("allowed recipes@laptop use_tool"), "{last:?}");
         crate::windows::deactivate_db(&app.db, "default", "admin", "person").await.unwrap();
         assert!(check(&app, "default", "recipes@laptop", "message", "ops@web").await.is_err(), "off again at once");
-    }
-
-    #[tokio::test]
-    async fn a_node_looks_at_whether_an_agent_may_read_another_session() {
-        let (app, acme) = example().await;
-        let ask = |who: &str, to: &str, peek: bool| fleetlayer_protocol::link::AccessCheck {
-            tenant: "acme".into(),
-            who: who.into(),
-            can: "read".into(),
-            to: to.into(),
-            why: None,
-            peek,
-        };
-        let text = "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: \"*@laptop\", can: read, to: \"*@web\" }\n";
-        store(&app.db, &acme, text).await.unwrap();
-        people::agent_admit(&app.db, &acme, "ops@web", "admin").await.unwrap();
-        // The leases plugin's question (sc-10309): only looked at, a yes or no.
-        assert!(access_check(&app, "web", &ask("billing@laptop", "ops@web", true)).await.unwrap().allowed);
-        assert!(!access_check(&app, "web", &ask("ops@web", "billing@laptop", true)).await.unwrap().allowed);
-        // Not looked at: refused, from the node the agent is on as from any other.
-        let e = access_check(&app, "web", &ask("billing@laptop", "ops@web", false)).await.unwrap_err();
-        assert!(e.message.contains("only with peek"), "{}", e.message);
-        let e = access_check(&app, "web", &ask("ops@web", "billing@laptop", false)).await.unwrap_err();
-        assert!(e.message.contains("only looked at"), "{}", e.message);
-        assert!(crate::approvals::list(&app.db, &acme, false).await.unwrap().is_empty(), "looking files nothing");
     }
 
     #[tokio::test]

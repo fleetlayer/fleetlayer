@@ -170,6 +170,7 @@ impl PluginHandle {
             (r.sync_source.is_some(), "sync_source"),
             (r.observer.is_some(), "observer"),
             (r.accounts.is_some(), "accounts"),
+            (r.people.is_some(), "people"),
         ] {
             if set {
                 roles.push(name);

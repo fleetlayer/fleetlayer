@@ -161,6 +161,20 @@ act_for_people: ["plugin:dashboard@gateway"]
 - Every process of that node's Unix user can claim to be the plugin, and so read as anyone it serves: give the node a
   Unix user of its own, with no agents.
 
+## People calling plugins
+
+A signed-in person can call a plugin that takes calls from people, such as ending a lease from the dashboard's Leases
+page (`POST /v1/plugins/call`, [protocol](protocol.md#3-initialization-and-roles)).
+
+- **The person comes from the connection:** their device, or the dashboard's delegate token naming them. Never from
+  what the call says, and never a page's chat.
+- **The plugin decides,** asking the policy as that person. The leases plugin ends a lease only for someone who may
+  `close` its holder's session (its owner, or an admin), and shows what another person's lease claims only to someone
+  who may `read` the holder's session.
+- **Only the methods the plugin lists for people** reach it: the node refuses any other.
+- **Audited** as `call` by `person:<handle>` on `plugin:<name>@<node>`, with the method and its arguments, before the
+  call goes out, and again as `denied` when it's refused.
+
 ## Provisioners: nodes made for machines
 
 A provisioner (the machines plugin, being built) rents servers and turns each into a node. It asks the control plane for
@@ -353,7 +367,10 @@ streams (or restart the nodes) when a plane gains its second person.
 answers any node that's a member of the tenant, about any person in it: those services exist to check people who
 sign in to them. A node files requests (with an audit entry, or an approval request) only in its own agents' names and
 people's: about another node's agent, or a service (`service:<name>`), it may only look (`peek`), and a service files
-its own requests with its send token.
+its own requests with its send token. About sessions it answers only a yes or no, only looked at: whether a person may
+`attach` to one (a page's chat), whether an agent may `read` another's (what a lease claims), and whether a person may
+`read` or `close` one or a node's own `-@<node>` (the leases plugin, for the dashboard). So a plugin granted
+`access.check` can learn what any member may do with any session, and nothing more.
 
 Approval requests follow ownership too (see [who decides a request](#who-decides-a-request)): a member's own requests go
 to her, and an admin sees only those that go to the admins, and their own agents'. Two views still show more than one

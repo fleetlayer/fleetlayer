@@ -140,6 +140,7 @@ The plugin's answer names the roles it takes:
 | `action` | Carries out typed actions for the runner, with no AI tokens spent (not built yet: [section 7](#7-actions-the-runner-role)) | a mail plugin that archives threads |
 | `sync_target` | Applies bundles another plugin published, on this machine | the node side of `ai-auth` |
 | `sync_source` | Publishes bundles (files, secrets) to other nodes | the hub side of `ai-auth` |
+| `people` | Takes calls from signed-in people, passed on by the control plane: the methods it lists (`{"methods": ["release", "show", "list"]}`) | the leases plugin, for the dashboard's Leases page |
 
 A harness plugin's role names the agents it speaks for, what it answers, and what its agent supports, which the node
 turns into each session's [`capabilities`](#what-a-session-can-do-capabilities):
@@ -201,6 +202,15 @@ inbox first, whose files it passes), refuses it while a prompt shows, and passes
 line about pictures. `messageId` makes a retry a no-op. A say's answer to the person is `steered` when the agent took
 it into its running turn. For an answer the node checks the prompt is the one showing, and the plugin's agent checks it
 again.
+
+A `people` plugin gets `_fleetlayer.dev/person/call` `{person, method, args}` for each call a signed-in person makes
+with `POST /v1/plugins/call` `{node, plugin, method, args?}` (from their device, or the dashboard's delegate token
+naming them). The control plane names the person from that connection (`person:<handle>`), rate-limits the call,
+writes it to the audit log before it goes out (verb `call`, target `plugin:<name>@<node>`, the method and its
+arguments) and again when it's refused, and sends it to the node with `link/plugin_call_serve` only when the node
+agreed the link capability `plugin-call`. The node passes on only a method the plugin's role lists. The plugin
+decides what that person may do, asking the access policy with `access.check` (the leases plugin: whether they may
+`close` the lease holder's session), and answers with a result or a refusal, which the person gets as it is.
 
 One plugin may take several roles. A plugin whose answer has no `fleetlayer.dev/plugin` key is a plain ACP agent:
 the node could start sessions with it through ACP's own `session/new` and `session/prompt`. Not built yet: the node
@@ -779,6 +789,10 @@ enrolled with its token) are removed with it, however it goes. With it:
   `delivered` or `in_flight`. For a message that was queued, it takes it back out of the queue to be edited:
   `{done: "unqueued", text, others?, left?, unknown?}` or 409 with a reason ("Editing a queued message", above).
   Checked as the person's `attach` and audited.
+- `POST /v1/plugins/call` `{node, plugin, method, args?}` calls a plugin as the person (Release on the dashboard's
+  Leases page): the plugin's answer, or its refusal (403). Only a method the plugin's `people` role lists, on a node that
+  agreed `plugin-call`; arguments at most 16 KiB. From their device, or the dashboard's `delegate` token naming them,
+  never a page's chat; rate-limited and audited ([section 3](#3-initialization-and-roles)).
 - `POST /v1/sessions/send-anyway` `{to, messageId}` sends a message of theirs that a say left in the box as it stands
   there (Send anyway): the node presses Enter, so whatever the box holds goes, their message and anything typed beside
   it. `{done, with}`: `sent` (`with` names other messages of theirs that were in the box with it, sent too) or `gone`

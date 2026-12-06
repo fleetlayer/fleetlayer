@@ -20,6 +20,7 @@ use crate::model::{Cache, Source};
 use crate::views::{self, Ctx, esc};
 
 mod act;
+pub(crate) mod lease_end;
 pub(crate) mod node_restart;
 use act::{session_answer, session_interrupt, session_restart, session_say, session_send_now};
 
@@ -486,6 +487,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/sessions/{node}/{session}/send-now", post(session_send_now))
         .route("/_/sessions/{node}/{session}/restart", post(session_restart))
         .route("/_/nodes/{node}/restart", post(node_restart::node_restart))
+        .route("/_/leases/{node}/{id}/end", post(lease_end::lease_end))
         .route("/_/sessions/{node}/{session}/answer", post(session_answer))
         .route("/_/sessions/{node}/{session}/share", post(session_share))
         .route("/_/sessions/{node}/{session}/shares/{id}/end", post(session_share_end))
@@ -998,13 +1000,15 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     } else {
         snap
     };
+    // What each lease claims, as the leases plugin answers this person (sc-10266).
+    let claims = if which == Page::Leases { lease_end::claims(&app, &v, &snap).await } else { None };
     let stepup = |id: &str| if powers.windows { app.stepup_url(&v, id) } else { None };
     let c = Ctx { can_act: powers.act, csrf: &v.csrf, now: views::now_ms(), stepup: &stepup, here: path };
     let mut main = match which {
         Page::Overview => views::overview(&snap, &c),
         Page::Machines => views::machines_with(&snap, &c, app.put_secret_url(&v).as_deref()),
         Page::Capacity => crate::capacity::page(&snap, &c),
-        Page::Leases => crate::leases::page(&snap, &c, q.kind.as_deref()),
+        Page::Leases => crate::leases::page(&snap, &c, q.kind.as_deref(), claims.as_ref()),
         Page::Usage => crate::usage::page(&snap, &c, q.tag.as_deref()),
         Page::Services => {
             let mine = app.services_for(&v, snap.services()).await;

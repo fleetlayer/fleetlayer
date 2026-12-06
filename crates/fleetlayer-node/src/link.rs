@@ -770,6 +770,7 @@ impl Handler for FromControl {
             l::method::PARSE => crate::parsers::serve(&self.node, params(p)?).await,
             l::method::TOOL_SERVE => crate::tools::serve(self.node.clone(), params(p)?).await,
             l::method::BROWSER_VIEW_SERVE => crate::browser_view::serve(self.node.clone(), params(p)?).await,
+            l::method::PLUGIN_CALL_SERVE => crate::person_calls::serve(&self.node, params(p)?).await,
             l::method::TERMINAL_SERVE => crate::terminals::serve(self.node.clone(), params(p)?).await,
             l::method::COMMAND_SERVE => crate::commands::serve(self.node.clone(), params(p)?).await,
             l::method::PAGES_SERVE => crate::pages::serve(self.node.clone(), params(p)?).await,

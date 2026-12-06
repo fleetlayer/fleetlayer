@@ -18,8 +18,12 @@ fn enc(s: &str) -> String {
 /// A claim's payload fields shown as columns, at most: the rest are in the lease's own `fleetlayer lease show`.
 const PAYLOAD_COLUMNS: usize = 4;
 
-pub fn page(s: &Snapshot, c: &Ctx, kind: Option<&str>) -> String {
-    let mut o = page_head("Leases", "What agents hold, wait for and let go of: build slots, mail filters and other claims.");
+/// What each lease claims, as the leases plugin answered the viewer (`crate::web::lease_end::claims`).
+pub type Claims = crate::web::lease_end::Claims;
+
+pub fn page(s: &Snapshot, c: &Ctx, kind: Option<&str>, claims: Option<&Claims>) -> String {
+    let mut o =
+        page_head("Leases", "What agents hold, wait for and let go of: build slots, mail filters and other claims.");
     let kinds = newest(s, "lease.kind");
     if kinds.is_empty() {
         o.push_str(&empty(
@@ -49,14 +53,48 @@ pub fn page(s: &Snapshot, c: &Ctx, kind: Option<&str>) -> String {
         );
     }
     o.push_str("</nav>");
-    o.push_str(&kind_section(s, c, current));
+    o.push_str(&kind_section(s, c, current, claims));
     o
 }
 
-fn kind_section(s: &Snapshot, c: &Ctx, r: &Reading) -> String {
+/// A lease as this viewer may see it: what it claims (payload, reason, how it ended) from the leases plugin's answer to
+/// them when there is one, and taken out when that answer hides it.
+fn as_seen(r: &Reading, l: &Value, claims: Option<&Claims>) -> Value {
+    let mut l = l.clone();
+    let Some(seen) = l["id"].as_u64().and_then(|id| claims?.get(&(r.node.clone(), id))) else { return l };
+    for k in ["payload", "reason", "detail"] {
+        match seen.get(k) {
+            Some(v) if seen["hidden"] != true => l[k] = v.clone(),
+            _ => {
+                if let Some(o) = l.as_object_mut() {
+                    o.remove(k);
+                }
+            }
+        }
+    }
+    if seen["hidden"] == true {
+        l["hidden"] = Value::Bool(true);
+        // Whose session it is, as the plugin told this viewer (another person's session, on its machine).
+        if let Some(h) = seen.get("holder") {
+            l["holder"] = h.clone();
+        }
+    }
+    l
+}
+
+/// Where a lease's End button goes: its plugin's node and its kind's tab.
+struct At<'a> {
+    node: &'a str,
+    kind: &'a str,
+}
+
+fn kind_section(s: &Snapshot, c: &Ctx, r: &Reading, claims: Option<&Claims>) -> String {
     let d = &r.data;
-    let rows: Vec<&Value> = d["leases"].as_array().into_iter().flatten().collect();
-    let ended: Vec<&Value> = d["ended"].as_array().into_iter().flatten().collect();
+    let rows: Vec<Value> = d["leases"].as_array().into_iter().flatten().map(|l| as_seen(r, l, claims)).collect();
+    let ended: Vec<Value> = d["ended"].as_array().into_iter().flatten().map(|l| as_seen(r, l, claims)).collect();
+    let rows: Vec<&Value> = rows.iter().collect();
+    let ended: Vec<&Value> = ended.iter().collect();
+    let at = At { node: &r.node, kind: &r.key };
     let mut o = String::from(r#"<section aria-labelledby="lease-now">"#);
     o.push_str(&sec_head("lease-now", "Now", Some(rows.len()), None));
     let mut about = vec![];
@@ -85,15 +123,19 @@ fn kind_section(s: &Snapshot, c: &Ctx, r: &Reading) -> String {
         || rows.iter().any(|l| l["appliedAt"].is_string())
         || ended.iter().any(|l| l["why"] == "not_applied");
     if rows.is_empty() {
-        o.push_str(&empty("clock", "Nobody holds or waits", "Leases of this kind show here while they're held or waiting."));
+        o.push_str(&empty(
+            "clock",
+            "Nobody holds or waits",
+            "Leases of this kind show here while they're held or waiting.",
+        ));
     } else {
-        o.push_str(&table(s, c, &rows, &columns, applied, false));
+        o.push_str(&table(s, c, &at, &rows, &columns, applied, false));
     }
     o.push_str("</section>");
     if !ended.is_empty() {
         o.push_str(r#"<section aria-labelledby="lease-ended">"#);
         o.push_str(&sec_head("lease-ended", "Ended in the last day", Some(ended.len()), None));
-        o.push_str(&table(s, c, &ended, &columns, applied, true));
+        o.push_str(&table(s, c, &at, &ended, &columns, applied, true));
         o.push_str("</section>");
     }
     o
@@ -112,8 +154,10 @@ fn payload_columns<'a>(leases: impl Iterator<Item = &'a Value>) -> Vec<String> {
     cols
 }
 
-fn table(s: &Snapshot, c: &Ctx, leases: &[&Value], columns: &[String], applied: bool, ended: bool) -> String {
-    let mut o = String::from(r#"<div class="list"><div class="table-wrap"><table class="lease-table"><thead><tr><th>Lease</th>"#);
+fn table(s: &Snapshot, c: &Ctx, to: &At, leases: &[&Value], columns: &[String], applied: bool, ended: bool) -> String {
+    let mut o = String::from(
+        r#"<div class="list"><div class="table-wrap"><table class="lease-table"><thead><tr><th>Lease</th>"#,
+    );
     for k in columns {
         let _ = write!(o, "<th>{}</th>", esc(&words(k)));
     }
@@ -122,6 +166,12 @@ fn table(s: &Snapshot, c: &Ctx, leases: &[&Value], columns: &[String], applied: 
     }
     o.push_str("<th>Holder</th><th>Reason</th>");
     o.push_str(if ended { "<th>Ended</th><th>How</th>" } else { "<th>Since</th><th>Ends</th>" });
+    // Release (or Cancel, while it waits) for someone who may act here; the leases plugin decides whether they may
+    // end that one (its holder's owner, or an admin).
+    let can_end = !ended && c.can_act;
+    if can_end {
+        o.push_str(r#"<th><span class="visually-hidden">End</span></th>"#);
+    }
     o.push_str("</tr></thead><tbody>");
     for l in leases {
         let id = l["id"].as_u64().unwrap_or(0);
@@ -134,7 +184,12 @@ fn table(s: &Snapshot, c: &Ctx, leases: &[&Value], columns: &[String], applied: 
             let _ = write!(o, "<td>{}</td>", applied_words(l, ended));
         }
         let holder = l["holder"].as_str().unwrap_or("");
-        let _ = write!(o, "<td>{}</td><td class=\"lease-wrap\">{}</td>", holder_link(s, holder), esc(l["reason"].as_str().unwrap_or("")));
+        let _ = write!(
+            o,
+            "<td>{}</td><td class=\"lease-wrap\">{}</td>",
+            holder_link(s, holder),
+            esc(l["reason"].as_str().unwrap_or(""))
+        );
         let at = |k: &str| l[k].as_str().and_then(iso_ms);
         if ended {
             let how = l["whyWords"].as_str().or(l["why"].as_str()).unwrap_or("");
@@ -152,10 +207,28 @@ fn table(s: &Snapshot, c: &Ctx, leases: &[&Value], columns: &[String], applied: 
             let since = at("startedAt").or_else(|| at("requestedAt")).map(|t| ago(t, c.now)).unwrap_or_default();
             let ends = match (phase, at("expiresAt")) {
                 (_, Some(t)) => until(t, c.now),
-                ("asking", _) if l["approval"].is_string() => r#"<a href="/approvals">waits for approval</a>"#.to_string(),
+                ("asking", _) if l["approval"].is_string() => {
+                    r#"<a href="/approvals">waits for approval</a>"#.to_string()
+                }
                 _ => String::new(),
             };
             let _ = write!(o, "<td>{}</td><td>{}</td>", esc(&since), ends);
+        }
+        if can_end {
+            o.push_str("<td>");
+            // Not offered on a lease this viewer can't read whole: someone who can't read its holder's session can't
+            // close it either.
+            if l["hidden"] != true {
+                let _ = write!(
+                    o,
+                    r#"<form class="row-actions" method="post" action="/_/leases/{}/{id}/end"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="kind" value="{}"><button class="btn btn-sm">{}</button></form>"#,
+                    esc(&enc(to.node)),
+                    esc(c.csrf),
+                    esc(to.kind),
+                    if phase == "held" { "Release" } else { "Cancel" }
+                );
+            }
+            o.push_str("</td>");
         }
         o.push_str("</tr>");
     }
@@ -201,12 +274,9 @@ fn value(v: &Value) -> String {
 /// The holder, linked to its session's page when it's a live session this viewer can see.
 fn holder_link(s: &Snapshot, holder: &str) -> String {
     match s.live_sessions().find(|x| x.address() == holder) {
-        Some(x) => format!(
-            r#"<a href="/sessions/{}/{}">{}</a>"#,
-            esc(&enc(&x.node)),
-            esc(&enc(&x.session_id)),
-            addr(holder)
-        ),
+        Some(x) => {
+            format!(r#"<a href="/sessions/{}/{}">{}</a>"#, esc(&enc(&x.node)), esc(&enc(&x.session_id)), addr(holder))
+        }
         None => addr(holder),
     }
 }
@@ -231,11 +301,11 @@ fn words(key: &str) -> String {
 
 /// The sentences about a kind, each ended once: a kind's own description may already end in a full stop.
 fn note(parts: &[String]) -> String {
-    let mut s = parts.iter().map(|p| p.trim().trim_end_matches('.')).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(". ");
+    let mut s =
+        parts.iter().map(|p| p.trim().trim_end_matches('.')).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(". ");
     s.push('.');
     s
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -260,7 +330,7 @@ mod tests {
     #[test]
     fn each_kind_has_a_tab_and_a_claim_says_whether_it_is_in_place() {
         let s = crate::demo::Demo::new().snapshot();
-        let body = page(&s, &ctx(), Some("mail-filter"));
+        let body = page(&s, &ctx(), Some("mail-filter"), None);
         for want in [
             r#"<a href="/leases?kind=mail-filter" aria-current="page">mail-filter"#,
             r#"<a href="/leases?kind=build-server">build-server"#,
@@ -276,11 +346,35 @@ mod tests {
         }
         // With no tab asked for, the first kind with a live lease; a slot kind says how many slots are in use and has
         // no service applying it.
-        let body = page(&s, &ctx(), None);
+        let body = page(&s, &ctx(), None, None);
         assert!(body.contains("2 of 2 slots in use, 3 waiting"), "{body}");
         assert!(!body.contains("In place"), "{body}");
         // An unknown tab falls back the same way.
-        assert!(page(&s, &ctx(), Some("nope")).contains("2 of 2 slots in use"));
+        assert!(page(&s, &ctx(), Some("nope"), None).contains("2 of 2 slots in use"));
+    }
+
+    /// Release for a held lease and Cancel for a waiting or asking one, to someone who may act here; what the leases
+    /// plugin hid from this viewer is taken out of the row, and such a lease has no button (sc-10266).
+    #[test]
+    fn a_lease_ends_from_its_row_and_what_the_viewer_may_not_read_is_hidden() {
+        let s = crate::demo::Demo::new().snapshot();
+        let body = page(&s, &ctx(), Some("mail-filter"), None);
+        assert!(body.contains(r#"action="/_/leases/edge/518/end""#) && body.contains(">Cancel</button>"), "{body}");
+        assert!(body.contains(">Release</button>"), "{body}");
+        assert!(body.contains(r#"<input type="hidden" name="kind" value="mail-filter">"#), "{body}");
+        let looking = Ctx { can_act: false, ..ctx() };
+        assert!(!page(&s, &looking, Some("mail-filter"), None).contains("/end\""), "no buttons without acting");
+        // The plugin told this viewer 518 isn't theirs to read: its reason and payload go, and so does its button.
+        let mut claims = Claims::new();
+        let someone = "another person's session@workers";
+        claims.insert(("edge".into(), 518), serde_json::json!({"id": 518, "hidden": true, "holder": someone}));
+        let body = page(&s, &ctx(), Some("mail-filter"), Some(&claims));
+        assert!(!body.contains("gateway deploy emails") && !body.contains("infra@workers"), "{body}");
+        assert!(!body.contains(r#"action="/_/leases/edge/518/end""#), "{body}");
+        assert!(body.contains(">Release</button>"), "the others keep theirs: {body}");
+        // A lease the plugin shows whole takes its words from that answer.
+        claims.insert(("edge".into(), 518), serde_json::json!({"id": 518, "reason": "as the plugin says it"}));
+        assert!(page(&s, &ctx(), Some("mail-filter"), Some(&claims)).contains("as the plugin says it"));
     }
 
     #[test]

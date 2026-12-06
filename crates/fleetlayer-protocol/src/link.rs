@@ -61,6 +61,10 @@ pub mod method {
     /// The control plane asks the node serving a session's browser to show that session's tab to a person's device
     /// (sc-9817): [`BrowserViewServe`].
     pub const BROWSER_VIEW_SERVE: &str = "link/browser_view_serve";
+    /// The control plane passes a signed-in person's call to one of the node's plugins (`POST /v1/plugins/call`, a
+    /// person releasing a lease from the dashboard): [`PluginCallServe`] → the plugin's answer. Only to a node that
+    /// agreed the link capability `plugin-call`; the node refuses a method the plugin doesn't list for people.
+    pub const PLUGIN_CALL_SERVE: &str = "link/plugin_call_serve";
     /// Node → control plane: may the caller of one of this node's tool streams make this tool call (the MCP gate,
     /// `docs/access-control.md`)? Decided as verb `call` on each target, audited, and filed for approval when an `ask:`
     /// rule matches. `ToolCall` → `ToolCallDecision`.
@@ -919,6 +923,21 @@ pub struct ToolServe {
     /// [`ToolOpen::label`], as the caller's node sent it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<Value>,
+}
+
+/// `link/plugin_call_serve`: a person's call to plugin `plugin` on the node, from the control plane, which names the
+/// person from the connection that asked (a device, a sign-in, a delegate token), never from what they send.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginCallServe {
+    /// The plugin's name in the node's node.yaml.
+    pub plugin: String,
+    /// One of the methods its `people` role lists.
+    pub method: String,
+    #[serde(default)]
+    pub args: serde_json::Value,
+    /// `person:<handle>`.
+    pub person: String,
 }
 
 /// A person takes over a session's browser tab from their device (sc-9817): the node serving the browser connects to

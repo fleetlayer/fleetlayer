@@ -141,6 +141,10 @@ pub mod method {
     pub const SESSION_FORMS: &str = "_fleetlayer.dev/session/forms";
     /// Node → plugin: a person's answer to one of its forms. `forms::FormAnswer` → `forms::FormAnswered`.
     pub const FORM_ANSWER: &str = "_fleetlayer.dev/form/answer";
+    /// Node → plugin: a signed-in person's call, passed on by the control plane (`link/plugin_call_serve`): one of the
+    /// methods the plugin's `people` role lists. `PersonCall` → the plugin's answer. `person` is the plane's word, never
+    /// the caller's: the plugin decides what that person may do (asking the access policy with `access.check`).
+    pub const PERSON_CALL: &str = "_fleetlayer.dev/person/call";
     /// Plugin → node: close a session, here or on another node (grant `session.close`). `{to, why?}` →
     /// `link::SessionActed`.
     pub const SESSION_CLOSE: &str = "_fleetlayer.dev/session/close";
@@ -298,6 +302,28 @@ pub struct Roles {
     /// It chooses the account a session of these harnesses runs on (`_fleetlayer.dev/harness/account`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accounts: Option<AccountsRole>,
+    /// It takes calls from signed-in people, through the control plane (`_fleetlayer.dev/person/call`): these methods
+    /// only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub people: Option<PeopleRole>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PeopleRole {
+    /// The methods a person may call (`release`, `show`).
+    pub methods: Vec<String>,
+}
+
+/// `_fleetlayer.dev/person/call`: a person's call to a plugin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonCall {
+    /// `person:<handle>`, as the control plane named them.
+    pub person: String,
+    pub method: String,
+    #[serde(default)]
+    pub args: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema)]

@@ -12,6 +12,9 @@ use crate::engine::*;
 use crate::runner::{self, Authority, Paths};
 use crate::settings::{self, Settings, payload_key};
 
+#[path = "people_tests.rs"]
+mod people;
+
 const SETTINGS: &str = r#"
 kinds:
   build-server:
@@ -660,6 +663,9 @@ struct Fake {
     /// Holders whose sessions `may_read` says no to, and who asked about whom.
     unreadable: StdMutex<Vec<String>>,
     read_asked: StdMutex<Vec<(String, String)>>,
+    /// Holders whose sessions `may_close` says no to, and who asked about whom.
+    unclosable: StdMutex<Vec<String>>,
+    close_asked: StdMutex<Vec<(String, String)>>,
     /// What `latest` answers: capacity and presence readings.
     capacity: StdMutex<Vec<Value>>,
     latest_error: StdMutex<Option<RpcError>>,
@@ -674,6 +680,10 @@ impl runner::Node for Fake {
         self.asked.lock().unwrap().push((who.into(), to.into(), peek));
         let mut d = self.decisions.lock().unwrap();
         Ok(if d.len() > 1 { d.remove(0) } else { d[0].clone() })
+    }
+    async fn may_close(&self, who: &str, whose: &str) -> Result<bool, RpcError> {
+        self.close_asked.lock().unwrap().push((who.into(), whose.into()));
+        Ok(!self.unclosable.lock().unwrap().iter().any(|h| h == whose))
     }
     async fn may_read(&self, who: &str, whose: &str) -> Result<bool, RpcError> {
         self.read_asked.lock().unwrap().push((who.into(), whose.into()));

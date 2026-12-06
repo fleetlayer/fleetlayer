@@ -53,6 +53,7 @@ mod people;
 mod pin_check;
 mod plane;
 mod plane_root;
+mod plugin_calls;
 mod policy;
 mod policy_files;
 mod promotions;
@@ -2841,6 +2842,7 @@ async fn serve(
         .route("/v1/shares/{id}/end", axum::routing::post(shares::post_end))
         .route("/v1/sessions/interrupt", axum::routing::post(api::post_interrupt))
         .route("/v1/sessions/send-now", axum::routing::post(api::post_send_now))
+        .route("/v1/plugins/call", axum::routing::post(plugin_calls::post))
         .route("/v1/sessions/restart", axum::routing::post(api::restart::post_restart))
         .route("/v1/nodes/restart", axum::routing::post(api::restart::post_node_restart))
         .route("/v1/sessions/withdraw", axum::routing::post(api::post_withdraw))

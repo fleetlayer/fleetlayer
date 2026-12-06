@@ -39,7 +39,11 @@ admin (People, Teams, Rules, Access, Guests).
   a slot kind, how many slots are in use and how many wait. A claim kind's payload fields are columns (a mail filter's
   account and query), and a kind whose claims a service applies says whether each one is in place: **yes**, **not
   yet**, or **not applied** (the service couldn't, and the lease ended with its reason). Below, the leases that ended in
-  the last day and how. The tab stays on refresh (`/leases?kind=<kind>`).
+  the last day and how. The tab stays on refresh (`/leases?kind=<kind>`). **Release** ends a held lease and **Cancel**
+  one that waits, for the holder's owner and for admins (the leases plugin asks the access policy whether you may
+  `close` the holder's session); its holder is told who ended it. What another person's lease claims (its payload,
+  reason and how it ended) shows only to someone who may read the holder's session, asked of the leases plugin as you,
+  so it needs the dashboard's delegate token.
 - **Usage**: what the agents use of each subscription. First, the burn rate and forecast for each harness's
   accounts together: how much of the week is left, how fast it's going now and over the last day, when they all run
   dry and for how long, tokens an hour and what they'd cost on the API, with charts over the last week (the rate

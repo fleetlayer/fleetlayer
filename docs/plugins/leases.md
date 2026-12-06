@@ -263,7 +263,7 @@ A kind with `events: <channel>` publishes on that channel, with the kind as the 
 - `lease.started`: `body.lease` is the lease (`id`, `kind`, `payload`, `payloadKey`, `holder`, `reason`, `startedAt`,
   `expiresAt`...), and `body.firstOfKey` is true when no other held lease has the same payload: create the filter.
 - `lease.ended`: `body.lease` adds `endedAt`, `why` (`released`, `expired`, `idle`, `session_gone`, `node_gone`,
-  `process_gone`, `cancelled`, `kind_removed`, `not_applied`) and `by`, and `body.lastOfKey` is true when no held lease has the same
+  `process_gone`, `cancelled`, `kind_removed`, `not_applied`, `ended_by_person`) and `by`, and `body.lastOfKey` is true when no held lease has the same
   payload any more: remove the filter. Only leases that started have an ended event.
 
 Events are kept in the plugin's state file (its outbox) with the change that made them, and sent in order until the
@@ -315,6 +315,15 @@ session (30 days): allow it for your agents in the policy (`allow: [{who: "*", c
 
 The holder is the caller the control plane recorded when the connection opened (`{caller}`), never what the caller
 says. A script's caller is `-@<node>`.
+
+### People ending a lease
+
+From the dashboard's Leases page, a person ends a held lease (**Release**) or one that waits (**Cancel**). The call
+reaches the plugin through the control plane as that person (`POST /v1/plugins/call`, method `release`), and the plugin
+ends it only when the access policy lets them `close` the holder's session: its owner, or an admin. It ends as
+`ended_by_person`, with `by` the person, and the holder gets a message saying who ended it. The page asks the plugin
+for each lease's payload and reason the same way (`list`), so a person sees what another person's lease claims only
+as that person's own agents would. The plugin takes `release`, `show` and `list` from people, nothing else.
 
 ### What another person's agents see
 

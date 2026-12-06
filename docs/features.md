@@ -42,7 +42,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [A view-only dashboard, for people who watch without acting: one setting, and nothing on it can change anything](dashboard.md#set-it-up)
 - [Sessions grouped under project headings, from their folders, on the dashboard and in herdr's sidebar](guides/project-groups.md)
 - [A Managers page: which session managers (herdr, Rex, tmux) run on which machines, their versions and health, and the sessions each holds](dashboard.md#the-pages)
-- [A Leases page: every build slot and claim agents hold or wait for, a tab per kind, with each mail filter's query and whether it's really in place](dashboard.md#the-pages)
+- [A Leases page: every build slot and claim agents hold or wait for, a tab per kind, with each mail filter's query and whether it's really in place, and Release or Cancel on a lease for its holder's owner or an admin](dashboard.md#the-pages)
 - [A Capacity page: CPU, memory, pressure and disk on every machine and inside its VMs and containers](plugins/capacity.md)
 - [A Usage page: each Claude account's 5-hour, weekly and per-model use with its reset times, other harnesses' usage, and the month's spend](dashboard.md#the-pages)
 - [What needs you first on the dashboard's overview, rented machines marked with a pill, and Approvals and Sync pages: each folder kept the same on other machines and where every version got to](dashboard.md#the-pages)
