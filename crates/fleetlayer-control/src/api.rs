@@ -814,15 +814,11 @@ impl<'a> Seer<'a> {
                 || self.theirs(who, e["body"]["from"].as_str().unwrap_or_default()).await
                 || !admin && self.subscribes(who, &channel).await;
         }
-        // A subscription that stopped: its agent's owner sees it as well as the admins (sc-10305).
-        if channel == "access"
-            && matches!(
-                e["kind"].as_str(),
-                Some(crate::route::SUBSCRIPTION_STOPPED | crate::route::SUBSCRIPTION_RESUMED)
-            )
-            && self.theirs(who, e["body"]["from"].as_str().unwrap_or_default()).await
-        {
-            return true;
+        // A subscription that stopped or resumed (sc-10305): its agent's owner's; an admin's unless it's another's.
+        use crate::route::{SUBSCRIPTION_RESUMED as RESUMED, SUBSCRIPTION_STOPPED as STOPPED};
+        if channel == "access" && matches!(e["kind"].as_str(), Some(STOPPED | RESUMED)) {
+            let from = e["body"]["from"].as_str().unwrap_or_default().to_string();
+            return self.theirs(who, &from).await || self.is_admin(who).await && !self.someone_elses(who, &from).await;
         }
         // A refusal or an audit rule's warning about another person's agent (or a team's they're not in) isn't an
         // admin's business either, unless they may read that agent (sc-10116).

@@ -114,7 +114,8 @@ pub async fn publish_matching(
         db::matched(&app.db, tenant, &e, subjects.first().copied()).await
     }
     .map_err(RpcError::internal)?;
-    let mut targets = still_granted(app, tenant, &e.channel, matched).await;
+    let granted = granted(app, tenant, &e.channel, matched).await;
+    let mut targets = granted.to.clone();
     let readable =
         async |t: &str| may_have_event(app, tenant, &e.channel, &e.kind, e.subject.as_deref(), &e.body, t).await;
     // Decided and delivered for every target at once: one after another, a busy fleet's status events (each waiting on
@@ -222,6 +223,8 @@ pub async fn publish_matching(
         tracing::info!(channel = %e.channel, "an event reached no session: nobody subscribes and the channel has no fallback");
     }
     let _ = db::event_delivered(&app.db, id, &serde_json::to_value(&deliveries).unwrap_or_default()).await;
+    // Subscriptions that stopped or apply again are said after the event went out, never holding it up (sc-10305).
+    super::lapses::note(app, tenant, &e.channel, granted).await;
     Ok((Some(id), PublishResult { duplicate: false, deliveries }))
 }
 
@@ -282,6 +285,21 @@ pub async fn may_have_event(
 /// own `subscribe` grant only while the policy still allows that, decided again quietly (sc-9905: revoking the grant
 /// stops the subscription at the next event). Each target once.
 pub async fn still_granted(app: &App, tenant: &str, channel: &str, matched: Vec<db::Matched>) -> Vec<String> {
+    granted(app, tenant, channel, matched).await.to
+}
+
+/// Which matched subscriptions still deliver, and how the agents' own grants stand.
+pub(super) struct Granted {
+    /// Where the event goes.
+    pub to: Vec<String>,
+    /// Agents whose own subscription still holds.
+    pub held: Vec<String>,
+    /// Agents whose own subscription no longer does, each with the name its session goes by now.
+    pub lapsed: Vec<(String, String)>,
+}
+
+/// [`still_granted`], with the agents' grants it decided.
+pub(super) async fn granted(app: &App, tenant: &str, channel: &str, matched: Vec<db::Matched>) -> Granted {
     let mut own: Vec<&String> = matched.iter().filter_map(|m| m.own_grant_of.as_ref()).collect();
     own.sort();
     own.dedup();
@@ -289,19 +307,20 @@ pub async fn still_granted(app: &App, tenant: &str, channel: &str, matched: Vec<
     let ok = futures::future::join_all(own.iter().map(|t| grant_holds(app, tenant, t, channel))).await;
     let held: std::collections::HashSet<&String> =
         own.iter().zip(&ok).filter(|(_, ok)| **ok).map(|(t, _)| *t).collect();
-    let lapsed: Vec<(&String, &String)> = matched
+    let mut lapsed: Vec<(String, String)> = matched
         .iter()
-        .filter_map(|m| m.own_grant_of.as_ref().filter(|t| !held.contains(t)).map(|t| (t, &m.to)))
+        .filter_map(|m| m.own_grant_of.as_ref().filter(|t| !held.contains(t)).map(|t| (t.clone(), m.to.clone())))
         .collect();
-    super::lapses::note(app, tenant, channel, &held.iter().copied().collect::<Vec<_>>(), &lapsed).await;
-    let mut out: Vec<String> = matched
+    lapsed.sort();
+    lapsed.dedup_by(|a, b| a.0 == b.0);
+    let mut to: Vec<String> = matched
         .iter()
         .filter(|m| m.own_grant_of.as_ref().is_none_or(|t| held.contains(t)))
         .map(|m| m.to.clone())
         .collect();
-    out.sort();
-    out.dedup();
-    out
+    to.sort();
+    to.dedup();
+    Granted { to, held: held.into_iter().cloned().collect(), lapsed }
 }
 
 /// Whether `target` may still subscribe to `channel` as it did to make a subscription or a watch, decided quietly: its

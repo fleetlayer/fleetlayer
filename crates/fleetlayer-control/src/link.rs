@@ -51,6 +51,9 @@ type Kick = Vec<(u64, Arc<tokio::sync::Notify>)>;
 #[derive(Default)]
 pub struct Links {
     pub nodes: Mutex<HashMap<(String, String), NodeConn>>,
+    /// The (tenant, channel) pairs with a subscription that stopped (`route::lapses`), read once from the database:
+    /// None until then. Events on any other channel skip looking.
+    pub lapsed_channels: std::sync::Mutex<Option<std::collections::HashSet<(String, String)>>>,
     /// The links to connected fleets (federation), by peer plane ID (`peer_link`).
     pub peers: crate::peer_link::Registry,
     /// The reading kinds each linked node subscribed to.
@@ -1144,7 +1147,8 @@ impl Handler for FromNode {
                     tokio::time::sleep(Duration::from_secs(60)).await;
                     app2.streams.forget(&id2).await;
                 });
-                let serve = l::ToolServe { stream_id: id.clone(), tool: t.tool.clone(), caller, label: t.label.clone() };
+                let serve =
+                    l::ToolServe { stream_id: id.clone(), tool: t.tool.clone(), caller, label: t.label.clone() };
                 if let Err(e) =
                     server.request_within::<_, Value>(l::method::TOOL_SERVE, &serve, Duration::from_secs(20)).await
                 {

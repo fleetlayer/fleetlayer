@@ -952,6 +952,13 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     let kinds = serde_json::to_string(&s.kinds)?;
     let actions = serde_json::to_string(&s.actions)?;
     let skip_authors = serde_json::to_string(&s.skip_authors)?;
+    // Subscribing again was decided just now: a stop recorded before is over, and isn't said as resumed (sc-10305).
+    sqlx::query("DELETE FROM subscription_lapses WHERE tenant = ? AND channel = ? AND target = ?")
+        .bind(tenant)
+        .bind(&s.channel)
+        .bind(&s.target)
+        .execute(db)
+        .await?;
     // The session subscribing, by its ID: the newest to subscribe the target holds it.
     let session = session_subject(db, tenant, &s.target).await;
     let updated = sqlx::query(

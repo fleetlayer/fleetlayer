@@ -74,10 +74,10 @@ pub async fn may_have(
         };
         return route.decided_by(admin, decides);
     }
-    // A subscription that stopped or applies again (sc-10305): also the admins', who can give the channel an owner or
-    // allow it with a rule.
+    // A subscription that stopped or applies again (sc-10305): the agent's owner's (above), and the admins' when the
+    // agent's machine is nobody's or the tenant's, as with refusals: never another person's agent to them.
     if matches!(kind, super::lapses::STOPPED | super::lapses::RESUMED) {
-        return admin;
+        return admin && matches!(theirs, None | Some(None) | Some(Some(Owner::Tenant(_))));
     }
     // Anything else about a machine nobody owns (a secret redacted on a shared build box, a key that doesn't match)
     // is the admins' to act on: they'd hear nothing of it otherwise.
@@ -180,6 +180,21 @@ mod tests {
         assert!(e.await, "her new approver key: her agents are told");
         let e = may_have(&app, "default", "access", "access.approver", Some("person:masha"), &approver, "x@laptop");
         assert!(!e.await, "not his");
+    }
+
+    /// sc-10305: a subscription that stopped is its agent's owner's, and the admins' only when the agent's machine is
+    /// nobody's: never another person's agent to them.
+    #[tokio::test]
+    async fn a_stopped_subscription_is_its_owners_and_an_unowned_machines_the_admins() {
+        let app = household().await;
+        let stopped = async |from: &str, to: &str| {
+            let b = json!({"from": from, "channel": "ci"});
+            may_have(&app, "default", "access", crate::route::SUBSCRIPTION_STOPPED, Some(from), &b, to).await
+        };
+        assert!(stopped("helper@mac", "approve@mac").await, "her own agents");
+        assert!(!stopped("helper@mac", "approve-mac@laptop").await, "not the admin's: her agent is hers");
+        assert!(stopped("ci@box", "approve-mac@laptop").await, "a machine nobody owns: the admins'");
+        assert!(!stopped("ci@box", "approve@mac").await, "not a member's");
     }
 
     #[tokio::test]

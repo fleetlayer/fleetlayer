@@ -387,6 +387,16 @@ mod start {
         publish(&app, "default", event("six"), "matrix on home").await.unwrap();
         assert_eq!(said(crate::route::SUBSCRIPTION_RESUMED).await, 1);
         assert_eq!(texts("own"), ["one", "two", "five", "six"]);
+        // Stopped again, then subscribed again (a fresh decision): no "resumed" for the old stop.
+        store(deny.into()).await;
+        publish(&app, "default", event("seven"), "matrix on home").await.unwrap();
+        assert_eq!(said(crate::route::SUBSCRIPTION_STOPPED).await, 2);
+        store("version: 2\ndefault: allow\nask: []\n".into()).await;
+        let again =
+            crate::db::Subscription { channel: "rooms".into(), target: "plugin:own@home".into(), ..Default::default() };
+        crate::db::subscribe(&app.db, "default", &again).await.unwrap();
+        publish(&app, "default", event("eight"), "matrix on home").await.unwrap();
+        assert_eq!(said(crate::route::SUBSCRIPTION_RESUMED).await, 1);
     }
 
     /// An event goes to all its subscribers at once: one after another, slow subscribers held up every status
