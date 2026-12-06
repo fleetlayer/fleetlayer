@@ -241,9 +241,10 @@ jobs:
       COMMIT: ${{ needs.gate.outputs.commit }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      # Main as this workflow runs (not the commit built): today's verify script, which knows main builds even when the
+      # commit built is older than it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.gate.outputs.commit }}
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
