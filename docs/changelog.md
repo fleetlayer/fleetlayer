@@ -376,8 +376,12 @@ Most releases need only the installer or a node's own update. These need more, o
   - agents the access policy lets read the holder's session.
 
   Anyone else sees who holds and waits, marked `hidden`. Busy refusals, waiting lines and a stuck queue's status give
-  reasons only for holders on the asker's machine. A plane with one person is unchanged. The `lease.kind` reading and
-  a kind's event channels still carry leases whole: run the leases plugin on an admin's machine.
+  reasons only for holders on the asker's machine. A plane with one person is unchanged.
+- **Lease events and the Leases page's reading leave out what a lease claims and why (sc-10318).** `lease.started`,
+  `lease.ended` and `lease.expired` carry the lease's ID, kind, holder and times, no payload, `payloadKey` or reason,
+  and their summaries no reason. The `lease.kind` reading drops payload, reason and how a lease ended (`detail`). The
+  dashboard's Leases page shows those only from what the leases plugin answers the person viewing it (sc-10266), and a
+  service that applies leases reads them with `lease list --json` or `lease show`, as the kind's applier.
 - **A member's machine gets no workload token by default (security, sc-10307).** On a plane with several people, the
   sign-in service gave a workload token for any audience, OpenBao's included, to any enrolled node, a member's too:
   `service:workload/<audience>` belongs to nobody, and nobody's things off a machine stayed everyone's. Now the

@@ -260,11 +260,15 @@ ask:
 
 A kind with `events: <channel>` publishes on that channel, with the kind as the subject:
 
-- `lease.started`: `body.lease` is the lease (`id`, `kind`, `payload`, `payloadKey`, `holder`, `reason`, `startedAt`,
+- `lease.started`: `body.lease` says which lease and when (`id`, `kind`, `holder`, `phase`, `startedAt`,
   `expiresAt`...), and `body.firstOfKey` is true when no other held lease has the same payload: create the filter.
 - `lease.ended`: `body.lease` adds `endedAt`, `why` (`released`, `expired`, `idle`, `session_gone`, `node_gone`,
   `process_gone`, `cancelled`, `kind_removed`, `not_applied`, `ended_by_person`) and `by`, and `body.lastOfKey` is true when no held lease has the same
   payload any more: remove the filter. Only leases that started have an ended event.
+
+Events never carry what a lease claims or why (its payload, `payloadKey` or reason): a channel's subscribers may be
+another person's agents. The service reads those with `fleetlayer lease list --json` or `lease show <id> --json`,
+which give them whole to the kind's `applier:` (below).
 
 Events are kept in the plugin's state file (its outbox) with the change that made them, and sent in order until the
 control plane takes them, so a node that was unlinked, or a plugin that restarted, delays an event but never loses
@@ -341,11 +345,9 @@ the answer a minute; a check that fails hides it, is logged once every 10 minute
 and a stuck queue's status name who holds a slot, with reasons only for holders on the asker's own machine. With one
 person, nothing changes.
 
-Three places still carry leases whole, so run the leases plugin on a machine of an admin's:
-
-- the plugin's own socket (the node itself);
-- the `lease.kind` reading, shown to people who may read that machine;
-- a kind's `events:` and `signals:` channels, heard by those who may subscribe to them.
+Events and the `lease.kind` reading (the dashboard's Leases page) show who holds and waits, never what a lease
+claims or why. Only the plugin's own socket (the node itself, a caller of none) gets everything, so run the leases
+plugin on a machine of an admin's.
 
 ## Queue figures, and what more room would cost
 
@@ -625,8 +627,8 @@ checkout's name, as without a pool.
 - **Readings**: `lease.kind`, one per kind, key the kind's name: `{slots, description, approval, leases, ended, held,
   waiting, asking, oldestHeldSince, oldestWaitingSince, holders, machine, room, waits, extraCapacity}` (`leases`: the
   kind's leases held, then waiting in turn, then asking, and `ended`: the ones that ended in the last day, newest first
-  with `endedAt`, `why`, `whyWords`, `detail` and `by`; each lists at most 50, `{id, phase, holder, reason, payload,
-  requestedAt, startedAt, expiresAt, approval, priority, appliedAt}`; `applier`: whether a service applies the kind's claims; the dashboard's Leases page shows them;`machine` and `room` for a kind with `admit`:
+  with `endedAt`, `why`, `whyWords` and `by`; each lists at most 50, `{id, phase, holder, requestedAt, startedAt,
+  expiresAt, approval, priority, appliedAt}`, never a lease's payload, reason or `detail`; `applier`: whether a service applies the kind's claims; the dashboard's Leases page shows them;`machine` and `room` for a kind with `admit`:
   `room` is null when it has room, or why not; `waits` the last hour's and day's finished waits, `{count, p50Secs,
   p95Secs, longestSecs, agentHoursLost}`, and `blockedNow`, the callers waiting on the call now; `queueAlert`, `idle`
   and `idleSince` for [signals](#signals-for-the-session-that-owns-a-kinds-machine); `down` and `pools`, each

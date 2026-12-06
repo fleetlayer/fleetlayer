@@ -302,8 +302,10 @@ impl Authority {
                 subject: Some(lease.kind.clone()),
                 at: Timestamp::now(),
                 dedupe_key: Some(format!("lease:{}:{epoch}:{}:started", self.me, lease.id)),
-                summary: format!("{} lease #{} started for {}: {}", lease.kind, lease.id, lease.holder, lease.reason),
-                body: json!({"lease": lease, "seq": 1, "firstOfKey": first_of_key, "authority": self.me}),
+                // Without what it claims or why (sc-10318): the channel's subscribers may be another person's agents.
+                // The service that applies it reads that with `lease list` or `lease show`, as the kind's applier.
+                summary: format!("{} lease #{} started for {}", lease.kind, lease.id, lease.holder),
+                body: json!({"lease": public(&json!(lease)), "seq": 1, "firstOfKey": first_of_key, "authority": self.me}),
             },
             Change::Ended { ended, was_held, last_of_key } => {
                 if !was_held {
@@ -322,7 +324,7 @@ impl Authority {
                         ended.lease.holder,
                         ended.why.words()
                     ),
-                    body: json!({"lease": ended, "seq": 2, "lastOfKey": last_of_key, "authority": self.me}),
+                    body: json!({"lease": public(&json!(ended)), "seq": 2, "lastOfKey": last_of_key, "authority": self.me}),
                 }
             }
         })
@@ -346,14 +348,13 @@ impl Authority {
             at: Timestamp::now(),
             dedupe_key: Some(format!("lease:{}:{epoch}:{}:expired", self.me, lease.id)),
             summary: format!(
-                "{} lease #{} of {} ran into its TTL of {} without being released ({})",
+                "{} lease #{} of {} ran into its TTL of {} without being released",
                 lease.kind,
                 lease.id,
                 lease.holder,
                 crate::engine::words(SignedDuration::from_secs(lease.ttl_secs)),
-                lease.reason
             ),
-            body: json!({"lease": ended, "ttlSecs": lease.ttl_secs, "heldSecs": held, "authority": self.me}),
+            body: json!({"lease": public(&json!(ended)), "ttlSecs": lease.ttl_secs, "heldSecs": held, "authority": self.me}),
         })
     }
 
@@ -793,15 +794,18 @@ impl Authority {
                 let oldest = |p: Phase| of(p).map(|l| l.started_at.unwrap_or(l.requested_at)).min();
                 let holders: Vec<Value> = of(Phase::Held)
                     .take(10)
-                    .map(|l| json!({"id": l.id, "holder": l.holder, "since": l.started_at, "reason": l.reason}))
+                    .map(|l| json!({"id": l.id, "holder": l.holder, "since": l.started_at}))
                     .collect();
                 // Every lease of the kind for the dashboard's Leases page (sc-10266): held, then waiting in turn, then
                 // asking; and the ones that ended in the last day, newest first. Capped, so one busy kind can't make
-                // the reading huge.
+                // the reading huge. Never what a lease claims or why, nor how it ended (sc-10318): whoever may read this
+                // node reads the reading, another person included; the page asks `list` as its viewer for those (sc-10266).
                 let row = |l: &crate::engine::Lease| {
-                    json!({"id": l.id, "phase": l.phase, "holder": l.holder, "reason": l.reason,
-                           "payload": l.payload, "requestedAt": l.requested_at, "startedAt": l.started_at,
-                           "expiresAt": l.expires_at, "approval": l.approval, "priority": l.priority,
+                    json!({"id": l.id, "phase": l.phase, "holder": l.holder,
+                           "requestedAt": l.requested_at, "startedAt": l.started_at,
+                           "expiresAt": l.expires_at, "priority": l.priority,
+                           // The approval request an asking lease waits on: its ID only, for the page's link.
+                           "approval": l.approval,
                            // When the service that applies the claim reported it in place (sc-10264).
                            "appliedAt": l.applied_at})
                 };
@@ -822,7 +826,6 @@ impl Authority {
                         r["endedAt"] = json!(e.ended_at);
                         r["why"] = json!(e.why);
                         r["whyWords"] = json!(e.why.words());
-                        r["detail"] = json!(e.detail);
                         r["by"] = json!(e.by);
                         r
                     })
@@ -1841,27 +1844,37 @@ fn lease_slots(v: &mut Value) -> Vec<&mut Value> {
 
 /// Take out what a lease claims and why: its payload and everything drawn from it, its reason, how it ended.
 pub fn hide(l: &mut Value) {
-    // What stays: where it is in the queue and when, never anything drawn from what it claims (an allow-list, so a
-    // field added later is hidden until it's put here).
-    const SHOWN: &[&str] = &[
-        "id",
-        "kind",
-        "holder",
-        "phase",
-        "requestedAt",
-        "startedAt",
-        "expiresAt",
-        "priority",
-        "appliedAt",
-        "endedAt",
-        "why",
-        "by",
-    ];
     if let Some(o) = l.as_object_mut() {
         o.retain(|k, _| SHOWN.contains(&k.as_str()));
         o.insert("reason".into(), json!("(another person's)"));
         o.insert("hidden".into(), json!(true));
     }
+}
+
+/// What anyone may see of a lease: where it is in the queue and when, never anything drawn from what it claims or why
+/// (an allow-list, so a field added later stays out until it's put here).
+const SHOWN: &[&str] = &[
+    "id",
+    "kind",
+    "holder",
+    "phase",
+    "requestedAt",
+    "startedAt",
+    "expiresAt",
+    "priority",
+    "appliedAt",
+    "endedAt",
+    "why",
+    "by",
+];
+
+/// A lease (or an ended one) as events carry it: only what anyone may see (sc-10318).
+pub fn public(l: &Value) -> Value {
+    let mut out = l.clone();
+    if let Some(o) = out.as_object_mut() {
+        o.retain(|k, _| SHOWN.contains(&k.as_str()));
+    }
+    out
 }
 
 /// What a refused access decision means for an asking lease.

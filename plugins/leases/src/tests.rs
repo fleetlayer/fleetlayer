@@ -800,6 +800,8 @@ async fn callers_wait_in_line_through_the_socket() {
     let ended = r.data["ended"].as_array().unwrap();
     assert_eq!((ended.len(), ended[0]["id"].as_u64(), ended[0]["why"].as_str()), (1, Some(first), Some("released")));
     assert_eq!(ended[0]["holder"], "a@laptop");
+    // Never why (sc-10318): whoever may read the node reads the reading.
+    assert!(!serde_json::to_string(&r.data).unwrap().contains("cargo test for leases"), "{}", r.data);
     // The state survives a restart of the authority.
     let saved: State = serde_json::from_slice(&std::fs::read(a.paths.state_file()).unwrap()).unwrap();
     assert_eq!(saved.leases.len(), 2);
@@ -866,7 +868,12 @@ async fn an_approved_claim_starts_and_ends_with_events() {
     eventually(|| fake.events.lock().unwrap().len() == 1).await;
     let ev = fake.events.lock().unwrap()[0].clone();
     assert_eq!((ev.channel.as_str(), ev.kind.as_str()), ("leases", "lease.started"));
-    assert_eq!(ev.body["lease"]["payload"]["query"], "from:ci@example.com");
+    // Who holds it and when, never what it claims or why (sc-10318): the applier reads those with `lease list`.
+    assert_eq!(ev.body["lease"]["id"].as_u64(), Some(id));
+    let (body, summary) = (ev.body.to_string(), ev.summary.clone());
+    assert!(ev.body["lease"]["payload"].is_null() && !body.contains("from:ci@example.com"), "{body}");
+    assert!(ev.body["lease"]["reason"].is_null() && ev.body["lease"]["payloadKey"].is_null(), "{body}");
+    assert!(summary.ends_with("started for a@laptop"), "{summary}");
     assert_eq!(ev.body["firstOfKey"], true);
     // Nobody waited on the call, so the session hears it by message.
     eventually(|| !fake.sent.lock().unwrap().is_empty()).await;
