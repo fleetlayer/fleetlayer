@@ -50,6 +50,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A new Claude setup token is kept when its account is out of usage.** The AI accounts hub checks each token with
+  one small request; an account at its weekly or 5-hour limit answers with the limit, which means the token works, so
+  the hub now saves it rather than saying it doesn't work. A token can be replaced without waiting for the limit to reset.
 - **A secret put the control plane refuses no longer makes its target a reader of the node's sealed data (part of
   sc-10322).** `fleetlayer secrets put` checks the target's keys at the sign-in service before sealing, as before, but
   records them as anchored (which also makes the target a reader of this node's sealed summaries and session names)

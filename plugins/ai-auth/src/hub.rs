@@ -878,8 +878,12 @@ impl Hub {
                         let checked = crate::health::Claude { bin: hub.cfg.claude.display().to_string() }
                             .check_token(&token)
                             .await;
-                        if !checked.ok {
-                            let why = checked.error.unwrap_or_default();
+                        // An account out of usage still answers with its limit, which means Claude took the token:
+                        // keep it, or a token can't be replaced until the account's limit resets.
+                        let why = checked.error.clone().unwrap_or_default();
+                        if !checked.ok && crate::health::usage_limit(&why) {
+                            tracing::info!(slot, "the setup token works; its account is at its usage limit ({why})");
+                        } else if !checked.ok {
                             tracing::warn!(slot, "the setup token Claude Code printed doesn't work: {why}");
                             *state.lock().unwrap() =
                                 format!("failed: the token Claude Code printed doesn't work ({why}). Start again.");
