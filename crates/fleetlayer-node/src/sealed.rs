@@ -249,28 +249,84 @@ fn admin_devices(fleet: Option<&Value>) -> bool {
 const OWNER_MAX_AGE: i64 = 3600;
 
 /// The anchored pins whose node has this node's owner (sc-10322), both as an admin confirmed them at the sign-in
-/// service, with `summaries: {same_owner: true}` (every anchored pin without it): the readers of this node's summaries
-/// and session names, and the only other senders it believes for them.
+/// service, while same-owner sealing is on ([`same_owner_on`]; every anchored pin while it's off): the readers of this
+/// node's summaries and session names, and the only other senders it believes for them.
 pub(crate) async fn same_owner(node: &Node) -> Pins {
     let pins = anchored(node).await;
-    // Until the person turns it on (`summaries: {same_owner: true}`): every anchored node, as before owners were
-    // recorded at the sign-in service.
-    if !node.same_owner || pins.is_empty() {
+    if pins.is_empty() || node.same_owner == Some(false) {
+        return pins;
+    }
+    let on = node.same_owner == Some(true) || since_at(&same_owner_file(node)).is_some();
+    // Off until the sign-in service shows another owner: nothing to ask without one.
+    if !on && node.workload_identity.is_none() {
         return pins;
     }
     let mine = owner(node, &node.name).await;
-    let theirs = if mine.is_ok() {
+    let theirs: Vec<_> = if mine.is_ok() {
         // At once, so an unreachable sign-in service costs one wait, not one per node.
         let owners = futures::future::join_all(pins.iter().map(|(name, _)| owner(node, name))).await;
         pins.into_iter().zip(owners).map(|((name, pin), o)| (name, pin, o)).collect()
-    } else {
+    } else if on {
         // This node's own owner unknown: every one is left out, so none is asked about.
         pins.into_iter().map(|(name, pin)| (name, pin, Err("not asked".to_string()))).collect()
+    } else {
+        return pins;
     };
+    if !on {
+        if !another_owner(&mine, &theirs) {
+            return theirs.into_iter().map(|(name, pin, _)| (name, pin)).collect();
+        }
+        start_same_owner(node);
+    }
     let (kept, mut left) = owned_alike(&mine, theirs);
     left.sort();
     note_left_out(&mine, &left);
     kept
+}
+
+/// Whether the sign-in service shows this node owned by a person or a team and another person or team owning one of
+/// the nodes it anchored: the plane has more than one owner, which the plane itself can't fake or hide (sc-10378).
+/// Nobody's and the organisation's machines never start it: one person with a server nobody owns stays as before.
+fn another_owner(mine: &Owner, theirs: &[(String, crate::pq::Pin, Owner)]) -> bool {
+    let someone = |o: &Owner| match o {
+        Ok(Some(o)) if o.starts_with("p_") || o.starts_with("team:") => Some(o.clone()),
+        _ => None,
+    };
+    let Some(m) = someone(mine) else { return false };
+    theirs.iter().any(|(_, _, o)| someone(o).is_some_and(|t| t != m))
+}
+
+fn same_owner_file(node: &Node) -> std::path::PathBuf {
+    crate::sync::state_dir(node).join("same-owner")
+}
+
+/// Same-owner sealing from now on (one-way, sc-10378), recorded in the state folder: only `same_owner: false` in
+/// node.yaml turns it off again.
+fn start_same_owner(node: &Node) {
+    let path = same_owner_file(node);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let now = jiff::Timestamp::now().as_millisecond();
+    let staged = path.with_extension("new");
+    match std::fs::write(&staged, format!("{now}\n")).and_then(|_| std::fs::rename(&staged, &path)) {
+        Ok(()) => tracing::info!(
+            "the sign-in service shows machines with another owner: summaries and session names go only to machines \
+             with this one's owner from now on ({} records it)",
+            path.display()
+        ),
+        Err(e) => tracing::warn!("saving {}: {e}", path.display()),
+    }
+}
+
+/// Says once, at start, that node.yaml keeps same-owner sealing off although this node had turned it on.
+pub(crate) fn note_same_owner_off(node: &Node) {
+    if node.same_owner == Some(false) && since_at(&same_owner_file(node)).is_some() {
+        tracing::warn!(
+            "summaries: {{same_owner: false}} in node.yaml: summaries and session names go to every anchored machine, \
+             whoever owns it, although this machine has seen machines with another owner"
+        );
+    }
 }
 
 /// [`crate::openbao::owner_of`] for sealing, with a failure remembered for a minute: summaries, session reports and
@@ -626,8 +682,111 @@ mod tests {
         std::fs::write(&path, pins.to_string()).unwrap();
         let names = |v: Pins| v.into_iter().map(|(n, _)| n).collect::<Vec<_>>();
         assert_eq!(names(same_owner(&node).await), ["desk"], "off: every anchored node");
-        std::sync::Arc::get_mut(&mut node).unwrap().same_owner = true;
+        std::sync::Arc::get_mut(&mut node).unwrap().same_owner = Some(true);
         assert!(same_owner(&node).await.is_empty(), "on, with this node's owner unknown: none");
+    }
+
+    /// A stand-in sign-in service naming each node's owner from `owners` (by node name, `-` for nobody); any other
+    /// isn't confirmed.
+    async fn owners_service(owners: &'static [(&'static str, &'static str)]) -> String {
+        use axum::extract::Form;
+        let router = axum::Router::new().route(
+            "/workload/owner",
+            axum::routing::post(move |Form(f): Form<HashMap<String, String>>| async move {
+                use base64::Engine;
+                let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&f["request"]).unwrap();
+                let req: Value = serde_json::from_slice(&raw).unwrap();
+                // A node not listed has no confirmed owner; "-" is confirmed as nobody's.
+                let owner = owners.iter().find(|(n, _)| req["aud"] == *n).map(|(_, o)| *o);
+                let named = owner.filter(|o| *o != "-");
+                axum::Json(json!({"node": req["aud"], "pinned": owner.is_some(), "owner": named, "ownerAt": 1}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        addr
+    }
+
+    /// A node named `name`, asking `issuer` for owners, with `same_owner` as node.yaml sets it and two anchored nodes.
+    fn owned_node(dir: &std::path::Path, name: &str, issuer: &str, same: Option<bool>) -> std::sync::Arc<Node> {
+        let mut node = crate::Node::for_test(dir);
+        let n = std::sync::Arc::get_mut(&mut node).unwrap();
+        n.name = name.to_string();
+        n.same_owner = same;
+        n.workload_identity = Some(crate::config::IdentityConfig { issuer: issuer.to_string() });
+        let now = jiff::Timestamp::now().as_second();
+        let pin = |pq: &str| {
+            json!({"x25519": "age1x", "pq": pq, "pq_seen": now,
+                "anchored": {"checked": now, "binding_at": now, "issuer": "https://sign-in.test", "key": "k"}})
+        };
+        let suffix = name.trim_start_matches("so");
+        let pins = json!({format!("mine{suffix}"): pin("age1pq1a"), format!("hers{suffix}"): pin("age1pq1b")});
+        let path = crate::sync::state_dir(&node).join("known-keys.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, pins.to_string()).unwrap();
+        node
+    }
+
+    fn names(v: Pins) -> Vec<String> {
+        let mut n: Vec<String> = v.into_iter().map(|(n, _)| n).collect();
+        n.sort();
+        n
+    }
+
+    /// Unset in node.yaml (sc-10378): every anchored node reads while the sign-in service shows one owner; the first time
+    /// it shows another, same-owner sealing starts, for good, recorded in the state folder.
+    #[tokio::test]
+    async fn same_owner_sealing_starts_by_itself_once_there_is_another_owner() {
+        crate::test_watchdog::watch();
+        let one = owners_service(&[("so1", "p_n"), ("mine1", "p_n"), ("hers1", "p_n")]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let node = owned_node(dir.path(), "so1", &one, None);
+        assert_eq!(names(same_owner(&node).await), ["hers1", "mine1"]);
+        assert!(!same_owner_file(&node).exists());
+
+        let two = owners_service(&[("so2", "p_n"), ("mine2", "p_n"), ("hers2", "p_m")]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let node = owned_node(dir.path(), "so2", &two, None);
+        assert_eq!(names(same_owner(&node).await), ["mine2"]);
+        assert!(same_owner_file(&node).exists(), "recorded");
+        // Owners unknown from now on (another sign-in service): still on, so this node seals to itself alone.
+        let dir2 = dir.path().to_path_buf();
+        let mut node = crate::Node::for_test(&dir2);
+        let n = std::sync::Arc::get_mut(&mut node).unwrap();
+        n.name = "so2b".into();
+        n.workload_identity = Some(crate::config::IdentityConfig { issuer: owners_service(&[]).await });
+        assert!(same_owner_file(&node).exists());
+        assert!(same_owner(&node).await.is_empty());
+    }
+
+    /// `same_owner: false` keeps every anchored node a reader, whatever owners the sign-in service shows; unknown owners
+    /// alone never turn it on.
+    #[tokio::test]
+    async fn only_node_yaml_turns_same_owner_sealing_off() {
+        crate::test_watchdog::watch();
+        let two = owners_service(&[("so3", "p_n"), ("mine3", "p_n"), ("hers3", "p_m")]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let node = owned_node(dir.path(), "so3", &two, Some(false));
+        std::fs::write(same_owner_file(&node), "1\n").unwrap();
+        assert_eq!(names(same_owner(&node).await), ["hers3", "mine3"]);
+
+        // One person with a machine nobody owns and one the organisation owns: never started.
+        let one = owners_service(&[("so5", "p_n"), ("mine5", "tenant"), ("hers5", "-")]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let node = owned_node(dir.path(), "so5", &one, None);
+        assert_eq!(names(same_owner(&node).await), ["hers5", "mine5"]);
+        assert!(!same_owner_file(&node).exists());
+        // A team's machine beside a person's does start it.
+        let team = owners_service(&[("so6", "p_n"), ("mine6", "p_n"), ("hers6", "team:ops")]).await;
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(names(same_owner(&owned_node(dir.path(), "so6", &team, None)).await), ["mine6"]);
+
+        let unknown = owners_service(&[]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let node = owned_node(dir.path(), "so4", &unknown, None);
+        assert_eq!(names(same_owner(&node).await), ["hers4", "mine4"]);
+        assert!(!same_owner_file(&node).exists());
     }
 
     fn rec() -> SummaryRecord {

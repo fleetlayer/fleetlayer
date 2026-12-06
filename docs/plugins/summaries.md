@@ -33,24 +33,33 @@ signed by the node it names, with the key that node's anchor names, and only for
 node, session and hour), so the control plane can't move it. On a fleet without a sign-in service, each node
 reads only its own sealed summaries.
 
-**Only the same owner's machines,** with this in node.yaml:
+**Only the same owner's machines,** once there are several. A node seals its summaries and session names only to the
+anchored nodes with its own owner (the same person, the same team, the whole organisation, or nobody: the admins'), and
+believes them only from those, so a member's summaries never reach another member's machine or the admins' machines (the
+admins' devices still follow the plane's `adminDevices`, below). It takes each owner only from the sign-in service, as
+an admin confirmed it there with their passkey, never from the control plane, and asks again every 15 minutes, so a
+machine handed to someone else stops reading within 15 minutes (within the hour while the sign-in service can't be
+reached). A node whose owner isn't confirmed, or can't be checked for over an hour, is left out (and the node logs
+which, and why, asking again a minute later); while its own owner isn't known, a node seals only to itself.
+
+It starts by itself, the first time the sign-in service shows this node owned by a person or a team and a different
+person or team owning one of the nodes it anchored (machines nobody or the whole organisation owns never start it), and
+stays on from then (`same-owner` in its state folder records when): a plane with one person, or whose owners aren't
+recorded, changes nothing, and the control plane can't turn it off by saying anything. node.yaml can decide instead:
 
 ```yaml
 summaries:
-  same_owner: true
+  same_owner: true   # always, from the start
+  # same_owner: false  # never: every anchored node reads, whoever owns it (the node warns at start if it had started)
 ```
 
-The node then seals its summaries and session names only to the anchored nodes with its own owner (the same person, the
-same team, the whole organisation, or nobody: the admins'), and believes them only from those, so on a plane with
-several people a member's summaries never reach another member's machine or the admins' machines (the admins' devices
-still follow the plane's `adminDevices`, below). It takes each owner only from the sign-in service, as an admin
-confirmed it there with their passkey, never from the control plane, and asks again every 15 minutes, so a machine
-handed to someone else stops reading within 15 minutes (within the hour while the sign-in service can't be reached). A
-node whose owner isn't confirmed, or can't be checked for over an hour, is left out (and the node logs which, and why,
-asking again a minute later); while its own owner isn't known, a node seals only to itself. Owners are recorded when an
-admin confirms a node's key, so nodes confirmed before that have none: before turning this on, check each node with
+Owners are recorded when an admin confirms a node's key, so nodes confirmed before that have none: check each node with
 `fleetlayer identity status` (it shows `owner`, or `ownerError`), and confirm again any without one (`fleetlayer
-identity enrol` on it, then `/workload/confirm`). Turn it on for every node of a plane with several people.
+identity enrol` on it, then `/workload/confirm`), or it's left out once its neighbours start. A machine whose owner
+isn't confirmed neither starts it nor is left out while it's off, so on a shared plane confirm every machine's owner
+before the second person's machines join. Once it's on, nobody's machines (the admins') count as another owner than a
+person's: give your own machines to you. The `same-owner` file belongs to the node's own Unix user, so deleting it turns
+it off again, as `same_owner: false` does.
 
 **The plane's admin devices** are readers too, on the admins' machines only: every machine while one person signs
 in, then a machine an admin, the tenant or nobody owns. A member's machine and a team's never seal to the admins'

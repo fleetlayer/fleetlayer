@@ -482,7 +482,7 @@ requests among the admins.
 
 Sealed summaries follow the same owners, as an admin confirmed them at the [sign-in service](plugins/signin.md): the
 admins' devices read the summaries of the admins' machines, a person's own devices read those of her machines, and with
-`summaries: {same_owner: true}` a machine seals only to other machines with its owner
+once the sign-in service shows machines of two people or teams a machine seals only to other machines with its owner
 ([summaries](plugins/summaries.md#sealed-summaries)).
 
 Whoever it goes to sees it (`GET /v1/approvals`, the app, their phone's push) and decides it, with their device, approve

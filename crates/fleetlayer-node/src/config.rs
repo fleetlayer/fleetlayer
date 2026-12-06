@@ -177,10 +177,11 @@ pub struct SummariesConfig {
     #[serde(default)]
     pub sealed: bool,
     /// Seal summaries and session names only to the anchored nodes whose owner, as an admin confirmed it at the sign-in
-    /// service, is this node's own (sc-10322). Off, every anchored node reads them, as before. Turn it on once every
-    /// node's owner is recorded there (`fleetlayer identity status` shows it).
+    /// service, is this node's own (sc-10322). Unset: from the first time the sign-in service shows this node's owner
+    /// and another one among the nodes it anchored, for good (sc-10378). `true`: always. `false`: never, to every
+    /// anchored node whoever owns it.
     #[serde(default)]
-    pub same_owner: bool,
+    pub same_owner: Option<bool>,
 }
 
 /// One of the person's own instruction files, granted on this node (`own_instructions:`).
@@ -503,8 +504,10 @@ mod tests {
         let c: NodeConfig = yaml_serde::from_str("name: laptop\nsummaries: { sealed: true }\n").unwrap();
         assert!(c.summaries.sealed);
         assert!(yaml_serde::from_str::<NodeConfig>("name: laptop\nsummaries: { seal: true }\n").is_err());
-        assert!(!c.summaries.same_owner, "every anchored node reads them unless the person turns this on");
+        assert_eq!(c.summaries.same_owner, None, "decided by the owners the sign-in service shows");
         let c: NodeConfig = yaml_serde::from_str("name: laptop\nsummaries: { same_owner: true }\n").unwrap();
-        assert!(c.summaries.same_owner);
+        assert_eq!(c.summaries.same_owner, Some(true));
+        let c: NodeConfig = yaml_serde::from_str("name: laptop\nsummaries: { same_owner: false }\n").unwrap();
+        assert_eq!(c.summaries.same_owner, Some(false));
     }
 }

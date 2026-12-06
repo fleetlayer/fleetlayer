@@ -3692,9 +3692,11 @@ docs. Rough edges still open are stories on the Fleetlayer board.
 - **How it was solved (sc-10322):** the sign-in service records each node's owner when an admin confirms its key with
   their passkey; a node asks it, with a signed request, for its own owner and each anchored node's, and seals only to
   the nodes whose owner equals its own (nobody's, the admins', is equal only to nobody's). An owner it can't check
-  leaves that node out, never in. It's a node.yaml setting (`summaries: {same_owner: true}`), off by default.
-  Footgun: nodes confirmed before owners were recorded have none, so turning it on before every node is confirmed
-  again drops their readers; check with `fleetlayer identity status` first.
+  leaves that node out, never in. It starts by itself the first time the sign-in service shows two people's (or a
+  person's and a team's) machines, never for nobody's or the organisation's (a one-person plane with an unowned server
+  stays as before), and stays on (sc-10378: never on the plane's word, which could turn it off); `summaries:
+  {same_owner: false}` keeps it off. Footgun: nodes confirmed before owners were recorded have none, so turning it on
+  before every node is confirmed again drops their readers; check with `fleetlayer identity status` first.
 - **Where it lives now:** `crates/fleetlayer-node/src/sealed.rs` (`same_owner`), `crates/fleetlayer-node/src/openbao.rs`
   (`owner_of`), docs/plugins/summaries.md (who can read them). The guide: upgrading a shared plane to per-owner sealing.
 
