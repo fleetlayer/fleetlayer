@@ -261,4 +261,55 @@ final class ChatTests: XCTestCase {
         XCTAssertFalse(element(app, containing: "Reconnecting").exists)
         stillThere(app, "after it moved")
     }
+
+    /// Which of the draft's lines holds `mark`, counted from 1 (0: none).
+    private func line(of mark: String, in app: XCUIApplication) -> Int {
+        let text = composer(app).value as? String ?? ""
+        return (text.components(separatedBy: "\n").firstIndex { $0.contains(mark) } ?? -1) + 1
+    }
+
+    /// 11. A draft longer than the box: it stops growing at six lines and scrolls, the caret's line stays in sight when
+    /// it moves to the top, and the box scrolls both ways under a finger while it's being edited (sc-10160).
+    func test11ALongDraftScrolls() {
+        let app = launch()
+        spot(app).tap()
+        sleep(1)
+        let lines = (1...12).map { "Line \($0) of a long draft" }
+        app.typeText(lines.joined(separator: "\n"))
+        sleep(1)
+        let box = composer(app)
+        let tall = box.frame.height
+        shot("11-typed")
+        XCTAssertTrue((box.value as? String ?? "").contains("Line 12"), "the whole draft, not \"\(typed(app).prefix(200))\"")
+        app.typeText("\nLine 13 of a long draft")
+        sleep(1)
+        XCTAssertEqual(composer(app).frame.height, tall, accuracy: 1, "six lines at most: it scrolls rather than grows")
+
+        // The caret to the very top: what's typed goes there, and the box shows it.
+        app.typeKey(.upArrow, modifierFlags: .command)
+        app.typeText("TOP")
+        sleep(1)
+        shot("11-caret-top")
+        XCTAssertEqual(line(of: "TOP", in: app), 1, "typed at the top, in \"\((composer(app).value as? String ?? "").prefix(120))\"")
+
+        // Scrolled to the end by a finger, a tap near the box's bottom edits one of the last lines…
+        for _ in 0..<2 { composer(app).swipeUp(velocity: .slow) }
+        sleep(1)
+        composer(app).coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.85)).tap()
+        sleep(1)
+        app.typeText("END")
+        sleep(1)
+        shot("11-scrolled-down")
+        XCTAssertGreaterThanOrEqual(line(of: "END", in: app), 10, "the box scrolled down under the finger")
+
+        // …and scrolled back to the start, a tap near its top edits one of the first.
+        for _ in 0..<2 { composer(app).swipeDown(velocity: .slow) }
+        sleep(1)
+        composer(app).coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.15)).tap()
+        sleep(1)
+        app.typeText("BACK")
+        sleep(1)
+        shot("11-scrolled-up")
+        XCTAssertLessThanOrEqual(line(of: "BACK", in: app), 3, "the box scrolled back up under the finger")
+    }
 }
