@@ -77,6 +77,7 @@ kinds:
     ttl: 24h
     max_per_holder: 5
     events: leases              # lease.started and lease.ended go to this channel
+    applier: ["-@mail-box"]     # the service that applies its leases (below); `*` matches any characters
     payload:
       required: [account, query]
       fields:                   # each field's value must match its pattern
@@ -127,7 +128,7 @@ socket may release any): another session's `release` is refused, naming whose it
 
 `acquire` prints the lease's ID on standard output once it's held, and the rest on standard error. Without `--wait`,
 it fails at once when every slot is taken, naming who holds them; with `--wait` it waits its turn, saying where it is
-in line. Other options: `--ttl 30m`, `--idle 1h`, `--payload '{"account":"work","query":"from:ci@example.com"}'`,
+in line. Other options: `--ttl 30m`, `--idle 1h`, `--payload '{"account":"<account>","query":"from:ci@example.com"}'`,
 `--pid <pid>`, and `--at <node>` for the authority (default `$FLEETLAYER_LEASES`, else the one `leases` tool this
 session may use).
 
@@ -262,7 +263,7 @@ A kind with `events: <channel>` publishes on that channel, with the kind as the 
 - `lease.started`: `body.lease` is the lease (`id`, `kind`, `payload`, `payloadKey`, `holder`, `reason`, `startedAt`,
   `expiresAt`...), and `body.firstOfKey` is true when no other held lease has the same payload: create the filter.
 - `lease.ended`: `body.lease` adds `endedAt`, `why` (`released`, `expired`, `idle`, `session_gone`, `node_gone`,
-  `process_gone`, `cancelled`, `kind_removed`) and `by`, and `body.lastOfKey` is true when no held lease has the same
+  `process_gone`, `cancelled`, `kind_removed`, `not_applied`) and `by`, and `body.lastOfKey` is true when no held lease has the same
   payload any more: remove the filter. Only leases that started have an ended event.
 
 Events are kept in the plugin's state file (its outbox) with the change that made them, and sent in order until the
@@ -274,6 +275,23 @@ random per state file, so a state file started afresh never repeats a key), so a
 was down catches up with `fleetlayer lease list --json --all`: the held leases, and every lease that ended in the
 last day. The plugin publishes as `plugin:leases@<node>`, which needs `publish` on the channel. Events go to whoever
 subscribes to the channel, and to its fallback session when nobody does.
+
+### The service that applies a kind's leases
+
+A claim only means something if its service can act on it: a mail filter on an account the service doesn't sign in to
+would go held and do nothing. Name the service in the kind's `applier:` (`<tab>@<node>` patterns; a script on a
+machine is `-@<node>`), and it gets two commands:
+
+- **`fleetlayer lease values <kind> <field> <value>...`** says which values it takes for a payload field (the
+  accounts it can filter). From then on a request naming another is refused at once, before anyone is asked to approve
+  it, with the values it takes. `fleetlayer lease list --kind <kind>` shows them, so look there before you ask. Say
+  it again when the list changes, such as at the service's start; with none given, the kind takes nothing until it
+  does.
+- **`fleetlayer lease applied <id>`** after it acted on a held lease (`lease show` gives `appliedAt`), or
+  **`fleetlayer lease applied <id> --failed "<why>"`** when it couldn't: the lease ends (`why` is `not_applied`, the
+  reason in `detail`), and its holder is told. A lease never sits held with nothing behind it.
+
+A kind with no `applier:` takes any value its patterns allow, as before.
 
 ## Access control
 

@@ -4,7 +4,8 @@
 //! progress notifications. The connection closing ends what it kept (a wait, a hold).
 //!
 //! Tools: `acquire {kind, reason, payload?, wait?, ttl?, idle?, tie?, pid?, requestKey?}`, `release {id}`, `list {kind?, all?}`,
-//! `show {id}`, `check {id, fence}`, `wait {id}`, `hold {id}` and `kind {kind, down, reason?}`.
+//! `show {id}`, `check {id, fence}`, `wait {id}`, `hold {id}`, `kind {kind, down, reason?}`, and for a kind's applier
+//! `values {kind, field, values}` and `applied {id, ok, reason?}`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -109,6 +110,26 @@ fn tools() -> Value {
                 "down": {"type": "boolean", "description": "true: down; false: up."},
                 "reason": {"type": "string", "description": "Why, in one line (for down)."}
             }, "required": ["kind", "down"]}
+        },
+        {
+            "name": "values",
+            "description": "For the service that applies a kind's leases (its `applier:`): the values it takes for one \
+                payload field. From then on a request naming another is refused before anyone is asked to approve it.",
+            "inputSchema": {"type": "object", "properties": {
+                "kind": {"type": "string"},
+                "field": {"type": "string"},
+                "values": {"type": "array", "items": {"type": "string"}}
+            }, "required": ["kind", "field", "values"]}
+        },
+        {
+            "name": "applied",
+            "description": "For the service that applies a kind's leases: whether it applied a held lease. ok false ends \
+                the lease with the reason, and its holder is told.",
+            "inputSchema": {"type": "object", "properties": {
+                "id": {"type": "integer"},
+                "ok": {"type": "boolean"},
+                "reason": {"type": "string", "description": "Why it couldn't be applied, in one line."}
+            }, "required": ["id", "ok"]}
         }
     ]})
 }

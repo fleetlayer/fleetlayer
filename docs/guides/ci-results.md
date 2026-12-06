@@ -290,9 +290,12 @@ While an agent is fixing CI, a lease can keep the failure emails out of your inb
 approve that filter once, and the service that owns your filters creates it when the lease starts and removes it when
 the lease ends:
 
+The account is one the filter service takes (`fleetlayer lease list --kind gmail-filter` shows them; any other is
+refused):
+
 ```sh
 fleetlayer lease acquire gmail-filter --reason "Fixing the build and watching CI myself" \
-  --payload '{"account":"work","query":"from:notifications@github.com"}'
+  --payload '{"account":"<account>","query":"from:notifications@github.com"}'
 ```
 
 A triage agent reads strangers' email, so give it its own Unix user and limit whom it may message:

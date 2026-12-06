@@ -113,13 +113,19 @@ Some kinds take a payload and need approval once per payload (a mail filter on a
 
 ```sh
 fleetlayer lease acquire gmail-filter --reason "I'm fixing the build and watching CI myself" \
-  --payload '{"account":"work","query":"from:notifications@github.com subject:(\"Run failed\")"}'
+  --payload '{"account":"<account>","query":"from:notifications@github.com subject:(\"Run failed\")"}'
 ```
 
-It returns at once with the lease's ID while the person decides (`--wait` to wait here, or `fleetlayer lease wait
+Use an account the kind's service takes: `fleetlayer lease list --kind gmail-filter` shows them, and any other is
+refused. It returns at once with the lease's ID while the person decides (`--wait` to wait here, or `fleetlayer lease wait
 <id>` later), and you get a message when it starts. A payload the person approved before starts at once, for any
 session. The service that owns the claim acts on it when it starts and undoes it when it ends; you just release it
-when you're done.
+when you're done. If it can't act on it, the lease ends and you're told why.
+
+If you run the service that applies a kind's leases (you're named in its `applier:`), say which values you take
+(`fleetlayer lease values <kind> <field> <value>...`, again when they change), and report each held lease:
+`fleetlayer lease applied <id>`, or `fleetlayer lease applied <id> --failed "<why>"`, which ends it and tells its
+holder.
 
 ## Other commands
 

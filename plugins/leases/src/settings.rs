@@ -20,6 +20,8 @@
 //!     ttl: 24h
 //!     max_per_holder: 5
 //!     events: leases          # start and end events go to this channel
+//!     applier: ["-@mail-box"]  # who applies it: may say which values it takes (`lease values`) and report each
+//!                             # lease's outcome (`lease applied`); `*` matches any characters
 //!     payload:
 //!       required: [account, query]
 //!       fields:
@@ -126,6 +128,8 @@ struct RawKind {
     idle_after: Option<String>,
     signals: Option<String>,
     start_down: Option<String>,
+    #[serde(default)]
+    applier: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -215,6 +219,9 @@ pub struct Kind {
     /// Marked down with this reason when the authority first sees the kind (a box that has no server yet). After
     /// that the stored up or down state wins, so a reload never undoes a `kind up`.
     pub start_down: Option<String>,
+    /// Who applies its leases (`<tab>@<node>` patterns): the service that acts on them (a mail filter's runner). Only
+    /// it may say which payload values it takes and report whether a lease was applied.
+    pub applier: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -472,6 +479,12 @@ fn kind(name: &str, raw: RawKind) -> Result<Kind, String> {
     if admit.is_some() && raw.slots.is_none() {
         return Err("admit decides when a slot may start, so it needs slots".into());
     }
+    if let Some(a) = raw.applier.iter().find(|a| !a.contains('@') || a.chars().any(char::is_control)) {
+        return Err(format!("applier: a `<tab>@<node>` pattern, not '{a}'"));
+    }
+    if !raw.applier.is_empty() && payload.is_none() {
+        return Err("applier: only a kind that takes a payload has anything to apply".into());
+    }
     Ok(Kind {
         name: name.to_string(),
         description: raw.description,
@@ -492,10 +505,16 @@ fn kind(name: &str, raw: RawKind) -> Result<Kind, String> {
         idle_after,
         signals,
         start_down: raw.start_down.map(|r| r.trim().to_string()).filter(|r| !r.is_empty()),
+        applier: raw.applier,
     })
 }
 
 impl Kind {
+    /// Whether `caller` applies this kind's leases.
+    pub fn applied_by(&self, caller: &str) -> bool {
+        self.applier.iter().any(|p| glob(p, caller))
+    }
+
     /// What a lease's slots are counted against: the value of its `per` field, or None for the whole kind.
     pub fn group_of(&self, payload: Option<&serde_json::Value>) -> Option<String> {
         let per = self.per.as_ref()?;

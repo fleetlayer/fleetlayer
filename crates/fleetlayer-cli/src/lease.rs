@@ -52,7 +52,7 @@ pub enum LeaseCommand {
         /// What it's for, in one line: shown to whoever waits behind you, and to the person when it needs approval.
         #[arg(long)]
         reason: String,
-        /// What exactly is claimed, as a JSON object, for kinds that take one: `{"account":"work","query":"from:x"}`.
+        /// What exactly is claimed, as a JSON object, for kinds that take one (`lease list` shows the values each kind's service takes): `{"account":"<account>","query":"from:x"}`.
         #[arg(long)]
         payload: Option<String>,
         /// Wait in line (and for approval) until it's held, instead of failing when every slot is taken.
@@ -164,6 +164,28 @@ pub enum LeaseCommand {
         /// The command and its arguments, after `--`.
         #[arg(last = true, required = true)]
         command: Vec<String>,
+    },
+    /// For the service that applies a kind's leases (the kind's `applier:`): the values it takes for one payload
+    /// field, such as the mail accounts it can filter: `fleetlayer lease values gmail-filter account personal work`.
+    /// A request naming another is refused from then on, before anyone is asked to approve it. Say it again whenever
+    /// the list changes.
+    Values {
+        kind: String,
+        field: String,
+        /// Every value it takes (none: it takes nothing now).
+        values: Vec<String>,
+        #[command(flatten)]
+        at: At,
+    },
+    /// For the service that applies a kind's leases: whether it applied a held lease. `--failed "<why>"` ends the
+    /// lease with that reason, and its holder is told; without it, the lease is marked applied.
+    Applied {
+        id: u64,
+        /// It couldn't be applied: why, in one line.
+        #[arg(long, value_name = "WHY")]
+        failed: Option<String>,
+        #[command(flatten)]
+        at: At,
     },
     /// Keep a process-tied lease while the process lives (started by `acquire` in the background).
     #[command(hide = true)]
@@ -297,6 +319,32 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
                 print!("{}", list_text(&v));
+            }
+            Ok(())
+        }
+        LeaseCommand::Values { kind, field, values, at } => {
+            let target = target(socket, &at).await?;
+            let v =
+                call(socket, &target, "values", json!({"kind": kind, "field": field, "values": values}), false).await?;
+            if as_json {
+                println!("{v}");
+            } else {
+                let takes: Vec<&str> = v["values"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                let takes = if takes.is_empty() { "nothing".to_string() } else { takes.join(", ") };
+                eprintln!("{kind} leases now take {field}: {takes}.");
+            }
+            Ok(())
+        }
+        LeaseCommand::Applied { id, failed, at } => {
+            let target = target(socket, &at).await?;
+            let args = json!({"id": id, "ok": failed.is_none(), "reason": failed});
+            let v = call(socket, &target, "applied", args, false).await?;
+            if as_json {
+                println!("{v}");
+            } else if failed.is_some() {
+                eprintln!("Lease #{id} ended: it couldn't be applied. Its holder is told.");
+            } else {
+                eprintln!("Lease #{id} is marked applied.");
             }
             Ok(())
         }
@@ -1078,6 +1126,12 @@ fn list_text(v: &Value) -> String {
                 d["by"].as_str().unwrap_or("?"),
                 d["reason"].as_str().unwrap_or("")
             );
+        }
+        // What its service takes, per payload field.
+        for (field, values) in k["accepts"].as_object().into_iter().flatten() {
+            let values: Vec<&str> = values.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let values = if values.is_empty() { "nothing at the moment".to_string() } else { values.join(", ") };
+            let _ = writeln!(o, "  {field}: {values}");
         }
         // A kind that admits by headroom: whether its machine has room now, and why not.
         if let Some(a) = k.get("admit").filter(|a| a.is_object()) {

@@ -136,6 +136,9 @@ pub struct Lease {
     /// Asked for a priority place in line: it waits ahead of everyone who didn't.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub priority: bool,
+    /// When the kind's applier reported it applied (`lease applied`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_at: Option<Timestamp>,
     /// Live connections keeping it: a `--wait` caller, a keeper. Not saved: none survive a restart.
     #[serde(skip)]
     pub attached: u32,
@@ -166,6 +169,19 @@ pub struct Lease {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fence: Option<u64>,
 }
+
+/// The values a kind's applier takes for one payload field (`lease values`), with who said so and when.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Accepted {
+    pub values: Vec<String>,
+    pub by: String,
+    pub at: Timestamp,
+}
+
+/// The most values an applier may name for one field, and the longest each may be.
+pub const MAX_ACCEPTED: usize = 50;
+const MAX_ACCEPTED_LEN: usize = 100;
 
 /// A kind someone has marked down (`fleetlayer lease kind down`): it starts nothing until it's up again.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -201,6 +217,8 @@ pub enum EndReason {
     NotApproved,
     Cancelled,
     KindRemoved,
+    /// The service that applies the kind's leases reported that it couldn't apply this one.
+    NotApplied,
 }
 
 impl EndReason {
@@ -216,6 +234,7 @@ impl EndReason {
             EndReason::NotApproved => "nobody approved it within a day",
             EndReason::Cancelled => "its caller stopped waiting",
             EndReason::KindRemoved => "its kind was removed from the settings",
+            EndReason::NotApplied => "the service that applies it couldn't",
         }
     }
 }
@@ -301,6 +320,10 @@ pub struct State {
     /// The last fencing number given ([`Lease::fence`]).
     #[serde(default)]
     pub last_fence: u64,
+    /// Per kind, per payload field: the values its applier takes. A request naming another is refused before anyone
+    /// is asked to approve it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub accepts: BTreeMap<String, BTreeMap<String, Accepted>>,
 }
 
 /// What a caller asks for.
@@ -608,6 +631,19 @@ impl Engine {
             )));
         }
         let payload = kind.check_payload(req.payload.as_ref()).map_err(invalid)?;
+        if let (Some(p), Some(fields)) = (payload.as_ref(), self.state.accepts.get(&kind.name)) {
+            for (field, a) in fields {
+                let Some(v) = p.get(field).and_then(Value::as_str) else { continue };
+                if !a.values.iter().any(|x| x == v) {
+                    let takes =
+                        if a.values.is_empty() { "none at the moment".to_string() } else { a.values.join(", ") };
+                    return Err(invalid(format!(
+                        "{} can't apply {field} '{v}': it takes {takes} (`fleetlayer lease list --kind {}` shows them)",
+                        kind.name, kind.name
+                    )));
+                }
+            }
+        }
         let key = payload.as_ref().map(payload_key);
         let ttl = match req.ttl {
             Some(t) if t > kind.max_ttl => {
@@ -737,6 +773,7 @@ impl Engine {
             events: None,
             pool: req.pool.clone(),
             fence: None,
+            applied_at: None,
         };
         self.state.leases.insert(id, lease);
         let mut changes = self.promote(settings, now);
@@ -1114,6 +1151,83 @@ impl Engine {
         l.expires_at = Some(now + SignedDuration::from_secs(l.ttl_secs));
         l.events = kind.events.clone();
         Change::Started { lease: l.clone(), first_of_key, in_call: false }
+    }
+
+    /// The kind's applier says which values it takes for a payload field: a request naming another is refused from
+    /// now on. True if that changed anything.
+    pub fn accept(
+        &mut self,
+        settings: &Settings,
+        caller: &str,
+        (kind, field): (&str, &str),
+        values: Vec<String>,
+        now: Timestamp,
+    ) -> Result<bool, String> {
+        let k = settings.kinds.get(kind).ok_or_else(|| format!("no kind of lease is called '{kind}'"))?;
+        if !k.applied_by(caller) {
+            return Err(format!("{caller} doesn't apply {kind} leases (the kind's `applier:` in the leases settings)"));
+        }
+        let rule = k.payload.as_ref().ok_or_else(|| format!("{kind} takes no payload"))?;
+        let Some(re) = rule.fields.get(field) else {
+            return Err(format!("{kind}'s payload has no field '{field}' with a pattern"));
+        };
+        if values.len() > MAX_ACCEPTED {
+            return Err(format!("at most {MAX_ACCEPTED} values"));
+        }
+        let mut values = values;
+        for v in &values {
+            if v.is_empty() || v.chars().count() > MAX_ACCEPTED_LEN || !re.is_match(v) {
+                return Err(format!("'{v}' isn't a value {kind}'s {field} may take (it must match {})", re.as_str()));
+            }
+        }
+        values.sort();
+        values.dedup();
+        let fields = self.state.accepts.entry(kind.to_string()).or_default();
+        if fields.get(field).is_some_and(|a| a.values == values && a.by == caller) {
+            return Ok(false);
+        }
+        fields.insert(field.to_string(), Accepted { values, by: caller.to_string(), at: now });
+        Ok(true)
+    }
+
+    /// The kind's applier reports whether it applied a held lease: one it couldn't ends, with its reason, and its
+    /// holder is told; one it did is marked applied.
+    pub fn applied(
+        &mut self,
+        settings: &Settings,
+        caller: &str,
+        id: u64,
+        failure: Option<&str>,
+        now: Timestamp,
+    ) -> Result<Vec<Change>, String> {
+        let l = self.state.leases.get(&id).ok_or_else(|| match self.ended(id) {
+            Some(e) => format!("lease #{id} has ended ({})", e.why.words()),
+            None => format!("no lease #{id}"),
+        })?;
+        if !settings.kinds.get(&l.kind).is_some_and(|k| k.applied_by(caller)) {
+            return Err(format!("{caller} doesn't apply {} leases (the kind's `applier:`)", l.kind));
+        }
+        if l.phase != Phase::Held {
+            return Err(format!("lease #{id} isn't held yet: there's nothing to apply"));
+        }
+        match failure {
+            None => {
+                if let Some(l) = self.state.leases.get_mut(&id) {
+                    l.applied_at.get_or_insert(now);
+                }
+                Ok(vec![])
+            }
+            Some(why) => {
+                let why: String = why.trim().chars().filter(|c| !c.is_control()).take(300).collect();
+                if why.chars().count() < 4 {
+                    return Err("say why it couldn't be applied, in one line".into());
+                }
+                let mut changes: Vec<Change> =
+                    self.end(id, EndReason::NotApplied, Some(why), Some(caller.to_string()), now).into_iter().collect();
+                changes.extend(self.promote(settings, now));
+                Ok(changes)
+            }
+        }
     }
 
     fn end(

@@ -1120,6 +1120,43 @@ impl Authority {
                 }
                 if req.op == "hold" { self.hold(id, closed).await } else { self.wait_for(id, progress, closed).await }
             }
+            // The kind's applier: the values it takes for a payload field, and whether it applied a lease.
+            "values" => {
+                let caller = req.caller.clone().ok_or("values needs a caller")?;
+                let kind = req.args["kind"].as_str().ok_or("give the kind")?;
+                let field = req.args["field"].as_str().ok_or("give the payload field")?;
+                let values: Vec<String> = req.args["values"]
+                    .as_array()
+                    .ok_or("give the values, a list")?
+                    .iter()
+                    .map(|v| v.as_str().map(str::to_string).ok_or("each value is a string"))
+                    .collect::<Result<_, _>>()?;
+                let settings = self.settings.lock().await.clone();
+                let mut engine = self.engine.lock().await;
+                let changed = engine.accept(&settings, &caller, (kind, field), values, Timestamp::now())?;
+                if changed {
+                    tracing::info!(kind, field, by = %caller, "values taken: {:?}", engine.state.accepts[kind][field].values);
+                    self.changed(&mut engine, vec![]).await;
+                }
+                Ok(
+                    json!({"kind": kind, "field": field, "values": engine.state.accepts[kind][field].values, "changed": changed}),
+                )
+            }
+            "applied" => {
+                let caller = req.caller.clone().ok_or("applied needs a caller")?;
+                let id = id()?;
+                let failure = match (req.args["ok"].as_bool(), req.args["reason"].as_str()) {
+                    (Some(true), _) => None,
+                    (Some(false), Some(r)) => Some(r),
+                    (Some(false), None) => return Err("say why it couldn't be applied (reason)".into()),
+                    (None, _) => return Err("say ok: true or false".into()),
+                };
+                let settings = self.settings.lock().await.clone();
+                let mut engine = self.engine.lock().await;
+                let changes = engine.applied(&settings, &caller, id, failure, Timestamp::now())?;
+                self.changed(&mut engine, changes).await;
+                Ok(json!({"id": id, "applied": failure.is_none()}))
+            }
             "kind" => {
                 let caller = req.caller.clone().ok_or("marking a kind down or up needs a caller")?;
                 let kind = req.args["kind"].as_str().ok_or("give the kind")?.to_string();
@@ -1587,6 +1624,9 @@ impl Authority {
                         "why": engine.no_room.get(&k.name),
                     })),
                     "down": engine.state.down.get(&k.name),
+                    // What its applier takes, per payload field: a request naming another is refused.
+                    "accepts": engine.state.accepts.get(&k.name)
+                        .map(|f| f.iter().map(|(field, a)| (field.clone(), json!(a.values))).collect::<serde_json::Map<_, _>>()),
                 })
             })
             .collect();

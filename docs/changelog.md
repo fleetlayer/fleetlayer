@@ -47,6 +47,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A claim lease its service can't apply is refused, or ends saying why** (sc-10264). A `gmail-filter` lease for an
+  account the filter service doesn't have was accepted, approved and sat held with no filter. A kind can now name its
+  `applier:`, which says which values it takes (`fleetlayer lease values`), so an acquire naming another is refused
+  at once with the ones it takes (`lease list` shows them), and reports each lease (`fleetlayer lease applied`, with
+  `--failed` ending it as `not_applied` and telling its holder). The skill's and guides' examples no longer name an
+  account.
 - **Select Text on the iPhone (sc-10159).** A long press on a message offers Copy (the whole message) and Select Text,
   which opens it in iOS's own text view: press and drag to select, handles, scrolling at the edge, iOS's Copy, Look Up
   and Translate. Android keeps selecting in place.

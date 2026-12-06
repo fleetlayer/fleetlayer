@@ -395,7 +395,7 @@
           "description": "For a pool: leave out this member (repeat for more), such as a build machine this caller can't use"
         },
         "payload": {
-          "description": "What exactly is claimed, as a JSON object, for kinds that take one: `{\"account\":\"work\",\"query\":\"from:x\"}`",
+          "description": "What exactly is claimed, as a JSON object, for kinds that take one (`lease list` shows the values each kind's service takes): `{\"account\":\"<account>\",\"query\":\"from:x\"}`",
           "type": "object"
         },
         "priority": {

@@ -2054,3 +2054,61 @@ async fn a_pool_of_more_than_five_members_takes_leases_and_or_stops_at_five() {
     let e = crate::serve::ask(&sock, "acquire", Some("b@laptop"), six, |_| {}).await.unwrap_err();
     assert!(e.to_string().contains("at most five kinds"), "{e}");
 }
+
+/// A claim its service can't apply is refused before anyone approves it, once the service has said what it takes; one
+/// the service couldn't apply ends saying why, never sits held with nothing behind it (sc-10264).
+#[test]
+fn a_claim_its_service_cant_apply_is_refused_or_ends_saying_why() {
+    let text = SETTINGS.replace("    events: leases\n", "    events: leases\n    applier: [\"-@mail-box\"]\n");
+    let s = settings::parse(&text).unwrap();
+    assert!(settings::parse(&SETTINGS.replace("    slots: 2\n", "    slots: 2\n    applier: [x]\n")).is_err());
+    let mut e = Engine::new(State::default(), t0());
+    let ask = |account: &str| Request {
+        kind: "gmail-filter".into(),
+        payload: Some(json!({"account": account, "query": "from:ci@example.com"})),
+        reason: "watching CI myself while I fix it".into(),
+        holder: "fixer@laptop".into(),
+        ..Default::default()
+    };
+    // Before the service says anything, any value its pattern allows is taken, as before.
+    let (before, _) = e.acquire(&s, ask("work"), t0()).unwrap();
+    // Only the applier may say what it takes, and only values the field's pattern allows.
+    let take = |e: &mut Engine, who: &str, v: &[&str]| {
+        e.accept(&s, who, ("gmail-filter", "account"), v.iter().map(|v| v.to_string()).collect(), t0())
+    };
+    assert!(take(&mut e, "fixer@laptop", &["work"]).unwrap_err().contains("doesn't apply gmail-filter"));
+    assert!(take(&mut e, "-@mail-box", &["Not Valid!"]).unwrap_err().contains("must match"));
+    assert!(e.accept(&s, "-@mail-box", ("gmail-filter", "label"), vec![], t0()).is_err(), "no such field");
+    assert!(take(&mut e, "-@mail-box", &["personal", "docspring", "personal"]).unwrap());
+    assert!(!take(&mut e, "-@mail-box", &["docspring", "personal"]).unwrap(), "the same again changes nothing");
+    match e.acquire(&s, ask("work"), t0()) {
+        Err(Refusal::Invalid(m)) => {
+            assert!(m.contains("can't apply account 'work': it takes docspring, personal"), "{m}")
+        }
+        other => panic!("{other:?}"),
+    }
+    let (id, _) = e.acquire(&s, ask("personal"), t0()).unwrap();
+    // Saved and read back.
+    let back: State = serde_json::from_str(&serde_json::to_string(&e.state).unwrap()).unwrap();
+    assert_eq!(back.accepts["gmail-filter"]["account"].values, ["docspring", "personal"]);
+    // Nothing to apply until it's held; then the applier says it did, or that it couldn't.
+    assert!(e.applied(&s, "-@mail-box", id, None, t0()).unwrap_err().contains("isn't held"));
+    e.approved(&s, id, t0());
+    e.approved(&s, before, t0());
+    assert!(e.applied(&s, "fixer@laptop", id, None, t0()).unwrap_err().contains("doesn't apply"));
+    assert!(e.applied(&s, "-@mail-box", id, None, t0() + mins(1)).unwrap().is_empty());
+    assert_eq!(e.get(id).unwrap().applied_at, Some(t0() + mins(1)));
+    assert!(e.applied(&s, "-@mail-box", before, Some("x"), t0()).unwrap_err().contains("say why"));
+    let ch = e.applied(&s, "-@mail-box", before, Some("account work isn't in the runner's config"), t0()).unwrap();
+    assert_eq!(ended(&ch), vec![(before, EndReason::NotApplied)]);
+    let gone = e.ended(before).unwrap();
+    assert_eq!(gone.detail.as_deref(), Some("account work isn't in the runner's config"));
+    assert_eq!(gone.by.as_deref(), Some("-@mail-box"));
+    assert_eq!(serde_json::to_value(gone.why).unwrap(), "not_applied");
+    assert!(e.applied(&s, "-@mail-box", before, None, t0()).unwrap_err().contains("has ended"));
+    // Taking nothing refuses everything.
+    assert!(take(&mut e, "-@mail-box", &[]).unwrap());
+    assert!(
+        matches!(e.acquire(&s, ask("personal"), t0()), Err(Refusal::Invalid(m)) if m.contains("none at the moment"))
+    );
+}
