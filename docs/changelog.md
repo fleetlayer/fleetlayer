@@ -57,6 +57,10 @@ Most releases need only the installer or a node's own update. These need more, o
   text view, so long messages type without lag, and Send hides the keyboard first (sc-10156, sc-10157). The sheet shows
   at once while a photo is still being read (sc-10154), and its suggestions in the top row carry the session's picture,
   icon or initials instead of a grey circle (sc-10155).
+- **Record older machines' owners in one go (sc-10377).** The sign-in service's `/workload/owners` lists the nodes
+  confirmed before owners were recorded, each with the owner the control plane names now, and records the ones left checked with
+  one passkey step, so same-owner sealing can start without enrolling every machine again. A node enrolled again since
+  its key was confirmed is left for its own confirm.
 - **Send a secret from the phone to an agent's machine (sc-10401).** A session's menu has **Send a secret** on the
   person's own machines: a name, the secret and the variable `fleetlayer secrets run` sets, signed with Face ID or a
   fingerprint by the phone's approver key and sealed on the phone to the machine's two keys, so the control plane

@@ -32,6 +32,8 @@ use crate::keys::Keys;
 use crate::store::now_ms;
 use crate::web::{App, Mark, bad, esc, page, page_with, random};
 
+pub mod owners;
+
 /// A pending enrolment waits this long for a person.
 const ENROL_MS: i64 = 15 * 60_000;
 /// Confirming needs a passkey used this recently.

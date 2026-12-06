@@ -54,9 +54,10 @@ summaries:
   # same_owner: false  # never: every anchored node reads, whoever owns it (the node warns at start if it had started)
 ```
 
-Owners are recorded when an admin confirms a node's key, so nodes confirmed before that have none: check each node with
-`fleetlayer identity status` (it shows `owner`, or `ownerError`), and confirm again any without one (`fleetlayer
-identity enrol` on it, then `/workload/confirm`), or it's left out once its neighbours start. A machine whose owner
+Owners are recorded when an admin confirms a node's key, so nodes confirmed before that have none: record theirs in one go on the
+sign-in service's `/workload/owners` (an admin's passkey, one button), or confirm each again (`fleetlayer identity
+enrol` on it, then `/workload/confirm`), or it's left out once its neighbours start. `fleetlayer identity status` on a
+node shows its `owner`, or `ownerError`. A machine whose owner
 isn't confirmed neither starts it nor is left out while it's off, so on a shared plane confirm every machine's owner
 before the second person's machines join. Once it's on, nobody's machines (the admins') count as another owner than a
 person's: give your own machines to you. The `same-owner` file belongs to the node's own Unix user, so deleting it turns

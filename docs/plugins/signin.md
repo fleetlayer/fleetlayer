@@ -541,6 +541,12 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
   enrolled again, or removed, and the key is dropped. An enrolment waiting for its admin is kept in
   `workload/enrolling.json` (by its code's hash, never the code), so a restart or an update doesn't break a confirm
   link someone is about to open; it lapses after 15 minutes as before.
+- `/workload/owners`: the nodes confirmed before owners were recorded, each with the owner the control plane names
+  for it now and a checkbox (an admin unchecks one whose owner is wrong and fixes the policy first), and one button that
+  records the checked ones, with the same passkey step as a single confirm. Only the owner the
+  page showed is recorded, only for a key still pinned without one, and only while the node's enrolment is the one its
+  key was confirmed under: a node enrolled again since is listed under "Not here", to confirm on its own. Each is in
+  the audit log (`workload_owner_recorded`). At most 500 at once.
 - `/workload/nodes`: the trusted node keys in an admin's fleets, each with a button to stop trusting it
   (`workload_key_revoked`).
 - **Who may.** Confirming a key, stopping trusting one, and approving an ask-each-time read need someone on this

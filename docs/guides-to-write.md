@@ -3696,7 +3696,8 @@ docs. Rough edges still open are stories on the Fleetlayer board.
   person's and a team's) machines, never for nobody's or the organisation's (a one-person plane with an unowned server
   stays as before), and stays on (sc-10378: never on the plane's word, which could turn it off); `summaries:
   {same_owner: false}` keeps it off. Footgun: nodes confirmed before owners were recorded have none, so turning it on
-  before every node is confirmed again drops their readers; check with `fleetlayer identity status` first.
+  before every node has one drops their readers; record them all at once on the sign-in service's `/workload/owners`
+  (sc-10377), then check with `fleetlayer identity status`.
 - **Where it lives now:** `crates/fleetlayer-node/src/sealed.rs` (`same_owner`), `crates/fleetlayer-node/src/openbao.rs`
   (`owner_of`), docs/plugins/summaries.md (who can read them). The guide: upgrading a shared plane to per-owner sealing.
 

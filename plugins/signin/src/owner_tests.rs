@@ -159,3 +159,64 @@ async fn a_nodes_owner_is_told_only_to_signed_requests_from_its_tenant() {
     let r = call(&app, "GET", "/workload/node_keys/t_acme/laptop", None, None, "").await;
     assert!(!r.text.contains("p_two"), "{}", r.text);
 }
+
+/// Keys confirmed before owners were recorded get theirs in one go (sc-10377): the page lists each with the owner the
+/// control plane names now, and one passkey sign-in records exactly those owners; a key enrolled again since, an owner
+/// that changed since the page loaded, and a key that has one already are left alone.
+#[tokio::test]
+async fn an_admin_records_the_owners_of_older_keys_in_one_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let control = control_plane(seen.clone()).await;
+    let mut app = app(dir.path(), &control);
+    Arc::get_mut(&mut app).unwrap().workload = Some(crate::workload::Workload::open(dir.path(), vec![]).unwrap());
+    let w = app.workload.as_ref().unwrap();
+    let legacy = |node: &str, enrolment: &str, k: &wl::NodeKey| crate::workload::Pinned {
+        node: node.into(),
+        public_key: k.public(),
+        tenant: "t_acme".into(),
+        confirmed_by: "p_a".into(),
+        confirmed_at: 1,
+        enrolment: enrolment.into(),
+        owner: None,
+        owner_at: 0,
+    };
+    let keys: Vec<wl::NodeKey> =
+        (0..3).map(|i| wl::NodeKey::load_or_create(&dir.path().join(format!("k{i}"))).unwrap()).collect();
+    w.pin_for_test(&keys[0].fingerprint(), legacy("agents", "e1", &keys[0])).await;
+    w.pin_for_test(&keys[1].fingerprint(), legacy("agents-desk", "e1", &keys[1])).await;
+    // Enrolled again at the control plane since: only the single confirm records it.
+    w.pin_for_test(&keys[2].fingerprint(), legacy("agents-old", "e0", &keys[2])).await;
+    // Not signed in with a passkey: nothing.
+    let r = call(&app, "POST", "/workload/owners", None, Some(Body::from(r#"{"tenant":"t_acme","nodes":[]}"#)), "application/json").await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
+    let mut passkey = SoftPasskey::new(true);
+    let session = register(&app, &mut passkey).await;
+    crate::admins::add(dir.path(), "t_acme", "p_a", "operator").unwrap();
+    let page = call(&app, "GET", "/workload/owners", Some(&session), None, "").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.text);
+    assert!(page.text.contains("agents") && page.text.contains("agents-desk") && page.text.contains("nathan (p_nathan)"), "{}", page.text);
+    assert!(page.text.contains("(2 listed)") && page.text.matches("type=\"checkbox\" checked").count() == 2, "{}", page.text);
+    assert!(page.text.contains("enrolled again since"), "{}", page.text);
+    let post = |nodes: serde_json::Value| {
+        let (app, session) = (app.clone(), session.clone());
+        let body = json!({"tenant": "t_acme", "nodes": nodes}).to_string();
+        async move { call(&app, "POST", "/workload/owners", Some(&session), Some(Body::from(body)), "application/json").await }
+    };
+    let (k0, k1, k2) = (keys[0].fingerprint(), keys[1].fingerprint(), keys[2].fingerprint());
+    let r = post(json!([{"kid": k0, "owner": "p_nathan"}, {"kid": k1, "owner": "p_someone"}, {"kid": k2, "owner": "p_nathan"}])).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.body["recorded"], json!(["agents"]));
+    let skipped: Vec<&str> = r.body["skipped"].as_array().unwrap().iter().map(|s| s["node"].as_str().unwrap()).collect();
+    assert_eq!(skipped, ["agents-desk", "agents-old"]);
+    let pins = w.pinned().await;
+    let of = |node: &str| pins.iter().find(|p| p.node == node).unwrap().clone();
+    assert_eq!((of("agents").owner.as_deref(), of("agents").owner_at > 0), (Some("p_nathan"), true));
+    assert_eq!((of("agents-desk").owner_at, of("agents-old").owner_at), (0, 0));
+    // Once recorded, it isn't waiting any more: a second post records nothing.
+    let r = post(json!([{"kid": k0, "owner": "p_nathan"}])).await;
+    assert_eq!((r.body["recorded"].clone(), r.body["skipped"][0]["node"].clone()), (json!([]), json!("agents")));
+    let events = seen.lock().unwrap().events.clone();
+    assert_eq!(events.iter().filter(|e| e.starts_with("workload_owner_recorded")).count(), 1, "{events:?}");
+    assert!(events.iter().any(|e| e.starts_with("detail:workload_owner_recorded node agents ") && e.contains("owner p_nathan") && e.contains("batch")), "{events:?}");
+}

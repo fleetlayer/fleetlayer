@@ -288,9 +288,9 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
             post(move |Json(b): Json<Value>| {
                 let s = s_enrol.clone();
                 async move {
-                // agents is enrolled in Acme and may have openbao-workload tokens; gone was removed. Its enrolment is
+                // agents (and agents-<anything>) is enrolled in Acme and may have openbao-workload tokens; gone was removed. Its enrolment is
                 // the one this test's `Seen` says (a test enrols it again).
-                let ok = b["tenant"] == "t_acme" && b["node"] == "agents" && (b["aud"].is_null() || b["aud"] == "openbao-workload");
+                let ok = b["tenant"] == "t_acme" && b["node"].as_str().is_some_and(|n| n == "agents" || n.starts_with("agents-")) && (b["aud"].is_null() || b["aud"] == "openbao-workload");
                 let gone = b["node"] == "gone";
                 let reason = if gone { "node gone isn't enrolled in acme" } else { "deny[0]" };
                 let enrolment = format!("e{}", s.lock().unwrap().enrolment.max(1));
@@ -342,11 +342,10 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
             post(move |Json(b): Json<Value>| {
                 let s = s1.clone();
                 async move {
-                    s.lock().unwrap().events.push(format!(
-                        "{} {}",
-                        b["kind"].as_str().unwrap_or(""),
-                        b["client"].as_str().unwrap_or("-")
-                    ));
+                    let mut s = s.lock().unwrap();
+                    s.events.push(format!("{} {}", b["kind"].as_str().unwrap_or(""), b["client"].as_str().unwrap_or("-")));
+                    // The detail beside it, for tests that check what an event says.
+                    s.events.push(format!("detail:{} {}", b["kind"].as_str().unwrap_or(""), b["detail"].as_str().unwrap_or("")));
                     Json(json!({}))
                 }
             }),
