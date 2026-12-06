@@ -65,20 +65,13 @@ A machine of theirs can also be their own Unix user on a shared computer: its ow
 agent's harness installed and signed in for that user (a new user's login shell must find `claude`). Its sessions are
 theirs alone: you see neither the machine nor its sessions, admin or not, and can't type into them.
 
-**A project you share** goes on a machine your team owns, with a rule letting the team chat in it (a team's members
-can only read its sessions by default):
+**A project you share** goes on a machine your team owns. The team's members chat in its sessions and start new ones
+there by default:
 
 ```sh
 fleetlayer-control --tenant home team add family-app
 fleetlayer-control --tenant home team member family-app sam
 fleetlayer-control --tenant home node owner app-builds team:family-app
-```
-
-```yaml
-allow:
-  - who: team:family-app
-    can: [read, attach, start]
-    to: "*@app-builds"
 ```
 
 Each message in that session starts with who sent it (`From Alex (the Fleetlayer app): …`), so the agent knows who

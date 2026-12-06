@@ -89,7 +89,8 @@ nobody's: its agents reach nothing in this tenant by default. A service (`servic
 tenant whose send token it uses.
 
 - **A person sees their own and their teams'; sharing is explicit.** People's default is `own`: a person may do
-  anything to what they own and read what their teams own, and nothing else until a rule shares it. A person's own
+  anything to what they own, read what their teams own and chat in and start sessions on their teams' machines, and
+  nothing else until a rule shares it. A person's own
   agents count as theirs: `to: [owner]` means "whatever the subject's owner owns", so `allow: {who: "*", can: [read],
   to: [owner]}` lets each agent read its person's things in a tenant that's `default: deny`.
 - A rule names someone's things with `owned-by:person:<handle>` or `owned-by:team:<name>`, in `who` ("an agent of

@@ -351,7 +351,8 @@ pub fn approval_target(target: &str) -> String {
 pub struct PolicyFile {
     pub version: u32,
     pub default: String,
-    /// What people may do when no rule says: `own` (the default: anything to their own things, and read their teams'),
+    /// What people may do when no rule says: `own` (the default: anything to their own things; read, chat in and start
+    /// sessions on their teams'),
     /// `deny` or `allow`. `default:` keeps deciding for agents.
     #[serde(default)]
     pub default_people: Option<String>,
@@ -1034,10 +1035,15 @@ impl Compiled {
                 &mut enforced,
                 &mut notes,
                 "default_people".into(),
-                Some("people may do anything to what they own, and read what their teams own and put secrets on it"),
+                Some(
+                    "people may do anything to what they own, and read, chat in, start sessions on and put secrets on \
+                     what their teams own",
+                ),
+                // A team's machine is for its members to work on together: they read its sessions, chat in them and
+                // start new ones (a shared project), never close or take them over unless a rule says.
                 "permit(principal, action, resource) when { principal.person && !principal.automation && \
-                 (context.same_owner || ((action == Action::\"read\" || action == Action::\"put_secret\") && \
-                 context.team_owns)) };"
+                 (context.same_owner || (action in [Action::\"read\", Action::\"put_secret\", Action::\"attach\", \
+                 Action::\"start\"] && context.team_owns)) };"
                     .into(),
             )
             .and_then(|_| {
@@ -1790,8 +1796,8 @@ impl Compiled {
         if because.is_empty() && !allowed {
             because.push(if person {
                 match self.file.default_people.as_deref().unwrap_or("own") {
-                    "own" => "no rule allows it (people may do only what they own, and read their teams', unless a \
-                              rule allows more)"
+                    "own" => "no rule allows it (people may do only what they own, and read, chat in and start \
+                              their teams' sessions, unless a rule allows more)"
                         .into(),
                     _ => "no rule allows it (the default for people is deny)".into(),
                 }
@@ -2377,6 +2383,28 @@ owners:
         assert!(!deny.decide_in(s, "person:a", "sign_in", "service:hub", false).unwrap().allowed);
         let none = Compiled::parse("version: 2\ndefault: allow\ndefault_people: deny\n").unwrap();
         assert!(!none.decide_in(s, "person:a", "sign_in", "service:hub", false).unwrap().allowed);
+    }
+
+    #[test]
+    fn a_teams_members_chat_in_and_start_sessions_on_its_machine_by_default() {
+        let f = crate::directory::tests::example();
+        let s = Some(acme(&f));
+        let p = Compiled::parse("version: 2\ndefault: allow\n").unwrap();
+        let ok = |p: &Compiled, who: &str, can: &str, to: &str| p.decide_in(s, who, can, to, false).unwrap().allowed;
+        // build-vm is engineering's; A is in engineering, D isn't.
+        for can in ["read", "attach", "start"] {
+            let to = if can == "start" { "-@build-vm" } else { "app@build-vm" };
+            assert!(ok(&p, "person:a", can, to), "{can}");
+            assert!(!ok(&p, "person:d", can, to), "{can}: not D's team");
+        }
+        assert!(!ok(&p, "person:a", "close", "app@build-vm"), "closing one is still a rule's to give");
+        let deny = Compiled::parse(
+            "version: 2\ndefault: allow\ndeny:\n  - { who: \"person:a\", can: attach, to: \"*@build-vm\" }\n",
+        )
+        .unwrap();
+        assert!(!ok(&deny, "person:a", "attach", "app@build-vm"), "a deny takes it away");
+        let none = Compiled::parse("version: 2\ndefault: allow\ndefault_people: deny\n").unwrap();
+        assert!(!ok(&none, "person:a", "attach", "app@build-vm"));
     }
 
     #[test]

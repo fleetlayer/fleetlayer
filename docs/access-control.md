@@ -127,9 +127,10 @@ session on the same node is delivered straight to it, and so is `fleetlayer atta
 are checked when the session is on another node.
 
 A pattern matches people only if it says so (`person:…`, `team:…`, `role:…`, or a group that names them): a bare `*`
-in `who` is every agent. People have their own default, `default_people: own`: anything to what they own, read what
-their teams own and put secrets on it (`put_secret`, from their own devices), nothing else until a rule shares it; the tenant's admins also sign in to and administer its
-services. Each request is decided in the tenant that owns what it
+in `who` is every agent. People have their own default, `default_people: own`: anything to what they own; read what
+their teams own, chat in and start sessions on their teams' machines (`attach`, `start`) and put secrets on them
+(`put_secret`, from their own devices); nothing else until a rule shares it. Everyone also signs in to the phone app
+(`sign_in` on `service:mobile`), and the tenant's admins sign in to and administer its services. Each request is decided in the tenant that owns what it
 touches, membership first; between agents, in every tenant either one is a member of. The verbs `sign_in`, `admin`
 and `write` are for services and pages, and `admin` and `write` ask first by default. All of it, with
 `owners:` and `agents_elsewhere`: [`docs/sso.md`](sso.md). An agent can't take a

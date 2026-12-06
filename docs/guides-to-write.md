@@ -3571,8 +3571,8 @@ throwaway plane. Each step below was hit for real:
   sign in to the app by the built-in default.
 - **Hand over a machine only after they've signed up.** `node owner` refuses a handle that hasn't joined, and until
   then every enrolled machine is the first admin's.
-- **A shared project needs a rule.** A team's members can only read the sessions on its machine. Chatting in them
-  needs `attach` (and `start` to open new ones) for the team.
+- **A shared project needed a rule.** A team's members could only read the sessions on its machine. Fixed: by default
+  they chat in them and start new ones; closing or stopping one still takes a rule.
 - **Their own Unix user needs the agent installed.** A new user's login shell must find `claude` (with the
   machine's usual `~/.profile`), and be signed in, or every session exits at once.
 - **Name the plane with `--name`.** `tenant rename default home` changes only the slug; the invite page says "Join

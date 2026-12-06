@@ -13,7 +13,7 @@ fleetlayer-control team member engineering david
 
 ## Agents the whole team can chat with
 
-A session on a machine your team owns is the team's: anyone the policy lets `attach` can chat with it from the
+A session on a machine your team owns is the team's: everyone in the team can chat with it from the
 [dashboard](../dashboard.md) or [their phone](phone.md), and close, resume or stop it if you let them.
 
 1. Make the machine the team's. Enrol its node with `--owner team:engineering`, or for one already enrolled:
@@ -22,12 +22,14 @@ A session on a machine your team owns is the team's: anyone the policy lets `att
    fleetlayer-control node owner team-server team:engineering
    ```
 
-2. Let the team chat with its sessions, in the [access policy](../access-control.md):
+2. That's all it takes: the team's members may read its sessions, chat in them and start (or resume) them there by
+   default, from the [dashboard](../dashboard.md) or [their phone](phone.md). Answering their prompts, stopping or
+   closing one, or opening them to people outside the team, takes a rule in the [access policy](../access-control.md):
 
    ```yaml
    allow:
      - who: team:engineering
-       can: [read, attach]
+       can: [answer, interrupt, close]
        to: "*@team-server"
    ```
 

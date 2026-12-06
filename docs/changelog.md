@@ -71,6 +71,11 @@ Most releases need only the installer or a node's own update. These need more, o
   operator's command line still decide anything, recorded as such. An admin's `access` feed leaves out refusals about
   another person's agents. The request's `goesTo` says who it went to. Upgrading: requests filed before this go to the
   admins, as they did. [Who decides a request](access-control.md#who-decides-a-request).
+- **A team's members chat in the sessions on its machine by default.** They could only read them until a rule added
+  `attach`, so a shared project's session stayed read-only for the people it was for. People's default (`own`) now
+  lets them read, chat in (`attach`) and start (`start`) sessions on machines their teams own. Answering its prompts,
+  interrupting or closing one still takes a rule, and a `deny` rule takes the rest away.
+
 - **After accepting an invite, people are told what to do next.** The sign-in service's signed-in page, where someone
   lands after making their passkey, now says to install the Fleetlayer app, type the fleet's address (the new `fleet:`
   setting, the control plane's public address) and sign in with that passkey, when an app on a phone signs in there.
