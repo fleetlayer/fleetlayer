@@ -267,8 +267,8 @@ nobody's) opens whatever its audience keeps, such as OpenBao's secrets. Once the
 signs in, the sign-in service gives one by default only to the tenant's machines, the admins' and machines nobody
 owns (the admins', as above). A member's machine, and a team's (machines rented through the machines plugin
 included), needs a rule naming the audience (`{who: "*@anas-mac", can: read, to: "service:workload/ana-vault"}`).
-Don't give `service:workload/*` an owner with `owners:`: as the tenant's, every agent may `read` it again. Each token also says who owns the node (`fleetlayer_owner`), so a relying party
-can bind a role to it. A plane of one person is unchanged (sc-10307).
+Don't give `service:workload/*` an owner with `owners:`: as the tenant's, every agent may `read` it again.
+A plane of one person is unchanged (sc-10307).
 
 **Sensitive tools are left out of the default.** With more than one person who signs in, the default never gives a
 [sensitive tool](#sensitive-tools) (a shared browser, writable shared folders) to someone else's agents: not on the

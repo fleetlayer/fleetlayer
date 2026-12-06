@@ -277,10 +277,7 @@ pub async fn post_workload_check(
         peek: true,
     };
     let d = crate::authz::check_as(&app, &fleet, tenant, &req).await.map_err(|e| bad(e.message))?;
-    // Who owns the node, for the token's `fleetlayer_owner` claim (sc-10307): as the policy decided it, `owners:` first.
-    let owner = crate::authz::owner_of(&app, &tenant.id, &req.who).await;
-    Ok(Json(json!({"allowed": d.allowed, "reason": d.reason, "tenantSlug": tenant.slug, "enrolment": enrolment,
-        "owner": owner})))
+    Ok(Json(json!({"allowed": d.allowed, "reason": d.reason, "tenantSlug": tenant.slug, "enrolment": enrolment})))
 }
 
 #[derive(Deserialize)]

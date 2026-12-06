@@ -292,8 +292,7 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                 let gone = b["node"] == "gone";
                 let reason = if gone { "node gone isn't enrolled in acme" } else { "deny[0]" };
                 let enrolment = format!("e{}", s.lock().unwrap().enrolment.max(1));
-                Json(json!({"allowed": ok, "enrolled": !gone, "reason": reason, "tenantSlug": "acme", "enrolment": enrolment,
-                    "owner": "person:nathan"}))
+                Json(json!({"allowed": ok, "enrolled": !gone, "reason": reason, "tenantSlug": "acme", "enrolment": enrolment}))
                 }
             }),
         )
@@ -2413,7 +2412,8 @@ async fn a_node_gets_workload_tokens_only_after_an_admin_confirms_its_key() {
     let (header, claims) = (part(0), part(1));
     assert_eq!(header["typ"], "workload+jwt");
     assert_eq!(claims["sub"], "t_acme/node/agents");
-    assert_eq!(claims["fleetlayer_owner"], "person:nathan", "the node's owner, as the control plane says");
+    // No owner claim: only the control plane knows the owner today, and a role bound on its word would trust it.
+    assert!(claims.get("fleetlayer_owner").is_none());
     assert_eq!((claims["aud"].as_str(), claims["token_use"].as_str()), (Some("openbao-workload"), Some("workload")));
     assert_eq!(claims["exp"].as_i64().unwrap() - claims["iat"].as_i64().unwrap(), 300);
     let workload_jwks = call(&app, "GET", "/workload/jwks", None, None, "").await.body;

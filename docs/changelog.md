@@ -107,7 +107,7 @@ Most releases need only the installer or a node's own update. These need more, o
   sign-in service gave a workload token for any audience, OpenBao's included, to any enrolled node, a member's too:
   `service:workload/<audience>` belongs to nobody, and nobody's things off a machine stayed everyone's. Now the
   default gives one only to the tenant's machines, the admins' and machines nobody owns; a member's or a team's
-  machine (a rented one too) needs a rule naming the audience. Tokens carry the node's owner as `fleetlayer_owner`, and the OpenBao guide says to bind
+  machine (a rented one too) needs a rule naming the audience. The OpenBao guide says to bind
   each role on the node, never the audience or tenant alone. A plane of one person is unchanged.
 - **An answer to an agent's question sent with no connection is kept on the phone (sc-10287).** The card says it's
   waiting to send, and the answer goes by itself once there's a connection, after a restart too. It names the
