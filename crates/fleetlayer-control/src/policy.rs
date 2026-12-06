@@ -1382,11 +1382,15 @@ impl Compiled {
             // A page or app space, or a service path, of a kind that names its owner but names nobody here (a space
             // called `personal`, say) is someone's, unsaid: never open to everyone (sc-10302). An endpoint no node
             // owns is like what's on a machine nobody owns (sc-10308): its settings and parser show what a sender
-            // delivers.
+            // delivers. A workload token (sc-10307) opens what an outside service keeps (OpenBao's secrets): the
+            // admins' machines' alone; a member's or a team's needs a rule naming the audience.
             let open = if channel {
                 FILTERED_CHANNELS.contains(&target)
             } else {
-                !names_owners && crate::directory::node_of(target).is_none() && !target.starts_with("endpoint:")
+                !names_owners
+                    && crate::directory::node_of(target).is_none()
+                    && !target.starts_with("endpoint:")
+                    && !target.starts_with("service:workload/")
             };
             return admins || open;
         }
@@ -3158,8 +3162,12 @@ owners:
         assert!(ok(&p, scope, "-@agents", "read", "service:workload/openbao-workload"));
         assert!(ok(&p, scope, "plugin:leases@agents", "write", "service:leases/gmail-filter/k1"));
         // People named like the segments: still nobody's.
-        let (mut fleet, tenant) = company(&["nathan", "openbao-workload", "gmail-filter", "kind"]);
+        let (mut fleet, mut tenant) = company(&["nathan", "openbao-workload", "gmail-filter", "kind"]);
         fleet.set_node_owner("co", "agents", Some(Owner::Person("p_nathan".into())));
+        // An admin's machine: a workload token goes only to the admins' machines once there are more people (sc-10307).
+        if let Some(n) = tenant.people.get_mut("nathan") {
+            n.role = "admin".into();
+        }
         let scope = Some(Scope::new(&fleet, &tenant));
         for target in ["service:workload/openbao-workload", "service:leases/gmail-filter/k1", "service:leases/kind/x"] {
             assert_eq!(p.owner_of(scope, target), "", "{target}");

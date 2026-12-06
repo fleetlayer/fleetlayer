@@ -50,3 +50,35 @@ fn a_channel_nobody_owns_is_for_admins_agents_on_a_shared_plane() {
     assert!(p.decide_in(one, "api@nmac", "subscribe", "channel:ci", false).unwrap().allowed);
     assert!(p.decide_in(one, "-@bare", "subscribe", "channel:ci", false).unwrap().allowed);
 }
+
+/// sc-10307: on a plane with several people, a workload token (`service:workload/<aud>`, nobody's) goes by default to
+/// the admins' machines, the tenant's and machines nobody owns (the admins'), never a member's: her node would get
+/// tokens for any audience, OpenBao's included. A rule naming the audience gives her machine one; one person: as before.
+#[test]
+fn a_workload_token_is_for_admins_machines_on_a_shared_plane() {
+    let p = Compiled::parse("version: 2\ndefault: allow\nask: []\n").unwrap();
+    let (fleet, mut tenant) = company(&["nathan", "david"]);
+    if let Some(n) = tenant.people.get_mut("nathan") {
+        n.role = "admin".into();
+    }
+    let scope = Some(Scope::new(&fleet, &tenant));
+    let ok = |p: &Compiled, who: &str, aud: &str| {
+        p.decide_in(scope, who, "read", &format!("service:workload/{aud}"), false).unwrap().allowed
+    };
+    assert!(ok(&p, "-@nmac", "openbao-workload"), "an admin's machine");
+    assert!(ok(&p, "-@bare", "openbao-workload"), "a machine nobody owns is the admins'");
+    assert!(ok(&p, "-@svc", "openbao-workload"), "the tenant's machine");
+    assert!(!ok(&p, "-@shared", "openbao-workload"), "a team's machine needs a rule too");
+    assert!(!ok(&p, "-@dmac", "openbao-workload"), "a member's machine");
+    let r = Compiled::parse(
+        "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@dmac\", can: read, to: \"service:workload/her-vault\" }\n",
+    )
+    .unwrap();
+    assert!(ok(&r, "-@dmac", "her-vault"), "a rule naming the audience");
+    assert!(!ok(&r, "-@dmac", "openbao-workload"), "only that audience");
+    let (fleet, tenant) = company(&["nathan"]);
+    let one = Some(Scope::new(&fleet, &tenant));
+    for node in ["-@bare", "-@nmac", "-@shared"] {
+        assert!(p.decide_in(one, node, "read", "service:workload/openbao-workload", false).unwrap().allowed, "{node}");
+    }
+}

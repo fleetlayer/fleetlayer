@@ -946,11 +946,11 @@ pub async fn token(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Respon
     if !w.fresh_nonce(&req.kid, &req.nonce, now).await {
         return bad(StatusCode::UNAUTHORIZED, "this request was used already");
     }
-    let slug = match app.control.workload_check(&pin.tenant, &pin.node, Some(&aud.name)).await {
-        Ok(crate::control::WorkloadCheck::Allowed { slug, enrolment })
+    let (slug, owner) = match app.control.workload_check(&pin.tenant, &pin.node, Some(&aud.name)).await {
+        Ok(crate::control::WorkloadCheck::Allowed { slug, enrolment, owner })
             if !enrolment.is_empty() && enrolment == pin.enrolment =>
         {
-            slug
+            (slug, owner)
         }
         Ok(crate::control::WorkloadCheck::Allowed { enrolment, .. }) if enrolment.is_empty() => {
             return bad(StatusCode::FORBIDDEN, "the control plane named no enrolment for the node");
@@ -973,6 +973,10 @@ pub async fn token(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Respon
     };
     let iat = now / 1000;
     let mut claims = claims(&app.settings.issuer, &pin, &slug, &aud.name, iat, aud.lifetime_secs);
+    // Who owns the node, as the control plane says (sc-10307): a relying party can bind a role to an owner's machines.
+    if !owner.is_empty() {
+        claims["fleetlayer_owner"] = json!(owner);
+    }
     if let Some(approved) = &req.approval {
         if let Err(why) = check_approval(&app, w, &pin, approved).await {
             tracing::info!(node = %pin.node, approval = %approved.id, "refused an approved token: {why}");

@@ -262,6 +262,14 @@ setting in the node's config: what a node shares is the node's to say, but who m
 audited in one place. The tenant's own nodes reaching out (the AI auth hub's and a secrets source's syncs to people's
 nodes, the pages, sign-in and Slack plugins) are its own reach and unchanged.
 
+**A workload token is for the admins' machines.** A [workload token](guides/openbao.md) (`service:workload/<audience>`,
+nobody's) opens whatever its audience keeps, such as OpenBao's secrets. Once the tenant has more than one person who
+signs in, the sign-in service gives one by default only to the tenant's machines, the admins' and machines nobody
+owns (the admins', as above). A member's machine, and a team's (machines rented through the machines plugin
+included), needs a rule naming the audience (`{who: "*@anas-mac", can: read, to: "service:workload/ana-vault"}`).
+Don't give `service:workload/*` an owner with `owners:`: as the tenant's, every agent may `read` it again. Each token also says who owns the node (`fleetlayer_owner`), so a relying party
+can bind a role to it. A plane of one person is unchanged (sc-10307).
+
 **Sensitive tools are left out of the default.** With more than one person who signs in, the default never gives a
 [sensitive tool](#sensitive-tools) (a shared browser, writable shared folders) to someone else's agents: not on the
 tenant's node, not on a node nobody owns, and not even to the tenant's own agents for a person's tool. Only the

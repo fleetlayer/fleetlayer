@@ -20,7 +20,8 @@ GITHUB_TOKEN=bao://secret/agents/github#token fleetlayer secrets run -- gh api u
    - `typ: workload+jwt`, with keys of its own, published at `/workload/jwks` (never the keys that sign people's ID
      tokens);
    - `aud: openbao-workload`, which no people client may be named;
-   - `sub: <tenant ID>/node/<node>`, plus `token_use: workload`, `fleetlayer_tenant` and `fleetlayer_node`;
+   - `sub: <tenant ID>/node/<node>`, plus `token_use: workload`, `fleetlayer_tenant`, `fleetlayer_node` and, when the
+     node has one, its owner `fleetlayer_owner` (`person:<handle>`, `team:<name>` or `tenant`);
    - lasting five minutes by default.
 3. **OpenBao checks it.** The JWT auth method trusts only those keys. The node's role binds that exact subject,
    audience and `token_use`, and its policy says what the node may read.
@@ -149,6 +150,11 @@ EOF
 
 - **One role and policy per node,** so each node's reads are its own, and OpenBao's audit log shows `metadata.node` on
   each one.
+- **Bind the node, never the audience or tenant alone.** Every token for `openbao-workload` names the node it was
+  given to, from the key an admin confirmed, never from what the node asks. A role bound only on the audience or the
+  tenant lets any node with a token log in. On a plane with several people, member machines get no workload token
+  unless a rule names the audience ([access control](../access-control.md#what-an-agent-reaches-under-default-allow)),
+  but the role's own binding is what keeps one person's machine out of another's secrets.
 - **Bind the tenant's ID, never its slug.** Don't write policies or templates on `fleetlayer_tenant_slug`: a slug can
   change, and it's in the token only to read.
 - **`--read '*'`** gives a node everything on the plain KV mount.
