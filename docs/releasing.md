@@ -116,7 +116,9 @@ always keeping the newest 50. `scripts/release/verify main-<sha12>` checks one t
 Nodes follow it with `update: {channel: main}` ([node services](guides/node-services.md)), always checking the
 signature: the highest build at least `min_age_minutes` old (30), never past their control plane's commit (the plane
 names it when a node links, and GitHub's compare says which builds come before it), on trial until they link again,
-rolled back if they don't. A control plane follows main by whatever deploys it, taking the same builds.
+rolled back if they don't. A control plane follows main by whatever deploys it, taking the same builds. To install a
+main build in the first place, `FLEETLAYER_VERSION=main-<sha12>` with the installer: with cosign installed it checks
+the main build workflow's signature, and it keeps the build's `build.json` so the node knows where on main it is.
 
 The signing certificate and the tarballs' provenance name the commit main was at when the build started, which can be
 later than the commit built (`workflow_run` runs on main's head): `build.json`'s `commit` is the one built, and the

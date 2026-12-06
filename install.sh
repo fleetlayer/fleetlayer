@@ -27,18 +27,39 @@ expected=$(awk -v f="$name.tar.gz" '$2 == f { print $1 }' "$tmp/SHA256SUMS")
 if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$tmp/$name.tar.gz" | cut -d' ' -f1)
 else actual=$(shasum -a 256 "$tmp/$name.tar.gz" | cut -d' ' -f1); fi
 [ -n "$expected" ] && [ "$actual" = "$expected" ] || { echo "fleetlayer: checksum mismatch for $name.tar.gz" >&2; exit 1; }
-# With cosign installed, SHA256SUMS must carry the release workflow's signature for this tag. Every release after
-# v0.4.27 has one (SHA256SUMS.sigstore.json); an older release installs on its checksum alone, with a note.
+# A main build (main-<12 hex>, docs/releasing.md "Following main") is signed by the main build workflow on main, and
+# its build.json (in SHA256SUMS) tells a node which build it runs.
+main=""
+case $version in
+  main-*)
+    echo "$version" | grep -Eqx 'main-[0-9a-f]{12}' || { echo "fleetlayer: not a main build's tag: $version" >&2; exit 1; }
+    main=yes
+    curl -fsSL -o "$tmp/build.json" "$base/build.json"
+    expected=$(awk '$2 == "build.json" { print $1 }' "$tmp/SHA256SUMS")
+    if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$tmp/build.json" | cut -d' ' -f1)
+    else actual=$(shasum -a 256 "$tmp/build.json" | cut -d' ' -f1); fi
+    [ -n "$expected" ] && [ "$actual" = "$expected" ] || { echo "fleetlayer: build.json doesn't match SHA256SUMS" >&2; exit 1; }
+    grep -q "\"tag\": *\"$version\"" "$tmp/build.json" || { echo "fleetlayer: build.json isn't $version's" >&2; exit 1; }
+    ;;
+esac
+# With cosign installed, SHA256SUMS must carry the release workflow's signature for this tag (a main build's: the main
+# build workflow's). Every release after v0.4.27 has one (SHA256SUMS.sigstore.json); an older release installs on its
+# checksum alone, with a note.
 if command -v cosign >/dev/null 2>&1; then
-  signed=$(echo "${version#v}" | awk -F'[.-]' '{ print ($1 * 1000000 + $2 * 1000 + $3 > 4027) ? "yes" : "" }')
+  if [ -n "$main" ]; then
+    signed=yes identity="https://github.com/$repo/.github/workflows/main-build.yml@refs/heads/main"
+  else
+    signed=$(echo "${version#v}" | awk -F'[.-]' '{ print ($1 * 1000000 + $2 * 1000 + $3 > 4027) ? "yes" : "" }')
+    identity="https://github.com/$repo/.github/workflows/release.yml@refs/tags/$version"
+  fi
   if [ -n "$signed" ]; then
     curl -fsSL -o "$tmp/SHA256SUMS.sigstore.json" "$base/SHA256SUMS.sigstore.json" ||
       { echo "fleetlayer: couldn't download $version's signature, SHA256SUMS.sigstore.json" >&2; exit 1; }
     cosign verify-blob --bundle "$tmp/SHA256SUMS.sigstore.json" "$tmp/SHA256SUMS" \
-      --certificate-identity "https://github.com/$repo/.github/workflows/release.yml@refs/tags/$version" \
+      --certificate-identity "$identity" \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null 2>"$tmp/cosign.err" ||
-      { cat "$tmp/cosign.err" >&2; echo "fleetlayer: $version's SHA256SUMS doesn't carry $repo's release workflow signature (cosign's answer above)" >&2; exit 1; }
-    echo "Signature checked: built by $repo's release workflow for $version."
+      { cat "$tmp/cosign.err" >&2; echo "fleetlayer: $version's SHA256SUMS doesn't carry $repo's workflow signature (cosign's answer above)" >&2; exit 1; }
+    echo "Signature checked: built by $repo's ${identity##*/workflows/} for $version."
   else
     echo "fleetlayer: $version was released before signing began; checked against SHA256SUMS only." >&2
   fi
@@ -51,6 +72,8 @@ mkdir -p "$lib/versions" "$HOME/.local/bin"
 # finish that older update over this one when it next starts.
 rm -f "${lib:?}/.activating" "${lib:?}/.activating.new" "${lib:?}"/.fleetlayer*.new
 rm -rf "${lib:?}/.skills.new" "${lib:?}/.skills.old"
+# A build the node put on trial isn't the live one after this install: the trial goes, or the node would roll back over it.
+rm -f "${lib:?}/.trial"
 [ -f "$tmp/$name/fleetlayer-node" ] || { echo "fleetlayer: $name.tar.gz has no fleetlayer-node" >&2; exit 1; }
 rm -rf "${lib:?}/versions/$version"
 mv "$tmp/$name" "$lib/versions/$version"
@@ -68,6 +91,13 @@ if [ -e "$lib/skills" ]; then mv "$lib/skills" "$lib/.skills.old"; fi
 if [ -d "$lib/.skills.new" ]; then mv "$lib/.skills.new" "$lib/skills"; fi
 rm -rf "$lib/.skills.old"
 printf '%s\n' "$version" > "$lib/.VERSION.new" && mv -f "$lib/.VERSION.new" "$lib/VERSION"
+# The live main build's build.json, which the node's main channel compares against; none for a release.
+if [ -n "$main" ]; then
+  cp "$tmp/build.json" "$lib/versions/$version/build.json"
+  cp "$tmp/build.json" "$lib/.build.json.new" && mv -f "$lib/.build.json.new" "$lib/build.json"
+else
+  rm -f "$lib/build.json"
+fi
 # Keep this release and the newest other one. (Release tags are plain names, so listing them with ls is safe.)
 # shellcheck disable=SC2010
 ls -1t "$lib/versions" | grep -vx "$version" | tail -n +2 | while IFS= read -r v; do rm -rf "${lib:?}/versions/$v"; done

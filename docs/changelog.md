@@ -95,7 +95,8 @@ Most releases need only the installer or a node's own update. These need more, o
   main-<sha12>` checks one. Any build a node updates itself to now runs on trial: not linked to its control plane within
   ten minutes, or crashing three times at start, and the node goes back to the build before it and holds that one (a
   day, then for good after a second failure); a node updates only while linked and with no build on trial
-  ([Following main](releasing.md#following-main)).
+  ([Following main](releasing.md#following-main)). The installer takes a main build too
+  (`FLEETLAYER_VERSION=main-<sha12>`), checking its signature with cosign.
 - **A message of several paragraphs from the phone is sent again, instead of stopping half-typed in the input box.**
   Claude Code, when busy, shows a long typed line as a pasted block (`[Pasted text #4]`), and Fleetlayer waited for
   the line itself before pasting the rest, so a message with a long first paragraph stopped with only that paragraph
