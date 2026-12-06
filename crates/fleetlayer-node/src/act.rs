@@ -100,13 +100,14 @@ pub async fn act(
 pub async fn serve(node: &Arc<Node>, req: SessionActServe) -> Result<Value, RpcError> {
     let done = match req.action {
         // Answered at once and carried out after, as for a caller here (`restart.rs`).
-        SessionAction::Restart { reason, now } => {
+        SessionAction::Restart { reason, now, idle_within } => {
             let session = crate::deliver::resolve(node, &req.session).await?;
             // Its outcome when it's over in time (a restart of an idle session usually is), within the plane's wait.
             let ask = crate::restart::Ask {
                 to: Some(session.session_id.clone()),
                 reason,
                 now,
+                idle_within,
                 wait_up_to: Some(Duration::from_secs(25)),
                 ..Default::default()
             };

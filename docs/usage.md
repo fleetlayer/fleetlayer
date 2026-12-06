@@ -122,8 +122,9 @@ fleetlayer session restart --harness claude --reason "Claude Code upgrade"
 ```
 
 **What it keeps.** Everything kept by the session ID: its usage tier, project, shares, subscriptions and watches, and
-the session that started it, which hears nothing about the restart. While it restarts, the fleet shows it as
-`unknown` (with `restarting`), never as gone. The arguments in node.yaml's `harnesses:` (`--dangerously-skip-permissions`
+the session that started it, which hears nothing about the restart. While it restarts, the control plane shows it
+as `unknown` (with `restarting`) rather than gone, for five minutes at most; plugins on its own machine see the close
+and the resume. The arguments in node.yaml's `harnesses:` (`--dangerously-skip-permissions`
 and the rest) apply as at every resume. Claude Code and Codex sessions can be restarted.
 
 **When.** It waits for a safe moment: never while someone's text is in its input line or a prompt, menu or dialog

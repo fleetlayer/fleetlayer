@@ -2527,7 +2527,8 @@ pub struct PostSessionAct {
     why: Option<String>,
 }
 
-/// `POST /v1/sessions/act` `{to, action: "close" | "answer" | "command" | "interrupt", …, why?}`: a service closes a
+/// `POST /v1/sessions/act` `{to, action: "close" | "answer" | "command" | "interrupt" | "restart", …, why?}` (a restart
+/// takes `reason?`, `now?`, `idleWithin?` and is checked as `close`): a service closes a
 /// session, answers its blocked prompt (`prompt`, `answers`), interrupts it (checked as `start`, like an agent's) or
 /// types an allowlisted slash command into it (`command`), as
 /// `service:<token name>`. Needs a `send` token; the access policy decides (`close`, `answer`, `command`, asked by

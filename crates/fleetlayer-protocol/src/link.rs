@@ -2072,6 +2072,9 @@ pub enum SessionAction {
         reason: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         now: bool,
+        /// How long to wait for its turn to end, in seconds (30 minutes when absent).
+        #[serde(default, rename = "idleWithin", skip_serializing_if = "Option::is_none")]
+        idle_within: Option<u64>,
     },
 }
 

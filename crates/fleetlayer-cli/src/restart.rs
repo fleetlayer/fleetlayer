@@ -171,8 +171,13 @@ pub async fn run(peer: &Peer, a: RestartArgs, caller: Value, json_out: bool) -> 
             }
             _ => {}
         }
+        let last_is_me = n == &here && mine_id.as_ref() == Some(&s["sessionId"]);
+        // Its own restart ends this command: what happened to the rest is said first.
+        if last_is_me {
+            report(&outcomes, &skipped, began, json_out);
+            (outcomes, skipped) = (vec![], vec![]);
+        }
         let v = if n == &here {
-            let last_is_me = mine_id.as_ref() == Some(&s["sessionId"]);
             let req = json!({"to": id, "reason": a.reason, "now": a.now, "wait": !last_is_me, "idleWithin": idle,
                 "why": a.why, "caller": caller});
             match peer.request_within::<_, Value>("node/session_restart", &req, within(idle)).await {
@@ -180,7 +185,7 @@ pub async fn run(peer: &Peer, a: RestartArgs, caller: Value, json_out: bool) -> 
                 Err(e) => json!({"session": name(c), "result": "failed", "detail": e.to_string()}),
             }
         } else {
-            elsewhere(peer, &a, &caller, c, &name(c)).await
+            elsewhere(peer, &a, &caller, idle, c, &name(c)).await
         };
         match v["result"].as_str().unwrap_or_default() {
             "skipped" => skipped.push(v),
@@ -196,14 +201,22 @@ pub async fn run(peer: &Peer, a: RestartArgs, caller: Value, json_out: bool) -> 
     Ok(())
 }
 
-/// The longest a session on another node takes to come back once its restart is asked for.
-const BACK_WITHIN: Duration = Duration::from_secs(6 * 60);
+/// How long a session on another node takes to come back once its turn is over: the close, the resume and a margin.
+const BACK_AFTER_IDLE: Duration = Duration::from_secs(6 * 60);
 
 /// Restart a session on another node, through the control plane, and wait until the fleet shows it back.
-async fn elsewhere(peer: &Peer, a: &RestartArgs, caller: &Value, (n, s): &(String, Value), shown: &str) -> Value {
+async fn elsewhere(
+    peer: &Peer,
+    a: &RestartArgs,
+    caller: &Value,
+    idle: u64,
+    (n, s): &(String, Value),
+    shown: &str,
+) -> Value {
     let id = s["sessionId"].as_str().unwrap_or_default();
     let started = s["meta"]["startedAt"].clone();
-    let req = json!({"to": format!("{id}@{n}"), "reason": a.reason, "now": a.now, "why": a.why, "caller": caller});
+    let req = json!({"to": format!("{id}@{n}"), "reason": a.reason, "now": a.now, "idleWithin": idle, "why": a.why,
+        "caller": caller});
     match peer.request_within::<_, Value>("node/session_restart", &req, Duration::from_secs(60)).await {
         Err(e) => return json!({"session": shown, "result": "failed", "detail": e.to_string()}),
         // Over within its node's answer: how it went. Still under way: the fleet's view says when it's back.
@@ -212,7 +225,7 @@ async fn elsewhere(peer: &Peer, a: &RestartArgs, caller: &Value, (n, s): &(Strin
         }
         Ok(_) => {}
     }
-    let (until, mut seen) = (std::time::Instant::now() + BACK_WITHIN, false);
+    let (until, mut seen) = (std::time::Instant::now() + Duration::from_secs(idle) + BACK_AFTER_IDLE, false);
     while std::time::Instant::now() < until {
         tokio::time::sleep(Duration::from_secs(3)).await;
         let Ok(f) =
@@ -236,7 +249,11 @@ async fn elsewhere(peer: &Peer, a: &RestartArgs, caller: &Value, (n, s): &(Strin
             None => {}
         }
     }
-    json!({"session": shown, "result": "failed", "detail": "the fleet didn't show it back within 6 minutes"})
+    // Never seen restarting: its node is still waiting for its turn to end, and gives up on its own.
+    if !seen {
+        return json!({"session": shown, "result": "skipped", "detail": "it didn't go idle in time"});
+    }
+    json!({"session": shown, "result": "failed", "detail": "the fleet didn't show it back in time"})
 }
 
 /// From the fleet's view of a session restarting elsewhere: back (`true`), closed and not back (`false`), or not yet.

@@ -11,8 +11,11 @@
 //! nothing, and opens idle.
 //!
 //! While it's restarting, the control plane isn't told it ended: its parent, its watchers and the `session.status`
-//! channel see it as unknown for those seconds, not gone ([`shown`]). If the resume fails, the session is shown as
-//! ended, as it is.
+//! channel see it as unknown for those seconds, not gone ([`shown`]), for [`HIDDEN_FOR`] at most. If the resume
+//! fails, or the restart ends any other way, the session is shown as it is. Plugins on this node see the real close.
+//!
+//! A reason from anyone but this machine's own shell reaches the session as that caller's message, one short line,
+//! never as the person's own words.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -38,6 +41,30 @@ const HIDDEN_FOR: Duration = Duration::from_secs(5 * 60);
 /// Sessions a restart holds, by session ID: from its close on, until when their end is kept from the control plane.
 static RESTARTING: LazyLock<Mutex<HashMap<String, Option<Instant>>>> = LazyLock::new(Default::default);
 
+/// Sessions whose restart is resuming them now: that resume, and no other, keeps their parent and skips the room check.
+static RESUMING: LazyLock<Mutex<std::collections::HashSet<String>>> = LazyLock::new(Default::default);
+
+/// Whether the resume of `session_id` under way is its restart's own.
+pub fn resuming(session_id: &str) -> bool {
+    RESUMING.lock().unwrap_or_else(|e| e.into_inner()).contains(session_id)
+}
+
+/// Marks a restart's resume while it runs.
+struct Resuming(String);
+
+impl Resuming {
+    fn new(id: &str) -> Resuming {
+        RESUMING.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string());
+        Resuming(id.to_string())
+    }
+}
+
+impl Drop for Resuming {
+    fn drop(&mut self) {
+        RESUMING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
+
 fn restarting() -> std::sync::MutexGuard<'static, HashMap<String, Option<Instant>>> {
     RESTARTING.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -50,34 +77,44 @@ pub fn is_restarting(session_id: &str) -> bool {
 
 /// One restart's hold on its session: a second restart of it is refused, and its end is reported again once the hold
 /// goes.
-struct Hold(String);
+struct Hold(String, Option<std::sync::Weak<Node>>);
 
 impl Hold {
-    fn take(session_id: &str) -> Option<Hold> {
+    fn take(session_id: &str, node: Option<&Arc<Node>>) -> Option<Hold> {
         let mut r = restarting();
         if r.contains_key(session_id) {
             return None;
         }
         r.insert(session_id.to_string(), None);
-        Some(Hold(session_id.to_string()))
+        Some(Hold(session_id.to_string(), node.map(Arc::downgrade)))
     }
 
-    /// From the close on, the end is hidden for [`HIDDEN_FOR`] at most.
+    /// From the close on, the end is hidden for [`HIDDEN_FOR`] at most; when that runs out the session is shown as it
+    /// is, even if the restart is still going.
     fn closing(&self) {
         restarting().insert(self.0.clone(), Some(Instant::now() + HIDDEN_FOR));
-    }
-
-    /// Let the session go, and show the control plane how it really is now.
-    async fn end(self, node: &Node) {
-        let id = self.0.clone();
-        drop(self);
-        node.registry.resend(&id).await;
+        if let Some(node) = self.1.clone() {
+            let id = self.0.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(HIDDEN_FOR + Duration::from_secs(1)).await;
+                if let Some(node) = node.upgrade() {
+                    node.registry.resend(&id).await;
+                }
+            });
+        }
     }
 }
 
+/// Let the session go, and show the control plane how it really is now: however the restart ended, a panic too.
 impl Drop for Hold {
     fn drop(&mut self) {
         restarting().remove(&self.0);
+        if let Some(node) = self.1.as_ref().and_then(std::sync::Weak::upgrade)
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            let id = self.0.clone();
+            rt.spawn(async move { node.registry.resend(&id).await });
+        }
     }
 }
 
@@ -150,7 +187,8 @@ pub async fn start(node: &Arc<Node>, ask: Ask, caller: Option<&Session>) -> Resu
                         "--wait is for a session on this node: fleetlayer sessions shows when one on another is back",
                     ));
                 }
-                let action = SessionAction::Restart { reason: ask.reason.clone(), now: ask.now };
+                let action =
+                    SessionAction::Restart { reason: ask.reason.clone(), now: ask.now, idle_within: ask.idle_within };
                 let caller_id = caller.filter(|_| by != "-").map(|c| c.session_id.clone());
                 let done = crate::act::act(node, t, action, ask.why.clone(), by, caller_id).await?;
                 let who = format!("{}@{n}", done.tab.clone().unwrap_or(done.session_id.clone()));
@@ -181,8 +219,8 @@ pub async fn begin(node: &Arc<Node>, ask: Ask, s: Option<Session>, by: String) -
     let cwd =
         s.cwd.clone().ok_or_else(|| RpcError::invalid_params("its folder isn't known, so it can't be resumed"))?;
     let who = format!("{tab}@{}", node.name);
-    let hold =
-        Hold::take(&s.session_id).ok_or_else(|| RpcError::refused(format!("{who} is being restarted already")))?;
+    let hold = Hold::take(&s.session_id, Some(node))
+        .ok_or_else(|| RpcError::refused(format!("{who} is being restarted already")))?;
     let job = Job { node: node.clone(), s, tab, cwd, harness, ask, by, hold };
     let (wait, now, job_wait_up_to) = (job.ask.wait, job.ask.now, job.ask.wait_up_to);
     // Its own task even when the caller waits: a caller that goes away mid-restart never leaves it closed.
@@ -238,15 +276,8 @@ impl Job {
     }
 
     async fn run(self) -> Outcome {
-        let node = self.node.clone();
-        let (hold, o) = self.restart().await;
-        hold.end(&node).await;
-        o
-    }
-
-    async fn restart(self) -> (Hold, Outcome) {
-        let o = self.attempt().await;
-        (self.hold, o)
+        // The hold goes with the job, and with it the session is shown as it is.
+        self.attempt().await
     }
 
     async fn attempt(&self) -> Outcome {
@@ -277,7 +308,16 @@ impl Job {
         if !closed_within(&self.node, &id).await {
             return self.outcome("failed", Some("it didn't close within a minute".into()), false);
         }
-        let line = (was_working || !lost.is_empty()).then(|| told(self.ask.reason.as_deref(), was_working, &lost));
+        // The reason is the asker's words: from this machine's own shell as they are, from anyone else as their
+        // message, never as the person's own (sc-10353 review).
+        let reason = self.ask.reason.as_deref().map(one_line);
+        let line = (was_working || !lost.is_empty()).then(|| match &reason {
+            Some(r) if self.by != "-" => {
+                let from = fleetlayer_protocol::ext::From { label: self.by.clone(), ..Default::default() };
+                crate::deliver::render_message(&from, &told(Some(r), was_working, &lost))
+            }
+            r => told(r.as_deref(), was_working, &lost),
+        });
         let spec = StartSpec {
             tab: Some(self.tab.clone()),
             cwd: Some(self.cwd.clone()),
@@ -288,6 +328,7 @@ impl Job {
             ..Default::default()
         };
         let why = self.ask.why.clone().or_else(|| self.ask.reason.clone());
+        let _resuming = Resuming::new(&id);
         let mut result = crate::start::open(&self.node, spec.clone(), None, why.clone(), None, None).await;
         if let Err(e) = &result
             && !resumed(&self.node, &id).await
@@ -312,6 +353,11 @@ impl Job {
             }
         }
     }
+}
+
+/// A reason as one short line: its first line, at most 200 characters.
+pub fn one_line(r: &str) -> String {
+    r.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().chars().take(200).collect()
 }
 
 /// The line a restarted session is told: why, the background work that stopped, and to carry on.

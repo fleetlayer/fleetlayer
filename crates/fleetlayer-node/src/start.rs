@@ -64,9 +64,12 @@ pub async fn open(
             (spec.notify, spec.prompt.is_some(), if spec.resume.is_some() { "resume" } else { "start" });
         let from = caller.map(|c| format!("{}@{}", c.name(), node.name));
         let wire_caller = Session::caller_on(node, caller).await?;
-        room_here(node, &wire_caller).await?;
-        // A restart's resume keeps the session that started it: nothing new to record (`restart.rs`).
-        let restart = spec.resume.as_deref().is_some_and(crate::restart::is_restarting);
+        // A restart's own resume takes back the room its close freed, and keeps the session that started it: nothing
+        // new to record (`restart.rs`).
+        let restart = spec.resume.as_deref().is_some_and(crate::restart::resuming);
+        if !restart {
+            room_here(node, &wire_caller).await?;
+        }
         let started = here(node, spec, from.as_deref()).await?;
         if restart {
             return Ok(started);

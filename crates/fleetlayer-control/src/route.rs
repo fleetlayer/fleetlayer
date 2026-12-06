@@ -1370,6 +1370,8 @@ async fn act_as_with(
         l::SessionAction::SendLeft { .. } => {
             Some("press Enter on what a say left in its input box (send anyway)".to_string())
         }
+        // What the restarted session may be told, as its asker's message: on record like anything typed.
+        l::SessionAction::Restart { reason: Some(r), .. } => Some(format!("restart it, telling it why: {r}")),
         l::SessionAction::Restart { .. } => None,
         l::SessionAction::FormAnswer { form_id, version, answers, .. } => Some(format!(
             "answer form {form_id} (version {version}) with {}",
