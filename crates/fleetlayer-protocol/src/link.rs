@@ -611,6 +611,12 @@ pub struct Welcome {
     /// report on.
     #[serde(default, rename = "sealedNames", skip_serializing_if = "std::ops::Not::not")]
     pub sealed_names: bool,
+    /// The control plane's build (sc-10184): its version and its commit (12 hex, when the build knows it). A node that
+    /// follows the main channel never updates past its plane's commit, so the plane goes first.
+    #[serde(default, rename = "planeVersion", skip_serializing_if = "Option::is_none")]
+    pub plane_version: Option<String>,
+    #[serde(default, rename = "planeCommit", skip_serializing_if = "Option::is_none")]
+    pub plane_commit: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

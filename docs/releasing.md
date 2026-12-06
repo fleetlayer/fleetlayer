@@ -96,12 +96,36 @@ taken before that upgrade. Roll a control plane back only together with its data
 
 ## Following main
 
-Between releases the version stays the same, so a fleet that runs every commit of main (a staging fleet) tells one
-build from the next by its commit. Every push to main also builds the macOS (Apple silicon) tarball a release would
-have, signed and notarised like one when the signing secrets are set, as a workflow artifact named
-`fleetlayer-<commit>-aarch64-apple-darwin`, with its SHA-256, kept 14 days. It isn't a release and isn't on the
-releases page. Fetch it with `gh run download <run id> --repo fleetlayer/fleetlayer -n
-fleetlayer-<commit>-aarch64-apple-darwin`. The control plane's image comes from `scripts/build-images <commit>`.
+Nathan's fleet runs every commit on main that passes CI, and so can yours. After CI passes on a push to main,
+`.github/workflows/main-build.yml` publishes that commit as a prerelease tagged `main-<12-hex commit>`, shaped like a
+release:
+
+| Asset | What |
+| --- | --- |
+| `fleetlayer-main-<sha12>-<target>.tar.gz` | Linux (x86-64, ARM) and macOS (Apple silicon, Intel), the binaries and skills a release has |
+| `build.json` | `{tag, commit, version, height, migrations, builtAt}`: `height` is the number of commits on main (order builds by it, and never go to a lower one); `version` is describe-style (`0.4.30-12-gabc123def456`); `migrations` is the control plane's newest migration (an older control plane refuses a database migrated past it, so don't roll back over a higher one) |
+| `SHA256SUMS`, `SHA256SUMS.sigstore.json` | every tarball's and build.json's checksum, signed by `main-build.yml@refs/heads/main` |
+| `IMAGES`, `IMAGES.sigstore.json` | the five ghcr images tagged `main-<sha12>`, by digest, signed by `images.yml@refs/heads/main`; ghcr's `:main` tag moves to the newest (pin the digests, never `:main`) |
+
+The release is made as a draft and published only when all of it is up, so a published `main-` prerelease is always
+complete; drafts are builds in progress. Builds run one at a time, and a newer commit waiting replaces an older one,
+so on a busy day some commits get no build. The newest build is the published `main-` prerelease with the highest
+`build.json` height (`GET /repos/fleetlayer/fleetlayer/releases`). `main-prune.yml` deletes builds older than 14 days,
+always keeping the newest 50. `scripts/release/verify main-<sha12>` checks one the way it checks a release.
+
+Nodes follow it with `update: {channel: main}` ([node services](guides/node-services.md)), always checking the
+signature: the highest build at least `min_age_minutes` old (30), never past their control plane's commit (the plane
+names it when a node links, and GitHub's compare says which builds come before it), on trial until they link again,
+rolled back if they don't. A control plane follows main by whatever deploys it, taking the same builds.
+
+The signing certificate and the tarballs' provenance name the commit main was at when the build started, which can be
+later than the commit built (`workflow_run` runs on main's head): `build.json`'s `commit` is the one built, and the
+tag names it.
+
+Every push to main also builds the macOS (Apple silicon) tarball as a workflow artifact named
+`fleetlayer-<commit>-aarch64-apple-darwin`, kept 14 days, for fleets that take every commit (`gh run download <run id>
+--repo fleetlayer/fleetlayer -n fleetlayer-<commit>-aarch64-apple-darwin`). The control plane's image for any commit
+comes from `scripts/build-images <commit>`.
 
 ## Check a release
 
@@ -115,6 +139,8 @@ workflow that made it and the tag or branch it ran for, and is recorded in Sigst
 | `SHA256SUMS` (so every tarball in it) | `.github/workflows/release.yml` at the release's tag |
 | Each tarball's build attestation | `.github/workflows/release.yml` at the release's tag |
 | `IMAGES` and each image in it, with its build attestation | `.github/workflows/images.yml` at the release's tag, or on `main` for an image built later for an earlier release |
+| A main build's `SHA256SUMS` (so its tarballs and `build.json`), and each tarball's attestation | `.github/workflows/main-build.yml` on `main` |
+| A main build's `IMAGES` and each image in it | `.github/workflows/images.yml` on `main` |
 | `ghcr.io/fleetlayer/fleetlayer-demo` | `.github/workflows/demo.yml` on `main` |
 
 To check a whole release (every signature, checksum and attestation, then the image digests to pin), with

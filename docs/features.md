@@ -103,6 +103,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Machines recreated from cloud-init, joined with a one-time token](guides/recreated-machines.md)
 - [Machines agents rent from your own Hetzner account when they need them, paused to a snapshot when they're done](plugins/machines.md)
 - [Signed releases that update every node themselves](releasing.md)
+- [Every green commit of main as a signed build, for fleets that follow main: nodes take it after their control plane does and roll back by themselves if it fails](releasing.md#following-main)
 - [Heartbeats and health checks for everything in the background](guides/monitoring.md)
 - [Many control planes on one Kubernetes cluster, one per team or customer, each started only from releases you approved and upgraded in waves that roll back by themselves, made on signed requests from your account service, each holding its plane key in a signer pod of its own](cells.md)
 - [A production-grade server set up by an agent, from an example](guides/server-setup.md)

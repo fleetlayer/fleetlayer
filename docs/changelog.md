@@ -82,6 +82,17 @@ Most releases need only the installer or a node's own update. These need more, o
   handshakes don't use it yet: the node link, plugins and connected fleets move to it one by one. A new page says
   how two builds of different ages agree on a version, and which changes each stage allows
   ([Versions and compatibility](compatibility.md)).
+- **Follow main, signed** (sc-10184). Every commit on main that passes CI is published as a signed prerelease,
+  `main-<sha12>`, shaped like a release: Linux and macOS tarballs, a `build.json` (commit, version, height, the control
+  plane's newest migration) covered by `SHA256SUMS`, signed by `main-build.yml` on main, and the five ghcr images by
+  digest (`IMAGES`), with `:main` moving to the newest. Nodes follow it with `update: {channel: main}`, always checking
+  the signature: the highest build at least `min_age_minutes` (30) old, never past their control plane's commit (the
+  plane now names its version and commit when a node links), checked against the signed `build.json` so a node never
+  moves to a lower height. Builds older than 14 days are pruned, keeping the newest 50; `scripts/release/verify
+  main-<sha12>` checks one. Any build a node updates itself to now runs on trial: not linked to its control plane within
+  ten minutes, or crashing three times at start, and the node goes back to the build before it and holds that one (a
+  day, then for good after a second failure); a node updates only while linked and with no build on trial
+  ([Following main](releasing.md#following-main)).
 - **A message of several paragraphs from the phone is sent again, instead of stopping half-typed in the input box.**
   Claude Code, when busy, shows a long typed line as a pasted block (`[Pasted text #4]`), and Fleetlayer waited for
   the line itself before pasting the rest, so a message with a long first paragraph stopped with only that paragraph

@@ -1,0 +1,57 @@
+# Removes main builds (main-build.yml) older than 14 days, always keeping the newest 50: each one's release, its tag and
+# its ghcr image tags. Releases (v*) are never touched. A failed run reaches the repository's CI feed like any other.
+name: Main prune
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: main-prune
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      KEEP: 50
+      DAYS: 14
+    steps:
+      - name: Prune
+        run: |
+          set -euo pipefail
+          cutoff=$(date -u -d "-$DAYS days" +%Y-%m-%dT%H:%M:%SZ)
+          # Published main builds, newest first; drafts are builds still in progress.
+          gh api --paginate "repos/$REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and (.tag_name | test("^main-[0-9a-f]{12}$"))) | [.created_at, .tag_name] | @tsv' |
+            sort -r > builds.tsv
+          echo "$(wc -l < builds.tsv) main builds"
+          tail -n "+$((KEEP + 1))" builds.tsv | awk -F'\t' -v c="$cutoff" '$1 < c { print $2 }' > old.txt
+          echo "$(wc -l < old.txt) to remove (older than $DAYS days, past the newest $KEEP)"
+          owner=${REPO%%/*}
+          images="fleetlayer-control fleetlayer-node-bin fleetlayer-cells fleetlayer-sync-server fleetlayer-node"
+          failed=0
+          while read -r tag; do
+            [[ $tag =~ ^main-[0-9a-f]{12}$ ]] || continue
+            gh release delete "$tag" --repo "$REPO" --cleanup-tag --yes
+            for image in $images; do
+              ids=$(gh api --paginate "orgs/$owner/packages/container/$image/versions?per_page=100" \
+                --jq ".[] | select(.metadata.container.tags | index(\"$tag\")) | .id" 2>/dev/null) || ids=""
+              for id in $ids; do
+                gh api -X DELETE "orgs/$owner/packages/container/$image/versions/$id" >/dev/null ||
+                  { echo "::warning::couldn't delete $image:$tag ($id)"; failed=1; }
+              done
+            done
+            echo "removed $tag"
+          done < old.txt
+          [ "$failed" = 0 ] || echo "::warning::some image tags weren't deleted: the token may lack admin on those packages"

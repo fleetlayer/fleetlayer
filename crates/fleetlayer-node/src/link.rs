@@ -50,6 +50,8 @@ pub struct Link {
     peer: Mutex<Option<Peer>>,
     /// The name the control plane knows this node by (its welcome), which can differ from node.yaml's.
     welcomed: Mutex<Option<String>>,
+    /// The control plane's commit, as its last welcome named it (an older plane doesn't).
+    plane_commit: Mutex<Option<String>>,
     last_error: Mutex<Option<String>>,
     held: Mutex<std::collections::VecDeque<(String, Value)>>,
     /// The local address the link goes out from, while linked: which network this machine is on now.
@@ -114,6 +116,11 @@ impl Link {
     /// The name the control plane last welcomed this node by.
     pub async fn welcomed(&self) -> Option<String> {
         self.welcomed.lock().await.clone()
+    }
+
+    /// The control plane's commit, as it last welcomed this node (None from a plane that doesn't say).
+    pub async fn plane_commit(&self) -> Option<String> {
+        self.plane_commit.lock().await.clone()
     }
 
     /// Linked to `peer` (or not linked, with None), as the link task does, waking callers waiting for the link.
@@ -523,6 +530,7 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
     }
     tracing::info!(url = %cfg.url, node = %welcome.node, "linked to the control plane");
     *node.link.welcomed.lock().await = Some(welcome.node.clone());
+    *node.link.plane_commit.lock().await = welcome.plane_commit.clone().filter(|c| crate::update::commit_ok(c));
     let moving = node.link.moved_to.lock().await.clone();
     if let Some(m) = moving.filter(|m| m.url == cfg.url) {
         watch_confirmation(node.clone(), m);

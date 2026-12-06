@@ -3538,6 +3538,12 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
 - **Where it lives now:** `crates/fleetlayer-node/src/switch.rs`, `start_checked` in the control plane's
   `handoffs.rs`, `docs/usage.md` ("Switching a session to another agent"),
   [Internals](internals.md#switching-a-sessions-agent-one-session-in-the-tab-and-it-can-read-its-note).
+- **Following main without a build host of your own.** A second fleet wanted to run every green commit of main like
+  the first, but main builds lived only on the first fleet's private registry. Solved by publishing each green main
+  commit as a signed prerelease (`main-<sha12>`, sc-10184) and `update: channel: main` on nodes. Footguns: commits get
+  skipped on busy days (builds run one at a time), so a plane on a commit with no build holds main-channel nodes; order
+  by `build.json` height, never by date or tag; never roll a control plane back past a migration (it refuses to start).
+  Lives in docs/releasing.md and the node-services guide.
 - **A key an agent needs, pasted into its chat.** The fastest way to unblock an agent asking for an API key is to paste
   it, and that sends it to the model's provider, into the transcript and to anything that reads the fleet view. Solved
   by `fleetlayer secrets put <name> --node <node>` (sc-10117): sealed on the person's machine, kept only on the agent's

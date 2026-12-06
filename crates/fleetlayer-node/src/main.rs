@@ -65,6 +65,7 @@ mod test_watchdog;
 mod tools;
 mod transcripts;
 mod update;
+mod update_trial;
 mod window;
 
 use std::path::PathBuf;
@@ -332,6 +333,11 @@ async fn main() -> anyhow::Result<()> {
         }
         other => other,
     };
+    // A build on trial that keeps failing goes back to the one before it, counted before anything that can fail (its
+    // node.yaml read, its sockets), so a build that can't even start is rolled back too.
+    if matches!(command, Command::Run) {
+        update::trial_at_start(&config::home());
+    }
     // Room for every plugin, tool and session it serves; a leak shows in its health long before it runs out.
     fds::raise_limit();
     let path = cli.config.unwrap_or_else(config::default_path);

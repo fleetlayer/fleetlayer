@@ -1,0 +1,281 @@
+# Every commit on main that passes CI, published as a signed build anyone can fetch (sc-10184): a GitHub prerelease
+# tagged main-<12-hex commit>, shaped like a release so the same installers and deployers take it.
+#   fleetlayer-main-<sha12>-<target>.tar.gz   Linux (x86-64, ARM) and macOS (Apple silicon, Intel), as release.yml builds
+#   build.json      {tag, commit, version, height, migrations, builtAt}: height (commits on main) orders builds
+#   SHA256SUMS      every tarball's and build.json's checksum, signed with cosign (SHA256SUMS.sigstore.json): the
+#                   certificate names .github/workflows/main-build.yml@refs/heads/main
+#   IMAGES          the five ghcr images, tagged main-<sha12> by digest, signed by images.yml (IMAGES.sigstore.json)
+# The release is made as a draft and published only once everything above is on it, so a published main- prerelease is
+# always complete. ghcr's moving :main tag follows the newest. Nodes follow it with `update: channel: main`; main-prune.yml
+# removes builds after 14 days, keeping the newest 50. docs/releasing.md ("Following main").
+#
+# The binaries and packages are release.yml's: this reads them from there, so a new binary goes only in that list.
+name: Main build
+
+on:
+  # Safe here: it runs only for a push to main in this repository (the gate's `if`), checks out that commit of main,
+  # never a fork's or a pull request's code.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One build at a time, oldest first; a newer commit waiting replaces an older one still waiting, so a busy day skips
+# commits in between but the newest always gets built. A run that won't build (a failed CI, a fork's pull request from
+# its own "main") gets a group of its own, so it can't replace a build that's waiting.
+concurrency:
+  group: >-
+    ${{ (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+    github.event.workflow_run.head_repository.full_name == github.repository) && 'main-build' ||
+    format('main-build-skip-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    # A push to main in this repository whose CI passed: never a fork's, never a pull request's.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.info.outputs.build }}
+      tag: ${{ steps.info.outputs.tag }}
+      commit: ${{ steps.info.outputs.commit }}
+      height: ${{ steps.info.outputs.height }}
+      version: ${{ steps.info.outputs.version }}
+      migrations: ${{ steps.info.outputs.migrations }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - id: info
+        env:
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          [[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "not a commit: $SHA" >&2; exit 1; }
+          git merge-base --is-ancestor "$SHA" origin/main || { echo "$SHA isn't on main" >&2; exit 1; }
+          tag=main-${SHA:0:12}
+          # Nothing to do when this commit, or a later one, is already out (a CI run that finished late).
+          for t in $(git tag -l 'main-*'); do
+            if [ "$(git rev-parse "$t^{commit}")" = "$SHA" ] || git merge-base --is-ancestor "$SHA" "$t"; then
+              echo "$t is already out, at or after $SHA: nothing to build"
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          version=$(git describe --tags --match 'v[0-9]*' --abbrev=12 "$SHA")
+          migrations=$(find crates/fleetlayer-control/migrations -name '[0-9]*_*.sql' -printf '%f\n' | sed 's/_.*//' | sort -n | tail -1)
+          {
+            echo "build=true"
+            echo "tag=$tag"
+            echo "commit=$SHA"
+            echo "height=$(git rev-list --count "$SHA")"
+            echo "version=${version#v}"
+            echo "migrations=$((10#$migrations))"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: gate
+    if: needs.gate.outputs.build == 'true'
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    timeout-minutes: 90
+    env:
+      TAG: ${{ needs.gate.outputs.tag }}
+      FLEETLAYER_COMMIT: ${{ needs.gate.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.99.1"
+          targets: ${{ matrix.target }}
+      # release.yml's lists, from this commit's release.yml.
+      - name: Read the release's binaries and packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v yq >/dev/null || { echo "yq isn't on this runner" >&2; exit 1; }
+          binaries=$(yq -r '.jobs.build.env.BINARIES' .github/workflows/release.yml | tr '\n' ' ')
+          packages=$(yq -r '.jobs.build.steps[] | select(.name == "Build") | .run' .github/workflows/release.yml | grep -oE -- '-p [a-z0-9-]+' | tr '\n' ' ')
+          [ -n "${binaries// /}" ] && [ -n "${packages// /}" ] || { echo "couldn't read release.yml's lists" >&2; exit 1; }
+          { echo "BINARIES=$binaries"; echo "PACKAGES=$packages"; } >> "$GITHUB_ENV"
+      - name: Build
+        shell: bash
+        run: |
+          read -ra packages <<< "$PACKAGES"
+          cargo build --release --locked --target "${{ matrix.target }}" "${packages[@]}"
+      - name: Build fleetlayer-matrix
+        run: >
+          cargo build --release --locked --target ${{ matrix.target }}
+          --manifest-path plugins/matrix/Cargo.toml --target-dir target
+      - name: The build knows its commit
+        shell: bash
+        run: '"target/${{ matrix.target }}/release/fleetlayer-node" --version | grep -F "(${FLEETLAYER_COMMIT:0:12})"'
+      - name: Sign and notarise the macOS binaries
+        if: runner.os == 'macOS'
+        env:
+          CODESIGN_CERTIFICATE: ${{ secrets.CODESIGN_CERTIFICATE }}
+          CODESIGN_CERTIFICATE_PASSWORD: ${{ secrets.CODESIGN_CERTIFICATE_PASSWORD }}
+          CODESIGN_IDENTITY: ${{ secrets.CODESIGN_IDENTITY }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        shell: bash
+        run: |
+          read -ra binaries <<< "$BINARIES"
+          scripts/release/sign-macos.sh "target/${{ matrix.target }}/release" "${binaries[@]}"
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          name=fleetlayer-$TAG-${{ matrix.target }}
+          mkdir -p "dist/$name"
+          for b in $BINARIES; do
+            cp "target/${{ matrix.target }}/release/$b" "dist/$name/"
+          done
+          cp LICENSE NOTICE README.md "dist/$name/"
+          scripts/collect-skills "dist/$name/skills"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+      - name: Check the tarball
+        shell: bash
+        run: scripts/release/check-tarball "dist/fleetlayer-$TAG-${{ matrix.target }}.tar.gz" "${{ matrix.target }}"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*.tar.gz
+          retention-days: 3
+
+  draft:
+    needs: [gate, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      TAG: ${{ needs.gate.outputs.tag }}
+      COMMIT: ${{ needs.gate.outputs.commit }}
+      HEIGHT: ${{ needs.gate.outputs.height }}
+      VERSION: ${{ needs.gate.outputs.version }}
+      MIGRATIONS: ${{ needs.gate.outputs.migrations }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: build.json and checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          jq -n --arg tag "$TAG" --arg commit "$COMMIT" --arg version "$VERSION" --argjson height "$HEIGHT" \
+            --argjson migrations "$MIGRATIONS" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{tag: $tag, commit: $commit, version: $version, height: $height, migrations: $migrations, builtAt: $at}' > build.json
+          sha256sum -- *.tar.gz build.json > SHA256SUMS
+          [ "$(grep -c '\.tar\.gz$' SHA256SUMS)" = 4 ] || { echo "not four tarballs" >&2; cat SHA256SUMS >&2; exit 1; }
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      # The certificate names this workflow at refs/heads/main: what a node and a deployer pin for the main channel.
+      - name: Sign the checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/main-build.yml@refs/heads/main" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+      # A draft: not listed for anyone without write access, and no tag yet, until the images are on it too. A draft
+      # an earlier attempt left for this tag goes first, so there's only ever one.
+      - name: Draft the release
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true; then
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
+          fi
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --draft --prerelease --target "$COMMIT" \
+            --title "$TAG" --notes "Main at $COMMIT ($VERSION), built after CI passed. Follow main with \`update: channel: main\` (docs/releasing.md)."
+
+  images:
+    needs: [gate, draft]
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/images.yml
+    with:
+      tag: ${{ needs.gate.outputs.tag }}
+      commit: ${{ needs.gate.outputs.commit }}
+
+  publish:
+    needs: [gate, images]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    env:
+      TAG: ${{ needs.gate.outputs.tag }}
+      COMMIT: ${{ needs.gate.outputs.commit }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      # What a deployer runs, on the draft, before anyone can see it.
+      - name: Verify
+        run: scripts/release/verify "$TAG" "$GITHUB_REPOSITORY"
+      # Checked again here, since a re-run of a failed job skips the gate: an older commit is never published after a
+      # newer one.
+      - name: Nothing newer is out
+        run: |
+          set -euo pipefail
+          for t in $(git tag -l 'main-*'); do
+            if [ "$t" != "$TAG" ] && git merge-base --is-ancestor "$COMMIT" "$t"; then
+              echo "$t is already out, after $COMMIT: not publishing this one" >&2
+              exit 1
+            fi
+          done
+      # Published: the tag is made at the commit, and from now on it's what nodes and deployers find.
+      - name: Publish
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Each image's :main tag follows the newest published build. Pin the digests in IMAGES, never :main.
+      - name: Move :main
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern IMAGES --dir .
+          while read -r image; do
+            docker buildx imagetools create -t "${image%%:*}:main" "${image%%:*}@${image#*@}"
+          done < IMAGES

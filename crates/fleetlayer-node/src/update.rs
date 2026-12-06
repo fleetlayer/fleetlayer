@@ -6,7 +6,23 @@
 //!   every_hours: 6
 //!   verify_signature: false   # true: install only a release whose SHA256SUMS carries the release workflow's cosign signature
 //!   cosign: /usr/local/bin/cosign   # optional; else cosign is looked for on PATH and in the usual install folders
+//!   channel: releases  # releases | main: every commit on main that passed CI (main-<sha12> builds)
+//!   min_age_minutes: 30  # main: only a build published at least this long ago
 //! ```
+//!
+//! **The main channel** (`channel: main`, sc-10184) follows the main builds `.github/workflows/main-build.yml`
+//! publishes: prereleases tagged `main-<sha12>`, with a `build.json` (its commit, version and height, the number of
+//! commits on main) covered by `SHA256SUMS`, signed by that workflow on main; the signature is always checked on this
+//! channel (cosign must be installed). The node takes the highest published build (by height) at least
+//! `min_age_minutes` old, only if it's above its own (the last main build it installed, `~/.local/lib/fleetlayer/build.json`,
+//! or its commit's main build; from a release, a main build after that release), and only at or before its control
+//! plane's commit (named in the plane's welcome; GitHub's compare says which commits come before it): the plane goes
+//! first. A node with a control plane waits until the plane names its commit.
+//!
+//! **Trial and rollback** (`crate::update_trial`): a build the node updated itself to must link to its control plane
+//! within ten minutes of starting, and not crash three times at start, or the node goes back to the build it replaced
+//! and holds that one (a day, then for good after a second failure). Updates wait while a build is on trial and while
+//! the node isn't linked.
 //!
 //! Every `every_hours` the node reads the latest release. When it's newer than this binary, it downloads the
 //! tarball for this platform and checks it against the release's `SHA256SUMS`, installs it, and exits so the service
@@ -88,6 +104,17 @@ pub enum Mode {
     Off,
 }
 
+/// Which builds a node follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    /// Version tags (`v0.4.30`): GitHub's latest release.
+    #[default]
+    Releases,
+    /// Every commit on main that passed CI (`main-<sha12>` prereleases).
+    Main,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateConfig {
@@ -100,16 +127,32 @@ pub struct UpdateConfig {
     /// The cosign to run; else it's looked for on PATH and in the usual install folders.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cosign: Option<PathBuf>,
+    #[serde(default)]
+    pub channel: Channel,
+    /// On the main channel, only a build published at least this long ago.
+    #[serde(default = "thirty")]
+    pub min_age_minutes: u64,
 }
 
 impl Default for UpdateConfig {
     fn default() -> Self {
-        UpdateConfig { mode: None, every_hours: six(), verify_signature: false, cosign: None }
+        UpdateConfig {
+            mode: None,
+            every_hours: six(),
+            verify_signature: false,
+            cosign: None,
+            channel: Channel::Releases,
+            min_age_minutes: thirty(),
+        }
     }
 }
 
 fn six() -> u64 {
     6
+}
+
+fn thirty() -> u64 {
+    30
 }
 
 /// The issuer of the certificates GitHub Actions' workflows sign with.
@@ -131,10 +174,9 @@ static RECOVER_PROBLEM: std::sync::Mutex<Option<String>> = std::sync::Mutex::new
 pub fn problem() -> Option<String> {
     let recover = RECOVER_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let update = PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    match (recover, update) {
-        (Some(r), Some(u)) => Some(format!("{r}; {u}")),
-        (r, u) => r.or(u),
-    }
+    let rolled = crate::update_trial::problem(&lib_dir(&crate::config::home()), jiff::Timestamp::now().as_second());
+    let all: Vec<String> = [recover, update, rolled].into_iter().flatten().collect();
+    (!all.is_empty()).then(|| all.join("; "))
 }
 
 /// At the node's start, before its plugins: finish an activation a stopped process left under way (a crash, a reboot
@@ -159,9 +201,29 @@ pub fn recover_at_start(home: &Path) {
     }
 }
 
-/// The identity a release's signature must name: the release workflow, run for that tag.
+/// At the very start of `fleetlayer-node run`, before its config is read: count a start on trial, and go back to the
+/// build before when this one keeps failing (`crate::update_trial`). Only for an install the installer made.
+pub fn trial_at_start(home: &Path) {
+    if self_installed(home) && crate::update_trial::at_start(&lib_dir(home), &home.join(".local/bin")) {
+        // Back on the build the failed one replaced: start every process from it.
+        std::process::exit(0);
+    }
+}
+
+/// The identity a release's signature must name: the release workflow, run for that tag; for a main build, the main
+/// build workflow on main.
 fn signer(tag: &str) -> String {
-    format!("https://github.com/{REPO}/.github/workflows/release.yml@refs/tags/{tag}")
+    if is_main_tag(tag) {
+        format!("https://github.com/{REPO}/.github/workflows/main-build.yml@refs/heads/main")
+    } else {
+        format!("https://github.com/{REPO}/.github/workflows/release.yml@refs/tags/{tag}")
+    }
+}
+
+/// `main-<12 hex>`.
+fn is_main_tag(tag: &str) -> bool {
+    tag.strip_prefix("main-")
+        .is_some_and(|h| h.len() == 12 && h.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
 }
 
 /// The cosign to run: the configured one, else the first on PATH or in the folders installers put it in (a service's
@@ -290,13 +352,28 @@ pub fn self_installed(home: &Path) -> bool {
         .is_ok_and(|p| p.starts_with(lib_dir(home).canonicalize().unwrap_or_else(|_| lib_dir(home))))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct Release {
     tag_name: String,
     assets: Vec<Asset>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    published_at: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+/// A main build's `build.json`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct Build {
+    pub tag: String,
+    pub commit: String,
+    pub version: String,
+    pub height: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrations: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 struct Asset {
     name: String,
     browser_download_url: String,
@@ -316,14 +393,18 @@ pub async fn run(node: Arc<Node>, cfg: UpdateConfig) {
     {
         tracing::warn!("linking this release's binaries into ~/.local/bin: {e}");
     }
+    if installed {
+        tokio::spawn(crate::update_trial::watch(node.clone(), lib_dir(&node.home)));
+    }
     let mode = cfg.mode.unwrap_or(if installed { Mode::Auto } else { Mode::Notify });
     if mode == Mode::Off {
         return;
     }
     let installs = mode == Mode::Auto && installed;
+    // The main channel always checks signatures: its tags are free-form, so only the signature says main-build made it.
+    let verify = cfg.verify_signature || cfg.channel == Channel::Main;
     // Looked for again every round, so installing cosign clears the problem without a restart.
-    let cosign_missing =
-        || cfg.verify_signature && installs && find_cosign(cfg.cosign.as_deref(), &node.home).is_none();
+    let cosign_missing = || verify && installs && find_cosign(cfg.cosign.as_deref(), &node.home).is_none();
     // Said at once, not only when a release comes out: the check is on and can't run.
     set_problem(judge_round(0, Round::Quiet, cosign_missing()).1);
     let mut failures = 0;
@@ -337,13 +418,34 @@ pub async fn run(node: Arc<Node>, cfg: UpdateConfig) {
     };
     tokio::time::sleep(Duration::from_secs(300)).await;
     loop {
-        let round = match check(&client).await {
-            Ok(Some(release)) if installs => {
+        // Nothing new while a build is on trial, nor while the node isn't linked to its plane: a build that then can't
+        // link was most likely the cause, and the build before it is the one that's known to work.
+        let lib = lib_dir(&node.home);
+        let waiting = crate::update_trial::on_trial(&lib) || (node.has_control && node.link.peer().await.is_none());
+        let found = match cfg.channel {
+            _ if waiting && installs => Ok(None),
+            Channel::Releases => check(&client, &node.home).await.map(|r| r.map(|r| (r, None))),
+            Channel::Main => {
+                let plane = node.link.plane_commit().await;
+                check_main(&client, &node.home, cfg.min_age_minutes, node.has_control, plane.as_deref())
+                    .await
+                    .map(|r| r.map(|(r, b)| (r, Some(b))))
+            }
+        };
+        let round = match found {
+            Ok(Some((release, build))) if installs => {
                 let cosign = find_cosign(cfg.cosign.as_deref(), &node.home);
-                let check = cfg.verify_signature.then_some(cosign.as_deref());
-                match install(&client, &node.home, &release, check).await {
+                let check = verify.then_some(cosign.as_deref());
+                let previous = std::fs::read_to_string(lib.join("VERSION")).ok().map(|v| v.trim().to_string());
+                match install(&client, &node.home, &release, check, build.as_ref()).await {
                     Ok(()) => {
                         set_problem(None);
+                        // On trial from its first start: rolled back unless it links within ten minutes.
+                        if let Some(p) = previous.filter(|p| !p.is_empty() && *p != release.tag_name)
+                            && let Err(e) = crate::update_trial::begin(&lib, &release.tag_name, &p)
+                        {
+                            tracing::warn!("putting the new build on trial (it won't be rolled back if it fails): {e}");
+                        }
                         tracing::info!(version = %release.tag_name, "updated; restarting into the new version");
                         // The service manager starts the new binary.
                         std::process::exit(0);
@@ -358,7 +460,7 @@ pub async fn run(node: Arc<Node>, cfg: UpdateConfig) {
                     }
                 }
             }
-            Ok(Some(release)) => {
+            Ok(Some((release, _))) => {
                 tracing::info!(
                     version = %release.tag_name,
                     "a newer Fleetlayer release is out; this node was installed some other way, so update it there"
@@ -378,8 +480,8 @@ pub async fn run(node: Arc<Node>, cfg: UpdateConfig) {
     }
 }
 
-/// The latest release, when it's newer than this binary.
-async fn check(client: &reqwest::Client) -> anyhow::Result<Option<Release>> {
+/// The latest release, when it's newer than this binary and wasn't rolled back here.
+async fn check(client: &reqwest::Client, home: &Path) -> anyhow::Result<Option<Release>> {
     let r: Release = client
         .get(format!("https://api.github.com/repos/{REPO}/releases/latest"))
         .send()
@@ -387,7 +489,143 @@ async fn check(client: &reqwest::Client) -> anyhow::Result<Option<Release>> {
         .error_for_status()?
         .json()
         .await?;
-    Ok(newer(&r.tag_name, env!("CARGO_PKG_VERSION")).then_some(r))
+    let held = crate::update_trial::is_held(&lib_dir(home), &r.tag_name);
+    Ok((newer(&r.tag_name, env!("CARGO_PKG_VERSION")) && !held).then_some(r))
+}
+
+/// The main build this node runs: the last one it installed, when this binary is that build.
+fn own_build(lib: &Path) -> Option<Build> {
+    let b: Build = serde_json::from_str(&std::fs::read_to_string(lib.join("build.json")).ok()?).ok()?;
+    let me = fleetlayer_protocol::build::commit()?;
+    b.commit.starts_with(me).then_some(b)
+}
+
+/// `0.4.30-12-gabc…` → (0, 4, 30, 12); a release's `0.4.30` → (0, 4, 30, 0).
+fn describe_order(v: &str) -> Option<(u64, u64, u64, u64)> {
+    let (x, y, z) = parse_version(v)?;
+    let n = v.trim_start_matches('v').split('-').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
+    Some((x, y, z, n))
+}
+
+/// Whether `b` is newer than what this node runs: by height when this node's own build is known (`own`), else by its
+/// describe-style version against this binary's release (a main build after the release, never the release's own
+/// commit).
+fn newer_build(b: &Build, own: Option<&Build>) -> bool {
+    match own {
+        Some(o) => b.height > o.height,
+        None => {
+            let same = fleetlayer_protocol::build::commit().is_some_and(|c| b.commit.starts_with(c));
+            let me = describe_order(env!("CARGO_PKG_VERSION"));
+            !same && matches!((describe_order(&b.version), me), (Some(v), Some(c)) if v > c)
+        }
+    }
+}
+
+/// The main builds published at least `min_age` minutes ago, leaving out those held here.
+fn ripe<'a>(list: &'a [Release], lib: &Path, min_age: u64, now: jiff::Timestamp) -> Vec<&'a Release> {
+    let cutoff = now.as_second() - (min_age as i64) * 60;
+    list.iter()
+        .filter(|r| !r.draft && is_main_tag(&r.tag_name) && !crate::update_trial::is_held(lib, &r.tag_name))
+        .filter(|r| {
+            r.published_at
+                .as_deref()
+                .and_then(|p| p.parse::<jiff::Timestamp>().ok())
+                .is_some_and(|t| t.as_second() <= cutoff)
+        })
+        .collect()
+}
+
+async fn fetch_build(client: &reqwest::Client, r: &Release) -> anyhow::Result<Build> {
+    let url = r
+        .assets
+        .iter()
+        .find(|a| a.name == "build.json")
+        .ok_or_else(|| anyhow::anyhow!("{} has no build.json", r.tag_name))?;
+    let b: Build = client.get(&url.browser_download_url).send().await?.error_for_status()?.json().await?;
+    anyhow::ensure!(b.tag == r.tag_name, "{}'s build.json names {}", r.tag_name, b.tag);
+    Ok(b)
+}
+
+/// Whether commit `build` is the plane's commit or one before it on main (GitHub's compare: the plane at or ahead).
+async fn at_or_before(client: &reqwest::Client, build: &str, plane: &str) -> anyhow::Result<bool> {
+    let v: serde_json::Value = client
+        .get(format!("https://api.github.com/repos/{REPO}/compare/{build}...{plane}"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(matches!(v["status"].as_str(), Some("ahead" | "identical")))
+}
+
+/// A commit as a plane names it: 12 to 40 lower-case hex.
+pub fn commit_ok(c: &str) -> bool {
+    (12..=40).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// How many ripe builds a round reads (each a `build.json`), and how many it compares with the plane's commit.
+const READ_BUILDS: usize = 20;
+const COMPARE_BUILDS: usize = 8;
+
+/// The main build to update to: the highest ripe one (by its `build.json` height) that's newer than this node's and
+/// at or before its control plane's commit, so the plane goes first. A node with a control plane waits until the plane
+/// names its commit. Heights read here only choose; `install` checks the signed `build.json` is the one chosen.
+async fn check_main(
+    client: &reqwest::Client,
+    home: &Path,
+    min_age: u64,
+    has_control: bool,
+    plane: Option<&str>,
+) -> anyhow::Result<Option<(Release, Build)>> {
+    let plane = plane.filter(|c| commit_ok(c));
+    if has_control && plane.is_none() {
+        tracing::info!("the control plane hasn't named its build: the main channel waits for it");
+        return Ok(None);
+    }
+    let list: Vec<Release> = client
+        .get(format!("https://api.github.com/repos/{REPO}/releases?per_page=60"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let lib = lib_dir(home);
+    let mut builds = vec![];
+    for r in ripe(&list, &lib, min_age, jiff::Timestamp::now()).into_iter().take(READ_BUILDS) {
+        match fetch_build(client, r).await {
+            Ok(b) => builds.push((b, r)),
+            Err(e) => tracing::warn!("skipping a main build: {e}"),
+        }
+    }
+    builds.sort_by_key(|(b, _)| std::cmp::Reverse(b.height));
+    // This node's own build: the one it installed, else its commit's main build when there is one.
+    let own = match own_build(&lib) {
+        Some(b) => Some(b),
+        None => match fleetlayer_protocol::build::commit() {
+            Some(c) => match list.iter().find(|r| r.tag_name == format!("main-{c}") && !r.draft) {
+                Some(r) => fetch_build(client, r).await.ok(),
+                None => None,
+            },
+            None => None,
+        },
+    };
+    let mut compared = 0;
+    for (b, r) in builds {
+        if !newer_build(&b, own.as_ref()) {
+            break;
+        }
+        if let Some(p) = plane {
+            if compared == COMPARE_BUILDS {
+                break;
+            }
+            compared += 1;
+            if !at_or_before(client, &b.commit, p).await? {
+                continue;
+            }
+        }
+        return Ok(Some((r.clone(), b)));
+    }
+    Ok(None)
 }
 
 /// Why `install` stopped: the signature check (reported as a problem) or anything else (logged).
@@ -420,6 +658,7 @@ async fn install(
     home: &Path,
     release: &Release,
     cosign: Option<Option<&Path>>,
+    build: Option<&Build>,
 ) -> Result<(), Refused> {
     let target = target().ok_or_else(|| anyhow::anyhow!("no release is built for this platform"))?;
     let tarball = format!("fleetlayer-{}-{target}.tar.gz", release.tag_name);
@@ -452,10 +691,40 @@ async fn install(
             return Err(Refused::Signature(e));
         }
     }
-    let expected = sums
-        .lines()
-        .find_map(|l| l.split_once("  ").filter(|(_, n)| *n == tarball).map(|(h, _)| h.to_string()))
-        .ok_or_else(|| anyhow::anyhow!("SHA256SUMS lists no {tarball}"))?;
+    let sum_of = |name: &str| {
+        sums.lines().find_map(|l| l.split_once("  ").filter(|(_, n)| *n == name).map(|(h, _)| h.to_string()))
+    };
+    // A main build: the build.json SHA256SUMS covers (signed, when the signature was checked) must be the build chosen.
+    let signed_build = match build {
+        Some(chosen) => {
+            let checked = async {
+                let want =
+                    sum_of("build.json").ok_or_else(|| anyhow::anyhow!("SHA256SUMS doesn't cover build.json"))?;
+                let bytes = client.get(asset("build.json")?).send().await?.error_for_status()?.bytes().await?;
+                anyhow::ensure!(hex::encode(Sha256::digest(&bytes)) == want, "build.json doesn't match SHA256SUMS");
+                let b: Build = serde_json::from_slice(&bytes)?;
+                anyhow::ensure!(
+                    b.tag == release.tag_name && b.height == chosen.height && b.commit == chosen.commit,
+                    "the signed build.json isn't the build chosen ({} at height {}, not {} at {})",
+                    b.tag,
+                    b.height,
+                    chosen.tag,
+                    chosen.height
+                );
+                Ok(bytes)
+            }
+            .await;
+            match checked {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&staging);
+                    return Err(Refused::Signature(e));
+                }
+            }
+        }
+        None => None,
+    };
+    let expected = sum_of(&tarball).ok_or_else(|| anyhow::anyhow!("SHA256SUMS lists no {tarball}"))?;
     let bytes = client.get(asset(&tarball)?).send().await?.error_for_status()?.bytes().await?;
     let actual = hex::encode(Sha256::digest(&bytes));
     if actual != expected {
@@ -479,7 +748,11 @@ async fn install(
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::rename(&unpacked, &dest)?;
     let _ = std::fs::remove_dir_all(&staging);
-    Ok(activate(&lib, &dest, &release.tag_name, &home.join(".local/bin"))?)
+    if let Some(b) = &signed_build {
+        std::fs::write(dest.join("build.json"), b)?;
+    }
+    activate(&lib, &dest, &release.tag_name, &home.join(".local/bin"))?;
+    Ok(())
 }
 
 /// The journal of an activation under way: written once every new file is staged beside the live one, removed once
@@ -509,8 +782,20 @@ pub fn activate(lib: &Path, release: &Path, tag: &str, bin: &Path) -> anyhow::Re
     let tmp = lib.join(format!("{JOURNAL}.new"));
     std::fs::write(&tmp, format!("{tag}\n"))?;
     std::fs::rename(&tmp, lib.join(JOURNAL))?;
+    let replaced = std::fs::read_to_string(lib.join("VERSION")).ok().map(|v| v.trim().to_string());
     commit(lib, tag, bin)?;
-    prune_versions(&lib.join("versions"), tag);
+    // The live main build's build.json (none for a release): what the main channel compares against.
+    match std::fs::read(release.join("build.json")) {
+        Ok(b) => {
+            let tmp = lib.join(".build.json.new");
+            std::fs::write(&tmp, b)?;
+            std::fs::rename(&tmp, lib.join("build.json"))?;
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(lib.join("build.json"));
+        }
+    }
+    prune_versions(&lib.join("versions"), tag, replaced.as_deref());
     Ok(())
 }
 
@@ -615,8 +900,19 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Keep the live release and the newest other one under `versions/`, and delete the rest.
-fn prune_versions(versions: &Path, live: &str) {
+/// Keep the live release and the one it replaced under `versions/` (what a rollback goes back to), else the newest
+/// other one, and delete the rest.
+fn prune_versions(versions: &Path, live: &str, replaced: Option<&str>) {
+    if let Some(keep) = replaced.filter(|r| *r != live && versions.join(r).is_dir()) {
+        let Ok(entries) = std::fs::read_dir(versions) else { return };
+        for e in entries.flatten() {
+            let name = e.file_name();
+            if e.file_type().is_ok_and(|t| t.is_dir()) && name != live && name != keep {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(versions) else { return };
     let mut others: Vec<(std::time::SystemTime, PathBuf)> = entries
         .flatten()
@@ -665,6 +961,62 @@ pub fn link_missing(dir: &Path, bin: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rel(tag: &str, published: &str, draft: bool) -> Release {
+        Release { tag_name: tag.into(), assets: vec![], draft, published_at: Some(published.into()) }
+    }
+
+    #[test]
+    fn main_builds_are_signed_by_the_main_build_workflow_on_main() {
+        assert!(is_main_tag("main-0123456789ab"));
+        for bad in ["main-0123456789a", "main-0123456789AB", "main-0123456789abc", "v0.5.0", "main-"] {
+            assert!(!is_main_tag(bad), "{bad}");
+        }
+        assert!(signer("main-0123456789ab").ends_with("/.github/workflows/main-build.yml@refs/heads/main"));
+        assert!(signer("v0.5.0").ends_with("/.github/workflows/release.yml@refs/tags/v0.5.0"));
+        let c: UpdateConfig = yaml_serde::from_str("channel: main\nmin_age_minutes: 45").unwrap();
+        assert_eq!((c.channel, c.min_age_minutes), (Channel::Main, 45));
+        assert_eq!(UpdateConfig::default().channel, Channel::Releases);
+        assert_eq!(UpdateConfig::default().min_age_minutes, 30);
+    }
+
+    #[test]
+    fn only_published_main_builds_old_enough_and_not_held_are_ripe() {
+        let lib = tempfile::tempdir().unwrap();
+        let now: jiff::Timestamp = "2026-12-06T12:00:00Z".parse().unwrap();
+        let list = vec![
+            rel("main-aaaaaaaaaaaa", "2026-12-06T11:00:00Z", false),
+            rel("main-bbbbbbbbbbbb", "2026-12-06T11:50:00Z", false), // ten minutes old: not yet
+            rel("main-cccccccccccc", "2026-12-06T11:20:00Z", true),  // a draft: still being built
+            rel("v0.4.30", "2026-12-06T10:00:00Z", false),
+            rel("main-dddddddddddd", "2026-12-06T11:15:00Z", false),
+        ];
+        let tags: Vec<&str> = ripe(&list, lib.path(), 30, now).into_iter().map(|r| r.tag_name.as_str()).collect();
+        assert_eq!(tags, ["main-aaaaaaaaaaaa", "main-dddddddddddd"]);
+    }
+
+    #[test]
+    fn a_main_build_is_newer_by_height_or_after_the_release_this_node_runs() {
+        let b = |h, v: &str| Build {
+            tag: "main-x".into(),
+            commit: "f".repeat(40),
+            version: v.into(),
+            height: h,
+            migrations: None,
+        };
+        let own = b(100, "0.1.0-3-gabc");
+        assert!(newer_build(&b(101, "0.0.1"), Some(&own)));
+        assert!(!newer_build(&b(100, "9.9.9"), Some(&own)), "the same height");
+        assert!(!newer_build(&b(99, "9.9.9"), Some(&own)), "a downgrade");
+        // From a release: any main build at or past this version.
+        let me = env!("CARGO_PKG_VERSION");
+        assert!(newer_build(&b(1, &format!("{me}-4-gabcdef012345")), None));
+        assert!(!newer_build(&b(1, "0.0.1-4-gabcdef012345"), None), "a build from before this release");
+        assert!(!newer_build(&b(1, me), None), "the release's own commit");
+        assert_eq!(describe_order("0.4.30-12-gabc"), Some((0, 4, 30, 12)));
+        assert_eq!(describe_order("0.4.30"), Some((0, 4, 30, 0)));
+        assert!(commit_ok("0123456789ab") && !commit_ok("0123456789") && !commit_ok("0123456789aé"));
+    }
 
     #[test]
     fn signature_check_is_off_unless_asked_for() {

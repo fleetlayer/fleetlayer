@@ -1,0 +1,301 @@
+//! A build the node updated itself to runs on trial until it proves healthy, and is rolled back if it doesn't
+//! (sc-10184): the self-update (`crate::update`) writes `.trial` beside the live install before it restarts into the
+//! new build, naming the build and the one it replaced.
+//!
+//! - **Healthy** means linked to the control plane (welcomed) within [`TRIAL`], or, for a node with no control plane,
+//!   still running after it. Then `.trial` is removed.
+//! - **Not healthy**: not linked by then, or started more than [`MAX_STARTS`] times on trial (a build that crashes at
+//!   start, before it even reads node.yaml: counted first thing in `fleetlayer-node run`). The node activates the build
+//!   it replaced again (kept under `versions/`), holds the failed one in `held.json`, says so in its heartbeat, and
+//!   exits for the service manager to start the old build.
+//!
+//! The self-update installs only while the node is linked, so a build that can't link soon after was most likely the
+//! cause; still, a control plane that went down at that moment would fail a good build, so a hold lasts a day and the
+//! build is tried once more after it, then held for good on a second failure. A newer build is taken meanwhile.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::Node;
+
+/// How long a new build has to link to its control plane.
+pub const TRIAL: Duration = Duration::from_secs(600);
+/// How many starts on trial before the build counts as crashing.
+pub const MAX_STARTS: u32 = 3;
+/// How long the heartbeat says a build was rolled back, and how long a first hold lasts.
+const SAY_FOR: i64 = 24 * 3600;
+/// Failures after which a build is held for good.
+const HOLD_FOR_GOOD: u32 = 2;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Trial {
+    /// The build on trial.
+    pub tag: String,
+    /// The build it replaced, under `versions/`.
+    pub previous: String,
+    #[serde(default)]
+    pub starts: u32,
+}
+
+/// A build rolled back, never to be installed again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Held {
+    pub tag: String,
+    pub why: String,
+    /// When (Unix seconds).
+    pub at: i64,
+    /// How many times it failed its trial.
+    #[serde(default = "one")]
+    pub failures: u32,
+    /// Whether the node went back to the build before (false: there was none to go back to, and it still runs).
+    #[serde(default = "yes")]
+    pub rolled_back: bool,
+}
+
+fn one() -> u32 {
+    1
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn trial_path(lib: &Path) -> PathBuf {
+    lib.join(".trial")
+}
+
+fn held_path(lib: &Path) -> PathBuf {
+    lib.join("held.json")
+}
+
+pub fn read(lib: &Path) -> Option<Trial> {
+    serde_json::from_str(&std::fs::read_to_string(trial_path(lib)).ok()?).ok()
+}
+
+fn write(lib: &Path, t: &Trial) -> std::io::Result<()> {
+    let tmp = lib.join(".trial.new");
+    std::fs::write(&tmp, serde_json::to_vec(t).map_err(std::io::Error::other)?)?;
+    std::fs::rename(&tmp, trial_path(lib))
+}
+
+/// Put `tag` on trial, replacing `previous`: before the node restarts into it.
+pub fn begin(lib: &Path, tag: &str, previous: &str) -> std::io::Result<()> {
+    write(lib, &Trial { tag: tag.into(), previous: previous.into(), starts: 0 })
+}
+
+/// Every held build.
+pub fn held(lib: &Path) -> Vec<Held> {
+    std::fs::read_to_string(held_path(lib)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Whether `tag` is held: failed its trial twice, or once within the last day.
+pub fn is_held(lib: &Path, tag: &str) -> bool {
+    let now = jiff::Timestamp::now().as_second();
+    held(lib).iter().any(|h| h.tag == tag && (h.failures >= HOLD_FOR_GOOD || now - h.at < SAY_FOR))
+}
+
+fn hold(lib: &Path, tag: &str, why: &str, rolled_back: bool) {
+    let mut all = held(lib);
+    let failures = all.iter().find(|h| h.tag == tag).map_or(0, |h| h.failures) + 1;
+    all.retain(|h| h.tag != tag);
+    let at = jiff::Timestamp::now().as_second();
+    all.push(Held { tag: tag.into(), why: why.into(), at, failures, rolled_back });
+    // The newest hundred: enough to never retry a recent one.
+    let skip = all.len().saturating_sub(100);
+    let text = serde_json::to_string(&all[skip..]).unwrap_or_default();
+    let tmp = lib.join(".held.new");
+    if let Err(e) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, held_path(lib))) {
+        tracing::error!("recording that {tag} was rolled back: {e}");
+    }
+}
+
+/// What the heartbeat says about a recent rollback, for a day.
+pub fn problem(lib: &Path, now: i64) -> Option<String> {
+    let h = held(lib).into_iter().filter(|h| now - h.at < SAY_FOR).max_by_key(|h| h.at)?;
+    let again =
+        if h.failures >= HOLD_FOR_GOOD { "won't be installed again" } else { "will be tried once more tomorrow" };
+    Some(if h.rolled_back {
+        format!("the update to {} was rolled back ({}), and {again}", h.tag, h.why)
+    } else {
+        format!(
+            "the update to {} failed its health check ({}), and there was no earlier build kept to go back to: rerun \
+             the installer to repair it",
+            h.tag, h.why
+        )
+    })
+}
+
+/// Go back to the build `t` replaced, and hold `t`'s.
+fn roll_back(lib: &Path, bin: &Path, t: &Trial, why: &str) -> anyhow::Result<()> {
+    let previous = lib.join("versions").join(&t.previous);
+    let done = if previous.is_dir() {
+        crate::update::activate(lib, &previous, &t.previous, bin)
+    } else {
+        Err(anyhow::anyhow!("{} isn't kept under versions/, so there's nothing to go back to", t.previous))
+    };
+    hold(lib, &t.tag, why, done.is_ok());
+    if done.is_ok() {
+        let _ = std::fs::remove_dir_all(lib.join("versions").join(&t.tag));
+    }
+    let _ = std::fs::remove_file(trial_path(lib));
+    done
+}
+
+/// The trial, when it's for the build that's live: one left by another install (the installer run by hand) is dropped.
+fn current(lib: &Path) -> Option<Trial> {
+    let t = read(lib)?;
+    let live = std::fs::read_to_string(lib.join("VERSION")).unwrap_or_default();
+    if live.trim() == t.tag {
+        Some(t)
+    } else {
+        let _ = std::fs::remove_file(trial_path(lib));
+        None
+    }
+}
+
+/// Whether a build is on trial now (the self-update waits until it's proven).
+pub fn on_trial(lib: &Path) -> bool {
+    current(lib).is_some()
+}
+
+/// At start, before anything else runs: count this start, and roll back a build that keeps crashing. Answers whether
+/// it rolled back (the caller exits so the service manager starts the old build).
+pub fn at_start(lib: &Path, bin: &Path) -> bool {
+    let Some(mut t) = current(lib) else { return false };
+    t.starts += 1;
+    if t.starts <= MAX_STARTS {
+        if let Err(e) = write(lib, &t) {
+            tracing::warn!("counting a start on trial: {e}");
+        }
+        return false;
+    }
+    let why = format!("it started {MAX_STARTS} times without becoming healthy");
+    match roll_back(lib, bin, &t, &why) {
+        Ok(()) => {
+            tracing::error!(version = %t.tag, previous = %t.previous, "rolled back an update: {why}");
+            true
+        }
+        Err(e) => {
+            tracing::error!(version = %t.tag, "an update {why}, and it couldn't be rolled back: {e}");
+            false
+        }
+    }
+}
+
+/// While a build is on trial: wait for it to prove healthy, or roll it back and exit.
+pub async fn watch(node: Arc<Node>, lib: PathBuf) {
+    let Some(t) = current(&lib) else { return };
+    tracing::info!(version = %t.tag, "this build is on trial until it links to the control plane");
+    let linked = async {
+        while node.link.welcomed().await.is_none() || node.link.peer().await.is_none() {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    };
+    let healthy = if node.has_control {
+        tokio::time::timeout(TRIAL, linked).await.is_ok()
+    } else {
+        // Still running after the trial: a crash would have restarted it, and `at_start` counts those.
+        tokio::time::sleep(TRIAL).await;
+        true
+    };
+    if healthy {
+        let _ = std::fs::remove_file(trial_path(&lib));
+        tracing::info!(version = %t.tag, "the new build is healthy");
+        return;
+    }
+    let why = format!("it didn't link to the control plane within {} minutes", TRIAL.as_secs() / 60);
+    match roll_back(&lib, &node.home.join(".local/bin"), &t, &why) {
+        Ok(()) => {
+            tracing::error!(version = %t.tag, previous = %t.previous, "rolled back an update: {why}");
+            std::process::exit(0);
+        }
+        Err(e) => {
+            tracing::error!(version = %t.tag, "an update failed its health check ({why}), and rolling back failed: {e}")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(lib: &Path, tag: &str) -> PathBuf {
+        let dir = lib.join("versions").join(tag);
+        std::fs::create_dir_all(&dir).unwrap();
+        for b in crate::update::BINARIES {
+            std::fs::write(dir.join(b), format!("{tag} {b}")).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn a_build_that_keeps_crashing_is_rolled_back_and_held() {
+        let home = tempfile::tempdir().unwrap();
+        let (lib, bin) = (home.path().join("lib"), home.path().join("bin"));
+        let old = release(&lib, "main-aaaaaaaaaaaa");
+        crate::update::activate(&lib, &old, "main-aaaaaaaaaaaa", &bin).unwrap();
+        let new = release(&lib, "main-bbbbbbbbbbbb");
+        crate::update::activate(&lib, &new, "main-bbbbbbbbbbbb", &bin).unwrap();
+        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa").unwrap();
+        for _ in 0..MAX_STARTS {
+            assert!(!at_start(&lib, &bin));
+        }
+        assert!(at_start(&lib, &bin), "the fourth start rolls back");
+        assert_eq!(std::fs::read_to_string(lib.join("VERSION")).unwrap().trim(), "main-aaaaaaaaaaaa");
+        assert_eq!(std::fs::read_to_string(lib.join("fleetlayer-node")).unwrap(), "main-aaaaaaaaaaaa fleetlayer-node");
+        assert!(is_held(&lib, "main-bbbbbbbbbbbb") && read(&lib).is_none());
+        assert!(!lib.join("versions/main-bbbbbbbbbbbb").exists(), "the failed build's folder goes");
+        let p = problem(&lib, jiff::Timestamp::now().as_second()).unwrap();
+        assert!(p.contains("main-bbbbbbbbbbbb") && p.contains("rolled back"), "{p}");
+        assert!(problem(&lib, jiff::Timestamp::now().as_second() + SAY_FOR + 1).is_none());
+        // Nothing on trial: a start is just a start.
+        assert!(!at_start(&lib, &bin));
+    }
+
+    #[test]
+    fn with_nothing_kept_to_go_back_to_the_trial_ends_and_the_build_is_held() {
+        let home = tempfile::tempdir().unwrap();
+        let lib = home.path().join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("VERSION"), "main-bbbbbbbbbbbb\n").unwrap();
+        begin(&lib, "main-bbbbbbbbbbbb", "v0.1.0").unwrap();
+        let t = read(&lib).unwrap();
+        assert!(roll_back(&lib, &home.path().join("bin"), &t, "x").is_err());
+        assert!(is_held(&lib, "main-bbbbbbbbbbbb") && read(&lib).is_none());
+        let p = problem(&lib, jiff::Timestamp::now().as_second()).unwrap();
+        assert!(p.contains("no earlier build"), "{p}");
+    }
+
+    #[test]
+    fn a_hold_lasts_a_day_the_first_time_and_for_good_the_second() {
+        let home = tempfile::tempdir().unwrap();
+        let lib = home.path().join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        hold(&lib, "main-cccccccccccc", "x", true);
+        assert!(is_held(&lib, "main-cccccccccccc"));
+        // A day later it's tried again.
+        let mut all = held(&lib);
+        all[0].at -= SAY_FOR + 1;
+        std::fs::write(held_path(&lib), serde_json::to_string(&all).unwrap()).unwrap();
+        assert!(!is_held(&lib, "main-cccccccccccc"));
+        hold(&lib, "main-cccccccccccc", "x", true);
+        let mut all = held(&lib);
+        assert_eq!(all[0].failures, 2);
+        all[0].at -= SAY_FOR + 1;
+        std::fs::write(held_path(&lib), serde_json::to_string(&all).unwrap()).unwrap();
+        assert!(is_held(&lib, "main-cccccccccccc"), "held for good after a second failure");
+    }
+
+    #[test]
+    fn a_trial_for_a_build_that_isnt_live_is_dropped() {
+        let home = tempfile::tempdir().unwrap();
+        let lib = home.path().join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("VERSION"), "v0.9.0\n").unwrap();
+        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa").unwrap();
+        assert!(!at_start(&lib, &home.path().join("bin")) && read(&lib).is_none());
+    }
+}
