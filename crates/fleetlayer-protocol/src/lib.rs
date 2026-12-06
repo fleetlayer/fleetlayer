@@ -24,6 +24,7 @@ pub mod plain;
 pub mod room;
 pub mod rpc;
 pub mod secret_put;
+pub mod session_action;
 pub mod session_list;
 pub mod summary;
 pub mod yaml_text;
