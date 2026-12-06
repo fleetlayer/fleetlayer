@@ -346,9 +346,9 @@ class ALeftMessageTheNodeCantCheckTest {
     fun stopsBeingTriedAndIsShown() {
         // Send anyway can still enter it (sc-10153).
         assertEquals(SendOutcome.LeftGone("it's in the input line as a pasted block", inBox = true), SendOutcome.from(409, body.encodeToByteArray()))
-        // Behind a prompt it's still on its way: tried again.
+        // Left in the box behind a prompt: held the same way, the prompt only the why.
         val prompt = """{"code":-32012,"message":"behind a prompt","data":{"typed":"left","reason":"prompt"}}"""
-        assertEquals(SendOutcome.TryLater("behind a prompt", left = true), SendOutcome.from(409, prompt.encodeToByteArray()))
+        assertEquals(SendOutcome.LeftGone("behind a prompt", inBox = true), SendOutcome.from(409, prompt.encodeToByteArray()))
     }
 
     @Test

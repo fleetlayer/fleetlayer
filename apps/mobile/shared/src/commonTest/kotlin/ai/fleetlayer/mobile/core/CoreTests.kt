@@ -1074,7 +1074,13 @@ class DeliveryContractTest {
         val typing = """{"code":-32012,"message":"someone is typing in api","data":{"typed":"none","reason":"typing"}}"""
         assertEquals(SendOutcome.TryLater("someone is typing in api", inputLine = true), SendOutcome.from(409, json(typing)))
         val left = """{"code":-32012,"message":"the turn ended before Enter","data":{"typed":"left","reason":"screen_changed"}}"""
-        assertEquals(SendOutcome.TryLater("the turn ended before Enter", left = true), SendOutcome.from(409, json(left)))
+        assertEquals(SendOutcome.LeftGone("the turn ended before Enter", inBox = true), SendOutcome.from(409, json(left)))
+        // Left in the box under a prompt: held all the same, the reason only the why.
+        val prompt = """{"code":-32012,"message":"a prompt drew over api's input box","data":{"typed":"left","reason":"prompt"}}"""
+        assertEquals(SendOutcome.LeftGone("a prompt drew over api's input box", inBox = true), SendOutcome.from(409, json(prompt)))
+        // Nothing typed, behind a held one: it waits for that one.
+        val earlier = """{"code":-32012,"message":"an earlier message is in api's input box","data":{"typed":"none","reason":"earlier_left"}}"""
+        assertEquals(SendOutcome.TryLater(SendOutcome.EARLIER_LEFT), SendOutcome.from(409, json(earlier)))
         val gone = """{"error":"left_gone","message":"waited in api's input line too long, or was sent or cleared there"}"""
         assertEquals(SendOutcome.LeftGone("waited in api's input line too long, or was sent or cleared there"), SendOutcome.from(409, json(gone)))
         assertEquals(SendOutcome.OutcomeUnknown, SendOutcome.from(409, json("""{"error":"outcome_unknown"}""")))

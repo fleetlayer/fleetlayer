@@ -248,11 +248,12 @@ sealed interface SendOutcome {
                     parsed?.error == "moved_on" -> MovedOn
                     parsed?.error == "outcome_unknown" -> OutcomeUnknown
                     parsed?.error == "left_gone" -> LeftGone(text.prefixCharacters(300))
-                    // In the input line as a pasted block the node can't check: it will never enter it or take it back
-                    // itself, so trying again is no use until the person has looked at the terminal. Send anyway can.
-                    parsed?.reason == "left_unchecked" -> LeftGone(text.prefixCharacters(300), inBox = true)
-                    // Held in the input box beside someone else's text: it stops for the person (Send anyway sends both).
-                    parsed?.reason == "typing" && parsed.typed == "left" -> LeftGone(text.prefixCharacters(300), inBox = true)
+                    // Its text is in the session's input box (beside someone's typing, under a prompt, after the screen
+                    // changed, as a pasted block the node can't check): held for the person, whatever the reason, which
+                    // is only the why. Send anyway enters what the box holds; Retry sends it again.
+                    parsed?.typed == "left" || parsed?.reason == "left_unchecked" -> LeftGone(text.prefixCharacters(300), inBox = true)
+                    // Nothing of this one typed: an earlier message is held in the box, and this one waits for it.
+                    parsed?.reason == "earlier_left" -> TryLater(EARLIER_LEFT)
                     // Not delivered yet (it's blocked on a prompt, someone is typing in it, the screen changed).
                     else -> TryLater(
                         if (text.isEmpty()) null else text.prefixCharacters(200),
@@ -269,6 +270,8 @@ sealed interface SendOutcome {
                 else -> if (parsed?.reason == "typing" || parsed?.typed == "left") LeftGone(text.prefixCharacters(300), inBox = true) else Refused(text)
             }
         }
+
+        const val EARLIER_LEFT = "An earlier message is held in this session's input box. Send it or delete it first."
 
         private fun quoted(text: String): String =
             "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + "\""
