@@ -50,6 +50,7 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A page's chat takes messages twice as long** (Nathan, 7 Dec): up to 8,000 characters, and a quoted passage the same, up from 4,000.
 - **A question at the bottom of a chat folds away to answer later** (sc-10514). The chevron at the top of a question's
   card, or of a blocked session's prompt, folds it to one line saying what it asks; the chat and the message box carry
   on, and a tap on the line opens it again.

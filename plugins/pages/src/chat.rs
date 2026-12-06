@@ -35,7 +35,7 @@ const MAX_WAITING: usize = 30;
 /// A message still waiting after this is given up on.
 const GIVE_UP: Duration = Duration::from_secs(24 * 3600);
 /// The longest message a person sends, in bytes.
-pub const MAX_TEXT: usize = 4000;
+pub const MAX_TEXT: usize = 8000;
 /// How much of a quote travels in the line that's said; the rest is in the history.
 const QUOTE_IN_LINE: usize = 300;
 /// How long a session-write or attach decision is remembered.

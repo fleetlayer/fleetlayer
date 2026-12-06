@@ -230,7 +230,7 @@
       <div class="msgs" aria-live="polite"></div>
       <form class="composer"><div class="quoted-panel" hidden><span class="ql"><b>Quoted text:</b> <span class="qtext"></span></span><button class="x" type="button" aria-label="Remove the quote">${icon("x")}</button></div>
       <p class="composer-error" role="alert" hidden></p>
-      <div class="composer-row"><textarea class="box" rows="1" maxlength="4000"></textarea><button class="btn stop" type="button" aria-label="Stop" title="Stop" hidden>${icon("stop")}</button><button class="btn btn-primary send" type="submit" aria-label="Send">${icon("send")}</button></div></form>`;
+      <div class="composer-row"><textarea class="box" rows="1" maxlength="8000"></textarea><button class="btn stop" type="button" aria-label="Stop" title="Stop" hidden>${icon("stop")}</button><button class="btn btn-primary send" type="submit" aria-label="Send">${icon("send")}</button></div></form>`;
     document.body.append(side);
     side.querySelector(".chat-who b").textContent = session;
     const msgs = side.querySelector(".msgs");
@@ -488,7 +488,7 @@
       const block = startNode?.closest("[data-src]");
       if (!block || !prose.contains(block)) return null;
       const text = sel.toString().trim();
-      if (!text || text.length > 4000) return null;
+      if (!text || text.length > 8000) return null;
       let offset = 0;
       try {
         const before = document.createRange();
@@ -530,7 +530,7 @@
       const rect = q.range.getBoundingClientRect();
       inline = el("form", "inline-composer");
       inline.innerHTML = `<div class="to-line">To <b></b></div><div class="quote"><span class="qt"></span></div>
-        <textarea class="box" rows="2" maxlength="4000"></textarea><p class="composer-error" role="alert" hidden></p>
+        <textarea class="box" rows="2" maxlength="8000"></textarea><p class="composer-error" role="alert" hidden></p>
         <div class="hint">Shift+Return for a new line</div>`;
       inline.querySelector(".to-line b").textContent = session;
       inline.querySelector(".qt").textContent = q.text;
