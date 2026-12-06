@@ -1110,7 +1110,11 @@ fn starter<'a>(app: &App, v: &'a Viewer) -> Result<Option<&'a str>, String> {
 async fn start_options(app: &App, v: &Viewer) -> Result<Value, String> {
     match (&app.source, starter(app, v)?) {
         (Source::Demo(d), _) => Ok(d.start_options()),
-        (Source::Control(c), person) => c.get_for("/v1/sessions/start", person).await.map_err(|e| failed_words(&e)),
+        (Source::Control(c), person) => {
+            let mut options = c.get_for("/v1/sessions/start", person).await.map_err(|e| failed_words(&e))?;
+            crate::new_session::with_fleet_folders(&mut options, &app.snapshot(v).await.sessions); // sc-10079
+            Ok(options)
+        }
     }
 }
 

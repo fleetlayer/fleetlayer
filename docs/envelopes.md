@@ -204,8 +204,10 @@ the node it names and never an older one after a newer (remembered until that no
   A handoff's new session may read its note from its node in the first minutes, before the plane knows its ID.
 - **Interviews and guests:** an interviewer is recorded by the session ID its start answers with, and the check
   that keeps a privileged agent from talking to another fleet finds the sessions it could read by their IDs.
-- **What doesn't work yet with names sealed:** suggested folders for a new session in the dashboard (sc-10079); and
-  an interviewer whose harness never reports its session ID isn't recognised.
+- **Suggested folders:** the plane records no folders, so the dashboard's New session page suggests a machine's
+  folders from the sessions there that the person may read, as its own node opens their entries.
+- **What doesn't work yet with names sealed:** an interviewer whose harness never reports its session ID isn't
+  recognised.
 
 ## The API
 

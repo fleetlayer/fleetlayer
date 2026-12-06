@@ -296,8 +296,8 @@ figures from an earlier month, and marks a figure not read for twice its interva
   a machine.
 - **New session** on the Sessions page starts a session as the signed-in person, as the phone app's New Session does:
   the machine (the one with the most room first; a full one marked, and a start there refused until it has room), a
-  name, the folder (a full path; that machine's recent ones offered), its harness, session manager and model, a first
-  message and a usage tier. The options are what the control plane says this person may start (`GET
+  name, the folder (a full path; that machine's recent ones offered: the folders of its sessions you may read, then
+  those the control plane remembers), its harness, session manager and model, a first message and a usage tier. The options are what the control plane says this person may start (`GET
   /v1/sessions/start`), and the start goes through its checks as them: their `start` permission (an approval first
   where the policy asks), start limits, room, and the first message checked as anything they say is. It needs the
   delegate token and a signed-in person, not the login key. The first message isn't logged by the dashboard. Once

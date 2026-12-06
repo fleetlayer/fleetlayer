@@ -50,6 +50,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The dashboard suggests a new session's folders while names are sealed (sc-10079).** The control plane records no
+  folders when names are sealed, so the New session page's suggestions went stale, then empty. It now suggests each
+  machine's folders from its sessions the person may read (the fleet the dashboard's node opens), most recently
+  active first, then the control plane's.
 - **The phone answers questions an agent asks without stopping (sc-10287, first part).** A session's questions for
   the person (its `forms`, sc-10149) show as a card in its conversation, under what the agent last said: a topic, a
   title, each question with its options (the agent's recommended one marked) and a field for their own words. Nothing

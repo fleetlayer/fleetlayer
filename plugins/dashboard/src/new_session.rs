@@ -38,6 +38,35 @@ pub struct StartForm {
 /// The longest first message the form takes (the control plane has its own limit, and says so).
 const MAX_PROMPT: usize = 20_000;
 
+/// Folders suggested per machine, as the control plane's (12).
+const FOLDERS: usize = 12;
+
+/// Each machine's suggested folders (`nodes[].folders`): those its sessions in `sessions` (what the viewer may read,
+/// opened by the dashboard's own node) work in, most recently active first, then the control plane's, which has
+/// none while names are sealed (sc-10079).
+pub fn with_fleet_folders(options: &mut Value, sessions: &[crate::model::Session]) {
+    let Some(nodes) = options["nodes"].as_array_mut() else { return };
+    for node in nodes {
+        let name = node["node"].as_str().unwrap_or_default().to_string();
+        let mut here: Vec<(&str, &str)> = sessions
+            .iter()
+            .filter(|s| s.node == name)
+            .filter_map(|s| {
+                Some((s.updated_at.as_deref().unwrap_or_default(), s.cwd.as_deref().filter(|c| !c.is_empty())?))
+            })
+            .collect();
+        here.sort_by(|a, b| b.0.cmp(a.0));
+        let mut folders: Vec<String> = vec![];
+        let plane: Vec<String> = strings(&node["folders"]).into_iter().map(str::to_string).collect();
+        for f in here.into_iter().map(|(_, c)| c.to_string()).chain(plane) {
+            if folders.len() < FOLDERS && !folders.contains(&f) {
+                folders.push(f);
+            }
+        }
+        node["folders"] = Value::from(folders);
+    }
+}
+
 /// `POST /v1/sessions/start`'s body, or what to fix first.
 pub fn body(f: &StartForm) -> Result<Value, String> {
     let blank = |s: &str| Some(s.trim()).filter(|s| !s.is_empty()).map(str::to_string);
@@ -368,5 +397,35 @@ mod tests {
         assert_eq!(tier_words(&json!({"tierError": " "})), None);
         let waiting = starting("workers", "docs-review", tier_words(&answer).as_deref());
         assert!(waiting.contains(r#"class="notice is-warn""#) && waiting.contains("rotator"), "{waiting}");
+    }
+
+    #[test]
+    fn folders_come_from_the_sessions_the_viewer_reads_then_the_control_plane() {
+        let session = |node: &str, cwd: &str, at: &str| crate::model::Session {
+            node: node.into(),
+            cwd: Some(cwd.into()),
+            updated_at: Some(at.into()),
+            ..Default::default()
+        };
+        let sessions = vec![
+            session("laptop", "/code/old", "2026-12-01T10:00:00Z"),
+            session("laptop", "/code/new", "2026-12-06T10:00:00Z"),
+            session("laptop", "", "2026-12-06T11:00:00Z"),
+            session("build", "/code/ci", "2026-12-05T10:00:00Z"),
+        ];
+        let mut options = json!({"nodes": [
+            {"node": "laptop", "folders": ["/code/new", "/code/plane"]},
+            {"node": "studio", "folders": []},
+        ]});
+        with_fleet_folders(&mut options, &sessions);
+        assert_eq!(options["nodes"][0]["folders"], json!(["/code/new", "/code/old", "/code/plane"]));
+        // Names sealed: the plane suggests none, the fleet still does; a machine with neither has none.
+        assert_eq!(options["nodes"][1]["folders"], json!([]));
+        let mut sealed = json!({"nodes": [{"node": "build", "folders": []}]});
+        with_fleet_folders(&mut sealed, &sessions);
+        assert_eq!(sealed["nodes"][0]["folders"], json!(["/code/ci"]));
+        let many: Vec<_> = (0..20).map(|i| session("build", &format!("/code/{i}"), "2026-12-06T00:00:00Z")).collect();
+        with_fleet_folders(&mut sealed, &many);
+        assert_eq!(sealed["nodes"][0]["folders"].as_array().unwrap().len(), FOLDERS);
     }
 }
