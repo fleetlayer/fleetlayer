@@ -134,7 +134,7 @@ fn table(s: &Snapshot, c: &Ctx, leases: &[&Value], columns: &[String], applied: 
             let _ = write!(o, "<td>{}</td>", applied_words(l, ended));
         }
         let holder = l["holder"].as_str().unwrap_or("");
-        let _ = write!(o, "<td>{}</td><td>{}</td>", holder_link(s, holder), esc(l["reason"].as_str().unwrap_or("")));
+        let _ = write!(o, "<td>{}</td><td class=\"lease-wrap\">{}</td>", holder_link(s, holder), esc(l["reason"].as_str().unwrap_or("")));
         let at = |k: &str| l[k].as_str().and_then(iso_ms);
         if ended {
             let how = l["whyWords"].as_str().or(l["why"].as_str()).unwrap_or("");
@@ -142,7 +142,7 @@ fn table(s: &Snapshot, c: &Ctx, leases: &[&Value], columns: &[String], applied: 
             let by = l["by"].as_str().map(|b| format!(" by {}", addr(b))).unwrap_or_default();
             let _ = write!(
                 o,
-                "<td>{}</td><td>{}{}{}</td>",
+                "<td>{}</td><td class=\"lease-wrap\">{}{}{}</td>",
                 at("endedAt").map(|t| ago(t, c.now)).unwrap_or_default(),
                 esc(how),
                 esc(&detail),
