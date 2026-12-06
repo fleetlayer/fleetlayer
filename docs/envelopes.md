@@ -117,9 +117,11 @@ transcripts:
   types, a subagent's ID, an image's path and record); each page's format and size; a search's text, and of each hit
   its session, subagent, offset, tab and score, how many per session and the envelope's size (it holds hits to the
   searcher's `read` rule by them); and a refusal's words.
-- **What stops working:** the plane can't name who said a message in a sealed timeline (`speaker`), left out until
-  the session's node records it itself, and a parent session's notice that its child finished comes without the
-  child's last message.
+- **Who said a message** (`speaker`) comes from the session's node, inside the seal: the plane tells the node who it
+  named with each say and first prompt (sc-10441), and the node fills it in when it builds the timeline. It's named by
+  the control plane at the time of the say: the seal protects it from later change, not from the plane that named it.
+- **A parent's notice that its child finished** quotes the child's last message read by the parent's own node, as
+  the parent (`childLast` on the delivery), since the plane can't read it.
 
 ## Sealed session names
 

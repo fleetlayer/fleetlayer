@@ -447,8 +447,9 @@ async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: 
     }
     // Its words only to a parent the policy lets read it: being its parent grants nothing.
     let sid = Some(session_id).filter(|s| !s.starts_with('@'));
+    let readable = crate::route::may_read_session(app, tenant, parent, &child, sid, &p.child_node).await;
     let (last, summary, prompt) =
-        if crate::route::may_read_session(app, tenant, parent, &child, sid, &p.child_node).await {
+        if readable {
             (
                 last_text(app, tenant, &p.child_node, session_id, &child, parent).await,
                 summary_of(app, tenant, &p.child_node, session_id).await,
@@ -497,6 +498,11 @@ async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: 
         }
     } else {
         let text = notice_text(&child, parent, what, last.as_deref(), summary.as_deref());
+        // The parent may read it but its last message couldn't be read here (its node seals): the parent's node reads
+        // it itself (sc-10441).
+        let child_last = (what == "done" && readable && last.is_none())
+            .then(|| sid.map(|s| format!("{s}@{}", p.child_node)))
+            .flatten();
         let from = From {
             label: if from_team {
                 format!("{tab} ({}){}", p.child_node, crate::route::TEAM_MARK)
@@ -525,6 +531,7 @@ async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: 
             outside_token: None,
             address: None,
             usage_notice: false,
+            child_last,
         };
         let r = crate::route::deliver(app, tenant, parent, d).await;
         TargetResult {

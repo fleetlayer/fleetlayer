@@ -269,8 +269,11 @@ pub(crate) async fn here(
             if taken { "sent_now" } else { "pressed" }
         }
         // Only from the control plane, for a signed-in person (`act` refuses it from anything on this node).
-        SessionAction::Say { text, id, images, files } => {
+        SessionAction::Say { text, id, images, files, speaker } => {
             let text = l::sayable_with(&text, images.len() + files.len()).map_err(RpcError::invalid_params)?;
+            if let Some(s) = &speaker {
+                crate::named_says::record(node, s, &text).await;
+            }
             let harness = session.meta.harness.as_deref().unwrap_or("unknown");
             if !plugin.roles().await.session_manager.is_some_and(|r| r.keys) {
                 return Err(RpcError::refused(format!("{manager} can't type into its sessions")));
@@ -496,8 +499,11 @@ async fn through_harness(
     let harness = session.meta.harness.as_deref().unwrap_or("unknown");
     let address = session.meta.address.clone();
     match action {
-        SessionAction::Say { text, id, images, files } => {
+        SessionAction::Say { text, id, images, files, speaker } => {
             let text = l::sayable_with(text, images.len() + files.len()).map_err(RpcError::invalid_params)?;
+            if let Some(s) = speaker {
+                crate::named_says::record(node, s, &text).await;
+            }
             let Some(can) = session.capabilities().say else {
                 return Err(RpcError::refused(format!(
                     "{name} runs {harness}, which can't take a person's message now: use its terminal (fleetlayer attach)"
@@ -5136,6 +5142,7 @@ pub(crate) mod live_tests {
                 name: "../plan.md".into(),
                 data: base64::engine::general_purpose::STANDARD.encode(b"# Plan"),
             }],
+            speaker: None,
         };
         let done = here(&node, "s1", say, "person:nathan").await.unwrap();
         assert_eq!(done.done, "steered");
@@ -5173,7 +5180,7 @@ pub(crate) mod live_tests {
             )),
         };
         node.registry.update("pi", "s1", &u).await;
-        let say = SessionAction::Say { text: "hi".into(), id: None, images: vec![], files: vec![] };
+        let say = SessionAction::Say { text: "hi".into(), id: None, images: vec![], files: vec![], speaker: None };
         assert_eq!(here(&node, "s1", say, "person:nathan").await.unwrap_err().code, code::BUSY);
         assert!(fake.asked.lock().unwrap().is_empty());
     }

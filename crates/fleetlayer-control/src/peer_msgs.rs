@@ -1296,6 +1296,7 @@ fn peer_delivery(
         outside_token: None,
         address: None,
         usage_notice: false,
+        child_last: None,
     }
 }
 

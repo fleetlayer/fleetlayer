@@ -15,7 +15,7 @@ fn a_link_act_request_carries_only_its_own_action() {
     assert!(!carries(l::method::SESSION_INTERRUPT, &A::SendNow));
     assert!(!carries(
         l::method::SESSION_COMMAND,
-        &A::Say { text: "yes".into(), id: None, images: vec![], files: vec![] }
+        &A::Say { text: "yes".into(), id: None, images: vec![], files: vec![], speaker: None }
     ));
     assert!(!carries(l::method::SESSION_ANSWER, &A::Close { discard_draft: false }));
 }

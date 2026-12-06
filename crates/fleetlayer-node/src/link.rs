@@ -855,6 +855,14 @@ impl Handler for FromControl {
                     text.push_str("\n\n");
                     text.push_str(&crate::ci_check::summary(&repo, &sha).await);
                 }
+                // A child's notice its control plane couldn't quote the last message in: read here, as the parent.
+                if let Some(child) = r.child_last.as_deref() {
+                    let shown = match (&r.from.name, &r.from.node) {
+                        (Some(n), Some(on)) => format!("{n}@{on}"),
+                        _ => child.to_string(),
+                    };
+                    text = crate::child_last::add(&self.node, &session, child, &shown, text).await;
+                }
                 // Outside data framed here with a fresh token, or an event framed by the control plane with its own.
                 let token = r.outside_token.clone().unwrap_or_else(crate::deliver::outside_token);
                 let body = ext::message_body(&text, w, &token);

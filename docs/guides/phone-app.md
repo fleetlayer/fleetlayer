@@ -403,7 +403,8 @@ clear, so the screens don't know the difference:
   2 MiB tail and its 16 MiB limit included), and the page must answer exactly that, for a name the session goes by.
 - **A clear page from a machine that sealed one before is refused** (`sealed-transcripts-seen` in the fleet's store),
   so the plane can't answer for it in its own words. A hit that doesn't open is left out of a search.
-- **No speaker** is named in a sealed timeline: the plane can't read it to add one.
+- **The speaker** of a person's message in a sealed timeline comes from the session's own machine, inside the seal
+  (from this release on; an older machine's sealed timeline names nobody).
 
 `core/SealedTranscripts.kt`, `core/SealedReads.kt`, `app/SealedSenders.kt`.
 

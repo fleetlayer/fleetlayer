@@ -766,6 +766,11 @@ pub struct DeliverRequest {
     /// the control plane sets it, never from anything a sender chose: a subkind is the sender's (sc-10032).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub usage_notice: bool,
+    /// A parent's notice that its child finished, when the control plane couldn't read the child's last message (its
+    /// node seals its transcripts): the child as `<session ID>@<node>`, for the parent's node to read it itself, as the
+    /// parent, and add it to the notice (sc-10441). Only the control plane sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_last: Option<String>,
 }
 
 /// A session paused for usage (`link/usage_paused`).
@@ -1388,6 +1393,18 @@ pub struct PagesServe {
     pub untrusted: bool,
 }
 
+/// Who said a person's message, as the control plane named them in front of it (`From <name> (<via>): `): their
+/// `person:<handle>`, the name shown and where they said it from. The session's node keeps it with the message's text
+/// and fills a matching `user` item's `speaker` (`{person, name, via?, line}`) when it builds a timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SaySpeaker {
+    pub person: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub via: String,
+}
+
 /// What a session start or resume asks for, wherever it runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -1404,6 +1421,9 @@ pub struct StartSpec {
     /// The first prompt, typed in once the agent takes input. From another node it arrives rendered as a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// Who typed `prompt`, when the control plane named them in front of it, as [`SessionAction::Say`]'s `speaker`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<SaySpeaker>,
     /// Resume this session ID instead of starting a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
@@ -2027,6 +2047,10 @@ pub enum SessionAction {
         /// text, for the agent to open. Only to a session whose node says it takes them (`capabilities.say.files`).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<SayFile>,
+        /// Who said it, when the control plane named them in front of `text` (a person on a node they don't own): the
+        /// node keeps it to name them on the message's timeline item (`speaker`), inside the seal (sc-10441).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speaker: Option<SaySpeaker>,
     },
     /// Stop its turn the way the person's Esc does: one press of its interrupt key, only while it's working, never
     /// while a prompt, menu or dialog shows (Esc would answer it) or someone is typing in it. A message the session's

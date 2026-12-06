@@ -467,6 +467,8 @@ pub async fn start_as_person(
         return Err(RpcError::invalid_params("a tier is 1 (pauses first) to 9"));
     }
     harness_offered(app, tenant, node, &spec).await?;
+    // Who said the first prompt is the control plane's word alone, never the request's.
+    spec.speaker = None;
     // The first prompt is what the person says, checked as a say is (no control characters, no line that's a command
     // or a shell line, within its length), with the line naming them in front on a node they don't own.
     if let Some(p) = spec.prompt.take().filter(|p| !p.trim().is_empty()) {
@@ -476,6 +478,7 @@ pub async fn start_as_person(
                 let named = l::sayable(&format!("{}{p}", s.line))
                     .map_err(|e| RpcError::invalid_params(format!("{e} (with the line naming you in front)")))?;
                 record_named(app, tenant, node, person, &s, &named).await?;
+                spec.speaker = Some(s.told(person));
                 named
             }
             None => p,
@@ -776,6 +779,10 @@ async fn serve_start(
         .peer(tenant, &t.node)
         .await
         .ok_or_else(|| RpcError::not_here(format!("node {} is offline", t.node)))?;
+    // A speaker only as `start_as_person` named them: a node's or an agent's start never names one.
+    if t.spec.speaker.as_ref().is_some_and(|s| s.person != caller) {
+        t.spec.speaker = None;
+    }
     // A first prompt from an agent that reads untrusted input is outside data, as its messages are, and so is one from
     // a team's agent into a session on a person's own machine (sc-10304), as its messages there are (sc-10256).
     if let Some(text) = t.spec.prompt.take() {
@@ -947,7 +954,8 @@ pub async fn say_as_person_via(
     }
     let (session, node) =
         split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
-    let action = l::SessionAction::Say { text, id: id.map(str::to_string), images, files };
+    let speaker = named.as_ref().map(|(_, s)| s.told(person));
+    let action = l::SessionAction::Say { text, id: id.map(str::to_string), images, files, speaker };
     act_as_with(app, tenant, person, session, node, action, None, true, grant).await
 }
 
@@ -968,6 +976,13 @@ struct Speaker {
     line: String,
     name: String,
     via: String,
+}
+
+impl Speaker {
+    /// Who said it, as the session's node is told (sc-10441), to name them on its timeline inside a seal.
+    fn told(&self, person: &str) -> l::SaySpeaker {
+        l::SaySpeaker { person: person.to_string(), name: self.name.clone(), via: self.via.clone() }
+    }
 }
 
 /// The line naming `person` (`person:<handle>`) in front of what they say in a session on `node`, or None when they
@@ -1267,6 +1282,12 @@ async fn act_as_with(
     person: bool,
     grant: Option<String>,
 ) -> Result<l::SessionActed, RpcError> {
+    // Who said it is the plane's word for this person alone (`say_as_person_via`), never a node's.
+    if let l::SessionAction::Say { speaker, .. } = &mut action
+        && (!person || speaker.as_ref().is_some_and(|s| s.person != caller))
+    {
+        *speaker = None;
+    }
     // A form's answer is a person's, named by the plane from their sign-in: never an agent's, a node's or a service's,
     // whatever `by` it sends (sc-10149).
     if matches!(action, l::SessionAction::FormAnswer { .. }) && !person {
@@ -1673,6 +1694,7 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
         outside_token: None,
         address: s.address,
         usage_notice: false,
+        child_last: None,
     };
     deliver(app, tenant, &s.to, d).await
 }
@@ -1737,6 +1759,7 @@ pub async fn send_as_service(
         outside_token: None,
         address: None,
         usage_notice: false,
+        child_last: None,
     };
     deliver(app, tenant, to, d).await
 }

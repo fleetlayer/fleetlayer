@@ -50,6 +50,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A sealed machine's conversations name who said what, and a finished child's notice quotes it again
+  (sc-10441).** The session's own machine now keeps who the control plane named in front of each person's message
+  and fills in `speaker` itself, inside the seal, so the phone shows the name on a sealed timeline too. A parent
+  session's notice that its child finished quotes the child's last message again when the child's machine seals: the
+  parent's own machine reads it, as the parent, and opens it.
+
 - **The dashboard reads sealed conversations through its own node (sc-10439).** A machine that seals its transcripts
   seals each page to the dashboard's node when the person signed in may read it and both machines have the same owner,
   so its conversations and search hits show on the dashboard instead of as sealed. Give the dashboard plugin the

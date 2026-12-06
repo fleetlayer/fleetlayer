@@ -28,8 +28,8 @@
 //! What the plane still sees: who reads which session and when; each request's range in the clear (offsets, tail,
 //! kinds and types, a subagent's ID, an image's path and record); each page's format and size; a search's text, and of
 //! its hits the session, subagent, offset, tab and score, how many per session, and each envelope's size; and a
-//! refusal's words. It no longer names who said a person's message in a sealed timeline (`speaker`), and a parent's
-//! notice that its child finished no longer carries the child's last message (the plane can't read it).
+//! refusal's words. The node names who said a person's message itself (`speaker`, [`crate::named_says`]), and a
+//! parent's node reads a finished child's last message for its notice itself ([`crate::child_last`]).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

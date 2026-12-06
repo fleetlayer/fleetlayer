@@ -522,6 +522,7 @@ pub(crate) async fn notify(app: &App, tenant: &str, node: &str, session_id: &str
         outside_token: None,
         address: None,
         usage_notice: true,
+        child_last: None,
     };
     if let Err(e) = crate::route::deliver(app, tenant, &format!("{session_id}@{node}"), d).await {
         tracing::info!(%node, session = %session_id, "a usage notice couldn't be delivered: {}", e.message);

@@ -93,6 +93,7 @@ async fn read_transcript(
         return Err(RpcError::invalid_params(format!("{k} isn't a kind of timeline item: {}", KINDS.join(", "))));
     }
     let (range2, format2) = (range.clone(), format.clone());
+    let says = if timeline { crate::named_says::all(node).await } else { vec![] }; // speakers (sc-10441)
     // Each line is redacted whole before it's cut or turned into items, so neither leaves half a secret behind.
     let scrubber = node.secrets.scrubber();
     let (read, hits, epoch) = tokio::task::spawn_blocking(move || {
@@ -107,7 +108,7 @@ async fn read_transcript(
             if !timeline {
                 return out.into_owned().into_bytes();
             }
-            timeline_line(cx, kinds, at, &out, line.len() as u64)
+            timeline_line(cx, kinds, at, &out, line.len() as u64, &says)
         });
         let epoch = timeline.then(|| epoch(Path::new(&path))).flatten();
         (read, hits, epoch)
@@ -188,9 +189,9 @@ fn shown_image(
     let mut written = vec![];
     let record = read_range(transcript, &one, &mut |at: u64, line: &[u8]| {
         let text = String::from_utf8_lossy(line);
-        written.extend(timeline_line(cx, None, at, &text, line.len() as u64));
+        written.extend(timeline_line(cx, None, at, &text, line.len() as u64, &[]));
         let (out, _) = scrubber.scrub(&text);
-        timeline_line(cx, None, at, &out, line.len() as u64)
+        timeline_line(cx, None, at, &out, line.len() as u64, &[])
     })
     .map_err(|e| format!("reading {who}'s transcript: {e}"))?;
     if record.offset != image.at || !shows_image(&record.data, &image.path) || !shows_image(&written, &image.path) {
@@ -370,6 +371,7 @@ fn timeline_line(
     at: u64,
     line: &str,
     len: u64,
+    says: &[crate::named_says::Said],
 ) -> Vec<u8> {
     let items = match serde_json::from_str::<Value>(line) {
         Ok(record) => fleetlayer_timeline::items(cx, &record, at),
@@ -379,7 +381,7 @@ fn timeline_line(
     let write = |items: &[fleetlayer_timeline::Item]| {
         let mut bytes = vec![];
         for item in items.iter().filter(|i| kinds.is_none_or(|k| k.iter().any(|k| k == i.kind.name()))) {
-            if serde_json::to_writer(&mut bytes, item).is_ok() {
+            if serde_json::to_writer(&mut bytes, &crate::named_says::with_speaker(item, says)).is_ok() {
                 bytes.push(b'\n');
             }
         }
@@ -1561,7 +1563,7 @@ mod tests {
         let cx = fleetlayer_timeline::Context { format: "claude-jsonl", home: "", subagent: false };
         let kinds = range.kinds.clone();
         let l = read_range(p, &range, &mut |at, b: &[u8]| {
-            timeline_line(cx, kinds.as_ref(), at, &String::from_utf8_lossy(b), b.len() as u64)
+            timeline_line(cx, kinds.as_ref(), at, &String::from_utf8_lossy(b), b.len() as u64, &[])
         })
         .unwrap();
         let ids = String::from_utf8(l.data.clone())
@@ -1686,7 +1688,7 @@ mod tests {
         let cx = fleetlayer_timeline::Context { format: "claude-jsonl", home: "", subagent: false };
         let blocks: Vec<Value> = (0..150).map(|_| json!({"type": "text", "text": "x".repeat(20_000)})).collect();
         let big = json!({"type": "assistant", "message": {"content": blocks}}).to_string();
-        let out = String::from_utf8(timeline_line(cx, None, 7, &big, big.len() as u64)).unwrap();
+        let out = String::from_utf8(timeline_line(cx, None, 7, &big, big.len() as u64, &[])).unwrap();
         assert_eq!(out.lines().count(), 1);
         assert!(out.contains("can't be shown") && out.contains("\"7.0\""), "{out}");
     }

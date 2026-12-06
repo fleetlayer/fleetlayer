@@ -417,6 +417,7 @@ async fn resume(node: &Arc<Node>, p: &Pending, why: &str) -> Result<(), RpcError
         profile: None,
         manager: p.manager.clone(),
         preset: None,
+        speaker: None,
     };
     crate::start::open(node, spec, None, p.why.clone(), None, None).await.map(|_| ())
 }

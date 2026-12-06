@@ -1086,9 +1086,10 @@ pub async fn get_timeline(
         return Ok(sealed);
     }
     let mut items = chunk_items(&chunk)?;
-    // Who said a person's message, when the control plane named them in front of it (`route::speaker_of`).
+    // Who said a person's message, when the control plane named them in front of it (`route::speaker_of`), where the
+    // session's node didn't (an older node; sc-10441).
     if let Some((_, node)) = crate::route::split_target(&q.to) {
-        for item in items.iter_mut().filter(|i| i["kind"] == "user") {
+        for item in items.iter_mut().filter(|i| i["kind"] == "user" && i.get("speaker").is_none()) {
             if let Some(text) = item["text"].as_str()
                 && let Some(speaker) = crate::route::speaker_of(&app, DEFAULT_TENANT, node, text).await
             {

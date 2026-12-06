@@ -109,6 +109,7 @@ pub async fn send(
         profile: None,
         manager: ask.manager,
         preset: None,
+        speaker: None,
     };
     let mut req = SessionHandoff {
         id,

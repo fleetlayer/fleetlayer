@@ -210,6 +210,9 @@ pub async fn serve(node: &Arc<Node>, mut req: SessionServe) -> Result<Value, Rpc
         None => None,
     };
     tracing::info!(caller = %req.caller, tab = ?req.spec.tab, resume = ?req.spec.resume, "session start asked");
+    if let (Some(s), Some(prompt)) = (req.spec.speaker.take(), &req.spec.prompt) {
+        crate::named_says::record(node, &s, prompt).await;
+    }
     let from = Some(req.caller.as_str()).filter(|c| *c != "-");
     let started = tokio::time::timeout(SERVE_TIMEOUT, here(node, req.spec, from))
         .await

@@ -365,6 +365,7 @@ pub async fn deliver_event_with(
         outside_token: Some(token.clone()),
         address: None,
         usage_notice: false,
+        child_last: None,
         outside_data: false,
         untrusted_sender: false,
         queue: line.is_some(),

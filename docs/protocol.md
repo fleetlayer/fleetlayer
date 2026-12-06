@@ -648,9 +648,13 @@ machine), the control plane puts a first line in front of what they say: `From <
 `, where `<where>` is `the Fleetlayer app` (a device), `a page's chat` (the pages service's `speak` token), or the name
 of the service's token. The name and place are made one line of plain text. The person can't leave the line out, so
 words typed in someone else's session never pass for its owner's, and a "From …:" they type themselves comes after
-theirs. On their own machine it's typed as written. Each named say is recorded with its whole text (kept 30 days), and
-`GET /v1/sessions/timeline` marks a `user` item whose text is one: `speaker: {person, name, via, line}`, for the app to
-show the name from data (and leave the line out of the bubble). A line that only looks like one, typed at the
+theirs. On their own machine it's typed as written. The session's node is told who it named (`speaker: {person, name,
+via?}` on the say, or on a start's spec for its first prompt) and keeps that with the whole text (30 days, the newest
+2,000, `named-says.json` in its state folder); a timeline it builds marks a `user` item whose text is one:
+`speaker: {person, name, via, line}`, inside the seal when it seals, for the app to show the name from data (and leave
+the line out of the bubble). The control plane keeps them too, and fills `speaker` in only where the node didn't (an
+older node). A speaker is only ever the plane's word for the signed-in person who said it: one a node or an agent
+sends is dropped. A line that only looks like one, typed at the
 terminal, names nobody.
 
 **Saying something, as the person.** `POST /v1/sessions/say` types text into a session whose `capabilities` have
@@ -1197,7 +1201,9 @@ role (`person:…`, `team:…`, `role:…`, `group:…`, `service:…`, `owned-b
 
 A parent session's notice that its child finished carries the child's last message only when the child's node serves
 it to the parent: the control plane reads it with the parent as the caller, so a parent on another person's machine
-gets the notice without it. A dashboard's view or delegate token names the person it reads for
+gets the notice without it. When the child's node seals its transcripts the control plane can't read it, and names the
+child in the delivery's `childLast` (`<session ID>@<node>`, set by the control plane alone) instead: the parent's node
+reads the last message itself, as the parent, opens it and quotes it in the notice as outside data (sc-10441). A dashboard's view or delegate token names the person it reads for
 (`Fleetlayer-Person`), so whoever holds one (the dashboard's host, an agent that can read its token) can read as any
 person, this check included ([browser keys](browser-keys.md)). The control plane marks such a read `delegate` on
 `link/transcript_serve` and `link/transcript_search_serve`, and a node that seals its transcripts refuses it.
@@ -1222,8 +1228,8 @@ for who is asking. On a node that seals its transcripts (below), the control pla
 fields empty) and a hit with `sealed`, an empty `excerpt` and no `kind` or `timestamp`. A node fills the nonce in
 itself for every read and search it sends, and opens what comes back. The person routes take it as `?nonce=` (timeline,
 subagents, record, image) or `nonce` in the body (`POST /v1/search`), and answer a sealed page as `{sessionId, format,
-sealed}` for the app to open (no app does yet); a sealed timeline names no `speaker`, and a child's finished notice
-carries no last message. A request without a nonce is refused with what to update, and so is a read through a share.
+sealed}` for the app to open; a sealed timeline's `speaker` is the node's own, and a child's finished notice gets its
+last message from the parent's node (`childLast`, above). A request without a nonce is refused with what to update, and so is a read through a share.
 
 `POST /v1/search` `{q, limit?, perSession?}` does the same over HTTP for a person: the control plane asks every node
 that person may read (`read` on `-@<node>`; the others are neither asked nor named) at once (35 seconds each), keeps the hits in sessions they may read, and answers `{hits: [{node, sessionId,

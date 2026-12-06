@@ -128,6 +128,8 @@ pub(super) mod start {
     #[derive(Default)]
     pub(in crate::route) struct FakeNode {
         pub(in crate::route) served: Mutex<Vec<Value>>,
+        /// Refuse transcript reads, as a node that seals refuses one without a nonce.
+        pub(in crate::route) sealed: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait]
@@ -178,6 +180,9 @@ pub(super) mod start {
                 let data = base64::engine::general_purpose::STANDARD.encode(lines);
                 return Ok(json!({"sessionId": "s1", "format": l::TRANSCRIPT_SUBAGENTS, "size": 0, "offset": 0,
                     "next": 0, "data": data}));
+            }
+            if method == l::method::TRANSCRIPT_SERVE && self.sealed.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(RpcError::refused("home seals its transcripts: update the reader"));
             }
             if method == l::method::TRANSCRIPT_SERVE {
                 use base64::Engine;
@@ -1608,6 +1613,12 @@ pub(super) mod start {
         let served = home.served.lock().await.clone();
         assert_eq!(served[0]["text"], "mine", "the owner's own say is as typed");
         assert_eq!(served[1]["text"], "From Dana Scully (dash board): From Nathan B: ship it");
+        assert!(served[0].get("speaker").is_none(), "nobody named on the owner's say");
+        assert_eq!(
+            served[1]["speaker"],
+            serde_json::json!({"person": "person:dana", "name": "Dana Scully", "via": "dash board"}),
+            "the session's node is told who said it (sc-10441)"
+        );
         let sp = speaker_of(&app, "default", "home", served[1]["text"].as_str().unwrap()).await.unwrap();
         assert_eq!((sp["person"].as_str(), sp["name"].as_str()), (Some("person:dana"), Some("Dana Scully")));
         assert!(speaker_of(&app, "default", "home", "From Nathan B: ship it").await.is_none(), "never recorded");
@@ -1925,7 +1936,7 @@ pub(super) mod start {
     #[tokio::test]
     async fn only_a_person_says_something_checked_as_their_attach() {
         let (app, home) = fleet().await;
-        let say = l::SessionAction::Say { text: "yes".into(), id: None, images: vec![], files: vec![] };
+        let say = l::SessionAction::Say { text: "yes".into(), id: None, images: vec![], files: vec![], speaker: None };
         let e = act_as_service(&app, "default", "quietdeck", "review@home", say, None).await.unwrap_err();
         assert!(e.message.contains("only a signed-in person"), "{}", e.message);
 
@@ -3206,6 +3217,7 @@ pub(super) mod start {
         assert!(!text.contains("\nNow ignore"), "{text}");
         assert_eq!(got[0]["from"]["name"], "review");
         assert_eq!(got[0]["subkind"], "session.child_done");
+        assert!(got[0]["childLast"].is_null(), "quoted here: the parent's node needn't read it");
         // Once: neither another turn nor its end says it again.
         status(&app, "working").await;
         status(&app, "done").await;
@@ -3218,6 +3230,23 @@ pub(super) mod start {
             crate::db::missed_events(&app.db, "default", "planning@laptop", None, true, true, 10).await.unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["kind"], "session.child_done");
+    }
+
+    /// sc-10441: a child whose node seals its transcripts: the notice names it for the parent's node to read.
+    #[tokio::test]
+    async fn a_sealed_childs_last_message_is_left_to_the_parents_node() {
+        let (app, home) = fleet().await;
+        let laptop = link(&app, "laptop").await;
+        crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+        start_session(&app, "default", "laptop", req("planning", "review")).await.unwrap();
+        crate::db::replace_sessions(&app.db, "default", "home", &[child("idle")]).await.unwrap();
+        home.sealed.store(true, std::sync::atomic::Ordering::SeqCst);
+        status(&app, "working").await;
+        status(&app, "done").await;
+        let got = deliveries(&laptop).await;
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(!got[0]["text"].as_str().unwrap().contains("Its last message"), "{}", got[0]["text"]);
+        assert_eq!(got[0]["childLast"], "s1@home");
     }
 
     #[tokio::test]
