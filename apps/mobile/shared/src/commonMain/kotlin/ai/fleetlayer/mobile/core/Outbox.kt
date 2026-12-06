@@ -249,7 +249,9 @@ sealed interface SendOutcome {
                 503 -> TryLater("its machine is offline")
                 429 -> TryLater(null)
                 in 500 until 600 -> NoAnswer
-                else -> Refused(text)
+                // Typed into the input line, then refused because the line read something else: the text is there and
+                // not the control plane's to enter, as with left_gone, so it's held, not failed.
+                else -> if (parsed?.reason == "typing" || parsed?.typed == "left") LeftGone(text.prefixCharacters(300)) else Refused(text)
             }
         }
 

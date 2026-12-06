@@ -432,8 +432,8 @@ private fun MineView(message: SentMessage, state: OutboxMessage.State?, chats: C
 @Composable
 private fun Actions(id: String, send: String?, chats: Chats) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        MiniButton("Delete", destructive = true) { chats.discard(id) }
         if (send != null) MiniButton(send) { chats.sendAgain(id) }
+        MiniButton("Delete", destructive = true) { chats.discard(id) }
     }
 }
 

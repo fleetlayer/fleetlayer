@@ -1079,6 +1079,9 @@ class DeliveryContractTest {
         assertEquals(SendOutcome.LeftGone("waited in api's input line too long, or was sent or cleared there"), SendOutcome.from(409, json(gone)))
         assertEquals(SendOutcome.OutcomeUnknown, SendOutcome.from(409, json("""{"error":"outcome_unknown"}""")))
         assertEquals(SendOutcome.Refused("not allowed"), SendOutcome.from(403, json("not allowed")))
+        // Typed in, then the line read something else: held like left_gone, so it can go again and settles.
+        val mixed = """{"code":-32003,"message":"the text went into api's input line, but the line then read something else","data":{"reason":"typing"}}"""
+        assertEquals(SendOutcome.LeftGone("the text went into api's input line, but the line then read something else"), SendOutcome.from(403, json(mixed)))
     }
 
     @Test
