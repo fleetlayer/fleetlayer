@@ -152,8 +152,20 @@ its Details (tick "Now, even mid-turn" to cut its turn short), and the phone app
 control plane's `POST /v1/sessions/restart` `{to, reason?, now?}` as you, decided as your `close` on the session, and
 show what happened: restarted, restarting when its turn ends, or not restarted and why.
 
+**A whole node from the dashboard or your phone.** In Machines on the dashboard, a linked node with Claude Code or
+Codex sessions has "Restart sessions…" under its row: "Restart all N", or "Restart the N that need it" when some say
+they need a restart. On the phone, with sessions grouped by node, a long press on a node's heading offers the same,
+and asks before it starts. The control plane restarts them one at a time as you (`POST /v1/nodes/restart` `{node,
+needed?, reason?}`), each decided as your `close` on it, so a session you may not close is passed over; the next
+starts once the last is back in its tab. A working one waits up to 10 minutes for its turn to end and is passed over
+if it doesn't; the first failure stops it. The node's row and heading say how far it has got ("Restarting 2 of 5:
+api") while it runs, and how it went for ten minutes after. It runs in the control plane: one restarted mid-roll leaves
+the sessions already done as they are and doesn't carry on.
+
 **Rolling.** `--all`, `--harness`, `--project` or `--tab` (`*` matches any run of characters) restart this node's
 sessions one at a time, each waited on until it's back (with `--on` or `--fleet`, until the fleet shows it back).
+`--parallel 4` restarts four at once, starting the next as each comes back. A role is a node of its own, so restarting
+a role's sessions is `--on <its node>` (a pattern for several: `--on 'agents-*'`).
 On another node a working session is skipped unless `--now`. Sessions with someone's text in the input line or a prompt
 showing are skipped and listed at the end. A working session is waited on for `--idle-wait` (10 minutes) and then
 skipped. The session running the command goes last, since its restart ends the command. The first failure stops the

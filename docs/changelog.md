@@ -67,6 +67,12 @@ Most releases need only the installer or a node's own update. These need more, o
   phone's menu says "Restart (update waiting)". `fleetlayer session restart --needed` rolls through just those, and
   `--on` takes a pattern or a list of nodes (`--on 'agents-*'`).
 
+- **Restart a node's sessions from the dashboard or your phone (sc-10469).** In Machines, "Restart sessions…" under a
+  node restarts all its Claude Code and Codex sessions, or just the ones that need it, one at a time as you; on the
+  phone, a long press on a node's heading (grouped by node) does the same after asking. The row and the heading say
+  how far it has got. Through the control plane's new `POST /v1/nodes/restart`. From the command line,
+  `fleetlayer session restart --parallel 4` restarts four at once.
+
 - **A person's phone shows her own sessions' names (sc-10403).** A machine now seals each session's names (its
   sealed directory entry) to the same readers as its summaries: its owner's machines, her own devices as she recorded
   them at the sign-in service, and the admins' devices on the admins' machines. The phone app names its sealing key

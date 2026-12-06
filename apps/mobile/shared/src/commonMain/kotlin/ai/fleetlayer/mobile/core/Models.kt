@@ -723,6 +723,8 @@ data class Node(
     val linkCapabilities: List<String>? = null,
     /** Its node's signing key (base64url Ed25519), which signs its sealed summaries. */
     val signKey: String? = null,
+    /** Its sessions' rolling restart (Restart sessions), while it runs and a while after. */
+    val restarting: NodeRestart? = null,
 ) {
     val id: String get() = name
 
@@ -731,7 +733,7 @@ data class Node(
 
     fun toJson(): JsonElement = jsonObjectOf(
         "name" to name.json, "machine" to machine.json, "user" to user.json, "version" to version.json, "online" to online.json,
-        "shared" to shared.json, "signKey" to signKey.json,
+        "shared" to shared.json, "signKey" to signKey.json, "restarting" to restarting?.toJson(),
         "link" to linkCapabilities?.let { jsonObjectOf("capabilities" to JsonArray(it.map(::JsonPrimitive))) },
     )
 
@@ -746,6 +748,7 @@ data class Node(
                 online = o.optional("online") { it.asBoolean() },
                 shared = lenient { o.optional("shared") { it.asBoolean() } },
                 signKey = lenient { o.optional("signKey") { it.asString() } },
+                restarting = lenient { o.optional("restarting") { NodeRestart.fromJson(it) } },
                 linkCapabilities = lenient {
                     o.optional("link") { link -> link.asObject().optional("capabilities") { list -> list.asList { it.asString() } } }
                 },

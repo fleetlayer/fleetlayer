@@ -246,6 +246,12 @@ section + .strip { margin-top: 2.5rem; }
 }
 .noderow:last-child { padding-bottom: 1.25rem; }
 .noderow.is-detail { grid-template-columns: minmax(0, 9rem) minmax(0, 12rem) minmax(0, 1fr) 6rem 3.5rem; grid-template-areas: "id sess plug seen ver"; }
+/* A node's Restart sessions (sc-10469), under its row, in line with its sessions. */
+.node-restart { margin-top: calc(-1 * var(--space-2xs)); padding: 0 var(--space-md) 0.625rem calc(var(--space-md) + 6px + 0.875rem + 9rem + var(--space-md)); }
+.node-restart:last-child { padding-bottom: 1.25rem; }
+.node-restart summary { cursor: pointer; width: max-content; }
+.node-restart form { display: flex; flex-wrap: wrap; gap: var(--space-2xs); align-items: center; margin-top: var(--space-2xs); }
+.node-restart form .hint { flex-basis: 100%; margin: 0; }
 .n-id { grid-area: id; display: grid; min-width: 0; }
 .n-id .addr { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .n-sess { grid-area: sess; display: grid; gap: 6px; min-width: 0; padding-top: 0.45rem; }
@@ -268,10 +274,11 @@ section + .strip { margin-top: 2.5rem; }
   }
   .noderow.is-detail { grid-template-areas: "id ver" "sess sess" "plug plug" "seen seen"; }
   .n-sess { padding-top: 0; }
+  .node-restart { padding-left: var(--space-md); }
 }
 @media (max-width: 40rem) {
   .mhead { padding: var(--space-xs) var(--space-sm) 0; }
-  .noderow, .noderow.is-detail { padding-left: var(--space-sm); padding-right: var(--space-sm); }
+  .noderow, .noderow.is-detail, .node-restart { padding-left: var(--space-sm); padding-right: var(--space-sm); }
 }
 
 /* ---------------------------------------------------------------- filters, tables, meters */

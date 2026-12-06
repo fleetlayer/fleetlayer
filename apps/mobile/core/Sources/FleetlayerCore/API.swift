@@ -144,6 +144,15 @@ extension APIRequest {
         return APIRequest(method: "POST", path: "v1/sessions/restart", body: json(Body(to: to)))
     }
 
+    /// Restarts a node's Claude Code and Codex sessions one at a time, or only those that need it (sc-10469).
+    public static func restartNode(_ node: String, needed: Bool) -> APIRequest {
+        struct Body: Encodable {
+            var node: String
+            var needed: Bool
+        }
+        return APIRequest(method: "POST", path: "v1/nodes/restart", body: json(Body(node: node, needed: needed)))
+    }
+
     /// Has a working session read what's queued in it now; its running work goes to the background.
     /// Takes a message's own text back out of the session's input line, so the next one can go.
     public static func withdraw(_ to: String, messageId: String) -> APIRequest {
@@ -373,6 +382,12 @@ public struct Client<T: Transport>: Sendable {
         }
     }
 
+    /// Starts a node's rolling restart: what it's doing, in words.
+    public func restartNode(_ node: String, needed: Bool) async throws(APIError) -> String {
+        let n = try await get(RestartingNode.self, .restartNode(node, needed: needed)).sessions
+        return "Restarting \(n == 1 ? "1 session" : "\(n) sessions") on \(node), one at a time"
+    }
+
     /// Has a working session read what's queued in it now. `.conflict` when it isn't working, nothing is queued, it
     /// waits on a prompt or someone is typing in it.
     /// Takes a message's text back out of its session's input line before the message is deleted. A control plane
@@ -499,6 +514,8 @@ private struct Refusal: Decodable {
 
 private struct Acted: Decodable { var done: String }
 private struct Restarted: Decodable { var done: String; var note: String? }
+
+private struct RestartingNode: Decodable { var sessions: Int }
 
 private struct Unqueued: Decodable {
     struct Other: Decodable { var text: String }

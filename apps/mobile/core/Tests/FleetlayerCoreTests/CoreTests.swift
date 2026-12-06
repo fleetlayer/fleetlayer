@@ -83,6 +83,13 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         let old = try session(#""status":"idle""#)
         // Why it needs a restart (sc-10469): none when the node doesn't say, or says something of the wrong shape.
         #expect(try old.restartNeeded.isEmpty && session(#""restartNeeded":"yes""#).restartNeeded.isEmpty)
+        // A node's rolling restart: in words, and none when it's of the wrong shape (the fleet still reads).
+        let node = { (json: String) throws in try JSONDecoder().decode(Node.self, from: Data(json.utf8)) }
+        let rolling = try node(#"{"name":"n","restarting":{"of":3,"done":1,"current":"s1","skipped":["s2"],"ended":false}}"#)
+        let name = { (id: String) in id == "s1" ? "api" : nil }
+        #expect(rolling.restarting?.words(name: name) == "Restarting 1 of 3: api, 1 passed over")
+        #expect(NodeRestart(of: 2, done: 1, failed: "s9", ended: true).words(name: name) == "Restarted 1 of 2, stopped at a session")
+        #expect(try node(#"{"name":"n","restarting":{"of":"3"}}"#).restarting == nil)
         #expect(try session(#""restartNeeded":["Claude Code 2.1.338 is installed, and it runs 2.1.337"]"#).restartNeeded.count == 1)
         #expect(old.takesMessages && old.canBeStopped && old.queueCanBeEdited && old.promptsCanBeAnswered && old.listsSubagents)
         #expect(old.takesPictures == nil)

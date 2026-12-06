@@ -796,6 +796,14 @@ enrolled with its token) are removed with it, however it goes. With it:
   audited as them; never from a page's speak token. 200 with `{node, sessionId, tab, done, note?}`: `done` is
   `restarted`, `restarting` (it was working, and restarts when its turn ends), `skipped` or `failed`, with why in
   `note`. A node without the `restart` capability is refused with what to do.
+- `POST /v1/nodes/restart` `{node, needed?, reason?}` restarts a linked node's running Claude Code and Codex sessions
+  one at a time (Restart sessions on a node, sc-10469), only those whose `meta.restartNeeded` names a reason when
+  `needed`. Each is restarted as above, as the person (their `close`, so one they may not close is passed over), and
+  the next starts once the plane's view shows the last back. Answers 200 `{node, sessions}` at once; 409 when the node
+  isn't linked, has none to restart, or is being restarted already; never from a page's speak token. While it runs
+  and for ten minutes after, the node's entry in the fleet has `restarting` `{of, done, current?, skipped, failed?,
+  ended}`: counts and session IDs only (`skipped` a list of them), since anyone who may see the node sees it. Who
+  started it and why each was passed over are in the control plane's log.
 - `POST /v1/sessions/clear-input` `{to}` empties a Claude Code session's input line, whatever is in it (the Clear
   beside "Unsent text in its input line is holding up your messages"): text Fleetlayer didn't type there holds up
   every say, refused with `reason: "typing"`. Checked as the person's `attach`, rate-limited and audited as them. 200

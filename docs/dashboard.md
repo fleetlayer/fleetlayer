@@ -377,6 +377,7 @@ each signed-in person on the Capacity or Readings page, `/v1/readings` as them, 
 | `GET /v1/sessions/image` | A picture an agent showed in its conversation, a piece at a time, read as the person named in `Fleetlayer-Person`, for a session's page. |
 | `POST /v1/sessions/say`, `/interrupt`, `/send-now`, `/send-anyway` | A session's message box (words, pictures and files), Stop, Send now and Send anyway on a held message, as the person named in `Fleetlayer-Person`. |
 | `POST /v1/sessions/restart` | Restart in a session's Details, as the person named in `Fleetlayer-Person` (their `close`). |
+| `POST /v1/nodes/restart` | Restart sessions on a node in Machines, as the person named in `Fleetlayer-Person` (each session decided as their `close`). |
 | `POST /v1/sessions/answer` | A session's prompt card: its blocked prompt answered as the person named in `Fleetlayer-Person`. |
 | `POST /v1/sessions/form-answer` | A question on a session (`meta.forms`, [Questions for a person](protocol.md#questions-for-a-person-forms-on-a-session)) answered as the person named in `Fleetlayer-Person`; refused when the question is for someone else. |
 | `GET /v1/shares?target=session:<id>@<node>` | A session's shares and whether the person may share it (`may_share`), as the person named in `Fleetlayer-Person`, for a session's Share pane. `GET /v1/shares/people?to=` whom it may go to (people and teams); `POST /v1/shares` and `POST /v1/shares/<id>/end` share it and stop a share, as them. |

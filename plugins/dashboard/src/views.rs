@@ -459,7 +459,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
     // Machines.
     o.push_str(r#"<section aria-labelledby="machines-h">"#);
     o.push_str(&sec_head("machines-h", "Machines", Some(machines.len()), Some(("/machines", "Details"))));
-    o.push_str(&machine_list(s, &machines, now, false));
+    o.push_str(&machine_list(s, &machines, now, None));
     o.push_str("</section>");
 
     // Sessions shared with them on machines they can't see: in no machine above.
@@ -518,8 +518,10 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
     o
 }
 
-/// Every machine as a group of rows, one per node (one per Unix user).
-fn machine_list(s: &Snapshot, machines: &[(String, Vec<&Node>)], now: i64, detail: bool) -> String {
+/// Every machine as a group of rows, one per node (one per Unix user); in detail on the Machines page (`page`), with
+/// each node's Restart sessions.
+fn machine_list(s: &Snapshot, machines: &[(String, Vec<&Node>)], now: i64, page: Option<&Ctx>) -> String {
+    let detail = page.is_some();
     if machines.is_empty() {
         return format!(
             r#"<div class="list">{}</div>"#,
@@ -570,6 +572,9 @@ fn machine_list(s: &Snapshot, machines: &[(String, Vec<&Node>)], now: i64, detai
         );
         for n in nodes {
             o.push_str(&node_row(s, n, now, detail));
+            if let Some(c) = page {
+                o.push_str(&crate::web::node_restart::row(s, n, c.csrf));
+            }
         }
         o.push_str("</div>");
     }
@@ -800,7 +805,7 @@ pub fn machines_with(s: &Snapshot, c: &Ctx, put: Option<&str>) -> String {
             esc(put)
         );
     }
-    o.push_str(&machine_list(s, &ms, c.now, true));
+    o.push_str(&machine_list(s, &ms, c.now, Some(c)));
     if !s.tools.is_empty() {
         o.push_str(r#"<section aria-labelledby="tools-h">"#);
         o.push_str(&sec_head("tools-h", "Shared tools", Some(s.tools.len()), None));

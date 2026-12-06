@@ -100,6 +100,16 @@ class ReadingJsonTest {
         val needs = readJson("""{"node":"n","sessionId":"s","meta":{"restartNeeded":["Claude Code 2.1.338 is installed"]}}""") { Session.fromJson(it) }
         assertEquals(listOf("Claude Code 2.1.338 is installed"), needs.restartNeeded)
         assertEquals(emptyList(), readJson("""{"node":"n","sessionId":"s","meta":{"restartNeeded":"yes"}}""") { Session.fromJson(it) }.restartNeeded)
+        // A node's rolling restart: in words, kept through the cache, and none when it's of the wrong shape.
+        val rolling = readJson(
+            """{"name":"n","restarting":{"of":3,"done":1,"current":"s1","skipped":["s2"],"ended":false}}""",
+        ) { Node.fromJson(it) }
+        val name = { id: String -> if (id == "s1") "api" else null }
+        assertEquals("Restarting 1 of 3: api, 1 passed over", rolling.restarting?.words(name))
+        assertEquals(rolling, Node.fromJson(rolling.toJson()))
+        val stopped = NodeRestart(of = 2, done = 1, failed = "s9", ended = true)
+        assertEquals("Restarted 1 of 2, stopped at a session", stopped.words(name))
+        assertEquals(null, readJson("""{"name":"n","restarting":{"of":"3"}}""") { Node.fromJson(it) }.restarting)
         // A prompt, a queue or capabilities that don't read are none; a usage tier in quotes is none.
         val s = readJson(
             """{"node":"n","sessionId":"s","usageTier":"1","meta":{"prompt":{"kind":"question"},"queued":[{"at":"x"}],"capabilities":{"say":{"whileWorking":1}}}}""",

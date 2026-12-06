@@ -36,6 +36,9 @@ pub struct Node {
     /// Its `capacity:` limits from node.yaml, when it sets any: `{limits: {maxSessions, maxSwap, memoryPressure},
     /// sessions, full}`, `full` saying why it has no room for another session (the control plane's `room.rs`).
     pub capacity: Option<serde_json::Value>,
+    /// Its sessions' rolling restart from Restart sessions (sc-10469), while it runs and a while after: `{of, done,
+    /// current?, skipped, failed?, ended}`.
+    pub restarting: Option<serde_json::Value>,
     #[serde(skip)]
     pub status: Option<NodeStatus>,
 }

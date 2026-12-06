@@ -478,6 +478,9 @@ pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Res
             if let Some(r) = room {
                 v["capacity"] = r;
             }
+            if let Some(r) = crate::rolling::shown(tenant, v["name"].as_str().unwrap_or_default()) {
+                v["restarting"] = r;
+            }
             v
         })
         .collect();

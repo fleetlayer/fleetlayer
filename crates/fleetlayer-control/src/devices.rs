@@ -591,6 +591,7 @@ pub async fn fleet_as(app: &App, who: &str, marks: Option<&HashMap<(String, Stri
         nodes.extend(hidden.into_iter().map(|name| json!({"name": name, "shared": true})));
         nodes.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     }
+    crate::rolling::only_seen(&mut fleet);
     Ok(fleet)
 }
 
@@ -1355,14 +1356,21 @@ mod tests {
             json!({"sessionId": id, "meta": {"running": true}, "ended": null,
                    "directory": {"v": 1, "kind": "session.directory", "to": [to], "sealed": "x"}})
         };
-        db::replace_sessions(&app.db, DEFAULT_TENANT, "laptop", &[live("s1", "SAMSPHONEKID0000"), live("s2", "SOMEONEELSE00000")])
-            .await
-            .unwrap();
+        db::replace_sessions(
+            &app.db,
+            DEFAULT_TENANT,
+            "laptop",
+            &[live("s1", "SAMSPHONEKID0000"), live("s2", "SOMEONEELSE00000")],
+        )
+        .await
+        .unwrap();
         let (_, token) = add(&app.db, DEFAULT_TENANT, &sam, "Sam's phone", None, "test").await.unwrap();
         let device = of(&app, &bearer(&token)).await.unwrap().unwrap();
         let with = |fleet: &Value| -> Vec<String> {
             let list = fleet["sessions"].as_array().unwrap().iter();
-            list.filter(|s| s.get("directory").is_some()).map(|s| s["sessionId"].as_str().unwrap().to_string()).collect()
+            list.filter(|s| s.get("directory").is_some())
+                .map(|s| s["sessionId"].as_str().unwrap().to_string())
+                .collect()
         };
         assert_eq!(with(&fleet_for(&app, &device, Some("SAMSPHONEKID0000")).await.unwrap()), ["s1"]);
         assert!(with(&fleet_for(&app, &device, None).await.unwrap()).is_empty());

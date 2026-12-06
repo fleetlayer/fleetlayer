@@ -90,6 +90,33 @@ struct SessionsView: View {
 
     /// The section a dragged session is held over.
     @State private var target: String?
+    /// Restart sessions on a node's heading (sc-10469): the one being confirmed, and what each start said, for a while.
+    @State private var restartAsk: RestartAsk?
+    @State private var restartSaid: [String: String] = [:]
+
+    struct RestartAsk: Identifiable {
+        var node: String
+        var needed: Bool
+        var count: Int
+        var id: String { "\(node):\(needed)" }
+    }
+
+    /// The running Claude Code and Codex sessions of a node's section, and those of them that need a restart, when
+    /// sessions are grouped by node and it's linked.
+    private func agents(_ section: SessionSection) -> (all: Int, needing: Int)? {
+        guard model.settings.grouping == .node, let title = section.title,
+              model.fleet.nodes.first(where: { $0.name == title })?.online == true else { return nil }
+        let agents = section.sessions.filter { $0.running && ["claude", "codex"].contains($0.harness ?? "") }
+        return agents.isEmpty ? nil : (agents.count, agents.filter { !$0.restartNeeded.isEmpty }.count)
+    }
+
+    private func restartNode(_ ask: RestartAsk) {
+        Task {
+            restartSaid[ask.node] = await model.restartNode(ask.node, needed: ask.needed)
+            try? await Task.sleep(for: .seconds(6))
+            restartSaid[ask.node] = nil
+        }
+    }
 
     /// Sessions dragged onto a section of the person's own groups (or onto the ungrouped ones) move there.
     private func drop(_ dropped: [String], on section: SessionSection) -> Bool {
@@ -299,6 +326,11 @@ struct SessionsView: View {
                                     if let icon = section.icon { IconSquare(icon: icon, size: 18) }
                                     Text(title)
                                     Spacer()
+                                    if let progress = restartSaid[title] ?? model.fleet.nodes.first(where: { $0.name == title })?.restarting?.words(name: { id in
+                                        section.sessions.first(where: { $0.sessionId == id }).map(\.name)
+                                    }) {
+                                        Text(progress).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                                    }
                                     if folded {
                                         // Folded shut, it still says how much is in it and whether anything waits.
                                         if section.sessions.contains(where: { $0.status == .blocked }) {
@@ -310,6 +342,22 @@ struct SessionsView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                if let a = agents(section) {
+                                    if a.needing > 0 {
+                                        Button {
+                                            restartAsk = RestartAsk(node: title, needed: true, count: a.needing)
+                                        } label: {
+                                            Label("Restart the \(a.needing) that need it", systemImage: "arrow.clockwise")
+                                        }
+                                    }
+                                    Button {
+                                        restartAsk = RestartAsk(node: title, needed: false, count: a.all)
+                                    } label: {
+                                        Label("Restart all \(a.all) sessions", systemImage: "arrow.clockwise")
+                                    }
+                                }
+                            }
                             .accessibilityHint(folded ? "Expand" : "Collapse")
                             .padding(.vertical, 4)
                             .background(
@@ -376,6 +424,15 @@ struct SessionsView: View {
                 }
             }
             .sheet(isPresented: $choosingView) { ViewSheet().presentationDetents([.medium, .large]) }
+            .confirmationDialog(
+                restartAsk.map { "Restart \($0.count == 1 ? "1 session" : "\($0.count) sessions") on \($0.node)?" } ?? "",
+                isPresented: Binding(get: { restartAsk != nil }, set: { if !$0 { restartAsk = nil } }),
+                titleVisibility: .visible, presenting: restartAsk
+            ) { ask in
+                Button("Restart") { restartNode(ask) }
+            } message: { _ in
+                Text("Each closes and comes back in its tab, one at a time. A working one waits for its turn to end.")
+            }
             .onChange(of: search) { if search.isEmpty { found = nil } }
             // "Just finished" ends by the clock, not by anything the control plane sends.
             .task {

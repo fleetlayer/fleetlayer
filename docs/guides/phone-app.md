@@ -382,6 +382,13 @@ doesn't (Claude Code put it back after the phone counted it as sent, or another 
 the message box with Send anyway (`POST /v1/sessions/send-anyway` with its ID) and Clear (sc-10460); later messages
 wait behind it (`earlier_left`) until one is done. `Chats.heldElsewhere`, `Chats.sendHeld`.
 
+## Restarting a node's sessions
+
+With sessions grouped by node, a long press on a linked node's heading offers "Restart all N sessions" and, when some
+say they need a restart, "Restart the N that need it". After a confirmation it asks the control plane's `POST
+/v1/nodes/restart`, which restarts them one at a time as the person; the heading says how far it has got from the
+node's `restarting` in the fleet (`NodeRestart`, the same words on both phones).
+
 ## Sealed conversations: every read carries a nonce
 
 A machine with `transcripts: {sealed: true}` seals each page of a conversation, each subagent list, record and piece

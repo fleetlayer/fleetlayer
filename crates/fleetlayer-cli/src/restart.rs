@@ -1,5 +1,6 @@
 //! `fleetlayer session restart`: restart one session (close it and resume it by its ID in the same tab), or roll a
-//! restart through many, one at a time (sc-10353). The node does each restart (`crates/fleetlayer-node/src/restart.rs`).
+//! restart through many, one at a time or `--parallel` n at once (sc-10353, sc-10469). The node does each restart
+//! (`crates/fleetlayer-node/src/restart.rs`).
 
 use std::time::Duration;
 
@@ -7,7 +8,7 @@ use clap::Args;
 use fleetlayer_plugin::Peer;
 use serde_json::{Value, json};
 
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Clone)]
 pub struct RestartArgs {
     /// The session: a tab or session ID on this node. With none and no --all, --harness, --project or --tab, the
     /// session you're in.
@@ -51,6 +52,9 @@ pub struct RestartArgs {
     /// One session: wait until it's back (or failed) and say how it went.
     #[arg(long)]
     pub wait: bool,
+    /// Rolling: how many to restart at once (1 by default). The session running the command still goes last, alone.
+    #[arg(long, default_value_t = 1)]
+    pub parallel: usize,
     /// Rolling: how long to wait for a working session's turn to end before skipping it (10m by default).
     #[arg(long, default_value = "10m")]
     pub idle_wait: String,
@@ -158,53 +162,93 @@ pub async fn run(peer: &Peer, a: RestartArgs, caller: Value, json_out: bool) -> 
         return Ok(());
     }
     let (mut outcomes, mut skipped) = (vec![], vec![]);
-    for (i, c) in chosen.iter().enumerate() {
-        let (n, s) = c;
-        let id = s["sessionId"].as_str().unwrap_or_default();
-        if !json_out {
-            eprintln!("[{}/{}] {}", i + 1, chosen.len(), name(c));
-        }
-        // A draft or a prompt now: skipped at once, never waited on. Elsewhere, a working session too, unless --now.
-        match blocker(s) {
-            Some(b @ ("someone's text is in its input line" | "a prompt is waiting for an answer")) => {
-                skipped.push(json!({"session": name(c), "detail": b}));
-                continue;
+    // The session running this goes alone, after the rest: its restart ends this command.
+    let last = mine_id.is_some().then(|| chosen.pop()).flatten();
+    let (total, parallel) = (chosen.len() + usize::from(last.is_some()), a.parallel.max(1));
+    let mut running = tokio::task::JoinSet::new();
+    let (mut queue, mut stopped) = (chosen.into_iter().enumerate(), false);
+    loop {
+        while running.len() < parallel && !stopped {
+            let Some((i, c)) = queue.next() else { break };
+            if !json_out {
+                eprintln!("[{}/{total}] {}", i + 1, name(&c));
             }
-            Some(_) if n != &here && !a.now => {
-                skipped
-                    .push(json!({"session": name(c), "detail": "it's working (on another node, --now restarts it)"}));
-                continue;
+            match skip(&c, &here, a.now) {
+                Some(why) => skipped.push(json!({"session": name(&c), "detail": why})),
+                None => {
+                    let (peer, a, caller, here, shown) =
+                        (peer.clone(), a.clone(), caller.clone(), here.clone(), name(&c));
+                    running.spawn(async move { one(&peer, &a, &caller, idle, &c, &here, &shown, true).await });
+                }
             }
-            _ => {}
         }
-        let last_is_me = n == &here && mine_id.as_ref() == Some(&s["sessionId"]);
-        // Its own restart ends this command: what happened to the rest is said first.
-        if last_is_me {
-            report(&outcomes, &skipped, began, json_out);
-            (outcomes, skipped) = (vec![], vec![]);
-        }
-        let v = if n == &here {
-            let req = json!({"to": id, "reason": a.reason, "now": a.now, "wait": !last_is_me, "idleWithin": idle,
-                "why": a.why, "caller": caller});
-            match peer.request_within::<_, Value>("node/session_restart", &req, within(idle)).await {
-                Ok(v) => v,
-                Err(e) => json!({"session": name(c), "result": "failed", "detail": e.to_string()}),
-            }
-        } else {
-            elsewhere(peer, &a, &caller, idle, c, &name(c)).await
-        };
+        let Some(done) = running.join_next().await else { break };
+        let v = done.unwrap_or_else(|e| json!({"result": "failed", "detail": format!("it stopped: {e}")}));
         match v["result"].as_str().unwrap_or_default() {
             "skipped" => skipped.push(v),
+            // Nothing more starts after a failure; those under way finish.
             "failed" => {
+                stopped = true;
                 outcomes.push(v);
-                report(&outcomes, &skipped, began, json_out);
-                anyhow::bail!("stopped at the first failure: carry on with --started-before {began}");
             }
             _ => outcomes.push(v),
         }
     }
+    if stopped {
+        report(&outcomes, &skipped, began, json_out);
+        anyhow::bail!("stopped at the first failure: carry on with --started-before {began}");
+    }
+    if let Some(c) = last {
+        if !json_out {
+            eprintln!("[{total}/{total}] {}", name(&c));
+        }
+        // Its own restart ends this command: what happened to the rest is said first.
+        report(&outcomes, &skipped, began, json_out);
+        (outcomes, skipped) = (vec![], vec![]);
+        match skip(&c, &here, a.now) {
+            Some(why) => skipped.push(json!({"session": name(&c), "detail": why})),
+            None => {
+                let v = one(peer, &a, &caller, idle, &c, &here, &name(&c), false).await;
+                anyhow::ensure!(v["result"] != "failed", "{}", said(&v));
+                outcomes.push(v);
+            }
+        }
+    }
     report(&outcomes, &skipped, began, json_out);
     Ok(())
+}
+
+/// Why a rolling restart passes `c` over without asking: a draft or a prompt now (never waited on), or elsewhere a
+/// working session, unless `--now`.
+fn skip(c: &(String, Value), here: &str, now: bool) -> Option<&'static str> {
+    match blocker(&c.1) {
+        Some(b @ ("someone's text is in its input line" | "a prompt is waiting for an answer")) => Some(b),
+        Some(_) if c.0 != here && !now => Some("it's working (on another node, --now restarts it)"),
+        _ => None,
+    }
+}
+
+/// Restart one session of a rolling restart: on this node, waiting for it when `wait` (not for the caller's own); on
+/// another, through the control plane, waiting until the fleet shows it back.
+async fn one(
+    peer: &Peer,
+    a: &RestartArgs,
+    caller: &Value,
+    idle: u64,
+    c: &(String, Value),
+    here: &str,
+    shown: &str,
+    wait: bool,
+) -> Value {
+    if c.0 != here {
+        return elsewhere(peer, a, caller, idle, c, shown).await;
+    }
+    let req = json!({"to": c.1["sessionId"], "reason": a.reason, "now": a.now, "wait": wait, "idleWithin": idle,
+        "why": a.why, "caller": caller});
+    match peer.request_within::<_, Value>("node/session_restart", &req, within(idle)).await {
+        Ok(v) => v,
+        Err(e) => json!({"session": shown, "result": "failed", "detail": e.to_string()}),
+    }
 }
 
 /// How long a session on another node takes to come back once its turn is over: the close, the resume and a margin.
@@ -370,6 +414,7 @@ mod tests {
             now: false,
             wait: false,
             idle_wait: "10m".into(),
+            parallel: 1,
             why: None,
         }
     }

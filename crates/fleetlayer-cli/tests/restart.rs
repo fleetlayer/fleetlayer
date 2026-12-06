@@ -179,12 +179,24 @@ fn a_restarted_session_comes_back_in_its_tab_with_its_parent() {
         assert_ne!(v["type"], "user", "the parent heard about the restart: {line}");
     }
 
-    // From the other node, through the control plane: listed with --fleet, then restarted by its address.
+    // From the other node, through the control plane: listed with --fleet, then restarted by a pattern of nodes, two at
+    // a time.
     let out = b.fleetlayer(&["session", "restart", "--fleet", "--tab", "work*", "--dry-run"]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(text(&out).contains("worker@alpha\tready"), "{}", text(&out));
-    let out =
-        b.fleetlayer(&["--json", "session", "restart", "--on", "alpha", "--tab", "worker", "--reason", "an upgrade"]);
+    let out = b.fleetlayer(&[
+        "--json",
+        "session",
+        "restart",
+        "--on",
+        "a*",
+        "--tab",
+        "worker",
+        "--parallel",
+        "2",
+        "--reason",
+        "an upgrade",
+    ]);
     assert!(out.status.success(), "{}", text(&out));
     let rolled: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(rolled["restarts"][0]["result"], "restarted", "{rolled}");

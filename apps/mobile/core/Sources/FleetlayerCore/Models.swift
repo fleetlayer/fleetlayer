@@ -424,12 +424,14 @@ public struct Node: Codable, Equatable, Sendable, Identifiable {
     /// Listed only because a session on it is shared with this person, who may not see the node itself: its name is
     /// all the fleet says of it. Its sessions show as shared with them, and it's no machine of theirs.
     public var shared: Bool?
+    /// Its sessions' rolling restart (Restart sessions), while it runs and a while after.
+    public var restarting: NodeRestart?
 
     public var id: String { name }
 
     public init(
         name: String, machine: String? = nil, user: String? = nil, version: String? = nil, online: Bool? = nil,
-        shared: Bool? = nil
+        shared: Bool? = nil, restarting: NodeRestart? = nil
     ) {
         self.name = name
         self.machine = machine
@@ -437,6 +439,19 @@ public struct Node: Codable, Equatable, Sendable, Identifiable {
         self.version = version
         self.online = online
         self.shared = shared
+        self.restarting = restarting
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        machine = try c.decodeIfPresent(String.self, forKey: .machine)
+        user = try c.decodeIfPresent(String.self, forKey: .user)
+        version = try c.decodeIfPresent(String.self, forKey: .version)
+        online = try c.decodeIfPresent(Bool.self, forKey: .online)
+        shared = try c.decodeIfPresent(Bool.self, forKey: .shared)
+        // A rolling restart of the wrong shape is none, never a fleet that doesn't read.
+        restarting = try? c.decodeIfPresent(NodeRestart.self, forKey: .restarting)
     }
 }
 

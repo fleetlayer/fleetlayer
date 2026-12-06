@@ -104,6 +104,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.seconds
@@ -509,13 +510,25 @@ private fun LazyListScope.sessionSection(
     }
 }
 
-/** A group's heading: tapping it folds the group shut, and folded it still says how much is in it and whether anything waits. */
+/**
+ * A group's heading: tapping it folds the group shut, and folded it still says how much is in it and whether anything
+ * waits. Grouped by node, a long press offers Restart sessions (sc-10469), and the heading says how far one has got.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GroupHeader(section: SessionSection, title: String, folded: Boolean, first: Boolean, targeted: Boolean, toggle: () -> Unit) {
     val turn by animateFloatAsState(if (folded) 0f else 90f, tween(200))
     val drag = LocalDrag.current
     val key = "header:${section.id}"
     DisposableEffect(key) { onDispose { drag.forget(key) } }
+    val model = LocalModel.current
+    val scope = rememberCoroutineScope()
+    val node = model.fleet.nodes.find { it.name == title }?.takeIf { model.settings.grouping == Grouping.NODE && it.online == true }
+    val agents = section.sessions.filter { it.running && it.harness in setOf("claude", "codex") }
+    val needing = agents.count { it.restartNeeded.isNotEmpty() }
+    var menu by remember { mutableStateOf(false) }
+    var asking by remember { mutableStateOf<Boolean?>(null) }
+    var said by remember { mutableStateOf<String?>(null) }
     Row(
         Modifier
             .fillMaxWidth()
@@ -523,7 +536,10 @@ private fun GroupHeader(section: SessionSection, title: String, folded: Boolean,
             .onGloballyPositioned { drag.place(key, section, it.boundsInRoot()) }
             // Where a dragged session would go.
             .background(if (targeted) colours.accent.copy(alpha = 0.18f) else Color.Transparent, RoundedCornerShape(8.dp))
-            .clickable(remember { MutableInteractionSource() }, indication = null, onClick = toggle)
+            .combinedClickable(
+                remember { MutableInteractionSource() }, indication = null, onClick = toggle,
+                onLongClick = { if (node != null && agents.isNotEmpty() && node.restarting?.ended != false) menu = true },
+            )
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -531,6 +547,40 @@ private fun GroupHeader(section: SessionSection, title: String, folded: Boolean,
         Symbol(Symbols.chevron, colours.secondary, 11.dp, Modifier.rotate(turn))
         section.icon?.let { IconSquare(it, 18.dp) }
         Txt(title, Type.headline, colours.secondary, Modifier.weight(1f), maxLines = 1)
+        val named = { id: String -> section.sessions.find { it.sessionId == id }?.let { it.tab ?: it.title } }
+        (said ?: node?.restarting?.words(named))?.let { Txt(it, Type.footnote, colours.secondary, maxLines = 1) }
+        if (menu) {
+            Menu(
+                buildList {
+                    if (needing > 0) add(MenuItem("Restart the $needing that need it", Symbols.arrowClockwise) { asking = true })
+                    add(MenuItem("Restart all ${agents.size} sessions", Symbols.arrowClockwise) { asking = false })
+                },
+                dismiss = { menu = false },
+                place = MenuPlace.BELOW_END,
+            )
+        }
+        asking?.let { needed ->
+            val n = if (needed) needing else agents.size
+            Confirm(
+                "Restart ${if (n == 1) "1 session" else "$n sessions"} on $title?",
+                "Each closes and comes back in its tab, one at a time. A working one waits for its turn to end.",
+                "Restart", destructive = false,
+                act = {
+                    scope.launch {
+                        said = try {
+                            model.client?.restartNode(title, needed)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: APIError) {
+                            "Not restarted: ${e.message ?: "it couldn't be reached"}"
+                        }
+                        delay(6.seconds)
+                        said = null
+                    }
+                },
+                dismiss = { asking = null },
+            )
+        }
         if (folded) {
             if (section.sessions.any { it.status == Status.BLOCKED }) MarkView(StatusMark.NEEDS_YOU, 9.dp)
             Txt("${section.sessions.size}", Type.headline.copy(fontFeatureSettings = "tnum"), colours.secondary)

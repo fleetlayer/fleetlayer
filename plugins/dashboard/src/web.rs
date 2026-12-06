@@ -20,6 +20,7 @@ use crate::model::{Cache, Source};
 use crate::views::{self, Ctx, esc};
 
 mod act;
+pub(crate) mod node_restart;
 use act::{session_answer, session_interrupt, session_restart, session_say, session_send_now};
 
 pub struct App {
@@ -481,6 +482,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/sessions/{node}/{session}/interrupt", post(session_interrupt))
         .route("/_/sessions/{node}/{session}/send-now", post(session_send_now))
         .route("/_/sessions/{node}/{session}/restart", post(session_restart))
+        .route("/_/nodes/{node}/restart", post(node_restart::node_restart))
         .route("/_/sessions/{node}/{session}/answer", post(session_answer))
         .route("/_/sessions/{node}/{session}/share", post(session_share))
         .route("/_/sessions/{node}/{session}/shares/{id}/end", post(session_share_end))
@@ -671,6 +673,9 @@ struct PageQuery {
     node: Option<String>,
     #[serde(default)]
     msg: Option<String>,
+    /// A notice saying something didn't happen (a node's Restart sessions refused), tagged as `msg` is.
+    #[serde(default)]
+    err: Option<String>,
     /// The notice's tag (`notice_tag`).
     #[serde(default)]
     t: Option<String>,
@@ -1039,6 +1044,12 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
                 esc(m)
             ),
         );
+    }
+    if let Some(m) = q.err.as_deref().filter(|m| q.fragment.is_none() && notice_ok(&headers, m, q.t.as_deref())) {
+        let icon = crate::icons::icon("alert-triangle");
+        let bad =
+            format!(r#"<div class="notice is-bad" role="alert">{icon}<p class="notice-text">{}</p></div>"#, esc(m));
+        main.insert_str(0, &bad);
     }
     if q.fragment.is_some() {
         // The live view replaces the whole of <main>, so the public demo's banner comes with it.
@@ -2949,6 +2960,32 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), before, "{:?}", seen.lock().unwrap());
     }
 
+    /// A node's Restart sessions (sc-10469): on its row in Machines, sent as the person, a refusal said as one.
+    #[tokio::test]
+    async fn a_nodes_restart_sessions_goes_as_the_person() {
+        let (app, sam, csrf, seen) = signed_in_person("delegate").await;
+        let page = get_page(&app, "/machines", &sam).await;
+        assert!(page.contains(r#"action="/_/nodes/laptop/restart""#), "{page}");
+        assert!(page.contains("Restart the 1 that need it") && page.contains("Restart all 1"), "{page}");
+        let r = post_form(&app, "/_/nodes/laptop/restart", &sam, format!("csrf={csrf}")).await;
+        let to = r.headers()[header::LOCATION].to_str().unwrap().to_string();
+        assert!(get_page(&app, &to, &sam).await.contains("Restarting 1 session on laptop, one at a time"), "{to}");
+        let r = post_form(&app, "/_/nodes/laptop/restart", &sam, format!("csrf={csrf}&needed=1")).await;
+        let to = r.headers()[header::LOCATION].to_str().unwrap().to_string();
+        let page = get_page(&app, &to, &sam).await;
+        assert!(page.contains(r#"notice is-bad"#) && page.contains("being restarted already"), "{page}");
+        let said = seen.lock().unwrap().clone();
+        assert!(said.contains(&("restart node laptop needed=false".into(), Some("p_sam".into()))), "{said:?}");
+        assert!(said.contains(&("restart node laptop needed=true".into(), Some("p_sam".into()))), "{said:?}");
+        // A forged form, a node outside the view: nothing reaches the control plane.
+        let before = seen.lock().unwrap().len();
+        let r = post_form(&app, "/_/nodes/laptop/restart", &sam, "csrf=forged".into()).await;
+        assert_ne!(r.status(), StatusCode::SEE_OTHER);
+        let r = post_form(&app, "/_/nodes/billing/restart", &sam, format!("csrf={csrf}")).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert_eq!(seen.lock().unwrap().len(), before);
+    }
+
     /// Pictures go with a message as the person (sc-9814, stage 4): the page's script sends JSON, the dashboard
     /// checks each picture's type from its bytes and the session's limits, and nothing it refuses reaches the control
     /// plane.
@@ -3635,6 +3672,19 @@ mod tests {
                     move |h: HeaderMap, axum::Json(b): axum::Json<serde_json::Value>| async move {
                         s7.lock().unwrap().push((format!("answer {} {} {}", b["to"].as_str().unwrap_or_default(), b["prompt"].as_str().unwrap_or_default(), b["answers"]), person(&h)));
                         axum::Json(serde_json::json!({"done": "answered"}))
+                    }
+                }),
+            )
+            .route(
+                "/v1/nodes/restart",
+                post({
+                    let s9 = seen.clone();
+                    move |h: HeaderMap, axum::Json(b): axum::Json<serde_json::Value>| async move {
+                        s9.lock().unwrap().push((format!("restart node {} needed={}", b["node"].as_str().unwrap_or_default(), b["needed"]), person(&h)));
+                        if b["needed"] == true {
+                            return (StatusCode::CONFLICT, "laptop: its sessions are being restarted already").into_response();
+                        }
+                        axum::Json(serde_json::json!({"node": "laptop", "sessions": 1})).into_response()
                     }
                 }),
             )

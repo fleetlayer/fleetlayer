@@ -139,6 +139,12 @@ class APIRequest(
         fun restart(to: String): APIRequest =
             APIRequest(method = "POST", path = "v1/sessions/restart", body = requestBody(jsonObjectOf("to" to to.json)))
 
+        /** Restarts a node's Claude Code and Codex sessions one at a time, or only those that need it (sc-10469). */
+        fun restartNode(node: String, needed: Boolean): APIRequest = APIRequest(
+            method = "POST", path = "v1/nodes/restart",
+            body = requestBody(jsonObjectOf("node" to node.json, "needed" to needed.json)),
+        )
+
         /** Takes a message's own text back out of the session's input line, so the next one can go. */
         fun withdraw(to: String, messageId: String): APIRequest = APIRequest(
             method = "POST", path = "v1/sessions/withdraw",
@@ -497,6 +503,12 @@ class Client<T : Transport>(val transport: T) {
         } else {
             Interrupted.INTERRUPTED
         }
+
+    /** Starts a node's rolling restart: what it's doing, in words. */
+    suspend fun restartNode(node: String, needed: Boolean): String = get(APIRequest.restartNode(node, needed)) { json ->
+        val n = json.asObject().required("sessions") { it.asInt() }
+        "Restarting ${if (n == 1) "1 session" else "$n sessions"} on $node, one at a time"
+    }
 
     /** Restarts a session, or has it restart when its turn ends: what happened, in words. */
     suspend fun restart(to: String): String = get(APIRequest.restart(to)) { json ->

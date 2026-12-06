@@ -387,6 +387,18 @@ final class AppModel {
         }
     }
 
+    /// Restarts a node's sessions one at a time (Restart sessions on its heading): what's happening, in words.
+    func restartNode(_ node: String, needed: Bool) async -> String {
+        guard let client else { return "Not signed in." }
+        do {
+            return try await client.restartNode(node, needed: needed)
+        } catch {
+            if case .refused(let why) = error { return "Not restarted: \(why)" }
+            if case .conflict(let why) = error { return "Not restarted: \(why)" }
+            return error.isTemporary ? "Couldn't reach the control plane. Try again." : "Not restarted."
+        }
+    }
+
     /// Has a working session read what's queued in it now.
     func sendNow(_ session: Session) async -> String? {
         guard let client else { return nil }
