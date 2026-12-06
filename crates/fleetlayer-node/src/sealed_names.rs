@@ -253,7 +253,8 @@ fn seal_with(
 /// Open an address sealed to this node: who sealed it (a node), and what it says. Refused unless it's to this node,
 /// from a node this node trusts, and fresh.
 pub async fn open(node: &Node, raw: &Value) -> Result<(String, Address), RpcError> {
-    let senders = crate::sealed::senders(node).await;
+    let kid = raw["from"].as_str().unwrap_or_default();
+    let senders = crate::sealed::senders_with(node, kid).await;
     open_with(&node.name, &node.pq_identity, &senders, raw, jiff::Timestamp::now().as_millisecond())
 }
 

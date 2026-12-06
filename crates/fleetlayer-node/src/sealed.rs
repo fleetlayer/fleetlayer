@@ -80,6 +80,28 @@ async fn fleet_within(node: &Node, max_age: Duration) -> Option<Value> {
     Some(v)
 }
 
+/// The fleet asked again now, or as soon as the last answer is `gap` old: for a sender this node doesn't know yet (a
+/// node that linked a moment ago), so it waits out the gap rather than refuse, and the plane is asked at most once
+/// per `gap` however many such envelopes come.
+async fn fleet_refreshed(node: &Node, gap: Duration) -> Option<Value> {
+    // When this was last asked, answered or not, so a failing plane is asked at most once per `gap` too.
+    static ASKED: tokio::sync::Mutex<Option<Instant>> = tokio::sync::Mutex::const_new(None);
+    let since = Instant::now();
+    let mut asked = ASKED.lock().await;
+    let last = FLEET.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(at, _)| *at);
+    // Another caller asked while this one waited its turn: that answer is new enough.
+    if let Some(at) = last
+        && at >= since
+    {
+        return fleet(node).await;
+    }
+    if let Some(wait) = last.max(*asked).and_then(|at| gap.checked_sub(at.elapsed())) {
+        tokio::time::sleep(wait).await;
+    }
+    *asked = Some(Instant::now());
+    fleet_within(node, Duration::ZERO).await
+}
+
 fn period(p: &SummaryPeriod) -> (&'static str, &str) {
     match p {
         SummaryPeriod::Hour(k) => ("hour", k),
@@ -450,6 +472,19 @@ async fn seal_now(node: &Node, r: &SummaryRecord) -> Result<SummaryRecord, Strin
 /// session may send to another's.
 pub(crate) async fn senders(node: &Node) -> HashMap<String, (String, Admin)> {
     senders_among(node, anchored(node).await).await
+}
+
+/// [`senders`], asking the plane again once when `kid` isn't among them: a sealed address from a node that linked
+/// after this node's last fleet answer (sc-10403) is believed as soon as the plane lists it.
+pub(crate) async fn senders_with(node: &Node, kid: &str) -> HashMap<String, (String, Admin)> {
+    let known = senders(node).await;
+    if known.contains_key(kid) || node.link.peer().await.is_none() {
+        return known;
+    }
+    if fleet_refreshed(node, Duration::from_secs(1)).await.is_none() {
+        return known;
+    }
+    senders(node).await
 }
 
 /// The senders of summaries and session names: this node and the anchored nodes with its owner ([`same_owner`]).
