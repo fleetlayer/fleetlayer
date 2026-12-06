@@ -100,7 +100,8 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
     `fleetlayer-control acl explain --from person:<handle> --can sign_in --to service:<name>`.
   - A new decision applies within a minute.
 - People, roles and teams:
-  - Invite: `fleetlayer-control invite add --handle <h> [--role admin] [--team <t>]`.
+  - Invite: `fleetlayer-control invite add --handle <h> [--role admin] [--team <t>] [--node <machine>]`. Each
+    `--node` (a machine of theirs you enrolled) becomes theirs when they join.
   - Lost passkeys: `fleetlayer-control invite add --handle <h> --person <id>`, which gets the same person back in.
     With `workload:` set, the passkey that adds is held: it signs in, but confirms no node key and approves nothing
     until the operator runs `fleetlayer-signin passkeys approve --dir <its dir> --person <id> --passkey <id>` on the

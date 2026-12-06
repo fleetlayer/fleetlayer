@@ -64,6 +64,10 @@ Most releases need only the installer or a node's own update. These need more, o
 - **A request you see but don't decide says "Someone else decides", not "An admin decides".** Since requests go to
   whoever owns what they're about, an admin sees others' browser takeovers without deciding them, and a member's
   agents' requests may go to an admin or to a team: the dashboard and the phone no longer name an admin (sc-10143).
+- **An invite can hand machines over.** `fleetlayer-control invite add --node <machine>` (repeatable; `nodes` in the
+  admin API's `invite`) names machines that become the person's when they join, recorded as the inviter's change. Before,
+  `node owner` had to wait until they'd signed up.
+
 - **A member's approval requests go to her, not to every admin (sc-10116).** A request goes to whoever owns what it's
   about: the person or team that owns its target, the tenant's admins for the tenant's own things, and the asking
   agent's owner for nobody's. Only whoever it goes to sees it, decides it and gets the push; an admin also sees their own agents'.

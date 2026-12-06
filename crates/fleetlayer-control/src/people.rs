@@ -874,6 +874,37 @@ pub async fn invite(db: &Db, tenant: &str, i: NewInvite<'_>, by: &str) -> anyhow
     Ok(code)
 }
 
+/// The machines an invite hands over when it's used (`invite add --node`): each a node of the invite's tenant, whose
+/// owner becomes the person who uses it, recorded as the inviter's change. Set right after [`invite`], by the code it
+/// returned.
+pub async fn invite_nodes(db: &Db, tenant: &str, code: &str, nodes: &[String]) -> anyhow::Result<()> {
+    check_invite_nodes(db, tenant, nodes).await?;
+    let n = sqlx::query("UPDATE invites SET nodes = ? WHERE tenant = ? AND code_hash = ? AND used_at IS NULL")
+        .bind(serde_json::to_string(nodes)?)
+        .bind(tenant)
+        .bind(hash(code))
+        .execute(db)
+        .await?
+        .rows_affected();
+    anyhow::ensure!(n == 1, "no open invite with that code");
+    Ok(())
+}
+
+/// Every machine an invite would hand over is a node of the tenant: checked before the invite is made, so a wrong name
+/// leaves no invite behind.
+pub async fn check_invite_nodes(db: &Db, tenant: &str, nodes: &[String]) -> anyhow::Result<()> {
+    for n in nodes {
+        let known = sqlx::query("SELECT 1 FROM nodes WHERE tenant = ? AND name = ?")
+            .bind(tenant)
+            .bind(n)
+            .fetch_optional(db)
+            .await?
+            .is_some();
+        anyhow::ensure!(known, "no node called {n} here");
+    }
+    Ok(())
+}
+
 /// Open invites (not used, revoked or expired).
 pub async fn invites(db: &Db, tenant: &str) -> anyhow::Result<Vec<Invite>> {
     let rows = sqlx::query(
@@ -993,12 +1024,15 @@ pub async fn invite_peek(db: &Db, code: &str) -> anyhow::Result<InvitePeek> {
 
 pub async fn invite_redeem(db: &Db, code: &str, who: Redeemer<'_>) -> anyhow::Result<Redeemed> {
     let row = sqlx::query(
-        "SELECT tenant, handle, role, teams, person, used_at, revoked_at, expires_at FROM invites WHERE code_hash = ?",
+        "SELECT tenant, handle, role, teams, person, used_at, revoked_at, expires_at, nodes, created_by FROM invites
+         WHERE code_hash = ?",
     )
     .bind(hash(code))
     .fetch_optional(db)
     .await?
     .ok_or_else(|| anyhow::anyhow!("that invite doesn't exist"))?;
+    let handed: Vec<String> = serde_json::from_str(&row.get::<String, _>(8)).unwrap_or_default();
+    let inviter: String = row.get(9);
     let (tenant, handle, role): (String, String, String) = (row.get(0), row.get(1), row.get(2));
     let teams: Vec<String> = serde_json::from_str(&row.get::<String, _>(3)).unwrap_or_default();
     let for_person: Option<String> = row.get(4);
@@ -1081,6 +1115,16 @@ pub async fn invite_redeem(db: &Db, code: &str, who: Redeemer<'_>) -> anyhow::Re
     let verb = if recovery { "invite.recover" } else { "member.join" };
     log(db, &tenant, &format!("person:{handle}"), verb, &format!("person:{handle}"), &role).await?;
     let machines = if recovery { vec![] } else { give_ownerless_to_first(db, &tenant, &person).await? };
+    // The machines the invite hands over, as the inviter's change. One removed since is skipped: the person has joined
+    // either way.
+    if !recovery {
+        let owner = Owner::Person(person.clone());
+        for n in &handed {
+            if let Err(e) = node_owner(db, &tenant, n, Some(&owner), &inviter, &tenant).await {
+                tracing::warn!("the invite for {handle} couldn't hand over {n}: {e}");
+            }
+        }
+    }
     Ok(Redeemed { tenant, person, handle, recovery, machines })
 }
 
@@ -1395,6 +1439,9 @@ pub struct Change {
     pub add: Option<bool>,
     #[serde(default)]
     pub maintainer: Option<bool>,
+    /// For an invite: machines (node names) that become the person's when they join.
+    #[serde(default)]
+    pub nodes: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -1419,7 +1466,12 @@ pub async fn apply(db: &Db, tenant: &str, action: &str, c: &Change, by: &str) ->
                 teams: &c.teams,
                 person: None,
             };
-            serde_json::json!({"code": invite(db, tenant, i, by).await.map_err(bad)?})
+            check_invite_nodes(db, tenant, &c.nodes).await.map_err(bad)?;
+            let code = invite(db, tenant, i, by).await.map_err(bad)?;
+            if !c.nodes.is_empty() {
+                invite_nodes(db, tenant, &code, &c.nodes).await.map_err(bad)?;
+            }
+            serde_json::json!({ "code": code })
         }
         "invite_revoke" => {
             invite_revoke(db, tenant, need(&c.handle, "handle")?, by).await.map_err(bad)?;
@@ -1818,6 +1870,44 @@ mod tests {
         assert_eq!(teams_of().await, ["engineering", "everyone", "ops"]);
         // Not a member: refused.
         assert!(teams_sync(&db, t, "p_nobody", "okta", &[], "x").await.is_err());
+    }
+
+    /// `invite add --node` (sc-10138): the machines an invite names become the person's when they join, as the
+    /// inviter's change; a wrong name leaves no invite, and a recovery hands nothing over.
+    #[tokio::test]
+    async fn an_invite_hands_its_machines_over_when_used() {
+        let db = open_memory().await.unwrap();
+        let t = crate::db::DEFAULT_TENANT;
+        // The first person gets every machine nobody owns; the invite then moves one of theirs.
+        let first = invite(&db, t, NewInvite { handle: "nat", role: "admin", teams: &[], person: None }, "admin").await;
+        for n in ["laptop", "her-mac"] {
+            sqlx::query("INSERT INTO nodes (tenant, name, token_hash, created_at) VALUES (?, ?, 'h-' || ?, 0)")
+                .bind(t)
+                .bind(n)
+                .bind(n)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        invite_redeem(&db, &first.unwrap(), Redeemer::New { display_name: "Nat" }).await.unwrap();
+        assert!(check_invite_nodes(&db, t, &["nope".into()]).await.unwrap_err().to_string().contains("no node called"));
+        let code =
+            invite(&db, t, NewInvite { handle: "masha", role: "member", teams: &[], person: None }, "person:nat")
+                .await
+                .unwrap();
+        invite_nodes(&db, t, &code, &["her-mac".into()]).await.unwrap();
+        let r = invite_redeem(&db, &code, Redeemer::New { display_name: "Masha" }).await.unwrap();
+        assert_eq!(owner_of_node(&db, t, "her-mac").await.unwrap(), Some(Owner::Person(r.person.clone())));
+        assert_ne!(owner_of_node(&db, t, "laptop").await.unwrap(), Some(Owner::Person(r.person)), "only the one named");
+        let by: String = sqlx::query_scalar(
+            "SELECT subject FROM audit_outbox WHERE verb = 'node.owner' AND target = '-@her-mac' ORDER BY rowid DESC",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(by, "person:nat", "recorded as the inviter's change");
+        // A used invite can't be given machines afterwards.
+        assert!(invite_nodes(&db, t, &code, &["laptop".into()]).await.is_err());
     }
 
     #[tokio::test]

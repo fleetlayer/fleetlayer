@@ -3569,8 +3569,8 @@ throwaway plane. Each step below was hit for real:
 - **Members couldn't use the phone app.** Without a `sign_in` rule on `service:mobile`, the app's sign-in ended on
   "No access" right after a member's passkey, while admins got in, so the inviter never saw it. Fixed: everyone may
   sign in to the app by the built-in default.
-- **Hand over a machine only after they've signed up.** `node owner` refuses a handle that hasn't joined, and until
-  then every enrolled machine is the first admin's.
+- **Handing over a machine had to wait until they'd signed up.** `node owner` refuses a handle that hasn't joined.
+  Fixed: `invite add --node <machine>` names it in the invite, and it becomes theirs when they join.
 - **A shared project needed a rule.** A team's members could only read the sessions on its machine. Fixed: by default
   they chat in them and start new ones; closing or stopping one still takes a rule.
 - **Their own Unix user needs the agent installed.** A new user's login shell must find `claude` (with the

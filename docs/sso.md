@@ -541,8 +541,9 @@ Commands, with `--tenant <slug>` (default: the deployment's first tenant):
 - `member list`, `member role <handle> admin|member`, `member remove <handle>`
 - `team add <name> [--parent <team>]`, `team remove <name>`, `team list`, `team member <team> <handle>
   [--maintainer] [--remove]`
-- `invite add --handle <h> [--role admin|member] [--team <t>]… [--person <id>]` prints the invite code (and its link
-  once a sign-in service is set up), `invite list`, `invite revoke <handle>` (every open invite for that handle);
+- `invite add --handle <h> [--role admin|member] [--team <t>]… [--node <machine>]… [--person <id>]` prints the
+  invite code (and its link once a sign-in service is set up); each `--node` becomes the person's when they join,
+  recorded as the inviter's change, `invite list`, `invite revoke <handle>` (every open invite for that handle);
   without a sign-in service, `invite redeem <code> --new "<display name>" | --person <id>` uses one from the command
   line
 - `person list` (the operator's view: IDs, names, how many tenants), `person remove <id>` (from every tenant; their

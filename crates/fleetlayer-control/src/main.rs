@@ -864,6 +864,9 @@ enum InviteCommand {
         /// An existing person (recovery, or someone who already has an account).
         #[arg(long)]
         person: Option<String>,
+        /// A machine (node) to hand over when they join: its owner becomes them. Repeat for several.
+        #[arg(long = "node")]
+        nodes: Vec<String>,
     },
     List,
     /// Revoke the open invites for a handle.
@@ -1510,14 +1513,18 @@ async fn main() -> anyhow::Result<()> {
         Command::Invite { command } => {
             let tn = people::tenant_or_first(&db, cli.tenant.as_deref()).await?.id;
             match command {
-                InviteCommand::Add { handle, role, teams, person } => {
+                InviteCommand::Add { handle, role, teams, person, nodes } => {
                     let person = match person {
                         Some(p) => Some(people::resolve_person(&db, &tn, &p).await?),
                         None => None,
                     };
                     let i =
                         people::NewInvite { handle: &handle, role: &role, teams: &teams, person: person.as_deref() };
+                    people::check_invite_nodes(&db, &tn, &nodes).await?;
                     let code = people::invite(&db, &tn, i, &cli.actor).await?;
+                    if !nodes.is_empty() {
+                        people::invite_nodes(&db, &tn, &code, &nodes).await?;
+                    }
                     println!("{code}");
                     eprintln!("{}", invite_note(&handle, &code, settings.signin.as_deref()));
                 }

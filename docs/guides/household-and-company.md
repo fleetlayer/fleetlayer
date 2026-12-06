@@ -48,18 +48,15 @@ plane's public address, so the page they land on after their passkey tells them 
 
 ```sh
 fleetlayer-control --tenant home invite add --handle sam --role admin
-fleetlayer-control --tenant home invite add --handle alex --role member --team family-app
+fleetlayer-control --tenant home invite add --handle alex --role member --team family-app --node alex-laptop
 ```
 
 They open the link on their phone, type their name and make a passkey. The page then tells them to install the
 Fleetlayer app, type your control plane's address, and sign in with the same passkey.
 
-**Give their machines to them once they've signed up** (a machine can't be given to a handle that hasn't joined
-yet). Until then, every machine you enrolled is yours, theirs included:
-
-```sh
-fleetlayer-control --tenant home node owner alex-laptop alex
-```
+**Their machines become theirs when they join:** each `--node` the invite names. Until then, every machine you
+enrolled is yours, theirs included. A machine you enrol later is given to them with
+`fleetlayer-control --tenant home node owner <machine> <handle>` (only once they've joined).
 
 A machine of theirs can also be their own Unix user on a shared computer: its own node, with its own token, and the
 agent's harness installed and signed in for that user (a new user's login shell must find `claude`). Its sessions are
