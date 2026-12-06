@@ -131,7 +131,7 @@ private data class Found(val text: String, val answer: TranscriptSearch? = null,
  * fleet's pictures can open it searching for `startSearch`.
  */
 @Composable
-fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null, startPage: String? = null) {
+fun SessionsScreen(open: (String) -> Unit, questions: () -> Unit = {}, startSearch: String? = null, startPage: String? = null) {
     val model = LocalModel.current
     var search by rememberSaveable { mutableStateOf(startSearch ?: "") }
     var searchOn by remember { mutableStateOf(startSearch != null) }
@@ -219,6 +219,10 @@ fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null, startPag
                 }
                 if (model.loaded && model.sections.isNotEmpty() && !searching) {
                     item("counts") { Counts(now) }
+                }
+                val waiting = model.chats?.waitingForms(model.fleet.sessions)?.size ?: 0
+                if (waiting > 0 && !searching) {
+                    item("questions") { QuestionsRow(waiting, questions) }
                 }
                 sections.forEachIndexed { index, section ->
                     sessionSection(section, index == 0, typed, compact, now, open, iconFor = { iconFor = it })
@@ -932,6 +936,14 @@ private fun Link(title: String, place: Place, go: () -> Unit) {
     CardRow(place, onClick = go, minHeight = 52.dp) {
         Txt(title, Type.body, modifier = Modifier.weight(1f))
         Chevron()
+    }
+}
+
+/** The way to every question waiting for the person, across the fleet: shown while any waits. */
+@Composable
+private fun QuestionsRow(n: Int, go: () -> Unit) {
+    FormSection(gap = 16.dp) {
+        row { PushRow(it, "Questions", "$n", leading = { QuestionBadge() }, go = go) }
     }
 }
 

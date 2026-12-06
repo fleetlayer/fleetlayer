@@ -87,6 +87,9 @@ sealed interface Route {
     /** A session's conversation, by the session's ID in the fleet. */
     data class Conversation(val session: String) : Route
 
+    /** Every question waiting for the person, across the fleet. */
+    data object Questions : Route
+
     /** Settings' pages. */
     data object Marks : Route
     data class MarkColour(val mark: StatusMark) : Route
@@ -271,12 +274,17 @@ private fun Tabs(model: AppModel, start: Start) {
                             root = {
                                 SessionsScreen(
                                     open = { sessions.push(Route.Conversation(it)) },
+                                    questions = { sessions.push(Route.Questions) },
                                     startSearch = start.search,
                                     startPage = start.page.takeIf { start.pageTab == Tab.SESSIONS.number },
                                 )
                             },
                             screen = { route ->
-                                if (route is Route.Conversation) SessionScreen(route.session, back = { sessions.pop() })
+                                when (route) {
+                                    is Route.Conversation -> SessionScreen(route.session, back = { sessions.pop() })
+                                    Route.Questions -> QuestionsScreen(open = { sessions.push(Route.Conversation(it)) }, back = { sessions.pop() })
+                                    else -> {}
+                                }
                             },
                         )
                         Tab.MACHINES -> TopTapScope { MachinesScreen() }

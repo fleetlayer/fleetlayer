@@ -357,6 +357,28 @@ class ChatsTests {
     }
 
     @Test
+    fun theFleetsQuestionsComeHighPriorityFirstThenTheOldest() = runTest {
+        val model = model()
+        val chats = model.chats()
+        val docs = model.tab("docs").copy(
+            forms = listOf(
+                SessionForm("new", 1, askedAt = "2026-12-06T03:00:00Z"),
+                SessionForm("someone-else", 1, to = "dana", priority = "high", askedAt = "2026-12-06T00:00:00Z"),
+            ),
+        )
+        val deploy = model.tab("deploy").copy(
+            forms = listOf(
+                SessionForm("old", 1, askedAt = "2026-12-06T01:00:00Z"),
+                SessionForm("urgent", 1, priority = "high", askedAt = "2026-12-06T04:00:00Z"),
+                SessionForm("undated", 1),
+            ),
+        )
+        val waiting = chats.waitingForms(listOf(docs, deploy))
+        assertEquals(listOf("urgent", "old", "new", "undated"), waiting.map { it.second.id })
+        assertEquals(listOf("deploy", "deploy", "docs", "deploy"), waiting.map { it.first.name })
+    }
+
+    @Test
     fun picturesAreOfferedFromTheVersionThatTakesThem() {
         assertFalse(picturesOffered(null))
         assertFalse(picturesOffered("0.4.13"))

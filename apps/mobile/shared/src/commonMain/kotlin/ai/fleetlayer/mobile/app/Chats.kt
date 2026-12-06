@@ -468,6 +468,15 @@ class Chats(
     /** The questions on a session this person may answer, oldest first: one addressed to someone else is left out. */
     fun forms(session: Session): List<SessionForm> = session.forms.orEmpty().filter { it.forPerson(me) }
 
+    /** Every question waiting for this person across these sessions: high priority first, then the oldest. */
+    fun waitingForms(sessions: List<Session>): List<Pair<Session, SessionForm>> =
+        sessions.flatMap { session -> forms(session).map { session to it } }.sortedWith(
+            compareBy(
+                { it.second.priority != "high" },
+                { it.second.askedAt?.let { at -> runCatching { Instant.parse(at) }.getOrNull() } ?: Instant.DISTANT_FUTURE },
+            ),
+        )
+
     /**
      * Answers a question the agent asked without stopping: null once it's taken, else why not (someone answered first,
      * the agent changed or withdrew it, or it couldn't be sent).

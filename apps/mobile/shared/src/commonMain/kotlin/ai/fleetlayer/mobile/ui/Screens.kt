@@ -26,6 +26,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.unit.dp
@@ -106,7 +109,8 @@ fun Pushed(
                     .size(44.dp)
                     .shadow(8.dp, CircleShape, ambientColor = colours.shadow, spotColor = colours.shadow)
                     .background(colours.bar, CircleShape)
-                    .clickable(remember { MutableInteractionSource() }, indication = null, onClick = back),
+                    .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = back)
+                    .semantics { contentDescription = "Back" },
                 contentAlignment = Alignment.Center,
             ) { Symbol(Symbols.chevron, colours.label, 17.dp, Modifier.padding(end = 2.dp).scale(-1f, 1f)) }
             Box(Modifier.align(Alignment.Center).padding(horizontal = 76.dp)) {

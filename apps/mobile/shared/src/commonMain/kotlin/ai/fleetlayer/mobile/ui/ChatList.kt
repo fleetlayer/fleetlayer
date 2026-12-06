@@ -614,7 +614,7 @@ private fun PromptView(session: Session, prompt: BlockedPrompt, chats: Chats) {
  * it, so a slip shouldn't answer for the person. It goes from the chat once the agent has the answer.
  */
 @Composable
-private fun FormView(session: Session, form: SessionForm, chats: Chats) {
+internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
     var problem by remember(form.id, form.version) { mutableStateOf<String?>(null) }
     var sending by remember(form.id, form.version) { mutableStateOf(false) }
     var sent by remember(form.id, form.version) { mutableStateOf(false) }

@@ -341,4 +341,32 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(element(app, containing: "Before I publish the install guide").waitForNonExistence(timeout: 15), "the card goes once it's answered")
         shot("12-answered")
     }
+
+    /// 13. Every question waiting across the fleet is one row away on Sessions, and answered from there (sc-10287).
+    func test13AnswersFromTheFleetsQuestions() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-plain", "-demoExtras"]
+        app.launch()
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Questions'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15), "the Questions row while one waits")
+        shot("13-list")
+        row.tap()
+        XCTAssertTrue(element(app, containing: "Before I publish the install guide").waitForExistence(timeout: 10), "the question's card")
+        XCTAssertTrue(element(app, containing: "docs").exists, "its session's name")
+        shot("13-questions")
+        element(app, containing: "A VPS").tap()
+        let words = element(app, containing: "Your answer")
+        XCTAssertTrue(words.waitForExistence(timeout: 5), "the field for words")
+        words.tap()
+        app.typeText("Nothing")
+        let send = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Send'")).firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5), "Send")
+        send.tap()
+        XCTAssertTrue(element(app, containing: "Nothing waiting").waitForExistence(timeout: 15), "the card goes once it's answered")
+        shot("13-answered")
+        let back = app.descendants(matching: .any)["Back"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5), "the bar's Back")
+        back.tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 10), "no Questions row once none waits")
+    }
 }

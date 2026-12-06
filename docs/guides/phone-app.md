@@ -174,6 +174,8 @@ seconds at most) before opening its conversation, or the conversation would open
 
 An agent can ask the person something and keep working (a session's `forms`, [protocol](../protocol.md)). The phone
 shows each one as a card in the conversation, under the agent's last words, and marks the session's row with a "?".
+While any waits, a Questions row on Sessions opens them all (`Chats.waitingForms`: high priority first, then the
+oldest), each answered in place.
 The card reuses the blocked-prompt card's pieces: a form becomes a question prompt (`SessionForm.asPrompt`), each
 option numbered by its place in the form, so what the card gathers maps straight back to the answer's `chosen`.
 
