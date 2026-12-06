@@ -30,6 +30,8 @@ pub const PEOPLE_CHANNEL: &str = "channel:people";
 pub const SECURITY_CHANNEL: &str = "channel:security";
 /// Channels only a plugin an `allow` rule names exactly may subscribe to (`Compiled::people_refusal`).
 pub const PRIVATE_CHANNELS: &[&str] = &[PEOPLE_CHANNEL, SECURITY_CHANNEL];
+/// Channels whose events reach each agent only when they're its own (`route::events::may_have_event`): open to all.
+const FILTERED_CHANNELS: &[&str] = &["channel:session.status", "channel:access", "channel:secrets"];
 
 /// The services whose paths name an owner first when a policy doesn't say (`owner_paths:`): inbox services, where
 /// `service:<name>/<handle>/…` is that person's mail.
@@ -1316,12 +1318,14 @@ impl Compiled {
     /// - An agent of the tenant's own node (the services everyone uses: sign-in, pages, the AI auth hub, a secrets
     ///   source), and a service of the tenant sending as itself: everything, as the tenant's infrastructure. Shared
     ///   agent sessions go on a team's node instead.
-    /// - Things nobody owns: always. Its owner's own things: always.
+    /// - Its owner's own things: always. Things nobody owns: always, but a channel only for an admin's agent once
+    ///   the tenant has several people (sc-10255; channels filtered per subscriber stay open).
     /// - The tenant's own things, for anyone else: only [`TENANT_SHARED_VERBS`] once the tenant has more than one
     ///   person who signs in (everything before that).
     /// - A message to a person: always (it's how people are told things; whether they may read what it points at is
     ///   decided apart).
-    /// - Things a team owns: `read` and `message`, when the agent's owner is that team's member (or the tenant).
+    /// - Things a team owns: `read`, `message` and subscribing to its channels, when the agent's owner is that team's
+    ///   member (or the tenant).
     /// - An agent of a node nobody owns: everything while the tenant has at most one person who signs in (one person's
     ///   plane, or a fleet before anyone signed up), and only the first two otherwise.
     /// - Without a tenant (a decision outside one, `acl` offline): always, as before.
@@ -1344,8 +1348,12 @@ impl Compiled {
             return false;
         }
         let one_person = Compiled::one_person(s);
-        if who_owner == "tenant" || service || target_owner.is_empty() || who_owner == target_owner {
+        if who_owner == "tenant" || service || (!who_owner.is_empty() && who_owner == target_owner) {
             return true;
+        }
+        let channel = verb == "subscribe" && target.starts_with("channel:");
+        if target_owner.is_empty() {
+            return !channel || FILTERED_CHANNELS.contains(&target) || one_person || Compiled::admin(s, who_owner);
         }
         if target_owner == "tenant" {
             return one_person || TENANT_SHARED_VERBS.contains(&verb);
@@ -1357,7 +1365,7 @@ impl Compiled {
             return one_person;
         }
         if let Some(team) = target_owner.strip_prefix("team:")
-            && matches!(verb, "read" | "message")
+            && (matches!(verb, "read" | "message") || channel)
         {
             return who_owner.strip_prefix("person:").is_some_and(|h| s.tenant.teams_of(h).contains(team));
         }
@@ -1369,6 +1377,11 @@ impl Compiled {
     /// tools change nothing for it (no confirmed rules needed, the default unchanged).
     pub fn one_person_exempt(s: Scope, who: &str) -> bool {
         Compiled::one_person(s) && !s.tenant.foreign(s.fleet, who)
+    }
+
+    /// Whether `owner` (`person:<handle>`) is one of the tenant's admins.
+    fn admin(s: Scope, owner: &str) -> bool {
+        owner.strip_prefix("person:").and_then(|h| s.tenant.people.get(h)).is_some_and(|p| p.role == "admin")
     }
 
     pub fn one_person(s: Scope) -> bool {
@@ -1793,6 +1806,12 @@ impl Compiled {
                  (or an approval)"
             ));
         }
+        if because.is_empty() && !allowed && !person && verb == "subscribe" && target_owner.is_empty() {
+            because.push(format!(
+                "{target} has no owner, and on a plane with several people only admins' agents hear such a channel: \
+                 give it an owner (owners:) or allow it with a rule"
+            ));
+        }
         if because.is_empty() && !allowed {
             because.push(if person {
                 match self.file.default_people.as_deref().unwrap_or("own") {
@@ -2004,6 +2023,10 @@ pub fn run_cases(
     }
     Ok(failures)
 }
+
+#[cfg(test)]
+#[path = "policy_channel_tests.rs"]
+mod channel_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2700,7 +2723,7 @@ owners:
 
     /// A company's plane with two people (Nathan and David), their team, and nodes owned by each, by the team, by the
     /// tenant, and by nobody.
-    fn company(people: &[&str]) -> (Fleet, crate::directory::Tenant) {
+    pub(super) fn company(people: &[&str]) -> (Fleet, crate::directory::Tenant) {
         use crate::people::Owner;
         let mut t = crate::directory::Tenant { id: "co".into(), slug: "co".into(), ..Default::default() };
         t.agents.push("*".into());
@@ -2786,7 +2809,7 @@ owners:
         assert!(!ok("api@nmac", "read", "page:david/notes"), "another person's pages, as for people");
         assert!(ok("api@dmac", "read", "page:david/notes"));
         assert!(ok("-@bare", "read", "x@bare"));
-        assert!(ok("-@bare", "subscribe", "channel:ci"));
+        assert!(!ok("-@bare", "subscribe", "channel:ci"), "a channel nobody owns, on a plane with two people");
         assert!(!ok("-@bare", "read", "web@nmac"), "an ownerless node on a plane with two people");
         // Messages to people always pass (mentions, notices).
         assert!(ok("api@dmac", "message", "person:nathan"));

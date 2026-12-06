@@ -1,0 +1,47 @@
+//! Subscribing to channels on a plane with several people (sc-10255).
+
+use super::tests::company;
+use super::*;
+
+/// sc-10255: on a plane with several people, a channel nobody owns (a repository's CI, a chat room, mail) is heard
+/// by admins' agents and the tenant's own, and by others only once `owners:` gives it to them or their team, or a
+/// rule allows it. Channels filtered per subscriber stay open (session status; access and secrets, sc-10254), and a
+/// plane of one person is unchanged.
+#[test]
+fn a_channel_nobody_owns_is_for_admins_agents_on_a_shared_plane() {
+    let p = Compiled::parse(
+        "version: 2\ndefault: allow\nask: []\nowners:\n  \"channel:ci-eng\": team:eng\n  \"channel:matrix-david\": person:david\n",
+    )
+    .unwrap();
+    let (fleet, mut tenant) = company(&["nathan", "david"]);
+    if let Some(n) = tenant.people.get_mut("nathan") {
+        n.role = "admin".into();
+    }
+    let scope = Some(Scope::new(&fleet, &tenant));
+    let ok = |who: &str, target: &str| p.decide_in(scope, who, "subscribe", target, false).unwrap().allowed;
+    for ch in ["channel:ci", "channel:matrix", "channel:mail"] {
+        assert!(ok("api@nmac", ch), "an admin's agent: {ch}");
+        assert!(!ok("api@dmac", ch), "a member's agent: {ch}");
+        assert!(!ok("-@bare", ch), "a node nobody owns: {ch}");
+        let d = p.decide_in(scope, "api@dmac", "subscribe", ch, false).unwrap();
+        assert!(d.because.iter().any(|b| b.contains("owners:")), "says how to open it: {:?}", d.because);
+        assert!(ok("plugin:hooks@svc", ch), "the tenant's own: {ch}");
+    }
+    for ch in ["channel:session.status", "channel:access", "channel:secrets"] {
+        assert!(ok("api@dmac", ch), "filtered per subscriber, so open: {ch}");
+    }
+    assert!(ok("api@dmac", "channel:ci-eng") && ok("api@nmac", "channel:ci-eng"), "the team's channel, its members");
+    assert!(ok("api@dmac", "channel:matrix-david"), "a person's own channel");
+    assert!(!ok("api@nmac", "channel:matrix-david"), "not another person's, admin or not");
+    // A rule opens one.
+    let r = Compiled::parse(
+        "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@dmac\", can: subscribe, to: \"channel:ci\" }\n",
+    )
+    .unwrap();
+    assert!(r.decide_in(scope, "api@dmac", "subscribe", "channel:ci", false).unwrap().allowed);
+    // One person: as before.
+    let (fleet, tenant) = company(&["nathan"]);
+    let one = Some(Scope::new(&fleet, &tenant));
+    assert!(p.decide_in(one, "api@nmac", "subscribe", "channel:ci", false).unwrap().allowed);
+    assert!(p.decide_in(one, "-@bare", "subscribe", "channel:ci", false).unwrap().allowed);
+}

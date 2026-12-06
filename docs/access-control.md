@@ -234,10 +234,10 @@ until a rule allows it or the session is shared:
 
 | The agent's node is owned by | It reaches |
 |---|---|
-| a person | that person's nodes and things; things their teams own, to `read` and `message`; the tenant's and nobody's |
+| a person | that person's nodes and things; things their teams own, to `read` and `message` (and their channels, to `subscribe`); the tenant's and nobody's, but a channel nobody owns only if the person is an admin (below) |
 | a team | that team's nodes and things; the tenant's and nobody's; its members' sessions, to `message` only (the rule `default_team_message`: a shared 'ci' session telling whoever pushed) |
 | the tenant (or the agent is one of the tenant's services sending as itself, `service:<name>` with a send token of this tenant) | everything in the tenant: the tenant's own infrastructure (sign-in, pages, the AI auth hub, a secrets source) |
-| nobody | everything while the tenant has at most one person who signs in; otherwise only the tenant's things and nobody's |
+| nobody | everything while the tenant has at most one person who signs in; otherwise only the tenant's things and nobody's, never a channel nobody owns |
 | someone who doesn't belong to this tenant: a person who isn't a member, another tenant, or another tenant's team (and any node another tenant enrolled) | nothing here, even when admitted (unlike a node nobody owns), until a rule or a share allows it |
 
 **A service is its token's tenant's alone.** `service:<name>` is a member only of the tenant whose send token it
@@ -262,6 +262,16 @@ tool node's own agents (and its owner's) keep it. Anyone else needs a rule with 
 approval where an `ask:` rule asks; `acl explain` says so ("a sensitive tool on the tenant's node needs a rule with
 confirm_sensitive: true"). No built-in service opens another node's shared tool, so none needs such a rule. A plane of
 one person keeps the default as it was.
+
+**A channel nobody owns is for admins' agents.** Channels carry whatever their source sends: a repository's CI with
+its issue and pull request text, a Matrix room, forwarded mail. Once the tenant has more than one
+person who signs in, an agent may subscribe to a channel nobody owns only when its node's owner is an admin (or the
+agent is the tenant's own); a member's agents and nodes nobody owns are refused (sc-10255). Give a channel an owner
+with `owners:` (`"channel:ci": team:eng` for a team's repositories, `"channel:matrix-home": person:ana`), and its
+owner's agents (or the team's members') subscribe to it; or allow one subscription with a rule (`{who: "*@anas-mac",
+can: subscribe, to: "channel:ci"}`). `session.status`, `access` and `secrets` stay open to every agent: their events reach each subscriber only
+when they're its own (the sessions it may read; its owner's requests and machines). A subscription that stops being allowed stops at its next event. A plane of one
+person is unchanged.
 
 **Who owns what isn't a node's:**
 

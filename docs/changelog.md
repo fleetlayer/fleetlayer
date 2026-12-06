@@ -8,6 +8,9 @@ latest release.
 
 Most releases need only the installer or a node's own update. These need more, once:
 
+- **Unreleased, on a plane with several people:** a member's agents stop hearing channels nobody owns (`ci`,
+  Matrix rooms) at their next event. Give each channel an owner with `owners:` (a team for shared
+  repositories) or a rule, before upgrading if members' agents rely on one.
 - **From v0.4.25, with the Slack plugin telling people of mentions:** rename `mentions: true` to `tell_people: true`
   in its config. A config that still says `mentions` is refused at start, and the plugin says why.
 - **From v0.4.27 or earlier, with the Claude hub (claude-auth-manager):** the plugin is now `ai-auth` and its hub the
@@ -100,6 +103,12 @@ Most releases need only the installer or a node's own update. These need more, o
   own words) and refusals, the requests they decide, and their machines' redacted secrets (a machine nobody owns: the
   admins'). Before, every subscriber got every request, so one person's approval plugin could read another person's
   agents' requests. A plane with one person who signs in is unchanged ([Approvals](approvals.md#for-plugins-and-actions-asking-the-person)).
+- **On a plane with several people, a channel nobody owns is for admins' agents** (sc-10255). A member's agent could
+  subscribe to any channel without an owner: a repository's CI with its issue and pull request text, a Matrix room. Now, once the tenant has more than one person who signs in, only admins' agents and the
+  tenant's own subscribe to those; give a channel an owner (`owners: {"channel:ci": team:eng}`) or a rule to open it
+  to others. Channels a team owns are open to its members' agents. `session.status`, `access` and `secrets` stay open
+  (their events are filtered per subscriber), and a plane of one person is unchanged.
+
 - **A name worked out just before a node began sealing isn't sent (sc-10145).** sc-10036 held a request to the moment it
   began waiting for the link; one that worked out a session's tab while the link was down and found the link already
   back (the welcome had begun sealing) still sent it. Now each request is held to the moment it worked out a clear
