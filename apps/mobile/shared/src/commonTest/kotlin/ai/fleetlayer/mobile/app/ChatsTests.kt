@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.DisplayClock
+import ai.fleetlayer.mobile.core.DraftFiles
 import ai.fleetlayer.mobile.core.OutboxFile
 import ai.fleetlayer.mobile.core.TimelineItem
 import ai.fleetlayer.mobile.core.PromptAnswer
@@ -286,6 +287,41 @@ class ChatsTests {
         assertEquals("Half a thought", model(store).chats().drafts[planning.address])
         chats.draft(planning.address, "")
         assertNull(chats.drafts[planning.address])
+    }
+
+    @Test
+    fun aDraftsPicturesAndFilesAreKeptWithItAndMoveWithIt() = runTest {
+        val store = MemoryStore()
+        val model = model(store)
+        val chats = model.chats()
+        val planning = model.tab("planning").address
+        val other = model.fleet.sessions.first { it.address != planning }.address
+        val picture = OutboxFile("p.jpg", "p.jpg", 10)
+        val file = OutboxFile("t.csv", "t.file", 7)
+        chats.draftFiles(planning, DraftFiles(listOf(picture), listOf(file)))
+        chats.draft(planning, "Look at these")
+        chats.keepDrafts()
+        // Written at once, and there after the app starts again.
+        val again = model(store).chats()
+        assertEquals(DraftFiles(listOf(picture), listOf(file)), again.draftFiles[planning])
+        assertEquals(listOf("p.jpg", "t.file"), again.draftFiles.getValue(planning).stored)
+        assertEquals(17, again.draftFiles.getValue(planning).size)
+
+        // Moved to another session (followed, or sent from an ended one's bar): after what that one already had.
+        val theirs = OutboxFile("q.jpg", "q.jpg", 5)
+        chats.draftFiles(other, DraftFiles(pictures = listOf(theirs)))
+        chats.moveDraft(planning, other)
+        assertNull(chats.draftFiles[planning])
+        assertEquals(DraftFiles(listOf(theirs, picture), listOf(file)), chats.draftFiles[other])
+        // Only words moving: the files stay where they are.
+        chats.draft(planning, "Just words")
+        chats.moveDraft(planning, other)
+        assertEquals(DraftFiles(listOf(theirs, picture), listOf(file)), chats.draftFiles[other])
+
+        // Sent or removed: gone, and the file with them.
+        chats.draftFiles(other, DraftFiles())
+        assertNull(chats.draftFiles[other])
+        assertNull(store.read("draft-files"))
     }
 
     @Test

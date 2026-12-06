@@ -192,6 +192,38 @@ data class OutboxFile(val name: String, val stored: String, val size: Int) {
     object Serializer : JsonShapeSerializer<OutboxFile>("ai.fleetlayer.mobile.core.OutboxFile", { OutboxFile.fromJson(it) }, { it.toJson() })
 }
 
+/**
+ * The pictures and files picked for a session's next message and not sent yet: kept with its draft. A picture is
+ * named by the name it's kept under, which is also its [OutboxFile.stored].
+ */
+data class DraftFiles(val pictures: List<OutboxFile> = emptyList(), val files: List<OutboxFile> = emptyList()) {
+    val isEmpty: Boolean get() = pictures.isEmpty() && files.isEmpty()
+
+    /** The names they're kept under on the phone. */
+    val stored: List<String> get() = pictures.map { it.stored } + files.map { it.stored }
+
+    /** Their bytes together. */
+    val size: Int get() = pictures.sumOf { it.size } + files.sumOf { it.size }
+
+    /** Another draft's after these: one moved onto a session that had its own. */
+    operator fun plus(other: DraftFiles) = DraftFiles(pictures + other.pictures, files + other.files)
+
+    fun toJson(): JsonElement = jsonObjectOf(
+        "pictures" to JsonArray(pictures.map { it.toJson() }),
+        "files" to JsonArray(files.map { it.toJson() }),
+    )
+
+    companion object {
+        fun fromJson(json: JsonElement): DraftFiles {
+            val o = json.asObject()
+            return DraftFiles(
+                pictures = o.optional("pictures") { list -> list.asList { OutboxFile.fromJson(it) } } ?: emptyList(),
+                files = o.optional("files") { list -> list.asList { OutboxFile.fromJson(it) } } ?: emptyList(),
+            )
+        }
+    }
+}
+
 /** How one try at sending went. */
 sealed interface SendOutcome {
     /** Typed. `first`: messages held in the session's box that were entered ahead of it (`sentFirst`). */

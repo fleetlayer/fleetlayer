@@ -136,6 +136,17 @@ final class FileTests: XCTestCase {
         if app.buttons["Open"].waitForExistence(timeout: 3) { app.buttons["Open"].tap() }
         XCTAssertTrue(element(app, containing: "build-notes.txt").waitForExistence(timeout: 10), "the picked file waits in the message box")
         shot("4-picked")
+        // Kept with the draft: still there after leaving the conversation and coming back (sc-10161).
+        let back = app.descendants(matching: .any)["Back"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5), "the bar's Back")
+        back.tap()
+        XCTAssertTrue(message.waitForNonExistence(timeout: 10), "back in the list")
+        let row = element(app, containing: "onboarding")
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the session's row")
+        row.tap()
+        XCTAssertTrue(message.waitForExistence(timeout: 10))
+        XCTAssertTrue(element(app, containing: "build-notes.txt").waitForExistence(timeout: 10), "the picked file kept with the draft")
+        shot("4-kept")
         // Send, the arrow on the box's other side.
         let box = message.frame
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: box.maxX + 26, dy: box.midY)).tap()

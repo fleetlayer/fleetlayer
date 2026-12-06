@@ -47,6 +47,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Pictures and files stay with a draft on the phone (sc-10161).** Before, a draft's words survived leaving the chat
+  or closing the app, but the pictures and files attached to it were lost. They're now kept with the draft, for each
+  session, until the message is sent or they're removed. They move with the draft when a session is followed or the
+  draft is sent from an ended session's bar. If a session takes fewer than the draft holds, the box says so and Send
+  waits until some are removed.
+- **The chat's round Back and More buttons have names** for VoiceOver and TalkBack. They had icons only and were
+  read as unnamed buttons.
 - **A shared browser's tab groups show the session's tab while names are sealed (sc-10037).** A session using a shared
   tool is named to the control plane by its session ID, so its tab group showed that ID. Its node now seals the tab to
   the tool's node beside the request (`label` in `link/tool_open` and `link/tool_serve`, passed on unread); the tool's node names

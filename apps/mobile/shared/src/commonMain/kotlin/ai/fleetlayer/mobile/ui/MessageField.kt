@@ -3,6 +3,7 @@ package ai.fleetlayer.mobile.ui
 import ai.fleetlayer.mobile.app.SharedItem
 import ai.fleetlayer.mobile.app.picturesOffered
 import ai.fleetlayer.mobile.core.AttachLimits
+import ai.fleetlayer.mobile.core.DraftFiles
 import ai.fleetlayer.mobile.core.OutboxFile
 import ai.fleetlayer.mobile.core.SayProblem
 import ai.fleetlayer.mobile.core.Sayable
@@ -68,10 +69,12 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
     var draft by remember(key) { mutableStateOf(chats.drafts[key] ?: "") }
     var stopping by remember(key) { mutableStateOf(false) }
     var stopProblem by remember(key) { mutableStateOf<String?>(null) }
-    // The pictures going with the message, by the names they're kept under, with their sizes; and its files.
-    var attached by remember(key) { mutableStateOf(listOf<String>()) }
-    var pictureSizes by remember(key) { mutableStateOf(mapOf<String, Int>()) }
-    var files by remember(key) { mutableStateOf(listOf<OutboxFile>()) }
+    // The pictures and files going with the message: kept with the draft, so leaving doesn't lose them (sc-10161).
+    fun held() = chats.draftFiles[key] ?: DraftFiles()
+    fun hold(files: DraftFiles) = chats.draftFiles(key, files)
+    val kept = held()
+    val attached = kept.pictures.map { it.stored }
+    val files = kept.files
     var reading by remember(key) { mutableIntStateOf(0) }
     var choosing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -88,14 +91,20 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
     suspend fun add(item: SharedItem): String? {
         val shown = item.name?.let(::sayFileName)
         val bytes = item.bytes ?: return "${shown ?: "That file"} is too big to send: at most ${fileSize(limits.fileBytes.toLong())} a file."
+        // Read afresh for each: several picked at once are added one after another.
+        val now = held()
         if (item.picture && limits.pictures > 0) {
-            if (attached.size >= limits.pictures) return if (limits.pictures == 1) "One picture at a time here." else "At most ${limits.pictures} pictures with one message."
+            if (now.pictures.size >= limits.pictures) return if (limits.pictures == 1) "One picture at a time here." else "At most ${limits.pictures} pictures with one message."
             val name = chats.pictures.keep(bytes, limits.pictureBytes) ?: return "That picture can't be sent."
-            attached = attached + name
-            pictureSizes = pictureSizes + (name to (chats.pictures.read(name)?.size ?: 0))
+            val picture = OutboxFile(name, name, chats.pictures.read(name)?.size ?: 0)
+            if (now.size + picture.size > limits.total) {
+                chats.pictures.remove(name)
+                return "Those come to over ${fileSize(limits.total.toLong())} together: send some in another message."
+            }
+            hold(now.copy(pictures = now.pictures + picture))
         } else {
             if (limits.files == 0) return if (limits.pictures > 0) "This session takes pictures, not other files." else "This session takes words only."
-            if (files.size >= limits.files) return if (limits.files == 1) "One file at a time here." else "At most ${limits.files} files with one message."
+            if (now.files.size >= limits.files) return if (limits.files == 1) "One file at a time here." else "At most ${limits.files} files with one message."
             val file = if (item.picture) {
                 // A picture to a session that takes files but not pictures is still drawn afresh, so its metadata stays here.
                 val stored = chats.pictures.keep(bytes, limits.fileBytes) ?: return "That picture can't be sent."
@@ -105,20 +114,11 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
                 val stored = chats.pictures.keepFile(bytes) ?: return "That file couldn't be kept to send."
                 OutboxFile(shown ?: "file", stored, bytes.size)
             }
-            files = files + file
-        }
-        if (pictureSizes.values.sum() + files.sumOf { it.size } > limits.total) {
-            // The last one added goes back off.
-            if (files.isNotEmpty() && !(item.picture && limits.pictures > 0)) {
-                chats.pictures.remove(files.last().stored)
-                files = files.dropLast(1)
-            } else {
-                val last = attached.last()
-                chats.pictures.remove(last)
-                attached = attached.dropLast(1)
-                pictureSizes = pictureSizes - last
+            if (now.size + file.size > limits.total) {
+                chats.pictures.remove(file.stored)
+                return "Those come to over ${fileSize(limits.total.toLong())} together: send some in another message."
             }
-            return "Those come to over ${fileSize(limits.total.toLong())} together: send some in another message."
+            hold(now.copy(files = now.files + file))
         }
         return null
     }
@@ -145,15 +145,27 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
     }
 
     val trouble = if (draft.isEmpty()) null else Sayable.problem(draft)
+    // More than this session takes: a draft moved here from one that takes more.
+    val tooMany = when {
+        kept.isEmpty -> null
+        attached.size > limits.pictures || files.size > limits.files || kept.size > limits.total ->
+            when {
+                limits.pictures == 0 && limits.files == 0 -> "This session takes words only: remove the pictures and files."
+                limits.files == 0 && files.isNotEmpty() -> "This session takes pictures, not other files: remove the files."
+                else -> "More than this session takes with one message: remove some."
+            }
+        else -> null
+    }
     val sendable = when {
         // An ended session: what's typed stays, and goes elsewhere from the bar above.
         closed -> false
         reading > 0 -> false
+        tooMany != null -> false
         attached.isEmpty() && files.isEmpty() -> trouble == null && draft.isNotEmpty()
         else -> trouble == null || trouble == SayProblem.Empty
     }
     Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val problem = trouble?.takeIf { it != SayProblem.Empty }?.let(::explain) ?: stopProblem
+        val problem = trouble?.takeIf { it != SayProblem.Empty }?.let(::explain) ?: stopProblem ?: tooMany
         if (problem != null) Txt(problem, Type.caption, colours.red, Modifier.padding(horizontal = 20.dp))
         if (attached.isNotEmpty() || files.isNotEmpty() || reading > 0) {
             Row(
@@ -168,8 +180,7 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
                         RemoveBadge(
                             Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-6).dp),
                         ) {
-                            attached = attached - name
-                            pictureSizes = pictureSizes - name
+                            hold(held().let { it.copy(pictures = it.pictures.filter { p -> p.stored != name }) })
                             chats.pictures.remove(name)
                         }
                     }
@@ -180,7 +191,7 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
                         RemoveBadge(
                             Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-6).dp),
                         ) {
-                            files = files - file
+                            hold(held().let { it.copy(files = it.files - file) })
                             chats.pictures.remove(file.stored)
                         }
                     }
@@ -248,9 +259,7 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
                         val text = draft
                         type("")
                         chats.say(text, session, attached, files)
-                        attached = emptyList()
-                        pictureSizes = emptyMap()
-                        files = emptyList()
+                        hold(DraftFiles())
                         sent()
                     },
                 contentAlignment = Alignment.Center,

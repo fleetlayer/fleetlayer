@@ -75,7 +75,7 @@ class StorageTests {
     fun signingOutOfAFleetRemovesOnlyItsFiles() {
         val first = FileStore(root, "")
         val work = FileStore(root, "fwork-")
-        for (name in listOf("outbox", "sent", "drafts", "say-tries", "approver", "t-a-1")) {
+        for (name in listOf("outbox", "sent", "drafts", "draft-files", "say-tries", "approver", "t-a-1")) {
             first.write(name, "1")
             work.write(name, "2")
         }
@@ -85,7 +85,7 @@ class StorageTests {
         root.write("connection.json", "{}".encodeToByteArray())
         first.clear()
         assertEquals(
-            setOf("settings.json", "accounts.json", "fwork-outbox.json", "fwork-sent.json", "fwork-drafts.json", "fwork-say-tries.json", "fwork-approver.json", "fwork-t-a-1.json"),
+            setOf("settings.json", "accounts.json", "fwork-outbox.json", "fwork-sent.json", "fwork-drafts.json", "fwork-draft-files.json", "fwork-say-tries.json", "fwork-approver.json", "fwork-t-a-1.json"),
             root.names().toSet(),
         )
         work.clear()

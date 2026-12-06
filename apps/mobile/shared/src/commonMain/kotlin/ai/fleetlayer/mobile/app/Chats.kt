@@ -7,6 +7,7 @@ import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.Fleet
 import ai.fleetlayer.mobile.core.Interrupted
 import ai.fleetlayer.mobile.core.ItemID
+import ai.fleetlayer.mobile.core.DraftFiles
 import ai.fleetlayer.mobile.core.Outbox
 import ai.fleetlayer.mobile.core.OutboxFile
 import ai.fleetlayer.mobile.core.OutboxMessage
@@ -145,6 +146,13 @@ class Chats(
     var drafts: Map<String, String> by mutableStateOf(emptyMap())
         private set
 
+    /**
+     * The pictures and files picked for each session's message and not sent yet, by its address: kept with the draft,
+     * so they're still there after leaving the session or restarting the app, and go with it to another session.
+     */
+    var draftFiles: Map<String, DraftFiles> by mutableStateOf(emptyMap())
+        private set
+
     /** A message taken back to be changed, by its session's address: the message box takes it and clears this. */
     var edits: Map<String, String> by mutableStateOf(emptyMap())
 
@@ -168,6 +176,9 @@ class Chats(
         } ?: emptyList()
         drafts = store.read(DRAFTS)?.let { text ->
             runCatching { (Json.parseToJsonElement(text) as JsonObject).mapValues { (it.value as JsonPrimitive).content } }.getOrNull()
+        } ?: emptyMap()
+        draftFiles = store.read(DRAFT_FILES)?.let { text ->
+            runCatching { (Json.parseToJsonElement(text) as JsonObject).mapValues { DraftFiles.fromJson(it.value) } }.getOrNull()
         } ?: emptyMap()
         scope.launch {
             // What each try at sending was answered, kept on the phone for finding a delivery problem.
@@ -230,9 +241,21 @@ class Chats(
         }
     }
 
-    /** Moves what's typed for one session to another, after anything already typed there. */
+    /** The pictures and files going with a session's next message; written at once, as each is picked or removed. */
+    fun draftFiles(address: String, files: DraftFiles) {
+        val next = if (files.isEmpty) draftFiles - address else draftFiles + (address to files)
+        if (next == draftFiles) return
+        draftFiles = next
+        store.write(DRAFT_FILES, if (next.isEmpty()) null else JsonObject(next.mapValues { it.value.toJson() }).toString())
+    }
+
+    /** Moves what's typed for one session to another, after anything already typed there, with its pictures and files. */
     fun moveDraft(from: String, to: String) {
         if (from == to) return
+        draftFiles[from]?.let { files ->
+            draftFiles(to, (draftFiles[to] ?: DraftFiles()) + files)
+            draftFiles(from, DraftFiles())
+        }
         val text = drafts[from]?.takeIf { it.isNotEmpty() } ?: return
         val there = drafts[to].orEmpty()
         draft(to, if (there.isEmpty()) text else "$there\n\n$text")
@@ -696,8 +719,9 @@ class Chats(
         val kept = sent.filter { it.id in pending || now - it.at < (if (it.images.isNullOrEmpty()) 1.hours else 30.days) }
         keepSent(kept)
         // Pictures no message holds any more go from the phone, and files once their message is delivered.
+        // A draft's stay as long as the draft.
         val held = (kept.flatMap { it.images ?: emptyList() } + outbox.messages.flatMap { it.images ?: emptyList() } +
-            outbox.messages.flatMap { m -> m.files?.map { it.stored } ?: emptyList() }).toSet()
+            outbox.messages.flatMap { m -> m.files?.map { it.stored } ?: emptyList() } + draftFiles.values.flatMap { it.stored }).toSet()
         pictures.tidy(held)
     }
 
@@ -877,6 +901,7 @@ class Chats(
         const val OUTBOX = "outbox"
         const val SENT = "sent"
         const val DRAFTS = "drafts"
+        const val DRAFT_FILES = "draft-files"
         const val TRIES = "say-tries"
 
         /** A record laid out as the iPhone app lays it out: two spaces, keys sorted, slashes as they are. */

@@ -21,7 +21,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * What the phone keeps, laid out as the iPhone app's `Files` lays it out, so the app that replaces it reads what the
  * old one saved: one JSON file per thing, all in the app's folder. The phone's own files (`settings.json`,
  * `accounts.json`) have plain names; each fleet's start with its scope (nothing for the first fleet ever connected,
- * `f<id>-` for the rest): `outbox.json`, `sent.json`, `drafts.json`, `say-tries.json`, `approver.json`, and a
+ * `f<id>-` for the rest): `outbox.json`, `sent.json`, `drafts.json`, `draft-files.json`, `say-tries.json`, `approver.json`, and a
  * conversation's newest page as `t-<its ID's letters>-<checksum>.json`. Pictures picked for messages are in a folder of
  * the fleet's own (`<scope>outgoing/`), saved icon pictures in `icon-pictures/`.
  */
@@ -58,7 +58,7 @@ class FileStore(private val folder: Folder, private val scope: String) : PhoneSt
 
     companion object {
         /** A fleet's own files, by the names the iPhone app gave them (`connection` was the first fleet's before there were several). */
-        val FLEET_FILES = setOf("connection", "outbox", "sent", "say-tries", "drafts", "approver")
+        val FLEET_FILES = setOf("connection", "outbox", "sent", "say-tries", "drafts", "draft-files", "approver")
 
         /** The phone's files, never a fleet's. */
         val PHONE_FILES = setOf("settings", "accounts", "preferences")

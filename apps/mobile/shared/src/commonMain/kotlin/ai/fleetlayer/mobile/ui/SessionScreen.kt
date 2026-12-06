@@ -80,6 +80,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.coroutines.cancellation.CancellationException
@@ -310,8 +313,8 @@ private fun EndedBar(session: Session, show: (String) -> Unit) {
                     if (problem != null) resuming = false
                 }
             }
+            if (draft.isNotEmpty() || chats.draftFiles[session.address]?.isEmpty == false) MiniButton("Send to…") { choosing = true }
             if (draft.isNotEmpty()) {
-                MiniButton("Send to…") { choosing = true }
                 MiniButton(if (copied) "Copied" else "Copy") {
                     clipboard.setText(AnnotatedString(draft))
                     copied = true
@@ -454,7 +457,7 @@ private fun Header(session: Session?, back: () -> Unit, menu: (() -> Unit)?) {
             .background(Brush.verticalGradient(0f to screen, 0.84f to screen, 1f to screen.copy(alpha = 0f))),
     ) {
         Box(Modifier.windowInsetsPadding(WindowInsets.statusBars).fillMaxWidth().tapsToTop().height(BAR + 16.dp).padding(start = 16.dp, end = 16.dp, bottom = 27.dp)) {
-            RoundButton(Modifier.align(Alignment.CenterStart), back) {
+            RoundButton(Modifier.align(Alignment.CenterStart), "Back", back) {
                 Symbol(Symbols.back, colours.label, 18.7.dp, Modifier.padding(end = 2.dp))
             }
             if (session != null) {
@@ -467,7 +470,7 @@ private fun Header(session: Session?, back: () -> Unit, menu: (() -> Unit)?) {
                     session.sharedBy?.let { Txt("shared by $it", Type.caption, colours.secondary, maxLines = 1) }
                 }
             }
-            if (menu != null) RoundButton(Modifier.align(Alignment.CenterEnd), menu) { Symbol(Symbols.ellipsisCircle, colours.label, 25.dp) }
+            if (menu != null) RoundButton(Modifier.align(Alignment.CenterEnd), "More", menu) { Symbol(Symbols.ellipsisCircle, colours.label, 25.dp) }
         }
     }
 }
@@ -475,15 +478,17 @@ private fun Header(session: Session?, back: () -> Unit, menu: (() -> Unit)?) {
 /** The glass buttons' shadow: on white it rings them softly, on black it's not seen. */
 private val GLASS_SHADOW = Color.Black.copy(alpha = 0.5f)
 
+/** A round button in the bar, an icon only: `label` is what VoiceOver and TalkBack call it. */
 @Composable
-private fun RoundButton(modifier: Modifier, action: () -> Unit, content: @Composable () -> Unit) {
+private fun RoundButton(modifier: Modifier, label: String, action: () -> Unit, content: @Composable () -> Unit) {
     Box(
         modifier
             .size(44.dp)
             .shadow(12.dp, CircleShape, ambientColor = GLASS_SHADOW, spotColor = GLASS_SHADOW)
             .background(colours.glass, CircleShape)
             .border(1.dp / LocalDensity.current.density, colours.barEdge, CircleShape)
-            .clickable(remember { MutableInteractionSource() }, indication = null, onClick = action),
+            .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = action)
+            .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) { content() }
 }

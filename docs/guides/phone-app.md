@@ -125,7 +125,7 @@ reconnects (a restart, a deploy, a network change). A chat shown only while its 
 flashed "ended" and lost the message box each time. The chat keeps the session as last heard, shows "Reconnecting…"
 while it's missing, and calls it ended only on the session's own word (it stopped running) or after its node has been
 back 45 seconds without it. A session in the same tab with a new ID (resumed elsewhere) is followed, and the draft
-moves with it. `SessionStanding.kt`; the demo's `-demoBlip missing|plane|ended|moved` makes each happen 8 seconds
+moves with it, its pictures and files too (`Chats.draftFiles`, kept with the words since sc-10161). `SessionStanding.kt`; the demo's `-demoBlip missing|plane|ended|moved` makes each happen 8 seconds
 after launch, and `UITests/ChatTests.swift` checks the conversation and the draft stay through each.
 
 **A search box on a list under a large title.** The system's `.searchable` on a `List` with a large title left a wide
