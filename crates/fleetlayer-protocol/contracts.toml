@@ -33,6 +33,9 @@ capabilities = [
   # The control plane answers link/challenge and checks the hello's signKeyProof (sc-10343). The node asks for the
   # challenge before its hello, so it learns this from the answer (method not found on a plane without it).
   { name = "sign-key-proof", since = 1 },
+  # The node restarts a session for a caller elsewhere (`link/session_restart`, a session action `restart`): the plane
+  # sends it only to a node that agreed it.
+  { name = "restart", since = 1 },
 ]
 
 [contract.plugin]

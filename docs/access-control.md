@@ -94,7 +94,8 @@ token's tenant, rules name it like anyone else (`who: service:deck`), and its me
 service, marked untrusted only if `untrusted:` lists it. The same token closes a session, answers its prompt or types
 an allowlisted slash command into it with `POST /v1/sessions/act` `{to, action: "close" | "answer" | "command", …,
 why?}` (`prompt` and `answers` for an answer, `command` for a command), decided as `close`, `answer` or `command` for
-`service:<name>` and answering the node's `{node, sessionId, tab, done}`.
+`service:<name>` and answering the node's `{node, sessionId, tab, done}`. `action: "restart"` (`reason?`, `now?`)
+restarts it (`fleetlayer session restart`), decided as `close`: whoever may close a session may restart it.
 
 Saying something in a session as the person (`POST /v1/sessions/say` `{to, text}`) is different: an agent
 takes it as the person's own words, approvals included. So it takes a delegate token acting for a signed-in person

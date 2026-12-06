@@ -122,12 +122,25 @@ fn a_restarted_session_comes_back_in_its_tab_with_its_parent() {
     std::fs::set_permissions(m.home.join("bin/claude"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     m.write(".profile", &format!("PATH=\"{}:$PATH\"\nexport PATH\n", m.home.join("bin").display()));
     let _tmux = Tmux { program: tmux_program, socket, env_home: m.home.clone() };
+    // A second node with no sessions of its own, restarting alpha's through the control plane.
+    let b = Machine::new(root.path(), "beta", "restart-", bin_dir());
+    let token = String::from_utf8(m.control_cli(&["node", "add", "beta"]).stdout).unwrap();
+    b.write(".config/fleetlayer/node-token", token.trim());
+    let bh = b.home.display().to_string();
+    b.write(
+        ".config/fleetlayer/node.yaml",
+        &format!(
+            "name: beta\nskills: false\ncontrol:\n  url: \"ws://127.0.0.1:{port}/v1/link\"\n  token_file: {bh}/.config/fleetlayer/node-token\n"
+        ),
+    );
 
     m.service("start", "control");
     let mut stop = Stop(vec![(&m, "control")]);
     m.service("start", "node");
     stop.0.insert(0, (&m, "node"));
-    wait_until("the node to link", 60, || m.linked());
+    b.service("start", "node");
+    stop.0.insert(0, (&b, "node"));
+    wait_until("both nodes to link", 60, || m.linked() && b.linked());
 
     let starter = "11111111-2222-4333-8444-0000000000aa";
     let folder = m.home.join("work-restart");
@@ -165,4 +178,16 @@ fn a_restarted_session_comes_back_in_its_tab_with_its_parent() {
         let v: Value = serde_json::from_str(&line).unwrap_or_default();
         assert_ne!(v["type"], "user", "the parent heard about the restart: {line}");
     }
+
+    // From the other node, through the control plane: listed with --fleet, then restarted by its address.
+    let out = b.fleetlayer(&["session", "restart", "--fleet", "--tab", "work*", "--dry-run"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("worker@alpha\tready"), "{}", text(&out));
+    let out =
+        b.fleetlayer(&["--json", "session", "restart", "--on", "alpha", "--tab", "worker", "--reason", "an upgrade"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let rolled: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rolled["restarts"][0]["result"], "restarted", "{rolled}");
+    wait_until("the worker to run again", 60, || in_tab(&m, "worker").is_some_and(|s| s["sessionId"] == id.as_str()));
+    assert_eq!(parent_of(&m, &id), parent, "the session that started it is still its parent");
 }

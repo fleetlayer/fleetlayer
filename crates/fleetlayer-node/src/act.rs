@@ -15,6 +15,7 @@
 //! not blocked on a prompt), and its input line reads empty, so it never lands in the middle of what the person is
 //! typing. Enter goes only once the input line reads back as the command alone.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use fleetlayer_protocol::ext::{self, BlockedPrompt, KeyStep, PromptAnswer, PromptKind, PromptOption};
@@ -70,6 +71,7 @@ pub async fn act(
                 SessionAction::Command { .. } => l::method::SESSION_COMMAND,
                 SessionAction::Interrupt => l::method::SESSION_INTERRUPT,
                 SessionAction::SendNow => l::method::SESSION_SEND_NOW,
+                SessionAction::Restart { .. } => l::method::SESSION_RESTART,
                 SessionAction::Say { .. }
                 | SessionAction::Withdraw { .. }
                 | SessionAction::ClearInput
@@ -95,8 +97,26 @@ pub async fn act(
 }
 
 /// Control plane → node: a close, answer or command for a caller on another node, already allowed there.
-pub async fn serve(node: &Node, req: SessionActServe) -> Result<Value, RpcError> {
-    let done = here(node, &req.session, req.action, &req.caller).await?;
+pub async fn serve(node: &Arc<Node>, req: SessionActServe) -> Result<Value, RpcError> {
+    let done = match req.action {
+        // Answered at once and carried out after, as for a caller here (`restart.rs`).
+        SessionAction::Restart { reason, now } => {
+            let session = crate::deliver::resolve(node, &req.session).await?;
+            // Its outcome when it's over in time (a restart of an idle session usually is), within the plane's wait.
+            let ask = crate::restart::Ask {
+                to: Some(session.session_id.clone()),
+                reason,
+                now,
+                wait_up_to: Some(Duration::from_secs(25)),
+                ..Default::default()
+            };
+            let v = crate::restart::begin(node, ask, Some(session.clone()), req.caller.clone()).await?;
+            let mut done = acted(node, &session, v["result"].as_str().unwrap_or("restarting"));
+            done.note = v["detail"].as_str().map(str::to_string);
+            done
+        }
+        action => here(node, &req.session, action, &req.caller).await?,
+    };
     serde_json::to_value(done).map_err(|e| RpcError::internal(e.to_string()))
 }
 
@@ -177,7 +197,8 @@ pub(crate) async fn here(
         | SessionAction::SendNow
         | SessionAction::Withdraw { .. }
         | SessionAction::ClearInput
-        | SessionAction::FormAnswer { .. } => None,
+        | SessionAction::FormAnswer { .. }
+        | SessionAction::Restart { .. } => None,
         SessionAction::Answer { .. } => Some("answered"),
         SessionAction::Command { .. } => Some("command"),
         SessionAction::Say { .. } | SessionAction::SendLeft { .. } => Some("typed"),
@@ -330,6 +351,9 @@ pub(crate) async fn here(
         }
         // Only from the control plane, for the person whose message it was.
         SessionAction::FormAnswer { .. } => unreachable!("a form's answer went to its plugin above"),
+        SessionAction::Restart { .. } => {
+            return Err(RpcError::invalid_params("a restart here goes through node/session_restart"));
+        }
         SessionAction::Withdraw { id } => {
             let (done, with) = withdraw(node, &peer, &session, &id).await?;
             crate::input::publish_says(node, &session.session_id).await;

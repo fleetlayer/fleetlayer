@@ -61,6 +61,9 @@ Fleetlayer's extensions is still a valid ACP agent to any other ACP client.
   usage tier and its parent. While a node restarts a session (`fleetlayer session restart`: closed and resumed by its
   ID in its tab), it reports it running with status `unknown` and `meta.restarting: true` from the close until it's back
   (five minutes at most), so nobody hears it's gone, and its resume sends no `link/session_parent`: the parent stays.
+  `link/session_restart` (a `SessionActRequest` with action `restart` `{reason?, now?}`) asks for it from another
+  node, decided as `close`, and only to a node that agreed the link capability `restart`; the serving node answers
+  `done` `restarted`, `skipped` or `failed` (why in `note`) when it's over within 25 seconds, else `restarting`.
   A node that drops held messages (`reason`: `ended`, the session ended while
   paused; `cap`, past the cap of 50; `failed`, one couldn't be handed over when it carried on) says so with `link/usage_dropped` `{sessionId, count, senders, reason}`, which the
   control plane publishes as `usage.dropped`. `link/session_tier` `{to, tier?, unpause?, caller, callerSessionId?, why?}` sets

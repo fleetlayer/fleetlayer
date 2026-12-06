@@ -112,6 +112,10 @@ pub struct Ask {
     /// Answer once it's done (resumed, or failed), not at once.
     #[serde(default)]
     pub wait: bool,
+    /// Answer with how it went if it's done within this long, else that it's under way (a restart for a caller
+    /// elsewhere, whose answer the control plane waits 35 s for).
+    #[serde(skip)]
+    pub wait_up_to: Option<Duration>,
     /// How long to wait for a working session to finish its turn, in seconds (30 minutes by default).
     pub idle_within: Option<u64>,
     pub why: Option<String>,
@@ -133,18 +137,39 @@ pub struct Outcome {
 /// Restart a session on this node: carried out in the background (the session is often the caller, in its turn), or
 /// with `wait`, answered with its outcome.
 pub async fn start(node: &Arc<Node>, ask: Ask, caller: Option<&Session>) -> Result<Value, RpcError> {
+    let by = Session::caller_on(node, caller).await?;
     let s = match ask.to.as_deref() {
         None => caller
             .cloned()
             .ok_or_else(|| RpcError::invalid_params("say which session to restart: a shell isn't one"))?,
         Some(t) => match crate::deliver::parse_address(t) {
+            // Through the control plane, checked there as `close`, and answered as soon as its node takes it on.
             (_, Some(n)) if n != node.name => {
-                return Err(RpcError::refused(format!(
-                    "{t} is on another node: run fleetlayer session restart on {n}, where it runs"
-                )));
+                if ask.wait {
+                    return Err(RpcError::invalid_params(
+                        "--wait is for a session on this node: fleetlayer sessions shows when one on another is back",
+                    ));
+                }
+                let action = SessionAction::Restart { reason: ask.reason.clone(), now: ask.now };
+                let caller_id = caller.filter(|_| by != "-").map(|c| c.session_id.clone());
+                let done = crate::act::act(node, t, action, ask.why.clone(), by, caller_id).await?;
+                let who = format!("{}@{n}", done.tab.clone().unwrap_or(done.session_id.clone()));
+                // `restarted`, `skipped` or `failed` when it was done in time; `restarting` when it's still under way.
+                return Ok(json!({"session": who, "sessionId": done.session_id, "result": done.done,
+                    "detail": done.note}));
             }
             (name, _) => crate::deliver::resolve(node, name).await?,
         },
+    };
+    begin(node, ask, Some(s), by).await
+}
+
+/// Restart a session on this node for `by`: `s`, or the one `ask.to` names.
+pub async fn begin(node: &Arc<Node>, ask: Ask, s: Option<Session>, by: String) -> Result<Value, RpcError> {
+    let s = match (s, ask.to.as_deref()) {
+        (Some(s), _) => s,
+        (None, Some(t)) => crate::deliver::resolve(node, t).await?,
+        (None, None) => return Err(RpcError::invalid_params("say which session to restart")),
     };
     let harness = s.meta.harness.clone().unwrap_or_else(|| "claude".into());
     if !matches!(harness.split('-').next(), Some("claude" | "codex")) {
@@ -155,21 +180,26 @@ pub async fn start(node: &Arc<Node>, ask: Ask, caller: Option<&Session>) -> Resu
     })?;
     let cwd =
         s.cwd.clone().ok_or_else(|| RpcError::invalid_params("its folder isn't known, so it can't be resumed"))?;
-    let by = Session::caller_on(node, caller).await?;
     let who = format!("{tab}@{}", node.name);
     let hold =
         Hold::take(&s.session_id).ok_or_else(|| RpcError::refused(format!("{who} is being restarted already")))?;
     let job = Job { node: node.clone(), s, tab, cwd, harness, ask, by, hold };
-    let (wait, now) = (job.ask.wait, job.ask.now);
+    let (wait, now, job_wait_up_to) = (job.ask.wait, job.ask.now, job.ask.wait_up_to);
     // Its own task even when the caller waits: a caller that goes away mid-restart never leaves it closed.
     let task = tokio::spawn(crate::link::carry(async move {
         let o = job.run().await;
         tracing::info!(session = %o.session, result = o.result, detail = ?o.detail, "a restart ended");
         o
     }));
+    let stopped = |e: tokio::task::JoinError| RpcError::internal(format!("the restart stopped: {e}"));
     if wait {
-        let o = task.await.map_err(|e| RpcError::internal(format!("the restart stopped: {e}")))?;
-        return Ok(json!(o));
+        return Ok(json!(task.await.map_err(stopped)?));
+    }
+    let mut task = task;
+    if let Some(d) = job_wait_up_to
+        && let Ok(o) = tokio::time::timeout(d, &mut task).await
+    {
+        return Ok(json!(o.map_err(stopped)?));
     }
     let when = if now { "now" } else { "once it's idle: if it's you, end your turn now" };
     Ok(json!({"restarting": who, "when": when}))

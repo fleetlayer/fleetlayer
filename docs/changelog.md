@@ -191,8 +191,9 @@ Most releases need only the installer or a node's own update. These need more, o
   resumed by its session ID in the same tab and folder, once it's idle with nothing typed and no prompt, keeping its
   tier, project, shares, subscriptions, watches and parent (which hears nothing). A session restarted while working or
   with background tasks is told so, with the tasks that stopped. `--all`, `--harness`, `--project` or `--tab` roll
-  through a machine's sessions one at a time (`--dry-run` first). [Usage](usage.md#restarting-sessions) lists which
-  changes need a restart.
+  through a machine's sessions one at a time (`--dry-run` first); `--on <node>` and `--fleet` roll through another
+  node's or the whole fleet's, each restart decided as `close` there. [Usage](usage.md#restarting-sessions) lists
+  which changes need a restart.
 - **The basics ask with `fleetlayer ask`.** Fleetlayer's basics and the `fleetlayer-practices` skill now tell agents
   to ask the person with `fleetlayer ask`, which doesn't stop the session, and to keep the harness's own question tool
   for when they truly can't go on without the answer.

@@ -111,6 +111,8 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     // The session the work went to, or `read` on the one it came from (`handoffs::get`).
     (m::HANDOFF_GET, Some("read")),
     (m::SESSION_CLOSE, Some("close")),
+    // A restart closes it and resumes it in its tab (`restart.rs` on its node).
+    (m::SESSION_RESTART, Some("close")),
     (m::SESSION_ANSWER, Some("answer")),
     (m::SESSION_COMMAND, Some("command")),
     // Each press asked for by default, with the session named (`route::act_as`).

@@ -615,7 +615,8 @@ enum SessionCommand {
     /// agent closed and resumed by its ID in the same tab, keeping its tier, project, shares, subscriptions, watches
     /// and parent. Waits until it's idle with nothing typed and no prompt (`--now` cuts a turn). It's told it was
     /// restarted only if it was working or had background work, which doesn't survive. `--all`, `--harness`,
-    /// `--project` or `--tab` roll through this node's sessions one at a time (`--dry-run` lists them).
+    /// `--project` or `--tab` roll through this node's sessions one at a time (`--dry-run` lists them); `--on <node>`
+    /// and `--fleet` through another node's or every node's, each decided as `close` where it runs.
     Restart(restart::RestartArgs),
     Switch {
         /// A tab or session ID on this node; the session you're in when absent.

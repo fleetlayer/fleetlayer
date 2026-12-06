@@ -15,6 +15,12 @@ pub struct RestartArgs {
     /// Restart every running session on this node, one at a time, waiting for each to come back before the next.
     #[arg(long)]
     pub all: bool,
+    /// Roll through the sessions on this node of the fleet instead of this one.
+    #[arg(long, conflicts_with = "fleet")]
+    pub on: Option<String>,
+    /// Roll through the sessions on every node of the fleet you may restart (each checked there as `close`).
+    #[arg(long)]
+    pub fleet: bool,
     /// Roll through this node's sessions of this harness (claude, codex).
     #[arg(long)]
     pub harness: Option<String>,
@@ -49,7 +55,12 @@ pub struct RestartArgs {
 
 impl RestartArgs {
     fn rolling(&self) -> bool {
-        self.all || self.harness.is_some() || self.project.is_some() || self.tab.is_some()
+        self.all
+            || self.fleet
+            || self.on.is_some()
+            || self.harness.is_some()
+            || self.project.is_some()
+            || self.tab.is_some()
     }
 }
 
@@ -73,8 +84,12 @@ pub async fn run(peer: &Peer, a: RestartArgs, caller: Value, json_out: bool) -> 
         } else if a.wait {
             println!("{}", said(&v));
             anyhow::ensure!(v["result"] != "failed", "the restart failed");
+        } else if v["result"].is_string() && v["result"] != "restarting" {
+            // On another node, over within its answer.
+            println!("{}", said(&v));
         } else {
-            println!("Restarting {} {}.", v["restarting"].as_str().unwrap_or("?"), v["when"].as_str().unwrap_or(""));
+            let who = v["restarting"].as_str().or(v["session"].as_str()).unwrap_or("?");
+            println!("Restarting {who} {}.", v["when"].as_str().unwrap_or("once it's idle"));
         }
         return Ok(());
     }
@@ -84,28 +99,47 @@ pub async fn run(peer: &Peer, a: RestartArgs, caller: Value, json_out: bool) -> 
     );
     let idle = fleetlayer_protocol::mcp::duration_secs(&a.idle_wait, "--idle-wait").map_err(|e| anyhow::anyhow!(e))?;
     let list: Value = peer.request_within("node/sessions", &json!({}), Duration::from_secs(30)).await?;
-    let node = list["node"].as_str().unwrap_or("?").to_string();
+    let here = list["node"].as_str().unwrap_or("?").to_string();
     let me = caller["sessionId"].as_str().map(str::to_string);
     let began = jiff::Timestamp::now();
     let before = a.started_before.as_deref().map(str::parse::<jiff::Timestamp>).transpose()?;
+    // (node, session), this node's from its own list and the rest from the fleet's.
+    let mut pool: Vec<(String, Value)> = vec![];
+    if a.on.as_deref().is_none_or(|n| n == here) {
+        pool.extend(list["sessions"].as_array().into_iter().flatten().map(|s| (here.clone(), s.clone())));
+    }
+    if a.fleet || a.on.as_deref().is_some_and(|n| n != here) {
+        let f: Value = peer.request_within("node/fleet", &json!({"summaries": false}), Duration::from_secs(30)).await?;
+        for s in f["sessions"].as_array().into_iter().flatten() {
+            let n = s["node"].as_str().unwrap_or_default();
+            if n != here && a.on.as_deref().is_none_or(|o| o == n) {
+                pool.push((n.to_string(), s.clone()));
+            }
+        }
+    }
     let (mut chosen, mut mine) = (vec![], None);
-    for s in list["sessions"].as_array().into_iter().flatten() {
-        if !chosen_by(s, &a, before) {
+    for (n, s) in pool {
+        if !chosen_by(&s, &a, before) {
             continue;
         }
         // The session running this goes last: its restart ends this command.
-        if me.as_deref().is_some_and(|m| s["sessionId"].as_str() == Some(m)) {
-            mine = Some(s.clone());
+        if n == here && me.as_deref().is_some_and(|m| s["sessionId"].as_str() == Some(m)) {
+            mine = Some((n, s));
         } else {
-            chosen.push(s.clone());
+            chosen.push((n, s));
         }
     }
-    chosen.extend(mine.clone());
-    let name = |s: &Value| format!("{}@{node}", s["meta"]["tab"].as_str().or(s["sessionId"].as_str()).unwrap_or("?"));
+    let mine_id = mine.as_ref().map(|(_, s)| s["sessionId"].clone());
+    chosen.extend(mine);
+    let name = |(n, s): &(String, Value)| {
+        format!("{}@{n}", s["meta"]["tab"].as_str().or(s["sessionId"].as_str()).unwrap_or("?"))
+    };
     if a.dry_run {
         let rows: Vec<Value> = chosen
             .iter()
-            .map(|s| json!({"session": name(s), "sessionId": s["sessionId"], "now": blocker(s).unwrap_or("ready")}))
+            .map(
+                |c| json!({"session": name(c), "sessionId": c.1["sessionId"], "now": blocker(&c.1).unwrap_or("ready")}),
+            )
             .collect();
         if json_out {
             println!("{}", json!({"wouldRestart": rows}));
@@ -118,36 +152,100 @@ pub async fn run(peer: &Peer, a: RestartArgs, caller: Value, json_out: bool) -> 
         return Ok(());
     }
     let (mut outcomes, mut skipped) = (vec![], vec![]);
-    for (i, s) in chosen.iter().enumerate() {
+    for (i, c) in chosen.iter().enumerate() {
+        let (n, s) = c;
         let id = s["sessionId"].as_str().unwrap_or_default();
-        let last_is_me = mine.as_ref().is_some_and(|m| m["sessionId"] == s["sessionId"]);
         if !json_out {
-            eprintln!("[{}/{}] {}", i + 1, chosen.len(), name(s));
+            eprintln!("[{}/{}] {}", i + 1, chosen.len(), name(c));
         }
-        // A draft or a prompt now: skipped at once, never waited on.
-        if let Some(b @ ("someone's text is in its input line" | "a prompt is waiting for an answer")) = blocker(s) {
-            skipped.push(json!({"session": name(s), "detail": b}));
-            continue;
+        // A draft or a prompt now: skipped at once, never waited on. Elsewhere, a working session too, unless --now.
+        match blocker(s) {
+            Some(b @ ("someone's text is in its input line" | "a prompt is waiting for an answer")) => {
+                skipped.push(json!({"session": name(c), "detail": b}));
+                continue;
+            }
+            Some(_) if n != &here && !a.now => {
+                skipped
+                    .push(json!({"session": name(c), "detail": "it's working (on another node, --now restarts it)"}));
+                continue;
+            }
+            _ => {}
         }
-        let req = json!({"to": id, "reason": a.reason, "now": a.now, "wait": !last_is_me, "idleWithin": idle,
-            "why": a.why, "caller": caller});
-        let v: Value = match peer.request_within("node/session_restart", &req, within(idle)).await {
-            Ok(v) => v,
-            Err(e) => json!({"session": name(s), "result": "failed", "detail": e.to_string()}),
+        let v = if n == &here {
+            let last_is_me = mine_id.as_ref() == Some(&s["sessionId"]);
+            let req = json!({"to": id, "reason": a.reason, "now": a.now, "wait": !last_is_me, "idleWithin": idle,
+                "why": a.why, "caller": caller});
+            match peer.request_within::<_, Value>("node/session_restart", &req, within(idle)).await {
+                Ok(v) => v,
+                Err(e) => json!({"session": name(c), "result": "failed", "detail": e.to_string()}),
+            }
+        } else {
+            elsewhere(peer, &a, &caller, c, &name(c)).await
         };
-        match v["result"].as_str().unwrap_or_default().to_string().as_str() {
-            "skipped" => skipped.push(v.clone()),
+        match v["result"].as_str().unwrap_or_default() {
+            "skipped" => skipped.push(v),
             "failed" => {
                 outcomes.push(v);
                 report(&outcomes, &skipped, began, json_out);
                 anyhow::bail!("stopped at the first failure: carry on with --started-before {began}");
             }
-            _ => {}
+            _ => outcomes.push(v),
         }
-        outcomes.push(v);
     }
     report(&outcomes, &skipped, began, json_out);
     Ok(())
+}
+
+/// The longest a session on another node takes to come back once its restart is asked for.
+const BACK_WITHIN: Duration = Duration::from_secs(6 * 60);
+
+/// Restart a session on another node, through the control plane, and wait until the fleet shows it back.
+async fn elsewhere(peer: &Peer, a: &RestartArgs, caller: &Value, (n, s): &(String, Value), shown: &str) -> Value {
+    let id = s["sessionId"].as_str().unwrap_or_default();
+    let started = s["meta"]["startedAt"].clone();
+    let req = json!({"to": format!("{id}@{n}"), "reason": a.reason, "now": a.now, "why": a.why, "caller": caller});
+    match peer.request_within::<_, Value>("node/session_restart", &req, Duration::from_secs(60)).await {
+        Err(e) => return json!({"session": shown, "result": "failed", "detail": e.to_string()}),
+        // Over within its node's answer: how it went. Still under way: the fleet's view says when it's back.
+        Ok(v) if v["result"] != "restarting" => {
+            return json!({"session": shown, "result": v["result"], "detail": v["detail"]});
+        }
+        Ok(_) => {}
+    }
+    let (until, mut seen) = (std::time::Instant::now() + BACK_WITHIN, false);
+    while std::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let Ok(f) =
+            peer.request_within::<_, Value>("node/fleet", &json!({"summaries": false}), Duration::from_secs(30)).await
+        else {
+            continue;
+        };
+        let now =
+            f["sessions"].as_array().into_iter().flatten().find(|x| x["sessionId"] == id && x["node"] == n.as_str());
+        let Some(now) = now else { continue };
+        let m = &now["meta"];
+        let restarting = m["restarting"] == true;
+        let running = now["ended"].is_null() && m["running"] != false;
+        seen |= restarting;
+        match back(seen, restarting, running, m["startedAt"] != started) {
+            Some(true) => return json!({"session": shown, "result": "restarted"}),
+            Some(false) => {
+                let detail = format!("closed, and it didn't resume: fleetlayer session resume {id} --on {n}");
+                return json!({"session": shown, "result": "failed", "detail": detail});
+            }
+            None => {}
+        }
+    }
+    json!({"session": shown, "result": "failed", "detail": "the fleet didn't show it back within 6 minutes"})
+}
+
+/// From the fleet's view of a session restarting elsewhere: back (`true`), closed and not back (`false`), or not yet.
+fn back(seen_restarting: bool, restarting: bool, running: bool, new_process: bool) -> Option<bool> {
+    match (restarting, running) {
+        (false, true) if seen_restarting || new_process => Some(true),
+        (false, false) if seen_restarting => Some(false),
+        _ => None,
+    }
 }
 
 /// Whether a session of the node's list is one the rolling restart chose.
@@ -229,6 +327,8 @@ mod tests {
         RestartArgs {
             session: None,
             all: true,
+            on: None,
+            fleet: false,
             harness: None,
             project: None,
             tab: None,
@@ -260,6 +360,19 @@ mod tests {
         let earlier: jiff::Timestamp = "2026-12-06T09:00:00Z".parse().unwrap();
         assert!(chosen_by(&session("ci", "idle", json!({})), &a, Some(later)));
         assert!(!chosen_by(&session("ci", "idle", json!({})), &a, Some(earlier)), "restarted since: done already");
+    }
+
+    #[test]
+    fn a_session_restarting_elsewhere_is_back_once_it_runs_again() {
+        assert_eq!(back(false, false, true, false), None, "not begun yet");
+        assert_eq!(back(true, true, true, false), None, "restarting");
+        assert_eq!(back(true, false, true, false), Some(true));
+        assert_eq!(
+            back(false, false, true, true),
+            Some(true),
+            "its new process shows, the restart missed between looks"
+        );
+        assert_eq!(back(true, false, false, false), Some(false), "closed and not resumed");
     }
 
     #[test]

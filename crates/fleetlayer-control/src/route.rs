@@ -1370,6 +1370,7 @@ async fn act_as_with(
         l::SessionAction::SendLeft { .. } => {
             Some("press Enter on what a say left in its input box (send anyway)".to_string())
         }
+        l::SessionAction::Restart { .. } => None,
         l::SessionAction::FormAnswer { form_id, version, answers, .. } => Some(format!(
             "answer form {form_id} (version {version}) with {}",
             serde_json::to_string(answers).unwrap_or_default()
@@ -1392,6 +1393,18 @@ async fn act_as_with(
             tracing::error!("the audit log can't be written, so nothing is typed into {target}: {e}");
             RpcError::refused("the control plane's audit log can't be written now, so nothing is typed")
         })?;
+    }
+    // Only a node that knows how: an older one would refuse the action it can't read.
+    if matches!(action, l::SessionAction::Restart { .. }) {
+        let contracts = app.links.contracts.lock().await;
+        if !contracts
+            .get(&(tenant.to_string(), node.to_string()))
+            .is_some_and(|c| c.capabilities.iter().any(|c| c == "restart"))
+        {
+            return Err(RpcError::refused(format!(
+                "{node} runs a Fleetlayer that can't restart sessions for a caller elsewhere: upgrade it, or run fleetlayer session restart there"
+            )));
+        }
     }
     let press = matches!(action, l::SessionAction::Interrupt | l::SessionAction::SendNow);
     let closing = matches!(action, l::SessionAction::Close { .. });

@@ -200,6 +200,9 @@ pub mod method {
     /// Node → control plane: have a working session on another node read its queued messages now (Claude Code's send
     /// now), after `interrupt` on `<session>@<node>`. `SessionActRequest` (action `send_now`) → `SessionActed`.
     pub const SESSION_SEND_NOW: &str = "link/session_send_now";
+    /// Node → control plane: restart a session on another node (closed and resumed by its ID in its tab), after `close`
+    /// on `<session>@<node>`, to a node that agreed `restart`. `SessionActRequest` (action `restart`) → `SessionActed`.
+    pub const SESSION_RESTART: &str = "link/session_restart";
     /// Control plane → node (notification): the whole set of this node's sessions paused for usage, replacing the
     /// last; sent when it changes and when the node links. `UsagePaused`.
     pub const USAGE_PAUSED: &str = "link/usage_paused";
@@ -2061,6 +2064,15 @@ pub enum SessionAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<crate::forms::AnsweredBy>,
     },
+    /// Close its agent and resume it by its ID in its tab, once it's idle with nothing typed and no prompt (`now`: even
+    /// while it works), telling it `reason` if it was working or had background work. Checked as `close`; answered
+    /// at once with `done: restarting`, the restart carried out after (`fleetlayer session restart`).
+    Restart {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        now: bool,
+    },
 }
 
 /// The longest text a person says in a session.
@@ -2197,7 +2209,7 @@ impl SessionAction {
     /// The access policy's verb for it.
     pub fn verb(&self) -> &'static str {
         match self {
-            SessionAction::Close { .. } => "close",
+            SessionAction::Close { .. } | SessionAction::Restart { .. } => "close",
             SessionAction::Answer { .. } | SessionAction::FormAnswer { .. } => "answer",
             SessionAction::Command { .. } => "command",
             SessionAction::Say { .. } => "attach",

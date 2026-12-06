@@ -132,12 +132,18 @@ working, or had background work running, is told in one line that it was restart
 background tasks stopped (shells, Monitors and agents don't survive their process), and to carry on. A session that
 was idle with nothing running is told nothing, and opens idle.
 
+**Another machine's.** `fleetlayer session restart worker@server` restarts a session on another node through the
+control plane, decided as `close` on it (asked by default, like a close). `--on server` rolls through that node's
+sessions, and `--fleet` through every node's, each restarted where it runs; a node on an older Fleetlayer refuses
+with what to do.
+
 **Rolling.** `--all`, `--harness`, `--project` or `--tab` (`*` matches any run of characters) restart this node's
-sessions one at a time, each waited on until it's back. Sessions with someone's text in the input line or a prompt
+sessions one at a time, each waited on until it's back (with `--on` or `--fleet`, until the fleet shows it back).
+On another node a working session is skipped unless `--now`. Sessions with someone's text in the input line or a prompt
 showing are skipped and listed at the end. A working session is waited on for `--idle-wait` (10 minutes) and then
 skipped. The session running the command goes last, since its restart ends the command. The first failure stops the
 roll, and it prints `--started-before <time>`: run it again with that to carry on, skipping the sessions already
-restarted. Run it on each machine you want restarted.
+restarted.
 
 **What needs a restart** (Claude Code, December 2026):
 
