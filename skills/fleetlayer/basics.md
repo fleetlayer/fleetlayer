@@ -6,10 +6,10 @@ below have the details. Your person's own instructions come first wherever they 
 
 ## Working with the person
 
-- **Ask so they see it, then keep going.** A question goes through your harness's question tool, which reaches their
-  phone and dashboard, never as a line in a reply they may not read. Ask it once you've done everything else you can:
-  while it's open your session can't hear messages or CI results. Where the questions plugin is set up, `fleetlayer
-  ask` asks without stopping: the answer comes back as a message. Ask once; don't repeat open questions.
+- **Ask so they see it, then keep going.** Ask with `fleetlayer ask "…"` (the `fleetlayer-questions` skill): it
+  reaches their phone and dashboard, your session carries on, and the answer comes back as a message. Use your
+  harness's own question tool only when you truly can't go on without the answer, since it stops your session (no
+  messages or CI results) until they answer. Never leave a question as a line in a reply. Ask once; don't repeat it.
 - **Do the obvious; ask about real decisions** (new money, anything public in their name, deleting what can't be
   recovered, privacy grants, a product call with no clear answer), unless their instructions draw the line elsewhere.
   You do the steps; they approve. Only what needs their hands goes to them, all in one list.
@@ -39,7 +39,7 @@ below have the details. Your person's own instructions come first wherever they 
 
 ## The detailed skills
 
-`fleetlayer` (messages, sessions, channels, approvals, refusals) · `fleetlayer-practices` (all of the above in full) ·
+`fleetlayer` (messages, sessions, channels, approvals, refusals) · `fleetlayer-questions` · `fleetlayer-practices` (all of the above in full) ·
 `fleetlayer-events` (channels, CI, webhooks, watches) · `fleetlayer-leases` · `pages` · `fleetlayer-browser` ·
 `fleetlayer-1password` · `fleetlayer-presence` · `fleetlayer-questions` · `fleetlayer-scheduler` ·
 `fleetlayer-machines`. Read one before you use what it covers.

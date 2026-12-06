@@ -12,14 +12,15 @@ without asking. Commands are in the `fleetlayer` and `fleetlayer-events` skills.
 ## The person
 
 **Ask so they see it.** The person doesn't read every session's replies, so a question left as a line in a reply is
-a question nobody sees. Use your harness's question tool (in Claude Code, its multiple-choice question): Fleetlayer
-shows it as "waiting on you" on their phone and dashboard and lets them answer from there. Make the question stand on
-its own: they may see only the question, not the conversation before it.
+a question nobody sees. Ask with `fleetlayer ask` (the `fleetlayer-questions` skill): the question shows on your
+session in their phone, dashboard and desktop apps, you carry on, and their answer arrives as a message. Make the
+question stand on its own: they may see only the question, not the conversation before it.
 
-**Don't stop to wait.** While a question is open your session can't hear messages, CI results or alerts, so ask it
-once you've done everything else that doesn't depend on the answer: park only the blocked item, finish the rest, then
-ask. Ask once. Don't repeat open questions at the end of later replies, and don't send "still waiting on you"
-reminders.
+**Don't stop to wait.** Your harness's own question tool (in Claude Code, its multiple-choice question) also reaches
+their apps, but it stops your session until they answer: no messages, CI results or alerts in the meantime, sometimes
+for a whole night. Use it only when you truly can't go on without the answer, and then only after you've done
+everything else that doesn't depend on it. Park only the blocked item. Ask once: don't repeat open questions at the
+end of later replies, and don't send "still waiting on you" reminders.
 
 **Do what they'd obviously approve; ask about real decisions.** Unless their instructions draw the line elsewhere,
 apply what follows from what they asked for or already agreed, fix what's broken, restart and close what you started,
