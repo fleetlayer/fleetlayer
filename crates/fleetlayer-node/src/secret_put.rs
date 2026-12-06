@@ -153,7 +153,9 @@ pub async fn put(node: &Arc<Node>, p: Value) -> Result<Value, RpcError> {
         return Err(RpcError::not_here(offline(&target)));
     }
     let mut results = vec![];
-    let plans = crate::sync::plan(node, std::slice::from_ref(&target), &offered, &mut results).await?;
+    // Its anchor, if this is the first time its keys are checked, is recorded only once its receipt is back: an
+    // anchored node reads this node's sealed summaries, so a put the control plane refuses mustn't make one (sc-10322).
+    let (plans, held) = crate::sync::plan_held(node, std::slice::from_ref(&target), &offered, &mut results).await?;
     let Some((_, plan)) = plans.into_iter().next() else {
         return Err(RpcError::refused(
             results.first().and_then(|r| r["error"].as_str()).unwrap_or("refused").to_string(),
@@ -201,6 +203,9 @@ pub async fn put(node: &Arc<Node>, p: Value) -> Result<Value, RpcError> {
         return Err(RpcError::refused(format!(
             "the control plane said it was done, but {target}'s receipt is missing or wrong: it may not have arrived"
         )));
+    }
+    if let Err(e) = crate::sync::record_anchors(node, held).await {
+        tracing::warn!(target = %target, "recording its anchor after the put: {}", e.message);
     }
     Ok(json!({"ok": true, "told": r.told}))
 }

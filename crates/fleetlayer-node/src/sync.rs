@@ -315,6 +315,19 @@ pub(crate) async fn plan(
     offered: &HashMap<String, crate::pq::Offered>,
     results: &mut Vec<Value>,
 ) -> Result<Vec<(String, crate::pq::Plan)>, RpcError> {
+    let out = decide(node, targets, offered, results).await?;
+    let (plans, held) = anchor(node, out, results, false).await?;
+    debug_assert!(held.0.is_empty());
+    Ok(plans)
+}
+
+/// Each target's pin decided (and saved), before anchoring.
+async fn decide(
+    node: &Node,
+    targets: &[String],
+    offered: &HashMap<String, crate::pq::Offered>,
+    results: &mut Vec<Value>,
+) -> Result<Vec<(String, crate::pq::Plan)>, RpcError> {
     let now = now_s();
     let _guard = node.sync.lock.lock().await;
     let pins_path = state_dir(node).join("known-keys.json");
@@ -335,7 +348,41 @@ pub(crate) async fn plan(
     }
     write_map(&pins_path, &pins).map_err(RpcError::internal)?;
     drop(_guard);
-    anchor(node, out, results).await
+    Ok(out)
+}
+
+/// Anchors checked but not recorded yet: `plan_held`'s, recorded by [`record_anchors`] once the send is known to have
+/// arrived.
+#[derive(Default)]
+pub(crate) struct HeldAnchors(Vec<(String, (String, String), crate::pq::Anchor)>);
+
+/// [`plan`], with an anchor it checks held back instead of recorded (a refusal is still recorded at once). An anchored
+/// node reads this node's sealed summaries and session names (`sealed::anchored`), so a send the control plane then
+/// refuses (a `secrets put` it doesn't allow) mustn't make one (sc-10322): the caller records them with
+/// [`record_anchors`] after the target's receipt.
+pub(crate) async fn plan_held(
+    node: &Node,
+    targets: &[String],
+    offered: &HashMap<String, crate::pq::Offered>,
+    results: &mut Vec<Value>,
+) -> Result<(Vec<(String, crate::pq::Plan)>, HeldAnchors), RpcError> {
+    let out = decide(node, targets, offered, results).await?;
+    anchor(node, out, results, true).await
+}
+
+/// Record anchors [`plan_held`] checked, once what was sealed with them arrived.
+pub(crate) async fn record_anchors(node: &Node, held: HeldAnchors) -> Result<(), RpcError> {
+    if held.0.is_empty() {
+        return Ok(());
+    }
+    let pins_path = state_dir(node).join("known-keys.json");
+    let _guard = node.sync.lock.lock().await;
+    let mut pins = read_map(&pins_path);
+    for (t, (x, q), anchor) in held.0 {
+        tracing::info!(target = %t, key = %anchor.key, "anchored a node's sealing keys at the sign-in service");
+        crate::pq::mark_anchored(&mut pins, &t, (&x, &q), anchor);
+    }
+    write_map(&pins_path, &pins).map_err(RpcError::internal)
 }
 
 /// Check each planned target's sealing keys once against its binding in this node's tenant at its identity issuer
@@ -347,10 +394,12 @@ async fn anchor(
     node: &Node,
     plans: Vec<(String, crate::pq::Plan)>,
     results: &mut Vec<Value>,
-) -> Result<Vec<(String, crate::pq::Plan)>, RpcError> {
+    hold: bool,
+) -> Result<(Vec<(String, crate::pq::Plan)>, HeldAnchors), RpcError> {
     use crate::pq::{Anchoring, Pin, Plan};
+    let mut held = HeldAnchors::default();
     let Some(issuer) = node.workload_identity.as_ref().map(|i| i.issuer.trim_end_matches('/').to_string()) else {
-        return Ok(plans);
+        return Ok((plans, held));
     };
     let pins_path = state_dir(node).join("known-keys.json");
     let pins = read_map(&pins_path);
@@ -368,7 +417,7 @@ async fn anchor(
         }
     }
     if ask.is_empty() {
-        return Ok(plans);
+        return Ok((plans, held));
     }
     let fetches = ask.iter().map(|(t, _, _)| crate::openbao::verified_binding(node, t));
     let fetched =
@@ -402,6 +451,7 @@ async fn anchor(
     let mut refused = vec![];
     for (t, (x, q), a) in decided {
         match a {
+            Anchoring::Anchor(anchor) if hold => held.0.push((t, (x, q), anchor)),
             Anchoring::Anchor(anchor) => {
                 tracing::info!(target = %t, key = %anchor.key, "anchored a node's sealing keys at the sign-in service");
                 crate::pq::mark_anchored(&mut pins, &t, (&x, &q), anchor);
@@ -416,7 +466,7 @@ async fn anchor(
         }
     }
     write_map(&pins_path, &pins).map_err(RpcError::internal)?;
-    Ok(plans.into_iter().filter(|(t, _)| !refused.contains(t)).collect())
+    Ok((plans.into_iter().filter(|(t, _)| !refused.contains(t)).collect(), held))
 }
 
 /// Prove each target whose post-quantum key isn't proven yet, before anything secret goes to it: a probe (a challenge,
@@ -1097,6 +1147,28 @@ mod tests {
         let mut results = vec![];
         assert!(plan(&c, &targets, &listed(&impostor), &mut results).await.unwrap().is_empty());
         assert!(results[0]["error"].as_str().unwrap().contains("refused since"), "{results:?}");
+
+        // Held (a `secrets put`): matching keys plan the seal, but the anchor waits for the target's receipt, so a put
+        // the control plane refuses makes no reader of this node's sealed summaries (sc-10322).
+        let e_dir = tempfile::tempdir().unwrap();
+        let e = with_issuer(e_dir.path(), Some(issuer.clone()));
+        let mut results = vec![];
+        let (plans, held) = plan_held(&e, &targets, &listed(&b.pq_public_key), &mut results).await.unwrap();
+        assert_eq!((plans.len(), results.len()), (1, 0), "{results:?}");
+        let anchored = || {
+            let pins = read_map(&state_dir(&e).join("known-keys.json"));
+            crate::pq::Pin::from_value(&pins["b"]).unwrap().anchored.is_some()
+        };
+        assert!(!anchored(), "not anchored before the receipt");
+        assert!(crate::sealed::anchored(&e).await.is_empty());
+        record_anchors(&e, held).await.unwrap();
+        assert!(anchored(), "anchored once it arrived");
+        // A held swap is still refused at once: refusing only narrows what this node trusts.
+        let f_dir = tempfile::tempdir().unwrap();
+        let f = with_issuer(f_dir.path(), Some(issuer.clone()));
+        let mut results = vec![];
+        let (plans, _) = plan_held(&f, &targets, &listed(&impostor), &mut results).await.unwrap();
+        assert!(plans.is_empty() && results[0]["error"].as_str().unwrap().contains("names other keys"));
 
         // The issuer down: nothing refused, the pin unanchored (tried again next time).
         let d = with_issuer(dirs[3].path(), Some("http://127.0.0.1:9".into()));

@@ -50,6 +50,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A secret put the control plane refuses no longer makes its target a reader of the node's sealed data (part of
+  sc-10322).** `fleetlayer secrets put` checks the target's keys at the sign-in service before sealing, as before, but
+  records them as anchored (which also makes the target a reader of this node's sealed summaries and session names)
+  only once the target's receipt is back. A mismatch is still refused at once.
 - **A node on the main channel says when its control plane holds it back, and its trial checks more (sc-10229).**
   Nodes take a main build only after their plane, so a plane that hasn't named its build for a day, or hasn't taken a
   build that's been out a day, now shows in the node's heartbeat (update the plane). A build on trial must run the full
