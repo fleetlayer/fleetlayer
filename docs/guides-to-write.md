@@ -3742,3 +3742,18 @@ docs. Rough edges still open are stories on the Fleetlayer board.
 - **Where it lives now:** docs/guides/openbao.md (each node), docs/plugins/signin.md, docs/credentials.md (from a
   person's device). The guide: handing a machine to someone, and what an owner decides (whose devices may put secrets
   on it, whose summaries it gets).
+
+## Tabs in a docs page that work with JavaScript off
+
+- **What it is:** a docs page with two versions of the same content (one for someone non-technical, one for the person
+  setting things up), shown as tabs, which must work without JavaScript, stay readable on GitHub and keep both
+  versions in the Markdown copy agents read. Starlight's own tabs need MDX and JavaScript.
+- **How it was solved:** the doc marks a `<!-- tabs -->` block of `## ` headings; the site turns each into a
+  `<section id>` with a bar of `#links` at its top, and CSS shows the first unless another is the URL's target. The
+  footgun: `.tabs:has(.tab:target) .tab { display: none }` outweighs `.tabs .tab:target { display: block }`
+  (`:has()` counts its argument), so a click hid every tab. Scope both no-JS rules with `:not([data-active])` and let
+  the script's state override them, since `history.replaceState` doesn't change `:target`. A page with tabs turns off
+  Starlight's table of contents, whose links into the hidden tab would lead nowhere.
+- **Where it lives now:** `site/scripts/tabs.mjs` (and its tests), the `.fl-tabs` rules in `site/src/styles/docs.css`,
+  the script in `site/astro.config.mjs`, `docs/what-is-fleetlayer.md`.
+

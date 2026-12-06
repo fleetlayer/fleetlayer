@@ -500,6 +500,11 @@ async fn passkey_session(app: &Arc<web::App>, person: &str, via: Option<&str>) -
 
 /// Make an account from the invite with a software passkey; returns the session cookie.
 async fn register(app: &Arc<web::App>, key: &mut SoftPasskey) -> String {
+    register_to(app, key).await.0
+}
+
+/// The same, with the page the browser goes to next.
+async fn register_to(app: &Arc<web::App>, key: &mut SoftPasskey) -> (String, String) {
     let start = post_json(app, "/passkey/register/start", json!({"code": "good-invite", "display_name": "A"})).await;
     assert_eq!(start.status, StatusCode::OK, "{}", start.text);
     let mut options = start.body["options"].clone();
@@ -513,7 +518,8 @@ async fn register(app: &Arc<web::App>, key: &mut SoftPasskey) -> String {
     let cred = key.do_registration(Url::parse(ORIGIN).unwrap(), serde_json::from_value(options).unwrap()).unwrap();
     let done = post_json(app, "/passkey/register/finish", json!({"id": start.body["id"], "credential": cred})).await;
     assert_eq!(done.status, StatusCode::OK, "{}", done.text);
-    done.cookie.expect("signed in")
+    let next = done.body["redirect"].as_str().expect("a page to go to").to_string();
+    (done.cookie.expect("signed in"), next)
 }
 
 /// Sign in with the software passkey, as an authenticator holding a discoverable passkey would.
@@ -3666,3 +3672,31 @@ mod links;
 
 #[path = "owner_tests.rs"]
 mod owner;
+
+#[tokio::test]
+async fn someone_new_from_an_invite_is_welcomed_with_what_fleetlayer_is() {
+    let control = control_plane(Arc::new(Mutex::new(Seen::default()))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(dir.path(), &control);
+    const WHAT_IS: &str = "https://fleetlayer.ai/docs/what-is-fleetlayer/";
+    // The invite page links to it.
+    let page = call(&a, "GET", "/invite?code=good-invite", None, None, "").await;
+    assert!(page.text.contains(&format!("href=\"{WHAT_IS}\"")), "{}", page.text);
+    // Making the passkey goes to the welcome, which links to it.
+    let mut key = SoftPasskey::new(true);
+    let (cookie, next) = register_to(&a, &mut key).await;
+    assert_eq!(next, "/?joined=1");
+    let home = call(&a, "GET", &next, Some(&cookie), None, "").await;
+    assert_eq!(home.status, StatusCode::OK, "{}", home.text);
+    assert!(home.text.contains("<title>Welcome · Fleetlayer</title>"), "{}", home.text);
+    assert!(home.text.contains(&format!("<a href=\"{WHAT_IS}\">")), "{}", home.text);
+    // Signing in on another day is the ordinary page, without it.
+    let home = call(&a, "GET", "/", Some(&cookie), None, "").await;
+    assert!(home.text.contains("<title>Signed in · Fleetlayer</title>"), "{}", home.text);
+    assert!(!home.text.contains(WHAT_IS), "{}", home.text);
+    // Someone signed in already who joins with an invite is told too.
+    let form = Some(Body::from("code=good-invite"));
+    let joined = call(&a, "POST", "/invite/join", Some(&cookie), form, "application/x-www-form-urlencoded").await;
+    assert_eq!(joined.status, StatusCode::OK, "{}", joined.text);
+    assert!(joined.text.contains("joined · Fleetlayer</title>") && joined.text.contains(WHAT_IS), "{}", joined.text);
+}

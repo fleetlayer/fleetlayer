@@ -19,6 +19,7 @@ import { site as SITE, pages as PAGES, repo as REPO, docsBase as BASE } from "..
 import { directoryPages } from "./directory-pages.mjs";
 import { loadPosts, blogDir, postMarkdown } from "./blog.mjs";
 import { renderMermaidSVG } from "beautiful-mermaid";
+import { hasTabs, tabsForSite, tabsForMarkdown } from "./tabs.mjs";
 
 const siteDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoDir = resolve(siteDir, "..");
@@ -168,13 +169,16 @@ async function main() {
     const { title, body } = splitTitle(source, relative(repoDir, file));
     const description = page.description ?? describe(body);
 
-    const siteBody = renderDiagrams(rewriteLinks(body, file, pageUrl), relative(repoDir, file));
+    const where = relative(repoDir, file);
+    const siteBody = tabsForSite(renderDiagrams(rewriteLinks(body, file, pageUrl), where), where);
     const front = [
       "---",
       `title: ${JSON.stringify(page.title ?? title)}`,
       description ? `description: ${JSON.stringify(description)}` : null,
       `editUrl: ${JSON.stringify(`${REPO}/edit/main/docs/${slug}.md`)}`,
       page.label ? `sidebar:\n  label: ${JSON.stringify(page.label)}` : null,
+      // A page with tabs has the same headings in each, and those of the hidden tabs would lead nowhere.
+      hasTabs(body) ? "tableOfContents: false" : null,
       "---",
       "",
     ]
@@ -184,7 +188,7 @@ async function main() {
     await mkdir(dirname(out), { recursive: true });
     await writeFile(out, front + siteBody);
 
-    const mdBody = rewriteLinks(body, file, mdUrl);
+    const mdBody = tabsForMarkdown(rewriteLinks(body, file, mdUrl), where);
     const markdown = toMarkdownLinks(`# ${page.title ?? title}\n\n${mdBody}`);
     const mdOut = join(publicDir, `${slug}.md`);
     await mkdir(dirname(mdOut), { recursive: true });

@@ -43,6 +43,12 @@ export default defineConfig({
         { tag: "meta", attrs: { name: "twitter:image", content: "https://fleetlayer.ai/og.png" } },
         { tag: "script", attrs: { async: true, src: "https://pa.docspring.com/js/pa-uqEecMZ-VpxrX9c2zdVKv.js" } },
         ...feedLink,
+        // Tabs in a doc (scripts/tabs.mjs) work without this through #links and CSS. It keeps the reader's last
+        // choice (an address naming a tab wins, and is kept) and switches without jumping down the page.
+        {
+          tag: "script",
+          content: `document.addEventListener("DOMContentLoaded",()=>{for(const box of document.querySelectorAll(".fl-tabs")){const tabs=[...box.querySelectorAll(":scope>.fl-tab")];const ids=tabs.map((t)=>t.id);const key="fleetlayer-tab:"+location.pathname;const show=(id,keep)=>{if(!ids.includes(id))return;box.dataset.active=id;for(const t of tabs){t.classList.toggle("is-active",t.id===id);}if(keep){try{localStorage.setItem(key,id)}catch{}}};let saved=null;try{saved=localStorage.getItem(key)}catch{}const target=location.hash.slice(1);if(ids.includes(target))show(target,true);else if(saved)show(saved,false);box.addEventListener("click",(e)=>{const a=e.target.closest(".fl-tab-bar a");if(!a)return;e.preventDefault();const id=a.getAttribute("href").slice(1);show(id,true);history.replaceState(null,"","#"+id);});addEventListener("hashchange",()=>show(location.hash.slice(1),true));}});`,
+        },
         {
           tag: "script",
           content:

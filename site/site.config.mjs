@@ -26,6 +26,7 @@ export const site = {
 // own title). description (required): one sentence on what the page helps you do, shown in llms.txt, search results
 // and the page's meta description. Write it for someone deciding whether to open the page, never a status line.
 export const pages = [
+  { file: "what-is-fleetlayer", group: "Start here", description: "What Fleetlayer is, for someone you just invited (what agents can do for them, what stays private, what to do next) and for the person setting it up." },
   { file: "getting-started", group: "Start here", description: "Install Fleetlayer on your laptop in a few minutes, link a second machine, and send your first message between agents." },
   { file: "walkthrough", group: "Start here", label: "Ten-minute walkthrough", description: "Link two machines, have an agent on each message the other, and let one read a folder on the other machine, in about ten minutes, with a diagram of how the pieces connect." },
   { file: "features", group: "Start here", label: "Features", description: "Everything Fleetlayer does today, grouped, with a link to the guide or reference page for each feature." },

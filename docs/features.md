@@ -94,6 +94,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Envelopes sealed to each reader's own post-quantum key, so a plane stores what it can't read](envelopes.md)
 - [Summaries sealed to your nodes, so the control plane neither reads nor forges them](plugins/summaries.md#sealed-summaries)
 - [One passkey sign-in for your services, with single sign-on and teams](guides/sign-in.md)
+- [A page that explains Fleetlayer to someone you invite, linked from their invite and their welcome after it](what-is-fleetlayer.md)
 - [Emails when an account changes: a new approving device, a sign-in from somewhere new, a passkey added](guides/security-email.md)
 
 ## Running it

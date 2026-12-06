@@ -102,6 +102,8 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
 - People, roles and teams:
   - Invite: `fleetlayer-control invite add --handle <h> [--role admin] [--team <t>] [--node <machine>]`. Each
     `--node` (a machine of theirs you enrolled) becomes theirs when they join.
+    After they make their passkey they're welcomed with a link to https://fleetlayer.ai/docs/what-is-fleetlayer/,
+    written for someone new; point a non-technical person there when you send their invite.
   - Lost passkeys: `fleetlayer-control invite add --handle <h> --person <id>`, which gets the same person back in.
     With `workload:` set, the passkey that adds is held: it signs in, but confirms no node key and approves nothing
     until the operator runs `fleetlayer-signin passkeys approve --dir <its dir> --person <id> --passkey <id>` on the

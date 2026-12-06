@@ -85,7 +85,9 @@ allow:
 ```
 
 Invite people from the dashboard's **People** page (**Invite someone** gives a link that works once, for a week),
-or have your agent run `fleetlayer-control invite add`. Removing someone there takes their access away: no service
+or have your agent run `fleetlayer-control invite add`. Once they've made their passkey, the sign-in page welcomes them
+and links to [What is Fleetlayer?](../what-is-fleetlayer.md), which tells someone new what it is, what stays private
+and what to do next (the phone app, their first chat). Removing someone there takes their access away: no service
 signs them in again, services that check access on each request (pages) and forward-auth stop them within a minute,
 and a service that only checked at sign-in keeps its own session until its limit (12 hours for pages and the hub).
 When access must end now, also sign them out everywhere (step 6). `fleetlayer-control acl explain` says why someone can or can't reach a service, the same as for

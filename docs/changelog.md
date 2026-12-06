@@ -50,6 +50,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **"What is Fleetlayer?", a page for someone you invite.** [What is Fleetlayer?](what-is-fleetlayer.md) explains it
+  twice, in two tabs: **Standard** for someone a family member or colleague just invited (what agents can do for them,
+  what stays private, and what to do next: a passkey, the phone app, a first chat), and **Technical** for the person
+  setting it up. The tabs work without JavaScript, remember the reader's choice, and both versions are in the page's
+  Markdown copy and llms.txt. After someone makes their passkey from an invite, the sign-in service now welcomes them
+  and links to it, and so do the invite page and the page for joining with an account you already have.
 - **An agent's question takes an answer over several lines on the phone.** The own-words box in a question card grows
   to eight lines and Return starts a new line. The questions plugin quotes each line of such an answer ("> ") in the
   message the agent gets, so a line starting with / or ! no longer makes the message impossible to type (it was

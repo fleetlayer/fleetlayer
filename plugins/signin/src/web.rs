@@ -1353,9 +1353,10 @@ async fn invite_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): 
              <label class=\"label\">Your name <input id=\"name\" class=\"input\" autocomplete=\"name\" maxlength=\"100\" \
              placeholder=\"Your full name\"></label>\
              <button id=\"go\" class=\"btn btn-primary btn-block\" data-code=\"{}\">{KEY_ICON}Make my passkey</button>\
-             <p id=\"msg\" role=\"alert\"></p>{}<script>{PASSKEY_JS}\nregister();</script>",
+             <p id=\"msg\" role=\"alert\"></p>{}<p class=\"hint\">New to Fleetlayer? <a href=\"{WHAT_IS}\">Here's what it \
+             is</a>.</p><script>{PASSKEY_JS}\nregister();</script>",
             esc(&code),
-            crate::upstream::buttons(&app, "/", Some(&code))
+            crate::upstream::buttons(&app, "/?joined=1", Some(&code))
         ),
     )
 }
@@ -1377,7 +1378,10 @@ async fn invite_join(State(app): State<Arc<App>>, headers: HeaderMap, Form(f): F
                 StatusCode::OK,
                 Some(Mark::Ok),
                 "You've joined",
-                "<p>You can close this page, or go back to the service you were using.</p>",
+                &format!(
+                    "<p>You can close this page, or go back to the service you were using.</p>{}",
+                    welcome_link()
+                ),
             )
         }
         Err(e) => page(StatusCode::BAD_REQUEST, "That didn't work", &format!("<p>{}</p>", esc(&e.to_string()))),
@@ -1594,9 +1598,13 @@ async fn register_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f
     match app.start_session(&redeemed.person, held_now, &used).await {
         Ok((_, cookie)) => {
             // The first person: the machines enrolled before anyone signed up are theirs now; the next page says so.
-            let to = match redeemed.machines.len() {
-                0 => "/".to_string(),
-                n => format!("/?machines={n}"),
+            // Someone new from an invite is welcomed, with a link to what Fleetlayer is; a recovery isn't.
+            let joined = if redeemed.recovery { "" } else { "joined=1" };
+            let to = match (redeemed.machines.len(), joined) {
+                (0, "") => "/".to_string(),
+                (0, j) => format!("/?{j}"),
+                (n, "") => format!("/?machines={n}"),
+                (n, j) => format!("/?machines={n}&{j}"),
             };
             let mut resp = Json(json!({"redirect": to})).into_response();
             resp.headers_mut().append(header::SET_COOKIE, cookie);
@@ -1652,6 +1660,8 @@ async fn healthz(State(app): State<Arc<App>>) -> Response {
 #[derive(Deserialize, Default)]
 pub struct HomeQuery {
     machines: Option<u32>,
+    /// Just joined from an invite: the page welcomes them.
+    joined: Option<u8>,
 }
 
 async fn home(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<HomeQuery>) -> Response {
@@ -1671,12 +1681,13 @@ async fn home(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<H
                 _ => String::new(),
             };
             let next = phone_app_next(&app.settings);
+            let joined = q.joined.is_some_and(|j| j > 0);
             page_with(
                 StatusCode::OK,
                 Some(Mark::Ok),
-                "Signed in",
+                if joined { "Welcome" } else { "Signed in" },
                 &format!(
-                    "<p>You're signed in as <b>{}</b>. Services that use Fleetlayer let you straight in.</p>{mine}{next}\
+                    "<p>You're signed in as <b>{}</b>. Services that use Fleetlayer let you straight in.</p>{mine}{welcome}{next}\
                      <div class=\"actions\">{manage}<a class=\"btn\" href=\"/account/passkeys\">Your passkeys</a>{links}<form method=\"post\" action=\"/logout\"><button class=\"btn\">Sign out</button></form>\
                      <form method=\"post\" action=\"/logout/everywhere\"><button class=\"btn btn-quiet-danger\">Sign out everywhere</button>\
                      </form></div><p class=\"hint\">Everywhere: every browser and device signed in as you, and every service \
@@ -1692,7 +1703,8 @@ async fn home(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<H
                             .to_string(),
                         Some(n) => format!("<p>Your {n} machines are yours now: you're the first admin here.</p>"),
                         None => String::new(),
-                    }
+                    },
+                    welcome = if joined { welcome_link() } else { String::new() },
                 ),
             )
         }
@@ -1742,6 +1754,18 @@ fn qr_svg(text: &str) -> String {
         .build();
     let svg = svg.find("<svg").map_or(svg.as_str(), |at| &svg[at..]);
     svg.replacen("<svg", r#"<svg class="qr" role="img" aria-label="The link to open the app, as a QR code""#, 1)
+}
+
+/// The public page that explains Fleetlayer to someone just invited (docs/what-is-fleetlayer.md). Its first tab is the
+/// version for them, shown unless their browser chose the other before.
+const WHAT_IS: &str = "https://fleetlayer.ai/docs/what-is-fleetlayer/";
+
+/// For someone who has just joined: what Fleetlayer is, and what to do next.
+fn welcome_link() -> String {
+    format!(
+        "<p class=\"welcome\">New to Fleetlayer? <a href=\"{WHAT_IS}\">Read what it is</a>, what your agents can do \
+         for you and what stays private.</p>"
+    )
 }
 
 pub(crate) fn esc(s: &str) -> String {

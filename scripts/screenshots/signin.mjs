@@ -1,8 +1,8 @@
 // Screenshots of the sign-in service for VisualCI: `fleetlayer-signin demo` serves its pages for a made-up person and
 // fleet, with a stand-in control plane, on a clock pinned to 1 December 2026, so two runs of the same commit are
-// identical and a changed pixel means changed code. Signing in, an invite, signed in, the person's passkeys, a request
-// waiting for a passkey, a new device asking to approve, and a service the person may not use, in each theme and
-// width.
+// identical and a changed pixel means changed code. Signing in, an invite, signed in, the welcome after an invite,
+// the person's passkeys, a request waiting for a passkey, a new device asking to approve, and a service the person may
+// not use, in each theme and width.
 //
 //   node scripts/screenshots/signin.mjs [base URL] [out dir]
 //
@@ -19,6 +19,7 @@ const screens = [
   ["login", "/login", false],
   ["invite", "/invite?code=demo-invite", false],
   ["home", "/", true],
+  ["welcome", "/?joined=1", true],
   ["passkeys", "/account/passkeys", true],
   ["stepup", "/stepup?tenant=home&approval=ap_registry", true],
   ["device", "/stepup?tenant=home&approval=ap_phone", true],

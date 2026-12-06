@@ -72,6 +72,8 @@ People, invites and teams are managed on the [dashboard](../dashboard.md) (**Peo
 role, **Invite someone** (a link to send, which works once, for a week), making someone an admin, removing them, and
 the teams. The sign-in service keeps only the pages that must be its own: signing in, accepting an invite, confirming a
 request with a passkey, and "no access". Its signed-in page links admins to the dashboard when `dashboard:` is set.
+Someone who has just joined from an invite lands on a welcome that links to
+[What is Fleetlayer?](../what-is-fleetlayer.md), the page written for them, as does the invite page itself.
 
 - Who can manage: the admins (`role: admin`). Anyone the policy gives `admin` on `service:dashboard` sees the people
   and teams, but only admins change them.
