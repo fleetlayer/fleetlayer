@@ -14,7 +14,9 @@ without asking. Commands are in the `fleetlayer` and `fleetlayer-events` skills.
 **Ask so they see it.** The person doesn't read every session's replies, so a question left as a line in a reply is
 a question nobody sees. Ask with `fleetlayer ask` (the `fleetlayer-questions` skill): the question shows on your
 session in their phone, dashboard and desktop apps, you carry on, and their answer arrives as a message. Make the
-question stand on its own: they may see only the question, not the conversation before it.
+question stand on its own: they may see only the question, not the conversation before it. Where the node has no
+questions plugin yet, `fleetlayer ask` says so ("doesn't share a questions tool with this session"): ask with your
+harness's question tool instead.
 
 **Don't stop to wait.** Your harness's own question tool (in Claude Code, its multiple-choice question) also reaches
 their apps, but it stops your session until they answer: no messages, CI results or alerts in the meantime, sometimes
