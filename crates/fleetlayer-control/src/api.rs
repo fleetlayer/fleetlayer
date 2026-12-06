@@ -85,7 +85,7 @@ pub(crate) async fn scope_of(app: &App, headers: &HeaderMap) -> Option<Scope> {
     }
 }
 
-type ApiResult = Result<Json<Value>, (StatusCode, String)>;
+pub(crate) type ApiResult = Result<Json<Value>, (StatusCode, String)>;
 
 /// Who a read of the fleet or events is for (sc-7961).
 #[derive(Debug, Clone, PartialEq)]
@@ -805,9 +805,9 @@ impl<'a> Seer<'a> {
             let admin = self.is_admin(who).await;
             let handle = who.strip_prefix("person:").unwrap_or_default();
             let routed = match self.app.authz.fleet(&self.app.db).await {
-                Ok(f) => {
-                    f.tenant(DEFAULT_TENANT).is_some_and(|t| route.decided_by(admin, |o| crate::stepup::owns(t, handle, o)))
-                }
+                Ok(f) => f
+                    .tenant(DEFAULT_TENANT)
+                    .is_some_and(|t| route.decided_by(admin, |o| crate::stepup::owns(t, handle, o))),
                 Err(_) => false,
             };
             return routed
@@ -1866,7 +1866,8 @@ pub async fn delete_window(
     headers: HeaderMap,
     axum::extract::Path(role): axum::extract::Path<String>,
 ) -> ApiResult {
-    let Approver { by, .. } = approver(&app, &headers, "closing a window", &format!("window:{role}"), &Default::default()).await?;
+    let Approver { by, .. } =
+        approver(&app, &headers, "closing a window", &format!("window:{role}"), &Default::default()).await?;
     let closed = crate::windows::deactivate(&app, DEFAULT_TENANT, &role, &by).await.map_err(internal)?;
     Ok(Json(json!({"role": role, "closed": closed})))
 }
@@ -2855,76 +2856,6 @@ pub async fn post_clear_input(
     speak_for_page(&app, &headers, &tenant, &who, i.page.as_deref()).await?;
     let done = crate::route::clear_input_as_person(&app, &tenant, &who, &i.to).await.map_err(rpc_status)?;
     Ok(Json(serde_json::to_value(done).unwrap_or_default()))
-}
-
-#[derive(Debug, serde::Deserialize)]
-pub struct PostSendAnyway {
-    /// `<tab>@<node>`.
-    to: String,
-    #[serde(rename = "messageId")]
-    message_id: String,
-}
-
-/// `POST /v1/sessions/send-anyway` `{to, messageId}`: the person sends a message of theirs that a say typed into the
-/// session's input box and didn't submit (`left`) as it stands there: the node presses Enter, so whatever the box holds
-/// goes, their message and anything typed beside it. From their own device, or a delegate token naming them in
-/// `Fleetlayer-Person` (the web chat); checked as their `attach` on the session, rate-limited and audited as them.
-/// `{done}`: `sent` (with `with`, the other messages of theirs that were in the box with it: sent too) or `gone` (the
-/// box was empty: it was sent or cleared there). 409 with `reason` `prompt` or `menu` while one shows (Enter would
-/// answer it); 409 `nothing` when no say of it is left in that box (it never was, or the node restarted); 409
-/// `delivered` when it went in already, `in_flight` while a try is on its way.
-pub async fn post_send_anyway(
-    State(app): State<Arc<App>>,
-    headers: HeaderMap,
-    Json(w): Json<PostSendAnyway>,
-) -> ApiResult {
-    let (tenant, who, person) = acting_person(&app, &headers, "sends a held message anyway", &w.to).await?;
-    speak_for_page(&app, &headers, &tenant, &who, None).await?;
-    if !crate::sends::valid_id(&w.message_id) {
-        return Err((StatusCode::BAD_REQUEST, "messageId is 8 to 64 letters, digits, - or _".into()));
-    }
-    let conflict = |error: &str, message: &str| {
-        Err((StatusCode::CONFLICT, json!({"error": error, "message": message}).to_string()))
-    };
-    let known = crate::sends::state(&app.db, &tenant, &person, &w.message_id).await.map_err(internal)?;
-    match known.as_ref().map(|(target, state)| (target.as_str(), state.as_str())) {
-        Some((target, _)) if target != w.to => {
-            return Err((StatusCode::BAD_REQUEST, "this messageId was for another session".into()));
-        }
-        Some((_, "sent")) => return conflict("delivered", "it was delivered already"),
-        Some((_, "sending" | "sending_left")) => {
-            return conflict("in_flight", "a try of it is on its way: wait for its answer");
-        }
-        _ => {}
-    }
-    // In a task of its own, so a phone that hangs up still has the outcome recorded.
-    let app2 = app.clone();
-    let task = tokio::spawn(async move {
-        let node_id = format!("{person}/{}", w.message_id);
-        let acted = crate::route::send_left_as_person(&app2, &tenant, &who, &w.to, &node_id).await?;
-        let internal = |e: anyhow::Error| fleetlayer_protocol::rpc::RpcError::internal(e.to_string());
-        let mine = std::iter::once(w.message_id.clone()).chain(acted.with.iter().cloned());
-        match acted.done.as_str() {
-            "sent" => {
-                for id in mine.filter(|id| crate::sends::valid_id(id)) {
-                    crate::sends::mark(&app2.db, &tenant, &person, &id, &w.to, "left").await.map_err(internal)?;
-                    crate::sends::sent_from_box(&app2.db, &tenant, &person, &id).await.map_err(internal)?;
-                }
-            }
-            "gone" => {
-                for id in mine.filter(|id| crate::sends::valid_id(id)) {
-                    crate::sends::mark(&app2.db, &tenant, &person, &id, &w.to, "gone").await.map_err(internal)?;
-                }
-            }
-            _ => {}
-        }
-        Ok::<_, fleetlayer_protocol::rpc::RpcError>(acted)
-    });
-    let acted = task.await.map_err(|e| internal(e.into()))?.map_err(rpc_status)?;
-    if acted.done == "nothing" {
-        return conflict("nothing", "nothing of this message is waiting in that input line");
-    }
-    Ok(Json(json!({"done": acted.done, "with": acted.with})))
 }
 
 #[derive(Debug, serde::Deserialize)]

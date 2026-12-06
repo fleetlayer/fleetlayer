@@ -60,6 +60,7 @@ mod route;
 mod secret_asks;
 mod secret_put;
 mod security;
+mod send_anyway;
 mod sends;
 mod sensitive;
 mod settings;
@@ -2798,7 +2799,7 @@ async fn serve(
         .route("/v1/sessions/send-now", axum::routing::post(api::post_send_now))
         .route("/v1/sessions/withdraw", axum::routing::post(api::post_withdraw))
         .route("/v1/sessions/clear-input", axum::routing::post(api::post_clear_input))
-        .route("/v1/sessions/send-anyway", axum::routing::post(api::post_send_anyway))
+        .route("/v1/sessions/send-anyway", axum::routing::post(send_anyway::post_send_anyway))
         .route("/v1/sessions/resume", axum::routing::post(api::post_resume))
         .route("/v1/sessions/start", get(new_session::get).post(new_session::post))
         .route("/v1/sessions/answer", axum::routing::post(devices::post_answer))
