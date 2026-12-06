@@ -194,14 +194,52 @@ pub async fn check_pq_key(db: &Db, tenant: &str, name: &str, key: &str) -> anyho
     }
 }
 
-/// Record a node's sign key (Ed25519, base64url) the first time; afterwards, only the same key is accepted.
+/// Record a node's sign key (Ed25519, base64url) the first time; afterwards, only the same key is accepted. Links pin
+/// through [`check_sign_key_for`], with their token.
+#[cfg(test)]
 pub async fn check_sign_key(db: &Db, tenant: &str, name: &str, key: &str) -> anyhow::Result<Result<(), String>> {
-    let done = sqlx::query("UPDATE nodes SET sign_key = ? WHERE tenant = ? AND name = ? AND sign_key IS NULL")
-        .bind(key)
-        .bind(tenant)
-        .bind(name)
-        .execute(db)
-        .await?;
+    check_sign_key_for(db, tenant, name, key, None).await
+}
+
+/// [`check_sign_key`], pinning a first key only while one of `tokens` (hashes: the link's) is still the node's, in
+/// the same statement (sc-10329): a join that drops the pin between a link's token check and its pin must not let a
+/// link of the old token pin a key of its own.
+pub async fn check_sign_key_for(
+    db: &Db,
+    tenant: &str,
+    name: &str,
+    key: &str,
+    tokens: Option<&[String]>,
+) -> anyhow::Result<Result<(), String>> {
+    let done = match tokens {
+        None => {
+            sqlx::query("UPDATE nodes SET sign_key = ? WHERE tenant = ? AND name = ? AND sign_key IS NULL")
+                .bind(key)
+                .bind(tenant)
+                .bind(name)
+                .execute(db)
+                .await?
+        }
+        // No token of its own: it pins nothing.
+        Some([]) => sqlx::sqlite::SqliteQueryResult::default(),
+        // A link counts as at most two tokens: the one it linked with, and the newest a rotation sent over it.
+        Some(t) => {
+            let (a, b) = (&t[0], t.get(1).unwrap_or(&t[0]));
+            sqlx::query(
+                "UPDATE nodes SET sign_key = ? WHERE tenant = ? AND name = ? AND sign_key IS NULL
+                   AND (token_hash IN (?, ?) OR pending_token_hash IN (?, ?))",
+            )
+            .bind(key)
+            .bind(tenant)
+            .bind(name)
+            .bind(a)
+            .bind(b)
+            .bind(a)
+            .bind(b)
+            .execute(db)
+            .await?
+        }
+    };
     if done.rows_affected() == 1 || node_sign_key(db, tenant, name).await?.as_deref() == Some(key) {
         // Its history, for `audit verify` (kept again each time, in case the first try stopped half-way).
         let kid = crate::node_statements::kid(key).map_err(|e| anyhow::anyhow!(e))?;
@@ -216,8 +254,9 @@ pub async fn check_sign_key(db: &Db, tenant: &str, name: &str, key: &str) -> any
         return Ok(Ok(()));
     }
     Ok(Err(format!(
-        "node {name} presented a different sign key than the one it had; if it was rebuilt, enrol it again with \
-         fleetlayer-control node add {name}"
+        "node {name} presented a different sign key than the one it had; if it was rebuilt or restored, let it join \
+         again (a join token from fleetlayer-control node join-token {name}, or the machines plugin's resume) or \
+         enrol it again with fleetlayer-control node add {name}"
     )))
 }
 

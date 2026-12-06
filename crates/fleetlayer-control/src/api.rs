@@ -460,6 +460,11 @@ pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Res
             let agreed = contracts.get(&(tenant.to_string(), n.name.clone())).cloned();
             let mut v = serde_json::to_value(n).unwrap_or_default();
             v["online"] = json!(linked);
+            // Why its latest hello was refused, until one is welcomed (sc-10329): a node refused for its keys can't
+            // link whatever build it runs, which a deploy's health check tells apart from a build that breaks linking.
+            if let Some((reason, at)) = app.links.link_refused(tenant, v["name"].as_str().unwrap_or_default()) {
+                v["linkRefused"] = json!({"reason": reason, "at": at});
+            }
             // What its link settled on (docs/compatibility.md): a feature's buttons show only where it's agreed.
             if let Some(a) = agreed {
                 v["link"] = json!(a);

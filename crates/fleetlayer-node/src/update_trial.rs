@@ -4,6 +4,10 @@
 //!
 //! - **Healthy** means still running at the end of [`TRIAL`], linked to the control plane (welcomed) within it when the
 //!   node has one, having run every plugin that ran on the build before (sc-10229). Then `.trial` is removed.
+//! - **Can't judge yet**: not linked by then because the control plane refuses the node's keys (sc-10329): no build
+//!   would link, so the trial waits until the refusal clears (a join token or `node add`) and starts again. Only while
+//!   the node presents the keys it had on the build before (recorded in `.trial`): a build that changed them is not
+//!   healthy.
 //! - **Not healthy**: not linked by then, a plugin that ran before never running on it, or started more than [`MAX_STARTS`]
 //!   times on trial (a build that crashes, even at start before it reads node.yaml: counted first thing in
 //!   `fleetlayer-node run`). The node activates the build it replaced again (kept under `versions/`), holds the failed
@@ -41,6 +45,10 @@ pub struct Trial {
     /// The plugins that were running on the build before: each must be running at the trial's end.
     #[serde(default)]
     pub plugins: Vec<String>,
+    /// The public keys the node presented on the build before (its age, post-quantum and sign keys): a key refusal
+    /// during the trial is the build's fault when the keys changed (sc-10329). Empty in a trial from an older node.
+    #[serde(default)]
+    pub keys: Vec<String>,
 }
 
 /// A build rolled back, never to be installed again.
@@ -85,8 +93,25 @@ fn write(lib: &Path, t: &Trial) -> std::io::Result<()> {
 }
 
 /// Put `tag` on trial, replacing `previous`: before the node restarts into it. `plugins`: the ones running now.
-pub fn begin(lib: &Path, tag: &str, previous: &str, plugins: Vec<String>) -> std::io::Result<()> {
-    write(lib, &Trial { tag: tag.into(), previous: previous.into(), starts: 0, plugins })
+pub fn begin(lib: &Path, tag: &str, previous: &str, plugins: Vec<String>, keys: Vec<String>) -> std::io::Result<()> {
+    write(lib, &Trial { tag: tag.into(), previous: previous.into(), starts: 0, plugins, keys })
+}
+
+/// The public keys `node` presents at its hello: its age key, its post-quantum key, and its sign key when it has one.
+pub fn node_keys(node: &Node) -> Vec<String> {
+    let mut keys = vec![node.public_key.clone(), node.pq_public_key.clone()];
+    keys.extend(node.audit.sign_key());
+    keys
+}
+
+/// Why a trial whose node is refused for its keys fails, or None while it can't judge (sc-10329): the control plane
+/// refusing the keys the node had before isn't the build's doing, but a build that presents other keys (a changed
+/// path, a key it couldn't read and made anew) broke them. A trial with no keys recorded (an older node began it)
+/// can't tell, so it waits.
+fn keys_changed(before: &[String], now: &[String]) -> Option<String> {
+    (!before.is_empty() && before != now).then(|| {
+        "it presents other keys than the build before it, and the control plane refuses them".to_string()
+    })
 }
 
 /// How often the trial looks at the link and the plugins.
@@ -232,33 +257,54 @@ pub fn at_start(lib: &Path, bin: &Path) -> bool {
 pub async fn watch(node: Arc<Node>, lib: PathBuf) {
     let Some(t) = current(&lib) else { return };
     tracing::info!(version = %t.tag, "this build is on trial for {} minutes", TRIAL.as_secs() / 60);
-    // The whole trial, even once linked: a crash meanwhile restarts the node, and `at_start` counts those.
-    let end = tokio::time::Instant::now() + TRIAL;
-    let mut linked = false;
     let mut seen = std::collections::BTreeSet::new();
     let mut broken = std::collections::BTreeSet::new();
-    loop {
-        linked = linked || (node.link.welcomed().await.is_some() && node.link.peer().await.is_some());
-        broken.clear();
-        for p in &node.plugins {
-            match p.status().await.state {
-                crate::plugins::State::Running { .. } => {
-                    seen.insert(p.name().to_string());
+    let outcome: Result<bool, String> = loop {
+        // The whole trial, even once linked: a crash meanwhile restarts the node, and `at_start` counts those.
+        let end = tokio::time::Instant::now() + TRIAL;
+        let mut linked = false;
+        seen.clear();
+        loop {
+            linked = linked || (node.link.welcomed().await.is_some() && node.link.peer().await.is_some());
+            broken.clear();
+            for p in &node.plugins {
+                match p.status().await.state {
+                    crate::plugins::State::Running { .. } => {
+                        seen.insert(p.name().to_string());
+                    }
+                    crate::plugins::State::Broken { .. } => {
+                        broken.insert(p.name().to_string());
+                    }
+                    _ => {}
                 }
-                crate::plugins::State::Broken { .. } => {
-                    broken.insert(p.name().to_string());
-                }
-                _ => {}
             }
+            if tokio::time::Instant::now() >= end {
+                break;
+            }
+            tokio::time::sleep(LOOK_EVERY.min(end - tokio::time::Instant::now())).await;
         }
-        if tokio::time::Instant::now() >= end {
-            break;
+        // Unlinked because the control plane refuses this node's keys (sc-10329): no build would link, so the trial
+        // can't judge this one. It stays on trial until the refusal clears (a join or `node add`), then has a whole
+        // trial of its own.
+        if !(node.has_control && !linked && node.link.key_refused()) {
+            break Ok(linked);
         }
-        tokio::time::sleep(LOOK_EVERY.min(end - tokio::time::Instant::now())).await;
-    }
+        if let Some(why) = keys_changed(&t.keys, &node_keys(&node)) {
+            break Err(why);
+        }
+        tracing::warn!(
+            version = %t.tag,
+            "the control plane refuses this node's keys, so this build's trial waits until it's let in again"
+        );
+        while node.link.key_refused() {
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
+    };
     let minutes = TRIAL.as_secs() / 60;
     let failed = failed_plugins(&t.plugins, &seen, &broken);
-    let why = if node.has_control && !linked {
+    let why = if let Err(why) = &outcome {
+        Some(why.clone())
+    } else if node.has_control && outcome == Ok(false) {
         Some(format!("it didn't link to the control plane within {minutes} minutes"))
     } else {
         (!failed.is_empty()).then(|| {
@@ -284,6 +330,22 @@ pub async fn watch(node: Arc<Node>, lib: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A trial refused for the node's keys waits while the node presents the keys it had before, and fails when the
+    /// build changed them; a trial from an older node, with none recorded, waits (sc-10329).
+    #[test]
+    fn a_key_refusal_fails_the_trial_only_when_the_build_changed_the_keys() {
+        let before = vec!["age1a".to_string(), "age1pq1a".to_string(), "sign-a".to_string()];
+        assert_eq!(keys_changed(&before, &before.clone()), None, "the same keys: can't judge, it waits");
+        let fresh = vec!["age1a".to_string(), "age1pq1a".to_string(), "sign-b".to_string()];
+        assert!(keys_changed(&before, &fresh).unwrap().contains("other keys"), "a new sign key: rolled back");
+        let lost = vec!["age1a".to_string(), "age1pq1a".to_string()];
+        assert!(keys_changed(&before, &lost).is_some(), "a sign key it couldn't load: rolled back");
+        assert_eq!(keys_changed(&[], &fresh), None, "nothing recorded: it waits");
+        // A trial file from before keys were recorded still reads.
+        let t: Trial = serde_json::from_str(r#"{"tag":"b","previous":"a","starts":0}"#).unwrap();
+        assert!(t.keys.is_empty());
+    }
 
     fn release(lib: &Path, tag: &str) -> PathBuf {
         let dir = lib.join("versions").join(tag);
@@ -318,7 +380,7 @@ mod tests {
         crate::update::activate(&lib, &old, "main-aaaaaaaaaaaa", &bin).unwrap();
         let new = release(&lib, "main-bbbbbbbbbbbb");
         crate::update::activate(&lib, &new, "main-bbbbbbbbbbbb", &bin).unwrap();
-        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa", vec![]).unwrap();
+        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa", vec![], vec![]).unwrap();
         for _ in 0..MAX_STARTS {
             assert!(!at_start(&lib, &bin));
         }
@@ -350,7 +412,7 @@ mod tests {
         let new = release(&lib, "main-bbbbbbbbbbbb");
         build(&new, "main-bbbbbbbbbbbb", 41);
         crate::update::activate(&lib, &new, "main-bbbbbbbbbbbb", &bin).unwrap();
-        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa", vec![]).unwrap();
+        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa", vec![], vec![]).unwrap();
         for _ in 0..=MAX_STARTS {
             assert!(!at_start(&lib, &bin));
         }
@@ -358,7 +420,7 @@ mod tests {
         assert!(is_held(&lib, "main-bbbbbbbbbbbb") && read(&lib).is_none());
         // The same newest migration on both: back it goes.
         build(&lib.join("versions/main-bbbbbbbbbbbb"), "main-bbbbbbbbbbbb", 40);
-        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa", vec![]).unwrap();
+        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa", vec![], vec![]).unwrap();
         for _ in 0..MAX_STARTS {
             assert!(!at_start(&lib, &bin));
         }
@@ -372,7 +434,7 @@ mod tests {
         let lib = home.path().join("lib");
         std::fs::create_dir_all(&lib).unwrap();
         std::fs::write(lib.join("VERSION"), "main-bbbbbbbbbbbb\n").unwrap();
-        begin(&lib, "main-bbbbbbbbbbbb", "v0.1.0", vec![]).unwrap();
+        begin(&lib, "main-bbbbbbbbbbbb", "v0.1.0", vec![], vec![]).unwrap();
         let t = read(&lib).unwrap();
         assert!(roll_back(&lib, &home.path().join("bin"), &t, "x").is_err());
         assert!(is_held(&lib, "main-bbbbbbbbbbbb") && read(&lib).is_none());
@@ -406,7 +468,7 @@ mod tests {
         let lib = home.path().join("lib");
         std::fs::create_dir_all(&lib).unwrap();
         std::fs::write(lib.join("VERSION"), "v0.9.0\n").unwrap();
-        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa", vec![]).unwrap();
+        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa", vec![], vec![]).unwrap();
         assert!(!at_start(&lib, &home.path().join("bin")) && read(&lib).is_none());
     }
 }

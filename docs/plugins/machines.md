@@ -288,13 +288,15 @@ reason in `show` (`pause-force` goes ahead regardless; the policy asks for it un
 stops the node, takes its keys and token off the box, trims the disk, suspends the node at the
 control plane (its token stops working, its key stays), powers off, snapshots, and deletes the server.
 
-**Resume** makes a server from that snapshot in the same location, puts the node's keys back, gets a join token citing
+**Resume** makes a server from that snapshot in the same location, puts the node's keys back (its classical,
+post-quantum and sign keys: all three are taken off the box before its snapshot), gets a join token citing
 the call you allowed, runs your setup scripts again, opens the node to sessions again (it was drained before its pause), and deletes the old
 snapshot once the machine is ready.
 
 **A fresh key at each resume.** With `pause: { keep_key: false }` in a profile (and after a pause that skipped the box,
-below), the resume gives the node a new key pair, both the classical and the post-quantum one, and the control plane
-pins the new ones at its join. With `keep_key: false`, the provisioner keeps no copy of the
+below), the resume gives the node new keys (classical, post-quantum and sign), and the control plane pins the new ones at its
+join. A new sign key is a new workload identity too: where a secrets source pins it (OpenBao through Fleetlayer's
+sign-in), confirm the node's identity again after such a resume. With `keep_key: false`, the provisioner keeps no copy of the
 node's keys while the machine is paused (they're wiped off the box before its snapshot and deleted on the
 provisioner). The node keeps its name, team and sharing, but a join with a new key resets its enrolment, as any
 does: what was bound to the old key (sealed-secret pins, a confirmation of its key) starts again. Use it for boxes

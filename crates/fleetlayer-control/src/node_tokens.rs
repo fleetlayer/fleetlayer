@@ -371,9 +371,12 @@ pub async fn redeem_proven(
     // A join with a new key brings a new post-quantum key too (sc-9362): the pin is dropped, and the node's next link
     // pins the one it presents. A join with the same key (a machine resumed with its kept keys) keeps its pin. SET
     // reads the row as it was, so `public_key` here is the key before this join.
+    // Its sign key's pin is dropped by every join (sc-10329): a join token is the admin's word to enrol the machine
+    // again, as `node add` is, and anyone holding one could already join with a key of its own and drop every pin.
+    // Its next link pins the sign key it presents; the old one stays in `node_sign_keys` for `audit verify`.
     let replaced = sqlx::query(
         "UPDATE nodes SET token_hash = ?, public_key = ?, enrolment = COALESCE(?, enrolment), pending_token_hash = NULL,
-           pq_public_key = CASE WHEN public_key = ? THEN pq_public_key ELSE NULL END
+           pq_public_key = CASE WHEN public_key = ? THEN pq_public_key ELSE NULL END, sign_key = NULL
          WHERE tenant = ? AND name = ?",
     )
     .bind(hash(&token))
@@ -826,9 +829,12 @@ pub async fn post_join(
             (StatusCode::CONFLICT, axum::Json(l::JoinChallenge { challenge: c })).into_response()
         }
         Ok(Redeemed::Joined(j)) => {
+            // Its old links close first, rather than at their next ping: the join dropped its sign key's pin, and a
+            // link of the old token mustn't pin one meanwhile (sc-10329).
+            app.links.kick(&j.tenant, &j.node);
             let summary = format!(
-                "{} joined with a join token made by {}, from {source}: its old token stopped working, and its key is \
-                 pinned",
+                "{} joined with a join token made by {}, from {source}: its old token stopped working, its key is \
+                 pinned, and its next link pins its sign key",
                 j.node, j.made_by
             );
             announce(&app, &j.tenant, "node.joined", &j.node, summary).await;
@@ -1055,6 +1061,27 @@ mod tests {
         assert_eq!(key_of(db, "build").await.as_deref(), Some(KEY), "its key is pinned in the same call");
         assert_ne!(enrolment(db, "default", "build").await.unwrap().unwrap(), before, "a join is a new enrolment");
         assert!(redeem(db, &join, KEY, "1.2.3.4").await.unwrap().is_none(), "once only");
+        // A machine that comes back with a new sign key (sc-10329): refused until a join token, which re-pins it.
+        use fleetlayer_secrets::workload::NodeKey;
+        let (a, b) = (NodeKey::from_seed([1; 32]).public(), NodeKey::from_seed([2; 32]).public());
+        assert_eq!(db::check_sign_key(db, "default", "build", &a).await.unwrap(), Ok(()));
+        let e = db::check_sign_key(db, "default", "build", &b).await.unwrap().unwrap_err();
+        assert!(e.contains("join token"), "the refusal names the way back: {e}");
+        let again = join_token(db, "default", "build", JOIN_MIN_MS, "op").await.unwrap();
+        let joined = redeem(db, &again, KEY, "1.2.3.4").await.unwrap().expect("joined, with the same node key");
+        // A link of the token the join replaced can't pin a key, even past its hello's check (the pin checks the
+        // token in the same statement).
+        let stale = [db::hash(&j.token)];
+        assert!(db::check_sign_key_for(db, "default", "build", &a, Some(&stale)).await.unwrap().is_err());
+        assert_eq!(db::node_sign_key(db, "default", "build").await.unwrap(), None, "nothing pinned");
+        assert!(db::check_sign_key_for(db, "default", "build", &a, Some(&[])).await.unwrap().is_err(), "no token");
+        assert_eq!(db::node_sign_key(db, "default", "build").await.unwrap(), None, "still nothing pinned");
+        let fresh = [db::hash(&joined.token)];
+        assert_eq!(
+            db::check_sign_key_for(db, "default", "build", &b, Some(&fresh)).await.unwrap(),
+            Ok(()),
+            "its new sign key, on a link of its new token"
+        );
         // Expired, and a removed node: refused alike.
         let late = join_token(db, "default", "build", JOIN_MIN_MS, "op").await.unwrap();
         sqlx::query("UPDATE join_tokens SET expires_at = 1").execute(db).await.unwrap();

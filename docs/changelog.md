@@ -94,6 +94,19 @@ Most releases need only the installer or a node's own update. These need more, o
   phone and the dashboard used to fall back to the first one with room, which could be a team's. Now they pick one of
   yours or one nobody owns, and otherwise ask you to choose. The dashboard also marks shared machines in its machine
   menu and, once you choose one, says who else can read and message sessions there, as the phone does.
+- **A machine restored with new keys links again after a join, and a node refused at its hello isn't shown online
+  (sc-10329).** A build box resumed by a script that made fresh keys joined with its join token, but the control plane
+  still held its old sign key and refused every link, so only `node add` let it back. A join now drops the sign key's
+  pin as `node add` does, and the refusal names both ways back. Meanwhile the fleet view showed the box online on its
+  last version, since a link counted as online from the moment it opened, before its hello was checked, and a refused
+  node kept reconnecting: an auto-deployer read that as a build that couldn't link and rolled back two good builds.
+  A node is now online only once its hello is welcomed, and one whose latest hello was refused carries
+  `linkRefused: {reason, at}` in the fleet view. A join also closes the node's open links at once, and a hello only
+  pins keys on a link whose token is still the node's. A hello refused for the node's keys says so
+  (`data.reason: "key"`), and a node whose new build is on trial while its keys are refused no longer rolls the build
+  back: the trial waits until it's let in, then starts again (unless the new build presents other keys than the one
+  before, which the trial records: then the build broke them, and it goes back). The machines plugin also takes the node's sign key off a
+  box before its snapshot and puts it back at the resume, as it does its other keys.
 - **The phone's New Session says which machines are shared (sc-10260).** A team's machine shows as "shared" in the
   machine menu, and once chosen the form says which team can read and message sessions there ("everyone" for the
   organisation's own machines). Your own machines, and one nobody owns, say nothing.

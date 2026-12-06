@@ -1209,26 +1209,32 @@ impl Authority {
                 if !o.ok() {
                     return Err(Fail::stop(format!("placing the node's key: {}", o.why())));
                 }
-                if let Some(pq) = self.unseal(&m.id, "pq").map_err(Fail::stop)? {
-                    let o = tr
-                        .run(
-                            &to,
-                            &boxes::write_file("~/.config/fleetlayer/node-pq-key"),
-                            pq.as_bytes(),
-                            Duration::from_secs(60),
-                        )
-                        .await
-                        .map_err(Fail::again)?;
-                    if !o.ok() {
-                        return Err(Fail::stop(format!("placing the node's post-quantum key: {}", o.why())));
-                    }
-                } else {
-                    // None kept (a new machine, keep_key: false, or a new key after a snapshot that may hold the old
-                    // one): whatever the disk holds goes, so the node makes a new one when it starts (sc-9362).
-                    let o =
-                        tr.run(&to, boxes::FORGET_PQ_KEY, b"", Duration::from_secs(60)).await.map_err(Fail::again)?;
-                    if !o.ok() {
-                        return Err(Fail::stop(format!("removing an old post-quantum key: {}", o.why())));
+                // The keys the node made itself (post-quantum and sign, sc-10329), each put back as kept.
+                for (what, file) in boxes::NODE_MADE_KEYS {
+                    if let Some(text) = self.unseal(&m.id, what).map_err(Fail::stop)? {
+                        let o = tr
+                            .run(
+                                &to,
+                                &boxes::write_file(&format!("~/.config/fleetlayer/{file}")),
+                                text.as_bytes(),
+                                Duration::from_secs(60),
+                            )
+                            .await
+                            .map_err(Fail::again)?;
+                        if !o.ok() {
+                            return Err(Fail::stop(format!("placing the node's {file}: {}", o.why())));
+                        }
+                    } else {
+                        // None kept (a new machine, keep_key: false, or a new key after a snapshot that may hold the
+                        // old one): whatever the disk holds goes, so the node makes a new one when it starts
+                        // (sc-9362), and its join re-pins it.
+                        let o = tr
+                            .run(&to, &boxes::forget_key(file), b"", Duration::from_secs(60))
+                            .await
+                            .map_err(Fail::again)?;
+                        if !o.ok() {
+                            return Err(Fail::stop(format!("removing an old {file}: {}", o.why())));
+                        }
                     }
                 }
                 Ok(Box::new(move |m: &mut Machine| {
@@ -1506,7 +1512,9 @@ impl Authority {
     fn node_key(&self, m: &Machine, same: bool, fresh: bool) -> Result<(String, String), String> {
         use age::secrecy::ExposeSecret;
         if fresh {
-            let _ = std::fs::remove_file(self.sealed_path(&m.id, "pq"));
+            for (what, _) in boxes::NODE_MADE_KEYS {
+                let _ = std::fs::remove_file(self.sealed_path(&m.id, what));
+            }
         }
         if !fresh && let Some(text) = self.unseal(&m.id, "key")? {
             let line = text.lines().find(|l| l.starts_with("AGE-SECRET-KEY-")).unwrap_or_default();
@@ -1559,7 +1567,7 @@ impl Authority {
     }
 
     fn forget_keys(&self, id: &str) {
-        for what in ["key", "pq"] {
+        for what in ["key", "pq", "sign"] {
             let _ = std::fs::remove_file(self.sealed_path(id, what));
         }
     }
@@ -1751,23 +1759,26 @@ impl Authority {
                 if !o.ok() {
                     return Err(Fail::stop(format!("stopping the node: {}", o.why())));
                 }
-                // The post-quantum key the node made on the box is sealed here before it's wiped (the classical one
-                // is kept sealed since the machine was made). Read and wiped in steps of their own, so a retry never
-                // finds it wiped and unsealed.
-                let o = tr.run(&to, boxes::READ_PQ_KEY, b"", Duration::from_secs(60)).await.map_err(Fail::again)?;
-                if !o.ok() {
-                    return Err(Fail::stop(format!("reading the node's post-quantum key: {}", o.why())));
-                }
-                let pq = o.stdout.lines().next().unwrap_or("").trim().to_string();
-                if pq.is_empty() {
-                    // None on the box: an older copy here mustn't be put back at the resume.
-                    let _ = std::fs::remove_file(self.sealed_path(&m.id, "pq"));
-                } else {
-                    use base64::Engine as _;
-                    let text = base64::engine::general_purpose::STANDARD
-                        .decode(&pq)
-                        .map_err(|_| Fail::stop("the post-quantum key came back unreadable"))?;
-                    self.seal_to_disk(&m.id, "pq", &String::from_utf8_lossy(&text)).map_err(Fail::stop)?;
+                // The keys the node made on the box (post-quantum and sign, sc-10329) are sealed here before they're
+                // wiped (the classical one is kept sealed since the machine was made). Read and wiped in steps of
+                // their own, so a retry never finds them wiped and unsealed.
+                for (what, file) in boxes::NODE_MADE_KEYS {
+                    let o =
+                        tr.run(&to, &boxes::read_key(file), b"", Duration::from_secs(60)).await.map_err(Fail::again)?;
+                    if !o.ok() {
+                        return Err(Fail::stop(format!("reading the node's {file}: {}", o.why())));
+                    }
+                    let got = o.stdout.lines().next().unwrap_or("").trim().to_string();
+                    if got.is_empty() {
+                        // None on the box: an older copy here mustn't be put back at the resume.
+                        let _ = std::fs::remove_file(self.sealed_path(&m.id, what));
+                    } else {
+                        use base64::Engine as _;
+                        let text = base64::engine::general_purpose::STANDARD
+                            .decode(&got)
+                            .map_err(|_| Fail::stop(format!("the node's {file} came back unreadable")))?;
+                        self.seal_to_disk(&m.id, what, &String::from_utf8_lossy(&text)).map_err(Fail::stop)?;
+                    }
                 }
                 Ok(next_step("wipe", "node stopped, its keys kept here"))
             }
@@ -1782,7 +1793,7 @@ impl Authority {
                 }
                 if !p.pause.keep_key {
                     // A fresh key at the resume: none kept here either, once the box has none.
-                    for what in ["key", "pq"] {
+                    for what in ["key", "pq", "sign"] {
                         match std::fs::remove_file(self.sealed_path(&m.id, what)) {
                             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                                 return Err(Fail::stop(format!("deleting its kept node key: {e}")));
@@ -1863,7 +1874,7 @@ impl Authority {
                 if m.told.contains_key("keys-in-snapshot") {
                     // The box that blocked its pause is the one to distrust: its keys count as exposed, so none are
                     // kept and the resume makes new ones.
-                    for what in ["key", "pq"] {
+                    for what in ["key", "pq", "sign"] {
                         let _ = std::fs::remove_file(self.sealed_path(&m.id, what));
                     }
                 }

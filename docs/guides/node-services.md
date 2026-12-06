@@ -151,7 +151,10 @@ so in its heartbeat: update the plane, and its nodes follow. Each build the node
 is on trial for ten minutes: if it hasn't linked to its control plane by then, a plugin that ran on the build before
 never ran on it (or is broken at the end), or it crashes three times (even before it reads node.yaml), the node goes back to the build
 before it and says so in its heartbeat. That build is held for a day and tried once more, then held
-for good if it fails again. A node updates only while it's linked and no build is on trial. Going back assumes the
+for good if it fails again. A node the control plane refuses for its keys (rebuilt or restored with new ones, until it
+joins again or is added again) can't link on any build, so its trial waits instead of going back, and starts again
+once it's let in; but a build that presents other keys than the one before it (a key it couldn't read and made anew)
+caused the refusal itself, and goes back. A node updates only while it's linked and no build is on trial. Going back assumes the
 older build can read today's node.yaml: a release that renames a setting says so in its notes
 ([Following main](../releasing.md#following-main)).
 

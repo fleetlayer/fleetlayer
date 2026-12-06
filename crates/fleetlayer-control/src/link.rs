@@ -104,6 +104,12 @@ pub struct Links {
     /// The tokens (hashes) each live link counts as, by connection number: the one it linked with, and the newest
     /// token a rotation sent over it (`node_tokens::send`). The link stays open while either is the node's.
     link_tokens: std::sync::Mutex<HashMap<u64, Vec<String>>>,
+    /// Live links whose hello hasn't been welcomed yet, by connection number: not online (sc-10329: a node whose
+    /// hello was refused for its key kept linking, answering pings, and showed online on its last welcomed version).
+    unwelcomed: std::sync::Mutex<std::collections::HashSet<u64>>,
+    /// Why each node's latest hello was refused, and when (ms), until one is welcomed: the fleet view's `linkRefused`,
+    /// so a deploy's health check can tell a node refused for its keys from a build that can't link (sc-10329).
+    refused: std::sync::Mutex<HashMap<(String, String), (String, i64)>>,
     /// When each node last linked, and the sessions its lists left out since while it catches up (`reconnecting`).
     pub held: crate::reconnecting::Held,
 }
@@ -189,8 +195,25 @@ impl Links {
         live.map_or(0, Vec::len)
     }
 
+    /// The nodes linked now whose hello was welcomed.
     pub async fn online(&self, tenant: &str) -> Vec<String> {
-        self.nodes.lock().await.keys().filter(|(t, _)| t == tenant).map(|(_, n)| n.clone()).collect()
+        let nodes = self.nodes.lock().await;
+        let unwelcomed = self.unwelcomed.lock().unwrap_or_else(|e| e.into_inner());
+        nodes
+            .iter()
+            .filter(|((t, _), c)| t == tenant && !unwelcomed.contains(&c.conn))
+            .map(|((_, n), _)| n.clone())
+            .collect()
+    }
+
+    /// Link `conn`'s hello was welcomed (or it's gone): it counts as online while it's the node's link.
+    fn welcomed(&self, conn: u64) {
+        self.unwelcomed.lock().unwrap_or_else(|e| e.into_inner()).remove(&conn);
+    }
+
+    /// Why `node`'s latest hello was refused and when (ms), unless one was welcomed since.
+    pub fn link_refused(&self, tenant: &str, node: &str) -> Option<(String, i64)> {
+        self.refused.lock().unwrap_or_else(|e| e.into_inner()).get(&(tenant.to_string(), node.to_string())).cloned()
     }
 }
 
@@ -255,7 +278,10 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
             }
         }
     });
-    let handler = Arc::new(FromNode { app: app.clone(), tenant: tenant.clone(), node: name.clone() });
+    app.links.unwelcomed.lock().unwrap_or_else(|e| e.into_inner()).insert(conn);
+    // Before its handler takes requests: its hello checks this token (sc-10329).
+    app.links.set_link_token(conn, token_hash.clone());
+    let handler = Arc::new(FromNode { app: app.clone(), tenant: tenant.clone(), node: name.clone(), conn });
     let (peer, task) = fleetlayer_plugin::connect_frames(in_rx, out_tx, handler);
     // What waits for a node that stopped reading is capped: readings (each replaced by the next) go first, and
     // nothing else is ever dropped (sc-8996).
@@ -275,7 +301,6 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
         live.iter().for_each(|(_, n)| n.notify_one());
         live.push((conn, kicked.clone()));
     }
-    app.links.set_link_token(conn, token_hash.clone());
     // The token may have been withdrawn (a suspension) between its check and the line above, which a kick then
     // missed: check it once more now that a kick reaches this link.
     if !token_still_valid(&app.db, &tenant, &name, &token_hash).await.unwrap_or(false) {
@@ -388,6 +413,7 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
         }
     }
     app.links.link_tokens.lock().unwrap_or_else(|e| e.into_inner()).remove(&conn);
+    app.links.welcomed(conn);
     reader.abort();
     if shutting_down {
         // Let the close frame out, so the node knows to reconnect.
@@ -411,6 +437,101 @@ struct FromNode {
     app: Arc<App>,
     tenant: String,
     node: String,
+    /// Its link's connection number.
+    conn: u64,
+}
+
+impl FromNode {
+    /// A node's hello: its keys checked against their pins, then welcomed.
+    async fn hello(&self, p: Value) -> Result<Value, RpcError> {
+        let (app, tenant) = (&self.app, self.tenant.as_str());
+        // Only a link whose token is still the node's may pin keys: after a join (which drops the sign key's pin) a
+        // link of the old token is closed, and until then it mustn't pin a key of its own (sc-10329). Checked here,
+        // and again in the statement that pins the sign key, so a join in between can't slip past.
+        let tokens = app.links.link_tokens_of(self.conn);
+        let mut current = false;
+        for h in &tokens {
+            if token_still_valid(&app.db, tenant, &self.node, h).await.map_err(RpcError::internal)? {
+                current = true;
+                break;
+            }
+        }
+        if !current {
+            return Err(RpcError::refused("this link's token is no longer the node's: link again with its new token"));
+        }
+        let h: Hello = params(p)?;
+        let (contract, _agreed) = settle_link(&h).map_err(|m| m.rpc_error("control plane", "node"))?;
+        let x = &h.public_key;
+        if !crate::node_tokens::valid_public_key(x) || x.starts_with("age1pq1") {
+            return Err(RpcError::invalid_params("publicKey isn't an age X25519 recipient"));
+        }
+        db::check_key(&app.db, tenant, &self.node, x)
+            .await
+            .map_err(RpcError::internal)?
+            .map_err(RpcError::key_refused)?;
+        let key = &h.pq_public_key;
+        if !key.starts_with("age1pq1") || key.len() > 4096 {
+            return Err(RpcError::invalid_params("pqPublicKey isn't an age post-quantum recipient"));
+        }
+        db::check_pq_key(&app.db, tenant, &self.node, key)
+            .await
+            .map_err(RpcError::internal)?
+            .map_err(RpcError::key_refused)?;
+        if let Some(key) = &h.sign_key {
+            fleetlayer_secrets::workload::public_key(key)
+                .map_err(|_| RpcError::invalid_params("signKey isn't an Ed25519 key in base64url"))?;
+            db::check_sign_key_for(&app.db, tenant, &self.node, key, Some(&tokens))
+                .await
+                .map_err(RpcError::internal)?
+                .map_err(RpcError::key_refused)?;
+        }
+        // A node that seals its own names: recorded for good, and refused while the policy names some of its
+        // sessions and not others, which the plane couldn't hold for it (sc-10086).
+        crate::authz::record_node_sealing(&app.db, tenant, &self.node, h.sealed_names)
+            .await
+            .map_err(RpcError::internal)?;
+        if h.sealed_names {
+            let policy = app.authz.policy(&app.db, tenant).await.map_err(RpcError::internal)?;
+            if let Some(why) = policy.blocks_sealing_on(&self.node) {
+                return Err(RpcError::refused(why));
+            }
+        }
+        db::node_seen(&app.db, tenant, &self.node, &h.machine, &h.user, &h.version, h.commit.as_deref())
+            .await
+            .map_err(RpcError::internal)?;
+        app.links.contracts.lock().await.insert((tenant.to_string(), self.node.clone()), contract.clone());
+        {
+            let mut caps = app.links.capacity.lock().await;
+            let key = (tenant.to_string(), self.node.clone());
+            match h.capacity.clone().filter(|c| !c.is_empty() && c.check().is_ok()) {
+                Some(c) => caps.insert(key, c),
+                None => caps.remove(&key),
+            };
+        }
+        // Bundles owed to or by this node while one side was offline: ask each source that's online to seal
+        // a fresh copy for each target that's online.
+        let (app2, tenant2, me) = (app.clone(), tenant.to_string(), self.node.clone());
+        let watched = h.windows.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            send_owed(&app2, &tenant2, &me).await;
+            // Windows it's in or watches: open ones, and closed ones it hasn't confirmed.
+            if let Err(e) = crate::windows::on_link(&app2, &tenant2, &me, &watched).await {
+                tracing::warn!(node = me, "telling a node about role windows: {e}");
+            }
+            // The fleet's instructions, again: it may have been opted out, or its files edited, meanwhile.
+            crate::instructions::push_to(&app2, &tenant2, &me).await;
+        });
+        app.links.welcomed(self.conn);
+        app.links.fleet_touched();
+        answer(&Welcome {
+            node: self.node.clone(),
+            sealed_names: crate::route::names_sealed(),
+            plane_version: Some(fleetlayer_protocol::build::VERSION.to_string()),
+            plane_commit: fleetlayer_protocol::build::commit().map(str::to_string),
+            contract: Some(contract),
+        })
+    }
 }
 
 impl FromNode {
@@ -834,76 +955,25 @@ impl Handler for FromNode {
         match method {
             ext::method::PING => Ok(json!({})),
             l::method::HELLO => {
-                let h: Hello = params(p)?;
-                let (contract, _agreed) = settle_link(&h).map_err(|m| m.rpc_error("control plane", "node"))?;
-                let x = &h.public_key;
-                if !crate::node_tokens::valid_public_key(x) || x.starts_with("age1pq1") {
-                    return Err(RpcError::invalid_params("publicKey isn't an age X25519 recipient"));
-                }
-                db::check_key(&app.db, tenant, &self.node, x)
-                    .await
-                    .map_err(RpcError::internal)?
-                    .map_err(RpcError::refused)?;
-                let key = &h.pq_public_key;
-                if !key.starts_with("age1pq1") || key.len() > 4096 {
-                    return Err(RpcError::invalid_params("pqPublicKey isn't an age post-quantum recipient"));
-                }
-                db::check_pq_key(&app.db, tenant, &self.node, key)
-                    .await
-                    .map_err(RpcError::internal)?
-                    .map_err(RpcError::refused)?;
-                if let Some(key) = &h.sign_key {
-                    fleetlayer_secrets::workload::public_key(key)
-                        .map_err(|_| RpcError::invalid_params("signKey isn't an Ed25519 key in base64url"))?;
-                    db::check_sign_key(&app.db, tenant, &self.node, key)
-                        .await
-                        .map_err(RpcError::internal)?
-                        .map_err(RpcError::refused)?;
-                }
-                // A node that seals its own names: recorded for good, and refused while the policy names some of its
-                // sessions and not others, which the plane couldn't hold for it (sc-10086).
-                crate::authz::record_node_sealing(&app.db, tenant, &self.node, h.sealed_names)
-                    .await
-                    .map_err(RpcError::internal)?;
-                if h.sealed_names {
-                    let policy = app.authz.policy(&app.db, tenant).await.map_err(RpcError::internal)?;
-                    if let Some(why) = policy.blocks_sealing_on(&self.node) {
-                        return Err(RpcError::refused(why));
+                let r = self.hello(p).await;
+                let key = (tenant.to_string(), self.node.clone());
+                let current = app.links.peer_conn(tenant, &self.node).await.is_some_and(|(_, c)| c == self.conn);
+                if let Err(e) = &r {
+                    // Not online until a hello on it is welcomed again.
+                    app.links.unwelcomed.lock().unwrap_or_else(|e| e.into_inner()).insert(self.conn);
+                    app.links.fleet_touched();
+                    if current {
+                        let reason = if e.code == fleetlayer_protocol::rpc::code::INTERNAL_ERROR {
+                            "the control plane couldn't check its hello".to_string()
+                        } else {
+                            e.message.clone()
+                        };
+                        app.links.refused.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (reason, crate::db::now_ms()));
                     }
+                } else {
+                    app.links.refused.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
                 }
-                db::node_seen(&app.db, tenant, &self.node, &h.machine, &h.user, &h.version, h.commit.as_deref())
-                    .await
-                    .map_err(RpcError::internal)?;
-                app.links.contracts.lock().await.insert((tenant.to_string(), self.node.clone()), contract.clone());
-                {
-                    let mut caps = app.links.capacity.lock().await;
-                    let key = (tenant.to_string(), self.node.clone());
-                    match h.capacity.clone().filter(|c| !c.is_empty() && c.check().is_ok()) {
-                        Some(c) => caps.insert(key, c),
-                        None => caps.remove(&key),
-                    };
-                }
-                // Bundles owed to or by this node while one side was offline: ask each source that's online to seal
-                // a fresh copy for each target that's online.
-                let (app2, tenant2, me) = (app.clone(), tenant.to_string(), self.node.clone());
-                let watched = h.windows.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    send_owed(&app2, &tenant2, &me).await;
-                    // Windows it's in or watches: open ones, and closed ones it hasn't confirmed.
-                    if let Err(e) = crate::windows::on_link(&app2, &tenant2, &me, &watched).await {
-                        tracing::warn!(node = me, "telling a node about role windows: {e}");
-                    }
-                    // The fleet's instructions, again: it may have been opted out, or its files edited, meanwhile.
-                    crate::instructions::push_to(&app2, &tenant2, &me).await;
-                });
-                answer(&Welcome {
-                    node: self.node.clone(),
-                    sealed_names: crate::route::names_sealed(),
-                    plane_version: Some(fleetlayer_protocol::build::VERSION.to_string()),
-                    plane_commit: fleetlayer_protocol::build::commit().map(str::to_string),
-                    contract: Some(contract),
-                })
+                r
             }
             l::method::INSTRUCTIONS_SHOW => {
                 crate::proposals::show(&app.db, tenant, &self.node).await.map_err(RpcError::internal)
@@ -1883,3 +1953,7 @@ mod act_tests {
         assert!(!carries(l::method::SESSION_ANSWER, &A::Close { discard_draft: false }));
     }
 }
+
+#[cfg(test)]
+#[path = "link_hello_tests.rs"]
+mod hello_tests;

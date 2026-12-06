@@ -705,6 +705,9 @@ enrolled with its token) are removed with it, however it goes. With it:
   session's parent and the other end of a handoff only when they may read those too, and on each session their `mark: {unread, muted}`.
   A session they read on a node they may not (shared with them) carries `sharedBy` (the sharer's handle), and its node
   is listed as `{name, shared: true}` with nothing else about it.
+  A node is `online` only while a link of its own is open and its hello was welcomed. One whose latest hello was
+  refused (a key that doesn't match its pin, say) carries `linkRefused: {reason, at}` until one is welcomed, so a
+  deploy's health check can tell a node that can't link whatever it runs from a build that broke linking (sc-10329).
   The answer carries an `etag` naming what it shows (the same while nothing in it changed; a node's `lastSeenAt`
   doesn't count). `?unless=<etag>&wait=<seconds>` (at most 60) holds the request until the person's fleet differs
   from the one that etag named and answers with the new one, or with `{unchanged: true, etag}` when the wait ends:
@@ -1876,6 +1879,9 @@ Not part of the plugin protocol, summarised here for context; [link.md](link.md)
   the bearer of `POST /v1/nodes/join` (`JoinRequest`: its public key) to the link's own host (`https://` for
   `wss://`; `http://` only to a host that resolves to private addresses, never redirected). The answer
   (`JoinAnswer`) is its node's token, which it writes over the join token, and the key is pinned in the same call.
+  A join is the admin's word to enrol the machine again: its sign key's pin is dropped, and its post-quantum key's
+  too when the key is new, so the next link pins the ones it presents (sc-10329; a machine restored or rebuilt with
+  new keys links after a join token as after `node add`). The old sign key stays known for `audit verify`.
   Every refusal is the same 401. A join token a provisioner minted is bound to the key it placed on the machine, and a
   provisioned machine joining again presents the key already pinned for it: either way the control plane answers 409
   with a `JoinChallenge` (a nonce sealed to that key, armored age, the same one for five minutes), and the node posts

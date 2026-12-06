@@ -163,6 +163,36 @@ impl RpcError {
     pub fn refused(message: impl Into<String>) -> RpcError {
         RpcError::new(code::REFUSED, message)
     }
+
+    /// A link's hello refused because a key it presented doesn't match the one the control plane pinned for the node
+    /// (sc-10329): `data: {reason: "key"}`, so the node can tell it from a refusal its build caused.
+    pub fn key_refused(message: impl Into<String>) -> RpcError {
+        RpcError { data: Some(serde_json::json!({"reason": KEY_REASON})), ..RpcError::refused(message) }
+    }
+
+    /// Whether this is a [`RpcError::key_refused`].
+    pub fn is_key_refusal(&self) -> bool {
+        self.code == code::REFUSED && self.data.as_ref().and_then(|d| d.get("reason")).and_then(|r| r.as_str()) == Some(KEY_REASON)
+    }
+}
+
+/// `data.reason` of a hello refused for a key that doesn't match its pin.
+pub const KEY_REASON: &str = "key";
+
+#[cfg(test)]
+mod key_refusal_tests {
+    use super::*;
+
+    /// Only a hello refused for its keys is a key refusal: a plain refusal (the same code) isn't, so a node can't take
+    /// a build that can't speak its plane's protocol for a key problem (sc-10329).
+    #[test]
+    fn a_key_refusal_is_told_apart_from_other_refusals() {
+        assert!(RpcError::key_refused("node x presented a different sign key").is_key_refusal());
+        assert!(!RpcError::refused("node x presented a different sign key").is_key_refusal());
+        let round: RpcError =
+            serde_json::from_value(serde_json::to_value(RpcError::key_refused("k")).unwrap()).unwrap();
+        assert!(round.is_key_refusal(), "it survives the wire");
+    }
 }
 
 #[cfg(test)]

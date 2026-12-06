@@ -3671,3 +3671,15 @@ docs. Rough edges still open are stories on the Fleetlayer board.
   so pick the newest per admin before trusting any (sc-9683, found in review).
 - **Where it lives:** `crates/fleetlayer-node/src/seal_devices.rs`, `fleetlayer_plane::root::check_pin`,
   `docs/plugins/summaries.md` (Sealed summaries), `docs/plane-root.md`.
+## A machine restored from a snapshot can't link: every key the control plane pins must come back, or the machine must join again
+
+- **What it is:** a rented box resumed from a snapshot by its own scripts, which wiped and remade the node's keys, joined
+  with a fresh join token but was refused at every link ("presented a different sign key"). The control plane pins three
+  keys per node (age, post-quantum, sign); the join re-pinned two. Meanwhile the fleet view showed the box online on an
+  old version, and an auto-deployer that read "not linked on the new build" rolled back two good builds.
+- **How it was solved (sc-10329):** a join drops the sign key's pin, as `node add` does; a link counts as online only
+  after its hello is welcomed; a refused node carries `linkRefused` in the fleet view; the machines plugin keeps the sign
+  key with the others across a pause.
+- **Where it lives now:** docs/protocol.md (joining, the fleet view), docs/plugins/machines.md (pause and resume). The
+  guide: snapshotting and restoring a node (which keys to keep or remake, and what a join token does), and how a deploy
+  health check should read `online`, `lastSeenAt` and `linkRefused`.

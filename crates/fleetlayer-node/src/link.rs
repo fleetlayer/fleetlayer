@@ -53,6 +53,9 @@ pub struct Link {
     /// The control plane's commit, as its last welcome named it (an older plane doesn't).
     plane_commit: Mutex<Option<String>>,
     last_error: Mutex<Option<String>>,
+    /// The latest try to link was refused because a key this node presented doesn't match its pin (sc-10329): no build
+    /// links until it joins again, so an update's trial can't judge the build meanwhile. Cleared when one is welcomed.
+    key_refused: std::sync::atomic::AtomicBool,
     /// Each with the sealing generation it was made under: one made before the node began sealing isn't sent
     /// (sc-10145).
     held: Mutex<std::collections::VecDeque<(String, Value, u64)>>,
@@ -148,6 +151,11 @@ impl Link {
     /// The name the control plane last welcomed this node by.
     pub async fn welcomed(&self) -> Option<String> {
         self.welcomed.lock().await.clone()
+    }
+
+    /// Whether the latest try to link was refused for this node's keys (see `key_refused`).
+    pub fn key_refused(&self) -> bool {
+        self.key_refused.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The control plane's commit, as it last welcomed this node (None from a plane that doesn't say).
@@ -441,6 +449,7 @@ pub async fn run(node: Arc<Node>, mut cfg: ControlConfig) {
                 Err(e) => {
                     tracing::warn!(%url, "linking to the control plane: {e}");
                     *node.link.last_error.lock().await = Some(e.to_string());
+                    node.link.key_refused.store(refused_for_keys(&e), std::sync::atomic::Ordering::Relaxed);
                 }
             }
         }
@@ -587,7 +596,8 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
         sealed_names: crate::sealed_names::on(node),
         contract: Some(fleetlayer_protocol::contract::get("link").offer()),
     };
-    let welcome: Welcome = peer.request(l::method::HELLO, &hello).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    // Kept as the RpcError, so a refusal for the node's keys can be told apart (`Link::key_refused`).
+    let welcome: Welcome = peer.request(l::method::HELLO, &hello).await.map_err(anyhow::Error::from)?;
     let agreed = accept_link(&welcome).map_err(|m| anyhow::anyhow!("{}", m.message("node", "control plane")))?;
     keep_link_pin(&node.home, &cfg.url, &agreed, jiff::Timestamp::now().as_second())?;
     if welcome.node != node.name {
@@ -613,6 +623,7 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
     }
     *node.link.peer.lock().await = Some(peer.clone());
     *node.link.last_error.lock().await = None;
+    node.link.key_refused.store(false, std::sync::atomic::Ordering::Relaxed);
     node.link.linked.notify_waiters();
 
     // The whole list first, then every change. A watcher that falls behind sends the whole list again.
@@ -1009,6 +1020,12 @@ fn keep_link_pin(
     }
 }
 
+/// Whether a failed try to link was the control plane refusing this node's keys (sc-10329), as its hello's RpcError
+/// says (kept typed through `connect_once`).
+fn refused_for_keys(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<RpcError>().is_some_and(RpcError::is_key_refusal)
+}
+
 #[cfg(test)]
 mod tests {
     /// A node keeps what it agreed with each plane, and refuses one that later agrees less.
@@ -1034,6 +1051,16 @@ mod tests {
         // A file it can't read doesn't keep the node off its plane.
         std::fs::write(home.path().join(".local/state/fleetlayer/link-pins.json"), "not json").unwrap();
         super::keep_link_pin(home.path(), url, &agreed(&[]), later).unwrap();
+    }
+
+    /// A hello refused for the node's keys is told apart through the link's error; any other refusal, or a failure
+    /// that isn't the plane's answer, isn't (sc-10329).
+    #[test]
+    fn a_refusal_for_the_nodes_keys_is_told_apart() {
+        use fleetlayer_protocol::rpc::RpcError;
+        assert!(super::refused_for_keys(&anyhow::Error::from(RpcError::key_refused("a different sign key"))));
+        assert!(!super::refused_for_keys(&anyhow::Error::from(RpcError::refused("a different sign key"))));
+        assert!(!super::refused_for_keys(&anyhow::anyhow!("connection refused")));
     }
 
     /// A control plane from before contracts answers without one, which is link 1; an answer outside what the node

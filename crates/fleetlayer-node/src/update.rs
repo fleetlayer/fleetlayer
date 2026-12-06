@@ -476,7 +476,13 @@ pub async fn run(node: Arc<Node>, cfg: UpdateConfig) {
                             }
                         }
                         if let Some(p) = previous.filter(|p| !p.is_empty() && *p != release.tag_name)
-                            && let Err(e) = crate::update_trial::begin(&lib, &release.tag_name, &p, running)
+                            && let Err(e) = crate::update_trial::begin(
+                                &lib,
+                                &release.tag_name,
+                                &p,
+                                running,
+                                crate::update_trial::node_keys(&node),
+                            )
                         {
                             tracing::warn!("putting the new build on trial (it won't be rolled back if it fails): {e}");
                         }

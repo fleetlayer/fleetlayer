@@ -284,6 +284,10 @@ async fn a_machine_is_made_paused_resumed_and_destroyed() {
     assert!(!read(servers[0].join("user-data")).contains("flj_"), "no credential in the user data");
     assert!(t.node.events.lock().unwrap().iter().any(|e| e.kind == "machine.created"));
 
+    // The keys the node makes itself when it starts: post-quantum and sign (sc-10329: the plane pins both).
+    std::fs::write(home.join(".config/fleetlayer/node-pq-key"), "AGE-PLUGIN-PQ-test\n").unwrap();
+    std::fs::write(home.join(".config/fleetlayer/node-sign-key"), "c2lnbi1rZXktdGVzdA==").unwrap();
+
     // Paused: a snapshot without the node's keys or token, and no server.
     t.a.pause("build-1", false, false, "the test").await.unwrap();
     until(&t.a, "build-1", "paused").await;
@@ -292,7 +296,7 @@ async fn a_machine_is_made_paused_resumed_and_destroyed() {
     assert_eq!(images.len(), 1);
     let ihome = images[0].join("home/.config/fleetlayer");
     assert!(
-        !ihome.join("node-key").exists() && !ihome.join("node-token").exists(),
+        ["node-key", "node-pq-key", "node-sign-key", "node-token"].iter().all(|f| !ihome.join(f).exists()),
         "the keys came off before the snapshot"
     );
     assert!(ihome.join("node.yaml").exists());
@@ -306,6 +310,12 @@ async fn a_machine_is_made_paused_resumed_and_destroyed() {
     assert_eq!((p[2].call.as_deref(), p[2].public_key.as_deref()), (Some("gc_resume"), Some(public.as_str())));
     let servers = t.servers();
     assert_eq!(read(servers[0].join("home/.config/fleetlayer/node-key")), key);
+    assert_eq!(read(servers[0].join("home/.config/fleetlayer/node-pq-key")), "AGE-PLUGIN-PQ-test\n");
+    assert_eq!(
+        read(servers[0].join("home/.config/fleetlayer/node-sign-key")),
+        "c2lnbi1rZXktdGVzdA==",
+        "its sign key back, so the plane's pin still holds (sc-10329)"
+    );
     assert!(t.images().is_empty(), "the snapshot it came from is deleted once it's ready");
     assert_eq!(t.node.drains.lock().unwrap().last().cloned(), Some(("build-1".to_string(), true)), "undrained");
 

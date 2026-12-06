@@ -182,31 +182,45 @@ bin=/usr/local/lib/fleetlayer/fleetlayer
 $FL_AS "$bin" secrets scrub --check $dirs
 "#;
 
-/// Print the node's post-quantum key (base64; an empty line when it has none), leaving it in place: the provisioner
-/// seals it before [`wipe_keys`] removes it, so a retry finds it still there.
-pub const READ_PQ_KEY: &str = r#"
-$FL_AS bash -c 'f="$HOME/.config/fleetlayer/node-pq-key"; if [ -f "$f" ]; then base64 -w0 "$f"; fi; echo'
-"#;
+/// The keys the node makes itself on the box, each kept sealed by the provisioner across a pause as `(what, file)`:
+/// its post-quantum key, and its sign key, which the plane pins too (sc-10329: left on the box, it stayed in the
+/// snapshot, and a box that came back without it was refused).
+pub const NODE_MADE_KEYS: [(&str, &str); 2] = [("pq", "node-pq-key"), ("sign", "node-sign-key")];
 
-/// Remove a post-quantum key the disk may still hold (a snapshot whose wipe was skipped), so the node makes a new one.
-pub const FORGET_PQ_KEY: &str = r#"
+/// Print one of the node's own keys (base64; an empty line when it has none), leaving it in place: the provisioner
+/// seals it before [`wipe_keys`] removes it, so a retry finds it still there.
+pub fn read_key(file: &str) -> String {
+    format!(
+        r#"
+$FL_AS bash -c 'f="$HOME/.config/fleetlayer/{file}"; if [ -f "$f" ]; then base64 -w0 "$f"; fi; echo'
+"#
+    )
+}
+
+/// Remove one of the node's own keys the disk may still hold (a snapshot whose wipe was skipped), so the node makes a
+/// new one.
+pub fn forget_key(file: &str) -> String {
+    format!(
+        r#"
 set -e
-$FL_ROOT rm -f -- "$FL_HOME/.config/fleetlayer/node-pq-key"
+$FL_ROOT rm -f -- "$FL_HOME/.config/fleetlayer/{file}"
 echo forgotten
-"#;
+"#
+    )
+}
 
 /// Wipe the node's keys and token from the box before its snapshot, and trim the disk so deleted blocks aren't in it.
 /// As root, so nothing the agents' user does to its files (a read-only folder, a full disk of its own) can stop it;
 /// `rm`, since `shred` means nothing on a copy-on-write or trimmed disk and the trim takes the blocks anyway.
 /// The provisioner keeps the classical key sealed since the machine was made, and the post-quantum one from
-/// [`READ_PQ_KEY`].
+/// [`read_key`].
 pub fn wipe_keys(token_rel: &str) -> String {
     let token_rel = token_rel.trim_start_matches("~/").replace('\'', "");
     format!(
         r#"
 set -e
 d="$FL_HOME/.config/fleetlayer"
-$FL_ROOT rm -f -- "$d/node-key" "$d/node-pq-key" "$FL_HOME/{token_rel}"
+$FL_ROOT rm -f -- "$d/node-key" "$d/node-pq-key" "$d/node-sign-key" "$FL_HOME/{token_rel}"
 set +e
 if [ -n "$FL_ROOT" ]; then $FL_ROOT fstrim -a >/dev/null 2>&1 || true; sync; fi
 echo wiped
