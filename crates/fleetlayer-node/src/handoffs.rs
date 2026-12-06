@@ -125,6 +125,7 @@ pub async fn send(
             justification: ask.why,
             tier: None,
             address: None,
+            prompt_sealed: false,
         },
     };
     // With names sealed, the new tab and a session handing off on another node go sealed to their nodes (sc-9581).

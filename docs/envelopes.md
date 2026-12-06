@@ -163,8 +163,14 @@ sender's name and label to what the plane holds a clear one to, and keeps only t
   address carries words and that also comes with words in the clear is refused. What the plane still sees of a
   sealed message: its size (the envelope's), the sender's and the target's session IDs and nodes, the delivery's ID,
   its marks (outside data, untrusted sender, queue, subkind, repeat key), any reason given (`--why`, which access
-  rules can require) and when it was sent. A message sealed this way is at most 2 MiB. A message to a connected
-  fleet, or a start's first prompt, still crosses in the clear for now. People's says from the phone, the dashboard
+  rules can require) and when it was sent. A message sealed this way is at most 2 MiB. A start's first prompt is
+  sealed the same way, in the start's sealed tab (`promptSealed` on `link/session_start`): the plane sends the
+  session's node its marks (`untrusted`, `team` on `link/session_serve`) and the node frames the prompt with them,
+  while the line naming who it's from comes inside the sealed prompt, from the sending node. What the plane still
+  sees of such a start: the caller, the target node, the folder and anything else in the start's settings, the tab
+  only where names aren't sealed, the size of the sealed envelope, the marks and that its prompt is sealed. An
+  approval of it says "The first message is sealed to <node>: it can't be shown here", and is bound to the sealed
+  envelope, prompt and all, so it can't be spent on another sealed start. A message to a connected fleet still crosses in the clear. People's says from the phone, the dashboard
   or a page's chat reach the plane over HTTPS and are read there in transit until the apps seal them to the session's
   node themselves (sc-10486); a plane keeps none of them for a node that seals its transcripts (`sealedTranscripts` in its
   hello), since that node names the speakers itself.
@@ -233,7 +239,8 @@ work is still known by its session ID.
 - **Rules that name some sessions of a node and not others** (`review@home`, `worker-*@home`, a group holding one)
   can't be checked against a tab the plane can't read, so a sealed start onto that node is refused while
   the policy has one (a policy can't have one at all once names are sealed: see above). Rules on `*@<node>` treat its sessions alike and keep working.
-- **An approval of a sealed start** shows "its tab sealed to that node" and is bound to that one sealed tab.
+- **An approval of a sealed start** shows "its tab sealed to that node" and is bound to that one sealed tab (and the
+  first prompt sealed in it).
 - **The node checks the tab** as the plane does a clear one (at most 128 characters, no `@`, `:`, control or hidden
   characters), and opens each kind of sealed address only where it belongs: a start's tab can't be resolved or
   delivered to as a message's address, nor the other way round.

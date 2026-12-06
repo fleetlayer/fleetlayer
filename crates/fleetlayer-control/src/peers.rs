@@ -1985,10 +1985,7 @@ pub(crate) mod tests {
             node: "home".into(),
             spec: Default::default(),
             caller: "front".into(),
-            caller_session_id: None,
-            justification: None,
-            tier: None,
-            address: None,
+            ..Default::default()
         };
         let e = crate::route::start_session(&a, t, "home", start).await.unwrap_err();
         assert!(e.message.contains("talks to other fleets"), "{e:?}");

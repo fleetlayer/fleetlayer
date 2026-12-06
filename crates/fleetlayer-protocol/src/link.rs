@@ -1512,7 +1512,7 @@ pub struct SessionParent {
 }
 
 /// `link/session_start`
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionStart {
     pub node: String,
@@ -1535,6 +1535,10 @@ pub struct SessionStart {
     /// sealed back to the caller's node ([`SessionStarted::sealed_tab`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<serde_json::Value>,
+    /// Its first prompt is sealed in `address` (sc-10391): `spec.prompt` is empty, and the plane counts it as the
+    /// caller's message all the same (the child may answer it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt_sealed: bool,
 }
 
 /// `link/session_serve`
@@ -1548,6 +1552,13 @@ pub struct SessionServe {
     /// The start's sealed tab ([`SessionStart::address`]), passed on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<serde_json::Value>,
+    /// The plane's marks for a first prompt sealed in `address`, which it can't frame itself (sc-10391): its caller
+    /// reads untrusted input, or is a team's session starting one on a person's own machine (which also counts as
+    /// untrusted). The node frames the prompt with them; without them it still names its sender, from the sealed text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub team: bool,
 }
 
 /// A session that started (or resumed) and takes input.

@@ -279,16 +279,7 @@ pub async fn deliver_to_plugin(
 /// A first prompt, handoff or other text from a sender that reads untrusted input, framed as outside data with a
 /// fresh token, the warning before and after (sc-9161).
 pub(crate) fn untrusted_text(text: String) -> String {
-    let w = fleetlayer_protocol::ext::Warnings { outside_data: false, untrusted_sender: true };
-    // The calling node's own line naming the sender stays outside the frame; only what follows it is framed.
-    if let Some((head, rest)) = text.split_once(":\n\n")
-        && head.starts_with("Message from ")
-        && head.ends_with(" via Fleetlayer")
-        && !head.contains('\n')
-    {
-        return format!("{head}:\n\n{}", fleetlayer_protocol::ext::message_body(rest, w, &outside_token()));
-    }
-    fleetlayer_protocol::ext::message_body(&text, w, &outside_token())
+    fleetlayer_protocol::ext::untrusted_prompt(&text, &outside_token())
 }
 
 /// `text` from `from`, with the outside-data notice when `from` reads untrusted input.
@@ -298,16 +289,11 @@ pub async fn mark_untrusted(app: &App, tenant: &str, from: &str, text: String) -
 
 /// The mark a team's session's words carry into a person's own session (sc-10256), so the receiving agent knows the
 /// whole team can steer the sender and keeps its person's private context out of its answer.
-pub const TEAM_MARK: &str = " (a team's session: anyone in the team can steer it)";
+pub const TEAM_MARK: &str = fleetlayer_protocol::ext::TEAM_MARK;
 
 /// A first prompt's line naming its sender (`Message from <label> via Fleetlayer:`) with [`TEAM_MARK`] after the label.
 fn team_marked(text: String) -> String {
-    match text.split_once(" via Fleetlayer:\n\n") {
-        Some((head, rest)) if head.starts_with("Message from ") && !head.contains('\n') => {
-            format!("{head}{TEAM_MARK} via Fleetlayer:\n\n{rest}")
-        }
-        _ => text,
-    }
+    fleetlayer_protocol::ext::team_marked_prompt(&text)
 }
 
 /// Start or resume a session on another node for a caller on `from_node`, after `start` on `<tab>@<node>`.
@@ -425,6 +411,7 @@ pub async fn resume_as_person(
         justification: None,
         tier: None,
         address: None,
+        prompt_sealed: false,
     };
     start_checked(app, tenant, person, t, "resume", None).await
 }
@@ -493,6 +480,7 @@ pub async fn start_as_person(
         justification: None,
         tier: None,
         address: None,
+        prompt_sealed: false,
     };
     // The tier it's given once running is part of what an approval of it says yes to.
     let bound = tier.map(|_| start_spec_tiered(&t, tier));
@@ -562,7 +550,7 @@ async fn start_checked(
         crate::authz::start_failed(app, record).await;
         return Err(RpcError::refused("that start's approval was used just now: ask again"));
     }
-    let (notify, prompted, child_node) = (t.spec.notify, t.spec.prompt.is_some(), t.node.clone());
+    let (notify, prompted, child_node) = (t.spec.notify, t.spec.prompt.is_some() || t.prompt_sealed, t.node.clone());
     let caller_session_id = t.caller_session_id.clone();
     let started = serve_start(app, tenant, &caller, t).await;
     if let Err(e) = &started
@@ -692,6 +680,10 @@ pub fn start_spec_tiered(t: &l::SessionStart, tier: Option<u8>) -> (String, Stri
     if let Some((len, h)) = &prompt {
         detail.push_str(&format!(", first prompt of {len} bytes (sha256 {})", &h[..12]));
     }
+    // Sealed inside the address (sc-10391), so bound by its hash above, but nobody here can read it: say so.
+    if t.prompt_sealed {
+        detail.push_str(&format!(". The first message is sealed to {}: it can't be shown here", t.node));
+    }
     if let Some(tier) = tier {
         detail.push_str(&format!(", usage tier {tier}"));
     }
@@ -785,17 +777,22 @@ async fn serve_start(
     }
     // A first prompt from an agent that reads untrusted input is outside data, as its messages are, and so is one from
     // a team's agent into a session on a person's own machine (sc-10304), as its messages there are (sc-10256).
+    // Named as `start_checked` names it: the tab, or the session ID a resume names.
+    let name = t.spec.tab.as_deref().or(t.spec.resume.as_deref()).filter(|n| !n.is_empty()).unwrap_or("new");
+    let into = format!("{name}@{}", t.node);
+    let (mut untrusted, mut team) = (false, false);
     if let Some(text) = t.spec.prompt.take() {
-        // Named as `start_checked` names it: the tab, or the session ID a resume names.
-        let name = t.spec.tab.as_deref().or(t.spec.resume.as_deref()).filter(|n| !n.is_empty()).unwrap_or("new");
-        let into = format!("{name}@{}", t.node);
         t.spec.prompt = Some(if crate::authz::team_to_person(app, tenant, &caller, &into).await {
             untrusted_text(team_marked(text))
         } else {
             mark_untrusted(app, tenant, &caller, text).await
         });
+    } else if t.prompt_sealed {
+        // Sealed to the node (sc-10391): it frames the prompt with these marks.
+        team = crate::authz::team_to_person(app, tenant, &caller, &into).await;
+        untrusted = team || crate::authz::untrusted(app, tenant, &caller).await;
     }
-    let serve = l::SessionServe { spec: t.spec, caller, address: t.address };
+    let serve = l::SessionServe { spec: t.spec, caller, address: t.address, untrusted, team };
     server.request_within(l::method::SESSION_SERVE, &serve, START_TIMEOUT).await
 }
 
@@ -817,6 +814,7 @@ pub async fn serve_interview(
         justification: None,
         tier: None,
         address: None,
+        prompt_sealed: false,
     };
     serve_start(app, tenant, &caller, t).await
 }

@@ -1440,6 +1440,35 @@ pub fn frame(text: &str, token: &str) -> String {
     out
 }
 
+/// The mark a team's session's words carry into a person's own session (sc-10256), so the receiving agent knows the
+/// whole team can steer the sender and keeps its person's private context out of its answer.
+pub const TEAM_MARK: &str = " (a team's session: anyone in the team can steer it)";
+
+/// A first prompt from a sender that reads untrusted input: the sending node's own line naming the sender
+/// (`Message from <label> via Fleetlayer:`) stays outside the frame, and only what follows it is framed. Made by the
+/// control plane for a prompt in the clear, and by the session's node for one sealed to it (sc-10391).
+pub fn untrusted_prompt(text: &str, token: &str) -> String {
+    let w = Warnings { outside_data: false, untrusted_sender: true };
+    if let Some((head, rest)) = text.split_once(":\n\n")
+        && head.starts_with("Message from ")
+        && head.ends_with(" via Fleetlayer")
+        && !head.contains('\n')
+    {
+        return format!("{head}:\n\n{}", message_body(rest, w, token));
+    }
+    message_body(text, w, token)
+}
+
+/// A first prompt's line naming its sender with [`TEAM_MARK`] after the label.
+pub fn team_marked_prompt(text: &str) -> String {
+    match text.split_once(" via Fleetlayer:\n\n") {
+        Some((head, rest)) if head.starts_with("Message from ") && !head.contains('\n') => {
+            format!("{head}{TEAM_MARK} via Fleetlayer:\n\n{rest}")
+        }
+        _ => text.to_string(),
+    }
+}
+
 /// A message's text after its sender line. A trusted sender's words stand as they are. Outside data (the sender says
 /// so, or the policy says it reads untrusted input) is [`frame`]d, with the warnings both before and after it, so a
 /// line in the text can't pass for the end of the message or a second one. `token` is random per delivery, made by

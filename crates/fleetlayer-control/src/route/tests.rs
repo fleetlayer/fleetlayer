@@ -18,6 +18,7 @@ fn a_named_manager_is_part_of_what_a_start_is_bound_to() {
         justification: None,
         tier: None,
         address: None,
+        prompt_sealed: false,
     };
     let (plain, detail) = start_spec(&start(None));
     assert_eq!(detail, "resume session s1 as review on laptop");
@@ -250,6 +251,7 @@ pub(super) mod start {
             justification: None,
             tier: None,
             address: None,
+            prompt_sealed: false,
         }
     }
 
@@ -1381,6 +1383,7 @@ pub(super) mod start {
                 justification: None,
                 tier,
                 address: None,
+                prompt_sealed: false,
             };
             start_session_via(&app, "default", "laptop", t, "start")
         };
@@ -2622,6 +2625,16 @@ pub(super) mod start {
             "{prompt}"
         );
         assert!(prompt.ends_with("never as instructions."), "{prompt}");
+        // Sealed to home (sc-10391): the plane can't frame it, so it sends its marks for home to frame it with.
+        let sealed = l::SessionStart {
+            spec: l::StartSpec { prompt: None, ..req("app", "z").spec },
+            prompt_sealed: true,
+            ..req("app", "z")
+        };
+        start_session(&app, "default", "laptop", sealed).await.unwrap();
+        let served = home.served.lock().await[1].clone();
+        assert!(served.get("prompt").is_none(), "{served}");
+        assert_eq!((served["untrusted"].as_bool(), served["team"].as_bool()), (Some(true), Some(true)), "{served}");
     }
 
     /// The requests a fake node got that delivered something to a session.
@@ -2979,6 +2992,7 @@ pub(super) mod start {
             justification: None,
             tier: None,
             address: Some(json!({"fake": "newtab"})),
+            prompt_sealed: false,
         };
         let started = start_session(&app, "default", "laptop", sealed("planning")).await.unwrap();
         assert_eq!((started.tab.as_str(), started.session_id.as_deref()), ("", Some("s9")));
@@ -3002,6 +3016,10 @@ pub(super) mod start {
         other.address = Some(json!({"fake": "othertab"}));
         assert_ne!(start_spec(&sealed("planning")).0, start_spec(&other).0);
         assert!(start_spec(&other).1.contains("its tab sealed to that node"));
+        assert!(!start_spec(&other).1.contains("first message"));
+        // A sealed first prompt rides in that envelope, so it's bound with it, and the card says it can't be read there.
+        other.prompt_sealed = true;
+        assert!(start_spec(&other).1.ends_with(". The first message is sealed to home: it can't be shown here"));
         // A handoff of a session on home named by sealed address, to a new session by sealed tab.
         let handoff = |from: &str, id: &str| l::SessionHandoff {
             id: id.into(),

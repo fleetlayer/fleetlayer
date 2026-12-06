@@ -299,7 +299,16 @@ pub async fn seal_start(node: &Node, req: &mut l::SessionStart) -> Result<Option
     let mut b = [0u8; 8];
     getrandom::fill(&mut b).map_err(|e| RpcError::internal(format!("no randomness for a start ID: {e}")))?;
     let id = format!("s{}", hex::encode(b));
-    let a = Address { to: tab, from_session: None, delivery: Some(id.clone()), purpose: Some("start".into()), from_name: None, from_label: None, text: None };
+    // Its first prompt too, so the plane never reads it (sc-10391): the node it starts on frames it.
+    let prompt = req.spec.prompt.take();
+    if prompt.as_ref().is_some_and(|p| p.len() > TEXT_MAX) {
+        return Err(RpcError::invalid_params(format!(
+            "a first prompt sealed to its node is at most {} MiB, so nothing started",
+            TEXT_MAX >> 20
+        )));
+    }
+    req.prompt_sealed = prompt.is_some();
+    let a = Address { to: tab, from_session: None, delivery: Some(id.clone()), purpose: Some("start".into()), from_name: None, from_label: None, text: prompt };
     req.address = Some(seal(node, &req.node, &a).await?);
     req.spec.tab = None;
     Ok(Some(id))
@@ -338,10 +347,24 @@ static USED_STARTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// The tab and start ID a start by sealed tab names, for a caller on `caller_node`: sealed by that node, and only
 /// once. An ID is remembered for as long as its address could still be used, in `sealed-starts.json` in the state
 /// directory, so a restart doesn't let the plane ask for the same start again (sc-10148).
-pub async fn open_start(node: &Node, raw: &Value, caller_node: &str) -> Result<(String, String), RpcError> {
+pub async fn open_start(node: &Node, raw: &Value, caller_node: &str) -> Result<(String, String, Option<String>), RpcError> {
     let (sealer, a) = open(node, raw).await?;
     let now = jiff::Timestamp::now().as_millisecond();
-    take_start_saved(&crate::sync::state_dir(node).join("sealed-starts.json"), &sealer, a, caller_node, now)
+    let prompt = a.text.clone();
+    let (tab, id) =
+        take_start_saved(&crate::sync::state_dir(node).join("sealed-starts.json"), &sealer, a, caller_node, now)?;
+    Ok((tab, id, prompt))
+}
+
+/// A start's first prompt: the one sealed in its address (sc-10391), framed with the plane's marks, and then none may
+/// come in the clear beside it; else the clear one, as the plane framed it.
+pub fn start_prompt(sealed: Option<String>, clear: Option<String>, untrusted: bool, team: bool) -> Result<Option<String>, RpcError> {
+    let Some(p) = sealed else { return Ok(clear) };
+    if clear.is_some() {
+        return Err(RpcError::refused("a start whose first prompt was sealed came with another in the clear: nothing started"));
+    }
+    let p = if team { fleetlayer_protocol::ext::team_marked_prompt(&p) } else { p };
+    Ok(Some(if untrusted || team { fleetlayer_protocol::ext::untrusted_prompt(&p, &crate::deliver::outside_token()) } else { p }))
 }
 
 /// [`take_start`] against the IDs recorded in `path`, recording this one before it's served.
@@ -556,6 +579,22 @@ mod tests {
     fn trusting(s: &EdSigner, node: &str) -> Senders {
         let a = s.admin().clone();
         Senders::from([(a.kid.clone(), (node.to_string(), a))])
+    }
+
+    /// sc-10391: a start's sealed first prompt is framed here with the plane's marks, and none may come in the clear
+    /// beside it.
+    #[test]
+    fn a_sealed_first_prompt_is_framed_here_and_none_comes_beside_it() {
+        let p = "Message from planning (laptop) via Fleetlayer:\n\nsay hi".to_string();
+        assert_eq!(start_prompt(Some(p.clone()), None, false, false).unwrap().as_deref(), Some(p.as_str()));
+        let team = start_prompt(Some(p.clone()), None, true, true).unwrap().unwrap();
+        assert!(team.starts_with("Message from planning (laptop) (a team's session"), "{team}");
+        assert!(team.contains("reads untrusted input"), "{team}");
+        let untrusted = start_prompt(Some(p.clone()), None, true, false).unwrap().unwrap();
+        assert!(untrusted.starts_with("Message from planning (laptop) via Fleetlayer:") && untrusted.contains("untrusted"));
+        let e = start_prompt(Some(p.clone()), Some("the plane's own".into()), false, false).unwrap_err();
+        assert!(e.message.contains("another in the clear"), "{}", e.message);
+        assert_eq!(start_prompt(None, Some(p.clone()), false, false).unwrap(), Some(p), "an unsealed start, as framed");
     }
 
     /// sc-10391: a message's words sealed in its address never show to the plane, open on the target node, and can't

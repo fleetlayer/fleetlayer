@@ -386,6 +386,7 @@ async fn start(
         justification: Some(why.clone()),
         tier: None,
         address: None,
+        prompt_sealed: false,
     };
     let named = db::sessions_named_in(&app.db, &p.tenant, node, tab).await.map_err(RpcError::internal)?;
     let resumable = named.into_iter().find(|(_, cwd)| match &with.cwd {

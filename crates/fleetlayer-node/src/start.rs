@@ -113,6 +113,7 @@ pub async fn open(
         // Bound to the start's approval and set by the control plane (sc-9655).
         tier,
         address: None,
+        prompt_sealed: false,
     };
     // With names sealed, the new tab goes sealed to the node that starts it, and comes back sealed to this one.
     let sealed = crate::sealed_names::seal_start(node, &mut req).await?;
@@ -203,7 +204,9 @@ pub async fn serve(node: &Arc<Node>, mut req: SessionServe) -> Result<Value, Rpc
                 return Err(RpcError::invalid_params("a start names its tab once: in the clear or sealed"));
             }
             let caller_node = req.caller.rsplit_once('@').map(|(_, n)| n.to_string()).unwrap_or_default();
-            let (tab, id) = crate::sealed_names::open_start(node, &raw, &caller_node).await?;
+            let (tab, id, prompt) = crate::sealed_names::open_start(node, &raw, &caller_node).await?;
+            req.spec.prompt =
+                crate::sealed_names::start_prompt(prompt, req.spec.prompt.take(), req.untrusted, req.team)?;
             req.spec.tab = Some(tab.clone());
             Some((caller_node, id, tab))
         }

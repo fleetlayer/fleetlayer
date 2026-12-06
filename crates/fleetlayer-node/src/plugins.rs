@@ -615,6 +615,7 @@ async fn plugin_start(
         justification: why,
         tier: None,
         address: None,
+        prompt_sealed: false,
     };
     // With names sealed, the new tab goes sealed to the node that starts it (sc-9581).
     let sealed = crate::sealed_names::seal_start(node, &mut req).await?;

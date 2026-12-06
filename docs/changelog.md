@@ -52,7 +52,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 - **A message to a session on another machine is sealed whole (sc-10391).** With sealed names on, the sending
   machine seals the message's words with its address to the target machine, so the control plane passes them on
-  without reading them, and can't swap them. A control plane keeps nothing of what people say to the sessions of a
+  without reading them, and can't swap them. A start's first prompt (a handoff's note included) is sealed the same
+  way, and the session's machine frames it as the control plane says (outside data, a team's session); an approval of the start says the first message is sealed and can't be shown there, and is bound to it. A control plane keeps nothing of what people say to the sessions of a
   machine that seals its transcripts. Every machine should run this release before sealed names are switched on:
   an older machine shows a sealed message's words as empty.
 
