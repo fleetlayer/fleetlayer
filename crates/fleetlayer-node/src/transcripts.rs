@@ -1012,11 +1012,14 @@ pub async fn search_here(node: &Node, q: &l::TranscriptQuery) -> Result<l::Trans
         tracing::warn!("a transcript search for a piece of a delivered secret was answered with nothing");
         return Ok(l::TranscriptHits { node: node.name.clone(), searched: files.len() as u64, ..Default::default() });
     }
+    // The answer goes back through the control plane: with names sealed, hits are named by session ID alone.
+    let sealed = crate::sealed_names::on(node);
     let tabs: std::collections::HashMap<String, String> = node
         .registry
         .all()
         .await
         .into_iter()
+        .filter(|_| !sealed)
         .filter_map(|s| Some((s.session_id.clone(), s.tab()?.to_string())))
         .collect();
     let limit = q.limit.unwrap_or(50).clamp(1, l::TRANSCRIPT_SEARCH_MAX) as usize;

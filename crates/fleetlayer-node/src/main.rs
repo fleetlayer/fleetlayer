@@ -488,6 +488,10 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     if cfg.summaries.sealed {
         sealed::seal_by_config(&node);
     }
+    // Before it links, so its first session report already goes without names.
+    if cfg.names.sealed {
+        crate::sealed_names::seal_by_config(&node);
+    }
     for p in &node.plugins {
         tokio::spawn(plugins::supervise(node.clone(), p.clone()));
     }

@@ -107,6 +107,21 @@ sender's name and label to what the plane holds a clear one to, and keeps only t
   one up across the fleet any more, so a name no session here has is refused: name its node too.
 - **The switch is one-way on each node:** once a node has heard that names are sealed, it seals them from then on, and
   records it in `sealed-names` in its state folder. Deleting that file is how a person turns it back off there.
+- **A node can seal its names itself.** `names: {sealed: true}` in node.yaml seals them from that node's start on,
+  whatever the plane says, so a plane someone else runs can't keep them readable: the node seals before it links (its
+  first report already goes without names), records it in the same file, and holds it for the run even if the file
+  can't be written. It covers what that node sends: its session reports, the senders and targets it names, its starts
+  and handoffs. Other nodes name its sessions by sealed address only when they seal too, so to keep a whole fleet's
+  names from a plane, set it on every node. The node tells the plane it seals when it links; the plane records that
+  for good and, from then on, refuses a policy with a rule that names some of that node's sessions and not others
+  (and refuses the node's link while the stored policy has one). A rule with a tab on every node (`secret@*`) names
+  that node's sessions too. The plane forgets it when the node links without it (a person deleted its
+  `sealed-names` file) or is removed. Sealing on its own, a node can name sessions on another node only once it has
+  anchored that node's keys, and it shows no name for another node's session that has no sealed entry (one on a node
+  that doesn't seal). A start's folder still goes in the clear (sc-10058), and summaries are a separate switch
+  (`summaries: {sealed: true}`): a summary's text can name sessions.
+- **Transcript searches** answer with session IDs, not tabs, from a node that seals names: the answer goes back
+  through the plane.
 - **A policy that names agents' sessions one by one can't be sealed.** With names sealed the plane never reads a tab,
   so it couldn't hold a rule that names some sessions of a node and not others, on either side (`review@home`,
   `who: worker-*@build`, a group or `untrusted` entry holding one). `children` is fine: the plane decides it by

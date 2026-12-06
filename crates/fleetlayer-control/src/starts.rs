@@ -475,7 +475,7 @@ async fn by_session_id(app: &App, tenant: &str, node: &str, name: &str) -> Optio
         .flatten()
         .is_some()
     };
-    let sealed_id = crate::route::names_sealed() && session_id_like(name);
+    let sealed_id = session_id_like(name) && crate::route::names_sealed_on(app, tenant, node).await;
     (running || sealed_id || seen().await).then(|| name.to_string())
 }
 
@@ -759,9 +759,16 @@ mod tests {
         let got = starts(&node, 1).await;
         assert!(got[0]["resume"].is_null() && got[0]["cwd"] == "/srv/talira", "{got:?}");
         assert_eq!(got[0]["tab"], "sub-11111111");
-        // Its subscription follows the session that replaced it, by its ID.
-        let targets: Vec<String> =
-            db::subscriptions(&app.db, "default").await.unwrap().into_iter().map(|s| s.target).collect();
+        // Its subscription follows the session that replaced it, by its ID: moved once the start has answered, which
+        // can be just after the node sees the start.
+        let mut targets: Vec<String> = vec![];
+        for _ in 0..200 {
+            targets = db::subscriptions(&app.db, "default").await.unwrap().into_iter().map(|s| s.target).collect();
+            if targets == ["new-session@infra"] {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert_eq!(targets, ["new-session@infra"]);
     }
 

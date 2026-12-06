@@ -156,13 +156,57 @@ pub async fn stored(db: &Db, tenant: &str) -> anyhow::Result<Option<String>> {
 /// Refused while session names are sealed (`sealed_names`, sc-9581) if `text` names agents' sessions one by one: the
 /// control plane couldn't hold its rules ([`Compiled::blocks_sealing`]). Sealed is what this process was configured
 /// with or what the running plane last recorded ([`record_sealing`]), so `acl apply --db` alone checks too.
-pub async fn sealing_allows(db: &Db, text: &str) -> anyhow::Result<()> {
+///
+/// The same goes, node by node, for each of `tenant`'s nodes that seals its own names (`names: {sealed: true}` in its
+/// node.yaml, sc-10086): no rule may name some of that node's sessions and not others.
+pub async fn sealing_allows(db: &Db, tenant: &str, text: &str) -> anyhow::Result<()> {
+    let compiled = Compiled::parse(text)?;
     if (crate::route::names_sealed() || recorded_sealing(db).await?)
-        && let Some(why) = Compiled::parse(text)?.blocks_sealing()
+        && let Some(why) = compiled.blocks_sealing()
     {
         anyhow::bail!("{why}");
     }
+    for node in sealing_nodes(db, tenant).await? {
+        if let Some(why) = compiled.blocks_sealing_on(&node) {
+            anyhow::bail!("{why}");
+        }
+    }
     Ok(())
+}
+
+fn node_flag(tenant: &str, node: &str) -> String {
+    format!("sealed_names_node\u{1f}{tenant}\u{1f}{node}")
+}
+
+/// Record whether `node` seals its sessions' names itself, as it said when it last linked. The node's own switch is
+/// one-way, so this changes back only when a person turns it off on the node, or removes the node
+/// ([`forget_node_sealing`]).
+pub async fn record_node_sealing(db: &Db, tenant: &str, node: &str, on: bool) -> anyhow::Result<()> {
+    sqlx::query("INSERT INTO plane_flags (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value")
+        .bind(node_flag(tenant, node))
+        .bind(i64::from(on))
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// A removed node's record goes with it.
+pub async fn forget_node_sealing(db: &Db, tenant: &str, node: &str) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM plane_flags WHERE name = ?").bind(node_flag(tenant, node)).execute(db).await?;
+    Ok(())
+}
+
+/// The nodes of `tenant` that seal their own names.
+pub async fn sealing_nodes(db: &Db, tenant: &str) -> anyhow::Result<Vec<String>> {
+    let prefix = node_flag(tenant, "");
+    // A range, not substr: substr counts characters where Rust counts bytes.
+    let end = format!("{prefix}\u{10ffff}");
+    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM plane_flags WHERE value = 1 AND name >= ? AND name < ?")
+        .bind(&prefix)
+        .bind(&end)
+        .fetch_all(db)
+        .await?;
+    Ok(names.into_iter().filter_map(|n| n.strip_prefix(&prefix).map(str::to_string)).collect())
 }
 
 /// Record whether this control plane seals names, at each start, for its other commands ([`sealing_allows`]).
@@ -184,7 +228,7 @@ async fn recorded_sealing(db: &Db) -> anyhow::Result<bool> {
 }
 
 pub async fn store(db: &Db, tenant: &str, text: &str) -> anyhow::Result<()> {
-    sealing_allows(db, text).await?;
+    sealing_allows(db, tenant, text).await?;
     sqlx::query(
         "INSERT INTO policy_files (tenant, text, applied_at) VALUES (?, ?, ?)
          ON CONFLICT (tenant) DO UPDATE SET text = excluded.text, applied_at = excluded.applied_at",
@@ -219,12 +263,19 @@ impl Authz {
             return Ok(c.clone());
         }
         let c = Arc::new(Compiled::parse(&text)?);
-        // Stored some other way (an older control plane): nothing is decided under rules the plane can't hold.
+        // Stored some other way (an older control plane), or while a node first said it seals: nothing is decided
+        // under rules the plane can't hold.
         if crate::route::names_sealed()
             && let Some(why) = c.blocks_sealing()
         {
             tracing::error!(tenant, "{why}");
             anyhow::bail!("{why}");
+        }
+        for node in sealing_nodes(db, tenant).await? {
+            if let Some(why) = c.blocks_sealing_on(&node) {
+                tracing::error!(tenant, "{why}");
+                anyhow::bail!("{why}");
+            }
         }
         tracing::info!(tenant, "access policy (version 2) loaded");
         self.policy.write().await.insert(tenant.to_string(), (text, c.clone()));
@@ -1827,6 +1878,28 @@ mod tests {
             authz: Default::default(),
             audit: crate::audit::Audit::new(None),
         }
+    }
+
+    #[tokio::test]
+    async fn a_node_that_seals_its_own_names_refuses_a_policy_naming_its_sessions() {
+        let db = crate::db::open_memory().await.unwrap();
+        let by_tab = "version: 2\ndefault: deny\nallow:\n  - { who: \"review@home\", can: message, to: \"*@build\" }\n";
+        store(&db, "default", by_tab).await.unwrap();
+        record_node_sealing(&db, "default", "build", true).await.unwrap();
+        record_node_sealing(&db, "other", "home", true).await.unwrap();
+        store(&db, "default", by_tab).await.expect("build seals, but the rule names a tab on home, in another tenant's flag");
+        assert_eq!(sealing_nodes(&db, "default").await.unwrap(), vec!["build".to_string()]);
+        record_node_sealing(&db, "default", "home", true).await.unwrap();
+        let e = store(&db, "default", by_tab).await.unwrap_err().to_string();
+        assert!(e.starts_with("home's session names can't be sealed") && e.contains("review@home"), "{e}");
+        // Turned off on the node, or the node removed: the rule can come back.
+        record_node_sealing(&db, "default", "home", false).await.unwrap();
+        store(&db, "default", by_tab).await.unwrap();
+        record_node_sealing(&db, "default", "home", true).await.unwrap();
+        forget_node_sealing(&db, "default", "home").await.unwrap();
+        store(&db, "default", by_tab).await.unwrap();
+        let by_node = "version: 2\ndefault: deny\nallow:\n  - { who: \"*@home\", can: message, to: \"*@build\" }\n";
+        store(&db, "default", by_node).await.unwrap();
     }
 
     async fn join(db: &Db, tenant: &str, handle: &str, person: Option<&str>) -> String {

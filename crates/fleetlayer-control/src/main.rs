@@ -1173,7 +1173,7 @@ async fn main() -> anyhow::Result<()> {
             if settings.sealed_names {
                 for t in people::tenants(&app.db).await? {
                     if let Some(text) = authz::stored(&app.db, &t.id).await? {
-                        authz::sealing_allows(&app.db, &text)
+                        authz::sealing_allows(&app.db, &t.id, &text)
                             .await
                             .map_err(|e| anyhow::anyhow!("tenant {}: {e}", t.id))?;
                     }

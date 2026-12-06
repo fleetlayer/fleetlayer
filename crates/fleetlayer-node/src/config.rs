@@ -154,6 +154,19 @@ pub struct NodeConfig {
     /// its start on, whatever the control plane says, so a plane someone else runs can't keep them readable.
     #[serde(default)]
     pub summaries: SummariesConfig,
+    /// Its sessions' names (`crate::sealed_names`): `sealed: true` seals them from this node's own side, from its start
+    /// on, whatever the control plane says (sc-10086).
+    #[serde(default)]
+    pub names: NamesConfig,
+}
+
+/// `names:` in node.yaml.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NamesConfig {
+    /// Seal its sessions' names, as when the control plane's `sealed_names` is on (one-way).
+    #[serde(default)]
+    pub sealed: bool,
 }
 
 /// `summaries:` in node.yaml.

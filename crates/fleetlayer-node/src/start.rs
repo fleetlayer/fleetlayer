@@ -214,7 +214,7 @@ pub async fn serve(node: &Arc<Node>, mut req: SessionServe) -> Result<Value, Rpc
         None => format!("session:{}", started.address),
     };
     // The audit log is the control plane's: a sealed tab stays out of it.
-    let tab = if sealed.is_some() { "(sealed)" } else { started.tab.as_str() };
+    let tab = if sealed.is_some() || crate::sealed_names::on(node) { "(sealed)" } else { started.tab.as_str() };
     node.audit.note("start", &session, &format!("caller {}; tab {tab}", req.caller));
     if let Some((caller_node, id, _)) = &sealed {
         crate::sealed_names::seal_started(node, caller_node, id, &mut started).await;

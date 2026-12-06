@@ -96,22 +96,37 @@ fn flag_file(node: &Node) -> std::path::PathBuf {
     crate::sync::state_dir(node).join("sealed-names")
 }
 
-/// Whether this node seals names: once it has heard the control plane say so, always (the file being there counts).
+/// Whether this node seals names: once it has heard the control plane say so, always (the file being there counts),
+/// and whenever node.yaml says so.
 pub fn on(node: &Node) -> bool {
-    flag_file(node).exists()
+    BY_CONFIG.load(std::sync::atomic::Ordering::Relaxed) || flag_file(node).exists()
+}
+
+/// node.yaml's `names: {sealed: true}`, for this run: sealed even if the flag file can't be written.
+static BY_CONFIG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// node.yaml turns sealing names on (sc-10086): from this start, whatever the control plane says.
+pub fn seal_by_config(node: &Node) {
+    BY_CONFIG.store(true, std::sync::atomic::Ordering::Relaxed);
+    start(node);
 }
 
 /// Seal names from now on: the control plane said it seals them (its welcome, or its fleet).
 pub fn start(node: &Node) {
-    if on(node) {
+    if flag_file(node).exists() {
         return;
     }
+    let why = if BY_CONFIG.load(std::sync::atomic::Ordering::Relaxed) {
+        "names: sealed in node.yaml"
+    } else {
+        "the control plane's sealed_names"
+    };
     let path = flag_file(node);
     let staged = path.with_extension("new");
     let now = jiff::Timestamp::now().as_millisecond();
     match std::fs::write(&staged, format!("{now}\n")).and_then(|_| std::fs::rename(&staged, &path)) {
         Ok(()) => tracing::info!(
-            "session names are sealed from now on (the control plane's sealed_names); {} records it",
+            "session names are sealed from now on ({why}); {} records it",
             path.display()
         ),
         Err(e) => tracing::warn!("saving {}: {e}", path.display()),

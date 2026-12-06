@@ -804,13 +804,23 @@ impl Compiled {
     /// untrusted tab). `children` is fine: it's decided by session ID. With names sealed the control plane never reads a tab, so it couldn't hold
     /// those rules: it says which they are and how to write them instead.
     pub fn blocks_sealing(&self) -> Option<String> {
+        self.sealing_problem(None)
+    }
+
+    /// Why one node can't seal its sessions' names on its own (`names: {sealed: true}` in its node.yaml, sc-10086)
+    /// under this policy, if it can't: a rule names some of that node's sessions and not others, on either side.
+    pub fn blocks_sealing_on(&self, node: &str) -> Option<String> {
+        self.sealing_problem(Some(node))
+    }
+
+    fn sealing_problem(&self, node: Option<&str>) -> Option<String> {
         let mut found: Vec<String> = vec![];
         let untrusted = self.file.untrusted.iter().map(|u| (u.clone(), Some("untrusted".to_string()))).collect();
         let targets = self.naming(&["to"], vec![]).into_iter().map(|n| (n, Side::To));
         // `except` and `asked_by` name subjects too: a session left out of a rule, or one that may ask for a role.
         let subjects = self.naming(&["who", "except", "asked_by"], untrusted).into_iter().map(|n| (n, Side::Who));
         for ((p, from), side) in targets.chain(subjects) {
-            if !names_some_sessions(&p, None, side) {
+            if !names_some_sessions(&p, node, side) {
                 continue;
             }
             let shown = match from {
@@ -824,8 +834,12 @@ impl Compiled {
         if found.is_empty() {
             return None;
         }
+        let whose = match node {
+            Some(n) => format!("{n}'s session names can't be sealed (names: sealed in its node.yaml)"),
+            None => "session names can't be sealed (sealed_names)".to_string(),
+        };
         Some(format!(
-            "session names can't be sealed (sealed_names) while the access policy names agents' sessions one by one, \
+            "{whose} while the access policy names agents' sessions one by one, \
              because the control plane never reads a sealed tab and couldn't hold these rules: {}. Write each by node \
              instead: `*@home` for every session on home, `*@build-*` for every session on those nodes; agents that need \
              rules of their own get a node of their own (their own Unix user and node) and are named by it. `children` \
@@ -1938,6 +1952,19 @@ mod tests {
         let tool_tab = "allow:\n  - { who: \"tool:x@home\", can: message, to: \"*@home\" }\n";
         assert!(c(tool_tab).blocks_sealing().is_some(), "as a subject, a tab could be called tool:x");
         assert_eq!(Compiled::parse(BUILTIN).unwrap().blocks_sealing(), None, "the built-in policy names no session");
+    }
+
+    #[test]
+    fn a_node_that_seals_its_own_names_is_blocked_only_by_rules_naming_its_sessions() {
+        let c = |rules: &str| Compiled::parse(&format!("version: 2\ndefault: deny\n{rules}")).unwrap();
+        let tab_on_home = "allow:\n  - { who: \"review@home\", can: message, to: \"*@build\" }\n";
+        let m = c(tab_on_home).blocks_sealing_on("home").unwrap();
+        assert!(m.starts_with("home's session names can't be sealed") && m.contains("review@home"), "{m}");
+        assert_eq!(c(tab_on_home).blocks_sealing_on("build"), None, "a tab on another node doesn't stop build");
+        let glob = "deny:\n  - { who: \"*\", can: message, to: \"secret@*\" }\n";
+        assert!(c(glob).blocks_sealing_on("laptop").is_some(), "a tab on every node names laptop's too");
+        let by_node = "allow:\n  - { who: \"*@home\", can: message, to: \"*@build\" }\n";
+        assert_eq!(c(by_node).blocks_sealing_on("home"), None);
     }
 
     #[test]

@@ -852,6 +852,17 @@ impl Handler for FromNode {
                         .map_err(RpcError::internal)?
                         .map_err(RpcError::refused)?;
                 }
+                // A node that seals its own names: recorded for good, and refused while the policy names some of its
+                // sessions and not others, which the plane couldn't hold for it (sc-10086).
+                crate::authz::record_node_sealing(&app.db, tenant, &self.node, h.sealed_names)
+                    .await
+                    .map_err(RpcError::internal)?;
+                if h.sealed_names {
+                    let policy = app.authz.policy(&app.db, tenant).await.map_err(RpcError::internal)?;
+                    if let Some(why) = policy.blocks_sealing_on(&self.node) {
+                        return Err(RpcError::refused(why));
+                    }
+                }
                 db::node_seen(&app.db, tenant, &self.node, &h.machine, &h.user, &h.version, h.commit.as_deref())
                     .await
                     .map_err(RpcError::internal)?;

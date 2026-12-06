@@ -80,6 +80,13 @@ Most releases need only the installer or a node's own update. These need more, o
   features break (a control plane ran 11 hours that way, every check green). Nodes merely older than the control plane
   are `warnings`. The node list says why (`versionProblem`), and the dashboard shows "too old" beside the version
   (sc-10084).
+- **A node can seal its session names itself (sc-10086).** `names: {sealed: true}` in node.yaml seals that node's
+  session names from its start on, whatever the control plane says, so a plane someone else runs can't keep them
+  readable: the same one-way switch as the control plane's `sealed_names`, set before the node links. The node tells
+  the plane when it links; the plane records it for good and refuses a policy rule that names some of that node's
+  sessions and not others. Other nodes seal addresses to it only when they seal too: set it on every node to keep a
+  whole fleet's names from the plane. With names sealed either way, transcript search hits come back named by
+  session ID, no longer by tab. Docs: envelopes (sealed session names), the skill.
 - **Nothing a sender names gets a message past a usage hold.** A node let a delivery past the hold for a session paused
   for usage when its subkind started with `usage.`, which senders choose: another node's session, a service token, or
   an event's kind, so the usage channel's own events also reached a paused session subscribed to them. Now only the

@@ -420,6 +420,11 @@ pub struct Hello {
     /// (`method::AUDIT_APPEND`). Kept like `publicKey`: the first one seen, a different one refused.
     #[serde(rename = "signKey", default, skip_serializing_if = "Option::is_none")]
     pub sign_key: Option<String>,
+    /// The node seals its sessions' names itself (`names: {sealed: true}` in its node.yaml, sc-10086), whatever the
+    /// control plane says: the plane records it for good, and refuses rules that name some of its sessions and not
+    /// others.
+    #[serde(rename = "sealedNames", default, skip_serializing_if = "std::ops::Not::not")]
+    pub sealed_names: bool,
 }
 
 /// `link/audit_append`: a statement signed by the node's sign key (base64 of the signature followed by its JSON,

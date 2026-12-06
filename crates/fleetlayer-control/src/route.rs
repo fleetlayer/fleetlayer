@@ -134,6 +134,11 @@ pub fn names_sealed() -> bool {
     SEALED_NAMES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether `node`'s session names are sealed: the plane seals every node's, or that node seals its own (sc-10086).
+pub async fn names_sealed_on(app: &App, tenant: &str, node: &str) -> bool {
+    names_sealed() || crate::authz::sealing_nodes(&app.db, tenant).await.is_ok_and(|n| n.iter().any(|n| n == node))
+}
+
 /// How long a node gets to resolve a sealed address: its restart window (a session coming back in its tab) included.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
 
