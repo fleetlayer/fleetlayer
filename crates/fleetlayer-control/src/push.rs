@@ -385,17 +385,23 @@ async fn concerns(app: &App, tenant: &str, person: &str, e: &Event) -> bool {
             if !crate::route::may_read_session(app, tenant, &who, &about, Some(id), node).await {
                 return false;
             }
-            let muted: Option<i64> = sqlx::query_scalar(
-                "SELECT muted FROM session_marks WHERE tenant = ? AND person = ? AND node = ? AND session_id = ?",
-            )
-            .bind(tenant)
-            .bind(person)
-            .bind(node)
-            .bind(id)
-            .fetch_optional(&app.db)
-            .await
-            .unwrap_or(None);
-            muted != Some(1)
+            // Their settings (`notify.rs`): muted, or not this kind of prompt, or not on the phone.
+            let kind = b["prompt"]["kind"].as_str();
+            let event = if kind == Some("question") { "question" } else { "needs-you" };
+            let e = match crate::notify::effective(&app.db, tenant, person, node, id).await {
+                Ok(e) => e,
+                Err(err) => {
+                    tracing::warn!("reading notification settings for a push: {err:#}");
+                    return true;
+                }
+            };
+            if e.delivers(event, "phone") {
+                return true;
+            }
+            // Only the person silences a permission prompt they may answer: one an agent muted still reaches them.
+            e.by_agent
+                && kind == Some("permission")
+                && crate::authz::may_quietly(app, tenant, &who, "answer", &about).await
         }
         "access.ask" => {
             let route = crate::stepup::Route {

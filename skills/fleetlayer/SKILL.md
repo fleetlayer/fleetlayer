@@ -528,6 +528,28 @@ Fleetlayer app: `--chat` from you is refused. If they want one, tell them where 
 ID: a new session in the same tab starts private. Your person is asked first by default; the command says so and gives
 the request, so run it again once they've approved.
 
+## People's notifications and sessions' icons
+
+Set them yourself when you set something up for people, instead of asking them to tap through settings
+([notifications](https://fleetlayer.ai/docs/notifications)):
+
+```sh
+fleetlayer notify                                         # your person's defaults (no change: shows them)
+fleetlayer notify --session build --events needs-you,done # one session of theirs
+fleetlayer notify --for ana --session project --mute --why "Ana is told by her own session"
+fleetlayer notify --for ana --session ana-q --events needs-you,question --devices phone
+fleetlayer icon set --project Garden --icon plant          # every session of the project
+fleetlayer icon set --project Garden --picture https://garden.example/logo.png   # once it has a logo
+fleetlayer icon set --folder ~/code/site --site example.com
+fleetlayer icon list
+```
+
+Events are `needs-you`, `question`, `done` and `message`; devices `phone`, `web`, `desktop`, `slack` and `email`.
+Your person's defaults and sessions are yours to set. Someone else's only for a session you started, or one on your
+own node shared with them, never their defaults, and not once they've turned agents off: the refusal says which. Every change is
+audited. When you mute a session for someone, a permission prompt they may answer still reaches them: only they
+can silence those.
+
 ## Shared tools
 
 A tool another machine shares becomes your MCP server through `fleetlayer mcp <tool>@<node>`:

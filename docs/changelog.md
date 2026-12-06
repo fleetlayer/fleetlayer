@@ -116,6 +116,15 @@ Most releases need only the installer or a node's own update. These need more, o
   and a plane can deliver a sealed message twice by pushing its delivery ID out of the node's memory, or once the ID
   runs out while the address, by a clock up to a minute ahead, is still fresh (sc-10148)
   ([Internals](internals.md#sealed-names-the-control-plane-never-reads-a-sessions-name)).
+- **Agents set people's notifications and sessions' icons** (sc-10142). Each person's notification settings (which
+  events notify them: `needs-you`, `question`, `done`, `message`; on which devices: phone, web, desktop, Slack, email;
+  per session, and mutes) are on the control plane now, for the phone, the web chat and the desktop to follow
+  (`GET`/`PUT /v1/me/notify`, and `notify` on each session of a device's fleet). An agent sets them with `fleetlayer
+  notify`: its node owner's, and someone else's only for a session it started (or one on its own node shared with them)
+  while they allow agents; every change is audited, and a permission prompt the person may answer still reaches them when an agent
+  muted it. Phone pushes follow the settings. Sessions get icons by rule, each for one node's sessions (`fleetlayer icon set --project|--folder|--session`,
+  a library icon, text, a site's icon or a logo), shown as `icon` on each session in `/v1/fleet`.
+  [Notifications](notifications.md)
 - **Internals: browser keys are model-checked** (sc-10103). A new section shows a tab's sign-in as a state machine and
   checks that a challenge signs in once, that no page is shown on a "yes" older than a "no" the dashboard heard, and
   that the idle sweep spares a key used since it read it. The model found two races, both now fixed: the sweep revoked

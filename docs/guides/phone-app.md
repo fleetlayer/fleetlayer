@@ -128,6 +128,15 @@ code point, and keep only the icon's name on the server, so another client can d
 inside a form row kept its old height when the results changed, leaving a gap; plain rows of fixed-height cells
 don't. `apps/mobile/ios/Fleetlayer/IconSet.swift`, `Icons.swift`, and the font's notice in `NOTICE`.
 
+## Notification settings and icons come from the plane
+
+What notifies the person, on which devices, and their mutes are kept on the control plane
+([Notifications](../notifications.md)), so every app follows one set and an agent can set them up. Each session in the
+device's fleet carries `notify` (`{events, devices, muted, byAgent}`): show a local notification only when `events`
+holds its kind (`done`, `message`) and `devices` holds this kind of device, and write the person's changes back with
+`PUT /v1/me/notify`. A session's `icon` comes from the plane's icon rules; the person's own icon for it (their view)
+still wins.
+
 ## Starting a session from the phone
 
 The New Session pane (the + on Sessions) is filled from `GET /v1/sessions/start` ([protocol](../protocol.md)), never

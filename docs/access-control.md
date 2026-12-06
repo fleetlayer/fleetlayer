@@ -564,6 +564,12 @@ holds while the
 sharer may still share the page and attach to that session themselves, so nobody hands over more than they have.
 Ending the `read` share ends it too.
 
+## Agents setting people's notifications
+
+An agent sets its node's owner's notification settings, and someone else's only for a session it started, or one on its
+own node shared with them, while they allow it; a permission prompt the person may answer still reaches them when an agent muted it.
+Each change is audited as `notify`. [Notifications](notifications.md) has the rules.
+
 ## Session shares: one session opened to a person or a team
 
 A session's owner can share it with a person or a team of the same tenant, so it shows in their fleet without opening

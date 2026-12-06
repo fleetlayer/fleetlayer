@@ -486,11 +486,16 @@ fn name_of(session: &Value) -> &str {
 pub async fn fleet_for(app: &App, device: &Device) -> anyhow::Result<Value> {
     let marks = marks(&app.db, DEFAULT_TENANT, &device.person).await?;
     let mut fleet = fleet_as(app, &device.who(), Some(&marks)).await?;
+    // What reaches them from each session, all their notification settings applied (`notify.rs`).
+    let notify = crate::notify::Settings::of(&app.db, DEFAULT_TENANT, &device.person).await?;
     // Sealed directory entries are for nodes, which open them (sc-9581, 2b): a device can't yet, and each is a
     // kilobyte or more per reader.
     for s in fleet.get_mut("sessions").and_then(Value::as_array_mut).into_iter().flatten() {
+        let (node, id) = (s["node"].as_str().unwrap_or_default(), s["sessionId"].as_str().unwrap_or_default());
+        let e = notify.effective(node, id, s["mark"]["muted"] == json!(true));
         if let Some(o) = s.as_object_mut() {
             o.remove("directory");
+            o.insert("notify".into(), e.json());
         }
     }
     // Their own view rides along, so every device of theirs follows a change through the fleet's etag.
@@ -692,6 +697,12 @@ pub async fn post_mark(State(app): State<Arc<App>>, headers: HeaderMap, Json(m):
     .execute(&app.db)
     .await
     .map_err(internal)?;
+    if m.muted.is_some() {
+        // Their own choice now, not an agent's (`notify.rs`).
+        crate::notify::person_muted(&app.db, DEFAULT_TENANT, &device.person, &m.node, &m.session_id)
+            .await
+            .map_err(internal)?;
+    }
     // Their other devices show it at once.
     app.links.fleet_touched();
     Ok(Json(json!({"mark": new.of(session["meta"]["status"].as_str().unwrap_or_default(), changed)})))

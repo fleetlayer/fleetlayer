@@ -6,6 +6,10 @@ use serde_json::Value;
 
 use crate::ext::{DeliveryKind, From};
 
+#[path = "link_settings.rs"]
+mod settings;
+pub use settings::{Icon, NotifySettings};
+
 pub mod method {
     /// Node → control plane, first: `Hello` → `Welcome`.
     pub const HELLO: &str = "link/hello";
@@ -197,6 +201,8 @@ pub mod method {
     /// Node → control plane: set a session's usage tier, or carry a paused one on by hand (`fleetlayer session tier`,
     /// `fleetlayer session unpause`). `SessionTier` → `SessionTiered`.
     pub const SESSION_TIER: &str = "link/session_tier";
+    pub const NOTIFY: &str = "link/notify";
+    pub const ICON: &str = "link/icon";
     /// Control plane → node: close, answer, interrupt or type into one of its sessions for a caller. `SessionActServe` → `SessionActed`.
     pub const SESSION_ACT_SERVE: &str = "link/session_act_serve";
     /// Node → control plane: part of a session's transcript on another node, after `read` on `<session>@<node>`.

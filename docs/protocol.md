@@ -867,6 +867,13 @@ enrolled with its token) are removed with it, however it goes. With it:
   `{view, rev?}` replaces it whole and answers it as kept (unknown fields dropped; 400 for a shape that can't be
   kept; with `rev`, 409 when the view has changed since that `rev`). At most 500 icons, 100 groups and 128 KiB. Once
   saved, `GET /v1/fleet` for a device carries it as `view` and `viewRev`, so a change moves the fleet's `etag`.
+- `GET /v1/me/notify` → `{defaults: {events, devices, setBy}, agentsMay, sessions: [{session, events, devices,
+  setBy}]}`: which events notify the person and on which devices ([Notifications](notifications.md)). `PUT
+  /v1/me/notify` `{session?, events?, devices?, muted?, reset?, agentsMay?}` changes their defaults, or one session's
+  (`<sessionId>@<node>`, one they may read, else 404) and answers as `GET`; `null` in a list means as the defaults
+  say. A mute here or at `/v1/sessions/mark` is theirs from then on. Theirs alone, as `/v1/me/notifications` below.
+  In a device's `GET /v1/fleet` each session carries `notify` (`{events, devices, muted, byAgent}`), and every reader's
+  fleet carries each session's `icon` from its icon rules.
 - `GET /v1/me/notifications` → `{kinds: {shared: {chosen, routes}, mentioned: {chosen, routes}}, routes: ["slack",
   "email"]}`: how the person is told when something is shared with them or they're mentioned. A kind they never chose
   has `chosen: false` and `routes: ["default"]` (one route: Slack where it reaches them, else email). `PUT

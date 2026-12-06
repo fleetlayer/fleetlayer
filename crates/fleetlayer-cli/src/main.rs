@@ -25,6 +25,7 @@ mod relocate;
 mod run;
 mod secrets;
 mod secretspec;
+mod settings_cmd;
 #[cfg(test)]
 mod skill_check;
 #[cfg(test)]
@@ -321,6 +322,15 @@ enum Command {
     Lease {
         #[command(subcommand)]
         command: lease::LeaseCommand,
+    },
+    /// A person's notification settings on the control plane (which events notify, on which devices, a session's
+    /// mute), which their phone, web chat and desktop all follow. With no change, shows them.
+    Notify(settings_cmd::NotifyArgs),
+    /// Sessions' icons, by rule: one session, every session in a folder, or a project's (switch it to the logo once
+    /// there is one).
+    Icon {
+        #[command(subcommand)]
+        command: settings_cmd::IconCommand,
     },
     /// Whether the person is at their desk, on their phone, away or asleep: check before background work nobody may
     /// read, and record it when they tell you they're going out (`set away --for 1h --note lunch`).
@@ -3349,6 +3359,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 peer.request_within("node/session_command", &req, std::time::Duration::from_secs(60)).await?;
             print_acted(&v, cli.json);
         }
+        Command::Notify(a) => settings_cmd::notify(&peer, a, cli.json).await?,
+        Command::Icon { command } => settings_cmd::icon(&peer, command, cli.json).await?,
         Command::Session { command: SessionCommand::Tier { to, tier, why } } => {
             let tier: Option<u8> = match tier.trim() {
                 "none" | "off" => None,

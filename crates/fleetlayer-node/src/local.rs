@@ -754,6 +754,48 @@ impl Local {
                 };
                 peer.request::<_, Value>(l::method::SESSION_TIER, &req).await
             }
+            "node/notify" | "node/icon" => {
+                let c =
+                    self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
+                let caller = crate::sessions::Session::wire_name(node, c.as_ref()).await?;
+                let caller_session_id = c.as_ref().map(|s| s.session_id.clone());
+                let peer = node.link.peer_or_wait(&node.name).await?;
+                let why = p["why"].as_str().map(str::to_string);
+                if method == "node/icon" {
+                    let req = l::Icon {
+                        caller,
+                        caller_session_id,
+                        scope: p["scope"].as_str().map(str::to_string),
+                        icon: p.get("icon").filter(|i| !i.is_null()).cloned(),
+                        clear: p["clear"].as_bool().unwrap_or(false),
+                        justification: why,
+                    };
+                    return peer.request::<_, Value>(l::method::ICON, &req).await;
+                }
+                let names = |k: &str| {
+                    p[k].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                };
+                let (session, address) = match p["session"].as_str() {
+                    Some(s) => {
+                        let (s, a) = crate::sealed_names::address_of(node, s).await?;
+                        (Some(s), a)
+                    }
+                    None => (None, None),
+                };
+                let req = l::NotifySettings {
+                    caller,
+                    caller_session_id,
+                    person: p["person"].as_str().map(str::to_string),
+                    session,
+                    address,
+                    events: names("events"),
+                    devices: names("devices"),
+                    muted: p["muted"].as_bool(),
+                    reset: p["reset"].as_bool().unwrap_or(false),
+                    justification: why,
+                };
+                peer.request::<_, Value>(l::method::NOTIFY, &req).await
+            }
             "node/role_activate" | "node/role_deactivate" | "node/role_list" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;

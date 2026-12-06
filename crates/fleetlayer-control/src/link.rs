@@ -1236,6 +1236,18 @@ impl Handler for FromNode {
                 let set = crate::pausing::set_tier(app, tenant, &self.node, t);
                 answer(&crate::authz::as_caller(&caller, &self.node, id.as_deref(), set).await?)
             }
+            l::method::NOTIFY => {
+                let n: l::NotifySettings = params(p)?;
+                let (caller, id) = (n.caller.clone(), n.caller_session_id.clone());
+                let set = crate::notify::from_agent(app, tenant, &self.node, n);
+                answer(&crate::authz::as_caller(&caller, &self.node, id.as_deref(), set).await?)
+            }
+            l::method::ICON => {
+                let i: l::Icon = params(p)?;
+                let (caller, id) = (i.caller.clone(), i.caller_session_id.clone());
+                let set = crate::icon_rules::from_agent(app, tenant, &self.node, i);
+                answer(&crate::authz::as_caller(&caller, &self.node, id.as_deref(), set).await?)
+            }
             l::method::TRANSCRIPT_SEARCH => {
                 answer(&crate::route::search_transcripts(app, tenant, &self.node, params(p)?).await?)
             }
