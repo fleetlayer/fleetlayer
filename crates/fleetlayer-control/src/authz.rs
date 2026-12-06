@@ -989,6 +989,8 @@ async fn decide_in(
                 continue;
             } else {
                 let detail = call.and_then(|c| c.detail).or(why);
+                // Who decides it: whoever owns what it's about, or the asking agent's owner (sc-10116).
+                let goes_to = s.policy.approvers_in(Some(scope), (who, verb, target), sensitive.is_some());
                 let (shown, filing) = match sensitive {
                     // Fleetlayer's words in the detail; the agent's apart, in `agentDetail`.
                     Some(h) => (
@@ -998,14 +1000,15 @@ async fn decide_in(
                             detail_by: Some("fleetlayer"),
                             owner: Some(&h.owner),
                             agent_detail: detail,
+                            goes_to: goes_to.as_deref(),
                         },
                     ),
                     None => {
+                        // A browser takeover's owner is the person taking over, who alone decides it (sc-10109).
                         let owner = call.and_then(|c| c.owner);
-                        (
-                            detail.map(str::to_string),
-                            crate::approvals::Filing { strong: forced, owner, ..Default::default() },
-                        )
+                        let goes_to = owner.or(goes_to.as_deref());
+                        let filing = crate::approvals::Filing { strong: forced, owner, goes_to, ..Default::default() };
+                        (detail.map(str::to_string), filing)
                     }
                 };
                 // A tool call spends its approval only once all its targets pass (`link::tool_call`).

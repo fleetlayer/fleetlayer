@@ -51,9 +51,9 @@ pub async fn refusal(
     role: &str,
     owns: impl Fn(&str) -> bool,
 ) -> anyhow::Result<Option<String>> {
-    let owner = owner_of_request(db, tenant, id).await?;
-    if role != "admin" && !owner.as_deref().is_some_and(&owns) {
-        return Ok(Some("only the tenant's admins, or a sensitive tool's owner, approve these requests".into()));
+    let route = route_of_request(db, tenant, id).await?;
+    if !route.decided_by(role == "admin", &owns) {
+        return Ok(Some(route.refusal("you")));
     }
     let row = sqlx::query("SELECT status, verb, target, strong FROM approvals WHERE tenant = ? AND id = ?")
         .bind(tenant)
@@ -120,27 +120,6 @@ pub fn capped_hold(asked: Option<i64>, request: i64) -> i64 {
     asked.map_or(request, |a| a.min(request))
 }
 
-/// An approve token's owner (a person ID), checked: a person of the tenant who is one of its admins now. Ok is the
-/// person ID and `person:<handle>`; Err says why not.
-pub fn owner_may_approve(
-    fleet: &crate::directory::Fleet,
-    tenant: &str,
-    owner: Option<&str>,
-) -> Result<(String, String), String> {
-    let owner = owner.ok_or("this approve token has no owner: mint it again with --owner")?;
-    let t = fleet.tenant(tenant).ok_or("no such tenant")?;
-    let Some(handle) = t.handles.get(owner) else {
-        return Err(format!("this approve token's owner ({owner}) isn't a member of the tenant"));
-    };
-    match t.people.get(handle) {
-        Some(p) if p.id == owner && p.role == "admin" => Ok((owner.to_string(), format!("person:{handle}"))),
-        Some(p) if p.id == owner => {
-            Err(format!("this approve token's owner, person:{handle}, isn't one of the tenant's admins"))
-        }
-        _ => Err(format!("this approve token's owner ({owner}) isn't a member of the tenant")),
-    }
-}
-
 /// Whether the member `handle` is, or belongs to, the owner `owner` (`person:<handle>`, or `team:<name>` they're in,
 /// with its sub-teams): a sensitive tool's owner, who may approve requests for it (sc-9039).
 pub fn owns(t: &crate::directory::Tenant, handle: &str, owner: &str) -> bool {
@@ -148,15 +127,43 @@ pub fn owns(t: &crate::directory::Tenant, handle: &str, owner: &str) -> bool {
         || owner.strip_prefix("team:").is_some_and(|tm| t.teams_of(handle).contains(tm))
 }
 
-/// Whether the person a delegate token or an approver key acts for (a person ID) may decide a request: one of the
-/// tenant's admins, or, for a request that names a sensitive tool's owner (sc-9039), that owner (or the owning team's
-/// members). Ok is the person ID, `person:<handle>`, and
-/// whether they decide as an admin rather than as the owner (only ever true for a request with an owner).
+/// Whose a request is to decide (sc-10116): the person or team it goes to (`goes_to`, set when it was filed), or the
+/// tenant's admins when it goes to nobody in particular; and a sensitive tool's owner (sc-9039), who may decide it too.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Route {
+    pub owner: Option<String>,
+    pub goes_to: Option<String>,
+}
+
+impl Route {
+    /// Whether someone decides it: `admin` if they're one of the tenant's admins, `owns` whether they are, or belong to,
+    /// an owner (`person:<handle>`, `team:<name>`).
+    pub fn decided_by(&self, admin: bool, owns: impl Fn(&str) -> bool) -> bool {
+        self.goes_to.as_deref().is_some_and(&owns)
+            || self.owner.as_deref().is_some_and(&owns)
+            || admin && self.goes_to.is_none()
+    }
+
+    /// Why `who` doesn't decide it.
+    pub fn refusal(&self, who: &str) -> String {
+        match (&self.goes_to, &self.owner) {
+            (Some(g), _) => format!("{who} may not decide this request: it's {g}'s to decide"),
+            (None, Some(o)) => format!("{who} is neither one of the tenant's admins nor the tool's owner ({o})"),
+            (None, None) => format!("{who} isn't one of the tenant's admins"),
+        }
+    }
+}
+
+/// Whether the person a delegate token or an approver key acts for (a person ID) may decide a request (`route`, None
+/// for reading the list, which any member may: it shows each only what's theirs): the person or team it goes to, a
+/// sensitive tool's owner (sc-9039), or one of the tenant's admins when it goes to nobody in particular (sc-10116).
+/// Ok is the person ID, `person:<handle>`, and whether they decide as an admin rather than as the owner (only ever true
+/// for a request with an owner).
 pub fn person_may_decide(
     fleet: &crate::directory::Fleet,
     tenant: &str,
     person: &str,
-    owner: Option<&str>,
+    route: Option<&Route>,
 ) -> Result<(String, String, bool), String> {
     let t = fleet.tenant(tenant).ok_or("no such tenant")?;
     let Some(handle) = t.handles.get(person) else {
@@ -166,28 +173,24 @@ pub fn person_may_decide(
         return Err(format!("{person} isn't a member of the tenant"));
     };
     let who = format!("person:{handle}");
-    if let Some(o) = owner
-        && owns(t, handle, o)
-    {
-        return Ok((person.to_string(), who, false));
+    let Some(route) = route else { return Ok((person.to_string(), who, false)) };
+    let owner_decides = |o: &str| owns(t, handle, o);
+    if !route.decided_by(p.role == "admin", owner_decides) {
+        return Err(route.refusal(&who));
     }
-    if p.role == "admin" {
-        return Ok((person.to_string(), who, owner.is_some()));
-    }
-    Err(match owner {
-        Some(o) => format!("{who} is neither one of the tenant's admins nor the tool's owner ({o})"),
-        None => format!("{who} isn't one of the tenant's admins"),
-    })
+    let as_owner = route.goes_to.as_deref().is_some_and(owner_decides) || route.owner.as_deref().is_some_and(owner_decides);
+    Ok((person.to_string(), who, !as_owner && route.owner.is_some()))
 }
 
-/// The owner a request names, for a sensitive tool's (sc-9039); None for any other request.
-pub async fn owner_of_request(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<String>> {
-    Ok(sqlx::query_scalar("SELECT owner FROM approvals WHERE tenant = ? AND id = ?")
-        .bind(tenant)
-        .bind(id)
-        .fetch_optional(db)
-        .await?
-        .flatten())
+/// Whose request `id` is to decide ([`Route`]); the default (the tenant's admins) when there's no such request.
+pub async fn route_of_request(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Route> {
+    let row: Option<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT owner, goes_to FROM approvals WHERE tenant = ? AND id = ?")
+            .bind(tenant)
+            .bind(id)
+            .fetch_optional(db)
+            .await?;
+    Ok(row.map(|(owner, goes_to)| Route { owner, goes_to }).unwrap_or_default())
 }
 
 /// The person ID behind `handle` in the tenant, when they're one of its admins (minting an approve token).

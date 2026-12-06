@@ -175,7 +175,8 @@ asked for, so it can't keep extending its own machine or pause and destroy its n
 
 Fleetlayer's default `ask:` rules for each provisioner's tool (`machines`, or its `tool:`): each `create`, `resume`
 and `wake` is asked (they spend money); `extend`, `pause`, `pause-force` and `destroy` are asked unless the caller is
-a `machine-owner`; `list`, `show` and `profiles` aren't asked. Subjects in `untrusted:` can never create, resume,
+a `machine-owner`; `list`, `show` and `profiles` aren't asked. These go to the tenant's admins (`approvers: admins`),
+whoever owns the provisioner's node. Subjects in `untrusted:` can never create, resume,
 wake, pause, extend or destroy a machine.
 
 Each join token a provisioner gets is bound to the node key it placed on the machine: only a node that proves it holds
@@ -290,8 +291,9 @@ sign in to them. A node files requests (with an audit entry, or an approval requ
 people's: about another node's agent, or a service (`service:<name>`), it may only look (`peek`), and a service files
 its own requests with its send token.
 
-Three views still show more than one person's reach, on purpose: a tenant's admins see every approval request and
-`access` event, since they're the ones who decide requests; the pages service reads every session's status, to show
+Approval requests follow ownership too (see [who decides a request](#who-decides-a-request)): a member's own requests go
+to her, and an admin sees only those that go to the admins, and their own agents'. Two views still show more than one
+person's reach, on purpose: the pages service reads every session's status, to show
 each page's chat whether its own agent is working (a viewer sees only that one); and `/v1/handoffs/{id}`,
 `/v1/subscriptions` and `/v1/endpoints` answer only admin, service and unscoped read tokens, never a person's device
 or a token scoped to a person.
@@ -413,6 +415,39 @@ hidden characters; a request that needs one and has none is refused with a messa
 `--why "…"` on `fleetlayer msg send` and `fleetlayer mcp`, or in `FLEETLAYER_WHY` (handy in an MCP server's
 configuration), and it's recorded with the decision in the audit log. There are no `justify:` rules by default.
 
+### Who decides a request
+
+A request goes to whoever owns what it's about, never to every admin by default:
+
+- **The owner of its target**, when a person or a team owns it: a start on Sam's laptop, a tool on it, his page space.
+  A team's goes to the team's members.
+- **The tenant's admins**, when the tenant owns it: the household's shared machines, its hub, a provisioner that
+  spends its money.
+- **The asking agent's owner**, when nobody owns it (and the admins when nobody owns the agent either). A sensitive
+  tool nobody owns goes to the admins: nobody approves an agent of theirs into it.
+
+The tenant's first admin becomes the owner of every node nobody owned when they joined, so requests about those go to
+them alone, not to every admin: give a node to the tenant (`fleetlayer-control node owner <node> tenant`) to share its
+requests among the admins.
+
+Whoever it goes to sees it (`GET /v1/approvals`, the app, their phone's push) and decides it, with their device, approve
+token or passkey; nobody else does. A person also sees their own agents' requests, without deciding the ones that go to
+someone else. The admin token and the operator's command line still decide anything, and the audit log then says whose
+it was. The request's `goesTo` names who it went to (none for the admins).
+
+An `ask:` rule can send its requests somewhere else with `approvers:`: `admins`, `team:<name>` or `person:<handle>`
+(`owner`, the default, is the rules above). Admins are trusted to set these: the default only keeps each person's
+business theirs.
+
+```yaml
+ask:
+  - { who: "*", can: [call], to: ["tool:deploy@*"], for: once, approvers: admins }   # releases: the admins decide
+```
+
+Role windows, promotions, instruction proposals and reads of the tenant's OpenBao secrets still go to the admins, and an approver key's enrolment to its own
+person. Refusals and audit-rule warnings on the `access` channel follow the same line: an admin's feed leaves out those
+about another person's agents (or a team's they're not in), unless they may read that agent.
+
 The list of verbs that can change things is exhaustive in the code, and a test checks every request the control plane
 handles maps to a verb: something unlisted fails closed.
 
@@ -462,8 +497,9 @@ the others, giving the tool is never banned, but always confirmed with the warni
 - **An approval** (`ask:` on `use_tool` or `call`) is a strong one: only Touch ID, Face ID or a passkey approves it.
   Its `detail` is Fleetlayer's own words (who asks, the warning, how long it holds); what the agent wrote (its reason or
   tool call) comes apart, as `agentDetail`, marked as the agent's. It goes to the **tool's owner** (or, for a team's
-  node, the team's members), who may approve it even if they aren't an admin; the tenant's admins may approve it too,
-  and the audit log then says it was decided by an admin, not the owner. It holds for **this one connection**, until
+  node, the team's members), who may approve it even if they aren't an admin; the tenant's admins approve it when the
+  tenant owns the tool or nobody does, or when a rule sends it to them (`approvers: admins`, [who decides a
+  request](#who-decides-a-request)), and the audit log then says it was decided by an admin, not the owner. It holds for **this one connection**, until
   the connection closes, and a day at most: an `ask:` rule may say a day or less (`for: 2h`), and anything longer, the default's 30 days
   among it, becomes `for: once`. Whoever approves can't make it longer. A held approval never renews with use, and every
   connection opened under it is closed when it ends, so the agent asks again. An open role window doesn't skip it. An

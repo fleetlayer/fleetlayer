@@ -47,6 +47,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A member's approval requests go to her, not to every admin (sc-10116).** A request goes to whoever owns what it's
+  about: the person or team that owns its target, the tenant's admins for the tenant's own things, and the asking
+  agent's owner for nobody's. Only whoever it goes to sees it, decides it and gets the push; an admin also sees their own agents'.
+  An `ask:` rule can send its requests to `admins`, a team or a person with `approvers:`. The admin token and the
+  operator's command line still decide anything, recorded as such. An admin's `access` feed leaves out refusals about
+  another person's agents. The request's `goesTo` says who it went to. Upgrading: requests filed before this go to the
+  admins, as they did. [Who decides a request](access-control.md#who-decides-a-request).
 - **A long lease queue that keeps moving isn't reported as stuck.** A kind's `stuck_after` now counts from when the
   first in line joined or from the last time a slot changed hands, whichever is later, so a merge queue eight deep
   that hands over every few minutes no longer turns its node's health check red; a slot that stops changing hands

@@ -19,6 +19,9 @@ This guide sets up a household tenant and a company tenant beside it. The model 
   company build server belongs to the company tenant, and stays when the person who set it up leaves.
 - **Every access is decided in the tenant that owns what it touches**, by that tenant's policy, and recorded in its
   log. When two agents talk (a message, a shared tool), every tenant either belongs to must allow it.
+- **Your agents' requests come to you.** At home, a request about your laptop or your agents goes to your phone, not to
+  every admin's; a shared node's go to its team. An admin decides only what's the household's own, or what a rule
+  sends to the admins ([who decides a request](../access-control.md#who-decides-a-request)).
 
 ## 1. Name the first tenant
 

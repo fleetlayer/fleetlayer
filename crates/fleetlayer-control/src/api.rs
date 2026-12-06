@@ -349,17 +349,21 @@ async fn audit_refusal(app: &App, subject: &str, target: &str, reason: String) {
 
 /// Who decides with the request's token: the admin token, or an approve token's owner, checked to be one of the
 /// tenant's admins now. Anything else is refused; an approve token refused for its owner is audited, as about `target`.
-/// `owner`: a sensitive tool's owner the request names (sc-9039), who may decide it too; `as_admin` says when someone
-/// else decides it as one of the tenant's admins.
+/// `route`: whose the request is to decide (sc-9039, sc-10116); `as_admin` says when someone else decides it as one
+/// of the tenant's admins, or with the admin token.
 async fn approver(
     app: &App,
     headers: &HeaderMap,
     what: &str,
     target: &str,
-    owner: Option<&str>,
+    route: &crate::stepup::Route,
 ) -> Result<Approver, (StatusCode, String)> {
     match scope_of(app, headers).await {
-        Some(Scope::Admin) => Ok(Approver { by: "admin token".into(), person: None, as_admin: owner.is_some() }),
+        Some(Scope::Admin) => Ok(Approver {
+            by: "admin token".into(),
+            person: None,
+            as_admin: route.owner.is_some() || route.goes_to.is_some(),
+        }),
         Some(Scope::Approve) => {
             let token = headers
                 .get("authorization")
@@ -371,22 +375,11 @@ async fn approver(
                 .map_err(internal)?
                 .ok_or((StatusCode::UNAUTHORIZED, "unknown token".to_string()))?;
             let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
-            let decides =
-                match (crate::stepup::owner_may_approve(&fleet, DEFAULT_TENANT, token_owner.as_deref()), owner) {
-                    // An admin deciding a request they own (their own takeover) decides it as its owner.
-                    (Ok((id, handle)), o) => {
-                        let theirs = o.zip(fleet.tenant(DEFAULT_TENANT)).is_some_and(|(o, t)| {
-                            handle.strip_prefix("person:").is_some_and(|h| crate::stepup::owns(t, h, o))
-                        });
-                        Ok((id, handle, o.is_some() && !theirs))
-                    }
-                    // A sensitive tool's owner (not an admin) decides their own tool's requests with their token too.
-                    (Err(e), Some(o)) => match token_owner.as_deref() {
-                        Some(p) => crate::stepup::person_may_decide(&fleet, DEFAULT_TENANT, p, Some(o)).map_err(|_| e),
-                        None => Err(e),
-                    },
-                    (Err(e), None) => Err(e),
-                };
+            // Its owner decides what's theirs to decide, as with their device (sc-10116).
+            let decides = match token_owner.as_deref() {
+                Some(p) => crate::stepup::person_may_decide(&fleet, DEFAULT_TENANT, p, Some(route)),
+                None => Err("this approve token has no owner: mint it again with --owner".to_string()),
+            };
             match decides {
                 Ok((id, handle, as_admin)) => {
                     Ok(Approver { by: format!("{handle} (token {name})"), person: Some(id), as_admin })
@@ -414,7 +407,7 @@ async fn approver(
                 return Err((StatusCode::FORBIDDEN, why));
             };
             let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
-            match crate::stepup::person_may_decide(&fleet, DEFAULT_TENANT, person, owner) {
+            match crate::stepup::person_may_decide(&fleet, DEFAULT_TENANT, person, Some(route)) {
                 Ok((id, handle, as_admin)) => {
                     Ok(Approver { by: format!("{handle} (via {name})"), person: Some(id), as_admin })
                 }
@@ -750,6 +743,27 @@ impl<'a> Seer<'a> {
         }
     }
 
+    /// Whether `name` belongs to a person other than `who`, or to a team they aren't in.
+    async fn someone_elses(&self, who: &str, name: &str) -> bool {
+        let (Ok(fleet), Ok(policy)) =
+            (self.app.authz.fleet(&self.app.db).await, self.app.authz.policy(&self.app.db, DEFAULT_TENANT).await)
+        else {
+            return true;
+        };
+        let Some(t) = fleet.tenant(DEFAULT_TENANT) else { return true };
+        let owner = policy.owner_of(Some(crate::policy::Scope::from_home(&fleet, t, None)), name);
+        let handle = who.strip_prefix("person:").unwrap_or_default();
+        (owner.starts_with("person:") || owner.starts_with("team:")) && !crate::stepup::owns(t, handle, &owner)
+    }
+
+    /// Whether a policy rule lets `who` subscribe to `channel`.
+    async fn subscribes(&self, who: &str, channel: &str) -> bool {
+        matches!(
+            crate::authz::dry(self.app, DEFAULT_TENANT, who, "subscribe", &format!("channel:{channel}")).await,
+            crate::authz::Dry::Allowed { .. }
+        )
+    }
+
     /// Whether a request filed by `from` is the reader's own ([`crate::approvals::theirs`]).
     async fn theirs(&mut self, who: &str, from: &str) -> bool {
         if from.is_empty() {
@@ -780,6 +794,38 @@ impl<'a> Seer<'a> {
         {
             return false;
         }
+        // A request and its answer: who it goes to sees them, and whose agent asked, as `GET /v1/approvals` shows them
+        // (sc-10116); one of the tenant's admins sees those that go to nobody in particular, never another person's.
+        // A rule that lets someone subscribe to the whole `access` channel shows them every one.
+        if channel == "access" && matches!(e["kind"].as_str(), Some("access.ask" | "access.decided")) {
+            let route = crate::stepup::Route {
+                owner: e["body"]["owner"].as_str().map(str::to_string),
+                goes_to: e["body"]["goes_to"].as_str().map(str::to_string),
+            };
+            let admin = self.is_admin(who).await;
+            let handle = who.strip_prefix("person:").unwrap_or_default();
+            let routed = match self.app.authz.fleet(&self.app.db).await {
+                Ok(f) => {
+                    f.tenant(DEFAULT_TENANT).is_some_and(|t| route.decided_by(admin, |o| crate::stepup::owns(t, handle, o)))
+                }
+                Err(_) => false,
+            };
+            return routed
+                || self.theirs(who, e["body"]["from"].as_str().unwrap_or_default()).await
+                || !admin && self.subscribes(who, &channel).await;
+        }
+        // A refusal or an audit rule's warning about another person's agent (or a team's they're not in) isn't an
+        // admin's business either, unless they may read that agent (sc-10116).
+        if channel == "access"
+            && matches!(e["kind"].as_str(), Some("access.denied" | "access.audit"))
+            && self.is_admin(who).await
+        {
+            let from = e["body"]["from"].as_str().unwrap_or_default().to_string();
+            let to = e["body"]["to"].as_str().unwrap_or_default().to_string();
+            return !self.someone_elses(who, &from).await
+                || !self.someone_elses(who, &to).await
+                || self.theirs(who, &from).await;
+        }
         if channel != crate::status::CHANNEL {
             let ok = match self.channels.get(&channel) {
                 Some(ok) => *ok,
@@ -800,11 +846,7 @@ impl<'a> Seer<'a> {
                     ok
                 }
             };
-            // Without the `access` channel: a request that's theirs, and its answer, as `GET /v1/approvals` shows them.
-            return ok
-                || (channel == "access"
-                    && matches!(e["kind"].as_str(), Some("access.ask" | "access.decided"))
-                    && self.theirs(who, e["body"]["from"].as_str().unwrap_or_default()).await);
+            return ok;
         }
         let subject = e["subject"].as_str().map(str::to_string);
         let key = (
@@ -1279,16 +1321,21 @@ pub async fn get_approvals(State(app): State<Arc<App>>, headers: HeaderMap) -> A
                 continue;
             }
         }
-        // A sensitive tool's owner sees and decides its requests (sc-9039).
-        let owns = owns_request(&app, &view, a["owner"].as_str()).await?;
-        if let ApprovalsView::Own { who } = &view
-            && !owns
+        // Whoever it goes to, or a sensitive tool's owner, sees and decides it (sc-9039, sc-10116); a person also reads
+        // their own agents' requests.
+        let route = crate::stepup::Route {
+            owner: a["owner"].as_str().map(str::to_string),
+            goes_to: a["goesTo"].as_str().map(str::to_string),
+        };
+        let decides = decides_route(&app, &view, &route).await?;
+        if !decides
+            && let Some(who) = view.person()
             && !crate::approvals::theirs(&app, DEFAULT_TENANT, who, a["from"].as_str().unwrap_or_default()).await
         {
             continue;
         }
         // A view token decides nothing, even a request its person's own tool asks about
-        a["mayDecide"] = json!(!viewing && (view.decides() || owns));
+        a["mayDecide"] = json!(!viewing && view.may_decide() && decides);
         shown.push(a);
     }
     Ok(Json(json!({"approvals": shown})))
@@ -1312,8 +1359,9 @@ pub async fn post_approval(
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<ApprovalBody>,
 ) -> ApiResult {
-    // A sensitive tool's request names its owner, who may decide it besides the tenant's admins (sc-9039).
-    let owner = crate::stepup::owner_of_request(&app.db, DEFAULT_TENANT, &id).await.map_err(internal)?;
+    // Whose it is to decide: who it goes to, and a sensitive tool's owner (sc-9039, sc-10116).
+    let route = crate::stepup::route_of_request(&app.db, DEFAULT_TENANT, &id).await.map_err(internal)?;
+    let owner = route.owner.clone();
     // A signed decision: the key, checked against the request as it stands.
     let signed = if crate::approvers::presented(&headers) {
         let r = crate::approvers::request(&app.db, DEFAULT_TENANT, &id)
@@ -1355,7 +1403,7 @@ pub async fn post_approval(
     };
     let Approver { by, person, as_admin } = match &signed {
         Some((k, pid, as_admin)) => Approver { by: k.by(), person: Some(pid.clone()), as_admin: *as_admin },
-        None => approver(&app, &headers, "deciding a request", &id, owner.as_deref()).await?,
+        None => approver(&app, &headers, "deciding a request", &id, &route).await?,
     };
     let asked = body
         .hold
@@ -1482,8 +1530,9 @@ pub async fn post_approval(
         reason: format!(
             "{} may {verb} {to}{confirmed}{}",
             view["from"].as_str().unwrap_or("?"),
-            match (&owner, as_admin) {
-                (Some(o), true) => format!(
+            match (&route.goes_to, &owner, as_admin) {
+                (Some(g), _, true) => format!("; decided with the admin token, though it was {g}'s to decide"),
+                (None, Some(o), true) => format!(
                     "; decided as one of the tenant's admins, not by the sensitive tool's owner ({})",
                     if o.is_empty() { "nobody" } else { o.as_str() }
                 ),
@@ -1543,10 +1592,11 @@ pub async fn get_approval(
         .await
         .map_err(internal)?
         .ok_or_else(|| (StatusCode::NOT_FOUND, format!("no request {id}")))?;
-    let owns = owns_request(&app, &view, r.owner.as_deref()).await?;
-    let may_decide = scope_of(&app, &headers).await != Some(Scope::View) && (view.decides() || owns);
-    if let ApprovalsView::Own { who } = &view
-        && !owns
+    let route = crate::stepup::Route { owner: r.owner.clone(), goes_to: r.goes_to.clone() };
+    let decides = decides_route(&app, &view, &route).await?;
+    let may_decide = scope_of(&app, &headers).await != Some(Scope::View) && view.may_decide() && decides;
+    if !decides
+        && let Some(who) = view.person()
         && !crate::approvals::theirs(&app, DEFAULT_TENANT, who, &r.from).await
     {
         return Err((StatusCode::NOT_FOUND, format!("no request {id}")));
@@ -1560,16 +1610,36 @@ pub async fn get_approval(
 /// What a request reads of approvals, role windows and approver keys (sc-8671).
 #[derive(Debug, Clone, PartialEq)]
 enum ApprovalsView {
-    /// Everything: an approver key's signed read, the admin or an approve token, a tenant admin's device, or a delegate
-    /// token for a tenant admin or naming no one. `decide`: whether it may decide requests and close windows.
-    All { decide: bool },
-    /// A person who isn't one of the tenant's admins (`person:<handle>`): only their own, read-only.
+    /// Everything an admin reads: the admin token or a delegate token naming no one (`admin: None`), or one of the
+    /// tenant's admins (`admin: Some(person:<handle>)`: their device, approver key, approve or delegate token), who
+    /// sees the approval requests that go to nobody in particular or to them, and their own agents' (sc-10116).
+    /// `decide`: whether it may decide requests and close windows.
+    All { decide: bool, admin: Option<String> },
+    /// A person who isn't one of the tenant's admins (`person:<handle>`): their own, and the requests that go to them,
+    /// which they decide.
     Own { who: String },
 }
 
 impl ApprovalsView {
+    /// Whether it may close windows (and decide requests, where they're its to decide).
     fn decides(&self) -> bool {
-        matches!(self, ApprovalsView::All { decide: true })
+        matches!(self, ApprovalsView::All { decide: true, .. })
+    }
+
+    /// Whether it may decide a request that's its to decide: a person always, through their device, key or token.
+    fn may_decide(&self) -> bool {
+        match self {
+            ApprovalsView::All { decide, .. } => *decide,
+            ApprovalsView::Own { .. } => true,
+        }
+    }
+
+    /// The person it reads as, if any.
+    fn person(&self) -> Option<&str> {
+        match self {
+            ApprovalsView::All { admin, .. } => admin.as_deref(),
+            ApprovalsView::Own { who } => Some(who),
+        }
     }
 }
 
@@ -1578,10 +1648,11 @@ impl ApprovalsView {
 /// `Fleetlayer-Person`. A tenant admin reads everything; anyone else only their own ([`crate::approvals::theirs`]).
 async fn approvals_view(app: &App, headers: &HeaderMap, id: &str) -> Result<ApprovalsView, (StatusCode, String)> {
     if crate::approvers::presented(headers) {
-        return crate::approvers::check_read(app, DEFAULT_TENANT, headers, id)
+        let k = crate::approvers::check_read(app, DEFAULT_TENANT, headers, id)
             .await
-            .map(|_| ApprovalsView::All { decide: true })
-            .map_err(|e| (StatusCode::FORBIDDEN, e));
+            .map_err(|e| (StatusCode::FORBIDDEN, e))?;
+        let person = k.person.ok_or((StatusCode::FORBIDDEN, "this approver key has no person".to_string()))?;
+        return person_view(app, &person).await;
     }
     if let Some(d) = crate::devices::of(app, headers).await? {
         return person_view(app, &d.person).await;
@@ -1590,7 +1661,7 @@ async fn approvals_view(app: &App, headers: &HeaderMap, id: &str) -> Result<Appr
         Some(Scope::Delegate) => {
             match headers.get(PERSON_HEADER).and_then(|v| v.to_str().ok()).filter(|p| !p.is_empty()) {
                 Some(person) => person_view(app, person).await,
-                None => Ok(ApprovalsView::All { decide: false }),
+                None => Ok(ApprovalsView::All { decide: false, admin: None }),
             }
         }
         // Read as the person, and never deciding, whoever they are
@@ -1598,30 +1669,51 @@ async fn approvals_view(app: &App, headers: &HeaderMap, id: &str) -> Result<Appr
             let who = viewing_person(app, headers).await?;
             let id = headers.get(PERSON_HEADER).and_then(|v| v.to_str().ok()).unwrap_or_default();
             match person_view(app, id).await? {
-                ApprovalsView::All { .. } => Ok(ApprovalsView::All { decide: false }),
+                ApprovalsView::All { admin, .. } => Ok(ApprovalsView::All { decide: false, admin }),
                 ApprovalsView::Own { .. } => Ok(ApprovalsView::Own { who }),
             }
         }
-        Some(Scope::Admin | Scope::Approve) => Ok(ApprovalsView::All { decide: true }),
-        _ => guard_approvals(app, headers).await.map(|()| ApprovalsView::All { decide: false }),
+        Some(Scope::Admin) => Ok(ApprovalsView::All { decide: true, admin: None }),
+        // As its owner, whose requests it decides (sc-10116).
+        Some(Scope::Approve) => {
+            let (_, _, _, owner) = db::token_owner(&app.db, bearer_of(headers))
+                .await
+                .map_err(internal)?
+                .ok_or((StatusCode::UNAUTHORIZED, "unknown token".to_string()))?;
+            match owner {
+                Some(p) => person_view(app, &p).await,
+                // It decides nothing (`approver` refuses it): it reads as the admins do, deciding nothing.
+                None => Ok(ApprovalsView::All { decide: false, admin: None }),
+            }
+        }
+        _ => guard_approvals(app, headers).await.map(|()| ApprovalsView::All { decide: false, admin: None }),
     }
 }
 
-/// Whether a person who reads only their own (`ApprovalsView::Own`) is, or belongs to, the sensitive tool's owner a
-/// request names (sc-9039): they see it and may decide it.
-async fn owns_request(app: &App, view: &ApprovalsView, owner: Option<&str>) -> Result<bool, (StatusCode, String)> {
-    let (ApprovalsView::Own { who }, Some(owner)) = (view, owner) else { return Ok(false) };
-    let Some(handle) = who.strip_prefix("person:") else { return Ok(false) };
+/// Whether the reader decides a request whose route is `route` ([`crate::stepup::Route`]), and so sees it: the token
+/// that reads everything, the person or team it goes to, a sensitive tool's owner, or one of the tenant's admins when
+/// it goes to nobody in particular (sc-9039, sc-10116).
+async fn decides_route(
+    app: &App,
+    view: &ApprovalsView,
+    route: &crate::stepup::Route,
+) -> Result<bool, (StatusCode, String)> {
+    let (who, admin) = match view {
+        ApprovalsView::All { admin: None, .. } => return Ok(true),
+        ApprovalsView::All { admin: Some(who), .. } => (who, true),
+        ApprovalsView::Own { who } => (who, false),
+    };
+    let handle = who.strip_prefix("person:").unwrap_or_default();
     let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
-    Ok(fleet.tenant(DEFAULT_TENANT).is_some_and(|t| crate::stepup::owns(t, handle, owner)))
+    let Some(t) = fleet.tenant(DEFAULT_TENANT) else { return Ok(false) };
+    Ok(route.decided_by(admin, |o| crate::stepup::owns(t, handle, o)))
 }
 
-/// Whether `person` (an ID) may decide a request whose sensitive tool's owner is `owner`: a tenant admin, or that
-/// owner (`get_approvals`' `mayDecide`). Push notifications go to them (`crate::push`).
-pub async fn decides_approval(app: &App, person: &str, owner: Option<&str>) -> bool {
+/// Whether `person` (an ID) decides a request whose route is `route` (`get_approvals`' `mayDecide`). Push notifications
+/// go to them (`crate::push`).
+pub async fn decides_approval(app: &App, person: &str, route: &crate::stepup::Route) -> bool {
     match person_view(app, person).await {
-        Ok(view) if view.decides() => true,
-        Ok(view) => owns_request(app, &view, owner).await.unwrap_or(false),
+        Ok(view) => decides_route(app, &view, route).await.unwrap_or(false),
         Err(_) => false,
     }
 }
@@ -1634,7 +1726,7 @@ async fn person_view(app: &App, person: &str) -> Result<ApprovalsView, (StatusCo
         return Err((StatusCode::FORBIDDEN, format!("{person} isn't a member of the tenant")));
     };
     if tenant.people.get(handle).is_some_and(|p| p.role == "admin") {
-        Ok(ApprovalsView::All { decide: true })
+        Ok(ApprovalsView::All { decide: true, admin: Some(format!("person:{handle}")) })
     } else {
         Ok(ApprovalsView::Own { who: format!("person:{handle}") })
     }
@@ -1720,7 +1812,7 @@ pub async fn delete_approver_key(
                 .ok_or((StatusCode::UNAUTHORIZED, "unknown token".to_string()))?;
             format!("{who} (via {name})")
         }
-        None => approver(&app, &headers, "removing an approver key", &key, None).await?.by,
+        None => approver(&app, &headers, "removing an approver key", &key, &Default::default()).await?.by,
     };
     let entry = crate::audit::Entry {
         decision: "approved".into(),
@@ -1774,7 +1866,7 @@ pub async fn delete_window(
     headers: HeaderMap,
     axum::extract::Path(role): axum::extract::Path<String>,
 ) -> ApiResult {
-    let Approver { by, .. } = approver(&app, &headers, "closing a window", &format!("window:{role}"), None).await?;
+    let Approver { by, .. } = approver(&app, &headers, "closing a window", &format!("window:{role}"), &Default::default()).await?;
     let closed = crate::windows::deactivate(&app, DEFAULT_TENANT, &role, &by).await.map_err(internal)?;
     Ok(Json(json!({"role": role, "closed": closed})))
 }

@@ -109,6 +109,9 @@ pub struct Request {
     /// Fleetlayer wrote. Outside data, shown as the agent's words; not signed (what's approved is in the signed fields).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_detail: Option<String>,
+    /// Who decides it (sc-10116): `person:<handle>` or `team:<name>`; None for the tenant's admins. Not signed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goes_to: Option<String>,
 }
 
 /// The bytes a device signs to decide `r` (v2, sc-8761). Every field on a line of its own, each a length and the
@@ -528,7 +531,7 @@ async fn touch(db: &Db, tenant: &str, id: &str) {
 /// One request as devices see it, or None.
 pub async fn request(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<Request>> {
     let row = sqlx::query(
-        "SELECT id, subject, verb, target, detail, hold_ms, created_at, status, detail_by, owner, agent_detail
+        "SELECT id, subject, verb, target, detail, hold_ms, created_at, status, detail_by, owner, agent_detail, goes_to
          FROM approvals WHERE tenant = ? AND id = ?",
     )
     .bind(tenant)
@@ -547,12 +550,18 @@ pub async fn request(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<R
         detail_by: r.get(8),
         owner: r.get(9),
         agent_detail: r.get(10),
+        goes_to: r.get(11),
     }))
 }
 
 /// An active key that the person behind it may still decide with: the key, the person's ID, and whether they decide as
 /// an admin rather than as `owner`, a sensitive tool's owner the request names (sc-9039).
-async fn active(app: &App, tenant: &str, id: &str, owner: Option<&str>) -> Result<(Key, String, bool), String> {
+async fn active(
+    app: &App,
+    tenant: &str,
+    id: &str,
+    route: Option<&crate::stepup::Route>,
+) -> Result<(Key, String, bool), String> {
     let k = get(&app.db, tenant, id).await.map_err(|e| e.to_string())?.ok_or(format!("no approver key {id}"))?;
     if k.status != "active" {
         // What a device shows while it waits: still pending, lapsed (start again), or removed (refused, or taken away).
@@ -570,7 +579,7 @@ async fn active(app: &App, tenant: &str, id: &str, owner: Option<&str>) -> Resul
     }
     let person = k.person.clone().ok_or(format!("approver key {id} has no person"))?;
     let fleet = app.authz.fleet(&app.db).await.map_err(|e| e.to_string())?;
-    let (pid, _, as_admin) = crate::stepup::person_may_decide(&fleet, tenant, &person, owner)?;
+    let (pid, _, as_admin) = crate::stepup::person_may_decide(&fleet, tenant, &person, route)?;
     Ok((k, pid, as_admin))
 }
 
@@ -597,13 +606,37 @@ pub async fn check_read(app: &App, tenant: &str, headers: &axum::http::HeaderMap
     if (now_ms() - at).abs() > READ_SKEW_MS {
         return Err("the read was signed more than five minutes from now: check the device's clock".into());
     }
-    // A sensitive tool's owner reads their own request with their key (never the whole list).
-    let owner = if id == "*" {
+    // One request: only whoever decides it reads it with their key. The list: any member's key, and it shows them
+    // only what's theirs to decide (sc-10116).
+    let route = if id == "*" {
         None
     } else {
-        crate::stepup::owner_of_request(&app.db, tenant, id).await.map_err(|e| e.to_string())?
+        Some(crate::stepup::route_of_request(&app.db, tenant, id).await.map_err(|e| e.to_string())?)
     };
-    let (k, _, _) = active(app, tenant, key_id, owner.as_deref()).await?;
+    let k = match active(app, tenant, key_id, route.as_ref()).await {
+        Ok((k, _, _)) => k,
+        // A person also reads their own agent's request that goes to someone else, as from their device.
+        Err(e) if route.is_some() => {
+            let (k, _, _) = active(app, tenant, key_id, None).await?;
+            let from: Option<String> = sqlx::query_scalar("SELECT subject FROM approvals WHERE tenant = ? AND id = ?")
+                .bind(tenant)
+                .bind(id)
+                .fetch_optional(&app.db)
+                .await
+                .map_err(|e| e.to_string())?;
+            let fleet = app.authz.fleet(&app.db).await.map_err(|e| e.to_string())?;
+            let handle = k.person.as_deref().and_then(|p| fleet.tenant(tenant)?.handles.get(p).cloned());
+            let theirs = match (handle, from.filter(|f| !f.is_empty())) {
+                (Some(h), Some(f)) => crate::approvals::theirs(app, tenant, &format!("person:{h}"), &f).await,
+                _ => false,
+            };
+            if !theirs {
+                return Err(e);
+            }
+            k
+        }
+        Err(e) => return Err(e),
+    };
     if !verify(&k.read_key, &read_bytes(key_id, id, at), &signature(headers)?) {
         return Err(format!("approver key {key_id}'s signature doesn't verify"));
     }
@@ -622,7 +655,8 @@ pub async fn check_decision(
     approve: bool,
 ) -> Result<(Key, String, bool), String> {
     let key_id = header(headers, KEY_HEADER).ok_or("no approver key")?;
-    let (k, pid, as_admin) = active(app, tenant, key_id, r.owner.as_deref()).await?;
+    let route = crate::stepup::Route { owner: r.owner.clone(), goes_to: r.goes_to.clone() };
+    let (k, pid, as_admin) = active(app, tenant, key_id, Some(&route)).await?;
     // Bound to the fleet: this tenant, this install's sign-in issuer.
     let issuer = crate::api::signin_issuer();
     let msg = decision_bytes_v2(tenant, issuer.as_deref(), r, approve).ok_or("this request can't be signed")?;
@@ -656,6 +690,7 @@ mod tests {
             status: "pending".into(),
             detail_by: None,
             owner: None,
+            goes_to: None,
             agent_detail: None,
         }
     }
@@ -704,6 +739,7 @@ mod tests {
             status: "pending".into(),
             detail_by: None,
             owner: None,
+            goes_to: None,
             agent_detail: None,
         };
         // v2 (sc-8761), the same request in tenant `default` of an install whose sign-in service is

@@ -397,7 +397,13 @@ async fn concerns(app: &App, tenant: &str, person: &str, e: &Event) -> bool {
             .unwrap_or(None);
             muted != Some(1)
         }
-        "access.ask" => crate::api::decides_approval(app, person, b["owner"].as_str()).await,
+        "access.ask" => {
+            let route = crate::stepup::Route {
+                owner: b["owner"].as_str().map(str::to_string),
+                goes_to: b["goes_to"].as_str().map(str::to_string),
+            };
+            crate::api::decides_approval(app, person, &route).await
+        }
         _ => false,
     }
 }

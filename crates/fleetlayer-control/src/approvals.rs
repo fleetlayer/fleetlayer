@@ -42,6 +42,9 @@ pub struct Filing<'a> {
     pub owner: Option<&'a str>,
     /// What the agent wrote, kept apart from a detail Fleetlayer wrote.
     pub agent_detail: Option<&'a str>,
+    /// Who decides it (sc-10116): `person:<handle>` or `team:<name>`, or None for the tenant's admins
+    /// ([`crate::policy::Compiled::approvers_in`]).
+    pub goes_to: Option<&'a str>,
 }
 
 /// [`check`], but an approval `for: once` that holds is left unspent and its ID returned, for the caller to spend
@@ -221,14 +224,14 @@ async fn file_with_id(
     detail: Option<&str>,
     filing: Filing<'_>,
 ) -> anyhow::Result<Status> {
-    let Filing { strong, detail_by, owner, agent_detail } = filing;
+    let Filing { strong, detail_by, owner, agent_detail, goes_to } = filing;
     let id = id.to_string();
     let db = &app.db;
     let now = now_ms();
     sqlx::query(
         "INSERT INTO approvals (tenant, id, subject, verb, target, status, hold_ms, created_at, detail, strong, detail_by,
-         owner, agent_detail)
-         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)",
+         owner, agent_detail, goes_to)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(tenant)
     .bind(&id)
@@ -242,6 +245,7 @@ async fn file_with_id(
     .bind(detail_by)
     .bind(owner)
     .bind(agent_detail)
+    .bind(goes_to)
     .execute(db)
     .await?;
     // The request in plain words, from access control's own names only (never the agent's detail): what a person
@@ -269,7 +273,7 @@ async fn file_with_id(
         // request (`owner`) has Fleetlayer's words alone in `detail` and the agent's in `agent_detail`.
         body: serde_json::json!({"id": id, "line": line, "from": who, "verb": verb, "to": target, "detail": detail,
         "detail_written_by": detail.map(|_| detail_by.unwrap_or(who)), "agent_detail": agent_detail,
-        "owner": owner, "outside_data": outside,
+        "owner": owner, "goes_to": goes_to, "outside_data": outside,
         "once": hold_ms == crate::policy::ONCE, "strong": strong, "approve_with": if strong {
             format!("Touch ID or Face ID on an approver device, or the passkey at the sign-in service's /stepup?approval={id}")
         } else {
@@ -333,7 +337,7 @@ pub async fn announce_decided(app: &App, tenant: &str, id: &str, d: &Decided, ap
             if approved { "approved" } else { "refused" }
         ),
         body: serde_json::json!({"id": id, "from": d.subject, "verb": d.verb, "to": d.target, "approved": approved,
-            "by": by}),
+            "by": by, "owner": d.owner, "goes_to": d.goes_to}),
     };
     let _ = crate::route::publish(app, tenant, e, "fleetlayer access control").await;
 }
@@ -401,6 +405,9 @@ pub struct Decided {
     pub subject: String,
     pub verb: String,
     pub target: String,
+    /// Whose it was to decide, as filed ([`Filing`]): for who sees its answer.
+    pub owner: Option<String>,
+    pub goes_to: Option<String>,
 }
 
 /// Approve (for `hold_ms`, or the request's own) or deny a request, as `by` (kept with it, for the audit log). None when there's no pending request by that ID.
@@ -415,7 +422,8 @@ pub async fn decide(
 ) -> anyhow::Result<Option<Decided>> {
     let now = now_ms();
     let r = sqlx::query(
-        "SELECT hold_ms, subject, verb, target, owner FROM approvals WHERE tenant = ? AND id = ? AND status = 'pending'",
+        "SELECT hold_ms, subject, verb, target, owner, goes_to FROM approvals
+         WHERE tenant = ? AND id = ? AND status = 'pending'",
     )
     .bind(tenant)
     .bind(id)
@@ -427,7 +435,7 @@ pub async fn decide(
         Some(_) => crate::stepup::capped_hold(hold_ms, r.get(0)),
         None => hold_ms.unwrap_or(r.get(0)),
     };
-    let decided = Decided { subject: r.get(1), verb: r.get(2), target: r.get(3) };
+    let decided = Decided { subject: r.get(1), verb: r.get(2), target: r.get(3), owner: r.get(4), goes_to: r.get(5) };
     // A denial is remembered for an hour (expires_at), so the agent can't ask again at once.
     // An approval `for: once` waits an hour to be used.
     let expires = match (approve, hold) {
@@ -472,7 +480,7 @@ pub async fn theirs(app: &crate::App, tenant: &str, who: &str, from: &str) -> bo
 pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<serde_json::Value>> {
     let rows = sqlx::query(
         "SELECT id, subject, verb, target, status, created_at, expires_at, detail, hold_ms, strong, detail_by, owner,
-         agent_detail FROM approvals
+         agent_detail, goes_to FROM approvals
          WHERE tenant = ? AND (? = 1 OR status = 'pending') ORDER BY created_at DESC LIMIT 200",
     )
     .bind(tenant)
@@ -488,7 +496,7 @@ pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<serde_
                 "to": to, "status": r.get::<String, _>(4), "createdAt": r.get::<i64, _>(5),
                 "expiresAt": r.get::<Option<i64>, _>(6), "detail": r.get::<Option<String>, _>(7),
                 "detailBy": r.get::<Option<String>, _>(10), "owner": r.get::<Option<String>, _>(11),
-                "agentDetail": r.get::<Option<String>, _>(12),
+                "agentDetail": r.get::<Option<String>, _>(12), "goesTo": r.get::<Option<String>, _>(13),
                 "once": r.get::<i64, _>(8) == crate::policy::ONCE, "strong": r.get::<i64, _>(9) != 0})
         })
         .collect())

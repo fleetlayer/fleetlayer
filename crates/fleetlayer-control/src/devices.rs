@@ -1248,6 +1248,10 @@ fn image_answer(
 }
 
 #[cfg(test)]
+#[path = "approvals_route_tests.rs"]
+mod approvals_route_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1263,7 +1267,7 @@ mod tests {
         })
     }
 
-    fn bearer(token: &str) -> HeaderMap {
+    pub(super) fn bearer(token: &str) -> HeaderMap {
         let mut h = HeaderMap::new();
         h.insert("authorization", format!("Bearer {token}").parse().unwrap());
         h
@@ -1418,7 +1422,7 @@ mod tests {
         assert!(now_ms() - last < 60_000);
     }
 
-    async fn node(db: &Db, name: &str, owner: Option<&str>) {
+    pub(super) async fn node(db: &Db, name: &str, owner: Option<&str>) {
         sqlx::query("INSERT INTO nodes (tenant, name, token_hash, created_at, owner) VALUES ('default', ?, ?, 0, ?)")
             .bind(name)
             .bind(format!("h-{name}"))
@@ -1447,7 +1451,7 @@ mod tests {
     }
 
     /// Sam with a laptop of their own and a device, beside a billing node that's nobody's.
-    async fn sam() -> (Arc<App>, String, String) {
+    pub(super) async fn sam() -> (Arc<App>, String, String) {
         let app = app().await;
         let sam = person(&app.db, "sam").await;
         node(&app.db, "laptop", Some(&sam)).await;

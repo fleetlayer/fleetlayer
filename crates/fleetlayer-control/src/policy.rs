@@ -205,6 +205,10 @@ pub struct AskRule {
     /// the MCP gate; for anything else, one use).
     #[serde(rename = "for")]
     pub hold: String,
+    /// Who decides its requests (sc-10116): `owner` (the default: the owner of what it's about, or the asking agent's
+    /// owner, or the tenant's admins when neither is a person or team), `admins`, `team:<name>` or `person:<handle>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approvers: Option<String>,
 }
 
 /// An approval `for: once`: held as 0 milliseconds, the strictest hold.
@@ -235,6 +239,7 @@ pub fn default_ask() -> Vec<AskRule> {
         to: None,
         except: None,
         hold: hold.into(),
+        approvers: None,
     };
     vec![
         rule(&["start", "attach", "answer", "close"], "10m"),
@@ -270,6 +275,8 @@ pub fn default_machine_asks(provisioners: &[Provisioner]) -> Vec<AskRule> {
         to,
         except,
         hold: "once".into(),
+        // Machines cost the tenant money: its admins decide, whoever owns the provisioner (sc-10116).
+        approvers: Some("admins".into()),
     };
     tools
         .into_iter()
@@ -1083,6 +1090,14 @@ impl Compiled {
         }
         for r in file.ask.iter().flatten() {
             parse_duration_ms(&r.hold)?;
+            if let Some(a) = &r.approvers {
+                anyhow::ensure!(
+                    matches!(a.as_str(), "owner" | "admins")
+                        || a.strip_prefix("team:").is_some_and(valid_slug)
+                        || a.strip_prefix("person:").is_some_and(valid_slug),
+                    "ask: approvers {a:?} isn't owner, admins, team:<name> or person:<handle>"
+                );
+            }
             any("principal", &r.who.items(), g)?;
             actions(&r.can)?;
         }
@@ -1460,6 +1475,34 @@ impl Compiled {
             .filter(|r| self.covers(scope, (&r.who, &r.except, &r.can, &r.to), (who, verb, target)))
             .filter_map(|r| parse_duration_ms(&r.hold).ok())
             .min()
+    }
+
+    /// Who decides a request for `who` doing `verb` to `target` (sc-10116): `person:<handle>` or `team:<name>`, or
+    /// None for the tenant's admins. The first matching `ask:` rule that says (`approvers:`) decides; otherwise the
+    /// owner of what it's about when a person or team owns it, the tenant's admins when the tenant does, and the asking
+    /// agent's owner only when nobody does (and never for a `sensitive` tool, which nobody's agent approves for itself).
+    pub fn approvers_in(
+        &self,
+        scope: Option<Scope>,
+        (who, verb, target): (&str, &str, &str),
+        sensitive: bool,
+    ) -> Option<String> {
+        let named = self
+            .file
+            .ask
+            .iter()
+            .flatten()
+            .filter(|r| self.covers(scope, (&r.who, &r.except, &r.can, &r.to), (who, verb, target)))
+            .find_map(|r| r.approvers.clone());
+        let owned = |o: String| (o.starts_with("person:") || o.starts_with("team:")).then_some(o);
+        match named.as_deref() {
+            Some("admins") => None,
+            Some("owner") | None => match self.owner_of(scope, target) {
+                o if o.is_empty() && !sensitive => owned(self.owner_of(scope, who)),
+                o => owned(o),
+            },
+            Some(_) => named,
+        }
     }
 
     /// Whether `who` doing `verb` to `target` must say why.
