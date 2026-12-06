@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.core
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
@@ -114,6 +115,21 @@ class SealedDirectoryTests {
         val entry = seal("home s1", names())
         repeat(3) { assertEquals("review", o.open(listOf(session(entry = entry))).single().tab) }
         assertEquals(1, opens)
+    }
+
+    /**
+     * An entry the node's own code sealed (`sealed_directory.rs` `fixture_for_the_phone`, signed by seed `[1; 32]`) to
+     * `AgePqTests`' key, opened with the real age decryption: the layouts agree.
+     */
+    @Test
+    fun aRustSealedEntryOpens() {
+        val entry = Json.parseToJsonElement(assertNotNull(javaClass.getResource("/rust-sealed-directory.json")).readText())
+        val id = assertNotNull(ai.fleetlayer.mobile.push.AgePqIdentity.parse(ai.fleetlayer.mobile.push.AgePqTests.IDENTITY))
+        val opener = SealedDirectory({ id.recipient }, id::open, { if (it == "home") crypto.ed25519Public(ByteArray(32) { 1 }) else null }, crypto)
+        assertEquals(SessionNames("review", "Fix CI", "/srv/app"), opener.names("home", "s1", entry))
+        // Not for another session, nor from a key the sign-in service doesn't vouch for.
+        assertNull(opener.names("home", "s2", entry))
+        assertNull(SealedDirectory({ id.recipient }, id::open, { crypto.ed25519Public(other) }, crypto).names("home", "s1", entry))
     }
 
     @Test

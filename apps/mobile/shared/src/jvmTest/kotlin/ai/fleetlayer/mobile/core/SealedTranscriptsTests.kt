@@ -135,6 +135,27 @@ class SealedTranscriptsTests {
         assertFailsWith<APIError.Refused> { client(Plane(clear), "", seen = seen).timeline("web@laptop", Timeline.Request.Newest) }
     }
 
+    /**
+     * A page the node's own code sealed (`sealed_transcripts_tests.rs` `fixture_page_for_the_phone`: node `laptop`, seed
+     * `[1; 32]`, the newest page with the plane's default tail, nonce `N1`) to `AgePqTests`' key, opened with the real
+     * age decryption against the range the phone rebuilds: the layouts and the range agree.
+     */
+    @Test
+    fun aRustSealedPageOpens() = runTest {
+        val answer = Json.parseToJsonElement(kotlin.test.assertNotNull(javaClass.getResource("/rust-sealed-page.json")).readText())
+        val id = kotlin.test.assertNotNull(ai.fleetlayer.mobile.push.AgePqIdentity.parse(ai.fleetlayer.mobile.push.AgePqTests.IDENTITY))
+        val n1 = "0123456789abcdef0123456789abcdef"
+        fun opener() = SealedTranscripts({ id.recipient }, id::open, { n -> if (n == node) crypto.ed25519Public(ByteArray(32) { 1 }) else null }, MemorySealedSeen(), crypto)
+        val chunk = kotlin.test.assertNotNull(opener().page("web@$node", SealedReads.timeline(Timeline.Request.Newest, null, null, n1), answer))
+        val items = SealedReads.timelineAnswer(chunk)["items"]!!.jsonArrayOrEmpty()
+        assertEquals("hi", items.single().jsonObject["text"]!!.jsonPrimitive.content)
+        // Another request's range, or a name the page doesn't go by: refused.
+        assertFailsWith<SealedPageProblem> { opener().page("web@$node", SealedReads.timeline(Timeline.Request.Newest, 4096, null, n1), answer) }
+        assertFailsWith<SealedPageProblem> { opener().page("other@$node", SealedReads.timeline(Timeline.Request.Newest, null, null, n1), answer) }
+    }
+
+    private fun JsonElement.jsonArrayOrEmpty(): JsonArray = this as? JsonArray ?: JsonArray(emptyList())
+
     @Test
     fun theRangesAreTheControlPlanesOwn() {
         fun s(o: JsonObject) = o.toString()

@@ -276,6 +276,25 @@ mod tests {
         assert!(s["meta"]["tab"].is_null());
     }
 
+    /// Prints an entry sealed to the phone app's age test key (`AgePqTests`), signed by seed `[1; 32]`, for the phone's
+    /// fixture (`SealedDirectoryTests.aRustSealedEntryOpens`): `cargo test -p fleetlayer-node fixture_for_the_phone --
+    /// --ignored --nocapture`. Age sealing is random, so each run prints a different entry that opens the same.
+    #[test]
+    #[ignore = "prints a fixture for the phone app's tests"]
+    fn fixture_for_the_phone() {
+        const PHONE: &str = include_str!("../tests/fixtures/phone-age-recipient.txt");
+        let home = EdSigner::new(fleetlayer_plane::Key::from_seed(&[1; 32]));
+        let readers = vec![Reader::trusted(PHONE.trim()).unwrap()];
+        let names = Names {
+            tab: Some("review".into()),
+            title: Some("Fix CI".into()),
+            cwd: Some("/srv/app".into()),
+            workspace: Some("work".into()),
+            project: None,
+        };
+        println!("{}", seal(&home, "home", "s1", &names, &readers, 42).unwrap());
+    }
+
     #[test]
     fn an_entry_opens_only_from_the_node_it_names_and_never_rolls_back() {
         let home = EdSigner::new(fleetlayer_plane::Key::from_seed(&[1; 32]));

@@ -171,3 +171,20 @@ fn a_nonce_is_long_and_plain() {
     assert!(!nonce_ok(&format!("{N1} extra")));
     assert!(!nonce_ok(&"a".repeat(129)));
 }
+
+/// Prints a sealed timeline page (as the plane passes it on) sealed to the phone app's age test key (`AgePqTests`),
+/// signed by seed `[1; 32]` as node `laptop`, for the newest page with the plane's default tail and nonce `N1`, for the
+/// phone's fixture (`SealedTranscriptsTests.aRustSealedPageOpens`): `scripts/on-dev test --bins --
+/// fixture_page_for_the_phone --ignored --nocapture`. Age sealing is random, so each run prints a different page.
+#[test]
+#[ignore = "prints a fixture for the phone app's tests"]
+fn fixture_page_for_the_phone() {
+    const PHONE: &str = include_str!("../tests/fixtures/phone-age-recipient.txt");
+    let s = Sealing { nonce: N1.into(), readers: vec![Reader::trusted(PHONE.trim()).unwrap()] };
+    let range =
+        l::TranscriptRange { tail: Some(2 << 20), timeline: Some(true), nonce: Some(N1.into()), ..Default::default() };
+    let names: Vec<String> = ["s1", "web", "web (laptop)"].map(String::from).to_vec();
+    let page = chunk("s1", "{\"id\":\"10.0\",\"kind\":\"user\",\"text\":\"hi\"}\n");
+    let sealed = seal_page_with(&signer(1), "laptop", &s, &range, &names, page, jiff::Timestamp::now()).unwrap();
+    println!("{}", serde_json::to_string(&sealed).unwrap());
+}
