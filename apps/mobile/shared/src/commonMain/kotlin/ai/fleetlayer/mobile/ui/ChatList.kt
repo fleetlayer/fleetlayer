@@ -800,8 +800,10 @@ internal fun QuestionText(text: String) {
  * answered. Only an offline machine is said at once; the rest after the few seconds a message normally takes.
  */
 internal fun onItsWay(node: Node?, sending: Boolean, why: String?, waited: Duration, now: Instant): String? = when {
-    node?.online == false -> "${offline(node, now)}. It goes once it's back."
+    node?.away(now) == true -> "${offline(node, now)}. It goes once it's back."
     waited < 8.seconds -> null
+    // Unlinked for a moment (a deploy of the plane, sc-10532): not offline yet.
+    node?.online == false -> "Not delivered yet: its machine is reconnecting"
     why == SendOutcome.OFFLINE -> "Not delivered yet: its machine is offline. It goes once it's back."
     why != null -> "Not delivered yet: $why"
     sending -> "Waiting for its machine to answer"

@@ -235,7 +235,8 @@ fun SessionsScreen(open: (String) -> Unit, questions: () -> Unit = {}, startSear
                     sessionSection(section, index == 0, typed, compact, now, open, iconFor = { iconFor = it })
                 }
                 if (typed) transcripts(search.trim(), found, ask = { searchTranscripts() }, open = open)
-                val offline = model.fleet.nodes.filter { it.online == false }
+                // Away a while, not only relinking after a deploy of the plane (sc-10532).
+                val offline = model.fleet.nodes.filter { it.away(now) }
                 if (offline.isNotEmpty() && !searching) {
                     item("offline-header") { SectionHeader("Offline", top = 31.dp) }
                     itemsIndexed(offline, key = { _, node -> "offline:${node.name}" }) { i, node ->

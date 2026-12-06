@@ -26,8 +26,9 @@ class SessionStandingTests {
     fun itCountsAsEndedOnlyAfterItsNodeHasBeenBackAWhileWithoutIt() {
         val watch = SessionWatch(live.id)
         watch.standing(fleet(live), loaded = true, reachable = true, now = t0)
-        // The node restarts: offline, so the wait doesn't start.
-        val away = watch.standing(fleet(nodes = listOf(Node("mac", online = false))), loaded = true, reachable = true, now = t0 + 10.seconds)
+        // The node is away (last heard over a minute ago): offline, so the wait doesn't start.
+        val off = Node("mac", online = false, lastSeenAt = t0 - 60.seconds)
+        val away = watch.standing(fleet(nodes = listOf(off)), loaded = true, reachable = true, now = t0 + 10.seconds)
         assertEquals(Standing.Reconnecting(live, Standing.Why.MACHINE), away)
         assertEquals(null, watch.recheckAt)
         // Back, without the session: the grace starts now.
@@ -35,6 +36,31 @@ class SessionStandingTests {
         assertEquals(t0 + 100.seconds + SessionWatch.GRACE, watch.recheckAt)
         assertIs<Standing.Reconnecting>(watch.standing(fleet(), loaded = true, reachable = true, now = t0 + 100.seconds + SessionWatch.GRACE - 1.seconds))
         assertEquals(Standing.Ended(live), watch.standing(fleet(), loaded = true, reachable = true, now = t0 + 100.seconds + SessionWatch.GRACE))
+    }
+
+    @Test
+    fun aNodeRelinkingAfterADeployIsReconnectingNotOffline() {
+        // sc-10532: the plane's restart unlinks every node for a few seconds.
+        val watch = SessionWatch(live.id)
+        watch.standing(fleet(live), loaded = true, reachable = true, now = t0)
+        val blip = Node("mac", online = false, lastSeenAt = t0 - 5.seconds)
+        assertEquals(Standing.Reconnecting(live, Standing.Why.LIST), watch.standing(fleet(live, nodes = listOf(blip)), loaded = true, reachable = true, now = t0 + 1.seconds))
+        assertEquals(Standing.Reconnecting(live, Standing.Why.LIST), watch.standing(fleet(nodes = listOf(blip)), loaded = true, reachable = true, now = t0 + 2.seconds))
+        // Looked at again when it would count as away: 30 seconds after this phone first saw it offline.
+        assertEquals(t0 + 1.seconds + Node.OFFLINE_AFTER, watch.recheckAt)
+        assertIs<Standing.Live>(watch.standing(fleet(live), loaded = true, reachable = true, now = t0 + 3.seconds))
+        assertEquals(null, watch.recheckAt)
+        // Still offline once that's passed: it's offline.
+        watch.standing(fleet(live, nodes = listOf(blip)), loaded = true, reachable = true, now = t0 + 4.seconds)
+        assertEquals(
+            Standing.Reconnecting(live, Standing.Why.MACHINE),
+            watch.standing(fleet(live, nodes = listOf(blip)), loaded = true, reachable = true, now = t0 + 4.seconds + Node.OFFLINE_AFTER),
+        )
+        // A node never heard, or last heard over a minute ago, is away at once.
+        assertEquals(true, Node("mac", online = false).away(t0))
+        assertEquals(true, Node("mac", online = false, lastSeenAt = t0 - 61.seconds).away(t0))
+        assertEquals(false, Node("mac", online = false, lastSeenAt = t0 - 10.seconds).away(t0))
+        assertEquals(false, Node("mac", online = true).away(t0))
     }
 
     @Test

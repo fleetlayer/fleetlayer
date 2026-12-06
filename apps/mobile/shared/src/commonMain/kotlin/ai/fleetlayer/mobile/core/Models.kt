@@ -1,5 +1,7 @@
 package ai.fleetlayer.mobile.core
 
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
@@ -733,6 +735,20 @@ data class Node(
     /** It enters a message held in a session's input box when asked, and retries it (`send-left`: Send anyway, Retry). */
     val sendsLeft: Boolean get() = linkCapabilities?.contains("send-left") == true
 
+    /**
+     * When it counts as away, shown as offline (sc-10532); null while it's linked. The plane restarts for a deploy
+     * every half hour or so and its nodes link again within seconds, so until then it's only reconnecting: a minute
+     * after it last answered (a linked node answers a ping every 30 seconds), or [OFFLINE_AFTER] after this phone
+     * first saw it offline (`offlineSince`), whichever is sooner. With neither known, it's away now.
+     */
+    fun awayAt(offlineSince: Instant? = null): Instant? {
+        if (online != false) return null
+        return listOfNotNull(lastSeenAt?.plus(SEEN_AFTER), offlineSince?.plus(OFFLINE_AFTER)).minOrNull() ?: Instant.DISTANT_PAST
+    }
+
+    /** Offline long enough to say so ([awayAt]). */
+    fun away(now: Instant, offlineSince: Instant? = null): Boolean = awayAt(offlineSince)?.let { it <= now } == true
+
     fun toJson(): JsonElement = jsonObjectOf(
         "name" to name.json, "machine" to machine.json, "user" to user.json, "version" to version.json, "online" to online.json,
         "shared" to shared.json, "signKey" to signKey.json, "restarting" to restarting?.toJson(),
@@ -741,6 +757,9 @@ data class Node(
     )
 
     companion object {
+        val OFFLINE_AFTER: Duration = 30.seconds
+        val SEEN_AFTER: Duration = 60.seconds
+
         fun fromJson(json: JsonElement): Node {
             val o = json.asObject()
             return Node(

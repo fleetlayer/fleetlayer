@@ -390,8 +390,10 @@ wait behind it (`earlier_left`) until one is done. `Chats.heldElsewhere`, `Chats
 ## A message that hasn't gone yet
 
 Each message waiting in the phone's outbox says why, in one of three ways (sc-10512):
-- **Its machine is offline:** said at once, with how long (the node's `lastSeenAt` in the fleet), and that it goes once
-  the machine is back. The outbox keeps trying under the same ID while the app is open.
+- **Its machine is offline:** said with how long (the node's `lastSeenAt` in the fleet), and that it goes once the
+  machine is back. Offline means away a while (`Node.awayAt`, sc-10532): a deploy of the control plane unlinks every
+  node for a few seconds, which reads as reconnecting until a minute after the node last answered, or 30 seconds after
+  the phone first saw it unlinked. The outbox keeps trying under the same ID while the app is open.
 - **Not delivered yet:** the fleet gave a reason (the session is waiting on a prompt, someone is typing in it), shown
   after the few seconds a message normally takes. A try still out after that says it's waiting for the machine to
   answer.

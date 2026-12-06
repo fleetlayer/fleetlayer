@@ -33,6 +33,13 @@ class OnItsWayTests {
             "Not delivered yet: api is waiting on a prompt: answer it first",
             onItsWay(laptop, sending = false, why = "api is waiting on a prompt: answer it first", waited = 10.seconds, now = now),
         )
+        // Unlinked for a moment (a deploy of the plane): reconnecting, not offline (sc-10532).
+        val blip = Node("laptop", online = false, lastSeenAt = now - 10.seconds)
+        assertNull(onItsWay(blip, sending = false, why = SendOutcome.OFFLINE, waited = 3.seconds, now = now))
+        assertEquals(
+            "Not delivered yet: its machine is reconnecting",
+            onItsWay(blip, sending = false, why = SendOutcome.OFFLINE, waited = 10.seconds, now = now),
+        )
         // The control plane said its machine is offline while the fleet still lists it (a link that flaps).
         assertEquals(
             "Not delivered yet: its machine is offline. It goes once it's back.",
