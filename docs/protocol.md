@@ -1176,9 +1176,14 @@ a round, a second apart while it's behind, five on battery or when the one-minut
 its own (on Linux at nice 10 and in the idle I/O class), from where it stopped in each file (a replaced or shortened file starts
 again), and forgets the files no harness lists. Building a big history, or scrubbing it again, isn't a problem while it
 moves: the node's health says when the index is failing, has made no progress for 15 minutes while behind, has been
-behind the transcripts for 15 minutes after having caught up, or is over `max_size_mb` (2048). Its `node.status`
+behind the transcripts for 15 minutes after having caught up, or is over `max_size_mb` (2048). An index SQLite finds
+corrupt (`SQLITE_CORRUPT`, FTS5's "corruption on page …" among them, or `SQLITE_NOTADB`), when the node opens it, in a
+round or in a search, is closed, moved aside as `transcript-index.corrupt.db` (with its write-ahead log; one copy,
+replacing an older one, removed after seven days since it holds what the agents said and misses later re-scrubs) and
+built again from the transcripts, starting in the same round. It's said once in the node's log and in `repaired`, and
+is a problem on the node's health only when it happens again within a day of the last rebuild. Its `node.status`
 reading carries `transcriptIndex: {enabled, caughtUp, building, rescrubbing, filesLeft, rowsPerMinute, sizeBytes,
-rows, toolOutput}`.
+rows, toolOutput, repaired: {at, why}?}`.
 `transcript_index: {enabled: false}` turns it off. Until it has caught up, or if it fails, the node scans as below and
 answers with `indexing: true`. Search texts are never logged or audited.
 

@@ -2008,7 +2008,10 @@ managers, machines that sleep.
 - **Searching what agents did across the fleet.** Each node indexes its own transcripts (`transcript-index.db` in its
   state folder, 0600, secrets scrubbed before they're stored); tool output stays out unless `transcript_index:
   {tool_output: true}`. A first index of a long history takes a few rounds (256 MB a round), during which searches scan
-  and say `indexing`. Moving a node moves its index with its state folder; deleting the file rebuilds it. Written:
+  and say `indexing`. Moving a node moves its index with its state folder; deleting the file rebuilds it. One SQLite
+  finds corrupt (FTS5 "corruption on page …", seen on a rented box in Dec 2026 with no second writer, disk error or
+  snapshot to blame) is moved aside as `transcript-index.corrupt.db` and rebuilt by the node itself; corrupt again
+  within a day is a health problem, worth checking the disk. Written:
   `docs/protocol.md` (transcript search); to write: a guide on finding past work across the fleet.
 - **Nodes without an owner are invisible to people.** The first live say from the dashboard was refused (403) because
   every node had been enrolled with no owner, and people read only what they own (admins included). Enrolment now

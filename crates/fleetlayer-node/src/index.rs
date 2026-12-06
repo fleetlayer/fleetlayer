@@ -65,6 +65,22 @@ const BEHIND_TOO_LONG: Duration = Duration::from_secs(15 * 60);
 const QUERY_ROWS: usize = 4000;
 /// The most stored rows scrubbed again in one round after the secrets changed.
 const RESCRUB_ROWS: usize = 50_000;
+/// How long the copy of a corrupt index is kept, for a look at what went wrong. Not for ever: it holds what the
+/// agents said, and stored rows scrubbed again for a secret delivered later aren't scrubbed in it.
+const CORRUPT_KEPT: Duration = Duration::from_secs(7 * 86_400);
+/// Corrupt again this soon after a repair is a problem on the node's health: something keeps breaking it (the disk, a
+/// second writer), and rebuilding won't fix that.
+const CORRUPT_AGAIN: Duration = Duration::from_secs(86_400);
+
+/// The last time the index was found corrupt and rebuilt (sc-10494).
+#[derive(Debug, Clone)]
+struct Repair {
+    at: Instant,
+    when: jiff::Timestamp,
+    why: String,
+    /// Whether it was corrupt again within [`CORRUPT_AGAIN`] of the repair before.
+    again: bool,
+}
 
 #[derive(Debug, Default)]
 struct State {
@@ -85,12 +101,18 @@ struct State {
     files_left: u64,
     rows_per_minute: u64,
     rescrubbing: bool,
+    /// A search found the database corrupt: the next round rebuilds it.
+    corrupt: Option<String>,
+    repaired: Option<Repair>,
+    /// Whether the database is open, kept here so the status reading doesn't wait for a round to let go of it.
+    open: bool,
 }
 
 pub struct TranscriptIndex {
     config: IndexConfig,
     path: PathBuf,
-    conn: Option<Mutex<Connection>>,
+    /// None when it's off or couldn't be opened. Replaced when a corrupt database is rebuilt.
+    conn: Mutex<Option<Connection>>,
     state: Mutex<State>,
     /// The most one round reads ([`ROUND_BYTES`]; smaller in tests).
     round_bytes: u64,
@@ -113,38 +135,110 @@ impl TranscriptIndex {
     /// problem on the node's health, and searches scan instead.
     pub fn open(state_dir: &Path, config: IndexConfig) -> TranscriptIndex {
         let path = state_dir.join("transcript-index.db");
-        let mut state = State::default();
-        let conn = if config.enabled {
-            match open_db(&path) {
-                Ok(c) => Some(Mutex::new(c)),
-                Err(e) => {
-                    state.error = Some(format!("can't open {}: {e}", path.display()));
-                    None
-                }
-            }
-        } else {
-            None
+        let ix = TranscriptIndex {
+            config,
+            path,
+            conn: Mutex::new(None),
+            state: Mutex::new(State::default()),
+            round_bytes: ROUND_BYTES,
         };
-        TranscriptIndex { config, path, conn, state: Mutex::new(state), round_bytes: ROUND_BYTES }
+        if ix.config.enabled {
+            // A database too damaged to open is moved aside and built again, like one found corrupt later.
+            match ix.connect() {
+                Ok(c) => {
+                    *ix.conn.lock().expect("index connection") = Some(c);
+                    ix.set_open(true);
+                }
+                Err(e) => ix.state.lock().expect("index state").error = Some(e),
+            }
+        }
+        ix
+    }
+
+    /// Move a corrupt database aside and open a new, empty one, which the next rounds build again from the
+    /// transcripts (sc-10494). The old one is kept as `transcript-index.corrupt.db` (with its write-ahead log, so it
+    /// reads as it was) for [`CORRUPT_KEPT`], replacing any copy kept before. Said once in the log and in the status
+    /// reading; a problem on the node's health only when it happens again within [`CORRUPT_AGAIN`]. The caller holds
+    /// no connection to it.
+    fn repair(&self, why: &str) -> Result<Connection, String> {
+        tracing::warn!(
+            "the transcript index is corrupt ({why}): moving it aside to {} and building it again from the transcripts",
+            self.kept_path().display()
+        );
+        let kept = self.kept_path();
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", kept.display()));
+        }
+        let moved = std::fs::rename(&self.path, &kept);
+        if let Err(e) = &moved
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("it's corrupt ({why}), and moving it aside failed: {e}"));
+        }
+        let wal = format!("{}-wal", self.path.display());
+        if moved.is_ok() {
+            let _ = std::fs::rename(&wal, format!("{}-wal", kept.display()));
+        }
+        // What's left of the old one's log and shared memory would be read into the new database.
+        let _ = std::fs::remove_file(&wal);
+        let _ = std::fs::remove_file(format!("{}-shm", self.path.display()));
+        let conn =
+            open_db(&self.path).map_err(|e| format!("it was corrupt ({why}), and a new one can't be opened: {e}"))?;
+        let mut st = self.state.lock().expect("index state");
+        let again = st.repaired.as_ref().is_some_and(|r| r.at.elapsed() < CORRUPT_AGAIN);
+        st.repaired = Some(Repair { at: Instant::now(), when: jiff::Timestamp::now(), why: why.to_string(), again });
+        st.corrupt = None;
+        st.caught_up = false;
+        st.ever_caught_up = false;
+        st.behind_since = None;
+        st.last_progress = None;
+        Ok(conn)
+    }
+
+    /// Where a corrupt index is kept: `transcript-index.corrupt.db` beside it.
+    fn kept_path(&self) -> PathBuf {
+        self.path.with_file_name("transcript-index.corrupt.db")
+    }
+
+    /// The kept copy of a corrupt index, removed once it's older than [`CORRUPT_KEPT`].
+    fn forget_kept(&self) {
+        let kept = self.kept_path();
+        let old = std::fs::metadata(&kept)
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > CORRUPT_KEPT));
+        if old {
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{suffix}", kept.display()));
+            }
+        }
     }
 
     /// This index's own salt for the fingerprint of the secrets its rows were scrubbed with (kept in it, made once).
     pub fn salt(&self) -> Vec<u8> {
-        let Some(conn) = &self.conn else { return vec![] };
-        let Ok(conn) = conn.lock() else { return vec![] };
-        if let Ok(Some(s)) = meta(&conn, "salt")
+        let Ok(conn) = self.conn.lock() else { return vec![] };
+        let Some(conn) = conn.as_ref() else { return vec![] };
+        if let Ok(Some(s)) = meta(conn, "salt")
             && let Ok(b) = hex::decode(&s)
         {
             return b;
         }
         let salt = fleetlayer_secrets::scrub::Scrubber::new_salt().to_vec();
-        let _ = set_meta(&conn, "salt", &hex::encode(&salt));
+        let _ = set_meta(conn, "salt", &hex::encode(&salt));
         salt
+    }
+
+    fn is_open(&self) -> bool {
+        self.state.lock().expect("index state").open
+    }
+
+    fn set_open(&self, open: bool) {
+        self.state.lock().expect("index state").open = open;
     }
 
     /// Whether a search can use it: it's open and its last round read everything there was.
     pub fn ready(&self) -> bool {
-        self.conn.is_some() && self.state.lock().expect("index state").caught_up
+        let st = self.state.lock().expect("index state");
+        st.open && st.caught_up
     }
 
     /// One round: read what's new in `files` (scrubbing each text with `scrub`), forget the files that are gone.
@@ -156,8 +250,49 @@ impl TranscriptIndex {
         scrub: &dyn Fn(&str) -> String,
         generation: &str,
     ) -> Result<bool, String> {
-        let Some(conn) = &self.conn else { return Ok(false) };
-        let mut conn = conn.lock().map_err(|_| "the index's lock is poisoned".to_string())?;
+        if !self.config.enabled {
+            return Ok(false);
+        }
+        self.forget_kept();
+        let mut conn = self.conn.lock().map_err(|_| "the index's lock is poisoned".to_string())?;
+        // One that couldn't be opened (or rebuilt) before is tried again.
+        if conn.is_none() {
+            *conn = Some(self.connect()?);
+            self.set_open(true);
+        }
+        let flagged = self.state.lock().expect("index state").corrupt.take();
+        let why = match flagged {
+            Some(why) => why,
+            None => match self.round_once(conn.as_mut().expect("opened above"), files, home, scrub, generation) {
+                Ok(all) => return Ok(all),
+                Err(f) if f.corrupt => f.why,
+                Err(f) => return Err(f.why),
+            },
+        };
+        // Corrupt: closed, moved aside, and built again from this round on.
+        *conn = None;
+        self.set_open(false);
+        *conn = Some(self.repair(&why)?);
+        self.set_open(true);
+        self.round_once(conn.as_mut().expect("rebuilt"), files, home, scrub, generation).map_err(|f| f.why)
+    }
+
+    /// The database opened, or, when it's too damaged to open, moved aside and opened new.
+    fn connect(&self) -> Result<Connection, String> {
+        match open_db(&self.path) {
+            Err(e) if corrupt(&e) => self.repair(&e.to_string()),
+            r => r.map_err(|e| format!("can't open {}: {e}", self.path.display())),
+        }
+    }
+
+    fn round_once(
+        &self,
+        conn: &mut Connection,
+        files: &[ext::TranscriptFile],
+        home: &str,
+        scrub: &dyn Fn(&str) -> String,
+        generation: &str,
+    ) -> Result<bool, Failure> {
         let mut budget = self.round_bytes;
         let mut all = true;
         let mut files_left = 0u64;
@@ -170,32 +305,31 @@ impl TranscriptIndex {
         for f in files.iter().filter(|f| fleetlayer_timeline::reads(&f.format)) {
             if budget == 0 {
                 // Not reached this round: counted as left only if it has unread lines.
-                if has_unread(&conn, f) {
+                if has_unread(conn, f) {
                     all = false;
                     files_left += 1;
                 }
                 continue;
             }
-            match index_file(&mut conn, f, home, self.config.tool_output, scrub, &mut budget, &mut wipe) {
+            match index_file(conn, f, home, self.config.tool_output, scrub, &mut budget, &mut wipe) {
                 Ok(done) => {
                     all &= done;
                     files_left += u64::from(!done);
                 }
-                Err(e) => return Err(format!("{}: {e}", f.path)),
+                Err(e) => return Err(Failure::of(&e, format!("{}: {e}", f.path))),
             }
         }
         let read = self.round_bytes - budget;
-        wipe |= forget_gone(&mut conn, &listed).map_err(|e| e.to_string())?;
+        wipe |= forget_gone(conn, &listed).map_err(|e| Failure::of(&e, e.to_string()))?;
         // Rows stored before a secret was delivered: scrubbed with the secrets the node holds now.
         let files_read = all;
-        let (done, changed, rescrubbed) = rescrub(&mut conn, generation, scrub, stored_before)
-            .map_err(|e| format!("scrubbing stored rows again: {e}"))?;
+        let (done, changed, rescrubbed) = rescrub(conn, generation, scrub, stored_before)
+            .map_err(|e| Failure::of(&e, format!("scrubbing stored rows again: {e}")))?;
         all &= done;
         if wipe || changed {
-            wipe_old(&conn).map_err(|e| format!("wiping rewritten rows from the file: {e}"))?;
+            wipe_old(conn).map_err(|e| Failure::of(&e, format!("wiping rewritten rows from the file: {e}")))?;
         }
         let rows = conn.query_row("SELECT COUNT(*) FROM msgs", [], |r| r.get::<_, i64>(0)).unwrap_or(0).max(0) as u64;
-        drop(conn);
         let size = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0)
             + std::fs::metadata(self.path.with_extension("db-wal")).map(|m| m.len()).unwrap_or(0);
         let now = Instant::now();
@@ -237,30 +371,22 @@ impl TranscriptIndex {
         per: usize,
         scrub: &dyn Fn(&str) -> String,
     ) -> Result<Vec<Found>, String> {
-        let Some(conn) = &self.conn else { return Err("the index isn't open".into()) };
         let Some(expr) = match_expression(text) else { return Ok(vec![]) };
-        let conn = conn.lock().map_err(|_| "the index's lock is poisoned".to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT session_id, agent_id, offset, kind, at, text, bm25(msgs)
-                 FROM msgs WHERE msgs MATCH ?1 ORDER BY bm25(msgs) LIMIT ?2",
-            )
-            .map_err(|e| e.to_string())?;
+        let conn = self.conn.lock().map_err(|_| "the index's lock is poisoned".to_string())?;
+        let Some(conn) = conn.as_ref() else { return Err("the index isn't open".into()) };
         let now = jiff::Timestamp::now();
-        let rows = stmt
-            .query_map(params![expr, QUERY_ROWS as i64], |r| {
-                Ok(Found {
-                    session_id: r.get(0)?,
-                    agent_id: r.get::<_, Option<String>>(1)?.filter(|a| !a.is_empty()),
-                    offset: r.get::<_, i64>(2)?.max(0) as u64,
-                    kind: r.get(3)?,
-                    at: r.get::<_, Option<String>>(4)?.filter(|a| !a.is_empty()),
-                    excerpt: r.get(5)?,
-                    score: -r.get::<_, f64>(6)?,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-        let mut found: Vec<Found> = rows.filter_map(Result::ok).collect();
+        let mut found = match query(conn, &expr) {
+            Ok(found) => found,
+            Err(e) => {
+                // Found corrupt: the next round rebuilds it, and searches scan the transcripts until it has.
+                if corrupt(&e) {
+                    let mut st = self.state.lock().expect("index state");
+                    st.corrupt = Some(e.to_string());
+                    st.caught_up = false;
+                }
+                return Err(e.to_string());
+            }
+        };
         // The whole text scrubbed first, then cut: a secret is never cut in two before it's looked for.
         let words = query_words(text);
         for f in &mut found {
@@ -293,6 +419,19 @@ impl TranscriptIndex {
         let mut out = vec![];
         if let Some(e) = &st.error {
             out.push(format!("the transcript index is failing ({e}): searches scan the transcripts instead"));
+        }
+        // Rebuilt twice within a day: something keeps damaging it, which another rebuild won't fix.
+        if let Some(r) = &st.repaired
+            && r.again
+            && r.at.elapsed() < CORRUPT_AGAIN
+        {
+            out.push(format!(
+                "the transcript index went corrupt again within a day of its last rebuild (latest at {}: {}): it was \
+                 rebuilt, and the last corrupt copy is kept as {} for a look at the disk or whatever else writes to it",
+                r.when,
+                r.why,
+                self.kept_path().display()
+            ));
         }
         // Building a big history, or scrubbing it again, takes as long as it takes: only a stall is a problem.
         if !st.caught_up
@@ -329,9 +468,12 @@ impl TranscriptIndex {
 
     /// For the node's status reading: whether it's on, caught up, its size and rows.
     pub fn detail(&self) -> serde_json::Value {
+        let open = self.is_open();
         let st = self.state.lock().expect("index state");
         serde_json::json!({
-            "enabled": self.config.enabled && self.conn.is_some(),
+            "enabled": self.config.enabled && open,
+            // The last time it was found corrupt and rebuilt since the node started, and why.
+            "repaired": st.repaired.as_ref().map(|r| serde_json::json!({"at": r.when, "why": r.why})),
             "caughtUp": st.caught_up,
             // Not caught up since the node started: a first index or a rebuild, said here rather than as a problem.
             "building": !st.caught_up && !st.ever_caught_up,
@@ -342,6 +484,53 @@ impl TranscriptIndex {
             "rows": st.rows,
             "toolOutput": self.config.tool_output,
         })
+    }
+}
+
+/// The rows of the index that match `expr`, best first, before they're ranked again. A row that fails to read is
+/// left out, unless the database is corrupt.
+fn query(conn: &Connection, expr: &str) -> rusqlite::Result<Vec<Found>> {
+    let mut stmt = conn.prepare(
+        "SELECT session_id, agent_id, offset, kind, at, text, bm25(msgs)
+         FROM msgs WHERE msgs MATCH ?1 ORDER BY bm25(msgs) LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![expr, QUERY_ROWS as i64], |r| {
+        Ok(Found {
+            session_id: r.get(0)?,
+            agent_id: r.get::<_, Option<String>>(1)?.filter(|a| !a.is_empty()),
+            offset: r.get::<_, i64>(2)?.max(0) as u64,
+            kind: r.get(3)?,
+            at: r.get::<_, Option<String>>(4)?.filter(|a| !a.is_empty()),
+            excerpt: r.get(5)?,
+            score: -r.get::<_, f64>(6)?,
+        })
+    })?;
+    let mut found = vec![];
+    for row in rows {
+        match row {
+            Ok(f) => found.push(f),
+            Err(e) if corrupt(&e) => return Err(e),
+            Err(_) => {}
+        }
+    }
+    Ok(found)
+}
+
+/// Whether SQLite says the database is damaged (`SQLITE_CORRUPT`, FTS5's "corruption on page …" included, or
+/// `SQLITE_NOTADB`): what rebuilding it fixes, unlike a full disk or a lock.
+fn corrupt(e: &rusqlite::Error) -> bool {
+    matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase))
+}
+
+/// Why a round failed, and whether rebuilding the index is the cure.
+struct Failure {
+    why: String,
+    corrupt: bool,
+}
+
+impl Failure {
+    fn of(e: &rusqlite::Error, why: String) -> Failure {
+        Failure { why, corrupt: corrupt(e) }
     }
 }
 
@@ -992,8 +1181,11 @@ mod tests {
         let none = |t: &str| t.to_string();
         ix.round(std::slice::from_ref(&a), "", &none, "before").unwrap();
         let stored = |ix: &TranscriptIndex| -> i64 {
-            let conn = ix.conn.as_ref().unwrap().lock().unwrap();
-            conn.query_row("SELECT COUNT(*) FROM msgs WHERE text LIKE '%k3yvalue99%'", [], |r| r.get(0)).unwrap()
+            let conn = ix.conn.lock().unwrap();
+            conn.as_ref()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM msgs WHERE text LIKE '%k3yvalue99%'", [], |r| r.get(0))
+                .unwrap()
         };
         assert_eq!(stored(&ix), 1, "not a secret yet");
         // The key is delivered to the node: the next round scrubs what's stored.
@@ -1112,6 +1304,85 @@ mod tests {
         // New secrets: the stored row is scrubbed again, once.
         ix.round(&[a], "", &counting, "g2").unwrap();
         assert_eq!(calls.get(), 2);
+    }
+
+    /// Damage the index's FTS5 structure record from another connection, as a second writer or a bad disk would.
+    fn corrupt_fts(dir: &Path) {
+        let other = Connection::open(dir.join("transcript-index.db")).unwrap();
+        other.execute("UPDATE msgs_data SET block = X'0102030405' WHERE id = 10", []).unwrap();
+    }
+
+    /// A corrupt index rebuilds itself (sc-10494): a round that finds it corrupt moves it aside, keeps one copy,
+    /// builds it again from the transcripts in the same round, and says so once, in the status reading and not as a
+    /// problem. A search that finds it corrupt first has the next round rebuild it. Corrupt again within a day is a
+    /// problem.
+    #[test]
+    fn a_corrupt_index_is_moved_aside_and_built_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let ix = TranscriptIndex::open(dir.path(), IndexConfig::default());
+        let mut lines = vec![user("Deploy the billing service", "2026-12-01T10:00:00Z")];
+        let a = file(dir.path(), "aaaa.jsonl", &lines);
+        assert!(ix.round(std::slice::from_ref(&a), "", &scrub, "g1").unwrap());
+        assert_eq!(found(&ix, "billing").len(), 1);
+
+        // Found corrupt by a round with something new to store: rebuilt in that round, nothing lost.
+        corrupt_fts(dir.path());
+        lines.push(assistant("Deployed billing.", "2026-12-01T10:01:00Z"));
+        let a = file(dir.path(), "aaaa.jsonl", &lines);
+        assert!(ix.round(std::slice::from_ref(&a), "", &scrub, "g1").unwrap(), "rebuilt and caught up");
+        assert!(ix.ready());
+        assert_eq!(found(&ix, "billing").len(), 2, "built again from the transcript");
+        assert!(dir.path().join("transcript-index.corrupt.db").exists(), "one copy kept");
+        assert!(ix.problems().is_empty(), "a rebuild isn't a problem: {:?}", ix.problems());
+        let d = ix.detail();
+        assert!(d["repaired"]["why"].as_str().unwrap().contains("corrupt"), "{d}");
+        assert_eq!(d["enabled"], true);
+        let fresh = Connection::open(dir.path().join("transcript-index.db")).unwrap();
+        let ok: String = fresh.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(ok, "ok");
+        drop(fresh);
+
+        // Found corrupt by a search: it answers an error (the node scans instead) and the next round rebuilds it,
+        // within a day of the last rebuild, which is a problem.
+        corrupt_fts(dir.path());
+        assert!(ix.search("billing", 10, 10, &scrub).is_err());
+        assert!(!ix.ready());
+        assert!(ix.round(std::slice::from_ref(&a), "", &scrub, "g1").unwrap());
+        assert_eq!(found(&ix, "billing").len(), 2);
+        let p = ix.problems();
+        assert!(p.iter().any(|p| p.contains("went corrupt again within a day")), "{p:?}");
+        let kept = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with("transcript-index.corrupt.db"))
+            .count();
+        assert!((1..=3).contains(&kept), "one copy, with its log: {kept} files");
+
+        // The kept copy goes once it's older than a week.
+        let old = std::time::SystemTime::now() - CORRUPT_KEPT - Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(dir.path().join("transcript-index.corrupt.db"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        ix.round(&[a], "", &scrub, "g1").unwrap();
+        assert!(!dir.path().join("transcript-index.corrupt.db").exists());
+    }
+
+    /// A file that isn't a database at all is moved aside when the node starts, and the index is built anew.
+    #[test]
+    fn an_index_too_damaged_to_open_is_built_anew() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("transcript-index.db"), "not a database at all ".repeat(500)).unwrap();
+        let ix = TranscriptIndex::open(dir.path(), IndexConfig::default());
+        assert!(ix.problems().is_empty(), "{:?}", ix.problems());
+        assert!(ix.detail()["repaired"].is_object());
+        let kept = std::fs::read_to_string(dir.path().join("transcript-index.corrupt.db")).unwrap();
+        assert!(kept.starts_with("not a database"));
+        let a = file(dir.path(), "abab.jsonl", &[user("hello there", "2026-12-01T10:00:00Z")]);
+        assert!(ix.round(&[a], "", &scrub, "g1").unwrap());
+        assert_eq!(found(&ix, "hello").len(), 1);
     }
 
     #[test]

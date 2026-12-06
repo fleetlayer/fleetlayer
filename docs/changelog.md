@@ -50,6 +50,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A corrupt transcript index rebuilds itself** (sc-10494). A node whose `transcript-index.db` SQLite found corrupt
+  failed every round until someone moved the file by hand. Now the node moves it aside as `transcript-index.corrupt.db`
+  (one copy, kept seven days), builds it again from the transcripts, says so once in its log and in the status
+  reading's `transcriptIndex.repaired`, and calls it a problem only if it goes corrupt again within a day. Searches scan
+  the transcripts while it rebuilds.
 - **Release and Cancel on the dashboard's Leases page** (sc-10266). The holder's owner, or an admin, ends a held lease
   or cancels a waiting one from its row; the holder is told who ended it (`ended_by_person`). The page gets each
   lease's payload and reason from the leases plugin as the person looking, so another person's lease shows what it
