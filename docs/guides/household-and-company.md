@@ -40,7 +40,8 @@ The person setting this up does the technical part. The person they invite only 
 signs in to the phone app: nothing on this page is theirs to do.
 
 Everyone you invite may use the phone app from the start. The sign-in service needs the app registered as a client
-(`name: mobile`, [Sign-in](../plugins/signin.md#an-app-on-a-persons-own-device)).
+(`name: mobile`, [Sign-in](../plugins/signin.md#an-app-on-a-persons-own-device)), and `fleet:` set to your control
+plane's public address, so the page they land on after their passkey tells them to get the app and what to type in it.
 
 **Invite each person.** With `signin:` set in `control.yaml`, the command prints the link to send; it works once, for
 7 days (before a sign-in service is set up, it's a code for `invite redeem`):
@@ -50,8 +51,8 @@ fleetlayer-control --tenant home invite add --handle sam --role admin
 fleetlayer-control --tenant home invite add --handle alex --role member --team family-app
 ```
 
-They open the link on their phone, type their name and make a passkey. Then they install the Fleetlayer app, type
-your control plane's address, and sign in with the same passkey.
+They open the link on their phone, type their name and make a passkey. The page then tells them to install the
+Fleetlayer app, type your control plane's address, and sign in with the same passkey.
 
 **Give their machines to them once they've signed up** (a machine can't be given to a handle that hasn't joined
 yet). Until then, every machine you enrolled is yours, theirs included:

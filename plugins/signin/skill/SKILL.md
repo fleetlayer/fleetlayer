@@ -55,8 +55,13 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
    - rotating the signing key failed
    - a sign-out hasn't reached a service for an hour
    - reading Google groups has failed for over an hour, or no daily read has worked for a day
-3. The first admin's invite: `fleetlayer-control invite add --handle <them> --role admin` prints a code. Give the
-   person `https://<sign-in address>/invite?code=<code>`. They choose their name and make a passkey.
+
+   For the phone app, add the client `mobile` (`device: true`, `redirect_uris: ["ai.fleetlayer.mobile:/signin"]`)
+   and set `fleet:` to the control plane's public address: the page someone lands on after accepting an invite then
+   tells them to get the app and what to type in it.
+3. The first admin's invite: `fleetlayer-control invite add --handle <them> --role admin` prints the code, and the
+   link to send when `control.yaml` sets `signin:` (otherwise give them `https://<sign-in address>/invite?code=<code>`).
+   They choose their name and make a passkey.
 
 ## Putting a service behind it
 
@@ -89,7 +94,8 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
       to: [service:pages]
   ```
 
-  - A tenant's admins may sign in everywhere by default; anyone else needs a rule.
+  - A tenant's admins may sign in everywhere by default, and everyone may sign in to the phone app
+    (`service:mobile`); anything else needs a rule.
   - Before you change a rule, check what it decides:
     `fleetlayer-control acl explain --from person:<handle> --can sign_in --to service:<name>`.
   - A new decision applies within a minute.

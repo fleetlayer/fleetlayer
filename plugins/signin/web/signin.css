@@ -110,3 +110,8 @@ details > .section + .section { margin-top: var(--space-lg); }
 .muted { color: var(--color-ink-3); font-size: var(--text-sm); }
 .passkey .muted { font-size: var(--text-xs); margin-top: 2px; }
 @media (max-width: 480px) { .passkey { flex-direction: column; align-items: flex-start; } }
+/* The next step after joining: get the phone app, with the fleet's address to type. */
+.login-card .next { margin: var(--space-sm) 0; padding: var(--space-xs) var(--space-sm);
+  border-radius: var(--radius-md); background: var(--color-surface-2); }
+.login-card .next p { margin: 0; color: var(--color-ink-2); }
+.login-card .next .address { font-family: var(--font-mono, "JetBrains Mono"); word-break: break-all; color: var(--color-ink); }

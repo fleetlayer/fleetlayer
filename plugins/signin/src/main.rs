@@ -199,6 +199,10 @@ struct Config {
     /// signed-in page links to it.
     #[serde(default)]
     dashboard: Option<String>,
+    /// The fleet's address as people type it into the phone app (the control plane's public `https://` address). The
+    /// signed-in page tells someone who has just joined to install the app and type it, when an app signs in here.
+    #[serde(default)]
+    fleet: Option<String>,
     control_plane: String,
     /// The sign-in token (`fleetlayer-control signin token`).
     token_file: PathBuf,
@@ -419,6 +423,11 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
                 Some(d.to_string())
             }
             Some(d) => anyhow::bail!("dashboard: {d} isn't an https:// address"),
+            None => None,
+        },
+        fleet: match cfg.fleet.as_deref().map(|f| f.trim_end_matches('/')) {
+            Some(f) if f.starts_with("https://") || f.starts_with("http://localhost") => Some(f.to_string()),
+            Some(f) => anyhow::bail!("fleet: {f} isn't an https:// address"),
             None => None,
         },
     };

@@ -68,6 +68,8 @@ pub struct Settings {
     pub stepup_return_origins: Vec<String>,
     /// The dashboard's address, where admins manage people, invites and teams.
     pub dashboard: Option<String>,
+    /// The fleet's address people type into the phone app, for the signed-in page's next step.
+    pub fleet: Option<String>,
 }
 
 struct Code {
@@ -412,6 +414,22 @@ pub(crate) fn sentence(s: &str) -> String {
     }
 }
 
+/// The page for someone the policy doesn't let use a service: which one, where, whom to ask, and why.
+fn no_access(service: &str, place: &str, reason: &str) -> Response {
+    page_with(
+        StatusCode::FORBIDDEN,
+        Some(Mark::Refused),
+        "No access",
+        &format!(
+            "<p>You don't have access to <b>{}</b> in {}. If you need it, ask one of its admins.</p>\
+             <p class=\"why\">{}</p>",
+            esc(service),
+            esc(place),
+            esc(for_people(reason))
+        ),
+    )
+}
+
 /// A refusal's reason as a person reads it: without the control plane's closing line ("report it to your person" for
 /// agents, "ask one of this place's admins" for people), which this page says in its own words.
 fn for_people(reason: &str) -> &str {
@@ -688,6 +706,26 @@ async fn authorize(
                 }
                 _ => None,
             };
+            // Signed in already (just after accepting an invite, say): check the policy lets them use this app before
+            // asking for a passkey that would end on "No access". Signed out, it's checked after the passkey.
+            if let Some((s, _)) = current.as_ref().filter(|(s, _)| s.via_tenant.is_none())
+                && let Ok(Some(view)) = app.control.person(&s.person).await
+            {
+                let wanted = q.tenant.as_deref().or(q.fleetlayer_tenant.as_deref());
+                let m = match wanted {
+                    Some(w) => view.tenants.iter().find(|m| m.slug == w || m.tenant == w),
+                    None if view.tenants.len() == 1 => view.tenants.first(),
+                    None => None,
+                };
+                let to = format!("service:{}", client.name);
+                if let Some(m) = m
+                    && let Ok(d) = app.control.check(&m.tenant, &view.id, "sign_in", &to).await
+                    && !d.allowed
+                {
+                    app.control.event(&m.tenant, &view.id, "refused", Some(&to), &d.reason).await;
+                    return no_access(&client.name, &m.name, &d.reason);
+                }
+            }
             let refuse = client_error_url(redirect_uri, "access_denied", state);
             let keys = approver.as_ref().map(|k| (k, refuse.as_str()));
             return device_page(client.label.as_deref().unwrap_or(&client.name), &request, who, keys);
@@ -791,18 +829,7 @@ async fn authorize(
         Ok(d) if d.allowed => {}
         Ok(d) => {
             app.control.event(&m.tenant, &person.id, "refused", Some(&to), &d.reason).await;
-            return page_with(
-                StatusCode::FORBIDDEN,
-                Some(Mark::Refused),
-                "No access",
-                &format!(
-                    "<p>You don't have access to <b>{}</b> in {}. If you need it, ask one of its admins.</p>\
-                     <p class=\"why\">{}</p>",
-                    esc(&client.name),
-                    esc(&m.name),
-                    esc(for_people(&d.reason))
-                ),
-            );
+            return no_access(&client.name, &m.name, &d.reason);
         }
         Err(e) => {
             tracing::error!("checking sign_in for {} on {to}: {e}", person.id);
@@ -1639,12 +1666,13 @@ async fn home(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<H
                 (None, true) => "<p class=\"hint\">Manage people on the dashboard.</p>".to_string(),
                 _ => String::new(),
             };
+            let next = phone_app_next(&app.settings);
             page_with(
                 StatusCode::OK,
                 Some(Mark::Ok),
                 "Signed in",
                 &format!(
-                    "<p>You're signed in as <b>{}</b>. Services that use Fleetlayer let you straight in.</p>{mine}\
+                    "<p>You're signed in as <b>{}</b>. Services that use Fleetlayer let you straight in.</p>{mine}{next}\
                      <div class=\"actions\">{manage}<a class=\"btn\" href=\"/account/passkeys\">Your passkeys</a>{links}<form method=\"post\" action=\"/logout\"><button class=\"btn\">Sign out</button></form>\
                      <form method=\"post\" action=\"/logout/everywhere\"><button class=\"btn btn-quiet-danger\">Sign out everywhere</button>\
                      </form></div><p class=\"hint\">Everywhere: every browser and device signed in as you, and every service \
@@ -1666,6 +1694,28 @@ async fn home(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<H
         }
         None => Redirect::to("/login").into_response(),
     }
+}
+
+/// Fleetlayer's phone app in the App Store.
+const APP_STORE: &str = "https://apps.apple.com/app/fleetlayer/id6841242922";
+
+/// The signed-in page's next step when an app on a phone signs in here: install it, type the fleet's address, sign in
+/// with the passkey just made. Someone who has just accepted an invite lands on this page, and it's what they do next.
+fn phone_app_next(s: &Settings) -> String {
+    if !s.clients.iter().any(|c| c.device) {
+        return String::new();
+    }
+    let address = match &s.fleet {
+        Some(f) => format!(
+            "type <b class=\"address\">{}</b> when it asks for your fleet",
+            esc(f.trim_start_matches("https://"))
+        ),
+        None => "type your fleet's address when it asks (whoever invited you has it)".to_string(),
+    };
+    format!(
+        "<div class=\"next\"><p><b>Next: the Fleetlayer app.</b> Install it on your phone \
+         (<a href=\"{APP_STORE}\">App Store</a>), {address}, and sign in with the passkey you just made.</p></div>"
+    )
 }
 
 pub(crate) fn esc(s: &str) -> String {

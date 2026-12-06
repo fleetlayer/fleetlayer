@@ -71,6 +71,12 @@ Most releases need only the installer or a node's own update. These need more, o
   operator's command line still decide anything, recorded as such. An admin's `access` feed leaves out refusals about
   another person's agents. The request's `goesTo` says who it went to. Upgrading: requests filed before this go to the
   admins, as they did. [Who decides a request](access-control.md#who-decides-a-request).
+- **After accepting an invite, people are told what to do next.** The sign-in service's signed-in page, where someone
+  lands after making their passkey, now says to install the Fleetlayer app, type the fleet's address (the new `fleet:`
+  setting, the control plane's public address) and sign in with that passkey, when an app on a phone signs in there.
+  And someone already signed in whom the policy doesn't let use the app sees "No access" before any passkey prompt,
+  not after it.
+
 - **Everyone signs in to the phone app by default.** A member invited to a fleet used to need a `sign_in` rule on
   `service:mobile`, and without one the app's sign-in ended on "No access" right after their passkey (admins got in,
   so whoever set it up never saw it). The built-in default now lets every person sign in to the app: its device acts

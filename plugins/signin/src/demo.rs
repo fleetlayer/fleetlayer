@@ -76,6 +76,7 @@ pub async fn app(dir: &std::path::Path, port: u16) -> anyhow::Result<Arc<web::Ap
         forward: None,
         stepup_return_origins: vec![],
         dashboard: Some("http://dashboard.localhost:7680".into()),
+        fleet: Some("https://fleet.example.com".into()),
     };
     let store = crate::store::Store::open(dir)?;
     let keys = crate::keys::Keys::load_or_make(dir)?;

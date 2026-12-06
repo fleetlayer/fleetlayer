@@ -192,6 +192,7 @@ For Google, the service account, once:
 | `forward_auth` | `cookie_domain` and `hosts` (`host`, `service`, `tenant`), for services behind a proxy's forward-auth (above). |
 | `stepup_return_origins` | Origins, such as `https://deck.example.com`, that a passkey confirmation may send the browser back to, besides the sign-in service's own and its clients' (below). |
 | `dashboard` | The [dashboard](../dashboard.md)'s address (`https://dashboard.example.com`): the signed-in page sends admins there to manage people, invites and teams. |
+| `fleet` | The fleet's address as people type it into the phone app: the control plane's public `https://` address. With a `device: true` client, the signed-in page (where someone lands after accepting an invite) tells them to install the app, type this address and sign in with the passkey they just made. Without it, the page says to ask whoever invited them for the address. |
 | `heartbeat` | Pushed every five minutes; it fails when `/healthz` would. |
 | `workload` | `trusted_proxies`: how many proxies in front append to X-Forwarded-For (default 1; 0 when nothing is in front), for the per-address limit on enrolments. `audiences`, each a `name` and a `lifetime` in seconds (30 to 900, default 300): short-lived tokens about a node, for OpenBao's JWT login ([OpenBao with Fleetlayer](../guides/openbao.md)). Off when absent. An audience may not be a client's name. |
 
@@ -256,6 +257,9 @@ clients:
     redirect_uris: ["ai.fleetlayer.mobile:/signin"]
 ```
 
+Set `fleet:` to the control plane's public address too: someone who has just accepted an invite is then told, on the
+page they land on, to install the app and type that address.
+
 Everyone may sign in from it by default: the device acts as its person only, so it opens nothing they couldn't
 reach already. To keep someone out of the app, deny it:
 
@@ -274,7 +278,8 @@ deny:
   over without it. The page takes one passkey and goes back to the app. Signed out, it's "Sign in with a passkey",
   which signs them in and is their yes. Signed in, it's "Add this device?", naming who they're signed in as (and
   the place, when they're in several and the app asked for one) with a link to sign out and use another account; its
-  button takes their passkey for the yes. The yes is good for that request only (the client, return address, challenge
+  button takes their passkey for the yes. Someone already signed in whom the policy doesn't let use the app sees "No access" first, never
+  a passkey prompt that would end there. The yes is good for that request only (the client, return address, challenge
   and tenant), for about a minute, and until the next passkey used in that session.
 - Its return address may be the app's own scheme, in reverse-domain form with a path and nothing else
   (`ai.example.app:/signin`), or an https address the app has claimed (a universal link), which no other app can

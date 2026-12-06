@@ -388,6 +388,7 @@ fn app_with(dir: &std::path::Path, control: &str, backchannel: Option<String>) -
         forward: None,
         stepup_return_origins: vec![],
         dashboard: Some("https://dashboard.example.com".into()),
+        fleet: Some("https://control.example.com".into()),
         clients: vec![
             client("hub"),
             client("vault"),
@@ -923,6 +924,43 @@ async fn an_app_on_a_device_signs_in_with_a_fresh_passkey_and_gets_its_device_to
 }
 
 #[tokio::test]
+async fn an_app_the_policy_refuses_says_so_before_asking_for_a_passkey() {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let control = control_plane(seen.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(dir.path(), &control);
+    let mut key = SoftPasskey::new(true);
+    let cookie = register(&a, &mut key).await;
+    let (_, challenge) = pkce();
+    let uri = authorize_uri("hub", &challenge)
+        .replace("client_id=hub", "client_id=tablet")
+        .replace("https%3A%2F%2Fhub.example.com%2Fcb", "ai.fleetlayer.app%3A%2Fsignin");
+    // Signed in (just after an invite): the policy doesn't let them use this app, so no passkey is asked for.
+    let r = call(&a, "GET", &uri, Some(&cookie), None, "").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
+    assert!(r.text.contains("No access") && !r.text.contains("Add this device?"), "{}", r.text);
+    assert!(r.text.contains("<b>tablet</b> in Acme"), "{}", r.text);
+    assert!(!r.text.contains("report it to your person"), "{}", r.text);
+    // Signed out, there's nobody to check yet: the passkey signs them in, and the check comes after.
+    let r = call(&a, "GET", &uri, None, None, "").await;
+    assert!(r.text.contains("Sign in with a passkey"), "{}", r.text);
+}
+
+#[tokio::test]
+async fn someone_who_has_just_joined_is_told_to_get_the_phone_app() {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let control = control_plane(seen.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(dir.path(), &control);
+    let mut key = SoftPasskey::new(true);
+    let cookie = register(&a, &mut key).await;
+    let r = call(&a, "GET", "/", Some(&cookie), None, "").await;
+    assert!(r.text.contains("Next: the Fleetlayer app."), "{}", r.text);
+    assert!(r.text.contains("<b class=\"address\">control.example.com</b>"), "the address to type: {}", r.text);
+    assert!(r.text.contains("https://apps.apple.com/app/fleetlayer/"), "{}", r.text);
+}
+
+#[tokio::test]
 async fn a_return_address_stays_on_this_site() {
     let control = control_plane(Arc::new(Mutex::new(Seen::default()))).await;
     let dir = tempfile::tempdir().unwrap();
@@ -1045,6 +1083,7 @@ async fn on_plain_http_localhost_the_cookie_isnt_secure_and_everywhere_else_it_i
         forward: None,
         stepup_return_origins: vec![],
         dashboard: None,
+        fleet: None,
         clients: vec![],
     };
     let local = Arc::new(web::App::new(settings, store, keys, crate::control::Control::new(&control, "t")).unwrap());
@@ -1071,6 +1110,7 @@ async fn with_upstream(
         forward: None,
         stepup_return_origins: vec![],
         dashboard: None,
+        fleet: None,
         clients: vec![web::Client {
             name: "hub".into(),
             redirect_uris: vec!["https://hub.example.com/cb".into()],
