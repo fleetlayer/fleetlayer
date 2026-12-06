@@ -55,6 +55,13 @@ Most releases need only the installer or a node's own update. These need more, o
   them too; the answer's version is kept on disk so a removed phone is never brought back by an older answer, and a
   sign-in service without the request means no devices. Machines of a team, the organisation or nobody are unchanged.
   The sign-in service's page and the app's button come next (sc-10382).
+- **A node refused at its hello is heard (sc-10344, from hosted audit's review).** A node the control plane refused
+  (a key that no longer matches its pin) only looked offline, and `/healthz` still counted it as linked, so a deploy's
+  health check passed. Now `linkedNodes` counts only nodes whose hello was welcomed, each refused node is a `/healthz`
+  warning, and the refusal is published on `access` as `node.link_refused`, once per reason. A node whose token keeps
+  opening links that don't prove its keys (five within a minute) is published as `node.token_misused` and degraded on
+  `/healthz`: most likely a copy of its token in someone else's hands, and a join replaces the token. The link
+  contract lists `sign-key-proof` (sc-10343's `link/challenge` and `signKeyProof`) as a capability.
 - **Sealed summaries and session names can go only to machines with the same owner (sc-10322).** With
   `summaries: {same_owner: true}` in node.yaml, a node seals them to itself and to the anchored nodes whose owner, as an
   admin confirmed it at the sign-in service, is its own, and believes them only from those: a member's summaries never

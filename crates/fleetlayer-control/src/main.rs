@@ -32,6 +32,7 @@ mod icon_rules;
 mod instructions;
 mod interviews;
 mod link;
+mod link_alerts;
 mod me;
 mod memory;
 mod mentions;

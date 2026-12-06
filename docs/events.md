@@ -332,6 +332,16 @@ The control plane publishes, on `access`:
 - `node.token_rotated` when a node's token is rotated;
 - `node.join_token` when the operator makes a join token.
 - `node.added` when the control plane adds a node from `join_at_start` in `control.yaml`, waiting to join.
+- `node.link_refused` when a node's hello is refused for a new reason (a key that doesn't match its pin, say), once
+  until one is welcomed: the node can't link whatever build it runs. Its summary says whether the refused link had
+  been the node's, or was a new one while the node was away, which anyone holding its token could have opened.
+- `node.token_misused` when five of a node's links within a minute close without proving its keys (refused, closed to
+  make way for another, or silent past their hello's wait), on a node whose builds prove them: most likely a copy of
+  its token in someone else's hands, which can keep the node from linking. A join with a join token replaces the
+  token and ends it. Announced again at most every ten minutes; `/healthz` lists it as degraded meanwhile. On a node
+  that hasn't proved its keys yet (a build from before proofs, or just joined), where a copied token still links on
+  its own, the same event says it can't tell yet. The counts are kept in memory: they start again when the control
+  plane restarts.
 
 None of them names a token. [Machines you delete and recreate](guides/recreated-machines.md) has the details.
 

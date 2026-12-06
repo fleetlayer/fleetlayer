@@ -30,6 +30,9 @@ capabilities = [
   # The node sends a say left in a session's input box (POST /v1/sessions/send-anyway) and resolves it by itself
   # (sessions' meta leftSays and resolvedSays): apps show Send anyway and Retry only on nodes that agreed it.
   { name = "send-left", since = 1 },
+  # The control plane answers link/challenge and checks the hello's signKeyProof (sc-10343). The node asks for the
+  # challenge before its hello, so it learns this from the answer (method not found on a plane without it).
+  { name = "sign-key-proof", since = 1 },
 ]
 
 [contract.plugin]

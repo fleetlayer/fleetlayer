@@ -270,6 +270,16 @@ pub async fn node_sign_key(db: &Db, tenant: &str, name: &str) -> anyhow::Result<
         .flatten())
 }
 
+/// Whether node `name` is enrolled.
+pub async fn node_exists(db: &Db, tenant: &str, name: &str) -> anyhow::Result<bool> {
+    Ok(sqlx::query_scalar::<_, i64>("SELECT 1 FROM nodes WHERE tenant = ? AND name = ?")
+        .bind(tenant)
+        .bind(name)
+        .fetch_optional(db)
+        .await?
+        .is_some())
+}
+
 /// Whether a hello of `name`'s has proved it holds its sign key: from then on every hello must (sc-10343).
 pub async fn sign_key_proven(db: &Db, tenant: &str, name: &str) -> anyhow::Result<bool> {
     Ok(sqlx::query_scalar::<_, i64>("SELECT sign_key_proven FROM nodes WHERE tenant = ? AND name = ?")

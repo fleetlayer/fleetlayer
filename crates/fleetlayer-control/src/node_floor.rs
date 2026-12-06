@@ -58,7 +58,7 @@ fn names(nodes: &[(String, String)]) -> String {
 /// `/healthz`'s lines about linked nodes' versions: (degraded, warnings). Nodes below the floor are degraded (a
 /// feature breaks for them); nodes older than this control plane but at or above the floor are a warning.
 pub async fn problems(app: &Arc<App>) -> (Vec<String>, Vec<String>) {
-    let linked: HashSet<(String, String)> = app.links.nodes.lock().await.keys().cloned().collect();
+    let linked: HashSet<(String, String)> = app.links.welcomed_nodes().await.into_iter().collect();
     if linked.is_empty() {
         return (vec![], vec![]);
     }

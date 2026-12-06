@@ -118,12 +118,14 @@ pub struct Links {
     /// so a deploy's health check can tell a node refused for its keys from a build that can't link (sc-10329).
     /// The bool: whether the refused link had been the node's (welcomed), or was a new one while the node was away.
     refused: std::sync::Mutex<HashMap<(String, String), Refused>>,
+    /// Nodes refused at their hello, or whose token opens links that never prove its keys (sc-10344).
+    pub alerts: crate::link_alerts::Watch,
     /// When each node last linked, and the sessions its lists left out since while it catches up (`reconnecting`).
     pub held: crate::reconnecting::Held,
 }
 
 /// Why a node's hello was refused, when (ms), and whether the refused link had been the node's.
-type Refused = (String, i64, bool);
+pub type Refused = (String, i64, bool);
 
 /// Resolves once `closing` turns true (without holding its value across an await, which isn't `Send`).
 pub async fn until_closing(closing: &mut tokio::sync::watch::Receiver<bool>) {
@@ -238,6 +240,26 @@ impl Links {
     /// Link `conn`'s hello was welcomed (or it's gone): it counts as online while it's the node's link.
     fn welcomed(&self, conn: u64) {
         self.unwelcomed.lock().unwrap_or_else(|e| e.into_inner()).remove(&conn);
+    }
+
+    /// Every tenant's nodes linked now whose hello was welcomed.
+    pub async fn welcomed_nodes(&self) -> Vec<(String, String)> {
+        let nodes = self.nodes.lock().await;
+        let unwelcomed = self.unwelcomed.lock().unwrap_or_else(|e| e.into_inner());
+        nodes.iter().filter(|(_, c)| !unwelcomed.contains(&c.conn)).map(|(k, _)| k.clone()).collect()
+    }
+
+    /// Every node whose latest hello was refused: (tenant, node) and why.
+    pub fn refused_all(&self) -> Vec<((String, String), Refused)> {
+        let mut out: Vec<_> =
+            self.refused.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        out.sort();
+        out
+    }
+
+    /// Forget why `node`'s hello was refused (it was removed).
+    pub fn forget_refused(&self, tenant: &str, node: &str) {
+        self.refused.lock().unwrap_or_else(|e| e.into_inner()).remove(&(tenant.to_string(), node.to_string()));
     }
 
     /// Why `node`'s latest hello was refused and when (ms), unless one was welcomed since.
@@ -399,6 +421,9 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
     };
     if !welcomed {
         tracing::info!(node = %name, "closing a link whose hello wasn't welcomed");
+        if !*app.links.closing().borrow() {
+            crate::link_alerts::closed_unwelcomed(&app, &tenant, &name);
+        }
         drop_link(&app, &tenant, &name, conn);
         unlink(&app, (tenant.clone(), name.clone()), conn).await; // Its hello may have been welcomed as it ended.
         // Its refusal goes out first, so the node can say why; then the writer ends with the link's frames.
@@ -1022,6 +1047,10 @@ impl Handler for FromNode {
                         drop(refused);
                         if changed || was_welcomed {
                             app.links.fleet_touched();
+                        }
+                        if changed {
+                            let reason = &app.links.link_refused(tenant, &self.node).unwrap_or_default().0;
+                            crate::link_alerts::refused(app, tenant, &self.node, reason, !was_linked);
                         }
                     }
                 } else {

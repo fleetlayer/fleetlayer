@@ -3713,3 +3713,17 @@ docs. Rough edges still open are stories on the Fleetlayer board.
 - **Where it lives now:** docs/link.md (`link/hello`, `link/challenge`), docs/protocol.md section 12. The guide: why a
   handshake must prove possession of a key rather than name it, and how to roll out a new proof without stranding old
   clients.
+
+## A health check that counts connections counts the ones you refused
+
+- **What it is:** the control plane's `/healthz` reported `linkedNodes` from its table of open links, and a node
+  refused at its hello (its keys no longer matched their pins) kept an open link for a while and kept reconnecting, so
+  it counted as linked. A deploy's health gate passed while the node couldn't do anything, and nothing an agent
+  listened to said so: the refusal showed only in the fleet view.
+- **How it was solved (sc-10344):** `linkedNodes` counts only links whose hello was welcomed; each refused node is a
+  `/healthz` warning and an `access` event (`node.link_refused`, once per reason); and a node whose token keeps
+  opening links that never prove its keys raises `node.token_misused` and a degraded `/healthz` line, saying a join
+  replaces the token.
+- **Where it lives now:** docs/events.md (the `access` channel), docs/protocol.md (the fleet view), deploy/README.md.
+  The guide: what a deploy health check should count, and alerting on authentication failures without alerting on
+  every reconnect.

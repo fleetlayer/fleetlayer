@@ -2322,14 +2322,15 @@ pub async fn well_known() -> impl axum::response::IntoResponse {
     ([(axum::http::header::CACHE_CONTROL, "public, max-age=300")], Json(plane(signin, dashboard, others)))
 }
 
-/// `/healthz`: ok when the database answers, with the number of linked nodes.
+/// `/healthz`: ok when the database answers, with the number of linked nodes (whose hello was welcomed).
 /// `{ok, linkedNodes, degraded: [reason], warnings: [line], memory: {rss, peak, limit}}` (bytes; the limit is the cgroup's, null without one). 200 while the server can answer, so Kubernetes' probes don't restart it
 /// over a problem a restart won't fix; `ok` is false while something is degraded (an audit write failed within the
 /// last five minutes, a policy file couldn't be applied, the database was busy: no connection free within two
 /// seconds, a webhook parser failed within the hour or dropped every delivery for a day, or a subscription couldn't
 /// start its session within the hour, its memory passed 80% of its cgroup's limit, or a linked node runs a version
 /// older than [`crate::node_floor::NODE_FLOOR`], which this control plane no longer fully supports). `warnings` also
-/// lists linked nodes older than the control plane itself. `?strict` answers 503 then, for an uptime check that only reads the status. A database busy for over a
+/// lists linked nodes older than the control plane itself, and nodes refused at their hello (sc-10344); a node whose
+/// token opens links that don't prove its keys is degraded. `?strict` answers 503 then, for an uptime check that only reads the status. A database busy for over a
 /// minute is an outage: 503 for every check.
 pub async fn healthz(
     State(app): State<Arc<App>>,
@@ -2364,7 +2365,8 @@ pub async fn healthz(
             false
         }
     };
-    let linked = app.links.nodes.lock().await.len();
+    // Only links whose hello was welcomed: a node refused at its hello isn't linked (sc-10344).
+    let linked = app.links.welcomed_nodes().await.len();
     degraded.extend(app.audit.degraded());
     degraded.extend(app.authz.file_errors.lock().unwrap_or_else(|e| e.into_inner()).values().cloned());
     degraded.extend(crate::revocation::problems(&app));
@@ -2395,6 +2397,13 @@ pub async fn healthz(
              subscriber holds each one up)"
         ));
     }
+    for (tenant, node) in app.links.alerts.flagged(None) {
+        degraded.push(format!(
+            "{node}{}'s token keeps opening links that don't prove its keys: most likely a copy in someone else's \
+             hands. Join it again with a join token, which replaces the token",
+            if tenant == db::DEFAULT_TENANT { String::new() } else { format!(" (tenant {tenant})") }
+        ));
+    }
     let ok = degraded.is_empty();
     // What applied policy files grant that needs a second look (sensitive tools for someone else's agents): shown, but
     // not a problem, since the operator wrote it.
@@ -2402,6 +2411,9 @@ pub async fn healthz(
         app.authz.file_warnings.lock().unwrap_or_else(|e| e.into_inner()).values().flatten().cloned().collect();
     // Linked nodes older than this control plane but still supported: worth knowing, not a problem.
     warnings.extend(older);
+    if db_free {
+        warnings.extend(crate::link_alerts::refused_warnings(&app).await);
+    }
     let status = if !ok && q.contains_key("strict") { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };
     // The plane's ID (public anyway, on its card) and whether its owner made the root: what a hosted cell's manager
     // reports to the account service, which can't reach the cell itself.

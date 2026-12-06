@@ -413,6 +413,7 @@ pub async fn deprovision(app: &App, tenant: &str, node: &str, name: &str) -> Res
     own_machine(app, tenant, node, name).await?;
     // Its row, join tokens and rotations go with it (`db::remove_node`).
     db::remove_node(&app.db, tenant, name).await.map_err(RpcError::internal)?;
+    app.links.forget_refused(tenant, name);
     app.links.kick(tenant, name);
     crate::node_tokens::announce(
         app,

@@ -716,7 +716,9 @@ enrolled with its token) are removed with it, however it goes. With it:
   refused (a key that doesn't match its pin, say) carries `linkRefused: {reason, at, unproven?}` until one is
   welcomed, so a deploy's health check can tell a node that can't link whatever it runs from a build that broke linking
   (sc-10329). Only the node's own link records a refusal, or any link while the node has none; `unproven: true` marks
-  one from a link that was never welcomed, which anyone holding the node's token could have sent (sc-10343).
+  one from a link that was never welcomed, which anyone holding the node's token could have sent (sc-10343). Each new
+  refusal is also published on `access` (`node.link_refused`) and listed under `warnings` on `/healthz`, whose
+  `linkedNodes` counts only nodes whose hello was welcomed (sc-10344).
   The answer carries an `etag` naming what it shows (the same while nothing in it changed; a node's `lastSeenAt`
   doesn't count). `?unless=<etag>&wait=<seconds>` (at most 60) holds the request until the person's fleet differs
   from the one that etag named and answers with the new one, or with `{unchanged: true, etag}` when the wait ends:

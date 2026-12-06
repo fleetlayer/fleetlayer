@@ -256,3 +256,46 @@ fn the_oldest_waiting_link_makes_way() {
     assert!(kicked(3), "the oldest link that never asked for its challenge closes");
     assert!(!kicked(2));
 }
+
+/// A node refused at its hello isn't counted as linked on `/healthz`, is a warning there, and its refusal is published
+/// on `access` once per reason (sc-10344).
+#[tokio::test]
+async fn a_refused_node_is_a_healthz_warning_and_an_access_event() {
+    use fleetlayer_secrets::workload::NodeKey;
+    let (app, node, peer, token) = link_of_build(1).await;
+    let health = || async {
+        let (_, axum::Json(v)) = crate::api::healthz(axum::extract::State(app.clone()), axum::extract::Query(Default::default()))
+            .await
+            .unwrap();
+        v
+    };
+    let c = challenge(&node, &peer).await;
+    node.request(&peer, l::method::HELLO, hello_with(&NodeKey::from_seed([1; 32]), Some(&c))).await.unwrap();
+    assert_eq!(health().await["linkedNodes"], 1);
+    // The node's link says hello again with another sign key: refused, not linked, a warning and an event.
+    let c = challenge(&node, &peer).await;
+    let key2 = NodeKey::from_seed([2; 32]);
+    node.request(&peer, l::method::HELLO, hello_with(&key2, Some(&c))).await.unwrap_err();
+    // Two new links the same way while the node is away: an event for the first (now from a link that never was the
+    // node's), none for the second, which says nothing new.
+    for conn in [2, 3] {
+        let other = another_link(&app, conn, &token);
+        let op = other.peer.get().unwrap().clone();
+        let c = challenge(&other, &op).await;
+        other.request(&op, l::method::HELLO, hello_with(&key2, Some(&c))).await.unwrap_err();
+    }
+    let v = health().await;
+    assert_eq!(v["linkedNodes"], 0, "{v}");
+    let warned = v["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("build can't link"));
+    assert!(warned, "{v}");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let events = crate::db::recent_events_with_bodies(&app.db, crate::db::DEFAULT_TENANT, 20).await.unwrap();
+    let refused: Vec<_> = events.iter().filter(|e| e["kind"] == "node.link_refused").collect();
+    assert_eq!(refused.len(), 2, "once per reason: {events:?}");
+    assert!(refused.iter().all(|e| e["summary"].as_str().unwrap().contains("sign key")), "{refused:?}");
+    assert_eq!(refused.iter().filter(|e| e["summary"].as_str().unwrap().contains("never proved")).count(), 1);
+    // A removed node's refusal is forgotten.
+    crate::db::remove_node(&app.db, crate::db::DEFAULT_TENANT, "build").await.unwrap();
+    let v = health().await;
+    assert!(v["warnings"].as_array().unwrap().iter().all(|w| !w.as_str().unwrap().contains("build")), "{v}");
+}
