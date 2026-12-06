@@ -50,6 +50,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The phone offers Send anyway for a message it already counted as sent (sc-10460).** When Claude Code puts one of
+  your messages back in its input box after the phone saw it go through, or a message you sent from another device is
+  held there, the session's chat shows it above the box with Send anyway and Clear, rather than only a Clear for
+  unknown text. Your later messages wait until one of them is done.
 - **A person's phone shows her own sessions' names (sc-10403).** A machine now seals each session's names (its
   sealed directory entry) to the same readers as its summaries: its owner's machines, her own devices as she recorded
   them at the sign-in service, and the admins' devices on the admins' machines. The phone app names its sealing key

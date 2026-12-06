@@ -110,6 +110,37 @@ class ChatsTests {
         }
     }
 
+    /** A control plane that answers Send anyway with `status` and `body`, keeping what it was asked. */
+    private class SendsAnyway(private val inner: Transport, var status: Int, var body: String) : Transport {
+        val asked = mutableListOf<String>()
+        override suspend fun send(request: APIRequest): TransportResponse {
+            if (!request.path.endsWith("send-anyway")) return inner.send(request)
+            asked += request.body?.decodeToString().orEmpty()
+            return TransportResponse(status, body.encodeToByteArray())
+        }
+    }
+
+    @Test
+    fun aHeldMessageTheOutboxNoLongerHasCanBeSentAnyway() = runTest {
+        var plane: SendsAnyway? = null
+        val model = model(transport = { SendsAnyway(it, 200, "{}").also { t -> plane = t } })
+        val chats = model.chats()
+        val session = model.fleet.sessions.first()
+        assertEquals(emptyList(), chats.heldElsewhere(session.copy(leftSays = null)))
+        // Counted as sent here, or sent from another device, and put back in the box: offered for Send anyway.
+        val held = session.copy(leftSays = listOf("m-elsewhere"))
+        assertEquals(listOf("m-elsewhere"), chats.heldElsewhere(held))
+        assertNull(chats.sendHeld(held, "m-elsewhere"))
+        val asked = assertNotNull(plane).asked.single()
+        assertTrue("\"messageId\":\"m-elsewhere\"" in asked && "\"to\":\"${held.address}\"" in asked, asked)
+        // Gone from the box meanwhile, or the node says why not.
+        plane!!.status = 409
+        plane!!.body = """{"error":"nothing"}"""
+        assertEquals("It's no longer in the input box.", chats.sendHeld(held, "m-elsewhere"))
+        plane!!.body = """{"error":"conflict","data":{"reason":"prompt"}}"""
+        assertEquals("The session is showing a prompt. Answer it first, then send this.", chats.sendHeld(held, "m-elsewhere"))
+    }
+
     @Test
     fun aConversationShowsItsNewestPageThenOlderOnesAsTheyAreAskedFor() = runTest {
         val model = model()

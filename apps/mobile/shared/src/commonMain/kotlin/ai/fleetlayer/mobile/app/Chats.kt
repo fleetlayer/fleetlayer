@@ -611,6 +611,30 @@ class Chats(
     fun inputLineBlocks(session: Session): Boolean =
         outbox.pending(session.address).any { it.inputLine == true && it.state == OutboxMessage.State.Queued }
 
+    /**
+     * The person's messages the session's input box holds (`leftSays`) that this phone's outbox doesn't (sc-10460):
+     * one it counted as sent before the harness put it back unanswered, or one sent from another device. Oldest first.
+     * Later messages wait behind them until one is sent anyway or the box is cleared.
+     */
+    fun heldElsewhere(session: Session): List<String> =
+        session.leftSays.orEmpty().filter { id -> outbox.messages.none { it.id == id } }
+
+    /** Send anyway for a message the outbox doesn't hold: presses Enter on the box. Null when done, else why not. */
+    suspend fun sendHeld(session: Session, id: String): String? = try {
+        when (val done = client.sendAnyway(session.address, id)) {
+            is SentAnyway.Sent -> {
+                wake.trySend(Unit)
+                null
+            }
+            SentAnyway.Gone, SentAnyway.Nothing -> "It's no longer in the input box."
+            is SentAnyway.NotYet -> done.why ?: "It can't be sent right now. Try again in a moment."
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: APIError) {
+        "Couldn't reach the fleet. Try again."
+    }
+
     /** Empties the session's input line, for the person who chose to throw away what's there, and sends what waited. */
     suspend fun clearInput(session: Session): String? = try {
         client.clearInput(session.address)

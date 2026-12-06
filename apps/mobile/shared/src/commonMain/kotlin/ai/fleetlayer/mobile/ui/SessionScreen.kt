@@ -263,7 +263,12 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
             // Only while some are at work, or while one's conversation is open: the finished ones are in the menu.
             if (agents.any { it.running(DisplayClock.now) } || agent != null) AgentBar(agents, agent, choose = { choosingAgent = true }, main = { agent = null })
             // A subagent's conversation is only read.
-            if (agent == null && chats.inputLineBlocks(session)) InputLineBar(session, chats)
+            val heldElsewhere = if (agent == null) chats.heldElsewhere(session) else emptyList()
+            if (heldElsewhere.isNotEmpty()) {
+                HeldBar(session, heldElsewhere.first(), chats)
+            } else if (agent == null && chats.inputLineBlocks(session)) {
+                InputLineBar(session, chats)
+            }
             val ended = standing is Standing.Ended
             if (agent == null && ended) EndedBar(session, show)
             if (agent == null) key(session.address) { Composer(session, closed = ended) { jump += 1 } }
@@ -622,6 +627,44 @@ private fun ToolDetail(session: Session, agent: String?, tool: ToolRow, user: St
             }
             part("Input", input ?: tool.call.tool?.summary)
             if (tool.result != null) part(if (tool.failed) "Error" else "Output", output ?: tool.result.text)
+        }
+    }
+}
+
+/**
+ * Above the message field while the session's input box holds one of the person's messages that this phone no longer
+ * has as unsent (sc-10460): the harness put it back unanswered, or another device sent it. Send anyway enters it; Clear
+ * throws it away. Later messages wait until one of them is done.
+ */
+@Composable
+private fun HeldBar(session: Session, id: String, chats: Chats) {
+    val scope = rememberCoroutineScope()
+    var busy by remember(id) { mutableStateOf(false) }
+    var problem by remember(id) { mutableStateOf<String?>(null) }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Txt(
+            problem ?: "Your earlier message is back in its input box, unsent",
+            Type.footnote,
+            if (problem != null) colours.red else colours.orange,
+            Modifier.weight(1f),
+        )
+        MiniButton("Clear", enabled = !busy, destructive = true) {
+            busy = true
+            scope.launch {
+                problem = chats.clearInput(session)
+                busy = false
+            }
+        }
+        MiniButton("Send anyway", enabled = !busy, prominent = true) {
+            busy = true
+            scope.launch {
+                problem = chats.sendHeld(session, id)
+                busy = false
+            }
         }
     }
 }

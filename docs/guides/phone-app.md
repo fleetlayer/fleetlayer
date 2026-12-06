@@ -374,6 +374,14 @@ never from the control plane (sc-10382):
 
 `core/SealKeyAdd.kt`, `app/SummaryReading.kt`, `ui/ApprovalsScreen.kt`.
 
+## A message held in a session's input box
+
+A message of the person's that a session's input box holds unsent is listed in the session's `leftSays`
+([protocol](../protocol.md)). One the phone's outbox still has shows in the chat as stopped, with Send anyway. One it
+doesn't (Claude Code put it back after the phone counted it as sent, or another device sent it) shows as a bar above
+the message box with Send anyway (`POST /v1/sessions/send-anyway` with its ID) and Clear (sc-10460); later messages
+wait behind it (`earlier_left`) until one is done. `Chats.heldElsewhere`, `Chats.sendHeld`.
+
 ## Sealed conversations: every read carries a nonce
 
 A machine with `transcripts: {sealed: true}` seals each page of a conversation, each subagent list, record and piece
