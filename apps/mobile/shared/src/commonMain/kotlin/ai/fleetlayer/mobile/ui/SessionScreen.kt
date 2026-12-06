@@ -2,7 +2,11 @@ package ai.fleetlayer.mobile.ui
 
 import ai.fleetlayer.mobile.app.ChatEntry
 import ai.fleetlayer.mobile.app.Chats
+import ai.fleetlayer.mobile.app.Link
+import ai.fleetlayer.mobile.core.APIError
 import ai.fleetlayer.mobile.core.DisplayClock
+import ai.fleetlayer.mobile.core.SessionWatch
+import ai.fleetlayer.mobile.core.Standing
 import ai.fleetlayer.mobile.core.Session
 import ai.fleetlayer.mobile.core.StatusMark
 import ai.fleetlayer.mobile.core.Subagent
@@ -71,11 +75,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -83,25 +90,47 @@ import kotlinx.coroutines.launch
 
 private val BAR = 54.dp
 
-/** One session: its conversation, what it's asking, and a box to say something. */
+/**
+ * One session: its conversation, what it's asking, and a box to say something. A session missing from the fleet's
+ * latest answer is shown as last heard ([SessionWatch]), so a reconnect never takes the chat or what's typed away.
+ */
 @Composable
 fun SessionScreen(id: String, back: () -> Unit) {
     val model = LocalModel.current
-    val session = model.session(id)
+    // The session shown: the one opened, or the one it went on as (resumed, moved to another account, chosen to send to).
+    var shownId by rememberSaveable(id) { mutableStateOf(id) }
+    val watch = remember(shownId, model.client) { SessionWatch(shownId) }
+    var looks by remember { mutableStateOf(0) }
+    val fleet = model.fleet
+    val loaded = model.loaded
+    val reachable = model.link == Link.FINE
+    val standing = remember(watch, fleet, loaded, reachable, looks) { watch.standing(fleet, loaded, reachable, DisplayClock.now) }
+    // A missing session counts as ended only once its grace is over: looked at again then.
+    LaunchedEffect(watch, standing) {
+        val at = watch.recheckAt ?: return@LaunchedEffect
+        delay(at - DisplayClock.now)
+        looks += 1
+    }
+    LaunchedEffect(standing) {
+        if (standing is Standing.Moved) {
+            model.chats?.moveDraft(standing.from.address, standing.to.address)
+            shownId = standing.to.id
+        }
+    }
+    val session = standing.shown
     val chats = model.chats
     Box(Modifier.fillMaxSize().background(colours.screen)) {
         if (session == null || chats == null) {
-            // Gone from the fleet; until the fleet is first heard, nothing is known either way.
-            if (model.loaded) Unavailable("This session is gone", Symbols.terminal)
+            if (standing == Standing.Unknown) Unavailable("This session has ended", Symbols.terminal)
             Header(null, back, menu = null)
         } else {
-            Conversation(session, back)
+            Conversation(session, standing, back) { shownId = it }
         }
     }
 }
 
 @Composable
-private fun Conversation(session: Session, back: () -> Unit) {
+private fun Conversation(session: Session, standing: Standing, back: () -> Unit, show: (String) -> Unit) {
     val model = LocalModel.current
     val chats = model.chats ?: return
     // The subagent whose conversation is shown; null: the session's own.
@@ -175,6 +204,12 @@ private fun Conversation(session: Session, back: () -> Unit) {
                 JumpButton(follow.away && !follow.pinned, Modifier.align(Alignment.BottomEnd)) { jump += 1 }
             }
             Header(session, back, menu = { menu = true })
+            (standing as? Standing.Reconnecting)?.let { r ->
+                ReconnectingBadge(
+                    if (r.why == Standing.Why.MACHINE) "${session.node} is offline" else "Reconnecting…",
+                    Modifier.align(Alignment.TopEnd).padding(top = top - 2.dp, end = 16.dp),
+                )
+            }
             if (menu) {
                 Box(Modifier.align(Alignment.TopEnd).padding(top = top - 6.dp, end = 16.dp)) {
                     Menu(
@@ -202,7 +237,9 @@ private fun Conversation(session: Session, back: () -> Unit) {
             if (agents.any { it.running(DisplayClock.now) } || agent != null) AgentBar(agents, agent, choose = { choosingAgent = true }, main = { agent = null })
             // A subagent's conversation is only read.
             if (agent == null && chats.inputLineBlocks(session)) InputLineBar(session, chats)
-            if (agent == null) key(session.address) { Composer(session) { jump += 1 } }
+            val ended = standing is Standing.Ended
+            if (agent == null && ended) EndedBar(session, show)
+            if (agent == null) key(session.address) { Composer(session, closed = ended) { jump += 1 } }
         }
     }
 
@@ -221,6 +258,100 @@ private fun Conversation(session: Session, back: () -> Unit) {
         // Drawn first, then moved to.
         delay(50.milliseconds)
         if (target != null) reveal = target to ((reveal?.second ?: 0) + 1)
+    }
+}
+
+/** Says the session isn't heard right now; everything on screen stays as it was. */
+@Composable
+private fun ReconnectingBadge(text: String, modifier: Modifier) {
+    Row(
+        modifier
+            .background(colours.bar, RoundedCornerShape(50))
+            .border(0.5.dp, colours.separator.copy(alpha = 0.6f), RoundedCornerShape(50))
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Spinner(Modifier.size(11.dp))
+        Txt(text, Type.caption, colours.secondary, maxLines = 1)
+    }
+}
+
+/**
+ * The session has ended. Its conversation and what's typed stay; the draft can go to the session started again where
+ * it left off, to another session, or be copied.
+ */
+@Composable
+private fun EndedBar(session: Session, show: (String) -> Unit) {
+    val model = LocalModel.current
+    val chats = model.chats ?: return
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    var resuming by remember(session.id) { mutableStateOf(false) }
+    var problem by remember(session.id) { mutableStateOf<String?>(null) }
+    var choosing by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
+    val draft = chats.drafts[session.address].orEmpty()
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Txt(problem ?: "This session has ended", Type.footnote, if (problem != null) colours.red else colours.secondary)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MiniButton(if (resuming) "Resuming…" else "Resume", enabled = !resuming) {
+                resuming = true
+                problem = null
+                scope.launch {
+                    problem = try {
+                        model.client?.resume(session)
+                        null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: APIError) {
+                        if (e.isTemporary) "Couldn't reach it. Try again." else e.message ?: "It can't be resumed."
+                    }
+                    if (problem != null) resuming = false
+                }
+            }
+            if (draft.isNotEmpty()) {
+                MiniButton("Send to…") { choosing = true }
+                MiniButton(if (copied) "Copied" else "Copy") {
+                    clipboard.setText(AnnotatedString(draft))
+                    copied = true
+                }
+            }
+        }
+    }
+    if (choosing) {
+        SendToSheet(session, dismiss = { choosing = false }) { to ->
+            chats.moveDraft(session.address, to.address)
+            show(to.id)
+        }
+    }
+}
+
+/** The running sessions the draft can go to instead, the person's own first as the list orders them. */
+@Composable
+private fun SendToSheet(from: Session, dismiss: () -> Unit, choose: (Session) -> Unit) {
+    val model = LocalModel.current
+    val sessions = model.sections.flatMap { it.sessions }.filter { it.running && it.id != from.id && it.takesMessages }
+    Sheet("Send to", fraction = 0.6f, dismiss = dismiss) {
+        if (sessions.isEmpty()) {
+            Box(Modifier.fillMaxWidth().padding(top = 40.dp)) { Unavailable("No other session takes messages", Symbols.terminal) }
+        } else {
+            LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+                itemsIndexed(sessions, key = { _, s -> s.id }) { i, s ->
+                    CardRow(Place.of(i, sessions.size), lineStart = Measure.rowSide + 21.dp, onClick = {
+                        dismiss()
+                        choose(s)
+                    }) {
+                        MarkView(statusMark(s, DisplayClock.now, justFinished = null), 10.dp)
+                        Spacer(Modifier.width(11.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Txt(s.name, Type.body, maxLines = 1)
+                            Txt(s.node, Type.footnote, colours.secondary, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

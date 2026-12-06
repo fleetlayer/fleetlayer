@@ -56,10 +56,11 @@ private val CONTROL = 38.dp
 
 /**
  * The message box. A composable of its own, holding what's typed: a keystroke redraws this and nothing else, however
- * long the conversation above it is. `sent`: called as a message is sent, so the conversation goes back to its end.
+ * long the conversation above it is. `closed`: the session has ended, so nothing is sent from here. `sent`: called as a
+ * message is sent, so the conversation goes back to its end.
  */
 @Composable
-fun Composer(session: Session, sent: () -> Unit) {
+fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
     val model = LocalModel.current
     val chats = model.chats ?: return
     val key = session.address
@@ -145,6 +146,8 @@ fun Composer(session: Session, sent: () -> Unit) {
 
     val trouble = if (draft.isEmpty()) null else Sayable.problem(draft)
     val sendable = when {
+        // An ended session: what's typed stays, and goes elsewhere from the bar above.
+        closed -> false
         reading > 0 -> false
         attached.isEmpty() && files.isEmpty() -> trouble == null && draft.isNotEmpty()
         else -> trouble == null || trouble == SayProblem.Empty

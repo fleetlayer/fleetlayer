@@ -157,12 +157,21 @@ fun Shell(model: AppModel, lock: Lock = remember { Lock(OpenLock()) }, start: St
     }
 }
 
-/** Each time the app comes back to the front: what the share sheet sent meanwhile, and push. */
+/**
+ * Each time the app comes back to the front: what the share sheet sent meanwhile, and push. Each time it goes to the
+ * background: what's typed is written.
+ */
 @Composable
 private fun BringsUpToDateOnReturn(model: AppModel) {
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner, model) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_START) model.resumed() }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> model.resumed()
+                Lifecycle.Event.ON_STOP -> model.paused()
+                else -> {}
+            }
+        }
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
     }

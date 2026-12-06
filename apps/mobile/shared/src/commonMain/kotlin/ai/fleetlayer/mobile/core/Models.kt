@@ -159,6 +159,11 @@ data class Session(
      * its node's owner (a handle or `team:<name>`).
      */
     val sharedBy: String? = null,
+    /**
+     * The plane is keeping its row while its node or the plane reconnects: what it says is as last heard, and it may well
+     * be back. Null from a plane that drops such rows instead.
+     */
+    val reconnecting: Boolean? = null,
 ) {
     val hasPrompt: Boolean get() = prompt != null
 
@@ -282,10 +287,11 @@ data class Session(
                     listOf("text", "line", "summary").firstNotNullOfOrNull { key -> lenient { s.required(key) { it.asString() } } }
                 }
             val ended = c["ended"].let { it != null && it !is JsonNull }
+            val reconnecting = lenient { c.optional("reconnecting") { it.asBoolean() } }
             val m = c["meta"] as? JsonObject
                 ?: return Session(
                     node = node, sessionId = sessionId, title = title, cwd = cwd, running = !ended, summary = summary,
-                    mark = mark, usageTier = usageTier, pausedForUsage = pausedForUsage, sharedBy = sharedBy,
+                    mark = mark, usageTier = usageTier, pausedForUsage = pausedForUsage, sharedBy = sharedBy, reconnecting = reconnecting,
                 )
             return Session(
                 node = node,
@@ -306,6 +312,7 @@ data class Session(
                 usageTier = usageTier,
                 pausedForUsage = pausedForUsage,
                 sharedBy = sharedBy,
+                reconnecting = reconnecting,
             )
         }
     }

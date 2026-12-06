@@ -388,6 +388,11 @@ class AppModel(
         refreshPush()
     }
 
+    /** The app went to the background, where it may be ended without a word: what's typed is written now. */
+    fun paused() {
+        chats?.keepDrafts()
+    }
+
     private fun takeShared() {
         val folder = sharedSent ?: return
         val account = current ?: return

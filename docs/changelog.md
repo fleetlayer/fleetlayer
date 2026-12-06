@@ -64,6 +64,14 @@ Most releases need only the installer or a node's own update. These need more, o
   `reconnect_minutes` (in `control.yaml`, 5 by default; after that they're listed unmarked under an offline node, as
   before), and those a node leaves out within a minute of linking stay listed the same way until it lists them again.
   [Dashboard](dashboard.md)
+- **The phone's chat never blanks while its session reconnects.** The app showed a conversation only while its
+  session was in the plane's latest list, so a node restart or a deploy flashed "This session has ended" and took the
+  message box with it. A chat now keeps the session as last heard and shows "Reconnecting…" at the top while it's
+  missing (or the machine is offline, or the plane can't be reached), and says it has ended only when the session
+  stops running or its node has been back 45 seconds without it. An ended chat keeps its draft, with Resume, Send to…
+  (another running session) and Copy above the message box; a session that goes on as a new one in the same tab is
+  followed, draft and all. Drafts are also saved the moment the app goes to the background.
+  [Phone app](guides/phone-app.md#screens)
 - **A late "yes" about a browser key no longer undoes a "no".** The dashboard's answer cache took whichever answer
   arrived last, so an older check's "yes" landing after a newer "no" let a browser that was signing in just then see
   pages for up to a minute after its key stopped working. Answers are now numbered by when they were asked, and an

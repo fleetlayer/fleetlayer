@@ -229,6 +229,21 @@ class Chats(
         }
     }
 
+    /** Moves what's typed for one session to another, after anything already typed there. */
+    fun moveDraft(from: String, to: String) {
+        if (from == to) return
+        val text = drafts[from]?.takeIf { it.isNotEmpty() } ?: return
+        val there = drafts[to].orEmpty()
+        draft(to, if (there.isEmpty()) text else "$there\n\n$text")
+        draft(from, "")
+    }
+
+    /** What's typed is written now: the app is going to the background, where it may be ended without a word. */
+    fun keepDrafts() {
+        savingDrafts?.cancel()
+        saveDrafts()
+    }
+
     private fun saveDrafts() {
         store.write(DRAFTS, JsonObject(drafts.mapValues { JsonPrimitive(it.value) }).toString())
     }

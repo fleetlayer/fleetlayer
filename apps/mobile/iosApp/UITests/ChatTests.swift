@@ -1,0 +1,246 @@
+import UIKit
+import XCTest
+
+/// A conversation's message box and text on the made-up fleet: pasting into it, and a long draft. `scripts/chat-tests
+/// <simulator>` runs these; with `TEST_RUNNER_SHOTS` set to a folder, each check leaves its screenshots there.
+@MainActor
+final class ChatTests: XCTestCase {
+    override func setUp() async throws {
+        continueAfterFailure = false
+    }
+
+    private func launch(_ session: String = "onboarding-1@server", _ more: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-plain", "-demoExtras", "-place.sessions", session] + more
+        app.launch()
+        XCTAssertTrue(element(app, containing: "Message").waitForExistence(timeout: 15), "the conversation's message box")
+        return app
+    }
+
+    /// The message box: the lowest text view on screen (the sessions list's search field stays under the conversation).
+    private func composer(_ app: XCUIApplication) -> XCUIElement {
+        let views = app.textViews.allElementsBoundByIndex.filter { $0.exists && $0.frame.height > 0 }
+        return views.max { $0.frame.minY < $1.frame.minY } ?? app.textViews.firstMatch
+    }
+
+    private func element(_ app: XCUIApplication, containing text: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    private func shot(_ name: String) {
+        guard let folder = ProcessInfo.processInfo.environment["SHOTS"] else { return }
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))
+    }
+
+    /// The middle of the message box, on screen: once tapped, the system's own text view stands in for it.
+    private func spot(_ app: XCUIApplication) -> XCUICoordinate {
+        composer(app).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    }
+
+    /// Opens the edit menu in the message box being typed in, and chooses Paste.
+    private func paste(_ app: XCUIApplication, at spot: XCUICoordinate) {
+        spot.tap()
+        sleep(1)
+        var item = app.menuItems["Paste"].firstMatch
+        if !item.waitForExistence(timeout: 3) {
+            spot.press(forDuration: 1.0)
+            item = app.menuItems["Paste"].firstMatch
+        }
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "Paste in the edit menu")
+        item.tap()
+    }
+
+    /// What the message box holds, as the text views on screen say.
+    private func typed(_ app: XCUIApplication) -> String {
+        app.textViews.allElementsBoundByIndex.compactMap { $0.value as? String }.joined(separator: " | ")
+    }
+
+    /// 1. Text copied elsewhere pastes into the empty message box.
+    func test1PastesIntoTheEmptyMessageBox() {
+        UIPasteboard.general.string = "setup simple enough for someone non-technical"
+        let app = launch()
+        let at = spot(app)
+        at.tap()
+        sleep(1)
+        paste(app, at: at)
+        sleep(1)
+        shot("1-pasted")
+        XCTAssertTrue(typed(app).contains("setup simple enough"), "the pasted text, not \"\(typed(app))\"")
+    }
+
+    /// 2. A paste in the middle of a draft goes where the caret is, and the rest stays.
+    func test2PastesIntoADraft() {
+        UIPasteboard.general.string = "PASTED"
+        let app = launch()
+        let at = spot(app)
+        at.tap()
+        sleep(1)
+        app.typeText("before after")
+        // The caret back between the two words: left arrow over " after".
+        for _ in 0..<6 { app.typeKey(.leftArrow, modifierFlags: []) }
+        // Pasted with the keyboard's command, where the caret is: a tap for the edit menu would move the caret.
+        app.typeKey("v", modifierFlags: .command)
+        sleep(1)
+        shot("2-pasted-mid-draft")
+        XCTAssertTrue(typed(app).contains("beforePASTED after") || typed(app).contains("before PASTED after"), "the paste where the caret was, in \"\(typed(app))\"")
+    }
+
+    /// What the app put on the pasteboard, read as another app does: iOS asks, and the test allows it.
+    private func pasteboard() -> String {
+        final class Seen: @unchecked Sendable { var text: String? }
+        let seen = Seen()
+        DispatchQueue.global().async {
+            let items = UIPasteboard.general.items.map { $0.map { "\($0.key)=\(String(describing: $0.value).prefix(120))" } }
+            let scalars = (UIPasteboard.general.string ?? "").unicodeScalars.map { String($0.value, radix: 16) }.joined(separator: " ")
+            DispatchQueue.main.async { seen.text = "items=\(items) scalars=\(scalars)" }
+        }
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Paste"]
+        if allow.waitForExistence(timeout: 5) { allow.tap() }
+        let until = Date().addingTimeInterval(10)
+        while seen.text == nil && Date() < until { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
+        return seen.text ?? "unread"
+    }
+
+    /// 3. A word copied from a message pastes into the message box.
+    func test3CopiesFromAMessageAndPastes() {
+        UIPasteboard.general.string = ""
+        let app = launch()
+        let word = element(app, containing: "One thing to settle first")
+        XCTAssertTrue(word.waitForExistence(timeout: 10))
+        word.press(forDuration: 1.2)
+        let copy = app.menuItems["Copy"].firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 5), "Copy in the edit menu")
+        copy.tap()
+        sleep(1)
+        print("PASTEBOARD \(pasteboard())")
+        let at = spot(app)
+        at.tap()
+        sleep(1)
+        paste(app, at: at)
+        sleep(1)
+        shot("3-copied-and-pasted")
+        XCTAssertFalse(typed(app).replacingOccurrences(of: " | ", with: "").trimmingCharacters(in: .whitespaces).isEmpty, "the copied text, pasted")
+    }
+
+    /// 4. A long copy, paragraphs and typographic characters included, pastes whole.
+    func test4PastesLongText() {
+        let text = (1...12).map { "Paragraph \($0): setup simple enough for someone non\u{2011}technical \u{2014} it\u{2019}s \u{201C}quoted\u{201D}, 50\u{00A0}km, \u{1F642}." }
+            .joined(separator: "\n\n")
+        UIPasteboard.general.string = text
+        let app = launch()
+        let at = spot(app)
+        at.tap()
+        sleep(1)
+        paste(app, at: at)
+        sleep(1)
+        shot("4-long")
+        XCTAssertTrue(typed(app).contains("Paragraph 12"), "the whole paste, not \"\(typed(app).prefix(200))\"")
+    }
+
+    /// 5. Rich text (what Safari and Notes copy) pastes as its words.
+    func test5PastesRichText() {
+        let html = "<p><b>setup</b> simple enough for <i>someone</i> non-technical</p>"
+        UIPasteboard.general.items = [[
+            "public.html": html,
+            "public.utf8-plain-text": "setup simple enough for someone non-technical",
+        ]]
+        let app = launch()
+        let at = spot(app)
+        at.tap()
+        sleep(1)
+        paste(app, at: at)
+        sleep(1)
+        shot("5-rich")
+        XCTAssertTrue(typed(app).contains("simple enough"), "the rich paste's words, not \"\(typed(app))\"")
+    }
+
+    /// 6. One gesture, press, hold and drag, selects across a message, and the conversation stays where it is.
+    func test6PressHoldAndDragSelects() {
+        UIPasteboard.general.string = ""
+        let app = launch()
+        let message = element(app, containing: "I've drafted it in")
+        XCTAssertTrue(message.waitForExistence(timeout: 10))
+        let before = message.frame
+        // From the first word to the end of its second line, in one touch.
+        let start = message.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.15))
+        let end = message.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
+        start.press(forDuration: 1.0, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.5)
+        sleep(1)
+        shot("6-dragged")
+        let after = message.frame
+        print("FRAMES before=\(before) after=\(after)")
+        XCTAssertEqual(before.minY, after.minY, accuracy: 2, "the conversation didn't scroll")
+        let copy = app.menuItems["Copy"].firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 5), "Copy in the edit menu")
+        copy.tap()
+        sleep(1)
+        let copied = pasteboard()
+        print("PASTEBOARD \(copied)")
+        XCTAssertTrue(copied.contains("drafted") && copied.contains("fleet"), "the dragged-over words, not \(copied)")
+    }
+
+    // 7 to 10: the made-up fleet does something to the open session 8 seconds after launch (`-demoBlip`), for 8 seconds
+    // where it comes back. The conversation stays on screen throughout, and so does what's typed.
+
+    private let draft = "Half a thought I mean to keep"
+
+    /// Opens the conversation with something happening to it, and types a draft before it does.
+    private func blip(_ kind: String) -> XCUIApplication {
+        let app = launch("onboarding-1@server", ["-demoBlip", kind])
+        spot(app).tap()
+        sleep(1)
+        app.typeText(draft)
+        return app
+    }
+
+    private func stillThere(_ app: XCUIApplication, _ when: String) {
+        XCTAssertTrue(element(app, containing: "One thing to settle first").exists, "the conversation, \(when)")
+        XCTAssertTrue(typed(app).contains(draft), "the draft, \(when), not \"\(typed(app))\"")
+    }
+
+    /// 7. Missing from the plane's list for a while: reconnecting, never gone.
+    func test7AMissingSessionIsReconnecting() {
+        let app = blip("missing")
+        let badge = element(app, containing: "Reconnecting")
+        XCTAssertTrue(badge.waitForExistence(timeout: 15), "the Reconnecting badge")
+        shot("7-reconnecting")
+        stillThere(app, "while it's missing")
+        XCTAssertFalse(element(app, containing: "has ended").exists)
+        XCTAssertTrue(badge.waitForNonExistence(timeout: 20), "the badge goes once it's back")
+        stillThere(app, "once it's back")
+    }
+
+    /// 8. The plane unreachable for a while: reconnecting, and the conversation as last heard.
+    func test8AnUnreachablePlaneIsReconnecting() {
+        let app = blip("plane")
+        let badge = element(app, containing: "Reconnecting")
+        XCTAssertTrue(badge.waitForExistence(timeout: 15), "the Reconnecting badge")
+        shot("8-plane")
+        stillThere(app, "while the plane is away")
+        XCTAssertTrue(badge.waitForNonExistence(timeout: 40), "the badge goes once the plane answers")
+        stillThere(app, "once the plane answers")
+    }
+
+    /// 9. Really ended: said above the message box, the draft kept, with Resume and Copy.
+    func test9AnEndedSessionKeepsTheDraft() {
+        let app = blip("ended")
+        XCTAssertTrue(element(app, containing: "This session has ended").waitForExistence(timeout: 15), "the ended bar")
+        shot("9-ended")
+        stillThere(app, "after it ended")
+        XCTAssertTrue(app.descendants(matching: .any)["Resume"].exists, "Resume")
+        let copy = app.descendants(matching: .any)["Copy"]
+        XCTAssertTrue(copy.exists, "Copy")
+        copy.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["Copied"].waitForExistence(timeout: 3), "Copied")
+    }
+
+    /// 10. A new session in its place in its tab (resumed, moved): the chat follows it, draft and all.
+    func test10AMovedSessionIsFollowed() {
+        let app = blip("moved")
+        sleep(12)
+        shot("10-moved")
+        XCTAssertFalse(element(app, containing: "has ended").exists, "followed, not ended")
+        XCTAssertFalse(element(app, containing: "Reconnecting").exists)
+        stillThere(app, "after it moved")
+    }
+}

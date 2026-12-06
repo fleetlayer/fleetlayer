@@ -104,6 +104,13 @@ data class DemoOptions(
      * checks of pairing a browser ([DemoPlane]). The `planeroot`, `browsers` and `pair` pages turn it on too.
      */
     val root: Boolean = false,
+    /**
+     * Something happens to `onboarding` while its conversation is open (`-demoBlip missing`), for the simulator's checks
+     * that a chat never blanks and its draft survives: from [Blip.STARTS] after launch, `missing` leaves it out of the
+     * fleet's answers for [Blip.LASTS], `plane` makes the plane unreachable for as long, `ended` stops it, and `moved`
+     * puts a new session in its place in its tab.
+     */
+    val blip: Blip? = null,
 ) {
     /** Tuesday 1 December 2026, 9:41 in the morning in California. */
     val launched: Instant = if (frozen) Instant.fromEpochSeconds(1_796_146_860) else Clock.System.now()
@@ -132,8 +139,26 @@ data class DemoOptions(
                 prompt = after("-demoPrompt"),
                 share = "-demoShare" in arguments,
                 root = "-demoRoot" in arguments || after("-demoPage") in setOf("planeroot", "browsers", "pair"),
+                blip = after("-demoBlip")?.let { raw -> Blip.entries.firstOrNull { it.name.lowercase() == raw } },
             )
         }
+    }
+}
+
+/** What happens to `onboarding` with `-demoBlip` ([DemoOptions.blip]). */
+enum class Blip {
+    MISSING,
+    PLANE,
+    ENDED,
+    MOVED,
+    ;
+
+    companion object {
+        /** Time for a test to open the chat and type a draft first. */
+        val STARTS: Duration = 8.seconds
+
+        /** How long `missing` and `plane` last: well inside the wait before a missing session counts as ended. */
+        val LASTS: Duration = 8.seconds
     }
 }
 
@@ -167,6 +192,22 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
 
     /** Whether the session that asks for permission still does. */
     private var asking = true
+
+    /** Whether `-demoBlip`'s happening is under way. */
+    private var blipping = false
+
+    init {
+        options.blip?.let { blip ->
+            scope.launch {
+                delay(Blip.STARTS)
+                lock.withLock { blipping = true; rev += 1 }
+                if (blip == Blip.MISSING || blip == Blip.PLANE) {
+                    delay(Blip.LASTS)
+                    lock.withLock { blipping = false; rev += 1 }
+                }
+            }
+        }
+    }
 
     /** What `onboarding` asks with `-demoExtras` (`-demoPrompt`). */
     private fun onboardingPrompt(): JsonObject {
@@ -464,6 +505,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
             }
             if (lock.withLock { "e$rev" } == unless) return 200 to obj("unchanged" to true)
         }
+        if (options.blip == Blip.PLANE && lock.withLock { blipping }) return 503 to obj("error" to "unavailable")
         return 200 to lock.withLock { fleetNow() }
     }
 
@@ -847,6 +889,18 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                 "sharedBy" to JsonPrimitive("dana"),
             )
             nodes += obj("name" to "dana-laptop", "shared" to true)
+        }
+        if (blipping) {
+            val at = sessions.indexOfFirst { (it["title"] as? JsonPrimitive)?.content == "onboarding" }
+            if (at >= 0) {
+                val it = sessions[at]
+                when (options.blip) {
+                    Blip.MISSING -> sessions.removeAt(at)
+                    Blip.ENDED -> it["meta"] = JsonObject(it.getValue("meta").jsonObject + mapOf("running" to JsonPrimitive(false), "status" to JsonPrimitive("done")))
+                    Blip.MOVED -> it["sessionId"] = JsonPrimitive("onboarding-2")
+                    Blip.PLANE, null -> {}
+                }
+            }
         }
         return obj(
             "etag" to "e$rev",
