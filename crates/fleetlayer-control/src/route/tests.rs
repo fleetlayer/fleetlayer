@@ -1735,13 +1735,16 @@ mod start {
         let owner = crate::people::Owner::Person(ids[0].clone());
         crate::people::node_owner(&app.db, "default", "home", Some(&owner), "admin", "default").await.unwrap();
         crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+        // The sessions on home, each with the ID its node vouches for when it opens a browser (`running_tool`).
+        let s = |tab: &str| serde_json::json!({"sessionId": format!("id-{tab}"), "meta": {"tab": tab}});
+        crate::db::replace_sessions(&app.db, "default", "home", &[s("review"), s("other"), s("twice")]).await.unwrap();
         let r = |session: &str| crate::browser_view::ViewRequest { session: session.into(), browser: None };
         let id_of = |who: &str| if who == "person:nathan" { ids[0].clone() } else { ids[1].clone() };
         let open_on = |device: &'static str, who: &'static str, req: crate::browser_view::ViewRequest| {
             let (app, id) = (app.clone(), id_of(who));
             async move {
                 let on = crate::browser_view::OnDevice { id: device, person_id: &id, label: "phone" };
-                crate::browser_view::open(&app, "default", who, on, &req).await
+                Box::pin(crate::browser_view::open(&app, "default", who, on, &req)).await
             }
         };
         let open = |who: &'static str, req: crate::browser_view::ViewRequest| open_on("dev1", who, req);
@@ -1877,6 +1880,7 @@ mod start {
         crate::db::enrol(&app.db, "default", "away").await.unwrap();
         crate::people::node_owner(&app.db, "default", "away", Some(&owner), "admin", "default").await.unwrap();
         app.links.tools.lock().await.insert(("default".into(), "away".into()), vec![tool("browser", true)]);
+        crate::db::replace_sessions(&app.db, "default", "away", &[s("far")]).await.unwrap();
         app.streams.running_tool("away-conn", "default", "far@away", "browser", "away").await;
         let pending = || async {
             sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM approvals WHERE status = 'pending'")
@@ -1892,6 +1896,30 @@ mod start {
         crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: person:nathan, can: use_tool, to: \"tool:browser@home\" }\n").await.unwrap();
         let e = open("person:nathan", r("twice@home")).await.unwrap_err();
         assert_eq!(e.message, "you can't take over twice@home's browser tab");
+        // A session opens its browser as foo, and is renamed bar while that connection stays open; another session is
+        // foo now. A view of foo is never given the first one's browser: it's found by the session's ID (sc-10111).
+        crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+        app.streams.running_tool("foo-conn", "default", "foo@home", "browser", "home").await;
+        let renamed = serde_json::json!({"sessionId": "id-foo", "meta": {"tab": "bar"}});
+        let now_foo = serde_json::json!({"sessionId": "id-y", "meta": {"tab": "foo"}});
+        crate::db::replace_sessions(&app.db, "default", "home", &[renamed, now_foo]).await.unwrap();
+        let e = open("person:nathan", r("foo@home")).await.unwrap_err();
+        assert!(e.message.contains("foo@home has no browser open"), "{}", e.message);
+        let e = open("person:nathan", r("bar@home")).await.unwrap_err();
+        assert!(e.message.contains("waiting for the person to approve"), "bar's own browser: {}", e.message);
+        crate::approvals::decide(&app.db, "default", &request_in(&e), true, None, "person:nathan").await.unwrap();
+        open("person:nathan", r("bar@home")).await.unwrap();
+        assert!(home.served.lock().await.iter().any(|p| p["toolStreamId"] == "foo-conn"));
+        // An ID a node gives that isn't one of its sessions now is kept, but no view ever finds it: views go by the IDs of
+        // the asked node's sessions at the time.
+        app.streams.running_tool("ghost-conn", "default", "ghost@home", "browser", "home").await;
+        let e = open("person:nathan", r("ghost@home")).await.unwrap_err();
+        assert!(e.message.contains("has no browser open"), "{}", e.message);
+        let vouched = crate::browser_view::vouched_session;
+        assert_eq!(vouched(Some("id-foo")).as_deref(), Some("id-foo"));
+        for bad in ["", "a@home", "a\nb"] {
+            assert_eq!(vouched(Some(bad)), None, "{bad:?}");
+        }
     }
 
     /// A question's answer is a person's: a service's (or a node's) is refused whatever `by` it names, and a person's

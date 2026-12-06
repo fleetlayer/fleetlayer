@@ -1135,6 +1135,10 @@ impl Handler for FromNode {
                     .await
                     .map_err(RpcError::internal)?;
                 app.streams.granted(&id, &caller, "use_tool", &target).await;
+                // The session's ID as its node vouches for it: what a browser view finds the stream by (sc-10111).
+                if let Some(s) = crate::browser_view::vouched_session(t.caller_session_id.as_deref()) {
+                    app.streams.vouched(&id, &s).await;
+                }
                 if let Some(at) = until {
                     app.streams.end_at(&id, at).await;
                 }

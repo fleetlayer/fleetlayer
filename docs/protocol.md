@@ -1253,12 +1253,14 @@ still being built).
 - **Asking.** The person's own signed-in device sends `POST /v1/sessions/browser/view {session, browser?}`, `session`
   being `<tab>@<node>` or `<session ID>@<node>`. Someone who couldn't take the session over is refused in the same
   words whatever the session is doing, before anything else is looked up. The control plane then finds the session's
-  open connection to a browser tool (a stream its `link/tool_open` made, from the tab the session has now, to a tool
-  its node reports as a browser), counting only browsers the person may use; of several connections to the same
+  open connection to a browser tool (a stream its `link/tool_open` made, to a tool its node reports as a browser),
+  found by the session's ID as its node vouched for it when the connection opened (`callerSessionId`), never by the tab
+  name it had then, which another session may have now; counting only browsers the person may use; of several connections to the same
   browser, the newest; with more than one browser, `browser` (`<tool>@<node>`) says which, and with none it refuses.
   Someone who may attach to the session but not use its browser is refused in the same words as above, so they learn
   nothing more about the browser than that one is open.
-- **Who may.** Decided as the person's own `use_tool` on `tool:<tool>@<node>` (so a sensitive tool's rules apply when
+- **Who may.** The view's takeover is decided again every 30 seconds on the session by its ID, so a renamed session is
+  still the one checked, never another that took its old tab. Decided as the person's own `use_tool` on `tool:<tool>@<node>` (so a sensitive tool's rules apply when
   the browser isn't theirs) and their `attach` on the session, with shares left out (a share opens a say, never a
   takeover). The takeover is always asked, whatever the policy says, and approved once, even where an `ask:` rule
   would hold an approval for a while: a strong approval of this one view (the person's passkey, Touch ID or Face ID);

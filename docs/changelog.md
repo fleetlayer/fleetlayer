@@ -249,6 +249,10 @@ Most releases need only the installer or a node's own update. These need more, o
   it; the source address stays in the audit log and `fleetlayer icon list` for the agent that set it. Apps load a
   `picture` from the plane with their own token. A picture or site rule set before this shows no icon until it's set
   again.
+- **Taking over a session's browser tab finds that session's browser by its ID** (sc-10111). A node now says which
+  session opens a tool (`callerSessionId` on `link/tool_open`), and a view finds the session's browser by it, and is
+  decided again on it every 30 seconds. Before, a session renamed while its browser stayed open could have its
+  browser shown to someone who asked for another session that took its old tab name.
 
 - **A passkey made during a hold is never the agent's** (sc-10206). When a person takes over a browser from their
   phone, the bridge removes every virtual authenticator the agent added beforehand (`WebAuthn.disable` in every tab and every other site's frame in it)
