@@ -60,6 +60,7 @@ pub async fn read_session(node: &Node, session: &crate::sessions::Session, peer:
     let state = crate::act::input_state(&shown).map_or(ext::InputState::Unknown, |(s, _)| s);
     node.registry.set_input(&session.session_id, state).await;
     resolve_left(node, session, state);
+    claim_put_back(node, session, state, &shown);
     publish_says(node, &session.session_id).await;
 }
 
@@ -80,6 +81,19 @@ fn resolve_left(node: &Node, session: &crate::sessions::Session, state: ext::Inp
             .flatten()
             .any(|q| q.text.chars().filter(|c| !c.is_whitespace()).collect::<String>().contains(&start));
     node.says.resolve(&session.session_id, if turned || queued { "sent" } else { "gone" });
+}
+
+/// A message of a person's that Claude Code put back in an idle session's input line after the say went in (it queued
+/// it, then the turn ended or someone's Esc came before it answered: sc-10445): held for them, so their device offers
+/// Send anyway. Only when nothing else is kept for that box and the line holds exactly that message's text.
+fn claim_put_back(node: &Node, session: &crate::sessions::Session, state: ext::InputState, shown: &str) {
+    let idle = session.meta.status.is_some_and(ext::Status::is_idle) && session.meta.blocked_prompt().is_none();
+    if state != ext::InputState::Draft || !idle || node.says.left(&session.session_id).is_some() {
+        return;
+    }
+    if let Some(line) = crate::act::input_line(shown).filter(|l| !l.is_empty()) {
+        crate::act::claim_restored(node, &session.session_id, &line, false);
+    }
 }
 
 /// Put session `session_id`'s held and lately resolved messages on its meta (`leftSays`, `resolvedSays`).

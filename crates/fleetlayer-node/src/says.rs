@@ -53,6 +53,11 @@ pub struct Left {
     /// Whether that reading was the whole message (otherwise only part went in: the first line without the rest).
     #[serde(default)]
     pub complete: bool,
+    /// Claude Code put it back in the box after the say went in (it queued it, then a turn ended or a stop came before
+    /// it answered), rather than a say stopping with it there (sc-10445). It's held for the person: a retry of it or
+    /// Send anyway enters it, but a newer message never sends it first (the put-back may have been someone's Esc).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restored: bool,
 }
 
 impl Left {
@@ -208,6 +213,7 @@ impl Says {
             with: vec![],
             shown: None,
             complete: false,
+            restored: false,
         };
         kept.left.insert(session_id.to_string(), left);
         self.save(&kept);
@@ -271,6 +277,29 @@ impl Says {
         (left, resolved)
     }
 
+    /// Claude Code put message `id`'s say of `text` back in session `session_id`'s box, which reads `shown`: held there
+    /// as if the say had left it, marked as put back ([`Left::restored`]). Never over what's already kept there.
+    pub fn set_restored(&self, session_id: &str, id: &str, text: &str, shown: &str) -> bool {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.left.contains_key(session_id) || kept.gone.contains_key(id) {
+            return false;
+        }
+        let left = Left {
+            id: Some(id.to_string()),
+            text: text.to_string(),
+            images: 0,
+            pills: vec![],
+            at: Timestamp::now(),
+            with: vec![],
+            shown: Some(shown.to_string()),
+            complete: true,
+            restored: true,
+        };
+        kept.left.insert(session_id.to_string(), left);
+        self.save(&kept);
+        true
+    }
+
     /// Several messages' text left in the box together, `text` being all of it: kept under `id`, with the others.
     pub fn set_left_with(&self, session_id: &str, id: &str, with: &[String], text: &str) {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
@@ -283,6 +312,7 @@ impl Says {
             with: with.to_vec(),
             shown: None,
             complete: false,
+            restored: false,
         };
         kept.left.insert(session_id.to_string(), left);
         self.save(&kept);
@@ -315,6 +345,7 @@ impl Says {
             with: vec![],
             shown: None,
             complete: false,
+            restored: false,
         };
         kept.left.insert(session_id.to_string(), l);
         self.save(&kept);

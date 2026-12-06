@@ -62,6 +62,16 @@ Most releases need only the installer or a node's own update. These need more, o
 - **`ask` is an MCP tool (sc-10149).** Fleetlayer's MCP server offers `ask`, which does what `fleetlayer ask` does: one
   question from its fields, or up to four as a form, answered with the question's ID, the answer arriving as a
   message. Agents without a shell can ask without stopping too ([MCP](mcp.md), [questions](plugins/questions.md)).
+- **A message Claude Code puts back in its input box is held for you, never lost (sc-10445).** On 7 Dec a long
+  message from the phone went in, Claude Code queued it, then put it back in the input box unanswered, and nothing
+  noticed: the session sat idle with it there, and the phone could only offer Clear. The node now recognises its own
+  say put back there (its text letter for letter, or its first line and the pill of exactly its other lines) and
+  holds it as that message, when it saw that message in Claude Code's queue in the last three minutes (not one
+  recalled from the prompt history after its answer): the session lists it (`leftSays`), Send anyway enters it (the control plane no longer
+  refuses it as delivered while the node holds it), and a retry of it presses Enter. A newer message never sends it
+  first, and text typed in the terminal is never claimed. A stop no longer clears a message of yours that was queued
+  behind the stopped turn, or an older one, that came back in the box: that one is held too; only the stopped turn's
+  own message, which is in the transcript, is cleared.
 - **A refused Clear or Stop in the phone's chat says why (sc-10409).** The node's own reason ("… is waiting on a
   prompt: answer it first, so nothing was cleared") replaces "It can't be cleared right now."
 - **The phone adds itself as a reader of your own machines (sc-10382).** Once a phone's approver key counts, it offers

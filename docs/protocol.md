@@ -561,8 +561,11 @@ last few lines), no numbered menu, and for Claude Code an empty input box. Only 
 for the other agents Fleetlayer can't tell whether someone is typing: Esc there never approves anything, but it can
 clear a draft. When a stop cuts a Claude Code turn short before it answered, Claude Code puts the message back in its
 input box to be edited; left there, it would hold up every message after it, so the node empties the box (Claude
-Code's clear-input key, `ctrl+l`) when what's there reads as something Fleetlayer typed into that session lately, and
-leaves anything else alone. Keys never interleave: an answer, a command, a say, an interrupt and a send-now each hold the
+Code's clear-input key, `ctrl+l`) when what's there reads as the stopped turn's own message (the newest thing
+Fleetlayer typed into that session for a person that wasn't queued behind the turn: Claude took it in, it's in the
+transcript, and the stop meant to drop it), and leaves anything else alone. Another message of the person's that comes
+back in the box (one queued behind the turn in `meta.queued`, an older one, or any when the harness doesn't say what
+was queued) may be unanswered and nowhere else, so it's never cleared: it's held for them, as below. Keys never interleave: an answer, a command, a say, an interrupt and a send-now each hold the
 session's own lock while they press anything, and read its state again once they have it. Send now is for Claude Code only (no
 other harness has such a key; stop instead), and needs a message in its queue (`meta.queued`, below). An interrupt
 answers once the session reads as anything but working, or after five seconds: `done` is `stopped` (it's idle: say
@@ -669,7 +672,19 @@ minutes presses only Enter, after every check, and only when the box holds its t
 text is taken back and the message refused as `left_gone`; gone from the box (sent or cleared in the terminal), it's
 refused as `left_gone` and never typed again; shown only as Claude Code's paste pill (which could be the person's own
 paste), it's left alone and refused as `left_unchecked`. While it sits there, another message is refused as
-`earlier_left` (messages go in order). Text in the box that no say left is never touched: the refusal says "There's
+`earlier_left` (messages go in order).
+
+**A message Claude Code puts back.** Claude Code sometimes puts a message it already took (queued it, or began its
+turn) back in its input box unanswered: a turn ended, or someone's Esc, before it answered. When an idle session's
+box, read about every 15 seconds, holds exactly the text the node typed there for a person, seen in Claude Code's
+queue in the last three minutes (so a message recalled from the prompt history after its answer isn't taken for one;
+messages from other sessions never are) (letter
+for letter, or its first line letter for letter followed by Claude Code's pill for a paste of exactly its other lines,
+`Not sent[Pasted text #11 +3 lines]`), and nothing else is kept for that box, the node holds it as that message, as if
+the say had left it: the session lists it in `leftSays`, Send anyway enters it, and a retry of the same message
+presses Enter on it. A pill alone could be anyone's paste and is never claimed, nor is text typed in the terminal. Since the
+put-back may have been someone's Esc, a newer message never sends it first: it's refused as `earlier_left`, with
+nothing typed, until the person sends, withdraws or clears it. Text in the box that no say left is never touched: the refusal says "There's
 unsent text in review's input line that Fleetlayer didn't put there: send or clear it in its
 terminal". Every refusal says how far it got and why, in its error's `data`: `typed` is `none`, `taken_back`,
 `left` (in the box, finished by the next try) or `unknown` (Enter was sent and didn't answer), and `reason` one of
@@ -758,7 +773,8 @@ enrolled with its token) are removed with it, however it goes. With it:
   there (Send anyway): the node presses Enter, so whatever the box holds goes, their message and anything typed beside
   it. `{done, with}`: `sent` (`with` names other messages of theirs that were in the box with it, sent too) or `gone`
   (the box was empty: sent or cleared in the terminal); 409 with `data.reason` `prompt` or `menu` while one shows
-  (Enter would answer it), 409 `nothing` when nothing of it is held there (the node restarted), `delivered` or
+  (Enter would answer it), 409 `nothing` when nothing of it is held there (the node restarted), `delivered` (it went
+  in, and the node doesn't hold it: one Claude Code put back in the box after it went in is held, and goes) or
   `in_flight`. From their device, or the dashboard's `delegate` token naming them; checked as their `attach`,
   rate-limited and audited.
 - A session's meta carries the held messages: `leftSays` (`[{messageId, at}]`, held in its box now) and

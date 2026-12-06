@@ -96,6 +96,16 @@ pub(super) async fn say_into(
                 let whole = l.complete || (l.pills.len() == l.images && holds(t, &l.text, &l.pills));
                 if mine && whole {
                     adopt = Some(l.pills.clone());
+                } else if whole && l.restored {
+                    // Claude Code put it back (maybe someone's Esc there): the person decides, never a newer message.
+                    return refuse(
+                        "none",
+                        "earlier_left",
+                        format!(
+                            "An earlier message of yours is back in {name}'s input line, unanswered: send it as it is \
+                             (Send anyway) or clear it to send this one"
+                        ),
+                    );
                 } else if whole {
                     // The earlier message goes first, as it is: Enter, then this one once the box is empty.
                     press_enter(node, peer, session, name).await.map_err(|e| typed("none", why("earlier_left", e)))?;
@@ -345,4 +355,48 @@ pub(super) async fn withdraw(
              letter), so nothing was taken out: clear it there"
         )),
     ))
+}
+
+/// How long after a say Claude Code putting its text back in the input line is still recognised as that message.
+pub(crate) const RESTORED_WITHIN: jiff::SignedDuration = jiff::SignedDuration::from_hours(1);
+/// How soon after the node last saw it in the agent's queue a message in the input line counts as put back: Claude
+/// Code puts a message back only before it answered, so soon after it left the queue. Later, it's more likely the
+/// prompt history (someone's Up in the terminal) bringing back one that was answered.
+pub(crate) const PUT_BACK_WITHIN: jiff::SignedDuration = jiff::SignedDuration::from_mins(3);
+
+/// Whether Claude Code's input line, as [`input_line`] reads it, holds exactly `typed` (what a say typed) and nothing
+/// else: letter for letter however it wrapped or ran together, or its first line letter for letter followed by the
+/// pill of a paste of exactly its other lines (`Not sent[Pasted text #11 +3 lines]`). A pill alone could be anyone's
+/// paste, so it never counts here.
+pub(crate) fn holds_said(line: &str, typed: &str) -> bool {
+    let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    if typed.trim().is_empty() {
+        return false;
+    }
+    if squashed(line) == squashed(typed) || words(line) == words(typed) {
+        return true;
+    }
+    typed.split_once('\n').is_some_and(|(first, rest)| {
+        !squashed(first).is_empty()
+            && squashed(line).starts_with(&squashed(first))
+            && pasted_reads_as(line, first, &format!("\n{rest}"))
+    })
+}
+
+/// Record the text in session `session_id`'s input line as the person's message Claude Code put back there (sc-10445),
+/// held as if a say had left it, so the session lists it (`leftSays`) and Send anyway or a retry enters it. Only when
+/// nothing else is kept for that box and the line holds exactly what the node typed for a person in the last
+/// [`RESTORED_WITHIN`] ([`holds_said`]). The input round (`loose` false) claims only a message the node saw in the
+/// agent's queue in the last [`PUT_BACK_WITHIN`], so one recalled from the prompt history after its answer isn't;
+/// right after a stop the node pressed on an empty line (`loose`), any of theirs, also as the bare pill a long one
+/// becomes. Text typed in the terminal is never claimed. True when it was.
+pub(crate) fn claim_restored(node: &Node, session_id: &str, line: &str, loose: bool) -> bool {
+    let back = |typed: &str| holds_said(line, typed) || (loose && restored_reads_as(line, typed));
+    let queued = (!loose).then_some(PUT_BACK_WITHIN);
+    let Some((id, typed)) = node.registry.said_back(session_id, RESTORED_WITHIN, queued, back) else { return false };
+    let held = node.says.set_restored(session_id, &id, &typed, line);
+    if held {
+        tracing::info!(session = %session_id, "a message Claude Code put back in its input line is held for its person");
+    }
+    held
 }

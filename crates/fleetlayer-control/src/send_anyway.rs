@@ -26,7 +26,8 @@ pub struct PostSendAnyway {
 /// `{done}`: `sent` (with `with`, the other messages of theirs that were in the box with it: sent too) or `gone` (the
 /// box was empty: it was sent or cleared there). 409 with `reason` `prompt` or `menu` while one shows (Enter would
 /// answer it); 409 `nothing` when no say of it is left in that box (it never was, or the node restarted); 409
-/// `delivered` when it went in already, `in_flight` while a try is on its way.
+/// `delivered` when it went in already and the node doesn't hold it (one Claude Code put back in the box after it went
+/// in is held there, and goes: sc-10445), `in_flight` while a try is on its way.
 pub async fn post_send_anyway(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -45,12 +46,13 @@ pub async fn post_send_anyway(
         Some((target, _)) if target != w.to => {
             return Err((StatusCode::BAD_REQUEST, "this messageId was for another session".into()));
         }
-        Some((_, "sent")) => return conflict("delivered", "it was delivered already"),
         Some((_, "sending" | "sending_left")) => {
             return conflict("in_flight", "a try of it is on its way: wait for its answer");
         }
         _ => {}
     }
+    // Delivered, unless the node holds it in the box: Claude Code put it back there unanswered (sc-10445).
+    let delivered = known.as_ref().is_some_and(|(_, state)| state == "sent");
     // In a task of its own, so a phone that hangs up still has the outcome recorded.
     let app2 = app.clone();
     let task = tokio::spawn(async move {
@@ -75,6 +77,9 @@ pub async fn post_send_anyway(
         Ok::<_, fleetlayer_protocol::rpc::RpcError>(acted)
     });
     let acted = task.await.map_err(|e| internal(e.into()))?.map_err(rpc_status)?;
+    if acted.done == "nothing" && delivered {
+        return conflict("delivered", "it was delivered already");
+    }
     if acted.done == "nothing" {
         return conflict("nothing", "nothing of this message is waiting in that input line");
     }

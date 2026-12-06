@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 mod readback;
 pub(crate) use readback::*;
 mod say;
+pub(crate) use say::claim_restored;
 use say::*;
 
 use crate::Node;
@@ -1562,6 +1563,13 @@ async fn interrupt(
         return Err(at_prompt());
     }
     let changes = node.registry.subscribe();
+    // The person's messages queued behind the turn: unanswered and not in the transcript as a turn, so one that comes
+    // back in the box is held for them, never cleared. Unknown (the harness doesn't say): none is cleared.
+    let queued: Option<Vec<String>> = session
+        .meta
+        .queued
+        .as_deref()
+        .map(|q| node.registry.said_for(&session.session_id, q).into_iter().flatten().map(|s| s.typed).collect());
     if roles.keys {
         let shown = screen(peer, session.manager_session_id(), true).await?;
         stoppable(&shown, session.meta.harness.as_deref().unwrap_or("claude"))
@@ -1581,7 +1589,7 @@ async fn interrupt(
     }
     let stopped = stopped_within(node, &session.session_id, changes).await;
     if roles.keys && session.meta.harness.as_deref().unwrap_or("claude") == "claude" {
-        clear_restored(node, peer, session).await;
+        clear_restored(node, peer, session, queued.as_deref()).await;
     }
     Ok(stopped)
 }
@@ -1590,10 +1598,13 @@ async fn interrupt(
 const RESTORE_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 1500 });
 
 /// After a stop, empty Claude Code's input line of the message it put back there (it does when the turn is cut short
-/// before it answered, so the person can edit it): left there, it would block every message after it. Only text that
-/// reads as something Fleetlayer typed into this session lately: the line was empty when Esc went in, so nothing else
-/// should be there, and text someone typed in its terminal meanwhile is left alone.
-async fn clear_restored(node: &Node, peer: &fleetlayer_plugin::Peer, session: &Session) {
+/// before it answered, so the person can edit it): left there, it would block every message after it. Only the
+/// stopped turn's own message, which Claude took in (it's in the transcript, and the person's stop meant to drop it):
+/// text that reads as the newest say Fleetlayer typed into this session for a person that isn't one of those
+/// `queued` behind the turn. Any other message of theirs (one queued behind it, an older one, or any when what was
+/// queued isn't known) may be unanswered and nowhere else, so it's held for the person instead ([`claim_restored`]),
+/// never cleared; text someone typed in its terminal meanwhile is left alone.
+async fn clear_restored(node: &Node, peer: &fleetlayer_plugin::Peer, session: &Session, queued: Option<&[String]>) {
     let until = std::time::Instant::now() + RESTORE_WAIT;
     loop {
         let Ok(shown) = screen(peer, session.manager_session_id(), true).await else { return };
@@ -1602,9 +1613,17 @@ async fn clear_restored(node: &Node, peer: &fleetlayer_plugin::Peer, session: &S
         }
         match input_line(&shown) {
             Some(line) if !line.is_empty() => {
-                if node.registry.said_matching(&session.session_id, |typed| restored_reads_as(&line, typed)) {
+                let back = |typed: &str| restored_reads_as(&line, typed) || holds_said(&line, typed);
+                // The stopped turn's own message: the newest of the node's says there that wasn't queued behind it.
+                let turn = queued.and_then(|q| {
+                    let not_queued = |t: &str| !q.iter().any(|x| x == t);
+                    node.registry.said_back(&session.session_id, RESTORED_WITHIN, None, not_queued)
+                });
+                if turn.is_some_and(|(_, typed)| back(&typed)) {
                     let _ = press_clear(peer, session).await;
                     tracing::info!(session = %session.session_id, tab = ?session.tab(), "cleared the message a stop put back");
+                } else {
+                    claim_restored(node, &session.session_id, &line, true);
                 }
                 return;
             }
@@ -4388,7 +4407,7 @@ pub(crate) mod live_tests {
         crate::test_watchdog::watch();
         let idle = |input: &str| screen_with(input, "");
         let (node, fake, peer, s) =
-            setup(Status::Working, None, &[working("❯ "), idle("❯ fix the share sheet"), idle("❯ ")]).await;
+            setup(Status::Working, Some(vec![]), &[working("❯ "), idle("❯ fix the share sheet"), idle("❯ ")]).await;
         node.registry.note_said("s1", "fix the share sheet", "fix the share sheet", "person:nathan", Some("m-1"));
         *fake.on_key.lock().unwrap() =
             Some(Box::new(|_| Some(SessionMeta { status: Some(Status::Idle), ..Default::default() })));
@@ -4396,7 +4415,8 @@ pub(crate) mod live_tests {
         assert_eq!(keys(&fake), ["key:esc", "key:ctrl+l"]);
 
         // Text Fleetlayer didn't type (someone at the terminal): left alone.
-        let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ "), idle("❯ my own draft")]).await;
+        let (node, fake, peer, s) =
+            setup(Status::Working, Some(vec![]), &[working("❯ "), idle("❯ my own draft")]).await;
         node.registry.note_said("s1", "fix the share sheet", "fix the share sheet", "person:nathan", Some("m-1"));
         *fake.on_key.lock().unwrap() =
             Some(Box::new(|_| Some(SessionMeta { status: Some(Status::Idle), ..Default::default() })));

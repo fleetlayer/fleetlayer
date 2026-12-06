@@ -258,6 +258,9 @@ pub struct Said {
     /// The message's ID on the node (`<person>/<messageId>`), when the device gave one.
     pub id: Option<String>,
     at: Timestamp,
+    /// When the node last saw it in the agent's queue: a message seen there just before it shows in the input line
+    /// again was put back unanswered, not recalled from the prompt history after its answer.
+    queued_seen: Option<Timestamp>,
 }
 
 /// How long, and how many of, the node's says are remembered for labelling queued messages.
@@ -1020,16 +1023,37 @@ impl Registry {
             from: from.into(),
             id: id.map(str::to_string),
             at: now,
+            queued_seen: None,
         });
         while said.len() > SAID_MOST {
             said.pop_front();
         }
     }
 
-    /// Whether `matches` holds for the text of something the node typed into session `session_id` lately: what Claude
-    /// Code puts back in its input line when a stop cuts a turn short before it answered.
-    pub fn said_matching(&self, session_id: &str, matches: impl Fn(&str) -> bool) -> bool {
-        self.said.lock().expect("said").iter().any(|s| s.session_id == session_id && matches(&s.typed))
+    /// The newest message (its ID and what was typed) the node typed into session `session_id` for a person in the last
+    /// `within`, whose text `matches` holds for: which of their messages Claude Code put back in its input line. With
+    /// `queued_within`, only one the node saw in the agent's queue that recently.
+    pub fn said_back(
+        &self,
+        session_id: &str,
+        within: SignedDuration,
+        queued_within: Option<SignedDuration>,
+        matches: impl Fn(&str) -> bool,
+    ) -> Option<(String, String)> {
+        let now = Timestamp::now();
+        let queued = |s: &Said| match queued_within {
+            Some(w) => s.queued_seen.is_some_and(|t| now.duration_since(t) < w),
+            None => true,
+        };
+        self.said.lock().expect("said").iter().rev().find_map(|s| {
+            let id = s.id.as_ref()?;
+            (s.session_id == session_id
+                && s.from.starts_with("person:")
+                && now.duration_since(s.at) < within
+                && queued(s)
+                && matches(&s.typed))
+            .then(|| (id.clone(), s.typed.clone()))
+        })
     }
 
     /// Whether the node typed message `id` into session `session_id` (and still remembers it).
@@ -1066,6 +1090,13 @@ impl Registry {
     /// Name who sent each queued message the node typed, and which of their messages it is.
     fn label_queued(&self, session_id: &str, queued: &mut [ext::QueuedMessage]) {
         let said = self.said_for(session_id, queued);
+        let seen: Vec<&str> = said.iter().flatten().filter_map(|s| s.id.as_deref()).collect();
+        let now = Timestamp::now();
+        for s in self.said.lock().expect("said").iter_mut() {
+            if s.session_id == session_id && s.id.as_deref().is_some_and(|id| seen.contains(&id)) {
+                s.queued_seen = Some(now);
+            }
+        }
         for (q, said) in queued.iter_mut().zip(said) {
             if q.from.is_none()
                 && let Some(said) = said
