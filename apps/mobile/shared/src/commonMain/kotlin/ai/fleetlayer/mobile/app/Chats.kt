@@ -601,7 +601,7 @@ class Chats(
     } catch (e: CancellationException) {
         throw e
     } catch (e: APIError) {
-        if (e is APIError.Conflict) "It can't be stopped right now." else if (e.isTemporary) "Couldn't reach the session. Try again." else "Not allowed."
+        refusal(e, "It can't be stopped right now.")
     }
 
     /**
@@ -620,7 +620,20 @@ class Chats(
     } catch (e: CancellationException) {
         throw e
     } catch (e: APIError) {
-        if (e is APIError.Conflict) "It can't be cleared right now." else if (e.isTemporary) "Couldn't reach the session. Try again." else "Not allowed."
+        refusal(e, "It can't be cleared right now.")
+    }
+
+    /**
+     * What a refused Stop or Clear says: the node's own why when it gave one (sc-10409: "… is waiting on a prompt:
+     * answer it first, so nothing was cleared"), else `otherwise`.
+     */
+    private fun refusal(e: APIError, otherwise: String): String = when {
+        // Only a short line of words: a proxy's page in a 409 says nothing to show.
+        e is APIError.Conflict -> e.reason.trim().takeIf { it.isNotEmpty() && it.length <= 200 && '\n' !in it && '<' !in it }?.let { why ->
+            why.replaceFirstChar { it.uppercaseChar() }.let { if (it.endsWith('.')) it else "$it." }
+        } ?: otherwise
+        e.isTemporary -> "Couldn't reach the session. Try again."
+        else -> "Not allowed."
     }
 
     /** Has a working session read what's queued in it now. */

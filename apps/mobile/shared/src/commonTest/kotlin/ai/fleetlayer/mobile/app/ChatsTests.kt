@@ -90,6 +90,26 @@ class ChatsTests {
 
     private fun AppModel.chats(): Chats = assertNotNull(chats)
 
+    /** A control plane that refuses Clear and Stop with `body` (409). */
+    private class Refusing(private val inner: Transport, private val body: String) : Transport {
+        override suspend fun send(request: APIRequest): TransportResponse =
+            if (request.path.endsWith("clear-input") || request.path.endsWith("interrupt")) TransportResponse(409, body.encodeToByteArray())
+            else inner.send(request)
+    }
+
+    @Test
+    fun aRefusedClearSaysTheNodesWhy() = runTest {
+        val why = """{"message":"web is waiting on a prompt: answer it first, so nothing was cleared"}"""
+        val model = model(transport = { Refusing(it, why) })
+        val session = model.fleet.sessions.first()
+        assertEquals("Web is waiting on a prompt: answer it first, so nothing was cleared.", model.chats().clearInput(session))
+        // A proxy's page, or nothing, says the plain line.
+        for (body in listOf("<html><body>409</body></html>", "")) {
+            val plain = model(transport = { Refusing(it, body) })
+            assertEquals("It can't be cleared right now.", plain.chats().clearInput(plain.fleet.sessions.first()))
+        }
+    }
+
     @Test
     fun aConversationShowsItsNewestPageThenOlderOnesAsTheyAreAskedFor() = runTest {
         val model = model()

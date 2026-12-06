@@ -50,6 +50,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A refused Clear or Stop in the phone's chat says why (sc-10409).** The node's own reason ("… is waiting on a
+  prompt: answer it first, so nothing was cleared") replaces "It can't be cleared right now."
 - **The phone adds itself as a reader of your own machines (sc-10382).** Once a phone's approver key counts, it offers
   to add its key at the fleet's sign-in service, signed by that approver key and confirmed there with your passkey, so
   your machines seal summaries to it. The sign-in page and the app show the same short fingerprint.
