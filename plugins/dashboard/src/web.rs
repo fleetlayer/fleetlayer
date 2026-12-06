@@ -434,6 +434,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/", get(page_overview))
         .route("/machines", get(page_machines))
         .route("/capacity", get(page_capacity))
+        .route("/leases", get(page_leases))
         .route("/usage", get(page_usage))
         .route("/services", get(page_services))
         .route("/sessions", get(page_sessions))
@@ -576,6 +577,7 @@ enum Page {
     Overview,
     Machines,
     Capacity,
+    Leases,
     Usage,
     Services,
     Sessions,
@@ -601,6 +603,7 @@ const NAV: &[(Page, &str, &str)] = &[
     (Page::Access, "/access", "Access"),
     (Page::Machines, "/machines", "Machines"),
     (Page::Capacity, "/capacity", "Capacity"),
+    (Page::Leases, "/leases", "Leases"),
     (Page::Usage, "/usage", "Usage"),
     (Page::Services, "/services", "Services"),
     (Page::Sync, "/sync", "Sync"),
@@ -629,6 +632,7 @@ const SIDEBAR: &[(&str, &[(Page, &str)])] = &[
         &[
             (Page::Machines, "server"),
             (Page::Capacity, "gauge"),
+            (Page::Leases, "clock"),
             (Page::Usage, "chart-bar"),
             (Page::Services, "world"),
             (Page::Sync, "refresh"),
@@ -659,6 +663,9 @@ struct PageQuery {
     /// The notice's tag (`notice_tag`).
     #[serde(default)]
     t: Option<String>,
+    /// The Leases page's tab: one kind of lease.
+    #[serde(default)]
+    kind: Option<String>,
     /// The Usage page's spend, for one tag only (`agents`, `ci`, `production`...).
     #[serde(default)]
     tag: Option<String>,
@@ -820,6 +827,10 @@ async fn page_capacity(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Capacity).await
 }
 
+async fn page_leases(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
+    page(s, h, q, Page::Leases).await
+}
+
 async fn page_usage(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Usage).await
 }
@@ -918,6 +929,12 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         here = format!("{path}?{}", filters.join("&"));
         refresh = format!("{path}?fragment=1&{}", filters.join("&"));
     }
+    // The Leases page's tab, so its live view stays on the kind being looked at.
+    if let Some(k) = q.kind.as_deref().filter(|_| which == Page::Leases) {
+        let k: String = form_urlencoded::byte_serialize(k.as_bytes()).collect();
+        here = format!("{path}?kind={k}");
+        refresh = format!("{path}?fragment=1&kind={k}");
+    }
     if let Some(t) = q.tag.as_deref().filter(|_| which == Page::Usage) {
         let t: String = form_urlencoded::byte_serialize(t.as_bytes()).collect();
         here = format!("{path}?tag={t}");
@@ -950,7 +967,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     };
     let powers = app.powers(&v).await;
     let snap = app.snapshot(&v).await;
-    let (snap, hidden) = if matches!(which, Page::Capacity | Page::Usage | Page::Readings) {
+    let (snap, hidden) = if matches!(which, Page::Capacity | Page::Leases | Page::Usage | Page::Readings) {
         app.readings_for(&v, snap).await
     } else {
         (snap, None)
@@ -968,6 +985,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         Page::Overview => views::overview(&snap, &c),
         Page::Machines => views::machines(&snap, &c),
         Page::Capacity => crate::capacity::page(&snap, &c),
+        Page::Leases => crate::leases::page(&snap, &c, q.kind.as_deref()),
         Page::Usage => crate::usage::page(&snap, &c, q.tag.as_deref()),
         Page::Services => {
             let mine = app.services_for(&v, snap.services()).await;
@@ -3671,6 +3689,14 @@ mod tests {
         );
         let (_, _, body) = get(&app, "/capacity", None).await;
         assert!(!body.contains("Spend this month") && body.contains("Queues now"), "{body}");
+    }
+
+    /// The Leases page's live view stays on its tab (sc-10266; the page itself is tested in leases.rs).
+    #[tokio::test]
+    async fn the_leases_page_keeps_its_tab() {
+        let (status, _, body) = get(&demo(), "/leases?kind=mail-filter", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains(r#"data-refresh="/leases?fragment=1&amp;kind=mail-filter""#), "{body}");
     }
 
     #[tokio::test]

@@ -591,8 +591,11 @@ checkout's name, as without a pool.
 
 ## Watching it
 
-- **Readings**: `lease.kind`, one per kind, key the kind's name: `{slots, held, waiting, asking, oldestHeldSince,
-  oldestWaitingSince, holders, machine, room, waits, extraCapacity}` (`machine` and `room` for a kind with `admit`:
+- **Readings**: `lease.kind`, one per kind, key the kind's name: `{slots, description, approval, leases, ended, held,
+  waiting, asking, oldestHeldSince, oldestWaitingSince, holders, machine, room, waits, extraCapacity}` (`leases`: the
+  kind's leases held, then waiting in turn, then asking, and `ended`: the ones that ended in the last day, newest first
+  with `endedAt`, `why`, `whyWords`, `detail` and `by`; each lists at most 50, `{id, phase, holder, reason, payload,
+  requestedAt, startedAt, expiresAt, approval, priority, appliedAt}`; `applier`: whether a service applies the kind's claims; the dashboard's Leases page shows them;`machine` and `room` for a kind with `admit`:
   `room` is null when it has room, or why not; `waits` the last hour's and day's finished waits, `{count, p50Secs,
   p95Secs, longestSecs, agentHoursLost}`, and `blockedNow`, the callers waiting on the call now; `queueAlert`, `idle`
   and `idleSince` for [signals](#signals-for-the-session-that-owns-a-kinds-machine); `down` and `pools`, each

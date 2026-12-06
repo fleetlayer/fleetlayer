@@ -208,6 +208,12 @@ section + .strip { margin-top: 2.5rem; }
 .tag.is-warn { color: var(--color-warn-ink); }
 .pill { display: inline-block; padding: 0 var(--space-2xs); border-radius: 999px; font-size: var(--text-xs); font-weight: 550; line-height: 1.35rem; white-space: nowrap; }
 .pill-rented { background: var(--color-rent-soft); color: var(--color-rent-ink); }
+/* The Leases page: a lease's phase, and whether the service acting on a claim has it in place. */
+.pill-ok { background: var(--color-ok-soft); color: var(--color-ok); }
+.pill-warn { background: var(--color-warn-soft); color: var(--color-warn-ink); }
+.pill-bad { background: var(--color-bad-soft); color: var(--color-bad); }
+.pill-quiet { background: var(--color-surface-2); color: var(--color-ink-3); }
+.lease-note { margin: calc(-1 * var(--space-2xs)) 0 var(--space-sm); font-size: var(--text-sm); color: var(--color-ink-3); }
 
 /* Empty: the hub's, an icon in a soft square, a line, and what puts something here. */
 .empty { display: grid; justify-items: center; gap: var(--space-3xs); padding: var(--space-lg) var(--space-md); text-align: center; }

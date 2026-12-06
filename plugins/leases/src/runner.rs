@@ -72,6 +72,8 @@ pub const ROUND: Duration = Duration::from_secs(15);
 const FLEET_PROBLEM_AFTER: SignedDuration = SignedDuration::from_mins(5);
 /// The longest justification the control plane takes, and so the most of a payload the person can be shown.
 const MAX_WHY: usize = 1000;
+/// The most leases, and the most ended in the last day, one kind's reading lists for the Leases page.
+const LISTED: usize = 50;
 /// How long an event may wait in the outbox before it's a problem.
 const OUTBOX_PROBLEM_AFTER: SignedDuration = SignedDuration::from_mins(5);
 /// How long the readings admission needs may be unreadable before it's a problem.
@@ -727,7 +729,7 @@ impl Authority {
         }
     }
 
-    /// One reading per kind: how many hold, wait and ask, and since when.
+    /// One reading per kind: how many hold, wait and ask, and since when; each lease, and the last day's that ended.
     fn readings_now(&self, engine: &Engine, settings: &Settings) -> Vec<Reading> {
         let now = Timestamp::now();
         // One per pool: its members by tier, each one's slots, holders, waiting and whether it's down.
@@ -772,6 +774,38 @@ impl Authority {
                     .take(10)
                     .map(|l| json!({"id": l.id, "holder": l.holder, "since": l.started_at, "reason": l.reason}))
                     .collect();
+                // Every lease of the kind for the dashboard's Leases page (sc-10266): held, then waiting in turn, then
+                // asking; and the ones that ended in the last day, newest first. Capped, so one busy kind can't make
+                // the reading huge.
+                let row = |l: &crate::engine::Lease| {
+                    json!({"id": l.id, "phase": l.phase, "holder": l.holder, "reason": l.reason,
+                           "payload": l.payload, "requestedAt": l.requested_at, "startedAt": l.started_at,
+                           "expiresAt": l.expires_at, "approval": l.approval, "priority": l.priority,
+                           // When the service that applies the claim reported it in place (sc-10264).
+                           "appliedAt": l.applied_at})
+                };
+                let mut live: Vec<Value> = of(Phase::Held).map(row).collect();
+                live.extend(engine.waiting(&k.name).into_iter().map(row));
+                live.extend(of(Phase::Asking).map(row));
+                live.truncate(LISTED);
+                let day = now - SignedDuration::from_hours(24);
+                let ended: Vec<Value> = engine
+                    .state
+                    .ended
+                    .iter()
+                    .rev()
+                    .filter(|e| e.lease.kind == k.name && e.ended_at >= day)
+                    .take(LISTED)
+                    .map(|e| {
+                        let mut r = row(&e.lease);
+                        r["endedAt"] = json!(e.ended_at);
+                        r["why"] = json!(e.why);
+                        r["whyWords"] = json!(e.why.words());
+                        r["detail"] = json!(e.detail);
+                        r["by"] = json!(e.by);
+                        r
+                    })
+                    .collect();
                 Reading {
                     kind: "lease.kind".into(),
                     key: k.name.clone(),
@@ -779,6 +813,12 @@ impl Authority {
                     node: None,
                     data: json!({
                         "slots": k.slots,
+                        "description": k.description,
+                        "approval": k.approval,
+                        // A service applies this kind's claims (its `applier`): the page says whether each is in place.
+                        "applier": !k.applier.is_empty(),
+                        "leases": live,
+                        "ended": ended,
                         "held": of(Phase::Held).count(),
                         "waiting": of(Phase::Waiting).count(),
                         "asking": of(Phase::Asking).count(),

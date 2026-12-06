@@ -34,6 +34,8 @@ const fleetPages = [
   ["access", "/access"],
   ["sync", "/sync"],
   ["capacity", "/capacity"],
+  // The Leases page's mail filters (sc-10266): in place, not yet, waiting for approval, and one not applied.
+  ["leases", "/leases?kind=mail-filter"],
   ["usage", "/usage"],
   ["guests", "/guests"],
   // The same page with a guest's notes unfolded: the outside-data box (sc-9358).

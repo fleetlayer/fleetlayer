@@ -68,6 +68,11 @@ Most releases need only the installer or a node's own update. These need more, o
   at once with the ones it takes (`lease list` shows them), and reports each lease (`fleetlayer lease applied`, with
   `--failed` ending it as `not_applied` and telling its holder). The skill's and guides' examples no longer name an
   account.
+- **A Leases page in the dashboard (sc-10266).** Every lease the leases plugin keeps, a tab per kind: the leases held,
+  waiting and waiting for approval, who holds each (linked to its session), why, since when and when it runs out; a
+  claim kind's payload as columns (a mail filter's account and query) and, for a kind whose claims a service applies,
+  whether each one is in place; and the leases that ended in the last day, with how. The `lease.kind` reading carries
+  each lease for it (`leases`, `ended`). Releasing or cancelling a lease from the page comes next.
 - **Select Text on the iPhone (sc-10159).** A long press on a message offers Copy (the whole message) and Select Text,
   which opens it in iOS's own text view: press and drag to select, handles, scrolling at the edge, iOS's Copy, Look Up
   and Translate. Android keeps selecting in place.

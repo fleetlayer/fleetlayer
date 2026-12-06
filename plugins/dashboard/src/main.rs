@@ -31,6 +31,7 @@ mod chat;
 mod control;
 mod demo;
 mod icons;
+mod leases;
 mod managers;
 mod model;
 mod new_session;

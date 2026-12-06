@@ -23,6 +23,54 @@ fn capabilities() -> Value {
         "prompts": {"answer": {"multiQuestion": true, "multiSelect": true, "other": true, "multiSelectOther": true}}})
 }
 
+/// The Leases page's rows (sc-10266): the build server's two holders and three in line, and a mail-filter claim
+/// kind with filters agents asked for while they watch CI, one that the mail service couldn't make.
+fn lease_rows(readings: &mut Vec<Value>, now: i64) {
+    let min = 60_000;
+    let row = |id: u64, phase: &str, holder: &str, reason: &str, since: i64| {
+        json!({"id": id, "phase": phase, "holder": holder, "reason": reason, "requestedAt": iso(now - since - 2 * min),
+               "startedAt": (phase == "held").then(|| iso(now - since)),
+               "expiresAt": (phase == "held").then(|| iso(now - since + 60 * min))})
+    };
+    if let Some(b) = readings.iter_mut().find(|r| r["kind"] == "lease.kind" && r["key"] == "build-server") {
+        b["data"]["description"] = json!("The Hetzner build server: two builds at a time.");
+        b["data"]["leases"] = json!([
+            row(412, "held", "api-refactor@workers", "cargo test for the token refresh change", 14 * min),
+            row(415, "held", "release-notes@workers", "build the docs site", 6 * min),
+            row(417, "waiting", "billing@workers", "cargo clippy before pushing", 7 * min),
+            row(418, "waiting", "docs-site@workers", "rebuild search index", 4 * min),
+            row(419, "waiting", "infra@workers", "image build for the gateway", min),
+        ]);
+        b["data"]["ended"] = json!([{"id": 409, "phase": "held", "holder": "billing@workers", "reason": "cargo test",
+            "startedAt": iso(now - 80 * min), "endedAt": iso(now - 52 * min), "why": "released", "whyWords": "released"}]);
+    }
+    let filter = |id: u64, holder: &str, query: &str, reason: &str, since: i64, applied: Option<i64>| {
+        json!({"id": id, "phase": "held", "holder": holder, "reason": reason,
+               "payload": {"account": "work", "query": query},
+               "requestedAt": iso(now - since - 3 * min), "startedAt": iso(now - since),
+               "expiresAt": iso(now - since + 4 * 60 * min), "appliedAt": applied.map(|a| iso(now - a))})
+    };
+    readings.push(json!({"kind": "lease.kind", "key": "mail-filter", "node": "edge", "at": iso(now - 20_000), "data": {
+        "description": "A mail filter that keeps CI emails out of the inbox while an agent fixes the build.",
+        "approval": true, "applier": true, "held": 3, "waiting": 0, "asking": 1, "holders": [],
+        "leases": [
+            filter(511, "api-refactor@workers", "from:ci@example.com subject:api", "fixing the API tests' CI runs", 25 * min, Some(24 * min)),
+            filter(514, "billing@workers", "from:ci@example.com subject:billing", "watching the billing deploy", 12 * min, Some(11 * min)),
+            filter(516, "docs-site@workers", "from:alerts@example.com", "link checker runs while the site rebuilds", min, None),
+            {"id": 518, "phase": "asking", "holder": "infra@workers", "reason": "gateway deploy emails",
+             "payload": {"account": "work", "query": "from:deploys@example.com"}, "requestedAt": iso(now - min), "approval": "req-31"},
+        ],
+        "ended": [{"id": 503, "phase": "held", "holder": "release-notes@workers", "reason": "release CI",
+            "payload": {"account": "work", "query": "from:ci@example.com subject:release"},
+            "startedAt": iso(now - 5 * 60 * min), "endedAt": iso(now - 3 * 60 * min), "why": "released", "whyWords": "released",
+            "appliedAt": iso(now - 5 * 60 * min)},
+            {"id": 506, "phase": "held", "holder": "billing@workers", "reason": "invoice emails while testing",
+            "payload": {"account": "personal", "query": "from:invoices@example.com"},
+            "startedAt": iso(now - 2 * 60 * min), "endedAt": iso(now - 2 * 60 * min + min), "why": "not_applied",
+            "whyWords": "the mail service couldn't apply it", "detail": "no account named personal", "by": "-@mail"}],
+    }}));
+}
+
 fn iso(ms: i64) -> String {
     jiff::Timestamp::from_millisecond(ms).map(|t| t.to_string()).unwrap_or_default()
 }
@@ -699,6 +747,8 @@ impl Demo {
             json!({"kind": "sync.status", "key": "cookies/x@workers", "node": "laptop", "at": iso(now - 120_000), "data": {
                 "bundle": "cookies/x", "target": "workers", "version": 3, "ok": true, "state": "applied", "since": iso(now - 120_000)}}),
         ];
+        let mut extra = extra;
+        lease_rows(&mut extra, now);
         let mut readings = json!({"readings": [
             status("laptop", "macos", vec![plugin("herdr", "running", None, &[], sm), plugin("rex", "running", None, &[], sm),
                 plugin("claude-code", "running", None, &[], h),

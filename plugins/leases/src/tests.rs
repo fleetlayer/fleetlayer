@@ -775,6 +775,14 @@ async fn callers_wait_in_line_through_the_socket() {
     assert!(text.contains("c@laptop"), "{text}");
     let r = fake.readings.lock().unwrap().iter().rev().find(|r| r.key == "build-server").cloned().unwrap();
     assert_eq!((r.kind.as_str(), r.data["held"].as_u64()), ("lease.kind", Some(2)));
+    // Each lease, for the dashboard's Leases page: the two held, and the one released in the last day with how.
+    let rows = r.data["leases"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows.iter().all(|l| l["phase"] == "held" && l["startedAt"].is_string()), "{rows:?}");
+    assert!(rows.iter().any(|l| l["holder"] == "c@laptop"), "{rows:?}");
+    let ended = r.data["ended"].as_array().unwrap();
+    assert_eq!((ended.len(), ended[0]["id"].as_u64(), ended[0]["why"].as_str()), (1, Some(first), Some("released")));
+    assert_eq!(ended[0]["holder"], "a@laptop");
     // The state survives a restart of the authority.
     let saved: State = serde_json::from_slice(&std::fs::read(a.paths.state_file()).unwrap()).unwrap();
     assert_eq!(saved.leases.len(), 2);

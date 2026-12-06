@@ -14,7 +14,7 @@ look around, not the only way in. The same dashboard works with a control plane 
 ## The pages
 
 The pages are down the left (on a phone, behind the Menu button), in three groups: what's happening (Overview,
-Sessions, Approvals, Managers, Events), the fleet (Machines, Capacity, Usage, Services, Sync, Architecture, Readings) and its
+Sessions, Approvals, Managers, Events), the fleet (Machines, Capacity, Leases, Usage, Services, Sync, Architecture, Readings) and its
 admin (People, Teams, Rules, Access, Guests).
 
 - **Overview**: what needs you first (an agent waiting at a prompt, a request to approve, an open admin window, an
@@ -34,6 +34,12 @@ admin (People, Teams, Rules, Access, Guests).
   for over a day" below the rest, folded until you open it. Each machine also says what the last week predicts (a disk
   that will fill, the week's memory peak), and each queue its last day: how many waited, how long, the agent-hours
   lost, and what one more slot would cost when its kind names `extra_capacity`.
+- **Leases**: every lease the [leases plugin](plugins/leases.md) keeps, a tab per kind. The leases held, waiting in
+  turn and waiting for approval: who holds each one (linked to its session), why, since when and when it runs out; for
+  a slot kind, how many slots are in use and how many wait. A claim kind's payload fields are columns (a mail filter's
+  account and query), and a kind whose claims a service applies says whether each one is in place: **yes**, **not
+  yet**, or **not applied** (the service couldn't, and the lease ended with its reason). Below, the leases that ended in
+  the last day and how. The tab stays on refresh (`/leases?kind=<kind>`).
 - **Usage**: what the agents use of each subscription. First, the burn rate and forecast for each harness's
   accounts together: how much of the week is left, how fast it's going now and over the last day, when they all run
   dry and for how long, tokens an hour and what they'd cost on the API, with charts over the last week (the rate
@@ -343,7 +349,7 @@ figures from an earlier month, and marks a figure not read for twice its interva
   see role windows and approver keys; anyone else sees the roles whose `asked_by` names them and their own approving
   devices. The machines nobody owns show only to the dashboard's
   admins (`admin` on `service:dashboard`) and the login key's holder.
-- The **Capacity** and **Readings** pages show a signed-in person only the readings from nodes the access policy lets
+- The **Capacity**, **Leases** and **Readings** pages show a signed-in person only the readings from nodes the access policy lets
   them `read` (asked of the control plane as them, with the delegate token). They don't say how many they left out:
   that would tell a person how many machines there are that they may not read. People read what they own by default, admins included, so give
   each node an owner (`fleetlayer-control node owner <name> <person>`) or share it with a rule for its figures to
