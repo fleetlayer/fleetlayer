@@ -145,6 +145,7 @@ impl Keys {
 
     /// Linux: `peanuts` for `v10`; for `v11` the keyring's password when there is one, then the empty password (what
     /// the browser uses when its keyring gave it nothing).
+    #[cfg_attr(target_os = "macos", allow(dead_code, reason = "used only off macos, and by the tests"))]
     pub fn linux(keyring: Option<&[u8]>) -> Keys {
         let mut v11 = vec![];
         if let Some(pw) = keyring {

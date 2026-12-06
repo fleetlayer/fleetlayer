@@ -1,5 +1,7 @@
 //! How much memory the server holds for an unsigned upload near the size cap, measured as the test process's peak
-//! resident memory (Linux): a binary of its own, so no other test's memory counts (sc-10017).
+//! resident memory (Linux): a binary of its own, so no other test's memory counts (sc-10017). Linux only, as a whole
+//! file: elsewhere its helpers and imports would be unused, which clippy refuses.
+#![cfg(target_os = "linux")]
 
 use std::net::SocketAddr;
 
@@ -54,7 +56,6 @@ async fn post_from_file(
     answer.split_off(at + 4)
 }
 
-#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn an_unsigned_upload_near_the_cap_holds_no_more_than_its_body() {
     let dir = tempfile::tempdir().unwrap();
