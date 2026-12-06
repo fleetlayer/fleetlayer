@@ -1706,7 +1706,6 @@ pub(crate) mod tests {
             b.links.peers.request(&ka.id(), "ping", json!({}), Duration::from_secs(5)).await.unwrap(),
             json!({})
         );
-
         let hello = |contract: Option<Value>| {
             let mut p = json!({"protocol": fleetlayer_plane::link::PROTOCOL, "suite": fleetlayer_plane::link::SUITE,
                 "plane": kb.id(), "nonce": b64(&[1u8; 32]), "eph": b64(&[2u8; 32]), "kem": ""});
@@ -1715,7 +1714,9 @@ pub(crate) mod tests {
             }
             json!({"jsonrpc": "2.0", "id": 1, "method": "peer/hello", "params": p}).to_string()
         };
-        // A plain hello from a peer that agreed a contract before: one generic refusal, before anything is signed.
+        // A plain hello from a peer whose pin has settled (a day old, sc-10369): refused before anything is signed.
+        let pin = json!({"version": version, "versionSince": 0}).to_string();
+        sqlx::query("UPDATE peers SET link_pin = ? WHERE plane_id = ?").bind(pin).bind(kb.id()).execute(&a.db).await.unwrap();
         let (mut ws, _) = tokio_tungstenite::connect_async(address.as_str()).await.unwrap();
         ws.send(M::Text(hello(None).into())).await.unwrap();
         let M::Text(r) = ws.next().await.unwrap().unwrap() else { panic!() };

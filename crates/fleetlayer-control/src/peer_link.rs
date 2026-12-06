@@ -15,8 +15,11 @@
 //! hello when the acceptor's public `GET /v1/contracts` lists the peer link, or when the two agreed one before; the
 //! acceptor answers with `contract` (the version and capabilities) only to a hello that had one, since a plane from
 //! before contracts refuses fields it doesn't know. Both are folded into the transcript (`bind_contract`), so a change
-//! to either fails the proofs. Each side records the version agreed (`peers.link_contract`) and from then on refuses a
-//! handshake with that peer that comes without one: stripping the listing or the offer can't quietly downgrade it.
+//! to either fails the proofs. Each side keeps the pin agreed (`peers.link_pin`: the version, when it was first agreed,
+//! and its protections) and checks each handshake against it as a node checks its link (`Contract::check_pin`): once a
+//! pin has held for a day, a lower version, a lost protection or a handshake without a contract is refused, so
+//! stripping the listing or the offer can't quietly downgrade it; before that, a peer rolled back after an upgrade (a
+//! failed health check) still links and the pin follows it down (sc-10369).
 //!
 //! Then every frame is binary, sealed one way each with the session keys (`fleetlayer_plane::link::Sealer`), carrying
 //! JSON-RPC. The link takes only `ping`, `peer/card`, `peer/suspended` and `peer/send` (stage 3's messages, refused
@@ -46,6 +49,7 @@ use std::time::{Duration, Instant};
 use axum::extract::ws::{Message, WebSocket};
 use fleetlayer_plane::link::{self as pl, Role};
 use fleetlayer_plane::{self as plane, Signed};
+use fleetlayer_protocol::contract::{Agreed, PIN_SETTLES, Pin};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -557,17 +561,43 @@ impl Wire {
 
 // ---------------------------------------------------------------- the handshake
 
-/// The highest peer-link version this plane has agreed with this peer (`peers.link_contract`), if it has: from then
-/// on, a handshake with it must carry a contract, at that version or later.
-async fn contract_pinned(db: &Db, plane: &str) -> Option<u32> {
-    sqlx::query_scalar::<_, Option<i64>>("SELECT link_contract FROM peers WHERE plane_id = ? AND state = 'active'")
-        .bind(plane)
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten()
-        .flatten()
-        .and_then(|v| u32::try_from(v).ok())
+/// The peer-link pin this plane keeps for this peer (`peers.link_pin`, or a version from before it in
+/// `link_contract`, taken as long settled), if a handshake with it has agreed a contract: from then on, a handshake
+/// with it must carry one, at that version or later, once the pin has held for a day ([`check_pin`]).
+async fn contract_pinned(db: &Db, plane: &str) -> Option<Pin> {
+    let row: Option<(Option<String>, Option<i64>)> =
+        sqlx::query_as("SELECT link_pin, link_contract FROM peers WHERE plane_id = ? AND state = 'active'")
+            .bind(plane)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten();
+    let (pin, version) = row?;
+    if let Some(p) = pin.and_then(|p| serde_json::from_str::<Pin>(&p).ok()) {
+        return Some(p);
+    }
+    let version = u32::try_from(version?).ok()?;
+    serde_json::from_value(json!({"version": version, "versionSince": 0})).ok()
+}
+
+/// What a handshake agreed (None: the plain one), checked against the pin kept for the peer, as the node checks its link
+/// to the control plane (`Contract::check_pin`): a lower version, a lost protection or the plain handshake is refused
+/// only once the pin has held for a day, so a peer rolled back soon after an upgrade still links and the pin follows it
+/// down. `Ok` is the pin to keep once the proofs check out (None: no contract, so none).
+fn check_pin(pin: Option<&Pin>, agreed: Option<&Agreed>, name: &str, now: i64) -> Result<Option<Pin>, String> {
+    let them = format!("peer {name}");
+    match agreed {
+        Some(a) => fleetlayer_protocol::contract::get("peer-link")
+            .check_pin(pin, a, &them, now)
+            .map(Some)
+            .map_err(|e| e.trim_end_matches(": refused, as a downgrade").to_string()),
+        None => match pin {
+            Some(p) if now.saturating_sub(p.version_since) >= PIN_SETTLES => {
+                Err(format!("{name} dialled without a contract after agreeing one before"))
+            }
+            _ => Ok(None),
+        },
+    }
 }
 
 /// A handshake with a peer that agreed less than it had before: refused, logged as a warning and sent as
@@ -580,17 +610,17 @@ async fn downgrade(app: &App, peer: &Peer, what: String) -> String {
     why
 }
 
-/// Records the peer-link version a handshake with this peer agreed, keeping the highest.
-async fn pin_contract(db: &Db, plane: &str, version: u32) -> Result<(), String> {
-    sqlx::query(
-        "UPDATE peers SET link_contract = MAX(COALESCE(link_contract, 0), ?) WHERE plane_id = ? AND state = 'active'",
-    )
-    .bind(i64::from(version))
-    .bind(plane)
-    .execute(db)
-    .await
-    .map(|_| ())
-    .map_err(|e| format!("recording the peer's link contract: {e}"))
+/// Keeps the pin a handshake with this peer agreed (None: the plain handshake, before a pin settled, so none).
+async fn pin_contract(db: &Db, plane: &str, pin: Option<&Pin>) -> Result<(), String> {
+    let text = pin.map(serde_json::to_string).transpose().map_err(|e| e.to_string())?;
+    sqlx::query("UPDATE peers SET link_pin = ?, link_contract = ? WHERE plane_id = ? AND state = 'active'")
+        .bind(text)
+        .bind(pin.map(|p| i64::from(p.version)))
+        .bind(plane)
+        .execute(db)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("recording the peer's link contract: {e}"))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -723,14 +753,14 @@ async fn dial_once(app: &Arc<App>, keys: &Arc<dyn PlaneKeys>, peer: &Peer) -> Re
             let agreed = fleetlayer_protocol::contract::get("peer-link")
                 .accept(answer)
                 .map_err(|m| m.message("control plane", "peer's control plane"))?;
-            if let Some(v) = pinned.filter(|v| agreed.version < *v) {
-                let what = format!("{} agreed peer-link {v} before and now {}", peer.name, agreed.version);
-                return Err(downgrade(app, peer, what).await.into());
-            }
             (pl::bind_contract(&t, &json!(o), &json!(answer)), Some(agreed))
         }
         (Some(_), None) => return Err("the other plane answered the contract handshake without a contract".into()),
         (None, Some(_)) => return Err("the other plane answered with a contract it wasn't offered".into()),
+    };
+    let keep = match check_pin(pinned.as_ref(), agreed.as_ref(), &peer.name, at) {
+        Ok(keep) => keep,
+        Err(what) => return Err(downgrade(app, peer, what).await.into()),
     };
     let (d2a, a2d) = {
         let x = eph.agree(&eph_a)?;
@@ -748,9 +778,7 @@ async fn dial_once(app: &Arc<App>, keys: &Arc<dyn PlaneKeys>, peer: &Peer) -> Re
     let b: ProveAnswer = serde_json::from_value(b).map_err(|e| after(format!("the other plane's proof: {e}")))?;
     let kid = pl::check_proof(&theirs, &b.proof, &own.id, Role::Acceptor, &t, now()).map_err(after)?;
     keep_card(&app.db, peer, &a.card, &theirs, now()).await.map_err(after)?;
-    if let Some(agreed) = &agreed {
-        pin_contract(&app.db, &peer.plane, agreed.version).await.map_err(after)?;
-    }
+    pin_contract(&app.db, &peer.plane, keep.as_ref()).await.map_err(after)?;
     let (sealer, opener) = (pl::Sealer::new(&d2a), pl::Opener::new(&a2d));
     match run(app.clone(), keys.clone(), peer.clone(), Role::Dialler, kid, wire, sealer, opener).await {
         End::Rehandshake => Ok(()),
@@ -824,22 +852,20 @@ async fn handshake_accept(
         // A peer that agreed a contract before never goes back to the plain handshake (a man in the middle stripping
         // it); one with no version in common is told which side to upgrade.
         let contract = match &h.contract {
-            None if contract_pinned(&app.db, &peer.plane).await.is_some() => {
-                let what = format!("{} dialled without a contract after agreeing one before", peer.name);
-                return Err(tell(downgrade(app, &peer, what).await, None));
-            }
             None => None,
             Some(o) => {
                 let (a, agreed) = fleetlayer_protocol::contract::get("peer-link").answer(Some(o)).map_err(|m| {
                     let msg = m.message("control plane", "dialling control plane");
                     tell(msg.clone(), Some(msg))
                 })?;
-                if let Some(v) = contract_pinned(&app.db, &peer.plane).await.filter(|v| agreed.version < *v) {
-                    let what = format!("{} agreed peer-link {v} before and now {}", peer.name, agreed.version);
-                    return Err(tell(downgrade(app, &peer, what).await, None));
-                }
                 Some((o.clone(), a, agreed))
             }
+        };
+        let pinned = contract_pinned(&app.db, &peer.plane).await;
+        let keep = check_pin(pinned.as_ref(), contract.as_ref().map(|(_, _, a)| a), &peer.name, now());
+        let keep = match keep {
+            Ok(keep) => keep,
+            Err(what) => return Err(tell(downgrade(app, &peer, what).await, None)),
         };
         let (nonce_d, eph_d, kem_d) = (
             unb64_32(&h.nonce, "nonce").map_err(|e| tell(e, None))?,
@@ -851,10 +877,10 @@ async fn handshake_accept(
         let (ct, k) = pl::encapsulate(&kem_d).map_err(|e| tell(e, None))?;
         let eph_a = pl::Ephemeral::generate().map_err(|e| tell(e, None))?;
         let nonce_a = random32().map_err(|e| tell(e, None))?;
-        Ok((peer, nonce_d, eph_d, kem_d, own_signed, own, ct, k, eph_a, nonce_a, contract))
+        Ok((peer, nonce_d, eph_d, kem_d, own_signed, own, ct, k, eph_a, nonce_a, contract, keep))
     }
     .await;
-    let (peer, nonce_d, eph_d, kem_d, own_signed, own, ct, k, eph_a, nonce_a, contract) = match first {
+    let (peer, nonce_d, eph_d, kem_d, own_signed, own, ct, k, eph_a, nonce_a, contract, keep) = match first {
         Ok(v) => v,
         Err((detail, public)) => {
             let _ = wire.send_text(answer(id, Err(public))).await;
@@ -901,9 +927,7 @@ async fn handshake_accept(
         };
         let kid = pl::check_proof(&theirs, &p.proof, &own.id, Role::Dialler, &t, at)?;
         keep_card(&app.db, &peer, &p.card, &theirs, at).await?;
-        if let Some((_, _, agreed)) = &contract {
-            pin_contract(&app.db, &peer.plane, agreed.version).await?;
-        }
+        pin_contract(&app.db, &peer.plane, keep.as_ref()).await?;
         let (d2a, a2d) = {
             let x = eph_a.agree(&eph_d)?;
             pl::session_keys(&x, &k, &t)
@@ -1175,6 +1199,34 @@ pub async fn problems(app: &App) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The peer link's pin settles for a day before it's enforced, as the node's does (sc-10369): within the day, a peer
+    /// rolled back to a lower version, or to the plain handshake, links and the pin follows it down; after it, refused.
+    #[test]
+    fn a_peers_pin_settles_for_a_day_before_it_refuses() {
+        let agreed = |version: u32| Agreed { version, capabilities: Default::default(), deprecations: vec![] };
+        let pin = |version: u32, since: i64| -> Pin {
+            serde_json::from_value(json!({"version": version, "versionSince": since})).unwrap()
+        };
+        let t0 = 1_000_000;
+        // The first contract: pinned from now.
+        let first = check_pin(None, Some(&agreed(2)), "b", t0).unwrap().unwrap();
+        assert_eq!((first.version, first.version_since), (2, t0));
+        // Rolled back within the day: links, the pin follows.
+        let down = check_pin(Some(&first), Some(&agreed(1)), "b", t0 + PIN_SETTLES - 1).unwrap().unwrap();
+        assert_eq!(down.version, 1);
+        assert_eq!(check_pin(Some(&first), None, "b", t0 + 60).unwrap(), None, "the plain handshake clears it");
+        // After the day: refused, naming the peer.
+        let e = check_pin(Some(&first), Some(&agreed(1)), "b", t0 + PIN_SETTLES).unwrap_err();
+        assert!(e.contains("peer b") && e.contains("now only 1") && !e.ends_with("downgrade"), "{e}");
+        let e = check_pin(Some(&first), None, "b", t0 + PIN_SETTLES).unwrap_err();
+        assert!(e.contains("without a contract"), "{e}");
+        // A pin from before this (only link_contract): long settled.
+        assert!(check_pin(Some(&pin(2, 0)), Some(&agreed(1)), "b", t0).is_err());
+        // The same version keeps when it was first agreed; no contract and no pin stays none.
+        assert_eq!(check_pin(Some(&first), Some(&agreed(2)), "b", t0 + 99).unwrap().unwrap().version_since, t0);
+        assert_eq!(check_pin(None, None, "b", t0).unwrap(), None);
+    }
 
     #[tokio::test]
     async fn dialling_backs_off_with_jitter_and_holds_off_a_flapping_peer() {

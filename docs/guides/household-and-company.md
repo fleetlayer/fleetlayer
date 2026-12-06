@@ -76,10 +76,12 @@ Confirm each machine's key at the sign-in service after its owner is set (`fleet
 from now on records its owner then; one confirmed before owners were recorded needs confirming again. Confirm every
 machine's owner before their machines join. Once the sign-in service shows machines of two people (or a person and a
 team), each machine seals its summaries and session names only to machines with the same owner, by itself. Give your own
-machines to you rather than leaving them nobody's: nobody's is the admins', another owner than yours. Your phone keeps
-reading your machines' summaries. Theirs will read their own once the app can record its key at the sign-in service
-(coming next); until then their phone shows their summaries as sealed, and session names on it stay unreadable for
-longer.
+machines, a home server you use included, to you rather than leaving them nobody's: a machine nobody owns is the
+admins', another owner than yours, so once it starts it seals only to other machines nobody owns (and the admins'
+phones), and your laptop stops reading its summaries. Give it an owner, you or a team, rather than turning the rule off.
+Your phone keeps reading your machines' summaries. Theirs will read their own once the app can record its key at the
+sign-in service (coming next); until then their phone shows their summaries as sealed, and session names on it stay
+unreadable for longer.
 
 A machine of theirs can also be their own Unix user on a shared computer: its own node, with its own token, and the
 agent's harness installed and signed in for that user (a new user's login shell must find `claude`). Its sessions are

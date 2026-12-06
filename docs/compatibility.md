@@ -120,9 +120,12 @@ them back to an older handshake:
 
 - **The offer and the answer are bound into the link's proof.** Both sides hash them, with the handshake's
   transcript, before signing it, so a link whose offer or answer was changed on the way fails its proof.
-- **Once two planes have agreed a version, neither goes back.** Each plane records the highest version it agreed with
-  each peer, and refuses a plain hello (one with no offer), or one that agrees a lower version, from that peer. Each
-  such refusal is logged as a warning.
+- **Once two planes have agreed a version, neither goes back.** Each plane keeps a pin per peer, as a node does for its
+  control plane (the version, when it was first agreed, and the protections), and refuses a plain hello (one with no
+  offer), or one that agrees a lower version or drops a protection, from that peer. The same rollback rules hold: the
+  pin is enforced only once it has held for a day, so a peer rolled back from a bad build soon after an upgrade still
+  links and the pin follows it down (or goes, for a plain hello), and a plane is held only to what its own build
+  speaks. Each refusal is logged as a warning and sent as `peer.downgrade` on `access`.
 
 Before dialling, a plane reads the other's `GET /v1/contracts`, and offers only when it lists `peer-link` (or when it
 has agreed a version with that peer before), so a plane from before contracts still links in the old way the first
