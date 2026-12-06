@@ -182,7 +182,9 @@ Deployers get one release per set of features: a version tag (`v0.2.0`) with rel
 tarball is checked before it's attested (`scripts/release/check-tarball`: every binary in release.yml's `BINARIES`, built
 for its target, the licence files and the skills, nothing else), so a new binary goes in that list. Each
 release can mean a backup and a rollout for them. A tag outside that rhythm only for an urgent security fix or a bug
-that breaks someone's work, and say which it is.
+that breaks someone's work, and say which it is. In the release's commit, take new contract snapshots
+(`scripts/check-contracts snapshot v0.2.0`), name the release in `released` for any contract version it first speaks
+(`contracts.toml`), and list the contract changes since the last one in its notes (docs/compatibility.md).
 
 Nathan's own fleet doesn't wait for releases: it deploys every commit on main that passes CI, about half an hour
 after it lands, and rolls back on a failed health check. So main must be deployable at every commit: a half-finished

@@ -206,7 +206,7 @@ pub fn meta_with<T: Serialize>(key: &str, value: &T) -> Meta {
 // ------------------------------------------------------------ initialize
 
 /// `clientCapabilities._meta["fleetlayer.dev/node"]`: the node introducing itself to a plugin.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeMeta {
     /// Plugin protocol 1's version number, from before contracts. `contract` is what counts.
@@ -231,7 +231,7 @@ pub struct NodeMeta {
 }
 
 /// `agentCapabilities._meta["fleetlayer.dev/plugin"]`: the roles a plugin takes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginMeta {
     /// The plugin protocol version it speaks, from before contracts: a plugin that sends no `contract` is taken as
@@ -272,7 +272,7 @@ impl PluginMeta {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct Roles {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -295,7 +295,7 @@ pub struct Roles {
     pub accounts: Option<AccountsRole>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountsRole {
     /// The harnesses whose accounts it chooses (`claude`).
@@ -338,7 +338,7 @@ pub struct AccountPicked {
     pub why: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionManagerRole {
     #[serde(default)]
@@ -421,7 +421,7 @@ pub struct TerminalCommand {
     pub env_remove: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessRole {
     /// The harnesses it speaks for (`claude`).
@@ -473,7 +473,7 @@ pub struct HarnessRole {
 /// together, so an app offers only what would be carried out. Never what a given caller may do: the access policy
 /// still decides that per caller. A node always sets it (`{}` when nothing beyond reading the session works). An
 /// absent member, or `false`, means not supported.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionCapabilities {
     /// A person's words can be typed in as their own input (`POST /v1/sessions/say`).
@@ -502,7 +502,7 @@ pub struct SessionCapabilities {
     pub mcp: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SayCapabilities {
     /// What becomes of a say while the agent works.
@@ -519,7 +519,7 @@ pub struct SayCapabilities {
 }
 
 /// What files a say can carry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileLimits {
     /// The most files with one say.
@@ -541,7 +541,7 @@ impl FileLimits {
 }
 
 /// What becomes of a say while the agent works.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WhileWorking {
     /// It's typed in and waits in the agent's queue (`done: queued`, shown in `meta.queued`).
@@ -553,7 +553,7 @@ pub enum WhileWorking {
     Wait,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PictureLimits {
     /// The most pictures with one say.
@@ -577,7 +577,7 @@ impl PictureLimits {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueCapabilities {
     /// A person's queued message can be taken back out to edit (`POST /v1/sessions/withdraw`).
@@ -588,7 +588,7 @@ pub struct QueueCapabilities {
     pub send_now: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptCapabilities {
     /// The kinds of prompt it reports.
@@ -598,7 +598,7 @@ pub struct PromptCapabilities {
     pub answer: Option<AnswerCapabilities>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AnswerCapabilities {
     /// Several options picked for one question (`{picks}`).
@@ -756,12 +756,12 @@ pub struct Located {
     pub harness: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default, schemars::JsonSchema)]
 pub struct ActionRole {
     pub types: Vec<ActionType>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ActionType {
     #[serde(rename = "type")]
     pub kind: String,
@@ -769,7 +769,7 @@ pub struct ActionType {
     pub input: Value,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema)]
 pub struct SyncRole {
     pub bundles: Vec<String>,
 }
@@ -1085,7 +1085,7 @@ pub struct BlockedPrompt {
     pub tool_use_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptKind {
     Question,

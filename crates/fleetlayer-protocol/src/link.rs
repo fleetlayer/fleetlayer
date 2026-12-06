@@ -405,7 +405,7 @@ pub struct EndpointConfigRequest {
     pub change: Option<Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Hello {
     /// Link 1's version number, from before contracts: still sent, so a control plane from before contracts takes the
     /// hello. `contract` is what counts.
@@ -615,7 +615,7 @@ impl std::fmt::Debug for JoinAnswer {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Welcome {
     /// The name the control plane knows this node by (from its token).
     pub node: String,

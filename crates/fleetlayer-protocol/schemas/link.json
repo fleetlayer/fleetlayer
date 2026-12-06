@@ -1,0 +1,270 @@
+{
+  "from": "8b8f0b70, 6 Dec 2026",
+  "messages": {
+    "Hello": {
+      "$defs": {
+        "Limits": {
+          "additionalProperties": false,
+          "description": "A node's limits, all off unless set.",
+          "properties": {
+            "idleAfter": {
+              "description": "Seconds with nothing working or waiting on a person before a `node.idle` event (for whoever pauses the box).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "maxSessions": {
+              "description": "At most this many sessions on the node.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "maxSwap": {
+              "description": "No new session while the machine has more than this many bytes in swap. It lags: macOS frees swap only as its\npages are touched again, so it stays high long after the pressure is gone (`max_swap_rate` doesn't).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "maxSwapRate": {
+              "description": "No new session while the machine swaps out more than this many bytes a second, over about the last minute.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "memoryPressure": {
+              "description": "No new session while the machine's memory pressure is this or worse: `warn` or `critical`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "Offer": {
+          "description": "What one side speaks: `\"contract\"` in a handshake's first message.",
+          "properties": {
+            "capabilities": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "name": {
+              "type": "string"
+            },
+            "versions": {
+              "description": "The oldest and newest versions it speaks.",
+              "items": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            }
+          },
+          "required": [
+            "name",
+            "versions"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "capacity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Limits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its `capacity:` limits (`crate::room`), when node.yaml sets any: the control plane refuses a start, resume or\nhandoff onto it while it's full. Limits this build doesn't know are dropped (`room::from_wire`)."
+        },
+        "commit": {
+          "description": "The commit the node was built from (`build::commit`), when its build knows it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contract": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Offer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The `link` contract's versions and capabilities this node speaks (docs/compatibility.md). A node from before\ncontracts sends none, and is taken as speaking link `protocol`."
+        },
+        "machine": {
+          "type": "string"
+        },
+        "pqPublicKey": {
+          "description": "The node's age post-quantum public key (`age1pq1\u2026`, hybrid ML-KEM-768 + X25519), which secrets are sealed to\ninside the X25519 layer. Kept the same way: the first one seen, a different one refused.",
+          "type": "string"
+        },
+        "protocol": {
+          "description": "Link 1's version number, from before contracts: still sent, so a control plane from before contracts takes the\nhello. `contract` is what counts.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "publicKey": {
+          "description": "The node's age X25519 public key (`age1\u2026`), for secrets sealed to it. The control plane keeps the first one it\nsees and refuses a different one until the node is enrolled again.",
+          "type": "string"
+        },
+        "sealedNames": {
+          "description": "The node seals its sessions' names itself (`names: {sealed: true}` in its node.yaml, sc-10086), whatever the\ncontrol plane says: the plane records it for good, and refuses rules that name some of its sessions and not\nothers.",
+          "type": "boolean"
+        },
+        "signKey": {
+          "description": "The node's Ed25519 sign key (base64url, 32 bytes), which signs the statements it puts in the audit log\n(`method::AUDIT_APPEND`). Kept like `publicKey`: the first one seen, a different one refused.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "windows": {
+          "description": "Roles whose windows this node watches (its config's `windows:`), to run hooks when one opens or closes.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol",
+        "version",
+        "machine",
+        "user",
+        "publicKey",
+        "pqPublicKey"
+      ],
+      "title": "Hello",
+      "type": "object"
+    },
+    "Welcome": {
+      "$defs": {
+        "Answer": {
+          "description": "What the two sides will use: `\"contract\"` in the answer to a handshake.",
+          "properties": {
+            "capabilities": {
+              "default": [],
+              "description": "The capabilities both sides support at that version.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "deprecations": {
+              "description": "Capabilities in use that are on their way out, with the version that removes each.",
+              "items": {
+                "$ref": "#/$defs/Deprecation"
+              },
+              "type": "array"
+            },
+            "name": {
+              "type": "string"
+            },
+            "version": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "name",
+            "version"
+          ],
+          "type": "object"
+        },
+        "Deprecation": {
+          "properties": {
+            "capability": {
+              "type": "string"
+            },
+            "removedIn": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "capability"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "contract": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Answer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The `link` version and capabilities the two settled on. A control plane from before contracts sends none: the\nlink is then link 1."
+        },
+        "node": {
+          "description": "The name the control plane knows this node by (from its token).",
+          "type": "string"
+        },
+        "planeCommit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "planeVersion": {
+          "description": "The control plane's build (sc-10184): its version and its commit (12 hex, when the build knows it). A node that\nfollows the main channel never updates past its plane's commit, so the plane goes first.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sealedNames": {
+          "description": "The control plane seals session names (`sealed_names`, sc-9581): the node seals them from its first session\nreport on.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "node"
+      ],
+      "title": "Welcome",
+      "type": "object"
+    }
+  },
+  "version": 1
+}

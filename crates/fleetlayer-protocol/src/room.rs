@@ -25,7 +25,7 @@ pub fn from_wire<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Limits>, D::E
 }
 
 /// A node's limits, all off unless set.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Limits {
     /// At most this many sessions on the node.

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Reports what changed in each contract's messages since its snapshot (docs/compatibility.md), running the contracts
+# test on the build server:
+#
+#   scripts/check-contracts                    # the report (CI shows the same on each run's summary page)
+#   scripts/check-contracts snapshot [<from>]  # at a release: new snapshots in crates/fleetlayer-protocol/schemas/,
+#                                              # marked with <from> (default: git describe)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [ "${1:-}" != snapshot ]; then
+  exec scripts/on-dev test -p fleetlayer-protocol --test contracts -- --nocapture
+fi
+from="${2:-$(git describe --tags --always)}"
+out=$(mktemp)
+trap 'rm -f "$out"' EXIT
+scripts/on-dev test -p fleetlayer-protocol --test contracts -- --ignored --exact print_snapshots --nocapture > "$out"
+python3 - "$out" "$from" crates/fleetlayer-protocol/schemas <<'PY'
+import json, sys, pathlib
+out, origin, folder = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
+lines = open(out).read().splitlines()
+written = 0
+for i, line in enumerate(lines):
+    if line.startswith("@@@ "):
+        name = line[4:].strip()
+        snapshot = json.loads(lines[i + 1])
+        snapshot = {"from": origin, **snapshot}
+        (folder / f"{name}.json").write_text(json.dumps(snapshot, indent=2, sort_keys=True) + "\n")
+        written += 1
+if not written:
+    sys.exit("check-contracts: the test printed no snapshots")
+print(f"check-contracts: {written} snapshots taken, marked {origin}")
+PY

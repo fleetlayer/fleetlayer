@@ -147,6 +147,28 @@ Every contract is in alpha today. Moving one on is a one-word change to its `sta
 - **In release notes**, a release that bumps a contract says so under "Contract changes", with what to upgrade and in
   which order.
 
+## Breaks caught in CI
+
+The messages each contract's handshake exchanges have JSON Schemas, generated from the code (today the node link's
+hello and welcome, and the plugin contract's metadata). Each contract has a snapshot of them in
+`crates/fleetlayer-protocol/schemas/<contract>.json`, taken at a release. A test compares this build's schemas with
+the snapshot and lists what changed:
+
+- **a break:** a field removed, a field's type changed, a new required field, a field now required, an enum value
+  removed, or a message that now refuses fields it doesn't know;
+- **an addition:** a new optional field, a field now optional or allowed to be null, a new enum value, a new message.
+
+During alpha the list is only reported: in the test's output, and on each CI run's summary page. In beta a break fails
+CI unless the contract's `version` is higher than the snapshot's; in stable any break fails it.
+
+```sh
+scripts/check-contracts                    # the report, on the build server
+scripts/check-contracts snapshot v0.5.0    # at a release: new snapshots, marked with the tag
+```
+
+Take new snapshots when you tag a release, and commit them with it: from then on, changes are counted from that
+release.
+
 ## Changing a contract
 
 - **An addition:** add the field (optional, with a default) or the capability (in `contracts.toml`, `since` the

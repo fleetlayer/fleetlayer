@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::rpc::{RpcError, code};
 
@@ -98,7 +98,7 @@ pub fn registry_json() -> Value {
 }
 
 /// What one side speaks: `"contract"` in a handshake's first message.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Offer {
     pub name: String,
@@ -109,7 +109,7 @@ pub struct Offer {
 }
 
 /// What the two sides will use: `"contract"` in the answer to a handshake.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Answer {
     pub name: String,
@@ -122,7 +122,7 @@ pub struct Answer {
     pub deprecations: Vec<Deprecation>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Deprecation {
     pub capability: String,
@@ -253,6 +253,25 @@ impl Contract {
         }
         Ok(agreed)
     }
+}
+
+/// The JSON Schemas of the messages each contract's handshake exchanges, by contract and message: what
+/// `crates/fleetlayer-protocol/tests/contracts.rs` compares with the snapshot taken at the last release, to report a
+/// break (docs/compatibility.md). A contract without schemas yet isn't listed.
+pub fn schemas() -> BTreeMap<&'static str, BTreeMap<&'static str, Value>> {
+    fn of<T: schemars::JsonSchema>() -> Value {
+        serde_json::to_value(schemars::schema_for!(T)).unwrap_or_default()
+    }
+    BTreeMap::from([
+        ("link", BTreeMap::from([("Hello", of::<crate::link::Hello>()), ("Welcome", of::<crate::link::Welcome>())])),
+        (
+            "plugin",
+            BTreeMap::from([
+                ("NodeMeta", of::<crate::ext::NodeMeta>()),
+                ("PluginMeta", of::<crate::ext::PluginMeta>()),
+            ]),
+        ),
+    ])
 }
 
 /// The header that carries a contract on an HTTP API (docs/compatibility.md): the client sends the versions it speaks

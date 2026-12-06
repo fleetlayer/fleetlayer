@@ -1,0 +1,704 @@
+{
+  "from": "8b8f0b70, 6 Dec 2026",
+  "messages": {
+    "NodeMeta": {
+      "$defs": {
+        "Offer": {
+          "description": "What one side speaks: `\"contract\"` in a handshake's first message.",
+          "properties": {
+            "capabilities": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "name": {
+              "type": "string"
+            },
+            "versions": {
+              "description": "The oldest and newest versions it speaks.",
+              "items": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            }
+          },
+          "required": [
+            "name",
+            "versions"
+          ],
+          "type": "object"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "`clientCapabilities._meta[\"fleetlayer.dev/node\"]`: the node introducing itself to a plugin.",
+      "properties": {
+        "config": {
+          "default": null,
+          "description": "The plugin's own section of the node's config, untouched."
+        },
+        "contract": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Offer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The `plugin` contract's versions and capabilities this node speaks (docs/compatibility.md)."
+        },
+        "fleetHosts": {
+          "description": "The hosts of the fleet's own services (the control plane, the sign-in service, the dashboard, and every other\nname they answer to), which a plugin that hands the person's credentials to agents must never cover (the cookies\nplugin). None when the node couldn't learn them: such a plugin then hands nothing out.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "home": {
+          "type": "string"
+        },
+        "machine": {
+          "description": "The host's name, the same for every node on it.",
+          "type": "string"
+        },
+        "node": {
+          "description": "The name the control plane knows this node by.",
+          "type": "string"
+        },
+        "protocol": {
+          "description": "Plugin protocol 1's version number, from before contracts. `contract` is what counts.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "user": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "node",
+        "machine",
+        "user",
+        "home"
+      ],
+      "title": "NodeMeta",
+      "type": "object"
+    },
+    "PluginMeta": {
+      "$defs": {
+        "AccountsRole": {
+          "properties": {
+            "harnesses": {
+              "description": "The harnesses whose accounts it chooses (`claude`).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "harnesses"
+          ],
+          "type": "object"
+        },
+        "ActionRole": {
+          "properties": {
+            "types": {
+              "items": {
+                "$ref": "#/$defs/ActionType"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "types"
+          ],
+          "type": "object"
+        },
+        "ActionType": {
+          "properties": {
+            "input": {
+              "description": "A JSON Schema for the action's input."
+            },
+            "type": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "input"
+          ],
+          "type": "object"
+        },
+        "Answer": {
+          "description": "What the two sides will use: `\"contract\"` in the answer to a handshake.",
+          "properties": {
+            "capabilities": {
+              "default": [],
+              "description": "The capabilities both sides support at that version.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "deprecations": {
+              "description": "Capabilities in use that are on their way out, with the version that removes each.",
+              "items": {
+                "$ref": "#/$defs/Deprecation"
+              },
+              "type": "array"
+            },
+            "name": {
+              "type": "string"
+            },
+            "version": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "name",
+            "version"
+          ],
+          "type": "object"
+        },
+        "AnswerCapabilities": {
+          "properties": {
+            "multiQuestion": {
+              "description": "A form with several questions.",
+              "type": "boolean"
+            },
+            "multiSelect": {
+              "description": "Several options picked for one question (`{picks}`).",
+              "type": "boolean"
+            },
+            "multiSelectOther": {
+              "description": "Free text on a multiple choice too, with or without its picks (`{picks, text}`). Without it, a multiple\nchoice takes picks only.",
+              "type": "boolean"
+            },
+            "only": {
+              "description": "Only prompts of these kinds can be answered (the others are answered in the agent's terminal). Empty: every\nkind in `kinds`.",
+              "items": {
+                "$ref": "#/$defs/PromptKind"
+              },
+              "type": "array"
+            },
+            "other": {
+              "description": "Free text where a question offers it (`other`, `{text}`).",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "Deprecation": {
+          "properties": {
+            "capability": {
+              "type": "string"
+            },
+            "removedIn": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "capability"
+          ],
+          "type": "object"
+        },
+        "FileLimits": {
+          "description": "What files a say can carry.",
+          "properties": {
+            "max": {
+              "description": "The most files with one say.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxBytes": {
+              "description": "The most bytes of one file, and of all of a say's pictures and files together.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "totalBytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "max",
+            "maxBytes",
+            "totalBytes"
+          ],
+          "type": "object"
+        },
+        "HarnessRole": {
+          "properties": {
+            "answer": {
+              "description": "It answers `_fleetlayer.dev/harness/answer`: prompts are answered through the agent's API, not with keys.",
+              "type": "boolean"
+            },
+            "capabilities": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SessionCapabilities"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What its agent supports, for every harness it speaks for: the node publishes each session's\n[`SessionCapabilities`] from this, less what its session manager or the node itself can't do. Absent: the node\nuses what it knows of the harness by name (Claude Code's terminal; the interrupt key for the others)."
+            },
+            "create": {
+              "description": "It answers `_fleetlayer.dev/harness/create`: a start creates the session first, then opens the tab on it.",
+              "type": "boolean"
+            },
+            "deliver": {
+              "default": false,
+              "type": "boolean"
+            },
+            "harnesses": {
+              "description": "The harnesses it speaks for (`claude`).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "hosts": {
+              "description": "It runs its sessions itself, with no terminal (`fleetlayer-acp`'s host): a start creates the session through it\n(`create`) and opens no tab, and a close goes to it (`session/close`).",
+              "type": "boolean"
+            },
+            "interrupt": {
+              "description": "It answers `_fleetlayer.dev/harness/interrupt`: a turn is stopped through the agent's API, not with a key.",
+              "type": "boolean"
+            },
+            "list": {
+              "description": "It answers `_fleetlayer.dev/harness/transcripts`.",
+              "type": "boolean"
+            },
+            "locate": {
+              "description": "It answers `_fleetlayer.dev/harness/locate`.",
+              "type": "boolean"
+            },
+            "prepare": {
+              "description": "It answers `_fleetlayer.dev/harness/prepare`.",
+              "type": "boolean"
+            },
+            "say": {
+              "description": "It answers `_fleetlayer.dev/harness/say`: a person's words go in through the agent's API, not typed.",
+              "type": "boolean"
+            },
+            "sendNow": {
+              "description": "It answers `_fleetlayer.dev/harness/send_now`: the agent's queue is sent now through its API, not with a key.",
+              "type": "boolean"
+            },
+            "transcripts": {
+              "default": false,
+              "type": "boolean"
+            },
+            "withdraw": {
+              "description": "It answers `_fleetlayer.dev/harness/withdraw`: a person's queued message is taken back out of the queue it\nkeeps itself.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "harnesses"
+          ],
+          "type": "object"
+        },
+        "PictureLimits": {
+          "properties": {
+            "max": {
+              "description": "The most pictures with one say.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxBytes": {
+              "description": "The most bytes of one picture, and of all of a say's pictures together.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "totalBytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "types": {
+              "description": "The media types taken.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "max",
+            "maxBytes",
+            "totalBytes",
+            "types"
+          ],
+          "type": "object"
+        },
+        "PromptCapabilities": {
+          "properties": {
+            "answer": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AnswerCapabilities"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Fleetlayer can answer them (`fleetlayer session answer`), with these kinds of answer."
+            },
+            "kinds": {
+              "description": "The kinds of prompt it reports.",
+              "items": {
+                "$ref": "#/$defs/PromptKind"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kinds"
+          ],
+          "type": "object"
+        },
+        "PromptKind": {
+          "oneOf": [
+            {
+              "enum": [
+                "question",
+                "permission",
+                "plan"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "startup",
+              "description": "A screen the agent shows while it starts, before its session begins (Claude Code's folder trust, Codex's hooks\nreview, a sign-in): its question and options, read off the terminal. Answered there (`fleetlayer attach`), not\nfrom elsewhere.",
+              "type": "string"
+            }
+          ]
+        },
+        "QueueCapabilities": {
+          "properties": {
+            "edit": {
+              "description": "A person's queued message can be taken back out to edit (`POST /v1/sessions/withdraw`).",
+              "type": "boolean"
+            },
+            "sendNow": {
+              "description": "The agent can be made to read its queue now (`fleetlayer session send-now`).",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "Roles": {
+          "properties": {
+            "accounts": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AccountsRole"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "It chooses the account a session of these harnesses runs on (`_fleetlayer.dev/harness/account`)."
+            },
+            "action": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ActionRole"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "event_source": true,
+            "harness": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HarnessRole"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "observer": {
+              "description": "It follows sessions and reports on them (summaries), with no other role."
+            },
+            "session_manager": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SessionManagerRole"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sync_source": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SyncRole"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "sync_target": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SyncRole"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "SayCapabilities": {
+          "properties": {
+            "files": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FileLimits"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Files of any kind can go with a say, within these limits (sc-9814)."
+            },
+            "multiline": {
+              "description": "A say may have several lines.",
+              "type": "boolean"
+            },
+            "pictures": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PictureLimits"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Pictures can go with a say, within these limits."
+            },
+            "whileWorking": {
+              "$ref": "#/$defs/WhileWorking",
+              "description": "What becomes of a say while the agent works."
+            }
+          },
+          "required": [
+            "whileWorking"
+          ],
+          "type": "object"
+        },
+        "SessionCapabilities": {
+          "description": "`meta.capabilities`: what Fleetlayer can do with a session now, its agent, its session manager and its node taken\ntogether, so an app offers only what would be carried out. Never what a given caller may do: the access policy\nstill decides that per caller. A node always sets it (`{}` when nothing beyond reading the session works). An\nabsent member, or `false`, means not supported.",
+          "properties": {
+            "commands": {
+              "description": "The node's allowed slash commands can be typed in (`fleetlayer session command`).",
+              "type": "boolean"
+            },
+            "interrupt": {
+              "description": "Its turn can be stopped (`fleetlayer session interrupt`, Stop).",
+              "type": "boolean"
+            },
+            "mcp": {
+              "description": "A session the node starts or resumes gets Fleetlayer's MCP tools.",
+              "type": "boolean"
+            },
+            "prompts": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PromptCapabilities"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What it reports waiting on a person (`meta.prompt`), and whether Fleetlayer can answer it."
+            },
+            "queue": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/QueueCapabilities"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The agent queues what's typed while it works and the harness plugin reports it (`meta.queued`)."
+            },
+            "say": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SayCapabilities"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A person's words can be typed in as their own input (`POST /v1/sessions/say`)."
+            },
+            "subagents": {
+              "description": "Its subagents can be listed and read (`_fleetlayer.dev/harness/subagents`, `/v1/sessions/subagents`).",
+              "type": "boolean"
+            },
+            "transcript": {
+              "description": "Its transcript can be read, as timeline items.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "SessionManagerRole": {
+          "properties": {
+            "close": {
+              "default": false,
+              "type": "boolean"
+            },
+            "deliver": {
+              "default": false,
+              "type": "boolean"
+            },
+            "events": {
+              "default": false,
+              "description": "It streams changes; without this the node polls `session/list`.",
+              "type": "boolean"
+            },
+            "groups": {
+              "description": "It shows sessions under project headings: it takes `SESSION_GROUP`, and reports a project the person picked\nthere as `chosenProject`. A manager that can't show groups (an older herdr) leaves it false, and grouping then\nshows only in Fleetlayer's own views.",
+              "type": "boolean"
+            },
+            "harnesses": {
+              "description": "Harnesses it starts by name itself, checked by the manager against a fixed list of its own (herdr's agent\nkinds: `codex`, `gemini`, \u2026), so a start may name them though no harness plugin speaks for them. Never a\nmanager that runs the name as a program (tmux, Rex): those offer only what a harness plugin declares.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "interrupt": {
+              "default": false,
+              "type": "boolean"
+            },
+            "keys": {
+              "description": "It answers `SESSION_KEYS` (press keys and type text in a session) and `SESSION_SCREEN` (read its screen).",
+              "type": "boolean"
+            },
+            "open": {
+              "default": false,
+              "type": "boolean"
+            },
+            "ownMessages": {
+              "description": "Messages the manager types into sessions by itself (herdr's auto-continue), which summaries mustn't count as\nthe person's.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "terminal": {
+              "default": false,
+              "description": "It answers `TERMINAL_COMMAND`: its sessions' terminals can be watched and driven.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "SyncRole": {
+          "properties": {
+            "bundles": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "bundles"
+          ],
+          "type": "object"
+        },
+        "WhileWorking": {
+          "description": "What becomes of a say while the agent works.",
+          "oneOf": [
+            {
+              "const": "queue",
+              "description": "It's typed in and waits in the agent's queue (`done: queued`, shown in `meta.queued`).",
+              "type": "string"
+            },
+            {
+              "const": "steer",
+              "description": "It's taken into the running turn.",
+              "type": "string"
+            },
+            {
+              "const": "wait",
+              "description": "It waits until the agent is idle: refused as busy, and sent again then.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "`agentCapabilities._meta[\"fleetlayer.dev/plugin\"]`: the roles a plugin takes.",
+      "properties": {
+        "contract": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Answer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The `plugin` contract's version and capabilities it answers with (docs/compatibility.md). The node checks it's\none it speaks, and refuses the plugin, saying which side to upgrade, when it isn't."
+        },
+        "protocol": {
+          "description": "The plugin protocol version it speaks, from before contracts: a plugin that sends no `contract` is taken as\nspeaking this one.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "roles": {
+          "$ref": "#/$defs/Roles"
+        }
+      },
+      "required": [
+        "protocol",
+        "roles"
+      ],
+      "title": "PluginMeta",
+      "type": "object"
+    }
+  },
+  "version": 1
+}

@@ -9,6 +9,8 @@ rust-version.workspace = true
 
 [dependencies]
 serde.workspace = true
+# The JSON Schemas of contracts' messages, snapshotted at releases to report breaks (docs/compatibility.md).
+schemars.workspace = true
 serde_json.workspace = true
 jiff.workspace = true
 

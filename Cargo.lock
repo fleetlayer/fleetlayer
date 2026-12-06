@@ -2568,6 +2568,7 @@ name = "fleetlayer-protocol"
 version = "0.4.29"
 dependencies = [
  "jiff 1.0.3",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "toml 1.2.3+spec-1.1.0",

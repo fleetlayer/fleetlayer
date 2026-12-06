@@ -323,6 +323,11 @@ Most releases need only the installer or a node's own update. These need more, o
   without the header counts as version 1, so today's apps carry on. The push relay now ignores fields it doesn't know
   in a phone's registration, so a newer app can add one; a push itself stays strict, so nothing readable rides
   beside its sealed payload.
+- **Contract breaks are reported in CI** (sc-10181, step 6). The node link's hello and welcome and the plugin
+  contract's metadata now have JSON Schemas, snapshotted in `crates/fleetlayer-protocol/schemas/`. A test lists what
+  changed since the snapshot, as breaks and additions, on each CI run's summary page; during alpha it only reports.
+  `scripts/check-contracts` prints the same, and `scripts/check-contracts snapshot <tag>` takes new snapshots at a
+  release.
 - **A message of several paragraphs from the phone is sent again, instead of stopping half-typed in the input box.**
   Claude Code, when busy, shows a long typed line as a pasted block (`[Pasted text #4]`), and Fleetlayer waited for
   the line itself before pasting the rest, so a message with a long first paragraph stopped with only that paragraph
