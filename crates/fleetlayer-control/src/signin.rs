@@ -215,7 +215,7 @@ pub async fn post_check(
 
 /// What the sign-in service records: a sign-in, a sign-out, a refusal, a passkey added or removed, an account at an
 /// upstream provider linked or unlinked, a node's workload
-/// key confirmed or revoked, a person added to or taken off its list of a fleet's workload admins.
+/// key confirmed or revoked or its owner recorded, a person added to or taken off its list of a fleet's workload admins.
 const EVENTS: &[&str] = &[
     "signed_in",
     "signed_out",
@@ -226,6 +226,7 @@ const EVENTS: &[&str] = &[
     "upstream_unlinked",
     "workload_key_confirmed",
     "workload_key_revoked",
+    "workload_owner_recorded",
     "workload_admin_added",
     "workload_admin_removed",
     "approver_enrolled",
@@ -780,6 +781,33 @@ pub async fn post_teams_sync(
 mod tests {
     use super::*;
     use crate::people::{self, NewInvite, Redeemer};
+
+    /// Every kind the sign-in service sends is one the plane takes: an unknown one is refused, and its audit entry lost
+    /// (the owners page's `workload_owner_recorded` was, until sc-10377's follow-up).
+    #[test]
+    fn every_event_the_signin_service_sends_is_taken() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/signin/src");
+        let mut files = vec![dir.clone()];
+        let mut sent = std::collections::BTreeSet::new();
+        while let Some(f) = files.pop() {
+            if f.is_dir() {
+                files.extend(std::fs::read_dir(&f).unwrap().map(|e| e.unwrap().path()));
+                continue;
+            }
+            let text = std::fs::read_to_string(&f).unwrap();
+            // `.event(tenant, person, "kind", …)` and `.event_from(tenant, person, "kind", …)`, on one line or several.
+            for call in text.split(".event").skip(1).filter(|c| c.starts_with('(') || c.starts_with("_from(")) {
+                // The kind is the third argument; one passed in a variable isn't checked here.
+                let args = call.split(".await").next().unwrap_or_default();
+                if let Some(kind) = args.split(',').nth(2).map(str::trim).and_then(|k| k.strip_prefix('"')?.strip_suffix('"')) {
+                    sent.insert(kind.to_string());
+                }
+            }
+        }
+        assert!(sent.contains("workload_key_confirmed"), "found {sent:?}");
+        let missing: Vec<_> = sent.iter().filter(|k| !EVENTS.contains(&k.as_str())).collect();
+        assert!(missing.is_empty(), "the sign-in service sends {missing:?}, which post_event refuses");
+    }
 
     #[tokio::test]
     async fn a_persons_tenants_say_what_their_id_tokens_will() {
