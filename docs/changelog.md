@@ -50,6 +50,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A node on the main channel says when its control plane holds it back, and its trial checks more (sc-10229).**
+  Nodes take a main build only after their plane, so a plane that hasn't named its build for a day, or hasn't taken a
+  build that's been out a day, now shows in the node's heartbeat (update the plane). A build on trial must run the full
+  ten minutes and run every plugin that ran on the build before, besides linking; a plugin that was already down doesn't
+  count, and one that ran and then crashed once still passes. A main build whose commit GitHub can't compare (not on main) is skipped, instead of
+  ending the update check.
 - **The phone app offers the app API's version on every request (sc-10181).** It sends `Fleetlayer-Contract:
   app-api=1`. A control plane that speaks no version in common answers 426, and the app shows its sentence at the top
   of Sessions, with Update (the App Store) when it's the app that's behind; it asks again after a wait, so the notice

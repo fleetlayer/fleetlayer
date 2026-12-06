@@ -2,12 +2,12 @@
 //! (sc-10184): the self-update (`crate::update`) writes `.trial` beside the live install before it restarts into the
 //! new build, naming the build and the one it replaced.
 //!
-//! - **Healthy** means linked to the control plane (welcomed) within [`TRIAL`], or, for a node with no control plane,
-//!   still running after it. Then `.trial` is removed.
-//! - **Not healthy**: not linked by then, or started more than [`MAX_STARTS`] times on trial (a build that crashes at
-//!   start, before it even reads node.yaml: counted first thing in `fleetlayer-node run`). The node activates the build
-//!   it replaced again (kept under `versions/`), holds the failed one in `held.json`, says so in its heartbeat, and
-//!   exits for the service manager to start the old build.
+//! - **Healthy** means still running at the end of [`TRIAL`], linked to the control plane (welcomed) within it when the
+//!   node has one, having run every plugin that ran on the build before (sc-10229). Then `.trial` is removed.
+//! - **Not healthy**: not linked by then, a plugin that ran before never running on it, or started more than [`MAX_STARTS`]
+//!   times on trial (a build that crashes, even at start before it reads node.yaml: counted first thing in
+//!   `fleetlayer-node run`). The node activates the build it replaced again (kept under `versions/`), holds the failed
+//!   one in `held.json`, says so in its heartbeat, and exits for the service manager to start the old build.
 //!
 //! The self-update installs only while the node is linked, so a build that can't link soon after was most likely the
 //! cause; still, a control plane that went down at that moment would fail a good build, so a hold lasts a day and the
@@ -38,6 +38,9 @@ pub struct Trial {
     pub previous: String,
     #[serde(default)]
     pub starts: u32,
+    /// The plugins that were running on the build before: each must be running at the trial's end.
+    #[serde(default)]
+    pub plugins: Vec<String>,
 }
 
 /// A build rolled back, never to be installed again.
@@ -81,9 +84,24 @@ fn write(lib: &Path, t: &Trial) -> std::io::Result<()> {
     std::fs::rename(&tmp, trial_path(lib))
 }
 
-/// Put `tag` on trial, replacing `previous`: before the node restarts into it.
-pub fn begin(lib: &Path, tag: &str, previous: &str) -> std::io::Result<()> {
-    write(lib, &Trial { tag: tag.into(), previous: previous.into(), starts: 0 })
+/// Put `tag` on trial, replacing `previous`: before the node restarts into it. `plugins`: the ones running now.
+pub fn begin(lib: &Path, tag: &str, previous: &str, plugins: Vec<String>) -> std::io::Result<()> {
+    write(lib, &Trial { tag: tag.into(), previous: previous.into(), starts: 0, plugins })
+}
+
+/// How often the trial looks at the link and the plugins.
+const LOOK_EVERY: Duration = Duration::from_secs(15);
+
+/// The plugins that ran before the update (`before`) and failed on the new build: never seen running during the trial
+/// (`seen`), or broken (won't be restarted) at its end. A plugin that ran and then crashed once, and is restarting at
+/// the end, passes: a crash something outside triggers (a message it relays, a laptop asleep) mustn't roll back a good
+/// build. A plugin that wasn't running before doesn't count either: a broken setting mustn't fail a good build.
+fn failed_plugins(
+    before: &[String],
+    seen: &std::collections::BTreeSet<String>,
+    broken: &std::collections::BTreeSet<String>,
+) -> Vec<String> {
+    before.iter().filter(|n| !seen.contains(*n) || broken.contains(*n)).cloned().collect()
 }
 
 /// Every held build.
@@ -139,10 +157,8 @@ fn migrations(lib: &Path, tag: &str) -> Option<u64> {
 /// An older control plane refuses to start on a database migrated past it.
 fn crosses_a_migration(lib: &Path, t: &Trial) -> bool {
     // lib is <home>/.local/lib/fleetlayer.
-    let runs_control =
-        lib.ancestors().nth(3).is_some_and(|home| home.join(".config/fleetlayer/control.yaml").exists());
-    runs_control
-        && !matches!((migrations(lib, &t.tag), migrations(lib, &t.previous)), (Some(a), Some(b)) if a == b)
+    let runs_control = lib.ancestors().nth(3).is_some_and(|home| home.join(".config/fleetlayer/control.yaml").exists());
+    runs_control && !matches!((migrations(lib, &t.tag), migrations(lib, &t.previous)), (Some(a), Some(b)) if a == b)
 }
 
 /// Go back to the build `t` replaced, and hold `t`'s.
@@ -215,25 +231,45 @@ pub fn at_start(lib: &Path, bin: &Path) -> bool {
 /// While a build is on trial: wait for it to prove healthy, or roll it back and exit.
 pub async fn watch(node: Arc<Node>, lib: PathBuf) {
     let Some(t) = current(&lib) else { return };
-    tracing::info!(version = %t.tag, "this build is on trial until it links to the control plane");
-    let linked = async {
-        while node.link.welcomed().await.is_none() || node.link.peer().await.is_none() {
-            tokio::time::sleep(Duration::from_secs(5)).await;
+    tracing::info!(version = %t.tag, "this build is on trial for {} minutes", TRIAL.as_secs() / 60);
+    // The whole trial, even once linked: a crash meanwhile restarts the node, and `at_start` counts those.
+    let end = tokio::time::Instant::now() + TRIAL;
+    let mut linked = false;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut broken = std::collections::BTreeSet::new();
+    loop {
+        linked = linked || (node.link.welcomed().await.is_some() && node.link.peer().await.is_some());
+        broken.clear();
+        for p in &node.plugins {
+            match p.status().await.state {
+                crate::plugins::State::Running { .. } => {
+                    seen.insert(p.name().to_string());
+                }
+                crate::plugins::State::Broken { .. } => {
+                    broken.insert(p.name().to_string());
+                }
+                _ => {}
+            }
         }
-    };
-    let healthy = if node.has_control {
-        tokio::time::timeout(TRIAL, linked).await.is_ok()
+        if tokio::time::Instant::now() >= end {
+            break;
+        }
+        tokio::time::sleep(LOOK_EVERY.min(end - tokio::time::Instant::now())).await;
+    }
+    let minutes = TRIAL.as_secs() / 60;
+    let failed = failed_plugins(&t.plugins, &seen, &broken);
+    let why = if node.has_control && !linked {
+        Some(format!("it didn't link to the control plane within {minutes} minutes"))
     } else {
-        // Still running after the trial: a crash would have restarted it, and `at_start` counts those.
-        tokio::time::sleep(TRIAL).await;
-        true
+        (!failed.is_empty()).then(|| {
+            format!("plugins that ran before it didn't run on it within {minutes} minutes: {}", failed.join(", "))
+        })
     };
-    if healthy {
+    let Some(why) = why else {
         let _ = std::fs::remove_file(trial_path(&lib));
         tracing::info!(version = %t.tag, "the new build is healthy");
         return;
-    }
-    let why = format!("it didn't link to the control plane within {} minutes", TRIAL.as_secs() / 60);
+    };
     match roll_back(&lib, &node.home.join(".local/bin"), &t, &why) {
         Ok(()) => {
             tracing::error!(version = %t.tag, previous = %t.previous, "rolled back an update: {why}");
@@ -259,6 +295,22 @@ mod tests {
     }
 
     #[test]
+    fn only_plugins_that_ran_before_the_update_must_run_after_it() {
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>();
+        let before = vec!["herdr".to_string(), "pages".to_string()];
+        // Both seen running; one that wasn't running before (mail) never seen: healthy.
+        assert!(failed_plugins(&before, &set(&["herdr", "pages"]), &set(&["mail"])).is_empty());
+        // Ran, then crashed once and is restarting at the end: still healthy.
+        assert!(failed_plugins(&before, &set(&["herdr", "pages"]), &set(&[])).is_empty());
+        // Never seen running on the new build, or gone from the config.
+        assert_eq!(failed_plugins(&before, &set(&["herdr"]), &set(&[])), vec!["pages"]);
+        // Ran, but broken (won't be restarted) at the end.
+        assert_eq!(failed_plugins(&before, &set(&["herdr", "pages"]), &set(&["pages"])), vec!["pages"]);
+        // A trial written before plugins were recorded checks none.
+        assert!(failed_plugins(&[], &set(&[]), &set(&["herdr"])).is_empty());
+    }
+
+    #[test]
     fn a_build_that_keeps_crashing_is_rolled_back_and_held() {
         let home = tempfile::tempdir().unwrap();
         let (lib, bin) = (home.path().join("lib"), home.path().join("bin"));
@@ -266,7 +318,7 @@ mod tests {
         crate::update::activate(&lib, &old, "main-aaaaaaaaaaaa", &bin).unwrap();
         let new = release(&lib, "main-bbbbbbbbbbbb");
         crate::update::activate(&lib, &new, "main-bbbbbbbbbbbb", &bin).unwrap();
-        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa").unwrap();
+        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa", vec![]).unwrap();
         for _ in 0..MAX_STARTS {
             assert!(!at_start(&lib, &bin));
         }
@@ -298,7 +350,7 @@ mod tests {
         let new = release(&lib, "main-bbbbbbbbbbbb");
         build(&new, "main-bbbbbbbbbbbb", 41);
         crate::update::activate(&lib, &new, "main-bbbbbbbbbbbb", &bin).unwrap();
-        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa").unwrap();
+        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa", vec![]).unwrap();
         for _ in 0..=MAX_STARTS {
             assert!(!at_start(&lib, &bin));
         }
@@ -306,7 +358,7 @@ mod tests {
         assert!(is_held(&lib, "main-bbbbbbbbbbbb") && read(&lib).is_none());
         // The same newest migration on both: back it goes.
         build(&lib.join("versions/main-bbbbbbbbbbbb"), "main-bbbbbbbbbbbb", 40);
-        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa").unwrap();
+        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa", vec![]).unwrap();
         for _ in 0..MAX_STARTS {
             assert!(!at_start(&lib, &bin));
         }
@@ -320,7 +372,7 @@ mod tests {
         let lib = home.path().join("lib");
         std::fs::create_dir_all(&lib).unwrap();
         std::fs::write(lib.join("VERSION"), "main-bbbbbbbbbbbb\n").unwrap();
-        begin(&lib, "main-bbbbbbbbbbbb", "v0.1.0").unwrap();
+        begin(&lib, "main-bbbbbbbbbbbb", "v0.1.0", vec![]).unwrap();
         let t = read(&lib).unwrap();
         assert!(roll_back(&lib, &home.path().join("bin"), &t, "x").is_err());
         assert!(is_held(&lib, "main-bbbbbbbbbbbb") && read(&lib).is_none());
@@ -354,7 +406,7 @@ mod tests {
         let lib = home.path().join("lib");
         std::fs::create_dir_all(&lib).unwrap();
         std::fs::write(lib.join("VERSION"), "v0.9.0\n").unwrap();
-        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa").unwrap();
+        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa", vec![]).unwrap();
         assert!(!at_start(&lib, &home.path().join("bin")) && read(&lib).is_none());
     }
 }

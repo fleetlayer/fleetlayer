@@ -171,12 +171,22 @@ fn set_problem(p: Option<String>) {
 /// Why an update a stopped node left half done couldn't be finished, until the node restarts.
 static RECOVER_PROBLEM: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
+/// Why the main channel has been waiting on the control plane for over a day (sc-10229), from the last round.
+static HELD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Since when the control plane hasn't named its build, while it hasn't.
+static PLANE_MISSING_SINCE: std::sync::Mutex<Option<i64>> = std::sync::Mutex::new(None);
+
+/// How long the main channel waits on the control plane before the node says so.
+const HOLD_AFTER_SECS: i64 = 24 * 3600;
+
 /// Why updates are being refused or the install needs repair, for the heartbeat and the node's status.
 pub fn problem() -> Option<String> {
     let recover = RECOVER_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let update = PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let rolled = crate::update_trial::problem(&lib_dir(&crate::config::home()), jiff::Timestamp::now().as_second());
-    let all: Vec<String> = [recover, update, rolled].into_iter().flatten().collect();
+    let held = HELD.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let all: Vec<String> = [recover, update, rolled, held].into_iter().flatten().collect();
     (!all.is_empty()).then(|| all.join("; "))
 }
 
@@ -224,8 +234,11 @@ fn signer(tag: &str) -> String {
 /// What else the certificate must say about the run that signed (sc-10227): the repository, the event that started it
 /// and the ref it ran on, as cosign's `--certificate-github-workflow-*` flags check them.
 fn signer_run(tag: &str) -> [(&'static str, String); 3] {
-    let (trigger, git_ref) =
-        if is_main_tag(tag) { ("workflow_run", "refs/heads/main".to_string()) } else { ("push", format!("refs/tags/{tag}")) };
+    let (trigger, git_ref) = if is_main_tag(tag) {
+        ("workflow_run", "refs/heads/main".to_string())
+    } else {
+        ("push", format!("refs/tags/{tag}"))
+    };
     [
         ("--certificate-github-workflow-repository", REPO.to_string()),
         ("--certificate-github-workflow-trigger", trigger.to_string()),
@@ -456,8 +469,14 @@ pub async fn run(node: Arc<Node>, cfg: UpdateConfig) {
                     Ok(()) => {
                         set_problem(None);
                         // On trial from its first start: rolled back unless it links within ten minutes.
+                        let mut running = vec![];
+                        for p in &node.plugins {
+                            if matches!(p.status().await.state, crate::plugins::State::Running { .. }) {
+                                running.push(p.name().to_string());
+                            }
+                        }
                         if let Some(p) = previous.filter(|p| !p.is_empty() && *p != release.tag_name)
-                            && let Err(e) = crate::update_trial::begin(&lib, &release.tag_name, &p)
+                            && let Err(e) = crate::update_trial::begin(&lib, &release.tag_name, &p, running)
                         {
                             tracing::warn!("putting the new build on trial (it won't be rolled back if it fails): {e}");
                         }
@@ -562,29 +581,30 @@ async fn fetch_build(client: &reqwest::Client, r: &Release) -> anyhow::Result<Bu
 }
 
 /// Whether commit `build` is the plane's commit or one before it on main (GitHub's compare: the plane at or ahead).
-async fn at_or_before(client: &reqwest::Client, build: &str, plane: &str) -> anyhow::Result<bool> {
-    let v: serde_json::Value = client
-        .get(format!("https://api.github.com/repos/{REPO}/compare/{build}...{plane}"))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    Ok(matches!(v["status"].as_str(), Some("ahead" | "identical")))
+/// None when GitHub can't compare them: neither, and no sign the plane is behind.
+async fn at_or_before(client: &reqwest::Client, build: &str, plane: &str) -> anyhow::Result<Option<bool>> {
+    let v = compare(client, build, plane).await?;
+    Ok(v.map(|v| matches!(v["status"].as_str(), Some("ahead" | "identical"))))
+}
+
+/// GitHub's compare of `base...head` on main's repository. None when GitHub can't compare them (404 or 422: a commit
+/// it doesn't know, or one with no history in common): that pair is skipped, so one odd build can't end every round
+/// (sc-10229). Anything else (a rate limit, the network) ends the round.
+async fn compare(client: &reqwest::Client, base: &str, head: &str) -> anyhow::Result<Option<serde_json::Value>> {
+    let r = client.get(format!("https://api.github.com/repos/{REPO}/compare/{base}...{head}")).send().await?;
+    if matches!(r.status().as_u16(), 404 | 422) {
+        tracing::warn!("GitHub can't compare {base} with {head} ({}): skipping it", r.status());
+        return Ok(None);
+    }
+    Ok(Some(r.error_for_status()?.json().await?))
 }
 
 /// Whether `b`'s height is what main says: as many commits after `own`'s as GitHub counts from `own.commit` to
 /// `b.commit` (sc-10227). A build.json with a made-up height, signed or not, would otherwise rank above every real build
 /// and stop a node updating for good.
 async fn height_holds(client: &reqwest::Client, own: &Build, b: &Build) -> anyhow::Result<bool> {
-    let v: serde_json::Value = client
-        .get(format!("https://api.github.com/repos/{REPO}/compare/{}...{}", own.commit, b.commit))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    Ok(height_matches(&v, own, b))
+    let v = compare(client, &own.commit, &b.commit).await?;
+    Ok(v.is_some_and(|v| height_matches(&v, own, b)))
 }
 
 fn height_matches(compare: &serde_json::Value, own: &Build, b: &Build) -> bool {
@@ -612,10 +632,14 @@ async fn check_main(
     plane: Option<&str>,
 ) -> anyhow::Result<Option<(Release, Build)>> {
     let plane = plane.filter(|c| commit_ok(c));
+    let now = jiff::Timestamp::now();
     if has_control && plane.is_none() {
         tracing::info!("the control plane hasn't named its build: the main channel waits for it");
+        let since = *PLANE_MISSING_SINCE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(now.as_second());
+        set_held(hold_problem(Some(since), None, now.as_second()));
         return Ok(None);
     }
+    *PLANE_MISSING_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let list: Vec<Release> = client
         .get(format!("https://api.github.com/repos/{REPO}/releases?per_page=60"))
         .send()
@@ -625,7 +649,7 @@ async fn check_main(
         .await?;
     let lib = lib_dir(home);
     let mut builds = vec![];
-    for r in ripe(&list, &lib, min_age, jiff::Timestamp::now()).into_iter().take(READ_BUILDS) {
+    for r in ripe(&list, &lib, min_age, now).into_iter().take(READ_BUILDS) {
         match fetch_build(client, r).await {
             Ok(b) => builds.push((b, r)),
             Err(e) => tracing::warn!("skipping a main build: {e}"),
@@ -644,6 +668,8 @@ async fn check_main(
         },
     };
     let mut compared = 0;
+    // The oldest newer build passed over because the plane isn't on it yet, by when it was published.
+    let mut behind: Option<(String, i64)> = None;
     for (b, r) in builds {
         if !newer_build(&b, own.as_ref()) {
             break;
@@ -653,8 +679,19 @@ async fn check_main(
                 break;
             }
             compared += 1;
-            if !at_or_before(client, &b.commit, p).await? {
-                continue;
+            match at_or_before(client, &b.commit, p).await? {
+                Some(true) => {}
+                // A build GitHub can't compare with the plane's commit: skipped, and no plane update would fix it.
+                None => continue,
+                Some(false) => {
+                    let at = r.published_at.as_deref().and_then(|t| t.parse::<jiff::Timestamp>().ok());
+                    if let Some(at) = at.map(|t| t.as_second())
+                        && behind.as_ref().is_none_or(|(_, t)| at < *t)
+                    {
+                        behind = Some((b.tag.clone(), at));
+                    }
+                    continue;
+                }
             }
         }
         if let Some(o) = own.as_ref().filter(|o| commit_ok(&o.commit)) {
@@ -663,13 +700,44 @@ async fn check_main(
             }
             compared += 1;
             if !height_holds(client, o, &b).await? {
-                tracing::warn!("skipping {}: its height ({}) isn't main's count from this node's build", b.tag, b.height);
+                tracing::warn!(
+                    "skipping {}: its height ({}) isn't main's count from this node's build",
+                    b.tag,
+                    b.height
+                );
                 continue;
             }
         }
+        set_held(None);
         return Ok(Some((r.clone(), b)));
     }
+    set_held(hold_problem(None, behind.as_ref().map(|(t, at)| (t.as_str(), *at)), now.as_second()));
     Ok(None)
+}
+
+fn set_held(p: Option<String>) {
+    *HELD.lock().unwrap_or_else(|e| e.into_inner()) = p;
+}
+
+/// What to say when the main channel has waited on the control plane for over a day: it hasn't named its build since
+/// `missing_since`, or a build it isn't on yet (`behind`: its tag and when it was published) has been out that long.
+/// The plane goes first by design, so a plane that's stuck, or kept back on purpose, holds every node back with it,
+/// security fixes included: the heartbeat says so.
+fn hold_problem(missing_since: Option<i64>, behind: Option<(&str, i64)>, now: i64) -> Option<String> {
+    let days = |since: i64| (now - since) as f64 / 86400.0;
+    if let Some(since) = missing_since.filter(|s| now - s >= HOLD_AFTER_SECS) {
+        return Some(format!(
+            "the control plane hasn't named its build for {:.1} days, and the main channel updates nodes only after \
+             their plane: update the plane",
+            days(since)
+        ));
+    }
+    let (tag, at) = behind.filter(|(_, at)| now - at >= HOLD_AFTER_SECS)?;
+    Some(format!(
+        "{tag} has been out {:.1} days and the control plane isn't on it yet, and the main channel updates nodes only \
+         after their plane: update the plane",
+        days(at)
+    ))
 }
 
 /// Why `install` stopped: the signature check (reported as a problem) or anything else (logged).
@@ -1158,6 +1226,23 @@ mod tests {
         let run = signer_run("main-0123456789ab");
         assert_eq!(run[1].1, "workflow_run");
         assert_eq!(run[2].1, "refs/heads/main");
+    }
+
+    #[test]
+    fn a_plane_holding_the_main_channel_back_for_a_day_is_said() {
+        let now = 1_000_000_000;
+        let day = 86_400;
+        // Under a day: the plane goes first by design, nothing to say.
+        assert_eq!(hold_problem(Some(now - day + 60), None, now), None);
+        assert_eq!(hold_problem(None, Some(("main-0123456789ab", now - 3600)), now), None);
+        assert_eq!(hold_problem(None, None, now), None);
+        // A plane that hasn't named its build for a day.
+        let p = hold_problem(Some(now - 2 * day), None, now).unwrap();
+        assert!(p.contains("hasn't named its build for 2.0 days"), "{p}");
+        assert!(p.contains("update the plane"), "{p}");
+        // A plane behind a build that's been out a day and a half.
+        let p = hold_problem(None, Some(("main-0123456789ab", now - day - day / 2)), now).unwrap();
+        assert!(p.starts_with("main-0123456789ab has been out 1.5 days"), "{p}");
     }
 
     #[test]
