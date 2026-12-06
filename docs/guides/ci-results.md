@@ -230,6 +230,17 @@ it's usually a newer push taking over:
 fleetlayer-control fallback ci planning@laptop
 ```
 
+When several projects share a channel, give each organisation or repository its own home, so its failures reach the
+session that owns it rather than the fleet's general one. The closest pattern wins (the subject itself, then its
+whole repository, then the longest prefix), before the channel's own fallback, and the delivery says it came as that
+fallback:
+
+```sh
+fleetlayer-control fallback ci visualci@agents --subject 'your-org/*'     # every repository of the organisation
+fleetlayer-control fallback ci docs@agents --subject your-org/docs        # one repository, ahead of the prefix
+fleetlayer-control fallback ci --subject 'your-org/*' --none              # remove it
+```
+
 A repository with a session of its own (one that answers its issues, or owns its releases) needs no setting: that
 session subscribes to the whole repository, with `--start` if it should come back for an event while it isn't running
 (`fleetlayer subscribe ci --subject your-org/your-repo --start --cwd <its folder>`), and hears everything there,

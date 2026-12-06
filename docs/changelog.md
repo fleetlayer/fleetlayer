@@ -61,6 +61,12 @@ Most releases need only the installer or a node's own update. These need more, o
 - **A passkey made during a hold is never the agent's** (sc-10206). When a person takes over a browser from their
   phone, the bridge removes every virtual authenticator the agent added beforehand (`WebAuthn.disable` in every tab and every other site's frame in it)
   before anything is shown, and ends the hold if the browser won't; the agent can't add one back until the hold ends.
+- **A fallback for some of a channel's subjects** (sc-10217). `fleetlayer-control fallback ci visualci@agents --subject
+  'your-org/*'` sends the events nobody subscribes to on those subjects (a subject, a whole repository, or a prefix)
+  to the session that owns them, ahead of the channel's own fallback and the fleet's trouble fallback, so one
+  project's failed CI no longer lands with another project's coordinator. The closest pattern wins, and the delivery
+  says it came as that fallback. Migration 0114 ([Events](events.md#events-nobody-hears),
+  [CI results](guides/ci-results.md)).
 - **A link opens the phone app on a fleet (sc-10202).** `ai.fleetlayer.mobile:/connect?fleet=<address>` fills the
   fleet's address in on the first screen (or "Add a fleet"), and shows a fleet the phone is already signed in to.
   Only https addresses; it never signs in by itself.

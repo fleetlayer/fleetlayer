@@ -2,8 +2,8 @@
 
 Things that happen in the fleet arrive at the control plane as **events**, each on a **channel**: a CI result on `ci`,
 an alert on `alerts`, a Matrix room's message on its room's channel, a refusal on `access`. Every event is stored,
-then delivered to the sessions subscribed to its channel (or to one subject on it), or to the channel's fallback
-session when nobody subscribes (for GitHub's and CircleCI's webhooks, only CI that failed on a default branch: the
+then delivered to the sessions subscribed to its channel (or to one subject on it), or to a fallback session when
+nobody subscribes (the fallback for its subjects, such as `your-org/*`, or else the channel's) (for GitHub's and CircleCI's webhooks, only CI that failed on a default branch: the
 rest is kept and goes nowhere). Trouble nobody subscribes to, on a channel without a fallback, goes to the fleet's
 trouble fallback ([Events nobody hears](#events-nobody-hears)).
 
@@ -101,7 +101,9 @@ Without `trouble_fallback`, `fleetlayer-control fallback --trouble lead@laptop` 
   body (`info` marks it as no trouble), and, from webhooks, an Alertmanager alert that's firing (unless its `severity`
   label is `info` or `none`), a Sentry issue alert, and CI that failed on a default branch. The leases plugin marks a
   tripped `lease.queue` as a warning; publish your own alerts with a `severity` and they're covered too.
-- **Where it goes:** to the channel's own fallback when it has one (everything nobody subscribes to goes there, as
+- **Where it goes:** to the fallback for the event's subject when the channel has one (`fleetlayer-control fallback
+  <channel> <tab>@<node> --subject <pattern>`: a subject, a whole repository or a prefix like `your-org/*`; the
+  closest wins, and its delivery says it came as that fallback), otherwise to the channel's own fallback when it has one (everything nobody subscribes to goes there, as
   before), otherwise to the fleet's trouble fallback. Its all-clear follows it there: the next event of the same kind
   on that channel and subject that isn't trouble (a cleared `lease.queue`, a resolved alert), so whoever was told can
   stop worrying. A green CI run isn't delivered to a fallback, so failed CI has no all-clear. The trouble fallback's

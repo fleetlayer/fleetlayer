@@ -280,6 +280,10 @@ enum Command {
         /// without a fallback of its own.
         #[arg(long)]
         trouble: bool,
+        /// Only for the subjects this matches on the channel: a subject, a whole repository (`owner/repo`) or a
+        /// prefix (`visualcihq/*`). It comes before the channel's own fallback and the trouble fallback.
+        #[arg(long)]
+        subject: Option<String>,
         #[arg(long)]
         none: bool,
     },
@@ -2709,7 +2713,17 @@ async fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::Fallback { channel, target, trouble, none } => {
+        Command::Fallback { channel, target, trouble, subject: Some(pattern), none } => {
+            anyhow::ensure!(!trouble, "--subject is for one channel's subjects, not --trouble");
+            let Some(channel) = channel else { anyhow::bail!("give the channel the subjects are on") };
+            anyhow::ensure!(channel != unheard::TROUBLE_FALLBACK, "* isn't a channel");
+            anyhow::ensure!(none != target.is_some(), "give a target or --none");
+            if let Some(t) = &target {
+                anyhow::ensure!(route::split_target(t).is_some(), "{t} isn't <tab>@<node>");
+            }
+            unheard::set_subject_fallback(&db, t, &channel, &pattern, target.as_deref()).await
+        }
+        Command::Fallback { channel, target, trouble, subject: None, none } => {
             if let (true, Some(set)) = (trouble, &settings.trouble_fallback) {
                 anyhow::bail!("control.yaml sets trouble_fallback: {set}; change it there");
             }

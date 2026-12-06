@@ -58,6 +58,8 @@ pub fn counts(e: &Event) -> bool {
 pub enum Fallback {
     /// The channel's own fallback.
     Channel(String),
+    /// A channel's fallback for the subjects a pattern matches (`visualcihq/*`), set by the fleet's admins.
+    Subject { target: String, pattern: String },
     /// The fleet's trouble fallback, for trouble (or its all-clear: `clears`).
     Trouble { target: String, clears: bool },
 }
@@ -65,16 +67,24 @@ pub enum Fallback {
 impl Fallback {
     pub fn target(&self) -> &str {
         match self {
-            Fallback::Channel(t) | Fallback::Trouble { target: t, .. } => t,
+            Fallback::Channel(t) | Fallback::Subject { target: t, .. } | Fallback::Trouble { target: t, .. } => t,
         }
     }
 
-    /// The line after the event, in Fleetlayer's own words, for the fleet's trouble fallback only: a channel's own
-    /// fallback gets its events as it always has. Nothing the sender chose (the channel, the subject) is in it, since
-    /// it reads as Fleetlayer's: the event above names both, framed or on its header line.
+    /// The line after the event, in Fleetlayer's own words, for the trouble fallback and a subject's fallback: a
+    /// channel's own fallback gets its events as it always has. Nothing the sender chose (the channel, the subject) is
+    /// in it, since it reads as Fleetlayer's: the event above names both, framed or on its header line. A subject
+    /// fallback's pattern is the fleet's admins' own.
     pub fn line(&self) -> Option<String> {
         let why = match self {
             Fallback::Channel(_) => return None,
+            Fallback::Subject { pattern, .. } => {
+                return Some(format!(
+                    "Nobody subscribes to this event's subject on its channel: it came to you as the fallback for the \
+                     subjects matching `{pattern}` there. Subscribe to them yourself (`fleetlayer subscribe <channel> \
+                     --subject <subject>`, both named above) to hear the rest of their events too."
+                ));
+            }
             Fallback::Trouble { clears: false, .. } => {
                 "it signals trouble, so it came to you as the fleet's fallback for trouble nobody hears"
             }
@@ -277,6 +287,60 @@ fn pick(tenant: &str, configured: Option<String>, row: Option<String>) -> anyhow
         Some(c) if tenant == db::DEFAULT_TENANT => Some(c),
         _ => row,
     })
+}
+
+/// Sets (or, with no target, removes) the fallback for the subjects `pattern` matches on `channel` (sc-10217).
+pub async fn set_subject_fallback(
+    db: &Db,
+    tenant: &str,
+    channel: &str,
+    pattern: &str,
+    target: Option<&str>,
+) -> anyhow::Result<()> {
+    let q = match target {
+        Some(_) => {
+            "INSERT INTO subject_fallbacks (tenant, channel, pattern, target) VALUES (?, ?, ?, ?)
+             ON CONFLICT (tenant, channel, pattern) DO UPDATE SET target = excluded.target"
+        }
+        None => "DELETE FROM subject_fallbacks WHERE tenant = ? AND channel = ? AND pattern = ? AND ? IS NULL",
+    };
+    sqlx::query(q).bind(tenant).bind(channel).bind(pattern).bind(target).execute(db).await?;
+    Ok(())
+}
+
+/// The fallbacks for subjects on `channel`, as `(pattern, target)`, by pattern.
+pub async fn subject_fallbacks(db: &Db, tenant: &str, channel: &str) -> anyhow::Result<Vec<(String, String)>> {
+    Ok(sqlx::query_as("SELECT pattern, target FROM subject_fallbacks WHERE tenant = ? AND channel = ? ORDER BY pattern")
+        .bind(tenant)
+        .bind(channel)
+        .fetch_all(db)
+        .await?)
+}
+
+/// The fallback for `subject` on `channel`, as `(pattern, target)`: the pattern that names it most closely (the
+/// subject itself, then its whole repository, then the longest prefix), as subscriptions match subjects.
+pub async fn subject_fallback(
+    db: &Db,
+    tenant: &str,
+    channel: &str,
+    subject: &str,
+) -> anyhow::Result<Option<(String, String)>> {
+    let rank = |pattern: &str| -> Option<usize> {
+        if pattern == subject {
+            Some(usize::MAX)
+        } else if db::repo_of(subject) == Some(pattern) {
+            Some(usize::MAX - 1)
+        } else {
+            let prefix = pattern.strip_suffix('*').filter(|p| p.ends_with('/'))?;
+            subject.starts_with(prefix).then_some(prefix.len())
+        }
+    };
+    Ok(subject_fallbacks(db, tenant, channel)
+        .await?
+        .into_iter()
+        .filter_map(|(p, t)| Some((rank(&p)?, p, t)))
+        .max_by_key(|(r, ..)| *r)
+        .map(|(_, p, t)| (p, t)))
 }
 
 #[cfg(test)]

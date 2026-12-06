@@ -135,9 +135,19 @@ pub async fn publish_matching(
             crate::unheard::TROUBLE_FALLBACK => None,
             c => db::fallback(&app.db, tenant, c).await.map_err(RpcError::internal)?,
         };
+        // A subject's own fallback comes first: a repository's failures reach the session that owns it (sc-10217).
+        let subject = match e.subject.as_deref() {
+            Some(s) => crate::unheard::subject_fallback(&app.db, tenant, &e.channel, s).await.map_err(RpcError::internal)?,
+            None => None,
+        };
         let counts = crate::unheard::counts(&e);
         let is_trouble = counts && crate::unheard::trouble(&e);
+        let subject = match subject {
+            Some((pattern, target)) if readable(&target).await => Some(Fallback::Subject { target, pattern }),
+            _ => None,
+        };
         fallback = match channel {
+            _ if subject.is_some() => subject,
             Some(f) if readable(&f).await => Some(Fallback::Channel(f)),
             // Sessions' statuses, the busiest events, never get this far: they're neither trouble nor unheard.
             _ if counts => match crate::unheard::trouble_fallback(&app.db, tenant).await.map_err(RpcError::internal)? {
@@ -185,7 +195,8 @@ pub async fn publish_matching(
     );
     let subscribed = futures::future::join_all(targets.into_iter().map(|target| {
         let (e, subjects) = (&e, &subjects);
-        // Only the trouble fallback's delivery carries a line (and so is queued, like a fired watch's).
+        // Only the trouble fallback's and a subject fallback's deliveries carry a line (and so are queued, like a fired
+        // watch's).
         let line = fallback_line.as_ref().filter(|(f, _)| *f == target).map(|(_, l)| l.as_str());
         async move {
             let mut r = deliver_event_with(app, tenant, id, e, source, target, line).await;

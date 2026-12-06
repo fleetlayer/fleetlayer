@@ -2030,6 +2030,44 @@ mod tests {
             assert!(taken(&inbox).await.is_empty(), "another branch's failure nobody waited for goes nowhere");
         }
 
+        /// sc-10217: a repository's failure nobody subscribes to goes to the fallback for its subjects (the session
+        /// that owns the repository), before the channel's own, saying why; the closest pattern wins.
+        #[tokio::test]
+        async fn a_subject_fallback_takes_failures_on_its_subjects_before_the_channel_fallback() {
+            let (app, inbox, ep) = fleet().await;
+            crate::unheard::set_subject_fallback(&app.db, "default", "ci", "fleetlayer/*", Some("owner@laptop")).await.unwrap();
+            crate::unheard::set_subject_fallback(&app.db, "default", "ci", "other/*", Some("stranger@laptop")).await.unwrap();
+            let mut failed = run("CI", 1, "completed", Some("failure"));
+            failed["repository"]["default_branch"] = json!("main");
+            hook(&app, &ep, "d1", failed.clone()).await;
+            let got = taken(&inbox).await;
+            assert_eq!(got.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["owner"], "{got:?}");
+            assert!(got[0].1.contains("the fallback for the subjects matching `fleetlayer/*`"), "{}", got[0].1);
+
+            // The repository itself is a closer pattern than its owner's prefix.
+            crate::unheard::set_subject_fallback(&app.db, "default", "ci", "fleetlayer/fleetlayer", Some("repo@laptop")).await.unwrap();
+            failed["workflow_run"]["id"] = json!(2);
+            hook(&app, &ep, "d2", failed.clone()).await;
+            assert_eq!(taken(&inbox).await[0].0, "repo");
+
+            // A green run still reaches no fallback.
+            let mut green = failed.clone();
+            green["workflow_run"]["id"] = json!(3);
+            green["workflow_run"]["conclusion"] = json!("success");
+            hook(&app, &ep, "d3", green).await;
+            assert!(taken(&inbox).await.is_empty());
+
+            // Without them, the channel's own fallback takes it again.
+            for p in ["fleetlayer/fleetlayer", "fleetlayer/*"] {
+                crate::unheard::set_subject_fallback(&app.db, "default", "ci", p, None).await.unwrap();
+            }
+            failed["workflow_run"]["id"] = json!(4);
+            hook(&app, &ep, "d4", failed).await;
+            let got = taken(&inbox).await;
+            assert_eq!(got[0].0, "fallback");
+            assert!(!got[0].1.contains("Nobody subscribes"), "a channel's fallback gets no line: {}", got[0].1);
+        }
+
         #[tokio::test]
         async fn a_subscription_after_the_results_gets_them_at_once() {
             let (app, inbox, ep) = fleet().await;
