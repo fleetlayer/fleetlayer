@@ -25,6 +25,7 @@ fun androidPhone(context: Context): Phone {
     } catch (_: PackageManager.NameNotFoundException) {
         "$name@?+?"
     }
+    val secrets = SealedTokens(files, keystoreSealer(), file = "secrets.sealed")
     return Phone(
         files = files,
         cache = Folder(context.cacheDir.path),
@@ -33,11 +34,24 @@ fun androidPhone(context: Context): Phone {
         release = release,
         debug = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0,
         tokens = SealedTokens(files, keystoreSealer()),
-        secrets = SealedTokens(files, keystoreSealer(), file = "secrets.sealed"),
+        secrets = secrets,
         approverKeys = KeystoreKeys(context),
+        // The seed of this device's sealing key, kept with the other secrets the Keystore seals.
+        sealingKey = AgePqSealingKey(
+            load = { secrets.token(SEALING_KEY)?.let(::unhex) },
+            keep = { seed ->
+                secrets.set(seed.joinToString("") { b -> (b.toInt() and 0xff).toString(16).padStart(2, '0') }, SEALING_KEY)
+                secrets.token(SEALING_KEY) != null
+            },
+        ),
         sheet = CustomTabSheet(),
         lock = PhoneLock(context),
         handoff = files.folder("share"),
         suggestions = ShortcutSuggestions(context),
     )
 }
+
+private const val SEALING_KEY = "sealing-key"
+
+private fun unhex(s: String): ByteArray? =
+    if (s.length % 2 != 0) null else runCatching { ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() } }.getOrNull()

@@ -50,7 +50,16 @@ address the control plane moves it to. When the plane is replaced (a new root), 
 root (`--repin`): the node follows that re-pin and starts its record (`plane-root-seen.json`) again. A chain that
 fails its checks (a rolled-back or forked chain, another root) is a warning in the node's log. A node with a fresh state folder
 trusts the chain the plane serves from the pin onwards, so keep the pin current (`plane root show` again after an
-admin is removed). The phone and Mac apps don't open sealed summaries yet: they show "Sealed" (sc-9683).
+admin is removed).
+
+**Reading them on a phone.** On a phone that holds one of the plane root's admin keys, the plane root settings have
+**Read sealed summaries here**: it makes the phone's own sealing key (kept on the phone, never synced), signs its
+binding with the admin key (asking for your face or fingerprint) and sends it to the plane. From then on the nodes on
+the admins' machines seal each new summary to the phone too, and the phone shows its sentence. The phone believes a
+summary only when it's sealed to it, it's for the node and session it's shown under, and that node's signing key
+signed it, the key the fleet lists for the node and that the phone pinned the first time it opened one from it (a
+changed key isn't believed). Summaries it can't open show no line. Android has it now; the iPhone app follows, and
+the Mac app and a member's own devices come later (sc-10321).
 
 **Once on, it stays on.** The first time a node hears that summaries are sealed, it records when
 (`~/.local/state/fleetlayer/sealed-summaries`) and seals from then on, whatever the control plane says later. While

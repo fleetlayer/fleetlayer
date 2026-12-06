@@ -145,6 +145,8 @@ data class Session(
     val prompt: BlockedPrompt? = null,
     /** The latest summary line, when the fleet makes them. */
     val summary: String? = null,
+    /** The latest summary's sealed envelope, when the fleet seals them (docs/envelopes.md): opened on this device if it's a reader. */
+    val sealedSummary: JsonElement? = null,
     val mark: SessionMark = SessionMark(),
     /** What's typed ahead in it and not yet taken in, oldest first; null when its harness doesn't say. */
     val queued: List<QueuedMessage>? = null,
@@ -286,18 +288,20 @@ data class Session(
             val usageTier = lenient { c.optional("usageTier") { it.asInt() } }
             val pausedForUsage = lenient { c.optional("pausedForUsage") { UsagePause.fromJson(it) } }
             val sharedBy = lenient { c.optional("sharedBy") { it.asString() } }?.takeIf { it.isNotEmpty() }
-            // A summary is a line of text, or an object holding one.
+            // A summary is a line of text, or an object holding one (the control plane's: `sentence`). A sealed one says
+            // only "Sealed" outside its envelope: no line until this device opens it.
             val summaryValue = c["summary"]
+            val sealedSummary = (summaryValue as? JsonObject)?.get("sealed")?.takeIf { it is JsonObject }
             val summary = lenient { c.optional("summary") { it.asString() } }
-                ?: (summaryValue as? JsonObject)?.let { s ->
-                    listOf("text", "line", "summary").firstNotNullOfOrNull { key -> lenient { s.required(key) { it.asString() } } }
+                ?: (summaryValue as? JsonObject)?.takeIf { sealedSummary == null }?.let { s ->
+                    listOf("text", "line", "summary", "sentence").firstNotNullOfOrNull { key -> lenient { s.required(key) { it.asString() } } }
                 }
             val ended = c["ended"].let { it != null && it !is JsonNull }
             val reconnecting = lenient { c.optional("reconnecting") { it.asBoolean() } }
             val m = c["meta"] as? JsonObject
                 ?: return Session(
                     node = node, sessionId = sessionId, title = title, cwd = cwd, running = !ended, summary = summary,
-                    mark = mark, usageTier = usageTier, pausedForUsage = pausedForUsage, sharedBy = sharedBy, reconnecting = reconnecting,
+                    sealedSummary = sealedSummary, mark = mark, usageTier = usageTier, pausedForUsage = pausedForUsage, sharedBy = sharedBy, reconnecting = reconnecting,
                 )
             return Session(
                 node = node,
@@ -312,6 +316,7 @@ data class Session(
                 running = (m.optional("running") { it.asBoolean() } ?: true) && !ended,
                 prompt = lenient { m.optional("prompt") { BlockedPrompt.fromJson(it) } },
                 summary = summary,
+                sealedSummary = sealedSummary,
                 mark = mark,
                 queued = lenient { m.optional("queued") { q -> q.asList { QueuedMessage.fromJson(it) } } },
                 capabilities = lenient { m.optional("capabilities") { Capabilities.fromJson(it) } },
@@ -706,6 +711,8 @@ data class Node(
      * the control plane started, or older than contracts, which is taken as having none.
      */
     val linkCapabilities: List<String>? = null,
+    /** Its node's signing key (base64url Ed25519), which signs its sealed summaries. */
+    val signKey: String? = null,
 ) {
     val id: String get() = name
 
@@ -714,7 +721,7 @@ data class Node(
 
     fun toJson(): JsonElement = jsonObjectOf(
         "name" to name.json, "machine" to machine.json, "user" to user.json, "version" to version.json, "online" to online.json,
-        "shared" to shared.json,
+        "shared" to shared.json, "signKey" to signKey.json,
         "link" to linkCapabilities?.let { jsonObjectOf("capabilities" to JsonArray(it.map(::JsonPrimitive))) },
     )
 
@@ -728,6 +735,7 @@ data class Node(
                 version = o.optional("version") { it.asString() },
                 online = o.optional("online") { it.asBoolean() },
                 shared = lenient { o.optional("shared") { it.asBoolean() } },
+                signKey = lenient { o.optional("signKey") { it.asString() } },
                 linkCapabilities = lenient {
                     o.optional("link") { link -> link.asObject().optional("capabilities") { list -> list.asList { it.asString() } } }
                 },

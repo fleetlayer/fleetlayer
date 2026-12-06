@@ -112,6 +112,9 @@ fun launch(
         push = phone.push,
         sharedSent = phone.handoff?.folder(SHARED_SENT),
         planeRootsFor = planeRoots(phone.approverKeys, preferences, phone.secrets),
+        sealingKey = phone.sealingKey,
+        summaryCrypto = platformPlaneRootCrypto(),
+        senderPins = phone.secrets,
         keepHandoff = { change ->
             phone.handoff?.let { folder ->
                 val changed = Handoff.read(folder).change()

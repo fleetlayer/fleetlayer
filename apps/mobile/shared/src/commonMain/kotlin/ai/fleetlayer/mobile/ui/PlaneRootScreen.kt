@@ -38,6 +38,8 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
     var setupCode by remember { mutableStateOf("") }
     var recoveryCode by remember { mutableStateOf("") }
     var recovering by remember { mutableStateOf(false) }
+    val binding = remember(model.client) { model.sealingKeyBinding() }
+    var reading by remember { mutableStateOf(false) }
 
     fun run(work: suspend () -> Unit) {
         busy = true
@@ -104,6 +106,24 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
                         row { ValueRow(it, "This phone", if (s.admin) "Admin" else if (s.keyGone) "Key missing" else "Not an admin") }
                     }
                     if (s.admin) FormSection { row { PushRow(it, "Browsers") { push(Route.Browsers) } } }
+                    if (s.admin && binding != null) {
+                        FormSection(
+                            footer = if (reading) {
+                                "Your machines seal each new summary to this phone too."
+                            } else {
+                                "Your machines' summaries are sealed. This lets this phone open them, with $presenceCheck."
+                            },
+                        ) {
+                            row {
+                                ButtonRow(it, "Read sealed summaries here", enabled = !busy && !reading) {
+                                    run {
+                                        binding.bind()
+                                        reading = true
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (s.keyGone) {
                         FormSection {
                             row {

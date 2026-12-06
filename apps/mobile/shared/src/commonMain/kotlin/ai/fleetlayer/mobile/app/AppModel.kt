@@ -8,11 +8,11 @@ import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.Fleet
 import ai.fleetlayer.mobile.core.FleetView
 import ai.fleetlayer.mobile.core.IconChoice
+import ai.fleetlayer.mobile.core.PlaneRootCrypto
 import ai.fleetlayer.mobile.core.PushOpen
 import ai.fleetlayer.mobile.core.PushPlatform
 import ai.fleetlayer.mobile.core.PushRequests
-import ai.fleetlayer.mobile.core.forgetPush
-import ai.fleetlayer.mobile.core.refreshPush as refreshFleetPush
+import ai.fleetlayer.mobile.core.SealedSummaries
 import ai.fleetlayer.mobile.core.Session
 import ai.fleetlayer.mobile.core.SessionSection
 import ai.fleetlayer.mobile.core.StatusMark
@@ -21,7 +21,9 @@ import ai.fleetlayer.mobile.core.Transport
 import ai.fleetlayer.mobile.core.UsageTrend
 import ai.fleetlayer.mobile.core.ViewSettings
 import ai.fleetlayer.mobile.core.arrange
+import ai.fleetlayer.mobile.core.forgetPush
 import ai.fleetlayer.mobile.core.iconRule
+import ai.fleetlayer.mobile.core.refreshPush as refreshFleetPush
 import ai.fleetlayer.mobile.core.search
 import ai.fleetlayer.mobile.core.statusMark
 import androidx.compose.runtime.getValue
@@ -128,6 +130,11 @@ class AppModel(
     private val sharedSent: Folder? = null,
     /** A fleet's plane root, as this phone handles it: null where the phone can't hold an admin key (the demo). */
     private val planeRootsFor: (Client<*>, Account) -> PlaneRoots? = { _, _ -> null },
+    /** This device's sealing key and the crypto to check senders: sealed summaries open where both are given (sc-9683). */
+    private val sealingKey: SealingKey = NoSealingKey,
+    private val summaryCrypto: PlaneRootCrypto? = null,
+    /** Where each node's signing key is pinned the first time a sealed summary from it is opened. */
+    private val senderPins: TokenStore = MemoryTokens(),
 ) {
     /** Every fleet the phone is signed in to, and the one being shown. */
     var accounts: List<Account> by mutableStateOf(accounts)
@@ -423,6 +430,14 @@ class AppModel(
         return planeRootsFor(client, current ?: return null)
     }
 
+    /** Making this phone a reader of the shown fleet's sealed summaries; null where it has no sealing key or root. */
+    fun sealingKeyBinding(): SealingKeyBinding? {
+        if (sealingKey === NoSealingKey) return null
+        val client = client ?: return null
+        val roots = planeRoots() ?: return null
+        return SealingKeyBinding(client, roots, sealingKey) { kotlin.time.Clock.System.now().epochSeconds }
+    }
+
     private fun enter(account: Account) {
         val token = tokens.token(account.tokenName) ?: return
         current = account
@@ -576,12 +591,43 @@ class AppModel(
     fun user(of: Session): String? = fleet.nodes.firstOrNull { it.name == of.node }?.user
 
     /** The fleet as just heard. Nothing is set that hasn't changed: every screen that reads it would be drawn again. */
-    private fun take(next: Fleet) {
+    private fun take(received: Fleet) {
+        val next = opened(received)
         if (next == fleet) return
         fleet = next
         rearrange()
         handOff()
         chats?.settle(next.sessions)
+    }
+
+    /** The newest sealed summary opened for each fleet's sessions, so an older one served again isn't shown. */
+    private val newestSummaries = mutableMapOf<String, MutableMap<String, Pair<Long, String>>>()
+
+    /** The fleet with each sealed summary this device can open shown as its sentence; the rest show no line. */
+    private fun opened(f: Fleet): Fleet {
+        val crypto = summaryCrypto ?: return f
+        if (f.sessions.none { it.sealedSummary != null }) return f
+        val address = current?.address ?: return f
+        val keys = f.nodes.associate { it.name to it.signKey }
+        val opener = SealedSummaries(
+            recipient = sealingKey::recipient,
+            open = sealingKey::open,
+            signKey = { keys[it] },
+            pinned = { node, key ->
+                val name = "sender:$address:$node"
+                val held = senderPins.token(name)
+                if (held == null) senderPins.set(key, name)
+                (held ?: key) == key
+            },
+            crypto = crypto,
+            newest = newestSummaries.getOrPut(address) { mutableMapOf() },
+        )
+        return f.copy(
+            sessions = f.sessions.map { s ->
+                val line = s.sealedSummary?.let { opener.sentence(s.node, s.sessionId, it) }
+                if (line == null) s else s.copy(summary = line)
+            },
+        )
     }
 
     private fun rearrange() {

@@ -77,6 +77,26 @@ class ModelsTest {
         assertEquals(SessionMark(), other.mark)
     }
 
+    /** The control plane's summary is its `sentence`; a sealed one has no line, and keeps its envelope to open (sc-9683). */
+    @Test
+    fun aSealedSummaryKeepsItsEnvelopeAndNoLine() {
+        val fleet = readJson(
+            """
+            {"nodes": [{"name": "server", "signKey": "c2lnbg"}],
+             "sessions": [
+               {"node": "server", "sessionId": "a", "summary": {"sentence": "Fixed CI", "paragraph": ""}},
+               {"node": "server", "sessionId": "b", "summary": {"sentence": "Sealed", "sealed": {"v": 1}}}
+             ]}
+            """,
+            { Fleet.fromJson(it) },
+        )
+        assertEquals("c2lnbg", fleet.nodes[0].signKey)
+        assertEquals("Fixed CI", fleet.sessions[0].summary)
+        assertEquals(null, fleet.sessions[0].sealedSummary)
+        assertEquals(null, fleet.sessions[1].summary)
+        assertNotNull(fleet.sessions[1].sealedSummary)
+    }
+
     @Test
     fun timesWithAndWithoutFractions() {
         assertNotNull(parseTime("2026-11-29T01:02:03Z"))
