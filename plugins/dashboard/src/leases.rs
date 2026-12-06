@@ -73,10 +73,10 @@ fn kind_section(s: &Snapshot, c: &Ctx, r: &Reading) -> String {
         about.push(line);
     }
     if d["approval"].as_bool() == Some(true) {
-        about.push("Each one starts once a person approves it.".to_string());
+        about.push("Each one starts once a person approves it".to_string());
     }
     if !about.is_empty() {
-        let _ = write!(o, r#"<p class="lease-note">{}</p>"#, esc(&about.join(". ")));
+        let _ = write!(o, r#"<p class="lease-note">{}</p>"#, esc(&note(&about)));
     }
     let columns = payload_columns(rows.iter().chain(ended.iter()).copied());
     // A kind whose claims a service applies (its `applier`, sc-10264) gets a column saying whether each one is in
@@ -113,7 +113,7 @@ fn payload_columns<'a>(leases: impl Iterator<Item = &'a Value>) -> Vec<String> {
 }
 
 fn table(s: &Snapshot, c: &Ctx, leases: &[&Value], columns: &[String], applied: bool, ended: bool) -> String {
-    let mut o = String::from(r#"<div class="list"><div class="table-wrap"><table><thead><tr><th>Lease</th>"#);
+    let mut o = String::from(r#"<div class="list"><div class="table-wrap"><table class="lease-table"><thead><tr><th>Lease</th>"#);
     for k in columns {
         let _ = write!(o, "<th>{}</th>", esc(&words(k)));
     }
@@ -229,8 +229,22 @@ fn words(key: &str) -> String {
     out
 }
 
+/// The sentences about a kind, each ended once: a kind's own description may already end in a full stop.
+fn note(parts: &[String]) -> String {
+    let mut s = parts.iter().map(|p| p.trim().trim_end_matches('.')).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(". ");
+    s.push('.');
+    s
+}
+
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_description_ending_in_a_full_stop_gets_one() {
+        let parts = ["Keeps CI emails out.".to_string(), "2 of 3 slots in use".to_string()];
+        assert_eq!(super::note(&parts), "Keeps CI emails out. 2 of 3 slots in use.");
+    }
+
     use super::*;
 
     fn no_stepup(_: &str) -> Option<String> {

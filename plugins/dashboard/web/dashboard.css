@@ -213,6 +213,8 @@ section + .strip { margin-top: 2.5rem; }
 .pill-warn { background: var(--color-warn-soft); color: var(--color-warn-ink); }
 .pill-bad { background: var(--color-bad-soft); color: var(--color-bad); }
 .pill-quiet { background: var(--color-surface-2); color: var(--color-ink-3); }
+/* Leases: wide enough that a phone scrolls the table instead of squeezing each cell into a tall column. */
+.lease-table { min-width: 56rem; }
 .lease-note { margin: calc(-1 * var(--space-2xs)) 0 var(--space-sm); font-size: var(--text-sm); color: var(--color-ink-3); }
 
 /* Empty: the hub's, an icon in a soft square, a line, and what puts something here. */
