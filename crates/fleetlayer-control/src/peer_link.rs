@@ -570,11 +570,14 @@ async fn contract_pinned(db: &Db, plane: &str) -> Option<u32> {
         .and_then(|v| u32::try_from(v).ok())
 }
 
-/// A handshake with a peer that agreed less than it had before: refused, and logged as a warning, since it's what a
-/// man in the middle taking the link down to an older handshake would look like.
-fn downgrade(peer: &str, what: String) -> String {
-    tracing::warn!(peer, "refused a peer link as a downgrade: {what}");
-    format!("{what}: refused, as a downgrade")
+/// A handshake with a peer that agreed less than it had before: refused, logged as a warning and sent as
+/// `peer.downgrade` on `access`, since it's what a man in the middle taking the link down to an older handshake would
+/// look like.
+async fn downgrade(app: &App, peer: &Peer, what: String) -> String {
+    tracing::warn!(peer = %peer.name, "refused a peer link as a downgrade: {what}");
+    let why = format!("{what}: refused, as a downgrade");
+    alert(app, peer, "peer.downgrade", &why).await;
+    why
 }
 
 /// Records the peer-link version a handshake with this peer agreed, keeping the highest.
@@ -686,6 +689,7 @@ async fn dial_once(app: &Arc<App>, keys: &Arc<dyn PlaneKeys>, peer: &Peer) -> Re
     {
         Some(fleetlayer_protocol::contract::get("peer-link").offer())
     } else {
+        tracing::warn!(peer = %peer.name, "dialling without a contract: its /v1/contracts doesn't list the peer link");
         None
     };
     let hello = Hello {
@@ -721,7 +725,7 @@ async fn dial_once(app: &Arc<App>, keys: &Arc<dyn PlaneKeys>, peer: &Peer) -> Re
                 .map_err(|m| m.message("control plane", "peer's control plane"))?;
             if let Some(v) = pinned.filter(|v| agreed.version < *v) {
                 let what = format!("{} agreed peer-link {v} before and now {}", peer.name, agreed.version);
-                return Err(downgrade(&peer.name, what).into());
+                return Err(downgrade(app, peer, what).await.into());
             }
             (pl::bind_contract(&t, &json!(o), &json!(answer)), Some(agreed))
         }
@@ -822,7 +826,7 @@ async fn handshake_accept(
         let contract = match &h.contract {
             None if contract_pinned(&app.db, &peer.plane).await.is_some() => {
                 let what = format!("{} dialled without a contract after agreeing one before", peer.name);
-                return Err(tell(downgrade(&peer.name, what), None));
+                return Err(tell(downgrade(app, &peer, what).await, None));
             }
             None => None,
             Some(o) => {
@@ -832,7 +836,7 @@ async fn handshake_accept(
                 })?;
                 if let Some(v) = contract_pinned(&app.db, &peer.plane).await.filter(|v| agreed.version < *v) {
                     let what = format!("{} agreed peer-link {v} before and now {}", peer.name, agreed.version);
-                    return Err(tell(downgrade(&peer.name, what), None));
+                    return Err(tell(downgrade(app, &peer, what).await, None));
                 }
                 Some((o.clone(), a, agreed))
             }
@@ -957,7 +961,7 @@ async fn run(
     let id = LINK_IDS.fetch_add(1, Ordering::Relaxed);
     let handle = Handle { id, since: now(), tx };
     if let Some(why) = app.links.peers.register(&peer.plane, handle).await {
-        alert(&app, &peer, &why).await;
+        alert(&app, &peer, "peer.flapping", &why).await;
     }
     tracing::info!(peer = %peer.name, role = role.as_str(), "linked to a connected fleet");
     let started = Instant::now();
@@ -1139,11 +1143,11 @@ pub async fn dialler(app: Arc<App>, keys: Arc<dyn PlaneKeys>, every: Duration) {
     }
 }
 
-/// A link problem for the people who watch the plane: `peer.flapping` on `access`.
-async fn alert(app: &App, peer: &Peer, why: &str) {
+/// A link problem for the people who watch the plane, on `access`: `peer.flapping` or `peer.downgrade`.
+async fn alert(app: &App, peer: &Peer, kind: &str, why: &str) {
     let e = fleetlayer_protocol::ext::Event {
         channel: "access".into(),
-        kind: "peer.flapping".into(),
+        kind: kind.into(),
         subject: Some(format!("peer:{}", peer.name)),
         at: jiff::Timestamp::now(),
         dedupe_key: None,

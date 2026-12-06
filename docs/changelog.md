@@ -412,7 +412,10 @@ Most releases need only the installer or a node's own update. These need more, o
   version and protections it agreed with each control plane (`~/.local/state/fleetlayer/link-pins.json`) and refuses a
   plane that later agrees less, with a warning; a control plane does the same for each connected fleet, by version.
   Protections are the capabilities marked `pinned` in `contracts.toml` (`sealed-names`); a plane rolled back to a build
-  without an ordinary feature still links. The Compat workflow now reports the link version each pair agreed.
+  without an ordinary feature still links. Rollbacks on either side still link too: a pinned version or protection
+  is enforced only once it has held for a day, and a node is held only to what its own build speaks. A refusal is a
+  problem on the node's heartbeat, and between planes a `peer.downgrade` event on `access`. The Compat workflow checks
+  that each pair agreed exactly the version and capabilities both builds speak, and the release's build attestation.
 - **A message of several paragraphs from the phone is sent again, instead of stopping half-typed in the input box.**
   Claude Code, when busy, shows a long typed line as a pasted block (`[Pasted text #4]`), and Fleetlayer waited for
   the line itself before pasting the rest, so a message with a long first paragraph stopped with only that paragraph

@@ -3,7 +3,7 @@ name: Compat
 # This build's control plane and node against the last release's, both ways round (docs/compatibility.md): each pair
 # should link, or be refused cleanly with a message naming the side to upgrade. Information only during alpha: the run
 # says how each pair went on its summary page, and nothing waits on it. It uses the release's own Linux tarball,
-# checked against its SHA256SUMS.
+# checked against its SHA256SUMS and its build attestation.
 on:
   push:
     branches: [main]
@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  attestations: read
 
 concurrency:
   group: compat
@@ -41,6 +42,8 @@ jobs:
           mkdir -p "$dir"
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$dir" --pattern "$name.tar.gz" --pattern SHA256SUMS
           (cd "$dir" && grep " $name.tar.gz\$" SHA256SUMS | sha256sum -c)
+          # Built by this repository's release workflow, not only matching a checksum from the same release.
+          gh attestation verify "$dir/$name.tar.gz" --repo "$GITHUB_REPOSITORY"
           tar -C "$dir" -xzf "$dir/$name.tar.gz"
           echo "FLEETLAYER_COMPAT_OLD=$dir/$name" >> "$GITHUB_ENV"
           echo "COMPAT_TAG=$tag" >> "$GITHUB_ENV"

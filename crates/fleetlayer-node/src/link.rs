@@ -589,7 +589,7 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
     };
     let welcome: Welcome = peer.request(l::method::HELLO, &hello).await.map_err(|e| anyhow::anyhow!("{e}"))?;
     let agreed = accept_link(&welcome).map_err(|m| anyhow::anyhow!("{}", m.message("node", "control plane")))?;
-    keep_link_pin(&node.home, &cfg.url, &agreed)?;
+    keep_link_pin(&node.home, &cfg.url, &agreed, jiff::Timestamp::now().as_second())?;
     if welcome.node != node.name {
         tracing::warn!(
             "the control plane knows this node as {}, and node.yaml calls it {}; set name: {} in node.yaml",
@@ -950,41 +950,61 @@ fn accept_link(
     contract::get("link").accept(welcome.contract.as_ref().unwrap_or(&before))
 }
 
+/// Why the node last refused its control plane as a downgrade, until it links again: a problem on the node's heartbeat,
+/// so it fails its health check and an agent hears it.
+static PIN_REFUSAL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn pin_problem() -> Option<String> {
+    PIN_REFUSAL.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Keeps the link version and protections this node agreed with the control plane at `url`, and refuses a link that
 /// agrees less than before (`~/.local/state/fleetlayer/link-pins.json`, docs/compatibility.md): neither a plane talked
-/// down to an older handshake nor one without a protection it had gets this node's sessions.
+/// down to an older handshake nor one without a protection it had gets this node's sessions. A pin settles for a day
+/// before it's enforced, and this build is held only to what it speaks, so rollbacks on either side still link. Keyed
+/// by the plane's address: a plane that moves starts unpinned.
 fn keep_link_pin(
     home: &std::path::Path,
     url: &str,
     agreed: &fleetlayer_protocol::contract::Agreed,
+    now: i64,
 ) -> anyhow::Result<()> {
     use fleetlayer_protocol::contract::{self, Pin};
     use std::collections::BTreeMap;
     let path = home.join(".local/state/fleetlayer/link-pins.json");
     let mut pins: BTreeMap<String, Pin> = match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?,
+        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
+            // Unreadable: start again rather than keep the node off its plane (only this node's user can write it).
+            tracing::warn!("{}: {e}; starting the link pins afresh", path.display());
+            BTreeMap::new()
+        }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
         Err(e) => anyhow::bail!("{}: {e}", path.display()),
     };
-    match contract::get("link").check_pin(pins.get(url), agreed, "control plane") {
-        Ok(pin) if pins.get(url) == Some(&pin) => Ok(()),
+    let refused = |why: Option<String>| *PIN_REFUSAL.lock().unwrap_or_else(|e| e.into_inner()) = why;
+    match contract::get("link").check_pin(pins.get(url), agreed, "control plane", now) {
         Ok(pin) => {
-            pins.insert(url.to_string(), pin);
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
+            refused(None);
+            if pins.get(url) != Some(&pin) {
+                pins.insert(url.to_string(), pin);
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                let tmp = path.with_extension("json.tmp");
+                std::fs::write(&tmp, serde_json::to_string_pretty(&pins)? + "\n")?;
+                std::fs::rename(&tmp, &path)?;
             }
-            let tmp = path.with_extension("json.tmp");
-            std::fs::write(&tmp, serde_json::to_string_pretty(&pins)? + "\n")?;
-            std::fs::rename(&tmp, &path)?;
             Ok(())
         }
         Err(why) => {
             tracing::warn!(%url, "{why}");
-            anyhow::bail!(
+            let why = format!(
                 "{why}. If the control plane at {url} was rolled back on purpose, take its entry out of {} to link to \
                  it again",
                 path.display()
-            )
+            );
+            refused(Some(why.clone()));
+            anyhow::bail!(why)
         }
     }
 }
@@ -994,7 +1014,7 @@ mod tests {
     /// A node keeps what it agreed with each plane, and refuses one that later agrees less.
     #[test]
     fn the_node_pins_the_link_it_agreed_and_refuses_less() {
-        use fleetlayer_protocol::contract::Agreed;
+        use fleetlayer_protocol::contract::{Agreed, PIN_SETTLES};
         let home = tempfile::tempdir().unwrap();
         let agreed = |caps: &[&str]| Agreed {
             version: 1,
@@ -1002,11 +1022,18 @@ mod tests {
             deprecations: vec![],
         };
         let url = "wss://plane.example/v1/link";
-        super::keep_link_pin(home.path(), url, &agreed(&["sealed-names", "send-left"])).unwrap();
-        super::keep_link_pin(home.path(), url, &agreed(&["sealed-names"])).unwrap();
-        let e = super::keep_link_pin(home.path(), url, &agreed(&["send-left"])).unwrap_err().to_string();
+        let (t0, later) = (1_000_000, 1_000_000 + PIN_SETTLES);
+        super::keep_link_pin(home.path(), url, &agreed(&["sealed-names", "send-left"]), t0).unwrap();
+        super::keep_link_pin(home.path(), url, &agreed(&["sealed-names"]), later).unwrap();
+        let e = super::keep_link_pin(home.path(), url, &agreed(&["send-left"]), later).unwrap_err().to_string();
         assert!(e.contains("sealed-names") && e.contains("link-pins.json"), "{e}");
-        super::keep_link_pin(home.path(), "wss://another.example/v1/link", &agreed(&[])).unwrap();
+        assert!(super::pin_problem().is_some_and(|p| p.contains("downgrade")), "a problem on the heartbeat");
+        super::keep_link_pin(home.path(), url, &agreed(&["sealed-names"]), later).unwrap();
+        assert!(super::pin_problem().is_none(), "gone once it links again");
+        super::keep_link_pin(home.path(), "wss://another.example/v1/link", &agreed(&[]), later).unwrap();
+        // A file it can't read doesn't keep the node off its plane.
+        std::fs::write(home.path().join(".local/state/fleetlayer/link-pins.json"), "not json").unwrap();
+        super::keep_link_pin(home.path(), url, &agreed(&[]), later).unwrap();
     }
 
     /// A control plane from before contracts answers without one, which is link 1; an answer outside what the node

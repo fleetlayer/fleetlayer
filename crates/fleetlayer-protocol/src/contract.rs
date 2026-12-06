@@ -281,41 +281,79 @@ pub fn schemas() -> BTreeMap<&'static str, BTreeMap<&'static str, Value>> {
 }
 
 /// What one side remembers of what it agreed with another (docs/compatibility.md): the highest version, and the
-/// pinned capabilities (protections) agreed. A side refuses that side when it later agrees less, so nobody on the way
-/// can talk the two down to an older handshake or out of a protection, and says so.
+/// pinned capabilities (protections) agreed, each with when it was first agreed. A side refuses that side when it later
+/// agrees less, so nobody on the way can talk the two down to an older handshake or out of a protection, and says so.
+///
+/// Two things lower a pin instead of refusing. The other side's rollback: a version or protection is enforced only once
+/// it has held for [`PIN_SETTLES`], so rolling back a build that brought one (a failed health check) still links. And
+/// this side's own: a build is held only to what it speaks itself, so a node rolled back to an older build keeps linking.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Pin {
     pub version: u32,
+    /// When `version` was first agreed (Unix seconds).
     #[serde(default)]
-    pub capabilities: BTreeSet<String>,
+    pub version_since: i64,
+    /// The protections agreed, by name, each with when it was first agreed.
+    #[serde(default)]
+    pub pinned: BTreeMap<String, i64>,
+    /// The protections in a pin written before `pinned` existed: read, never written.
+    #[serde(default, skip_serializing)]
+    capabilities: BTreeSet<String>,
 }
 
+/// How long a pinned version or protection must have held before it's enforced: a day.
+pub const PIN_SETTLES: i64 = 24 * 3600;
+
 impl Contract {
-    /// Checks what was just agreed against the pin from before (none the first time). `Ok` is the pin to keep from
-    /// now on; `Err` says what's less, for a refusal (`them` names the other side).
-    pub fn check_pin(&self, pin: Option<&Pin>, agreed: &Agreed, them: &str) -> Result<Pin, String> {
-        let pinned = |c: &str| self.capabilities.iter().any(|k| k.name == c && k.pinned);
-        let mut keep = Pin {
-            version: agreed.version,
-            capabilities: agreed.capabilities.iter().filter(|c| pinned(c)).cloned().collect(),
+    /// Checks what was just agreed, at `now` (Unix seconds), against the pin from before (none the first time). `Ok`
+    /// is the pin to keep from now on; `Err` says what's less, for a refusal (`them` names the other side).
+    pub fn check_pin(&self, pin: Option<&Pin>, agreed: &Agreed, them: &str, now: i64) -> Result<Pin, String> {
+        let known = |c: &str| self.capabilities.iter().any(|k| k.name == c && k.pinned);
+        let settled = |since: i64| now.saturating_sub(since) >= PIN_SETTLES;
+        let Some(pin) = pin else {
+            return Ok(Pin {
+                version: agreed.version,
+                version_since: now,
+                pinned: agreed.capabilities.iter().filter(|c| known(c)).map(|c| (c.clone(), now)).collect(),
+                capabilities: BTreeSet::new(),
+            });
         };
-        if let Some(pin) = pin {
-            if agreed.version < pin.version {
-                return Err(format!(
-                    "the {them} agreed {} {} before and now only {}: refused, as a downgrade",
-                    self.name, pin.version, agreed.version
-                ));
-            }
-            let lost: Vec<&str> = pin.capabilities.iter().filter(|c| !agreed.has(c)).map(String::as_str).collect();
-            if !lost.is_empty() {
-                return Err(format!(
-                    "the {them} agreed {} before and now doesn't: refused, as a downgrade",
-                    lost.join(", ")
-                ));
-            }
-            keep.capabilities.extend(pin.capabilities.iter().cloned());
+        let mut was = pin.pinned.clone();
+        for c in &pin.capabilities {
+            was.entry(c.clone()).or_insert(pin.version_since);
         }
-        Ok(keep)
+        // Held only to what this build speaks: a node rolled back to an older build isn't refused for that.
+        let floor = pin.version.min(self.version);
+        if agreed.version < floor && settled(pin.version_since) {
+            return Err(format!(
+                "the {them} agreed {} {} before and now only {}: refused, as a downgrade",
+                self.name, pin.version, agreed.version
+            ));
+        }
+        let lost: Vec<&str> = was
+            .iter()
+            .filter(|(c, since)| known(c) && !agreed.has(c) && settled(**since))
+            .map(|(c, _)| c.as_str())
+            .collect();
+        if !lost.is_empty() {
+            return Err(format!(
+                "the {them} agreed {} before and now doesn't: refused, as a downgrade",
+                lost.join(", ")
+            ));
+        }
+        // Higher, or the other side rolled back before the pin settled: the pin follows. Otherwise it stays, for when
+        // this side is upgraded again.
+        let (version, version_since) = if agreed.version > pin.version || agreed.version < floor {
+            (agreed.version, now)
+        } else {
+            (pin.version, pin.version_since)
+        };
+        let mut pinned: BTreeMap<String, i64> =
+            agreed.capabilities.iter().filter(|c| known(c)).map(|c| (c.clone(), *was.get(c).unwrap_or(&now))).collect();
+        // A protection this build doesn't know is kept for a later build that does, never required now.
+        pinned.extend(was.into_iter().filter(|(c, _)| !known(c)));
+        Ok(Pin { version, version_since, pinned, capabilities: BTreeSet::new() })
     }
 }
 
@@ -424,13 +462,32 @@ mod tests {
             capabilities: caps.iter().map(|c| c.to_string()).collect(),
             deprecations: vec![],
         };
-        let pin = c.check_pin(None, &agreed(3, &["mid", "new"]), "plane").unwrap();
-        assert_eq!(pin, Pin { version: 3, capabilities: ["mid".to_string()].into() }, "only protections are pinned");
-        assert!(c.check_pin(Some(&pin), &agreed(3, &["mid"]), "plane").is_ok(), "a feature may go");
-        let e = c.check_pin(Some(&pin), &agreed(3, &["new"]), "plane").unwrap_err();
+        let t0 = 1_000_000;
+        let later = t0 + PIN_SETTLES;
+        let pin = c.check_pin(None, &agreed(3, &["mid", "new"]), "plane", t0).unwrap();
+        assert_eq!(
+            (pin.version, pin.pinned.keys().map(String::as_str).collect::<Vec<_>>()),
+            (3, vec!["mid"]),
+            "only protections are pinned"
+        );
+        assert!(c.check_pin(Some(&pin), &agreed(3, &["mid"]), "plane", later).is_ok(), "a feature may go");
+        let e = c.check_pin(Some(&pin), &agreed(3, &["new"]), "plane", later).unwrap_err();
         assert!(e.contains("mid") && e.contains("downgrade"), "{e}");
-        let e = c.check_pin(Some(&pin), &agreed(2, &["mid"]), "plane").unwrap_err();
+        let e = c.check_pin(Some(&pin), &agreed(2, &["mid"]), "plane", later).unwrap_err();
         assert!(e.contains("test 3") && e.contains("only 2"), "{e}");
+        // Within a day the other side may roll back, and the pin follows it down.
+        let back = c.check_pin(Some(&pin), &agreed(2, &[]), "plane", t0 + 60).unwrap();
+        assert_eq!((back.version, back.pinned.len()), (2, 0));
+        // A build that speaks only up to 2 is held to 2, and isn't asked for a protection it doesn't know.
+        let older = contract(1, 2);
+        let mut odd = pin.clone();
+        odd.pinned.insert("from-the-future".into(), t0);
+        let kept = older.check_pin(Some(&odd), &agreed(2, &["mid"]), "plane", later).unwrap();
+        assert_eq!(kept.version, 3, "the pin stays for when this side is upgraded again");
+        assert!(kept.pinned.contains_key("from-the-future"));
+        // A pin written before the timestamps (an array of names) is read, as settled.
+        let legacy: Pin = serde_json::from_str(r#"{"version": 3, "capabilities": ["mid"]}"#).unwrap();
+        assert!(c.check_pin(Some(&legacy), &agreed(3, &[]), "plane", later).is_err());
     }
 
     #[test]

@@ -24,8 +24,9 @@ fn new_bins() -> PathBuf {
 
 /// How one pair went.
 enum Outcome {
-    /// Linked, at the link version the fleet listing says was agreed (a control plane from before contracts doesn't say).
-    Linked(Option<u64>),
+    /// Linked, with the link contract the fleet listing says was agreed (a control plane from before contracts doesn't
+    /// say).
+    Linked(Option<serde_json::Value>),
     Refused(String),
     Failed(String),
 }
@@ -63,8 +64,11 @@ fn pair(root: &Path, label: &str, control_bins: PathBuf, node_bins: PathBuf) -> 
         if node.linked() {
             // The version the control plane says it agreed with the node, when it says (planes from sc-10181 on).
             let agreed = (0..20).find_map(|_| {
-                let v =
-                    node.fleet()["nodes"].as_array().into_iter().flatten().find_map(|n| n["link"]["version"].as_u64());
+                let v = node.fleet()["nodes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find_map(|n| n["link"].get("version").map(|_| n["link"].clone()));
                 if v.is_none() {
                     std::thread::sleep(Duration::from_millis(250));
                 }
@@ -78,6 +82,42 @@ fn pair(root: &Path, label: &str, control_bins: PathBuf, node_bins: PathBuf) -> 
     if status.contains("Upgrade") { Outcome::Refused(status) } else { Outcome::Failed(status) }
 }
 
+/// The names in a list of capabilities, given as names or as `{name, ...}`.
+fn names(list: &serde_json::Value) -> std::collections::BTreeSet<String> {
+    let name = |c: &serde_json::Value| c.as_str().or_else(|| c["name"].as_str()).map(String::from);
+    list.as_array().into_iter().flatten().filter_map(name).collect()
+}
+
+/// The link version and capabilities this build and the old one should agree: the highest both speak, and the
+/// capabilities both have at it. An old build from before contracts (no `fleetlayer contracts`) agrees link 1 and none.
+fn expected(old: &Path) -> (u64, std::collections::BTreeSet<String>) {
+    let ours = fleetlayer_protocol::contract::get("link");
+    let out = std::process::Command::new(old.join("fleetlayer")).args(["contracts", "--json"]).output();
+    let theirs: Option<serde_json::Value> = out.ok().filter(|o| o.status.success()).and_then(|o| {
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).ok()?;
+        v["contracts"].as_array()?.iter().find(|c| c["name"] == "link").cloned()
+    });
+    let Some(theirs) = theirs else { return (1, Default::default()) };
+    let version = theirs["versions"][1].as_u64().unwrap_or(1).min(u64::from(ours.version));
+    let at = |c: &serde_json::Value| {
+        c["since"].as_u64().is_some_and(|s| s <= version) && c["removed"].as_u64().is_none_or(|r| version < r)
+    };
+    let theirs: std::collections::BTreeSet<String> = theirs["capabilities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| at(c))
+        .filter_map(|c| c["name"].as_str().map(String::from))
+        .collect();
+    let ours: std::collections::BTreeSet<String> = ours
+        .capabilities
+        .iter()
+        .filter(|c| u64::from(c.since) <= version && c.removed.is_none_or(|r| version < u64::from(r)))
+        .map(|c| c.name.to_string())
+        .collect();
+    (version, ours.intersection(&theirs).cloned().collect())
+}
+
 #[test]
 #[ignore = "run by the Compat workflow, with the last release's binaries in FLEETLAYER_COMPAT_OLD"]
 fn this_build_and_the_last_release_link_or_refuse_cleanly() {
@@ -89,17 +129,21 @@ fn this_build_and_the_last_release_link_or_refuse_cleanly() {
     for (label, control, node) in [("new-plane", new_bins(), old.clone()), ("old-plane", old.clone(), new_bins())] {
         let what = format!("{} control plane, {} node", &label[..3], if label == "new-plane" { "old" } else { "new" });
         match pair(&root.path().join(label), label, control, node) {
-            Outcome::Linked(agreed) => {
-                let [low, high] = fleetlayer_protocol::contract::get("link").range();
-                match agreed {
-                    Some(v) if v < u64::from(low) || v > u64::from(high) => {
-                        println!("{what}: linked at link {v}, outside this build's {low}–{high}");
+            Outcome::Linked(agreed) => match agreed {
+                Some(link) => {
+                    let (version, caps) = (link["version"].as_u64(), names(&link["capabilities"]));
+                    let (want_version, want_caps) = expected(&old);
+                    if version == Some(want_version) && caps == want_caps {
+                        println!("{what}: linked (link {want_version}, {want_caps:?})");
+                    } else {
+                        println!(
+                            "{what}: linked at {version:?} {caps:?}, where both speak link {want_version} {want_caps:?}"
+                        );
                         failed.push(what);
                     }
-                    Some(v) => println!("{what}: linked (link {v})"),
-                    None => println!("{what}: linked"),
                 }
-            }
+                None => println!("{what}: linked"),
+            },
             Outcome::Refused(why) => println!("{what}: refused cleanly\n{why}"),
             Outcome::Failed(why) => {
                 println!("{what}: neither linked nor told why\n{why}");

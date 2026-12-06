@@ -100,7 +100,13 @@ talk the two down to an older handshake, or out of a protection, without it show
 
 - **A node** keeps, per control plane address, the highest `link` version it agreed and the protections agreed, in
   `~/.local/state/fleetlayer/link-pins.json`. A plane that later agrees a lower version, or drops a protection, is
-  refused with a warning. If you rolled a control plane back past either on purpose, take its entry out of the file.
+  refused: a warning in the log, and a problem on the node's heartbeat, so its health check fails and an agent hears.
+  If you rolled a control plane back past either on purpose, take its entry out of the file. The pin is keyed by the
+  plane's address, so a plane that moves starts unpinned.
+- **Rollbacks still link.** A version or protection is enforced only once it has held for a day, so rolling a control
+  plane back from a bad build that first brought one (a failed health check) still links, and the pin follows it
+  down. And a node is held only to what its own build speaks, so a node rolled back to an older build keeps linking;
+  its pin stays for when it's upgraded again.
 - **A protection** is a capability marked `pinned = true` in `contracts.toml` (`sealed-names` today). An ordinary
   feature isn't pinned: a plane rolled back to a build without one still links, and the feature is simply off.
 - **`GET /v1/contracts` is for features, never protections.** It's public and unauthenticated, so anyone between an app

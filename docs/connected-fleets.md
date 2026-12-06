@@ -167,8 +167,10 @@ a message nobody waits for the answer to. Each plane answers at most eight at on
   peer link, the hello carries the versions this plane speaks and the answer the one they'll use, and both are bound
   into the handshake's transcript, so a change to either on the way makes the proofs fail. A plane with no version in
   common is told which side to upgrade ([Versions and compatibility](compatibility.md)). Once two planes have agreed a
-  version, each records it and refuses a handshake from the other that comes without one, so nobody in between can
-  quietly take the link back to the older handshake. A plane from before this is dialled as before.
+  version, each records the highest and refuses a handshake from the other that comes without one or agrees a lower
+  one, so nobody in between can quietly take the link back to the older handshake; each such refusal sends
+  `peer.downgrade` on `access`. A plane from before this is dialled as before, with a warning in the log when the first
+  dial finds no contract.
 - **Kept up.** A ping every 30 seconds; 75 seconds without a word closes it. The joining plane links again on a new
   socket every hour, with new keys and new proofs, and reconnects after a failure with backoff (from a second, doubling
   to five minutes, with some randomness; at least five minutes after a failure once its own signer had signed; an
