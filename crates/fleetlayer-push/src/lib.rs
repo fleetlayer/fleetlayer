@@ -274,7 +274,6 @@ async fn healthz(State(relay): State<Arc<Relay>>) -> Response {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Register {
     app: String,
     platform: String,
@@ -339,7 +338,6 @@ async fn owned(relay: &Relay, handle: &str, headers: &HeaderMap) -> Result<Strin
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Update {
     token: String,
     #[serde(default)]
@@ -393,6 +391,8 @@ async fn unregister(State(relay): State<Arc<Relay>>, Path(handle): Path<String>,
 }
 
 #[derive(Deserialize)]
+// Strict on purpose: anything beside the sealed payload could carry readable text past it, so a field this relay
+// doesn't know is refused (422), and adding one is a new version of push-relay (docs/compatibility.md).
 #[serde(deny_unknown_fields)]
 struct PushBody {
     handle: String,

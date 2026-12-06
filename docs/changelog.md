@@ -295,6 +295,12 @@ Most releases need only the installer or a node's own update. These need more, o
   plane's `/v1/contracts`; when both speak versioned contracts, the link's handshake carries the versions and binds
   them into its proofs, and a plane with no version in common is told which side to upgrade. Once two planes have
   agreed one, neither accepts the older handshake from the other again. Planes from before this still link as they did.
+- **The app API says its version on every answer** (sc-10181, step 5). A request to the control plane's `/v1/` API may
+  name the versions of `app-api` it speaks in a `Fleetlayer-Contract` header (`app-api=1-2`); every answer carries
+  the version used, and an app with none in common gets `426 Upgrade Required` saying which side to upgrade. A request
+  without the header counts as version 1, so today's apps carry on. The push relay now ignores fields it doesn't know
+  in a phone's registration, so a newer app can add one; a push itself stays strict, so nothing readable rides
+  beside its sealed payload.
 - **A message of several paragraphs from the phone is sent again, instead of stopping half-typed in the input box.**
   Claude Code, when busy, shows a long typed line as a pasted block (`[Pasted text #4]`), and Fleetlayer waited for
   the line itself before pasting the rest, so a message with a long first paragraph stopped with only that paragraph

@@ -61,7 +61,8 @@ async fn registered(app: &Router) -> (String, String) {
         "POST",
         "/v1/devices",
         None,
-        json!({"app": "ai.example.app", "platform": "apns", "token": APNS_TOKEN}),
+        // A field this relay doesn't know (from a newer app) is ignored (docs/compatibility.md).
+        json!({"app": "ai.example.app", "platform": "apns", "token": APNS_TOKEN, "fromANewerApp": true}),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "{v}");

@@ -255,6 +255,50 @@ impl Contract {
     }
 }
 
+/// The header that carries a contract on an HTTP API (docs/compatibility.md): the client sends the versions it speaks
+/// (`app-api=1-2`, or `app-api=1`), and the server answers every request with the version it used (`app-api=1`).
+pub const HEADER: &str = "Fleetlayer-Contract";
+
+impl Contract {
+    /// Checks a request's [`HEADER`] against this build, and gives the value to answer with. A request without one (a
+    /// client from before contracts) is taken as speaking version 1. `Err` is the refusal's status and JSON body: 426
+    /// Upgrade Required, with [`Mismatch::data`], for versions with nothing in common; 400 for a header that doesn't
+    /// parse. `us` and `them` name the two sides, as in [`Mismatch::message`].
+    pub fn check_header(&self, header: Option<&str>, us: &str, them: &str) -> Result<String, (u16, Value)> {
+        let versions = match header {
+            None => [1, 1],
+            Some(h) => self.parse_header(h).ok_or_else(|| {
+                let message = format!("{HEADER} should be `{}=<oldest>-<newest>`, not `{h}`", self.name);
+                (400, json!({"error": "bad_contract", "message": message}))
+            })?,
+        };
+        let offer = Offer { name: self.name.to_string(), versions, capabilities: vec![] };
+        match self.answer(Some(&offer)) {
+            Ok((answer, _)) => Ok(format!("{}={}", self.name, answer.version)),
+            Err(mut m) => {
+                if header.is_none() {
+                    m.theirs = None;
+                }
+                Err((
+                    426,
+                    json!({"error": "version_mismatch", "message": m.message(us, them), "data": m.data(us, them)}),
+                ))
+            }
+        }
+    }
+
+    /// `<name>=<oldest>-<newest>` or `<name>=<version>`, for this contract; another contract's name doesn't parse.
+    fn parse_header(&self, h: &str) -> Option<[u32; 2]> {
+        let (name, range) = h.trim().split_once('=')?;
+        if name.trim() != self.name {
+            return None;
+        }
+        let (low, high) = range.split_once('-').unwrap_or((range, range));
+        let (low, high) = (low.trim().parse().ok()?, high.trim().parse().ok()?);
+        (low <= high).then_some([low, high])
+    }
+}
+
 impl Mismatch {
     fn speaks(range: [u32; 2]) -> String {
         if range[0] == range[1] { format!("{}", range[0]) } else { format!("{}–{}", range[0], range[1]) }
@@ -307,6 +351,28 @@ impl std::fmt::Display for Mismatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_http_request_names_its_versions_in_a_header_and_is_answered_with_the_one_used() {
+        let c = contract(2, 3);
+        assert_eq!(c.check_header(Some("test=1-3"), "control plane", "app"), Ok("test=3".into()));
+        assert_eq!(c.check_header(Some(" test = 2 "), "control plane", "app"), Ok("test=2".into()));
+        let (status, body) = c.check_header(Some("test=1"), "control plane", "app").unwrap_err();
+        assert_eq!(status, 426);
+        assert_eq!(body["data"]["upgrade"], "app");
+        assert!(body["message"].as_str().unwrap().contains("Upgrade the app"), "{body}");
+        let (status, body) = c.check_header(None, "control plane", "app").unwrap_err();
+        assert_eq!(status, 426, "no header is version 1, which this build no longer speaks");
+        assert!(body["message"].as_str().unwrap().contains("before versioned contracts"), "{body}");
+        assert_eq!(
+            c.check_header(Some("test=9"), "control plane", "app").unwrap_err().1["data"]["upgrade"],
+            "control plane"
+        );
+        for bad in ["other=2", "test=3-2", "test", "test=x"] {
+            assert_eq!(c.check_header(Some(bad), "control plane", "app").unwrap_err().0, 400, "{bad}");
+        }
+        assert_eq!(contract(1, 1).check_header(None, "control plane", "app"), Ok("test=1".into()));
+    }
 
     const CAPS: &[Capability] = &[
         Capability { name: "old", since: 1, deprecated: Some(3), removed: Some(4) },

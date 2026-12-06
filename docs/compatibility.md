@@ -99,6 +99,31 @@ Before dialling, a plane reads the other's `GET /v1/contracts`, and offers only 
 has agreed a version with that peer before), so a plane from before contracts still links in the old way the first
 time.
 
+### On HTTP
+
+An HTTP API has no handshake, so each request carries its offer in a header, and each answer says which version was
+used:
+
+```http
+Fleetlayer-Contract: app-api=1-2
+```
+
+```http
+HTTP/1.1 200 OK
+Fleetlayer-Contract: app-api=2
+```
+
+A request without the header is taken as speaking version 1. One with no version in common gets `426 Upgrade
+Required`, with `{"error": "version_mismatch", "message": …, "data": …}` (the same `data` as above); a header that
+doesn't parse gets 400. `GET /v1/contracts` is answered whatever the header says, so a client can always find out what
+a control plane speaks, and its capabilities, before it calls anything else. The control plane's `/v1/` API checks
+`app-api` this way.
+
+Request bodies on HTTP APIs ignore fields they don't know, as the wire does, so a newer client can send a field an older
+server hasn't learned yet. The push relay takes a phone's registration this way, but refuses a push with a field it
+doesn't know: anything beside the sealed payload could carry readable text past it, so a new field there is a new
+version.
+
 ## Stages
 
 Each contract has its own stability level, set in `contracts.toml`.
