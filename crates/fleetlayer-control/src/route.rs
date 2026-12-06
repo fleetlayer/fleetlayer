@@ -296,6 +296,20 @@ pub async fn mark_untrusted(app: &App, tenant: &str, from: &str, text: String) -
     if crate::authz::untrusted(app, tenant, from).await { untrusted_text(text) } else { text }
 }
 
+/// The mark a team's session's words carry into a person's own session (sc-10256), so the receiving agent knows the
+/// whole team can steer the sender and keeps its person's private context out of its answer.
+pub const TEAM_MARK: &str = " (a team's session: anyone in the team can steer it)";
+
+/// A first prompt's line naming its sender (`Message from <label> via Fleetlayer:`) with [`TEAM_MARK`] after the label.
+fn team_marked(text: String) -> String {
+    match text.split_once(" via Fleetlayer:\n\n") {
+        Some((head, rest)) if head.starts_with("Message from ") && !head.contains('\n') => {
+            format!("{head}{TEAM_MARK} via Fleetlayer:\n\n{rest}")
+        }
+        _ => text,
+    }
+}
+
 /// Start or resume a session on another node for a caller on `from_node`, after `start` on `<tab>@<node>`.
 pub async fn start_session(
     app: &App,
@@ -762,9 +776,17 @@ async fn serve_start(
         .peer(tenant, &t.node)
         .await
         .ok_or_else(|| RpcError::not_here(format!("node {} is offline", t.node)))?;
-    // A first prompt from an agent that reads untrusted input is outside data, as its messages are.
+    // A first prompt from an agent that reads untrusted input is outside data, as its messages are, and so is one from
+    // a team's agent into a session on a person's own machine (sc-10304), as its messages there are (sc-10256).
     if let Some(text) = t.spec.prompt.take() {
-        t.spec.prompt = Some(mark_untrusted(app, tenant, &caller, text).await);
+        // Named as `start_checked` names it: the tab, or the session ID a resume names.
+        let name = t.spec.tab.as_deref().or(t.spec.resume.as_deref()).filter(|n| !n.is_empty()).unwrap_or("new");
+        let into = format!("{name}@{}", t.node);
+        t.spec.prompt = Some(if crate::authz::team_to_person(app, tenant, &caller, &into).await {
+            untrusted_text(team_marked(text))
+        } else {
+            mark_untrusted(app, tenant, &caller, text).await
+        });
     }
     let serve = l::SessionServe { spec: t.spec, caller, address: t.address };
     server.request_within(l::method::SESSION_SERVE, &serve, START_TIMEOUT).await
@@ -1803,7 +1825,7 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
     } else if to_tenant {
         sender.label = format!("{} (not one of the tenant's own agents)", sender.label);
     } else if from_team {
-        sender.label = format!("{} (a team's session: anyone in the team can steer it)", sender.label);
+        sender.label = format!("{}{TEAM_MARK}", sender.label);
     }
     // too little left to hand it over before the sender stops waiting: refused for certain, never sent on with nothing
     let left = deadline.saturating_duration_since(tokio::time::Instant::now());

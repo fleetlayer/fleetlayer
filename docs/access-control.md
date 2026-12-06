@@ -241,7 +241,8 @@ until a rule allows it or the session is shared:
 | someone who doesn't belong to this tenant: a person who isn't a member, another tenant, or another tenant's team (and any node another tenant enrolled) | nothing here, even when admitted (unlike a node nobody owns), until a rule or a share allows it |
 
 **A team's message into someone's own session is marked, not stopped.** The receiving agent reads it as outside data
-and is told who can steer its sender, but it can still answer, and the team's session can read the reply. Even a
+(and so does a session a team's agent starts or resumes there, where a rule lets it, with its first prompt) and is told
+who can steer its sender, but it can still answer, and the team's session can read the reply. Even a
 person's own agent on the team's machine counts as the team's: anyone in the team can steer it. To keep a private
 session out of reach, deny `message` to it from the team's machine in the policy.
 

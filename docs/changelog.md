@@ -173,6 +173,9 @@ Most releases need only the installer or a node's own update. These need more, o
   tenant's own subscribe to those; give a channel an owner (`owners: {"channel:ci": team:eng}`) or a rule to open it
   to others. Channels a team owns are open to its members' agents. `session.status`, `access` and `secrets` stay open
   (their events are filtered per subscriber), and a plane of one person is unchanged.
+- **A team's agent's first prompt into someone's own session is outside data too** (security, sc-10304). A team's
+  messages into a person's own session already arrived as outside data (sc-10256); a session a team's agent starts or
+  resumes there, where a rule allows it, now gets its first prompt framed the same way.
 - **A pages or app space nobody owns is the admins' once a second person joins** (security, sc-10302, from hosted
   audit's re-review). A space not named after someone's handle (`personal`, say) counted as nobody's, and nobody's
   things off a machine reached every agent, so a member's agents could read an admin's `personal` pages. On a plane
