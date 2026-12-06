@@ -4,7 +4,7 @@ kind: plugin
 roles: [event_source, action]
 ships_with_fleetlayer: false
 status: beta
-licence: FSL-1.1-ALv2
+licence: Apache-2.0
 maintainer: Quietdeck
 source: https://github.com/QuietdeckAI/quietdeck
 install: {command: "cargo install --locked --git https://github.com/QuietdeckAI/quietdeck quietdeck-node quietdeck-cli"}
@@ -31,5 +31,4 @@ description: |
   posts cards to a deck (Inbox and Work), and you approve what it proposes. Its runner, started by the Fleetlayer node
   as the `runner` plugin, carries out what you approved and forwards mail, alerts and reports to the agent that owns the
   work through Fleetlayer's messaging. Quietdeck uses Fleetlayer's sessions, summaries, approvals and access policy
-  rather than its own. It's source-available under the Functional Source License, which becomes Apache 2.0 two years
-  after each release.
+  rather than its own. It's open source under the Apache License 2.0.
