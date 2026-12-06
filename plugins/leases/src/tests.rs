@@ -428,6 +428,24 @@ fn a_stuck_line_is_reported_per_group() {
 }
 
 #[test]
+fn a_long_queue_that_keeps_moving_isnt_stuck() {
+    let s = settings::parse(&PER.replace("slots: 1", "slots: 1\n    stuck_after: 30m")).unwrap();
+    let mut e = Engine::new(State::default(), t0());
+    let (a, _) = e.acquire(&s, claim("a@laptop", "racks/us", false), t0()).unwrap();
+    let (b, _) = e.acquire(&s, claim("b@laptop", "racks/us", true), t0()).unwrap();
+    e.acquire(&s, claim("c@laptop", "racks/us", true), t0()).unwrap();
+    // The slot changes hands at 20 minutes: c has been in line 40 minutes at 40, but the queue moved 20 minutes ago
+    e.release(&s, a, Some("a@laptop"), t0() + mins(20)).unwrap();
+    assert!(e.stuck(&s, t0() + mins(40)).is_empty(), "it moved 20 minutes ago");
+    // Nothing changes hands for 30 minutes after that: stuck, counted from the handover
+    let stuck = e.stuck(&s, t0() + mins(51));
+    assert_eq!(stuck.len(), 1, "{stuck:?}");
+    assert_eq!(stuck[0].2, t0() + mins(20));
+    assert!(stuck[0].3[0].contains("b@laptop"), "{stuck:?}");
+    let _ = b;
+}
+
+#[test]
 fn per_needs_slots_and_a_required_field() {
     let e = settings::parse(
         r#"
@@ -877,8 +895,10 @@ async fn a_lease_past_its_ttl_tells_its_holder_and_capacity_not_the_nodes_health
     let last = fake.statuses.lock().unwrap().last().cloned().flatten();
     assert!(last.is_none(), "{last:?}");
     // The holder hears it, with its TTL and what to do next time.
-    eventually(|| fake.sent.lock().unwrap().iter().any(|(to, t)| to == "a@laptop" && t.contains("ran into its TTL of 2h")))
-        .await;
+    eventually(|| {
+        fake.sent.lock().unwrap().iter().any(|(to, t)| to == "a@laptop" && t.contains("ran into its TTL of 2h"))
+    })
+    .await;
     let sent = fake.sent.lock().unwrap().clone();
     let (_, text) = sent.iter().find(|(_, t)| t.contains("ran into its TTL")).unwrap();
     assert!(text.contains(&format!("lease #{id}")) && text.contains("--ttl"), "{text}");

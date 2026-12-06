@@ -47,6 +47,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A long lease queue that keeps moving isn't reported as stuck.** A kind's `stuck_after` now counts from when the
+  first in line joined or from the last time a slot changed hands, whichever is later, so a merge queue eight deep
+  that hands over every few minutes no longer turns its node's health check red; a slot that stops changing hands
+  still does.
 - **A message of several paragraphs from the phone is sent again, instead of stopping half-typed in the input box.**
   Claude Code, when busy, shows a long typed line as a pasted block (`[Pasted text #4]`), and Fleetlayer waited for
   the line itself before pasting the rest, so a message with a long first paragraph stopped with only that paragraph

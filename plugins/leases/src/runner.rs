@@ -349,10 +349,9 @@ impl Authority {
                     lease.id
                 ),
             ),
-            Change::Ended { ended, .. } if ended.why == EndReason::Expired && ended.lease.attached == 0 => (
-                &ended.lease,
-                expired_text(ended),
-            ),
+            Change::Ended { ended, .. } if ended.why == EndReason::Expired && ended.lease.attached == 0 => {
+                (&ended.lease, expired_text(ended))
+            }
             Change::Ended { ended, .. }
                 if !matches!(ended.why, EndReason::Released | EndReason::Cancelled) && ended.lease.attached == 0 =>
             {
@@ -963,7 +962,7 @@ impl Authority {
                 continue;
             }
             problems.push(format!(
-                "the {queue} queue is stuck: its first in line has waited since {} ({})",
+                "the {queue} queue is stuck: its first in line has waited, with no slot changing hands, since {} ({})",
                 short(since),
                 if holders.is_empty() { "nobody holds a slot".to_string() } else { holders.join("; ") }
             ));

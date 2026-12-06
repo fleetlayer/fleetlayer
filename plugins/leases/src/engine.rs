@@ -780,6 +780,16 @@ impl Engine {
             .collect()
     }
 
+    /// When the latest of a kind's (or group's) current holders took its slot.
+    fn last_handover(&self, kind: &str, group: Option<&str>) -> Option<Timestamp> {
+        self.state
+            .leases
+            .values()
+            .filter(|l| l.kind == kind && l.phase == Phase::Held && in_group(l, group))
+            .filter_map(|l| l.started_at)
+            .max()
+    }
+
     /// A kind's waiting leases, first in line first.
     pub fn waiting(&self, kind: &str) -> Vec<&Lease> {
         self.waiting_in(kind, None)
@@ -1140,12 +1150,16 @@ impl Engine {
                     continue;
                 }
                 seen.push(l.group.clone());
-                if l.requested_at + k.stuck_after <= now {
+                // A long queue that keeps moving isn't stuck: count from when the first in line joined or from the
+                // last handover of what it waits for, whichever is later.
+                let handover = self.last_handover(&k.name, l.group.as_deref());
+                let since = handover.map_or(l.requested_at, |h| h.max(l.requested_at));
+                if since + k.stuck_after <= now {
                     let what = match &l.group {
                         Some(g) => format!("{} {g}", k.name),
                         None => k.name.clone(),
                     };
-                    out.push((k.name.clone(), what, l.requested_at, self.holders_for(l.id)));
+                    out.push((k.name.clone(), what, since, self.holders_for(l.id)));
                 }
             }
         }

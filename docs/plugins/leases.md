@@ -98,7 +98,7 @@ the last good kinds running, and the plugin reports the problem.
 | `payload` | The kind takes a JSON object of strings, at most 600 bytes: `required` fields, a pattern per field in `fields` that must match the whole value, and `others: true` to allow fields not named. Control and invisible characters (zero-width, direction marks) are refused, so the person sees everything they approve. Leave it out and the kind takes none. |
 | `max_per_holder` | The most leases of this kind one holder may have at once. |
 | `events` | A channel for `lease.started` and `lease.ended` events. Leave it out for none. |
-| `stuck_after` | Someone waiting this long is a problem (default: the ttl). |
+| `stuck_after` | The first in line waiting this long, with no slot changing hands meanwhile, is a problem (default: the ttl). A long queue that keeps moving isn't stuck. |
 | `description` | One line for `list`. |
 
 ## Taking a lease
@@ -581,7 +581,7 @@ checkout's name, as without a pool.
   `{pool, tier}`), published on every change and every 15 seconds. `lease.pool`, one per pool: `{members: [{kind,
   tier, slots, held, waiting, down}], waiting, overflowAfterSecs, description}`. `fleetlayer readings lease.kind`
   reads them anywhere in the fleet.
-- **Status** (`_fleetlayer.dev/plugin/status`), a problem only for the authority's own faults: a kind's queue is stuck (its first in line waited past `stuck_after`), the settings
+- **Status** (`_fleetlayer.dev/plugin/status`), a problem only for the authority's own faults: a kind's queue is stuck (its first in line waited past `stuck_after` since it joined or since the slot last changed hands, whichever is later), the settings
   can't be read, the readings `admit` needs can't be read, the fleet can't be read for 5 minutes, or its loop hasn't finished a round for 3 minutes. A problem
   turns the node's health and heartbeat red, so the node's own monitoring catches it.
 - **A lease that ran into its TTL** isn't a fault of the authority, so it never touches the node's health. Its holder
