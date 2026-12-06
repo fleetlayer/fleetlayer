@@ -64,8 +64,13 @@ pub(crate) fn forget_fleet() {
 }
 
 pub(crate) async fn fleet(node: &Node) -> Option<Value> {
+    fleet_within(node, Duration::from_secs(60)).await
+}
+
+/// The fleet, asked again when the last answer is older than `max_age`.
+async fn fleet_within(node: &Node, max_age: Duration) -> Option<Value> {
     if let Some((at, v)) = FLEET.lock().unwrap_or_else(|e| e.into_inner()).clone()
-        && at.elapsed() < Duration::from_secs(60)
+        && at.elapsed() < max_age
     {
         return Some(v);
     }
@@ -464,6 +469,19 @@ async fn senders_among(node: &Node, pins: Pins) -> HashMap<String, (String, Admi
         return out;
     }
     let Some(f) = fleet(node).await else { return out };
+    // An anchored node the last answer didn't list with its key (it linked since: a fleet fetched while this node
+    // started, for sealing) is asked about again, at most every few seconds.
+    let listed = |f: &Value| {
+        let names: std::collections::HashSet<&str> = f["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|n| n["signKey"].is_string())
+            .filter_map(|n| n["name"].as_str())
+            .collect();
+        anchors.keys().all(|a| names.contains(a.as_str()))
+    };
+    let f = if listed(&f) { f } else { fleet_within(node, Duration::from_secs(5)).await.unwrap_or(f) };
     for n in f["nodes"].as_array().into_iter().flatten() {
         let (Some(name), Some(key)) = (n["name"].as_str(), n["signKey"].as_str()) else { continue };
         let Ok(raw) = fleetlayer_secrets::workload::public_key(key) else { continue };
