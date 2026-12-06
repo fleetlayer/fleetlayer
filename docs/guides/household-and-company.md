@@ -39,17 +39,8 @@ ID would break the chain. Rename by slug, as here, and the log still verifies.
 The person setting this up does the technical part. The person they invite only opens a link, makes a passkey and
 signs in to the phone app: nothing on this page is theirs to do.
 
-**Before you invite anyone**, let people into the phone app. Admins may use it at once; everyone else needs a rule,
-or their sign-in in the app ends on "No access" just after their passkey. In the tenant's policy:
-
-```yaml
-allow:
-  - who: "person:*"
-    can: [sign_in]
-    to: [service:mobile]
-```
-
-The sign-in service needs the app registered as a client too (`name: mobile`, [Sign-in](../plugins/signin.md#an-app-on-a-persons-own-device)).
+Everyone you invite may use the phone app from the start. The sign-in service needs the app registered as a client
+(`name: mobile`, [Sign-in](../plugins/signin.md#an-app-on-a-persons-own-device)).
 
 **Invite each person.** With `signin:` set in `control.yaml`, the command prints the link to send; it works once, for
 7 days (before a sign-in service is set up, it's a code for `invite redeem`):

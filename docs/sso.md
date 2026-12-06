@@ -164,6 +164,9 @@ Why this split:
   `service:<name>`, never on someone's data under it, `service:<name>/<owner>/…`). So the first admin can use the hub,
   pages and the dashboard with no policy written, and members get a service once a rule gives it to them.
   A `deny` rule, or `default_people: deny`, takes it away.
+- **Everyone signs in to the phone app by default** (`sign_in` on `service:mobile`, the client Fleetlayer's app signs in
+  as). Its device acts as that person only, so it opens nothing they couldn't reach already, and nobody invited ends
+  at "No access" just after making a passkey. A `deny` rule, or `default_people: deny`, takes it away.
 
 ### Verbs
 

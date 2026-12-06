@@ -3566,9 +3566,9 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
 A dry run of the common case (a technical person sets up the fleet, then invites their non-technical partner) on a
 throwaway plane. Each step below was hit for real:
 
-- **Allow the phone app before inviting anyone.** Members can't sign in to the app by default. Without a `sign_in`
-  rule on `service:mobile`, the app's sign-in ends on "No access" right after their passkey, with access-control
-  wording. Admins get in at once, so the inviter never sees it.
+- **Members couldn't use the phone app.** Without a `sign_in` rule on `service:mobile`, the app's sign-in ended on
+  "No access" right after a member's passkey, while admins got in, so the inviter never saw it. Fixed: everyone may
+  sign in to the app by the built-in default.
 - **Hand over a machine only after they've signed up.** `node owner` refuses a handle that hasn't joined, and until
   then every enrolled machine is the first admin's.
 - **A shared project needs a rule.** A team's members can only read the sessions on its machine. Chatting in them

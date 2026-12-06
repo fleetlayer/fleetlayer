@@ -294,6 +294,10 @@ pub fn default_machine_asks(provisioners: &[Provisioner]) -> Vec<AskRule> {
 
 /// The policy of a tenant with no policy applied: agents allowed, people their own things, and Fleetlayer's default
 /// `ask:` rules, so a new fleet asks before sensitive actions.
+/// The sign-in service's client name for Fleetlayer's phone app (`apps/mobile`'s `client_id`), which every person may
+/// sign in to by the built-in default.
+pub const PHONE_APP: &str = "service:mobile";
+
 pub const BUILTIN: &str = "# Built-in default: no policy is applied.\nversion: 2\ndefault: allow\n";
 
 /// A host an agent may connect to, after `host:`: a lower-case DNS name or an IP address, with an optional `:<port>`
@@ -1047,6 +1051,21 @@ impl Compiled {
                      principal.person && principal in Role::\"admin\" && resource.name like \"service:*\" && \
                      !(resource.name like \"service:*/*\") };"
                         .into(),
+                )
+            })
+            .and_then(|_| {
+                // Everyone signs in to Fleetlayer's phone app (the sign-in service's client `mobile`): its device acts
+                // as that person only, so it opens nothing they couldn't reach already, and nobody invited is left at
+                // "No access" after making a passkey. A deny rule, or default_people: deny, takes it away.
+                add(
+                    &mut enforced,
+                    &mut notes,
+                    "default_phone_app".into(),
+                    Some("the built-in default for people: everyone signs in to the Fleetlayer phone app"),
+                    format!(
+                        "permit(principal, action == Action::\"sign_in\", resource) when {{ principal.person && \
+                         !principal.automation && resource.name == \"{PHONE_APP}\" }};"
+                    ),
                 )
             })?,
             "allow" => add(
@@ -2358,6 +2377,24 @@ owners:
         assert!(!deny.decide_in(s, "person:a", "sign_in", "service:hub", false).unwrap().allowed);
         let none = Compiled::parse("version: 2\ndefault: allow\ndefault_people: deny\n").unwrap();
         assert!(!none.decide_in(s, "person:a", "sign_in", "service:hub", false).unwrap().allowed);
+    }
+
+    #[test]
+    fn everyone_signs_in_to_the_phone_app_by_default() {
+        let f = crate::directory::tests::example();
+        let s = Some(acme(&f));
+        let p = Compiled::parse("version: 2\ndefault: allow\n").unwrap();
+        let ok = |p: &Compiled, who: &str, to: &str| p.decide_in(s, who, "sign_in", to, false).unwrap().allowed;
+        assert!(ok(&p, "person:d", PHONE_APP), "D is a member: the phone app all the same");
+        assert!(!ok(&p, "person:d", "service:mobile-admin"), "only that one client");
+        assert!(!p.decide_in(s, "person:d", "admin", PHONE_APP, false).unwrap().allowed, "signing in, nothing more");
+        let deny = Compiled::parse(&format!(
+            "version: 2\ndefault: allow\ndeny:\n  - {{ who: \"person:d\", can: sign_in, to: {PHONE_APP} }}\n"
+        ))
+        .unwrap();
+        assert!(!ok(&deny, "person:d", PHONE_APP), "a deny takes it away");
+        let none = Compiled::parse("version: 2\ndefault: allow\ndefault_people: deny\n").unwrap();
+        assert!(!ok(&none, "person:d", PHONE_APP));
     }
 
     /// Someone who never signs in gets only what rules give them by name: not the defaults for people, nor role or

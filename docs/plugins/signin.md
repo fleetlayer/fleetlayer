@@ -256,12 +256,12 @@ clients:
     redirect_uris: ["ai.fleetlayer.mobile:/signin"]
 ```
 
-Admins may sign in from it at once. Everyone else needs a rule, or the app's sign-in ends on "No access" after their
-passkey:
+Everyone may sign in from it by default: the device acts as its person only, so it opens nothing they couldn't
+reach already. To keep someone out of the app, deny it:
 
 ```yaml
-allow:
-  - who: "person:*"
+deny:
+  - who: "person:guest"
     can: [sign_in]
     to: [service:mobile]
 ```
@@ -294,7 +294,7 @@ allow:
   that aren't both there and both keys, or that a service other than a device sends, are refused with
   `invalid_request`. If enrolling fails, the device is still added and the app enrols its key the usual way
   ([Approvals](../approvals.md)).
-- Who may sign in from it is the policy's `sign_in` on `service:<its name>` (`service:mobile`), as for any service. A device is added only
+- Who may sign in from it is the policy's `sign_in` on `service:<its name>`, as for any service; for `service:mobile`, everyone by default. A device is added only
   for the control plane's own tenant: signing in for another one is refused before any code.
 - A label longer than 60 characters is cut. If the control plane can't be reached when the app trades its code, the
   token request answers 503 `temporarily_unavailable` and the app starts again.
