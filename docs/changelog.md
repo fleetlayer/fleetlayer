@@ -86,6 +86,13 @@ Most releases need only the installer or a node's own update. These need more, o
   goes until Send, and the answer is sent with `POST /v1/sessions/form-answer`. If someone else answered first, the card
   says who and from which device; a question the agent changed or took back says so. A session with a question waiting
   has a "?" beside its name in the list. Questions addressed to someone else aren't shown.
+- **Agents ask without stopping: `fleetlayer ask` (sc-10149).** A new plugin, `fleetlayer-questions`, on each node
+  whose agents may ask. An agent asks (`fleetlayer ask "Ship it today?"`, `--option` for choices, `--many`, `--text`,
+  up to four at once with `--form`) and carries on; the question shows on its session in every app, the first answer
+  from any device is taken, and it comes back to the session as a message, once. `fleetlayer ask status` and `cancel`;
+  `--replaces` changes a question. A `person.asked` event on the `questions` channel tells apps one is waiting (who
+  asks and how many questions, never their words). Plugins can now name a message's delivery ID (`deliveryId` on
+  `message/send`), so a retry after a restart isn't delivered twice. Set-up: [fleetlayer-questions](plugins/questions.md).
 - **Pictures and files stay with a draft on the phone (sc-10161).** Before, a draft's words survived leaving the chat
   or closing the app, but the pictures and files attached to it were lost. They're now kept with the draft, for each
   session, until the message is sent or they're removed. They move with the draft when a session is followed or the

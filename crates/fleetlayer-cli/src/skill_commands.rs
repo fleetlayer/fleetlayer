@@ -31,6 +31,10 @@ fn the_check_catches_what_it_should() {
     assert!(check(&w("fleetlayer msg post --to a")).unwrap().contains("no subcommand post"));
     assert!(check(&w("fleetlayer session start --tabname r")).unwrap().contains("no flag --tabname"));
     assert!(check(&w("fleetlayer stauts")).unwrap().contains("no subcommand stauts"));
+    // A command with both subcommands and its own words takes an unknown word as its own.
+    assert_eq!(check(&w("fleetlayer ask \"Ship it today?\" --option a --option b")), None);
+    assert_eq!(check(&w("fleetlayer ask --form - < q.json")), None);
+    assert!(check(&w("fleetlayer ask --bogus")).unwrap().contains("no flag --bogus"));
     assert!(invocations("fleetlayer-node install", "fleetlayer").is_empty());
     // A command's own parameters after its target pass through; its flags before the target are still checked.
     assert_eq!(check(&w("fleetlayer run deploy@laptop --app web --why x")), None);

@@ -10,6 +10,7 @@ macro_rules! print {
     ($($arg:tt)*) => { $crate::to_stdout(format_args!($($arg)*)) };
 }
 
+mod ask;
 mod browser_upload;
 mod chat;
 mod drain;
@@ -332,6 +333,9 @@ enum Command {
         #[command(subcommand)]
         command: settings_cmd::IconCommand,
     },
+    /// Ask the person something without stopping: the question shows on this session in their apps, the answer
+    /// comes back as a message (`fleetlayer ask "Ship it today?"`, `--option` for choices; `status`, `cancel`).
+    Ask(ask::AskArgs),
     /// Whether the person is at their desk, on their phone, away or asleep: check before background work nobody may
     /// read, and record it when they tell you they're going out (`set away --for 1h --note lunch`).
     Presence(presence::PresenceArgs),
@@ -2305,6 +2309,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         let Command::Lease { command } = cli.command else { unreachable!() };
         return lease::run(&socket, command, cli.json).await;
     }
+    if let Command::Ask(_) = &cli.command {
+        let Command::Ask(args) = cli.command else { unreachable!() };
+        return ask::run(&socket, args, cli.json).await;
+    }
     if let Command::Presence(_) = &cli.command {
         let Command::Presence(args) = cli.command else { unreachable!() };
         return presence::run(&socket, args, cli.json).await;
@@ -3063,6 +3071,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Mcp { .. }
         | Command::Lease { .. }
         | Command::Presence(_)
+        | Command::Ask(_)
         | Command::Machines { .. }
         | Command::Attach { .. }
         | Command::Pages { command: PagesCommand::Push { .. } } => {}

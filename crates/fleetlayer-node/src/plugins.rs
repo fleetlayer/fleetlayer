@@ -796,7 +796,23 @@ impl Handler for FromPlugin {
                     };
                     // plugins wait 20 to 30 seconds for this answer: nothing here outlasts that (sc-9944)
                     let budget = crate::deliver::SHORT_SEND_BUDGET;
-                    let d = crate::deliver::send_within(&self.node, &m.to, &m.text, from, None, marks, budget).await?;
+                    let d = match &m.delivery_id {
+                        // Its own ID, kept across its retries, in a space of its own: no plugin names another's.
+                        Some(id) => {
+                            let ok = (1..=100).contains(&id.len())
+                                && id.chars().all(|c| c.is_ascii_alphanumeric() || ".:_-".contains(c));
+                            if !ok {
+                                return Err(RpcError::invalid_params(
+                                    "deliveryId: 1 to 100 letters, digits, '.', ':', '_' or '-'",
+                                ));
+                            }
+                            let id = format!("{}/plugin/{}/{id}", self.node.name, self.plugin.name());
+                            crate::deliver::send_once(&self.node, &m.to, &m.text, from, marks, budget, id).await?
+                        }
+                        None => {
+                            crate::deliver::send_within(&self.node, &m.to, &m.text, from, None, marks, budget).await?
+                        }
+                    };
                     answer(&d)
                 }
                 ext::method::SYNC_PUBLISH => {

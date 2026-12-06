@@ -640,6 +640,12 @@ Before background work only the person reads (an audit, a refresh, a report), ch
 semi_present (on their phone), away or asleep, with until when. When they tell you they're going out or to bed, record
 it (`fleetlayer presence set away --for 1h --note lunch`). The `fleetlayer-presence` skill says more.
 
+## Asking the person without stopping
+
+When you need the person's answer but have other work to go on with, ask with `fleetlayer ask "Ship it today?"`
+(`--option` for choices) and carry on: the question shows on your session in their apps, and the answer comes back as
+a message. The `fleetlayer-questions` skill says more.
+
 ## Secrets
 
 Secrets (tokens, keys, cookies) may be delivered to your Unix user's role by the person's secrets sources. Use them by

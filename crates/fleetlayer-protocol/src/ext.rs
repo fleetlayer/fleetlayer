@@ -1737,6 +1737,11 @@ pub struct MessageSend {
     /// its entry's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat_key: Option<String>,
+    /// The plugin's own ID for this message, the same on every retry (1 to 100 letters, digits, `.`, `_`, `:`, `-`):
+    /// the node hands a message whose ID it took within the last ten minutes over once, answering a retry as it
+    /// answered the first (a plugin that restarted before it noted the send; sc-10149's answers).
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "deliveryId")]
+    pub delivery_id: Option<String>,
 }
 
 #[cfg(test)]

@@ -1,0 +1,36 @@
+name: questions
+summary: Questions an agent asks its person without stopping, answered from any device and sent back as a message.
+kind: plugin
+roles: []
+ships_with_fleetlayer: true
+status: beta
+licence: Apache-2.0
+maintainer: Fleetlayer
+source: https://github.com/fleetlayer/fleetlayer/tree/main/plugins/questions
+install: bundled
+command: fleetlayer-questions
+platforms: [linux, macos]
+min_fleetlayer: 0.4.30
+protocol: 1
+grants: [session.forms, sessions.query, message.send, event.publish]
+config: |
+  plugins:
+    - name: questions
+      command: fleetlayer-questions
+      grants: [session.forms, sessions.query, message.send, event.publish]
+  tools:
+    - name: questions
+      command: fleetlayer-questions
+      args: [serve, --caller, "{caller}"]
+      allow: ["*@<this node>"]
+      check_calls: true
+security: >-
+  Questions and answers stay on the asking session's node, in one file. Only a signed-in person's answer reaches the
+  plugin (the control plane names who answered; no agent, node or service can), a question for one person is answered
+  only by them, and the `person.asked` event carries who asks and how many questions, never their words. The plugin
+  reads and writes only its state directory.
+docs: plugins/questions
+description: |
+  An agent asks with `fleetlayer ask` and carries on; the question shows on its session in the person's apps, the
+  first answer from any device is taken, and it comes back to the session as a message, once. The agent can replace or
+  withdraw a question, and a question can be addressed to one person on a shared fleet.

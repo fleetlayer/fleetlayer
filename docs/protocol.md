@@ -49,6 +49,9 @@ Fleetlayer's extensions is still a valid ACP agent to any other ACP client.
   carries on; `data` is `{session, until, held}`: [Pausing optional sessions](usage.md#pausing-optional-sessions)).
   A send's optional `repeatKey` (`MessageSend`, `SendRequest`, `DeliverRequest`) says which held messages a newer one
   replaces: the scheduler sets `scheduler:<entry>`, the control plane `event:<channel>:<subject>` and `watch:<id>`.
+  A plugin's `MessageSend` may name its own `deliveryId` (1 to 100 letters, digits, `.`, `:`, `_`, `-`), the same on
+  every retry: the node keeps it in the plugin's own space and hands a message whose ID it took in the last ten
+  minutes over once, answering the retry as it answered the first (the questions plugin's answers).
   The control plane sends each node the whole set of its sessions paused for usage as `link/usage_paused`
   `{sessions: [{sessionId, until?, why}]}` (on every change and when the node links); only a delivery over the link
   marked `usageNotice: true`, which the control plane sets on its own usage notices alone, gets past a node's hold. A

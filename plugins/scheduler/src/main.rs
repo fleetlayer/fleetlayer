@@ -144,6 +144,7 @@ impl runner::Node for ToNode {
             // A session waiting on its person doesn't get a fire: it's logged as missed, and the next one tries again.
             refuse_if_blocked: true,
             repeat_key: Some(format!("scheduler:{name}")),
+            delivery_id: None,
         };
         self.0.request_within(ext::method::MESSAGE_SEND, &m, SEND_TIMEOUT).await
     }

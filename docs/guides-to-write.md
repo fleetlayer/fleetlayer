@@ -3641,3 +3641,18 @@ docs. Rough edges still open are stories on the Fleetlayer board.
 - **Where the knowledge lives now:** [Tell your agents about Fleetlayer](guides/agents-know-fleetlayer.md),
   `skills/fleetlayer/basics.md`, `skills/fleetlayer-practices/`; guide to write: "The habits a fleet of agents needs,
   and how to teach them once".
+
+## A harness's question tool stops the agent until the person answers
+
+- **What it is:** Claude Code's AskUserQuestion (and every harness's equivalent) blocks the session: until the person
+  answers, it hears no messages, no CI results and no other session. With many agents, one question asked at night
+  stops that agent's work until morning, and a person who answers from their phone has to find the session first.
+- **How it was solved (sc-10149):** questions that don't block. The agent runs `fleetlayer ask` and carries on; a
+  plugin on its node keeps the question and puts it on the session for every app to show (a form on the session's
+  meta), the first answer from any device is taken, and it comes back to the session as a message with the question's
+  own delivery ID, so it arrives once even across a restart. Only a signed-in person's answer counts. Footguns found
+  on the way: checking "who may answer" only on the control plane misses another name for the same session (the node
+  must check); one plugin's form ID can't be reused by another, or it takes the other's answers; a plugin's questions
+  must go when it stops.
+- **Where the knowledge lives now:** [fleetlayer-questions](plugins/questions.md), the `fleetlayer-questions` skill,
+  and [Questions for a person](protocol.md#questions-for-a-person-forms-on-a-session) in the protocol.

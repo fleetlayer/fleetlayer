@@ -101,7 +101,7 @@ pub fn invocations(line: &str, program: &str) -> Vec<Vec<String>> {
         if word == program {
             let rest: Vec<String> = w[i + 1..]
                 .iter()
-                .take_while(|t| !matches!(t.as_str(), "|" | "||" | "&&" | ";" | ">" | "2>&1"))
+                .take_while(|t| !matches!(t.as_str(), "|" | "||" | "&&" | ";" | ">" | "<" | "2>&1"))
                 .cloned()
                 .collect();
             if !rest.is_empty() {
@@ -154,6 +154,8 @@ pub fn check(cmd: &clap::Command, args: &[String]) -> Option<String> {
                     at = sub;
                     path.push(a.clone());
                 }
+                // A command that takes its own words as well as subcommands (`fleetlayer ask "Ship it?"`).
+                None if at.get_positionals().next().is_some() => walking = false,
                 None => return Some(format!("`{}` has no subcommand {a}", path.join(" "))),
             }
         } else {

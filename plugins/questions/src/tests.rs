@@ -1,0 +1,157 @@
+use fleetlayer_protocol::forms::{AnsweredBy, FormAnswer, FormKind, FormOption, FormQuestion, QuestionAnswer};
+use jiff::Timestamp;
+
+use crate::store::{self, Ask, State, Store};
+
+fn ship() -> Ask {
+    Ask {
+        title: Some("The release".into()),
+        questions: vec![
+            FormQuestion {
+                header: String::new(),
+                question: "Ship it today?".into(),
+                kind: FormKind::YesNo,
+                options: vec![],
+                recommended: None,
+                other: true,
+            },
+            FormQuestion {
+                header: "Region".into(),
+                question: "Which region first?".into(),
+                kind: FormKind::One,
+                options: ["eu", "us"].map(|l| FormOption { label: l.into(), description: None, preview: None }).into(),
+                recommended: Some(0),
+                other: true,
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+fn by(person: &str) -> AnsweredBy {
+    AnsweredBy { person: person.into(), from: "iPhone".into(), at: Timestamp::now() }
+}
+
+fn answer(id: &str, version: u32, person: &str) -> FormAnswer {
+    let chosen = |c| QuestionAnswer { chosen: vec![c], text: None };
+    FormAnswer {
+        session_id: "s1".into(),
+        form_id: id.into(),
+        version,
+        answers: vec![chosen(0), QuestionAnswer { chosen: vec![], text: Some("eu, but tell me first".into()) }],
+        by: by(person),
+    }
+}
+
+#[test]
+fn the_first_answer_to_the_open_version_is_taken_and_nothing_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::open(dir.path().into()).unwrap();
+    let q = s.ask("review@laptop", "s1", ship(), Timestamp::now()).unwrap();
+    assert_eq!((q.form.id.as_str(), q.form.version), ("q_1", 1));
+    assert_eq!(q.form.questions[0].options.len(), 2, "yes and no filled in");
+    // The agent replaces it: an answer to the old version is refused as changed.
+    let mut again = ship();
+    again.replaces = Some("q_1".into());
+    assert_eq!(s.ask("review@laptop", "s1", again, Timestamp::now()).unwrap().form.version, 2);
+    let old = s.answer(&answer("q_1", 1, "nathan"));
+    assert_eq!((old.taken, old.reason.as_deref()), (false, Some("changed")));
+    assert!(s.answer(&answer("q_1", 2, "nathan")).taken);
+    // A second device, the same answer again (a retry): refused, saying who answered.
+    let second = s.answer(&answer("q_1", 2, "dana"));
+    assert_eq!((second.taken, second.answered_by.map(|b| b.person)), (false, Some("nathan".into())));
+    assert!(s.open_of("s1").is_empty(), "off the session");
+    assert_eq!(s.unsent(), ["q_1"]);
+    // Another session's answer can't reach it.
+    let mut elsewhere = answer("q_1", 2, "nathan");
+    elsewhere.session_id = "s2".into();
+    assert_eq!(s.answer(&elsewhere).reason.as_deref(), Some("gone"));
+}
+
+#[test]
+fn an_answer_taken_survives_a_restart_and_is_sent_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::open(dir.path().into()).unwrap();
+    s.ask("review@laptop", "s1", ship(), Timestamp::now()).unwrap();
+    assert!(s.answer(&answer("q_1", 1, "nathan")).taken);
+    drop(s);
+    let mut s = Store::open(dir.path().into()).unwrap();
+    assert_eq!(s.unsent(), ["q_1"], "still to send");
+    assert!(!s.answer(&answer("q_1", 1, "dana")).taken, "taken stays taken");
+    s.sent("q_1");
+    assert!(Store::open(dir.path().into()).unwrap().unsent().is_empty());
+    // The next question gets a new number.
+    assert_eq!(s.ask("review@laptop", "s1", ship(), Timestamp::now()).unwrap().form.id, "q_2");
+}
+
+#[test]
+fn a_withdrawn_question_takes_no_answer_and_only_its_session_withdraws_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::open(dir.path().into()).unwrap();
+    s.ask("review@laptop", "s1", ship(), Timestamp::now()).unwrap();
+    assert!(s.cancel("s2", "q_1", Timestamp::now()).is_err(), "not another session's");
+    s.cancel("s1", "q_1", Timestamp::now()).unwrap();
+    assert_eq!(s.answer(&answer("q_1", 1, "nathan")).reason.as_deref(), Some("withdrawn"));
+    assert!(s.cancel("s1", "q_1", Timestamp::now()).is_err(), "once");
+    let mut again = ship();
+    again.replaces = Some("q_1".into());
+    assert!(s.ask("review@laptop", "s1", again, Timestamp::now()).is_err(), "never opens again");
+    assert!(matches!(s.get("q_1").unwrap().state, State::Withdrawn { .. }));
+}
+
+#[test]
+fn a_session_keeps_at_most_eight_open_and_a_bad_question_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::open(dir.path().into()).unwrap();
+    for _ in 0..store::MAX_OPEN {
+        s.ask("review@laptop", "s1", ship(), Timestamp::now()).unwrap();
+    }
+    assert!(s.ask("review@laptop", "s1", ship(), Timestamp::now()).unwrap_err().contains("open questions"));
+    let mut bad = ship();
+    bad.questions[1].options.truncate(1);
+    assert!(s.ask("review@laptop", "s2", bad, Timestamp::now()).unwrap_err().contains("2 to 8 options"));
+}
+
+#[test]
+fn the_answer_reads_as_labels_and_the_persons_own_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::open(dir.path().into()).unwrap();
+    s.ask("review@laptop", "s1", ship(), Timestamp::now()).unwrap();
+    s.answer(&answer("q_1", 1, "nathan"));
+    let text = store::answer_message(s.get("q_1").unwrap());
+    assert_eq!(
+        text,
+        "Your question q_1 (\"The release\") was answered by nathan from iPhone:\n- Ship it today? → Yes\n- Which \
+         region first? → in their own words: eu, but tell me first"
+    );
+}
+
+#[test]
+fn a_question_for_one_person_takes_only_their_answer_even_before_the_node_shows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::open(dir.path().into()).unwrap();
+    s.ask("review@laptop", "s1", ship(), Timestamp::now()).unwrap();
+    let mut for_dana = ship();
+    for_dana.replaces = Some("q_1".into());
+    for_dana.to = Some("dana".into());
+    let v2 = s.ask("review@laptop", "s1", for_dana, Timestamp::now()).unwrap();
+    assert_eq!(v2.form.asked_at, s.get("q_1").unwrap().form.asked_at, "keeps its place");
+    assert!(!s.answer(&answer("q_1", 2, "nathan")).taken);
+    assert!(s.answer(&answer("q_1", 2, "dana")).taken);
+}
+
+#[test]
+fn an_ended_sessions_questions_end_and_a_new_file_never_reuses_a_delivery_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::open(dir.path().into()).unwrap();
+    s.ask("review@laptop", "s1", ship(), Timestamp::now()).unwrap();
+    let first = s.delivery_id("q_1");
+    s.retire("s1", Timestamp::now());
+    assert_eq!(s.answer(&answer("q_1", 1, "nathan")).reason.as_deref(), Some("withdrawn"));
+    assert!(s.sessions().is_empty());
+    drop(s);
+    assert_eq!(Store::open(dir.path().into()).unwrap().delivery_id("q_1"), first, "kept across a restart");
+    std::fs::remove_file(dir.path().join("questions.json")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert_ne!(Store::open(dir.path().into()).unwrap().delivery_id("q_1"), first, "a lost file starts afresh");
+}

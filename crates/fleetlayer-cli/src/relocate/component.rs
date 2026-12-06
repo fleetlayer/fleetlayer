@@ -231,6 +231,8 @@ fn declared(command: &str, config: &Value) -> Declared {
             d.files.push(or(&config["settings"], "~/.config/fleetlayer/presence.yaml"));
             d.dirs.push(or(&config["state_dir"], "~/.local/state/fleetlayer/presence"));
         }
+        // Its questions and the answers still to send.
+        "fleetlayer-questions" => d.dirs.push(or(&config["state_dir"], "~/.local/state/fleetlayer/questions")),
         "fleetlayer-summaries" => {
             d.dirs.push(or(&config["dir"], "~/.local/share/fleetlayer/summaries"));
             d.dirs.push("~/.local/state/fleetlayer/summaries".into());

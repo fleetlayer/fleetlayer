@@ -2600,6 +2600,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleetlayer-questions"
+version = "0.4.29"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "clap",
+ "fleetlayer-plugin",
+ "fleetlayer-protocol",
+ "jiff 1.0.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "fleetlayer-rex"
 version = "0.4.29"
 dependencies = [

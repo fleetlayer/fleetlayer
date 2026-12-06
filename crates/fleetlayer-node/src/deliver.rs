@@ -487,6 +487,20 @@ pub async fn send_within(
     }
 }
 
+/// [`send_within`] with the sender's own ID for the message (`plugin`'s `deliveryId`, kept across its retries): a
+/// message whose ID the node took already is never handed over twice ([`Deliveries::claim`]).
+pub async fn send_once(
+    node: &Node,
+    to: &str,
+    text: &str,
+    from: From,
+    marks: Marks,
+    budget: Duration,
+    delivery_id: String,
+) -> Result<Delivered, RpcError> {
+    send_as(node, to, text, from, None, marks, Instant::now() + budget, delivery_id).await
+}
+
 async fn send_as(
     node: &Node,
     to: &str,

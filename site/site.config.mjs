@@ -116,6 +116,7 @@ export const pages = [
   { file: "plugins/spend", group: "Plugins", label: "Spend", description: "Read each cloud and AI account's spend this month, tagged by purpose, from read-only billing keys on a node of its own." },
   { file: "plugins/mail", group: "Plugins", label: "Mail", description: "Email people when something happens to their sign-in or access (a new approving device, a new sign-in, a passkey added), through Gmail, any SMTP relay or Postmark." },
   { file: "plugins/presence", group: "Plugins", label: "Presence", description: "Know whether the person is at their desk, on their phone, away or asleep, so agents skip background work nobody will read." },
+  { file: "plugins/questions", group: "Plugins", label: "Questions", description: "Let agents ask the person something without stopping, answered from any device and sent back to the session as a message." },
   { file: "plugins/herdr-fleet", group: "Plugins", label: "Every herdr as one", description: "Point any herdr client (the phone relay, a dashboard) at every herdr in your fleet as if it were one." },
   { file: "plugins/cookies", group: "Plugins", label: "Cookies", description: "Give command-line tools on other machines your browser's cookies for chosen sites, sealed in transit, and know what that exposes." },
   { file: "plugins/1password", group: "Plugins", label: "1Password", description: "Deliver 1Password items to the roles you grant them to, or have each run ask you first with its reason, from a service-account token no agent holds." },

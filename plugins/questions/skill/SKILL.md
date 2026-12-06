@@ -1,0 +1,50 @@
+---
+name: fleetlayer-questions
+description: Ask the person something without stopping your session, with `fleetlayer ask` (Fleetlayer's questions plugin), and read their answer when it arrives as a message. Use when you need the person's decision or information but have other work you can go on with, when a message says "Your question q_… was answered", or to check on or withdraw a question you asked.
+---
+
+# Asking without stopping
+
+`fleetlayer ask` puts a question on your session in the person's apps (phone, dashboard, desktop), with a mark of its
+own, and returns at once. Carry on with whatever doesn't depend on the answer. When they answer, from whichever device
+they have, it arrives in your session as a message from the questions plugin:
+
+```
+Your question q_3 ("The release") was answered by alice from iPhone:
+- Ship it today? → Yes
+- Which region first? → in their own words: eu, but tell me first
+```
+
+The answer is the person's: act on it as you would on what they type.
+
+```sh
+fleetlayer ask "Ship it today?"                                  # yes or no
+fleetlayer ask "Which region first?" --option eu --option us --recommend 1
+fleetlayer ask "Which checks?" --option lint --option tests --option e2e --many
+fleetlayer ask "What should the banner say?" --text
+fleetlayer ask --form - < question.json                          # up to four questions at once
+fleetlayer ask status                                            # your questions: open, answered, withdrawn
+fleetlayer ask cancel q_3                                        # you don't need it any more
+fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: answers to the old one are refused
+```
+
+- Options are short labels; `--recommend` takes the option's number from 1. The person may also answer in their own
+  words unless you pass `--no-other`.
+- `--to <handle>` when only one person may answer (on a fleet shared by several people).
+- `--title` names the whole form, and `--priority high` for something that holds up real work.
+- At most eight open questions per session. Withdraw the ones you no longer need, so the person isn't asked for nothing.
+- Never ask for a password, a token or a key: answers are stored and shown on every device. For a secret, create a
+  stub 1Password item and name it (the `fleetlayer-1password` skill).
+
+## When to use it, and when not
+
+- Use it when you can go on with other work while you wait: a choice between two designs while you write tests, a
+  name for something, whether to ship today.
+- When you truly can't go on without the answer, use your harness's own question tool, which stops the session
+  until they answer.
+- Ask once. Don't repeat the question in your replies or ask it again by message: it's already on their screen.
+
+## Setting it up
+
+The plugin runs on every node whose agents may ask, with the `questions` tool it shares to that node's sessions
+(`docs/plugins/questions.md` has the node.yaml).

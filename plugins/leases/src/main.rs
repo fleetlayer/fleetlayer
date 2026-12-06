@@ -150,6 +150,7 @@ impl runner::Node for ToNode {
             subkind: Some("lease".into()),
             refuse_if_blocked: false,
             repeat_key: None,
+            delivery_id: None,
         };
         self.0.request_within::<_, Value>(ext::method::MESSAGE_SEND, &m, NODE_TIMEOUT).await.map(|_| ())
     }

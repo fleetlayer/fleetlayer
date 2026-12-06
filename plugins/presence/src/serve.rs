@@ -9,7 +9,6 @@
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::authority::ask;
 
@@ -72,41 +71,15 @@ fn tools() -> Value {
 
 /// Serve MCP on stdio until the caller closes it.
 pub async fn run(socket: PathBuf, caller: String) -> anyhow::Result<()> {
-    let mut out = tokio::io::stdout();
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
-        let method = msg["method"].as_str().unwrap_or("").to_string();
-        let Some(id) = msg.get("id").cloned().filter(|_| !method.is_empty()) else { continue };
-        let result = match method.as_str() {
-            "initialize" => Ok(json!({
-                "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "fleetlayer-presence", "version": env!("CARGO_PKG_VERSION")},
-            })),
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(tools()),
-            "tools/call" => {
-                let name = msg["params"]["name"].as_str().unwrap_or("");
-                let out = if TOOLS.contains(&name) {
-                    ask(&socket, name, Some(&caller), msg["params"]["arguments"].clone()).await
-                } else {
-                    Err(anyhow::anyhow!("no tool called {name}"))
-                };
-                Ok(match out {
-                    Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}], "structuredContent": v}),
-                    Err(e) => json!({"content": [{"type": "text", "text": e.to_string()}], "isError": true}),
-                })
+    fleetlayer_plugin::relay::serve_mcp("fleetlayer-presence", tools(), |name, args| {
+        let (socket, caller) = (socket.clone(), caller.clone());
+        async move {
+            if !TOOLS.contains(&name.as_str()) {
+                return Err(format!("no tool called {name}"));
             }
-            other => Err(json!({"code": -32601, "message": format!("unknown method {other}")})),
-        };
-        let reply = match result {
-            Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
-            Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": e}),
-        };
-        if out.write_all((reply.to_string() + "\n").as_bytes()).await.is_err() || out.flush().await.is_err() {
-            break;
+            ask(&socket, &name, Some(&caller), args).await.map_err(|e| e.to_string())
         }
-    }
+    })
+    .await;
     Ok(())
 }

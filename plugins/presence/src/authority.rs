@@ -777,17 +777,5 @@ fn note(v: &Value) -> Result<Option<String>, String> {
 
 /// Ask a running authority on this machine (the admin commands, and the tool's server).
 pub async fn ask(socket: &Path, op: &str, caller: Option<&str>, args: Value) -> anyhow::Result<Value> {
-    let stream = tokio::net::UnixStream::connect(socket).await.map_err(|e| {
-        anyhow::anyhow!("can't reach the presence authority at {} ({e}): is its plugin running here?", socket.display())
-    })?;
-    let (r, mut w) = stream.into_split();
-    w.write_all((json!({"op": op, "caller": caller, "args": args}).to_string() + "\n").as_bytes()).await?;
-    let mut lines = BufReader::new(r).lines();
-    let line =
-        lines.next_line().await?.ok_or_else(|| anyhow::anyhow!("the presence authority closed the connection"))?;
-    let v: Value = serde_json::from_str(&line)?;
-    if let Some(e) = v["error"].as_str() {
-        anyhow::bail!("{e}");
-    }
-    Ok(v["result"].clone())
+    fleetlayer_plugin::relay::ask(socket, "the presence authority", op, caller, args).await.map_err(anyhow::Error::msg)
 }
