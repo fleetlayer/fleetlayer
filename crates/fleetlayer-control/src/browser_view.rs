@@ -78,6 +78,29 @@ fn a_takeover_request_is_known_by_its_bound_target() {
     assert!(!is_takeover("use_tool", "tool:browser@home#browser-view:x"), "a node's own hash never makes one");
 }
 
+/// The session ID a node gives when one of its sessions opens a tool (`link/tool_open`'s `callerSessionId`): what a view
+/// later finds the session's browser by (sc-10111). Not looked up now (a new session's first tool can come before its
+/// node's word that it exists): a view matches it only against the IDs of that node's sessions at the time.
+pub fn vouched_session(id: Option<&str>) -> Option<String> {
+    let id = id.filter(|i| !i.is_empty() && i.len() <= 200 && !i.contains('@') && !i.chars().any(char::is_control))?;
+    Some(id.to_string())
+}
+
+/// The IDs of the sessions on `node` that go by `name` now: the one whose ID it is, else those whose tab it is. And
+/// whether the one session's tab is another's too.
+async fn sessions_now(app: &App, tenant: &str, name: &str, node: &str) -> (Vec<String>, bool) {
+    let sessions = crate::db::node_sessions(&app.db, tenant, node).await.unwrap_or_default();
+    let id = |s: &Value| s["sessionId"].as_str().unwrap_or_default().to_string();
+    if let Some(one) = sessions.iter().find(|s| s["sessionId"] == name) {
+        let tab = one["meta"]["tab"].as_str().filter(|t| !t.is_empty());
+        let shared = tab.is_some_and(|t| sessions.iter().any(|s| s["sessionId"] != name && s["meta"]["tab"] == t));
+        return (vec![name.to_string()], shared);
+    }
+    let ids: Vec<_> = sessions.iter().filter(|s| s["meta"]["tab"] == name).map(id).filter(|i| !i.is_empty()).collect();
+    let shared = ids.len() > 1;
+    (ids, shared)
+}
+
 /// What a device asks for.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -99,7 +122,8 @@ pub async fn post_view(
         return Err((StatusCode::FORBIDDEN, "a browser tab is taken over from a person's own signed-in device".into()));
     };
     let on = OnDevice { id: &device.id, person_id: &device.person, label: &device.label };
-    let opened = open(&app, crate::db::DEFAULT_TENANT, &device.who(), on, &r).await;
+    // Boxed: deciding a takeover goes through several policy checks, and the evaluator needs the stack.
+    let opened = Box::pin(open(&app, crate::db::DEFAULT_TENANT, &device.who(), on, &r)).await;
     Ok(Json(opened.map_err(crate::api::rpc_status)?))
 }
 
@@ -130,7 +154,14 @@ pub async fn open(
     crate::authz::act_rate(app, person, &asked)?;
     // The session by its canonical name: its tab now, never one it had before (another session may have that tab).
     let names = crate::authz::session_names(app, tenant, &asked).await;
-    let target = names.first().cloned().unwrap_or_else(|| asked.clone());
+    let mut target = names.first().cloned().unwrap_or_else(|| asked.clone());
+    // The session's browser is found by the session's own ID, as its node vouched when the browser opened: never by a
+    // tab name it had then, which another session may have now (sc-10111). A session asked for by its ID whose tab
+    // another session has too is decided (and its approval worded) by its ID, so what's approved is what's shown.
+    let (ids, shared_tab) = sessions_now(app, tenant, name, node).await;
+    if shared_tab && let [one] = ids.as_slice() {
+        target = format!("{one}@{node}");
+    }
     // Nothing about the session (whether it exists, what it has open, who's watching) to someone who couldn't take
     // it over anyway: decided quietly first (no audit entry, no approval request).
     let refused = || RpcError::refused(format!("you can't take over {asked}'s browser tab"));
@@ -145,9 +176,17 @@ pub async fn open(
             .get(&(tenant.to_string(), on.to_string()))
             .is_some_and(|ts| ts.iter().any(|t| t.name == tool && t.browser))
     };
+    // One session only: two going by one tab would have the view decided (and approved) on one and given the other's
+    // browser.
+    if ids.len() > 1 {
+        return Err(RpcError::refused(format!(
+            "{} sessions on {node} are called {name}: ask for one by its session ID",
+            ids.len()
+        )));
+    }
     let open: Vec<_> = app
         .streams
-        .of_callers(tenant, std::slice::from_ref(&target))
+        .of_sessions(tenant, node, &ids)
         .await
         .into_iter()
         .filter(|(_, tool, on)| !tool.contains(':') && is_browser(tool, on))
@@ -248,8 +287,12 @@ pub async fn open(
         failed(format!("{serve_node} is offline")).await;
         return Err(RpcError::not_here(format!("node {serve_node} is offline")));
     };
+    // Decided again while it runs on the session by its ID, so a renamed session is still the one checked, never
+    // another that now has its old tab.
+    let session_id = app.streams.session_of(&tool_stream).await;
+    let recheck = session_id.as_ref().map_or_else(|| target.clone(), |s| format!("{s}@{node}"));
     let grants = vec![
-        (person.to_string(), "attach".to_string(), target.clone()),
+        (person.to_string(), "attach".to_string(), recheck),
         (person.to_string(), "use_tool".to_string(), browser.clone()),
     ];
     let view = crate::streams::NewView { person, device, of: &tool_stream, grants, until, limits };

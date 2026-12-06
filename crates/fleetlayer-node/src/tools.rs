@@ -2951,6 +2951,8 @@ async fn open_now(
 ) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, String> {
     let req: OpenRequest = serde_json::from_str(line).map_err(|e| format!("unreadable request: {e}"))?;
     let (caller_name, session) = caller(node, req.session_id.as_deref(), req.address.as_deref()).await?;
+    // Vouched by this node: a browser view finds the session's browser by it (sc-10111).
+    let caller_session_id = session.as_ref().map(|c| c.session_id.clone());
     let label = match &session {
         Some(c) => caller_label(node, c, &caller_name, &req.node).await,
         None => None,
@@ -2963,6 +2965,7 @@ async fn open_now(
                 tool: req.tool.clone(),
                 node: req.node.clone(),
                 caller: caller_name,
+                caller_session_id,
                 justification: req.why.clone(),
                 label,
             },

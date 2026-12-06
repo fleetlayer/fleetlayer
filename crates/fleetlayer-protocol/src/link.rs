@@ -856,6 +856,10 @@ pub struct ToolOpen {
     pub node: String,
     /// The calling session's name (its tab), or `-` for a shell.
     pub caller: String,
+    /// The calling session's ID, as its node vouches for it: a browser view finds the session's browser by it, never
+    /// by a tab name the session had when it opened the tool (another session may have that name now, sc-10111).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
     /// While names are sealed, when `caller` is the session's ID: its tab sealed to `node`, which names the caller's

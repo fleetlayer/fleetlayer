@@ -49,6 +49,8 @@ struct Pending {
 struct Who {
     caller: String,
     view: Option<View>,
+    /// The calling session's ID, as its node vouched for it when the stream opened.
+    session: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -159,7 +161,7 @@ impl Streams {
         serve_node: &str,
         caller: &str,
     ) -> anyhow::Result<String> {
-        let who = Who { caller: caller.into(), view: None };
+        let who = Who { caller: caller.into(), ..Who::default() };
         self.make(db, tenant, tool, use_node, serve_node, who).await
     }
 
@@ -183,7 +185,11 @@ impl Streams {
             if let Err(why) = view_allowed(&pending, &active, tenant, person, v.of, v.limits) {
                 return Ok(Err(why));
             }
-            let who = Who { caller: person.into(), view: Some(View { device: device.into(), of: v.of.into() }) };
+            let who = Who {
+                caller: person.into(),
+                view: Some(View { device: device.into(), of: v.of.into() }),
+                session: None,
+            };
             pending.insert(
                 id.clone(),
                 Pending {
@@ -292,17 +298,41 @@ impl Streams {
             .collect()
     }
 
-    /// The streams being copied whose caller is one of `callers` (a session's names, `<tab>@<node>`), browser views
-    /// left out: (stream ID, tool, the tool's node).
-    pub async fn of_callers(&self, tenant: &str, callers: &[String]) -> Vec<(String, String, String)> {
+    /// Stream `id`'s caller is the session with ID `session`, as its node vouches.
+    pub async fn vouched(&self, id: &str, session: &str) {
+        if let Some(a) = self.active.lock().await.get_mut(id) {
+            a.who.session = Some(session.into());
+        }
+        if let Some(p) = self.pending.lock().await.get_mut(id) {
+            p.who.session = Some(session.into());
+        }
+    }
+
+    /// The streams being copied whose caller is one of `sessions` (IDs) on `node`, as its node vouched when each
+    /// opened, browser views left out: (stream ID, tool, the tool's node). Never by a tab name (sc-10111).
+    pub async fn of_sessions(&self, tenant: &str, node: &str, sessions: &[String]) -> Vec<(String, String, String)> {
         let active = self.active.lock().await;
+        let on = format!("@{node}");
         let mut out: Vec<_> = active
             .iter()
-            .filter(|(_, a)| a.key.0 == tenant && a.who.view.is_none() && callers.contains(&a.who.caller))
+            .filter(|(_, a)| {
+                a.key.0 == tenant
+                    && a.who.view.is_none()
+                    && a.who.caller.ends_with(&on)
+                    && a.who.session.as_ref().is_some_and(|s| sessions.contains(s))
+            })
             .map(|(id, a)| (id.clone(), a.key.2.clone(), a.key.1.clone()))
             .collect();
         out.sort();
         out
+    }
+
+    /// The session stream `id` is for, as its node vouched.
+    pub async fn session_of(&self, id: &str) -> Option<String> {
+        if let Some(a) = self.active.lock().await.get(id) {
+            return a.who.session.clone();
+        }
+        self.pending.lock().await.get(id).and_then(|p| p.who.session.clone())
     }
 
     /// The caller of stream `id` being copied, as it named itself.
@@ -381,7 +411,9 @@ impl Streams {
     pub(crate) async fn running_tool(&self, id: &str, tenant: &str, caller: &str, tool: &str, serve_node: &str) {
         let (stop, _) = tokio::sync::watch::channel(None);
         let key = (tenant.to_string(), serve_node.to_string(), tool.to_string());
-        let who = Who { caller: caller.into(), view: None };
+        // Its node vouches for the session `id-<tab>`.
+        let session = caller.split('@').next().map(|t| format!("id-{t}"));
+        let who = Who { caller: caller.into(), view: None, session };
         self.active.lock().await.insert(id.into(), Active { key, grants: vec![], who, stop });
     }
 
@@ -828,6 +860,7 @@ mod join_tests {
             who: Who {
                 caller: "person:nathan".into(),
                 view: view.map(|d| View { device: d.into(), of: "tool-stream".into() }),
+                session: None,
             },
             waiting: None,
         }
