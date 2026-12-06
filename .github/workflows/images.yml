@@ -5,6 +5,8 @@
 #   ghcr.io/fleetlayer/fleetlayer-sync-server:<tag>  the sync server (deploy/Dockerfile.sync-server)
 #   ghcr.io/fleetlayer/fleetlayer-node:<tag>      fleetlayer-node, the plane signer and the dashboard (deploy/Dockerfile.node):
 #                                                 a hosted cell's signer and dashboard, no entrypoint
+# Two jobs (sc-10227): `images` builds, checks and pushes them, running the commit's scripts and the images themselves,
+# and can't mint a signing certificate; `sign` runs nothing from the commit and signs only the digests `images` passes on.
 # Each image is signed with cosign (keyless: the certificate names this workflow and the ref it ran from) and carries a
 # build provenance attestation. The release gets an IMAGES file (one `<image>:<tag>@<digest>` per line) and its signature
 # bundle, IMAGES.sigstore.json, so a deployer pins digests it can verify. docs/releasing.md says how to check them;
@@ -33,11 +35,7 @@ on:
         type: string
         required: true
 
-permissions:
-  contents: write
-  packages: write
-  id-token: write
-  attestations: write
+permissions: {}
 
 concurrency:
   group: images-${{ inputs.tag }}
@@ -47,6 +45,17 @@ jobs:
   images:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # No id-token: this job runs the commit's scripts and the images it built. contents: write only to read a main
+    # build's draft release.
+    permissions:
+      contents: write
+      packages: write
+    outputs:
+      control: ${{ steps.control.outputs.digest }}
+      nodebin: ${{ steps.nodebin.outputs.digest }}
+      cells: ${{ steps.cells.outputs.digest }}
+      syncserver: ${{ steps.syncserver.outputs.digest }}
+      node: ${{ steps.node.outputs.digest }}
     env:
       TAG: ${{ inputs.tag }}
       COMMIT: ${{ inputs.commit }}
@@ -71,7 +80,6 @@ jobs:
         with:
           ref: ${{ inputs.commit || format('refs/tags/{0}', inputs.tag) }}
           persist-credentials: false
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -220,13 +228,45 @@ jobs:
           SYNC: ghcr.io/fleetlayer/fleetlayer-sync-server@${{ steps.syncserver.outputs.digest }}
           NODE: ghcr.io/fleetlayer/fleetlayer-node@${{ steps.node.outputs.digest }}
         run: scripts/scan-image "$CONTROL" "$NODEBIN" "$CELLS" "$SYNC" "$NODE"
+
+  # Checks out nothing and runs nothing from the commit: it signs and attests the digests `images` pushed.
+  sign:
+    needs: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      # Digests only: sha256:<64 hex> each, so nothing else reaches a command line.
+      - name: Check the digests
+        env:
+          DIGESTS: ${{ needs.images.outputs.control }} ${{ needs.images.outputs.nodebin }} ${{ needs.images.outputs.cells }} ${{ needs.images.outputs.syncserver }} ${{ needs.images.outputs.node }}
+        run: |
+          set -euo pipefail
+          n=0
+          for d in $DIGESTS; do [[ $d =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "not a digest: $d" >&2; exit 1; }; n=$((n + 1)); done
+          [ "$n" = 5 ] || { echo "expected five digests, got $n" >&2; exit 1; }
+          [[ $TAG =~ ^(v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?|main-[0-9a-f]{12})$ ]] || { echo "bad tag: $TAG" >&2; exit 1; }
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Sign
         env:
-          CONTROL: ghcr.io/fleetlayer/fleetlayer-control@${{ steps.control.outputs.digest }}
-          NODEBIN: ghcr.io/fleetlayer/fleetlayer-node-bin@${{ steps.nodebin.outputs.digest }}
-          CELLS: ghcr.io/fleetlayer/fleetlayer-cells@${{ steps.cells.outputs.digest }}
-          SYNC: ghcr.io/fleetlayer/fleetlayer-sync-server@${{ steps.syncserver.outputs.digest }}
-          NODE: ghcr.io/fleetlayer/fleetlayer-node@${{ steps.node.outputs.digest }}
+          CONTROL: ghcr.io/fleetlayer/fleetlayer-control@${{ needs.images.outputs.control }}
+          NODEBIN: ghcr.io/fleetlayer/fleetlayer-node-bin@${{ needs.images.outputs.nodebin }}
+          CELLS: ghcr.io/fleetlayer/fleetlayer-cells@${{ needs.images.outputs.cells }}
+          SYNC: ghcr.io/fleetlayer/fleetlayer-sync-server@${{ needs.images.outputs.syncserver }}
+          NODE: ghcr.io/fleetlayer/fleetlayer-node@${{ needs.images.outputs.node }}
         run: |
           set -euo pipefail
           # The annotation binds each signature to this release, so an earlier release's images can't pass for it.
@@ -241,27 +281,27 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/fleetlayer/fleetlayer-control
-          subject-digest: ${{ steps.control.outputs.digest }}
+          subject-digest: ${{ needs.images.outputs.control }}
           push-to-registry: true
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/fleetlayer/fleetlayer-node-bin
-          subject-digest: ${{ steps.nodebin.outputs.digest }}
+          subject-digest: ${{ needs.images.outputs.nodebin }}
           push-to-registry: true
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/fleetlayer/fleetlayer-cells
-          subject-digest: ${{ steps.cells.outputs.digest }}
+          subject-digest: ${{ needs.images.outputs.cells }}
           push-to-registry: true
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/fleetlayer/fleetlayer-sync-server
-          subject-digest: ${{ steps.syncserver.outputs.digest }}
+          subject-digest: ${{ needs.images.outputs.syncserver }}
           push-to-registry: true
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/fleetlayer/fleetlayer-node
-          subject-digest: ${{ steps.node.outputs.digest }}
+          subject-digest: ${{ needs.images.outputs.node }}
           push-to-registry: true
       # What a deployer runs, here, before anyone relies on it.
       - name: Verify
