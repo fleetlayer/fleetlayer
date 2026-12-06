@@ -52,7 +52,7 @@ Most releases need only the installer or a node's own update. These need more, o
 
 - **The phone no longer flashes "offline" while a machine relinks** (sc-10532). A deploy of the control plane unlinks
   every node for a few seconds; the chat said "<machine> is offline" each time. A node counts as offline only once it's
-  been away a while (a minute after it last answered, or 30 seconds after the phone first saw it unlinked); before that
+  been away a while (30 seconds after its link ended, and at least 10 seconds after the phone first saw it unlinked); before that
   the chat says Reconnecting…, and the Sessions list's Offline section leaves it out.
 - **The phone says plainly why a message hasn't gone, and one stuck message no longer stops the rest** (sc-10512).
   A message to a machine that's offline says so at once, with how long it's been offline, and that it goes once the

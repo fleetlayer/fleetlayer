@@ -737,13 +737,16 @@ data class Node(
 
     /**
      * When it counts as away, shown as offline (sc-10532); null while it's linked. The plane restarts for a deploy
-     * every half hour or so and its nodes link again within seconds, so until then it's only reconnecting: a minute
-     * after it last answered (a linked node answers a ping every 30 seconds), or [OFFLINE_AFTER] after this phone
-     * first saw it offline (`offlineSince`), whichever is sooner. With neither known, it's away now.
+     * every half hour or so and its nodes link again within seconds, so until then it's only reconnecting:
+     * [OFFLINE_AFTER] after its link ended (`lastSeenAt`, which the plane writes when a link ends), or after this phone
+     * first saw it unlinked (`offlineSince`) when the fleet doesn't say; with neither known, now. Never sooner than
+     * [RELINK] after this phone first saw it unlinked: a plane from before it wrote `lastSeenAt` at a link's end
+     * leaves it up to five minutes old.
      */
     fun awayAt(offlineSince: Instant? = null): Instant? {
         if (online != false) return null
-        return listOfNotNull(lastSeenAt?.plus(SEEN_AFTER), offlineSince?.plus(OFFLINE_AFTER)).minOrNull() ?: Instant.DISTANT_PAST
+        val ended = lastSeenAt ?: offlineSince
+        return listOfNotNull(ended?.plus(OFFLINE_AFTER) ?: Instant.DISTANT_PAST, offlineSince?.plus(RELINK)).max()
     }
 
     /** Offline long enough to say so ([awayAt]). */
@@ -758,7 +761,7 @@ data class Node(
 
     companion object {
         val OFFLINE_AFTER: Duration = 30.seconds
-        val SEEN_AFTER: Duration = 60.seconds
+        val RELINK: Duration = 10.seconds
 
         fun fromJson(json: JsonElement): Node {
             val o = json.asObject()
