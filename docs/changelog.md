@@ -83,6 +83,15 @@ Most releases need only the installer or a node's own update. These need more, o
   not), `fleetlayer identity status --fleet` shows every node's from the new `anchoring` part of its `node.status`
   reading, and a control plane started with `sealed_names` logs each node with gaps. Subscriptions and fallbacks an
   admin set by `<tab>@<node>` were checked: they still deliver with names sealed (docs/envelopes.md).
+- **Every node anchors every other node the sign-in service vouches for** (first half of sc-9685). A node enrolled
+  for workload identity now checks each node the fleet lists at the sign-in service every ten minutes, and anchors it
+  when its binding there names the keys the control plane lists, without waiting to seal a secret to it. So with
+  session names sealed, sends by name reach every enrolled node, and each node's sealed summaries reach its owner's
+  other machines. A node is never pinned on the plane's word alone: a plane listing other keys than the binding pins
+  and refuses nothing, and a node already pinned keeps its keys (anchored if the binding names them, refused if it
+  names others, as before). A node anchored this way still proves its post-quantum key before any secret goes to it.
+  `fleetlayer identity status` says why a node isn't anchored yet, and the heartbeat fails when these checks haven't
+  completed for two hours.
 - **A machine that goes to sleep shows offline within seconds of a send to it, not two minutes.** A Mac that slept
   (a 16-second power cut moved it to battery, whose setting slept it, and it stayed asleep on AC) kept showing online
   for up to two minutes after each sleep, while sends to its sessions timed out after 35 seconds with "may or may not

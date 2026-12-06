@@ -27,8 +27,8 @@ opens them again when it reads them, so `fleetlayer summaries --session`, `fleet
 the text as before.
 
 **Who can read them.** The node that wrote a summary, and the nodes whose keys it has anchored at the
-[sign-in service](signin.md): the nodes whose keys a person confirmed there, which a node checks when it first seals
-secrets to them. A node the control plane merely lists is never a reader. A node believes a summary only when it's
+[sign-in service](signin.md): the nodes whose keys a person confirmed there, which a node checks for every node the
+fleet lists, every ten minutes. A node the control plane merely lists is never a reader. A node believes a summary only when it's
 signed by the node it names, with the key that node's anchor names, and only for the place it was sealed for (that
 node, session and hour), so the control plane can't move it. On a fleet without a sign-in service, each node
 reads only its own sealed summaries.

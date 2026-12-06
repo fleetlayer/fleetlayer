@@ -541,6 +541,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     tokio::spawn(switch::finish_pending(node.clone()));
     tokio::spawn(projects::push(node.clone()));
     tokio::spawn(openbao::keep_binding(node.clone()));
+    tokio::spawn(anchoring::run(node.clone()));
     tokio::spawn(tools::report(node.clone()));
     // The shared tools' servers the keeper kept through a restart, back for their callers; and the keeper watched
     // while the node runs (a keeper that wasn't up yet is taken up as soon as it answers, never given up on).

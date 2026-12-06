@@ -53,6 +53,8 @@ pub async fn health(node: &Node, has_control: bool) -> Option<String> {
     // The reader of sessions' input lines (`input.rs`) no longer finishing its rounds.
     problems.extend(crate::input::problem());
     problems.extend(crate::keeper::problem());
+    // The pass that anchors every node the fleet lists, not completing (the sign-in service unreachable).
+    problems.extend(crate::anchoring::problem());
     // The control plane refused as a downgrade: it agreed less than it had before (`link.rs`, docs/compatibility.md).
     problems.extend(crate::link::pin_problem());
     // The transcript index failing, stuck behind the transcripts, or grown past its size (`index.rs`).

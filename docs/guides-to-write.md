@@ -3869,10 +3869,13 @@ docs. Rough edges still open are stories on the Fleetlayer board.
   put`). On a fleet where most pairs of machines never exchanged secrets, turning it on quietly breaks sends between
   them: each is refused as "keys aren't anchored". Subscriptions and fallbacks an admin named by tab keep delivering,
   but leave that tab readable on the control plane. Found while getting a home plane ready to switch (sc-10511).
-  Anchoring every listed node by itself is planned (sc-9685).
 - **How it was solved:** `fleetlayer identity status` lists each other node as anchored, pinned, never sealed to,
-  without keys or refused; `fleetlayer identity status --fleet` shows every node's from its `node.status` reading; the
-  control plane logs the gaps at start with `sealed_names` on.
+  without keys or refused, with why; `fleetlayer identity status --fleet` shows every node's from its `node.status`
+  reading; the control plane logs the gaps at start with `sealed_names` on. Since sc-9685 every enrolled node anchors
+  every node the fleet lists whose binding at the sign-in service names the keys the plane lists, every ten minutes,
+  so the remaining gaps are nodes not enrolled for workload identity. The footgun for anyone designing the same: the
+  tempting fix, pinning whatever the plane lists and anchoring later, lets a lying plane choose the keys; pin only
+  keys the independent service vouches for, and never change a pin once made.
 - **Where it lives now:** `docs/envelopes.md` (Sealed session names), `docs/events.md` (Events nobody hears). The
   guide: a checklist for switching on sealed names (every pair anchored, fallbacks named by session ID).
 

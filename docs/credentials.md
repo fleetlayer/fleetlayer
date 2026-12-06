@@ -318,8 +318,12 @@ anything, since the outer layer still needs the node's own X25519 key.
   match is recorded on the pin for good, and a binding naming other keys refuses the node from then on, until a person
   removes its pin. `fleetlayer secrets put` records that anchor only once the target's receipt is back, so a put the
   control plane refuses anchors nothing. So faking a node's keys takes both the control plane and the sign-in
-  service, and pins anchored before elliptic curves fall stay trustworthy after. A node not enrolled yet stays
-  unanchored but still has to prove its key; enrol each node to anchor it.
+  service, and pins anchored before elliptic curves fall stay trustworthy after. Every ten minutes, an enrolled node
+  also checks each node the fleet lists that it hasn't anchored yet, and pins one it never pinned only when its
+  binding names both keys the plane lists, anchored at once: the plane's listing alone never pins a node, and a
+  pin's keys never change. Such a node reads this node's sealed summaries and session names, and still proves its
+  post-quantum key before the first secret goes to it. A node not enrolled yet stays unanchored but still has to prove
+  its key; enrol each node to anchor it.
 - **A key can't be stripped.** Once a source has pinned a node's post-quantum key, a fleet listing without it counts
   as a changed key and is refused.
 - **Back up a node's keys only encrypted.** `~/.config/fleetlayer/node-key` and `node-pq-key` open every secret sealed

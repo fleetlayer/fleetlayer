@@ -27,8 +27,10 @@ pub fn print_own(a: &Value) {
                 None => "anchored".into(),
             },
             "refused" => format!("refused: {}", n["why"].as_str().unwrap_or("?")),
-            "pinned" => "not anchored: keys pinned, with no binding at the sign-in service yet (enrolled?)".into(),
-            "not_pinned" => "not anchored: nothing sealed to it from here yet".into(),
+            "pinned" | "not_pinned" => match n["why"].as_str() {
+                Some(why) => format!("not anchored: {why}"),
+                None => "not anchored yet: checked at the sign-in service every ten minutes".into(),
+            },
             "no_key" => "not anchored: it hasn't linked since keys arrived".into(),
             other => other.to_string(),
         };

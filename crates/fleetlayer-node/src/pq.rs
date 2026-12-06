@@ -94,6 +94,104 @@ pub fn anchoring(
     }
 }
 
+/// What the fleet-wide anchoring pass ([`anchor_listed`]) did to one listed node's pin.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Listed {
+    /// Anchored now: an existing pin whose keys the binding names, or a new pin made from the binding's keys, which are
+    /// also the ones the plane lists.
+    Anchored,
+    /// Its existing pin names other keys than the binding: refused from then on, as when sealing finds it.
+    Refused(String),
+    /// Nothing pinned or changed, and why (no binding, no post-quantum key listed, the plane listing other keys than the
+    /// binding while nothing is pinned yet).
+    Left(String),
+    /// Already anchored or refused: nothing to do.
+    Settled,
+}
+
+/// The fleet-wide anchoring rule (sc-9685): apply what the sign-in service says about `target` (its binding in this
+/// node's tenant, verified, as (binding, the signing key's fingerprint)) to its pin in `pins`, given the keys the plane
+/// lists for it now. A node never pins a name on the plane's word alone:
+///
+/// - An existing pin is anchored only when the binding names exactly its keys, and refused when the binding names
+///   others ([`anchoring`], the same rule as when sealing). Its keys never change here.
+/// - With no pin yet, one is made only when the binding names both keys and the plane lists those same keys, and it's
+///   made anchored: pinned and vouched for at once. A plane listing other keys pins nothing and refuses nothing (a
+///   key rotated a moment ago, or a plane lying: either way it's looked at again later).
+///
+/// The new pin has no `pq_seen` or `proven`: it's a reader of sealed summaries and names, and secrets still go to it
+/// only once it proves its post-quantum key ([`decide`] starts that clock the first time one is sealed to it).
+pub fn anchor_listed(
+    pins: &mut HashMap<String, Value>,
+    target: &str,
+    offered: &Offered,
+    binding: Option<&(fleetlayer_secrets::workload::Binding, String)>,
+    issuer: &str,
+    now: i64,
+) -> Listed {
+    let existing = pins.get(target).and_then(Pin::from_value);
+    if let Some(p) = &existing
+        && (p.anchored.is_some() || p.refused.is_some())
+    {
+        return Listed::Settled;
+    }
+    let Some((b, key)) = binding else {
+        return Listed::Left("no binding for its sealing keys at the sign-in service (is it enrolled?)".into());
+    };
+    let anchor = || Anchor { checked: now, binding_at: b.at, issuer: issuer.to_string(), key: key.clone() };
+    match existing {
+        Some(pin @ Pin { pq: Some(_), .. }) => match anchoring(&pin, binding, issuer, now) {
+            Anchoring::Anchor(a) => {
+                let keys = (pin.x25519.clone(), pin.pq.clone().unwrap_or_default());
+                mark_anchored(pins, target, (&keys.0, &keys.1), a);
+                Listed::Anchored
+            }
+            Anchoring::Refuse(why) => {
+                mark_refused(pins, target, &why, now);
+                Listed::Refused(why)
+            }
+            Anchoring::None => Listed::Left("no binding".into()),
+        },
+        // A pin from before post-quantum keys: its X25519 key alone. The binding must name that key, and the plane
+        // list the binding's post-quantum key, before that key is pinned beside it.
+        Some(mut pin) => {
+            if b.x25519 != pin.x25519 {
+                let why = "the sign-in service's binding for it names another key than the one pinned: a swapped key?";
+                mark_refused(pins, target, why, now);
+                return Listed::Refused(why.into());
+            }
+            if offered.x25519 != b.x25519 || offered.pq.as_deref() != Some(b.pq.as_str()) {
+                return Listed::Left(
+                    "the control plane lists other keys than its binding at the sign-in service".into(),
+                );
+            }
+            pin.pq = Some(b.pq.clone());
+            pin.anchored = Some(anchor());
+            pins.insert(target.to_string(), pin.to_value());
+            Listed::Anchored
+        }
+        None => {
+            let Some(pq) = &offered.pq else {
+                return Listed::Left("the control plane lists no post-quantum key for it".into());
+            };
+            if offered.x25519 != b.x25519 || *pq != b.pq {
+                return Listed::Left(
+                    "the control plane lists other keys than its binding at the sign-in service".into(),
+                );
+            }
+            tracing::info!(target, fingerprint = %crate::keys::fingerprint(&b.x25519), "pinned a node's keys as the sign-in service vouches for them");
+            let pin = Pin {
+                x25519: b.x25519.clone(),
+                pq: Some(b.pq.clone()),
+                anchored: Some(anchor()),
+                ..Default::default()
+            };
+            pins.insert(target.to_string(), pin.to_value());
+            Listed::Anchored
+        }
+    }
+}
+
 /// Record a refusal on `target`'s pin: it's refused from then on, until a person removes the pin.
 pub fn mark_refused(pins: &mut HashMap<String, Value>, target: &str, why: &str, now: i64) {
     if let Some(mut pin) = pins.get(target).and_then(Pin::from_value) {
@@ -182,7 +280,12 @@ pub fn decide(
         return Err(changed("key"));
     }
     match (&pin.pq, &offered.pq) {
-        (Some(pinned), Some(now_offered)) if pinned == now_offered => {}
+        // A pin the fleet-wide anchoring made has no `pq_seen`: the proof's clock starts with the first seal to it.
+        (Some(pinned), Some(now_offered)) if pinned == now_offered => {
+            if pin.pq_seen.is_none() && pin.proven.is_none() {
+                pin.pq_seen = Some(now);
+            }
+        }
         (Some(_), Some(_)) => return Err(changed("post-quantum key")),
         // Once pinned, its absence is a change: a control plane can't strip it to force the X25519 layer alone.
         (Some(_), None) => return Err(changed("post-quantum key (it's missing now)")),
@@ -516,5 +619,174 @@ mod tests {
         assert_eq!(Pin::from_value(&pins["t"]).unwrap().anchored, Some(a.clone()));
         mark_anchored(&mut pins, "t", ("age1x", "age1pq1y"), Anchor { checked: 2, ..a.clone() });
         assert_eq!(Pin::from_value(&pins["t"]).unwrap().anchored.unwrap().checked, 1, "never re-anchored");
+    }
+
+    fn binding(x: &str, q: &str) -> (fleetlayer_secrets::workload::Binding, String) {
+        use fleetlayer_secrets::workload::Binding;
+        (
+            Binding { tenant: "t".into(), node: "n".into(), kid: "k".into(), x25519: x.into(), pq: q.into(), at: 3 },
+            "SHA256:k".into(),
+        )
+    }
+
+    /// The fleet-wide rule: a new pin only from a binding the plane's listing agrees with, made anchored; an existing pin
+    /// anchored or refused by its own keys, never changed; nothing without a binding.
+    #[test]
+    fn listed_nodes_are_pinned_only_as_the_sign_in_service_vouches() {
+        let offer = |x: &str, q: Option<&str>| Offered { x25519: x.into(), pq: q.map(str::to_string), online: true };
+        let mut pins = HashMap::new();
+        // No binding: nothing pinned.
+        assert!(matches!(anchor_listed(&mut pins, "n", &offer("x", Some("q")), None, "i", 9), Listed::Left(_)));
+        assert!(pins.is_empty());
+        // The plane lists other keys than the binding: nothing pinned, nothing refused.
+        let b = binding("x", "q");
+        assert!(matches!(anchor_listed(&mut pins, "n", &offer("x", Some("q2")), Some(&b), "i", 9), Listed::Left(_)));
+        assert!(matches!(anchor_listed(&mut pins, "n", &offer("x2", Some("q")), Some(&b), "i", 9), Listed::Left(_)));
+        assert!(matches!(anchor_listed(&mut pins, "n", &offer("x", None), Some(&b), "i", 9), Listed::Left(_)));
+        assert!(pins.is_empty());
+        // Both agree: pinned and anchored at once, with no proof clock started.
+        assert_eq!(anchor_listed(&mut pins, "n", &offer("x", Some("q")), Some(&b), "i", 9), Listed::Anchored);
+        let p = Pin::from_value(&pins["n"]).unwrap();
+        assert_eq!((p.x25519.as_str(), p.pq.as_deref(), p.pq_seen, p.proven), ("x", Some("q"), None, None));
+        assert_eq!(p.anchored.as_ref().map(|a| (a.checked, a.binding_at, a.key.as_str())), Some((9, 3, "SHA256:k")));
+        assert!(problems(&pins, 1_000_000).is_empty(), "a reader isn't an unproven secrets target");
+        assert_eq!(anchor_listed(&mut pins, "n", &offer("x", Some("q")), Some(&b), "i", 10), Listed::Settled);
+        // The first seal to it starts the proof's clock.
+        let f = std::path::Path::new("/known-keys.json");
+        assert!(matches!(
+            decide(&mut pins, f, "n", &offer("x", Some("q")), 20).unwrap(),
+            Plan::Nested { proven: false, .. }
+        ));
+        assert_eq!(Pin::from_value(&pins["n"]).unwrap().pq_seen, Some(20));
+
+        // An existing pin: anchored by its own keys, whatever the plane lists now; refused when the binding names others.
+        let unanchored = Pin { x25519: "x".into(), pq: Some("q".into()), pq_seen: Some(1), ..Default::default() };
+        let mut pins = HashMap::from([("n".to_string(), unanchored.to_value())]);
+        assert_eq!(anchor_listed(&mut pins, "n", &offer("x9", Some("q9")), Some(&b), "i", 9), Listed::Anchored);
+        assert_eq!(Pin::from_value(&pins["n"]).unwrap().x25519, "x");
+        let mut pins = HashMap::from([("n".to_string(), unanchored.to_value())]);
+        let other = binding("x", "q2");
+        assert!(matches!(
+            anchor_listed(&mut pins, "n", &offer("x", Some("q2")), Some(&other), "i", 9),
+            Listed::Refused(_)
+        ));
+        let p = Pin::from_value(&pins["n"]).unwrap();
+        assert!(p.refused.is_some() && p.anchored.is_none() && p.pq.as_deref() == Some("q"), "kept, refused");
+        assert_eq!(anchor_listed(&mut pins, "n", &offer("x", Some("q")), Some(&b), "i", 10), Listed::Settled);
+
+        // A pin from before post-quantum keys: the binding must name its X25519 key, and the plane list the binding's.
+        let mut pins = HashMap::from([("n".to_string(), Value::String("x".into()))]);
+        assert!(matches!(anchor_listed(&mut pins, "n", &offer("x", Some("q2")), Some(&b), "i", 9), Listed::Left(_)));
+        assert_eq!(pins["n"], Value::String("x".into()));
+        assert_eq!(anchor_listed(&mut pins, "n", &offer("x", Some("q")), Some(&b), "i", 9), Listed::Anchored);
+        assert_eq!(Pin::from_value(&pins["n"]).unwrap().pq.as_deref(), Some("q"));
+        let mut pins = HashMap::from([("n".to_string(), Value::String("x2".into()))]);
+        assert!(matches!(anchor_listed(&mut pins, "n", &offer("x", Some("q")), Some(&b), "i", 9), Listed::Refused(_)));
+    }
+
+    /// Every interleaving, up to four steps, of what touches one target's pin: a seal pinning what the plane lists
+    /// (`decide`), a seal's anchoring check (`sync::anchor`) and the fleet-wide pass (`anchor_listed`), each with any of
+    /// a few listings and bindings (a plane lying, a key rotated between steps, a binding missing), from no pin or a
+    /// pin from before post-quantum keys. After every step:
+    ///
+    /// - a pin becomes anchored only in a step whose binding names exactly its keys;
+    /// - an anchor, once there, never changes or goes; a refusal never goes;
+    /// - the fleet-wide pass never changes a pin's keys, and makes a new pin only when its binding and the plane's
+    ///   listing agree, and only anchored.
+    #[test]
+    fn anchoring_holds_in_every_interleaving() {
+        #[derive(Clone, Copy, Debug)]
+        enum Op {
+            Decide(usize),
+            Seal(Option<usize>),
+            Fleet(usize, usize),
+        }
+        let keys = [("xa", Some("qa")), ("xa", Some("qb")), ("xb", Some("qa")), ("xa", None)];
+        let bindings = [("xa", "qa"), ("xa", "qb"), ("xb", "qb")];
+        let offer = |i: usize| Offered { x25519: keys[i].0.into(), pq: keys[i].1.map(str::to_string), online: true };
+        let mut ops = vec![];
+        for o in 0..keys.len() {
+            ops.push(Op::Decide(o));
+            // No binding changes nothing: the unit test above covers it, and leaving it out keeps this under seconds.
+            for b in 0..bindings.len() {
+                ops.push(Op::Fleet(o, b));
+            }
+        }
+        ops.push(Op::Seal(None));
+        for b in 0..bindings.len() {
+            ops.push(Op::Seal(Some(b)));
+        }
+        let f = std::path::Path::new("/known-keys.json");
+        let n = ops.len();
+        let mut checked = 0u64;
+        for start in [None, Some(Value::String("xa".into()))] {
+            for code in 0..n.pow(4) {
+                let mut pins: HashMap<String, Value> = start.iter().map(|v| ("t".to_string(), v.clone())).collect();
+                let mut c = code;
+                for _ in 0..4 {
+                    let op = ops[c % n];
+                    c /= n;
+                    let before = pins.get("t").and_then(Pin::from_value);
+                    let bound = match op {
+                        Op::Decide(o) => {
+                            let _ = decide(&mut pins, f, "t", &offer(o), 1);
+                            None
+                        }
+                        Op::Seal(b) => {
+                            // As `sync::anchor`: only a pin with both keys that isn't anchored yet is checked.
+                            let bd = b.map(|b| binding(bindings[b].0, bindings[b].1));
+                            if let Some(pin) = before.clone().filter(|p| p.pq.is_some() && p.anchored.is_none()) {
+                                match anchoring(&pin, bd.as_ref(), "i", 2) {
+                                    Anchoring::Anchor(a) => {
+                                        mark_anchored(&mut pins, "t", (&pin.x25519, pin.pq.as_deref().unwrap()), a)
+                                    }
+                                    Anchoring::Refuse(w) => mark_refused(&mut pins, "t", &w, 2),
+                                    Anchoring::None => {}
+                                }
+                            }
+                            b
+                        }
+                        Op::Fleet(o, b) => {
+                            let bd = binding(bindings[b].0, bindings[b].1);
+                            let _ = anchor_listed(&mut pins, "t", &offer(o), Some(&bd), "i", 3);
+                            let after = pins.get("t").and_then(Pin::from_value);
+                            match (&before, &after) {
+                                (Some(p), Some(a)) => {
+                                    assert_eq!(p.x25519, a.x25519, "{op:?} changed a pinned key");
+                                    if p.pq.is_some() {
+                                        assert_eq!(p.pq, a.pq, "{op:?} changed a pinned post-quantum key");
+                                    }
+                                }
+                                (None, Some(a)) => {
+                                    let (bx, bq) = bindings[b];
+                                    assert_eq!((a.x25519.as_str(), a.pq.as_deref()), (bx, Some(bq)));
+                                    assert_eq!(keys[o], (bx, Some(bq)), "pinned what the plane doesn't list");
+                                    assert!(a.anchored.is_some(), "a new pin from the fleet pass is anchored");
+                                }
+                                (Some(_), None) => panic!("{op:?} removed a pin"),
+                                (None, None) => {}
+                            }
+                            Some(b)
+                        }
+                    };
+                    let after = pins.get("t").and_then(Pin::from_value);
+                    let was = before.as_ref().and_then(|p| p.anchored.clone());
+                    let now = after.as_ref().and_then(|p| p.anchored.clone());
+                    if let Some(a) = &was {
+                        assert_eq!(now.as_ref(), Some(a), "{op:?} changed or removed an anchor");
+                    }
+                    if before.as_ref().is_some_and(|p| p.refused.is_some()) {
+                        assert!(after.as_ref().is_some_and(|p| p.refused.is_some()), "{op:?} cleared a refusal");
+                    }
+                    if was.is_none() && now.is_some() {
+                        let a = after.as_ref().unwrap();
+                        let (bx, bq) = bindings[bound.expect("anchored without a binding")];
+                        assert_eq!((a.x25519.as_str(), a.pq.as_deref()), (bx, Some(bq)), "{op:?} anchored other keys");
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 1_000_000, "{checked}");
     }
 }
