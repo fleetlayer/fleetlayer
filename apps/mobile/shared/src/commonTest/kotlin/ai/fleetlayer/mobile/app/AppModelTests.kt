@@ -196,7 +196,7 @@ class AppModelTests {
         } })
         runCurrent()
         assertTrue(model.planeCan("forms"))
-        assertFalse(model.planeCan("sealed-summaries"))
+        assertFalse(model.planeCan("share-sheet"))
         listed = "{}"
         advanceTimeBy(60.seconds)
         runCurrent()

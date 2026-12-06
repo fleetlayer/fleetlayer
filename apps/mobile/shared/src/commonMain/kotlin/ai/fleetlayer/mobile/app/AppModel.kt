@@ -157,7 +157,11 @@ class AppModel(
     var capabilities: Set<String> by mutableStateOf(emptySet())
         private set
 
-    /** Whether the control plane has a capability of the app API (`GET /v1/contracts`): a newer feature checks first. */
+    /**
+     * Whether the control plane has a capability of the app API (`GET /v1/contracts`): a newer feature checks first, to
+     * show or hide itself. Never a protection (sealing, signatures, what the app refuses): the answer is public and
+     * unsigned, so anyone between the app and the plane can change it (docs/compatibility.md, "Pins").
+     */
     fun planeCan(capability: String): Boolean = capability in capabilities
 
     /** Whether the control plane's capabilities were asked for, or are being: once it answers, after a failed try again. */

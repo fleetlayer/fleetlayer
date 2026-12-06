@@ -155,7 +155,8 @@ this build speaks ([Compatibility](../compatibility.md)). A control plane with n
 sentence saying which side to upgrade; the app shows it as is at the top of Sessions (`Link.OUTDATED`), with a tap to
 the store when `upgrade` is `app`, and keeps asking on its usual backoff. Once the fleet answers, the app reads the
 plane's capabilities from `GET /v1/contracts` (`AppModel.planeCan`): a feature newer than the version it offers checks
-there before it's shown. When the app API's version goes up, raise `APP_API_OFFER` to the range this build speaks.
+there before it's shown. Only to show or hide a feature: that answer is public and unsigned, so nothing that protects
+(sealing, signatures, what the app refuses) may depend on it ([Pins](../compatibility.md#pins-never-agreeing-less)). When the app API's version goes up, raise `APP_API_OFFER` to the range this build speaks.
 
 ## Notification settings and icons come from the plane
 
