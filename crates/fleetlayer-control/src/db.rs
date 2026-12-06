@@ -146,7 +146,7 @@ pub async fn enrol(db: &Db, tenant: &str, name: &str) -> anyhow::Result<String> 
     sqlx::query(
         "INSERT INTO nodes (tenant, name, token_hash, created_at, enrolment) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (tenant, name) DO UPDATE SET token_hash = excluded.token_hash, public_key = NULL, pq_public_key = NULL,
-         sign_key = NULL,
+         sign_key = NULL, sign_key_proven = 0,
          enrolment = excluded.enrolment, pending_token_hash = NULL",
     )
     .bind(tenant)
@@ -268,6 +268,26 @@ pub async fn node_sign_key(db: &Db, tenant: &str, name: &str) -> anyhow::Result<
         .fetch_optional(db)
         .await?
         .flatten())
+}
+
+/// Whether a hello of `name`'s has proved it holds its sign key: from then on every hello must (sc-10343).
+pub async fn sign_key_proven(db: &Db, tenant: &str, name: &str) -> anyhow::Result<bool> {
+    Ok(sqlx::query_scalar::<_, i64>("SELECT sign_key_proven FROM nodes WHERE tenant = ? AND name = ?")
+        .bind(tenant)
+        .bind(name)
+        .fetch_optional(db)
+        .await?
+        .is_some_and(|p| p != 0))
+}
+
+/// A hello of `name`'s proved it holds its sign key: every later one must too.
+pub async fn set_sign_key_proven(db: &Db, tenant: &str, name: &str) -> anyhow::Result<()> {
+    sqlx::query("UPDATE nodes SET sign_key_proven = 1 WHERE tenant = ? AND name = ? AND sign_key_proven = 0")
+        .bind(tenant)
+        .bind(name)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 /// Record a node's public key the first time; afterwards, only the same key is accepted. Err names the mismatch.

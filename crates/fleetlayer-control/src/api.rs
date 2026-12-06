@@ -462,8 +462,14 @@ pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Res
             v["online"] = json!(linked);
             // Why its latest hello was refused, until one is welcomed (sc-10329): a node refused for its keys can't
             // link whatever build it runs, which a deploy's health check tells apart from a build that breaks linking.
-            if let Some((reason, at)) = app.links.link_refused(tenant, v["name"].as_str().unwrap_or_default()) {
+            // `unproven`: the refused link was never the node's, so anyone holding its token could have sent it.
+            if let Some((reason, at, was_linked)) =
+                app.links.link_refused(tenant, v["name"].as_str().unwrap_or_default())
+            {
                 v["linkRefused"] = json!({"reason": reason, "at": at});
+                if !was_linked {
+                    v["linkRefused"]["unproven"] = json!(true);
+                }
             }
             // What its link settled on (docs/compatibility.md): a feature's buttons show only where it's agreed.
             if let Some(a) = agreed {

@@ -74,6 +74,7 @@ const CHECK_KEEP: Duration = Duration::from_secs(60);
 /// instructions. Session pushes are notifications, not requests, and aren't affected.
 pub const LINK_METHODS_CONTAINED: &[&str] = &[
     fleetlayer_protocol::ext::method::PING,
+    l::method::CHALLENGE,
     l::method::HELLO,
     l::method::SEND,
     l::method::EVENTS,
@@ -86,8 +87,13 @@ pub const LINK_METHODS_CONTAINED: &[&str] = &[
 
 /// The link methods an interviewer node is served (`role: interviewer`, sc-9183): its hello. An interviewer's reply
 /// and note are its only other methods, each checked against the guest it interviews.
-pub const LINK_METHODS_INTERVIEWER: &[&str] =
-    &[fleetlayer_protocol::ext::method::PING, l::method::HELLO, l::method::INTERVIEW_REPLY, l::method::INTERVIEW_NOTE];
+pub const LINK_METHODS_INTERVIEWER: &[&str] = &[
+    fleetlayer_protocol::ext::method::PING,
+    l::method::CHALLENGE,
+    l::method::HELLO,
+    l::method::INTERVIEW_REPLY,
+    l::method::INTERVIEW_NOTE,
+];
 
 const DELIVERED: &str = "delivered";
 const NOT: &str = "not delivered";
@@ -465,12 +471,7 @@ async fn check_privileged(app: &App, tenant: &str, agent: &str, signer_node: Opt
            WHERE tenant = ? AND node != ?
            AND COALESCE(json_extract(data, '$.meta.tab'), json_extract(data, '$.sessionId')) IS NOT NULL LIMIT 100"
     };
-    let sessions = sqlx::query(query)
-    .bind(tenant)
-    .bind(node)
-    .fetch_all(db)
-    .await
-    .unwrap_or_default();
+    let sessions = sqlx::query(query).bind(tenant).bind(node).fetch_all(db).await.unwrap_or_default();
     for r in &sessions {
         let (n, tab): (String, String) = (r.get(0), r.get(1));
         elsewhere.push(("read", format!("{tab}@{n}")));
@@ -1421,8 +1422,15 @@ async fn decide(
             NOT
         }
         Err(e) => {
-            audit(app, tenant, "allowed", &subject, to, reason(&format!("may have been delivered: {}", cut(&e.message))))
-                .await;
+            audit(
+                app,
+                tenant,
+                "allowed",
+                &subject,
+                to,
+                reason(&format!("may have been delivered: {}", cut(&e.message))),
+            )
+            .await;
             UNSURE
         }
     }

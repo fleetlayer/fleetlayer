@@ -3697,3 +3697,19 @@ docs. Rough edges still open are stories on the Fleetlayer board.
   again drops their readers; check with `fleetlayer identity status` first.
 - **Where it lives now:** `crates/fleetlayer-node/src/sealed.rs` (`same_owner`), `crates/fleetlayer-node/src/openbao.rs`
   (`owner_of`), docs/plugins/summaries.md (who can read them). The guide: upgrading a shared plane to per-owner sealing.
+
+## A handshake that compares public keys proves nothing: prove possession, and require it once it's been shown
+
+- **What it is:** a node's hello sent its age public keys, and the control plane compared them with their pins. Those
+  keys are public by design (sealing to a node needs them, and the node list shows them), so anyone holding a copied
+  node token could replay them, leave out the optional sign key, be welcomed as the node and push the real one off.
+  Requiring a proof from every node at once wasn't possible either: a node that can't link doesn't update, so a control
+  plane that refused old builds would strand them.
+- **How it was solved (sc-10343):** the control plane hands each link a one-time challenge (`link/challenge`), and the
+  hello signs it, with the hello's keys, under its own domain with the node's sign key. The control plane records that a
+  node has proved its key and from then on refuses a hello without a proof: a ratchet per node, so old builds still link
+  to update and every node is protected from its first proof on. A link also serves nothing (notifications included)
+  until it's welcomed, and refusals from links that were never the node's don't feed the deploy health check.
+- **Where it lives now:** docs/link.md (`link/hello`, `link/challenge`), docs/protocol.md section 12. The guide: why a
+  handshake must prove possession of a key rather than name it, and how to roll out a new proof without stranding old
+  clients.

@@ -3,71 +3,25 @@
 
 #![cfg(unix)]
 
-use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+mod common;
+
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-
-const BIN: &str = env!("CARGO_BIN_EXE_fleetlayer-control");
 
 #[tokio::test]
 async fn sigterm_closes_links_and_exits_quickly() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("control.db");
-    let out = Command::new(BIN).arg("--db").arg(&db).args(["node", "add", "laptop"]).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let token = String::from_utf8(out.stdout).unwrap().trim().to_string();
-
-    // Any free ports, read back from its log: a port picked here first could be taken by another test's server
-    // before this one binds it, and the link would reach that server instead.
-    let mut child = Command::new(BIN)
-        .arg("--db")
-        .arg(&db)
-        .args(["serve", "--listen", "127.0.0.1:0", "--hooks-listen", "127.0.0.1:0"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let (log_tx, log) = std::sync::mpsc::channel::<String>();
-    let stderr = child.stderr.take().unwrap();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            let _ = log_tx.send(line);
-        }
-    });
-    let wait_log = |what: &str| loop {
-        let line = log.recv_timeout(Duration::from_secs(20)).unwrap_or_else(|_| panic!("it never logged {what:?}"));
-        if line.contains(what) {
-            break line;
-        }
-    };
-    let line = wait_log("fleetlayer-control listening");
-    let api = line.split("listen=127.0.0.1:").nth(1).unwrap().split(' ').next().unwrap().to_string();
-
-    // Link as the node, once the control plane listens.
-    let started = Instant::now();
-    let mut ws = loop {
-        let mut req = format!("ws://127.0.0.1:{api}/v1/link").into_client_request().unwrap();
-        req.headers_mut().insert("authorization", format!("Bearer {token}").parse().unwrap());
-        match tokio_tungstenite::connect_async(req).await {
-            Ok((ws, _)) => break ws,
-            Err(_) if started.elapsed() < Duration::from_secs(20) => {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            Err(e) => {
-                let _ = child.kill();
-                panic!("the control plane never accepted the link: {e}");
-            }
-        }
-    };
-
-    // The handshake can finish before the control plane has taken the link in; a link it doesn't hold yet gets no
-    // close frame.
-    wait_log("node linked");
+    let (mut plane, token) = common::Plane::start("laptop");
+    let mut ws = plane.link(&token).await;
+    // A link is the node's once its hello is welcomed (sc-10343). The handshake can finish before the control plane
+    // has taken the link in; a link it doesn't hold yet gets no close frame.
+    common::request(&mut ws, 1, "link/hello", common::hello(common::KEY)).await;
+    plane.wait_log("node linked");
+    let child = &mut plane.child;
+    let dir = &plane.dir;
 
     let signalled = Instant::now();
     assert!(Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap().success());

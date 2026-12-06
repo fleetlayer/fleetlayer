@@ -713,8 +713,10 @@ enrolled with its token) are removed with it, however it goes. With it:
   A session they read on a node they may not (shared with them) carries `sharedBy` (the sharer's handle), and its node
   is listed as `{name, shared: true}` with nothing else about it.
   A node is `online` only while a link of its own is open and its hello was welcomed. One whose latest hello was
-  refused (a key that doesn't match its pin, say) carries `linkRefused: {reason, at}` until one is welcomed, so a
-  deploy's health check can tell a node that can't link whatever it runs from a build that broke linking (sc-10329).
+  refused (a key that doesn't match its pin, say) carries `linkRefused: {reason, at, unproven?}` until one is
+  welcomed, so a deploy's health check can tell a node that can't link whatever it runs from a build that broke linking
+  (sc-10329). Only the node's own link records a refusal, or any link while the node has none; `unproven: true` marks
+  one from a link that was never welcomed, which anyone holding the node's token could have sent (sc-10343).
   The answer carries an `etag` naming what it shows (the same while nothing in it changed; a node's `lastSeenAt`
   doesn't count). `?unless=<etag>&wait=<seconds>` (at most 60) holds the request until the person's fleet differs
   from the one that etag named and answers with the new one, or with `{unchanged: true, etag}` when the wait ends:
@@ -1869,8 +1871,15 @@ plugins:
 Not part of the plugin protocol, summarised here for context; [link.md](link.md) defines it.
 
 - One outbound **WebSocket** per node to the control plane (so it works behind NAT, with no inbound port), carrying
-  JSON-RPC. The node sends its token as `Authorization: Bearer` when it connects, then `link/hello` with its protocol
-  and version, machine, user, public key, the windows it watches and its `capacity:` limits.
+  JSON-RPC. The node sends its token as `Authorization: Bearer` when it connects, asks for the link's challenge
+  (`link/challenge`), then sends `link/hello` with its protocol and version, machine, user, public keys, the windows it
+  watches, its `capacity:` limits, and its signature over the challenge and its keys with its sign key. The public
+  keys alone prove nothing (anyone can read them), so the signature is what shows the node's keys are behind the
+  hello; once a node has sent one, every later hello must. The link is the node's only once that hello is welcomed
+  (its keys match their pins and it proved its sign key): until then it's served nothing but its challenge, its hello
+  and pings, what it sends unasked is ignored, nothing is routed to it, and it doesn't replace the node's live link; a
+  refused hello, or none within 10 seconds, closes it. At most four of a node's links wait for their hello at once:
+  the oldest makes way for a new one. A join or `node add` forgets that the node proved its key (sc-10343).
 - Up: session snapshots and changes, events, readings, sealed bundles and their status, summaries.
 - Down: messages to deliver, sealed bundles, readings it subscribed to, requests to start, close, answer or type into
   a session.

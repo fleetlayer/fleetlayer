@@ -582,6 +582,16 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
     });
     let (peer, task) = fleetlayer_plugin::connect_frames(in_rx, out_tx, Arc::new(FromControl { node: node.clone() }));
 
+    // The hello proves this node holds its sign key by signing the link's challenge (sc-10343). A control plane from
+    // before challenges has none to give, and takes a hello without a proof.
+    let sign_key_proof = match node.audit.sign_key() {
+        Some(_) => match peer.request::<_, l::Challenge>(l::method::CHALLENGE, &serde_json::json!({})).await {
+            Ok(c) => node.audit.sign_hello(&c.challenge, &node.public_key, &node.pq_public_key),
+            Err(e) if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND => None,
+            Err(e) => return Err(anyhow::Error::from(e)),
+        },
+        None => None,
+    };
     let hello = Hello {
         protocol: fleetlayer_protocol::PROTOCOL,
         version: env!("CARGO_PKG_VERSION").into(),
@@ -593,6 +603,7 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
         windows: node.windows.watched(),
         capacity: Some(node.capacity.clone()).filter(|c| !c.is_empty()),
         sign_key: node.audit.sign_key(),
+        sign_key_proof,
         sealed_names: crate::sealed_names::on(node),
         contract: Some(fleetlayer_protocol::contract::get("link").offer()),
     };

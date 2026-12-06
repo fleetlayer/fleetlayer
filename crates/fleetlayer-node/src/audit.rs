@@ -273,6 +273,11 @@ impl NodeAudit {
         self.key.as_ref().map(NodeKey::public)
     }
 
+    /// The hello's proof that this node holds its sign key (sc-10343), over its link's challenge and its age keys.
+    pub fn sign_hello(&self, challenge: &str, public_key: &str, pq_public_key: &str) -> Option<String> {
+        self.key.as_ref().map(|k| k.sign_hello(challenge, public_key, pq_public_key))
+    }
+
     pub fn problems(&self) -> Vec<String> {
         let get = |m: &std::sync::Mutex<Option<String>>| m.lock().unwrap_or_else(|e| e.into_inner()).clone();
         get(&self.evidence)

@@ -373,10 +373,12 @@ pub async fn redeem_proven(
     // reads the row as it was, so `public_key` here is the key before this join.
     // Its sign key's pin is dropped by every join (sc-10329): a join token is the admin's word to enrol the machine
     // again, as `node add` is, and anyone holding one could already join with a key of its own and drop every pin.
-    // Its next link pins the sign key it presents; the old one stays in `node_sign_keys` for `audit verify`.
+    // Its next link pins the sign key it presents; the old one stays in `node_sign_keys` for `audit verify`. Whether it
+    // proved its sign key goes too (sc-10343), so a build from before proofs, or one that lost its key, links again.
     let replaced = sqlx::query(
         "UPDATE nodes SET token_hash = ?, public_key = ?, enrolment = COALESCE(?, enrolment), pending_token_hash = NULL,
-           pq_public_key = CASE WHEN public_key = ? THEN pq_public_key ELSE NULL END, sign_key = NULL
+           pq_public_key = CASE WHEN public_key = ? THEN pq_public_key ELSE NULL END, sign_key = NULL,
+           sign_key_proven = 0
          WHERE tenant = ? AND name = ?",
     )
     .bind(hash(&token))

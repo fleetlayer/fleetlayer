@@ -209,9 +209,51 @@ impl NodeKey {
     pub fn sign_secret_put(&self, body: &[u8]) -> String {
         B64.encode(self.0.sign(&secret_put_message(body)).to_bytes())
     }
+
+    /// Prove in a link's hello that this node holds its sign key (sc-10343): the control plane's challenge for that
+    /// link and the age keys the hello offers, under their own domain (`hello_proof_message`). Base64url.
+    pub fn sign_hello(&self, challenge: &str, public_key: &str, pq_public_key: &str) -> String {
+        let msg = hello_proof_message(challenge, public_key, pq_public_key, &self.public());
+        B64.encode(self.0.sign(&msg).to_bytes())
+    }
 }
 
 const SECRET_PUT_DOMAIN: &[u8] = b"fleetlayer-secret-put/1\0";
+
+const HELLO_DOMAIN: &[u8] = b"fleetlayer-link-hello/1\0";
+
+/// What a node signs in its hello: the link's challenge, its age keys and its sign key, each ended by a zero byte
+/// (none of them holds one), so no field can run into the next.
+fn hello_proof_message(challenge: &str, public_key: &str, pq_public_key: &str, sign_key: &str) -> Vec<u8> {
+    let mut msg = HELLO_DOMAIN.to_vec();
+    for part in [challenge, public_key, pq_public_key, sign_key] {
+        msg.extend_from_slice(part.as_bytes());
+        msg.push(0);
+    }
+    msg
+}
+
+/// Check a hello's proof (`NodeKey::sign_hello`) with the sign key it offers.
+pub fn verify_hello(
+    signature: &str,
+    challenge: &str,
+    public_key: &str,
+    pq_public_key: &str,
+    sign_key: &str,
+) -> Result<(), String> {
+    if [challenge, public_key, pq_public_key, sign_key].iter().any(|p| p.contains('\0')) {
+        return Err("a hello's keys hold no zero bytes".into());
+    }
+    let public = self::public_key(sign_key)?;
+    let sig: [u8; 64] = B64
+        .decode(signature)
+        .ok()
+        .and_then(|x| x.try_into().ok())
+        .ok_or_else(|| "the hello's proof isn't a signature".to_string())?;
+    let vk = VerifyingKey::from_bytes(&public).map_err(|_| "not a valid Ed25519 key".to_string())?;
+    vk.verify_strict(&hello_proof_message(challenge, public_key, pq_public_key, sign_key), &Signature::from_bytes(&sig))
+        .map_err(|_| "the hello's proof doesn't match its sign key".to_string())
+}
 
 fn secret_put_message(body: &[u8]) -> Vec<u8> {
     let mut msg = SECRET_PUT_DOMAIN.to_vec();
@@ -477,6 +519,24 @@ pub fn issuer_line(issuer: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_hello_proof_holds_only_for_its_challenge_keys_and_sign_key() {
+        let k = NodeKey::from_seed([3; 32]);
+        let (x, pq) = ("age1x", "age1pq1y");
+        let proof = k.sign_hello("challenge-1", x, pq);
+        assert!(verify_hello(&proof, "challenge-1", x, pq, &k.public()).is_ok());
+        // Another link's challenge, other age keys, or another sign key: refused.
+        assert!(verify_hello(&proof, "challenge-2", x, pq, &k.public()).is_err());
+        assert!(verify_hello(&proof, "challenge-1", "age1z", pq, &k.public()).is_err());
+        assert!(verify_hello(&proof, "challenge-1", x, "age1pq1z", &k.public()).is_err());
+        assert!(verify_hello(&proof, "challenge-1", x, pq, &NodeKey::from_seed([4; 32]).public()).is_err());
+        // Fields can't slide into each other: "a\0b" + "c" isn't "a" + "b\0c".
+        assert!(verify_hello(&k.sign_hello("c", "a\0b", pq), "c", "a", &format!("b\0{pq}"), &k.public()).is_err());
+        // No other signature of the key passes for a proof.
+        assert!(verify_hello(&k.sign_secret_put(b"challenge-1"), "challenge-1", x, pq, &k.public()).is_err());
+        assert!(verify_hello("not base64!", "challenge-1", x, pq, &k.public()).is_err());
+    }
 
     #[test]
     fn a_statement_verifies_only_with_its_key_and_unchanged() {

@@ -112,6 +112,18 @@ Most releases need only the installer or a node's own update. These need more, o
   that hook from an entry it shares with yours; the plugin no longer writes `settings.json` if something else changed
   it since it was read, and keeps your keys in their order. `skills: false` now also removes the skills the node
   installed before, so the hook prints nothing.
+- **A node's token without its keys drives nothing (security, sc-10343, from hosted audit's review).** A link served
+  every method as its node from the moment it opened, and took the node's place at once, whether or not its hello was
+  welcomed: someone holding a copied node token could act as the node (list and drive its sessions, take its messages)
+  and push the real node off, with the key pins checked at hello alone. A link is now the node's only once its hello is
+  welcomed. Until then it's served nothing but its hello and pings, what it sends unasked is ignored, it isn't routed
+  to and doesn't replace the node's live link. A refused hello, or none within 10 seconds, closes it, and a node has at
+  most four links waiting for their hello (the oldest makes way for a new one). The hello now proves the node's keys: its age keys are public, so it also
+  signs the link's challenge (`link/challenge`) and its keys with the node's sign key (`signKeyProof`). Once a node has
+  proved its sign key, a hello without a proof is refused; a node from before proofs still links, so it can update,
+  and a join or `node add` resets the rule (a node rolled back to an older build, or that lost its key).
+  A refused link that was never the node's no longer writes the fleet view's `linkRefused` while the node is linked,
+  and is marked `unproven` when it isn't.
 - **On a plane with several people, a webhook endpoint is its node's owner's (security, sc-10308).** Any agent could
   read every endpoint's settings and parser (what a sender delivers and how it's turned into events). Now an endpoint
   belongs to whoever owns its owner node, and once a second person signs in, other people's agents don't read it; one
@@ -317,10 +329,6 @@ Most releases need only the installer or a node's own update. These need more, o
   owners, her agent could read the admin's sessions there and approve itself. Now, with more than one person, only the
   admins' agents (and agents nobody owns) reach a machine nobody owns, and requests about it go to the admins. A plane
   of one person is unchanged.
-
-- **A guide for adding your family** ([Your family on your fleet](guides/family.md)): what the technical person runs,
-  in order, and what the other person sees on their phone at each step; a project you build together, split into a
-  shared session and one for each person's questions, each muted by whoever doesn't want its pings.
 
 - **The push relay's `/healthz` reports real failures** (sc-10203). It used to answer "ok" whenever the process was
   up. It now answers JSON with each platform's sends over the last hour (`sent`, `gone`, `failedPhone`,

@@ -13,6 +13,8 @@ pub use settings::{Icon, NotifySettings};
 pub mod method {
     /// Node → control plane, first: `Hello` → `Welcome`.
     pub const HELLO: &str = "link/hello";
+    /// Node → control plane, before its hello: `{}` → `Challenge`, which the hello's `signKeyProof` signs.
+    pub const CHALLENGE: &str = "link/challenge";
     /// Node → control plane (notifications): the node's whole session list, one session, a session gone.
     pub const SESSIONS: &str = "link/sessions";
     pub const SESSION: &str = "link/session";
@@ -439,11 +441,23 @@ pub struct Hello {
     /// (`method::AUDIT_APPEND`). Kept like `publicKey`: the first one seen, a different one refused.
     #[serde(rename = "signKey", default, skip_serializing_if = "Option::is_none")]
     pub sign_key: Option<String>,
+    /// Proof that the node holds `signKey` (sc-10343): its signature over this link's challenge (`method::CHALLENGE`),
+    /// `publicKey`, `pqPublicKey` and `signKey` (`fleetlayer_secrets::workload::NodeKey::sign_hello`), base64url. The
+    /// age keys are public, so without it a hello proves only the node's token. Required from a node once one of its
+    /// hellos carried a proof.
+    #[serde(rename = "signKeyProof", default, skip_serializing_if = "Option::is_none")]
+    pub sign_key_proof: Option<String>,
     /// The node seals its sessions' names itself (`names: {sealed: true}` in its node.yaml, sc-10086), whatever the
     /// control plane says: the plane records it for good, and refuses rules that name some of its sessions and not
     /// others.
     #[serde(rename = "sealedNames", default, skip_serializing_if = "std::ops::Not::not")]
     pub sealed_names: bool,
+}
+
+/// `link/challenge`'s answer: a random string, good for one hello on this link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Challenge {
+    pub challenge: String,
 }
 
 /// `link/audit_append`: a statement signed by the node's sign key (base64 of the signature followed by its JSON,

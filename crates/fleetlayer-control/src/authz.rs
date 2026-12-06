@@ -36,6 +36,7 @@ pub fn caller_session<'a>(caller: &str, session_id: Option<&'a str>) -> Option<&
 /// A test checks every method is listed, so a new one can't skip authorization by being forgotten.
 pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::HELLO, None),
+    (m::CHALLENGE, None),
     (m::SESSIONS, None),
     (m::SESSION, None),
     (m::SESSION_GONE, None),
@@ -3115,6 +3116,7 @@ mod tests {
         let listed: Vec<&str> = LINK_METHODS.iter().map(|(m, _)| *m).collect();
         let node_to_control = [
             m::HELLO,
+            m::CHALLENGE,
             m::SESSIONS,
             m::SESSION,
             m::SESSION_GONE,

@@ -29,6 +29,11 @@ const LAST_SEEN_EVERY: Duration = Duration::from_secs(300);
 /// The most that may wait to be sent to one node, in bytes, before its readings are dropped (oldest first).
 const OUT_LIMIT: usize = 16 << 20;
 const MISSED_PINGS: u32 = 3;
+/// How long a new link has to say a hello the control plane welcomes before it's closed (sc-10343).
+const HELLO_WAIT: Duration = Duration::from_secs(10);
+/// How many of a node's links may wait for their hello at once (sc-10343): each holds a socket and its tasks for up
+/// to `HELLO_WAIT`, and a node opens one at a time.
+const WAITING_LINKS: usize = 4;
 
 pub struct NodeConn {
     pub peer: Peer,
@@ -107,12 +112,18 @@ pub struct Links {
     /// Live links whose hello hasn't been welcomed yet, by connection number: not online (sc-10329: a node whose
     /// hello was refused for its key kept linking, answering pings, and showed online on its last welcomed version).
     unwelcomed: std::sync::Mutex<std::collections::HashSet<u64>>,
+    /// Links waiting for their hello that asked for their challenge: the last to make way for a new one (sc-10343).
+    challenged: std::sync::Mutex<std::collections::HashSet<u64>>,
     /// Why each node's latest hello was refused, and when (ms), until one is welcomed: the fleet view's `linkRefused`,
     /// so a deploy's health check can tell a node refused for its keys from a build that can't link (sc-10329).
-    refused: std::sync::Mutex<HashMap<(String, String), (String, i64)>>,
+    /// The bool: whether the refused link had been the node's (welcomed), or was a new one while the node was away.
+    refused: std::sync::Mutex<HashMap<(String, String), Refused>>,
     /// When each node last linked, and the sessions its lists left out since while it catches up (`reconnecting`).
     pub held: crate::reconnecting::Held,
 }
+
+/// Why a node's hello was refused, when (ms), and whether the refused link had been the node's.
+type Refused = (String, i64, bool);
 
 /// Resolves once `closing` turns true (without holding its value across an await, which isn't `Send`).
 pub async fn until_closing(closing: &mut tokio::sync::watch::Receiver<bool>) {
@@ -206,14 +217,77 @@ impl Links {
             .collect()
     }
 
+    /// Close `node`'s oldest links waiting for their hello, leaving room for one more under `WAITING_LINKS`.
+    fn make_way(&self, tenant: &str, node: &str) {
+        let kicks = self.kicks.lock().unwrap_or_else(|e| e.into_inner());
+        let unwelcomed = self.unwelcomed.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(live) = kicks.get(&(tenant.to_string(), node.to_string())) else { return };
+        let waiting: Vec<_> = live.iter().filter(|(c, _)| unwelcomed.contains(c)).collect();
+        let excess = (waiting.len() + 1).saturating_sub(WAITING_LINKS);
+        if excess > 0 {
+            tracing::warn!(node, "closing links that never said hello to make way for a new one");
+        }
+        // Links that never asked for their challenge go first, then the oldest (connection numbers rise): a link on its
+        // way through its hello is closed last.
+        let challenged = self.challenged.lock().unwrap_or_else(|e| e.into_inner());
+        let mut waiting = waiting;
+        waiting.sort_by_key(|(c, _)| (challenged.contains(c), *c));
+        waiting.iter().take(excess).for_each(|(_, n)| n.notify_one());
+    }
+
     /// Link `conn`'s hello was welcomed (or it's gone): it counts as online while it's the node's link.
     fn welcomed(&self, conn: u64) {
         self.unwelcomed.lock().unwrap_or_else(|e| e.into_inner()).remove(&conn);
     }
 
     /// Why `node`'s latest hello was refused and when (ms), unless one was welcomed since.
-    pub fn link_refused(&self, tenant: &str, node: &str) -> Option<(String, i64)> {
+    pub fn link_refused(&self, tenant: &str, node: &str) -> Option<Refused> {
         self.refused.lock().unwrap_or_else(|e| e.into_inner()).get(&(tenant.to_string(), node.to_string())).cloned()
+    }
+}
+
+/// Forget link `conn` of `node`: its kick, its tokens and its hello's state.
+fn drop_link(app: &App, tenant: &str, name: &str, conn: u64) {
+    {
+        let mut kicks = app.links.kicks.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (tenant.to_string(), name.to_string());
+        if let Some(live) = kicks.get_mut(&key) {
+            live.retain(|(c, _)| *c != conn);
+            if live.is_empty() {
+                kicks.remove(&key);
+            }
+        }
+    }
+    app.links.link_tokens.lock().unwrap_or_else(|e| e.into_inner()).remove(&conn);
+    app.links.challenged.lock().unwrap_or_else(|e| e.into_inner()).remove(&conn);
+    app.links.welcomed(conn);
+}
+
+/// Forgets its link on every way out of `run`, a panic included: its kick, tokens and hello state, and its place in
+/// `links.nodes` if it still holds it.
+struct LinkGuard {
+    app: Arc<App>,
+    tenant: String,
+    name: String,
+    conn: u64,
+}
+
+impl Drop for LinkGuard {
+    fn drop(&mut self) {
+        drop_link(&self.app, &self.tenant, &self.name, self.conn);
+        let (app, key, conn) = (self.app.clone(), (self.tenant.clone(), self.name.clone()), self.conn);
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move { unlink(&app, key, conn).await });
+        }
+    }
+}
+
+/// Take link `conn` out of `links.nodes`, unless another link has taken its place.
+async fn unlink(app: &App, key: (String, String), conn: u64) {
+    let mut nodes = app.links.nodes.lock().await;
+    if nodes.get(&key).is_some_and(|c| c.conn == conn) {
+        nodes.remove(&key);
+        app.links.reading_kinds.lock().await.remove(&key);
     }
 }
 
@@ -233,6 +307,9 @@ pub async fn upgrade(State(app): State<Arc<App>>, headers: HeaderMap, ws: WebSoc
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
+    // Past the cap, the oldest waiting link makes way: refusing the new one would let a copied token's idle links
+    // keep the node itself from linking.
+    app.links.make_way(&node.0, &node.1);
     let token_hash = db::hash(token);
     ws.on_upgrade(move |socket| run(app, node, token_hash, socket))
 }
@@ -265,6 +342,26 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
         }
         let _ = sink.close().await;
     });
+    app.links.unwelcomed.lock().unwrap_or_else(|e| e.into_inner()).insert(conn);
+    // Before its handler takes requests: its hello checks this token (sc-10329).
+    app.links.set_link_token(conn, token_hash.clone());
+    let _guard = LinkGuard { app: app.clone(), tenant: tenant.clone(), name: name.clone(), conn };
+    let kicked = Arc::new(tokio::sync::Notify::new());
+    let (hello_tx, mut hello_rx) = tokio::sync::watch::channel(None::<bool>);
+    let handler = Arc::new(FromNode {
+        app: app.clone(),
+        tenant: tenant.clone(),
+        node: name.clone(),
+        conn,
+        kicked: kicked.clone(),
+        hello: hello_tx,
+        peer: Default::default(),
+        challenge: Default::default(),
+        ignored: Default::default(),
+    });
+    let (peer, mut task) = fleetlayer_plugin::connect_frames(in_rx, out_tx, handler.clone());
+    // Before the node's first frame is read: its hello routes to the link through this.
+    let _ = handler.peer.set(peer.clone());
     let reader = tokio::spawn(async move {
         while let Some(Ok(msg)) = stream.next().await {
             match msg {
@@ -278,28 +375,42 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
             }
         }
     });
-    app.links.unwelcomed.lock().unwrap_or_else(|e| e.into_inner()).insert(conn);
-    // Before its handler takes requests: its hello checks this token (sc-10329).
-    app.links.set_link_token(conn, token_hash.clone());
-    let handler = Arc::new(FromNode { app: app.clone(), tenant: tenant.clone(), node: name.clone(), conn });
-    let (peer, task) = fleetlayer_plugin::connect_frames(in_rx, out_tx, handler);
     // What waits for a node that stopped reading is capped: readings (each replaced by the next) go first, and
     // nothing else is ever dropped (sc-8996).
     peer.limit_out(OUT_LIMIT, &[fleetlayer_protocol::link::method::READING_UPDATE]);
+    app.links
+        .kicks
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry((tenant.clone(), name.clone()))
+        .or_default()
+        .push((conn, kicked.clone()));
 
-    if let Some(old) =
-        app.links.nodes.lock().await.insert((tenant.clone(), name.clone()), NodeConn { peer: peer.clone(), conn })
-    {
-        tracing::info!(node = %name, "a new link replaces the old one");
-        drop(old);
+    // It's the node's link only once its hello is welcomed, its keys checked against their pins (sc-10343): until
+    // then it serves nothing but its hello and pings, isn't routed to, and doesn't displace the node's live link. A
+    // hello refused, none in time, or the link gone first: it closes.
+    let welcomed = tokio::select! {
+        // A welcome first: one that came as the link was kicked must still be seen, or it would be unlinked unrouted.
+        biased;
+        h = hello_rx.wait_for(Option::is_some) => h.is_ok_and(|h| *h == Some(true)),
+        _ = &mut task => false,
+        _ = tokio::time::sleep(HELLO_WAIT) => false,
+        _ = kicked.notified() => false,
+    };
+    if !welcomed {
+        tracing::info!(node = %name, "closing a link whose hello wasn't welcomed");
+        drop_link(&app, &tenant, &name, conn);
+        unlink(&app, (tenant.clone(), name.clone()), conn).await; // Its hello may have been welcomed as it ended.
+        // Its refusal goes out first, so the node can say why; then the writer ends with the link's frames.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        task.abort();
+        reader.abort();
+        let _ = tokio::time::timeout(Duration::from_secs(2), writer).await;
+        return;
     }
-    let kicked = Arc::new(tokio::sync::Notify::new());
-    {
-        let mut kicks = app.links.kicks.lock().unwrap_or_else(|e| e.into_inner());
-        let live = kicks.entry((tenant.clone(), name.clone())).or_default();
+    if let Some(live) = app.links.kicks.lock().unwrap_or_else(|e| e.into_inner()).get(&(tenant.clone(), name.clone())) {
         // A link this one replaces closes now, rather than running on until its socket does.
-        live.iter().for_each(|(_, n)| n.notify_one());
-        live.push((conn, kicked.clone()));
+        live.iter().filter(|(c, _)| *c != conn).for_each(|(_, n)| n.notify_one());
     }
     // The token may have been withdrawn (a suspension) between its check and the line above, which a kick then
     // missed: check it once more now that a kick reaches this link.
@@ -384,7 +495,7 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
         })
     };
     let shutting_down = tokio::select! {
-        _ = task => false,
+        _ = &mut task => false,
         ended = pinger => {
             match ended.unwrap_or(Ended::Silent) {
                 Ended::Withdrawn => tracing::info!(node = %name, "closing the link of a node whose token was withdrawn"),
@@ -402,18 +513,7 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
             false
         }
     };
-    {
-        let mut kicks = app.links.kicks.lock().unwrap_or_else(|e| e.into_inner());
-        let key = (tenant.clone(), name.clone());
-        if let Some(live) = kicks.get_mut(&key) {
-            live.retain(|(c, _)| *c != conn);
-            if live.is_empty() {
-                kicks.remove(&key);
-            }
-        }
-    }
-    app.links.link_tokens.lock().unwrap_or_else(|e| e.into_inner()).remove(&conn);
-    app.links.welcomed(conn);
+    drop_link(&app, &tenant, &name, conn);
     reader.abort();
     if shutting_down {
         // Let the close frame out, so the node knows to reconnect.
@@ -421,12 +521,7 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
     } else {
         writer.abort();
     }
-    let mut nodes = app.links.nodes.lock().await;
-    if nodes.get(&(tenant.clone(), name.clone())).is_some_and(|c| c.conn == conn) {
-        nodes.remove(&(tenant.clone(), name.clone()));
-        app.links.reading_kinds.lock().await.remove(&(tenant.clone(), name.clone()));
-    }
-    drop(nodes);
+    unlink(&app, (tenant.clone(), name.clone()), conn).await;
     app.links.fleet_touched();
     // Its sessions stay listed as reconnecting for a while: a client waiting on a change hears when they go.
     crate::reconnecting::touch_at(&app, db::now_ms() + crate::reconnecting::grace());
@@ -439,100 +534,20 @@ struct FromNode {
     node: String,
     /// Its link's connection number.
     conn: u64,
+    /// Closes its link (a refused hello).
+    kicked: Arc<tokio::sync::Notify>,
+    /// Its hello's outcome, once there is one: welcomed or refused.
+    hello: tokio::sync::watch::Sender<Option<bool>>,
+    /// Its link, set before the node's first frame is read: a welcomed hello puts it in `links.nodes`.
+    peer: std::sync::OnceLock<Peer>,
+    /// The challenge it was given (`link/challenge`), until a hello uses it.
+    challenge: std::sync::Mutex<Option<String>>,
+    /// It sent a notification before its hello was welcomed (logged once per link).
+    ignored: std::sync::atomic::AtomicBool,
 }
 
-impl FromNode {
-    /// A node's hello: its keys checked against their pins, then welcomed.
-    async fn hello(&self, p: Value) -> Result<Value, RpcError> {
-        let (app, tenant) = (&self.app, self.tenant.as_str());
-        // Only a link whose token is still the node's may pin keys: after a join (which drops the sign key's pin) a
-        // link of the old token is closed, and until then it mustn't pin a key of its own (sc-10329). Checked here,
-        // and again in the statement that pins the sign key, so a join in between can't slip past.
-        let tokens = app.links.link_tokens_of(self.conn);
-        let mut current = false;
-        for h in &tokens {
-            if token_still_valid(&app.db, tenant, &self.node, h).await.map_err(RpcError::internal)? {
-                current = true;
-                break;
-            }
-        }
-        if !current {
-            return Err(RpcError::refused("this link's token is no longer the node's: link again with its new token"));
-        }
-        let h: Hello = params(p)?;
-        let (contract, _agreed) = settle_link(&h).map_err(|m| m.rpc_error("control plane", "node"))?;
-        let x = &h.public_key;
-        if !crate::node_tokens::valid_public_key(x) || x.starts_with("age1pq1") {
-            return Err(RpcError::invalid_params("publicKey isn't an age X25519 recipient"));
-        }
-        db::check_key(&app.db, tenant, &self.node, x)
-            .await
-            .map_err(RpcError::internal)?
-            .map_err(RpcError::key_refused)?;
-        let key = &h.pq_public_key;
-        if !key.starts_with("age1pq1") || key.len() > 4096 {
-            return Err(RpcError::invalid_params("pqPublicKey isn't an age post-quantum recipient"));
-        }
-        db::check_pq_key(&app.db, tenant, &self.node, key)
-            .await
-            .map_err(RpcError::internal)?
-            .map_err(RpcError::key_refused)?;
-        if let Some(key) = &h.sign_key {
-            fleetlayer_secrets::workload::public_key(key)
-                .map_err(|_| RpcError::invalid_params("signKey isn't an Ed25519 key in base64url"))?;
-            db::check_sign_key_for(&app.db, tenant, &self.node, key, Some(&tokens))
-                .await
-                .map_err(RpcError::internal)?
-                .map_err(RpcError::key_refused)?;
-        }
-        // A node that seals its own names: recorded for good, and refused while the policy names some of its
-        // sessions and not others, which the plane couldn't hold for it (sc-10086).
-        crate::authz::record_node_sealing(&app.db, tenant, &self.node, h.sealed_names)
-            .await
-            .map_err(RpcError::internal)?;
-        if h.sealed_names {
-            let policy = app.authz.policy(&app.db, tenant).await.map_err(RpcError::internal)?;
-            if let Some(why) = policy.blocks_sealing_on(&self.node) {
-                return Err(RpcError::refused(why));
-            }
-        }
-        db::node_seen(&app.db, tenant, &self.node, &h.machine, &h.user, &h.version, h.commit.as_deref())
-            .await
-            .map_err(RpcError::internal)?;
-        app.links.contracts.lock().await.insert((tenant.to_string(), self.node.clone()), contract.clone());
-        {
-            let mut caps = app.links.capacity.lock().await;
-            let key = (tenant.to_string(), self.node.clone());
-            match h.capacity.clone().filter(|c| !c.is_empty() && c.check().is_ok()) {
-                Some(c) => caps.insert(key, c),
-                None => caps.remove(&key),
-            };
-        }
-        // Bundles owed to or by this node while one side was offline: ask each source that's online to seal
-        // a fresh copy for each target that's online.
-        let (app2, tenant2, me) = (app.clone(), tenant.to_string(), self.node.clone());
-        let watched = h.windows.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            send_owed(&app2, &tenant2, &me).await;
-            // Windows it's in or watches: open ones, and closed ones it hasn't confirmed.
-            if let Err(e) = crate::windows::on_link(&app2, &tenant2, &me, &watched).await {
-                tracing::warn!(node = me, "telling a node about role windows: {e}");
-            }
-            // The fleet's instructions, again: it may have been opted out, or its files edited, meanwhile.
-            crate::instructions::push_to(&app2, &tenant2, &me).await;
-        });
-        app.links.welcomed(self.conn);
-        app.links.fleet_touched();
-        answer(&Welcome {
-            node: self.node.clone(),
-            sealed_names: crate::route::names_sealed(),
-            plane_version: Some(fleetlayer_protocol::build::VERSION.to_string()),
-            plane_commit: fleetlayer_protocol::build::commit().map(str::to_string),
-            contract: Some(contract),
-        })
-    }
-}
+#[path = "link_hello.rs"]
+mod hello;
 
 impl FromNode {
     /// This node as a subject, for requests not made by one of its sessions.
@@ -925,6 +940,17 @@ pub(crate) async fn posing_as_plugin(db: &crate::db::Db, tenant: &str, node: &st
 impl Handler for FromNode {
     async fn request(&self, _peer: &Peer, method: &str, p: Value) -> Result<Value, RpcError> {
         let (app, tenant) = (&self.app, self.tenant.as_str());
+        // A link serves nothing as its node until its hello is welcomed, its keys checked (sc-10343): a token without
+        // the node's keys drives nothing.
+        if method != ext::method::PING
+            && method != l::method::HELLO
+            && method != l::method::CHALLENGE
+            && app.links.unwelcomed.lock().unwrap_or_else(|e| e.into_inner()).contains(&self.conn)
+        {
+            return Err(RpcError::refused(format!(
+                "{method} before this link's hello was welcomed: say hello first (link/hello)"
+            )));
+        }
         // Fail closed: a method that isn't classified for authorization isn't served.
         if method != ext::method::PING && !crate::authz::LINK_METHODS.iter().any(|(m, _)| *m == method) {
             tracing::warn!(node = %self.node, method, "refused a link method that isn't classified for authorization");
@@ -954,21 +980,49 @@ impl Handler for FromNode {
         crate::peer_msgs::check_link_method(&app.db, tenant, &self.node, method).await?;
         match method {
             ext::method::PING => Ok(json!({})),
+            l::method::CHALLENGE => {
+                let challenge = fleetlayer_secrets::workload::nonce();
+                *self.challenge.lock().unwrap_or_else(|e| e.into_inner()) = Some(challenge.clone());
+                app.links.challenged.lock().unwrap_or_else(|e| e.into_inner()).insert(self.conn);
+                answer(&l::Challenge { challenge })
+            }
             l::method::HELLO => {
+                // A link already welcomed that says hello again serves nothing more until this one is welcomed too.
+                // (Newly marked: it had been welcomed.)
+                let was_welcomed = app.links.unwelcomed.lock().unwrap_or_else(|e| e.into_inner()).insert(self.conn);
                 let r = self.hello(p).await;
+                self.hello.send_replace(Some(r.is_ok()));
                 let key = (tenant.to_string(), self.node.clone());
-                let current = app.links.peer_conn(tenant, &self.node).await.is_some_and(|(_, c)| c == self.conn);
+                // Only a link that was the node's records why it was refused: a link that never proved anything (a
+                // copied token, say) mustn't write the fleet view an auto-deployer acts on. Except a node that
+                // isn't linked at all, which may be refused for keys remade (sc-10329): marked as unproven.
+                let live = app.links.peer_conn(tenant, &self.node).await.map(|(_, c)| c);
+                let record = match live {
+                    Some(c) => (c == self.conn && was_welcomed).then_some(true),
+                    None => Some(was_welcomed),
+                };
                 if let Err(e) = &r {
-                    // Not online until a hello on it is welcomed again.
-                    app.links.unwelcomed.lock().unwrap_or_else(|e| e.into_inner()).insert(self.conn);
-                    app.links.fleet_touched();
-                    if current {
+                    // A refused hello closes its link (sc-10343), once the answer is out.
+                    let kicked = self.kicked.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        kicked.notify_one();
+                    });
+                    // Routed to no more meanwhile.
+                    unlink(app, key.clone(), self.conn).await;
+                    if let Some(was_linked) = record {
                         let reason = if e.code == fleetlayer_protocol::rpc::code::INTERNAL_ERROR {
                             "the control plane couldn't check its hello".to_string()
                         } else {
                             e.message.clone()
                         };
-                        app.links.refused.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (reason, crate::db::now_ms()));
+                        let mut refused = app.links.refused.lock().unwrap_or_else(|e| e.into_inner());
+                        let changed = refused.get(&key).is_none_or(|(r, _, p)| *r != reason || *p != was_linked);
+                        refused.insert(key, (reason, crate::db::now_ms(), was_linked));
+                        drop(refused);
+                        if changed || was_welcomed {
+                            app.links.fleet_touched();
+                        }
                     }
                 } else {
                     app.links.refused.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
@@ -1625,6 +1679,13 @@ impl Handler for FromNode {
 
     async fn notification(&self, _peer: &Peer, method: &str, p: Value) {
         let (db, tenant, node) = (&self.app.db, self.tenant.as_str(), self.node.as_str());
+        // Nothing a link says counts as its node's until its hello is welcomed (sc-10343), notifications included.
+        if self.app.links.unwelcomed.lock().unwrap_or_else(|e| e.into_inner()).contains(&self.conn) {
+            if !self.ignored.swap(true, Ordering::Relaxed) {
+                tracing::warn!(node, method, "ignored a notification from a link whose hello wasn't welcomed");
+            }
+            return;
+        }
         let r = match method {
             l::method::USAGE_DROPPED => match serde_json::from_value::<l::UsageDropped>(p) {
                 Ok(d) => {
@@ -1827,139 +1888,12 @@ fn settle_link(
 }
 
 #[cfg(test)]
-mod sync_tests {
-    use super::*;
-
-    fn hello(extra: Value) -> Hello {
-        let mut h = json!({"protocol": 1, "version": "0.4.29", "machine": "m", "user": "u", "publicKey": "age1x", "pqPublicKey": "age1pq1x"});
-        h.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        serde_json::from_value(h).unwrap()
-    }
-
-    /// A node from before contracts is link 1; one with an offer gets the highest version both speak; one with none
-    /// in common is refused with -32019 and told which side to upgrade (docs/compatibility.md).
-    #[test]
-    fn a_nodes_hello_settles_the_link_contract() {
-        let (answer, _) = settle_link(&hello(json!({}))).unwrap();
-        assert_eq!(answer.version, 1);
-        let offer = fleetlayer_protocol::contract::get("link").offer();
-        let (answer, agreed) = settle_link(&hello(json!({"contract": offer}))).unwrap();
-        assert_eq!(answer.version, fleetlayer_protocol::contract::get("link").version);
-        assert!(agreed.has("sealed-names"));
-        let newer = hello(json!({"contract": {"name": "link", "versions": [90, 91], "capabilities": []}}));
-        let e = settle_link(&newer).unwrap_err().rpc_error("control plane", "node");
-        assert_eq!(e.code, fleetlayer_protocol::rpc::code::VERSION_MISMATCH);
-        assert_eq!(e.data.unwrap()["upgrade"], "control plane");
-        assert!(settle_link(&hello(json!({"protocol": 0}))).is_err());
-    }
-
-    #[test]
-    fn a_plugins_event_is_published_as_the_plugin() {
-        assert_eq!(publisher("agents", None).unwrap(), ("-@agents".into(), "node agents".into()));
-        assert_eq!(
-            publisher("agents", Some("plugin:matrix")).unwrap(),
-            ("plugin:matrix@agents".into(), "matrix on agents".into())
-        );
-        assert!(publisher("agents", Some("planning")).is_err(), "only a plugin may be named");
-        assert!(publisher("agents", Some("plugin:x@other")).is_err(), "never another node's");
-        assert!(publisher("agents", Some("plugin:")).is_err());
-    }
-
-    #[test]
-    fn an_approved_sync_names_its_source_bundle_and_target() {
-        assert_eq!(
-            approved_sync("-@laptop", "sync:file-sync/skills@server"),
-            Some(("laptop", "file-sync/skills", "server"))
-        );
-        assert_eq!(approved_sync("ci@laptop", "sync:file-sync/skills@server"), None);
-        assert_eq!(approved_sync("-@laptop", "tool:browser@server"), None);
-    }
-
-    #[tokio::test]
-    async fn deliveries_owed_by_a_source_are_found_when_it_links() {
-        let db = crate::db::open_memory().await.unwrap();
-        let t = crate::db::DEFAULT_TENANT;
-        for (b, src, tgt) in
-            [("file-sync/a", "laptop", "server"), ("file-sync/b", "server", "laptop"), ("file-sync/c", "pi", "vps")]
-        {
-            sqlx::query(
-                "INSERT INTO sync_pending (tenant, bundle, source, target, version, since) VALUES (?, ?, ?, ?, 1, 0)",
-            )
-            .bind(t)
-            .bind(b)
-            .bind(src)
-            .bind(tgt)
-            .execute(&db)
-            .await
-            .unwrap();
-        }
-        let app = App {
-            db,
-            links: Default::default(),
-            hook_limits: Default::default(),
-            admin_token_hash: Default::default(),
-            streams: Default::default(),
-            authz: Default::default(),
-            audit: crate::audit::Audit::new(None),
-        };
-        let mut owed = owed(&app, t, "laptop").await;
-        owed.sort();
-        assert_eq!(
-            owed,
-            [
-                ("file-sync/a".to_string(), "laptop".to_string(), "server".to_string()),
-                ("file-sync/b".to_string(), "server".to_string(), "laptop".to_string())
-            ]
-        );
-        // A target the source dropped: only the source's own row goes.
-        let dropped = drop_owed(&app.db, t, "laptop", "file-sync/a", &["server".to_string()]).await.unwrap();
-        assert_eq!(dropped, 1);
-        assert_eq!(drop_owed(&app.db, t, "laptop", "file-sync/c", &["vps".to_string()]).await.unwrap(), 0, "pi's");
-        assert_eq!(super::owed(&app, t, "laptop").await.len(), 1);
-    }
-
-    /// What every ping of an open link asks (sc-9592): a token that's removed, rotated away or whose node is gone no
-    /// longer counts, whichever process withdrew it (`node remove` and `rotate-token` don't reach the link to kick it).
-    #[tokio::test]
-    async fn a_withdrawn_token_stops_counting_for_an_open_link() {
-        let db = crate::db::open_memory().await.unwrap();
-        let t = crate::db::DEFAULT_TENANT;
-        let valid = |name: &'static str, token: String| {
-            let db = db.clone();
-            async move { token_still_valid(&db, t, name, &crate::db::hash(&token)).await.unwrap() }
-        };
-        let laptop = crate::db::enrol(&db, t, "laptop").await.unwrap();
-        assert!(valid("laptop", laptop.clone()).await);
-        assert!(!valid("server", laptop.clone()).await, "another node's name");
-        // Rotated now: the old token is gone, the new one counts.
-        let new = crate::node_tokens::rotate_now(&db, t, "laptop").await.unwrap();
-        assert!(!valid("laptop", laptop).await);
-        assert!(valid("laptop", new.clone()).await);
-        // The node removed.
-        crate::db::remove_node(&db, t, "laptop").await.unwrap();
-        assert!(!valid("laptop", new).await);
-    }
-}
+#[path = "link_sync_tests.rs"]
+mod sync_tests;
 
 #[cfg(test)]
-mod act_tests {
-    use super::*;
-
-    #[test]
-    fn a_link_act_request_carries_only_its_own_action() {
-        use l::SessionAction as A;
-        assert!(carries(l::method::SESSION_INTERRUPT, &A::Interrupt));
-        assert!(carries(l::method::SESSION_SEND_NOW, &A::SendNow));
-        assert!(carries(l::method::SESSION_CLOSE, &A::Close { discard_draft: false }));
-        assert!(!carries(l::method::SESSION_CLOSE, &A::Interrupt));
-        assert!(!carries(l::method::SESSION_INTERRUPT, &A::SendNow));
-        assert!(!carries(
-            l::method::SESSION_COMMAND,
-            &A::Say { text: "yes".into(), id: None, images: vec![], files: vec![] }
-        ));
-        assert!(!carries(l::method::SESSION_ANSWER, &A::Close { discard_draft: false }));
-    }
-}
+#[path = "link_act_tests.rs"]
+mod act_tests;
 
 #[cfg(test)]
 #[path = "link_hello_tests.rs"]
