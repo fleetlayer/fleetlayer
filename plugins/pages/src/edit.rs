@@ -581,6 +581,7 @@ async fn tell_agent(app: &App, person: &auth::Person, space: &str, folder: &str,
             text.to_string(),
             None,
             untrusted,
+            vec![],
         )
         .await
     {

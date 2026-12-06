@@ -2141,8 +2141,13 @@ pub enum SessionAction {
     },
 }
 
-/// The longest text a person says in a session.
-pub const SAY_MAX: usize = 8000;
+/// The longest text said in a session, in characters (Unicode scalar values). People get 10,000 in every app
+/// ([`SAY_PERSON_MAX`]); the rest leaves room for what a page's chat puts in front (the page, the line, a quote).
+pub const SAY_MAX: usize = 12_000;
+/// The most characters a person writes in one message, in every app that sends a say (sc-10554).
+pub const SAY_PERSON_MAX: usize = 10_000;
+/// The most bytes in what's said, whatever its characters.
+pub const SAY_MAX_BYTES: usize = 48_000;
 /// The most pictures sent with one say.
 pub const SAY_IMAGES_MAX: usize = 4;
 /// The most bytes in one of them.
@@ -2240,13 +2245,13 @@ pub fn sayable_with(text: &str, images: usize) -> Result<String, String> {
     sayable(text)
 }
 /// The most lines in it.
-pub const SAY_LINES_MAX: usize = 200;
+pub const SAY_LINES_MAX: usize = 400;
 
 /// What a person says in a session, made fit to type, or why it can't be said. The control plane checks it before
 /// asking a node, and the node checks it again before typing.
 ///
 /// Line ends become `\n` and a tab becomes four spaces (a tab key completes a word in an agent's input). It's 1 to
-/// [`SAY_MAX`] bytes in at most [`SAY_LINES_MAX`] lines, with no other control characters (an escape sequence could
+/// [`SAY_MAX`] characters ([`SAY_MAX_BYTES`] bytes) in at most [`SAY_LINES_MAX`] lines, with no other control characters (an escape sequence could
 /// end the paste it's typed in), and none of the characters that reorder or hide text (bidirectional overrides and
 /// isolates, tags). No line starts with `/` or `!`, even after spaces or characters that don't show: a line that
 /// reached the prompt on its own, in a program that takes a pasted newline as Enter, would be a command or a shell
@@ -2255,8 +2260,12 @@ pub fn sayable(text: &str) -> Result<String, String> {
     let text = text.replace("\r\n", "\n").replace(['\r', '\u{2028}', '\u{2029}'], "\n").replace('\t', "    ");
     let text = text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
     let text = text.trim_matches('\n').trim_start();
-    if text.is_empty() || text.len() > SAY_MAX || text.lines().count() > SAY_LINES_MAX {
-        return Err(format!("say 1 to {SAY_MAX} bytes in at most {SAY_LINES_MAX} lines"));
+    if text.is_empty()
+        || text.len() > SAY_MAX_BYTES
+        || text.chars().count() > SAY_MAX
+        || text.lines().count() > SAY_LINES_MAX
+    {
+        return Err(format!("say 1 to {SAY_MAX} characters in at most {SAY_LINES_MAX} lines"));
     }
     if text.chars().any(|c| c.is_control() && c != '\n') {
         return Err("what's said can't hold control characters".to_string());

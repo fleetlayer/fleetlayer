@@ -68,7 +68,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/events", get(events))
         .route("/_/apps/authorize", get(authorize).post(authorize_confirmed))
         .route("/_/apps/{space}/{name}/icon", get(app_icon))
-        .route("/_/chat/{space}/{folder}", get(chat_get).post(chat_post))
+        .route(
+            "/_/chat/{space}/{folder}",
+            get(chat_get).post(chat_post).layer(axum::extract::DefaultBodyLimit::max(CHAT_BODY_MAX)),
+        )
         .route("/_/chat/{space}/{folder}/resume", post(chat_resume))
         .route("/_/chat/{space}/{folder}/stop", post(chat_stop))
         .route("/_/chat/{space}/{folder}/events", get(chat_events))
@@ -171,10 +174,11 @@ impl App {
 // ------------------------------------------------------------ headers
 
 /// The app's own policy: scripts and styles from the service, plus the inline styles of Fleetlayer's shared pages
-/// (the first paint's background, the sign-in hop), allowed by their hashes.
+/// (the first paint's background, the sign-in hop), allowed by their hashes. Pictures from `blob:` too: the chat's
+/// previews of what it's about to send, which only this site's own script can make.
 static CSP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
-        "default-src 'none'; script-src 'self'; style-src 'self' {}; style-src-attr 'unsafe-inline'; img-src 'self'; \
+        "default-src 'none'; script-src 'self'; style-src 'self' {}; style-src-attr 'unsafe-inline'; img-src 'self' blob:; \
         font-src 'self'; connect-src 'self'; frame-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         *fleetlayer_web::STYLE_SRC
     )
@@ -1304,12 +1308,16 @@ fn chat_state(g: &ChatGate, space: &str, folder: &str) -> serde_json::Value {
     // Only a session ID seen at this address (in the fleet or its status events), never one a page names.
     let id = g.chat.last_id(&g.session.address);
     let offline = seen.as_ref().is_none_or(|s| s.status == "gone");
+    let takes = chat::takes(seen.as_ref().and_then(|s| s.say.as_ref()));
     serde_json::json!({
         "session": g.session.address,
         "status": seen.as_ref().map(|s| s.status.clone()).unwrap_or_else(|| "gone".into()),
         "since": seen.as_ref().and_then(|s| s.since.clone()),
         "canResume": offline && id.is_some() && g.can_ask,
         "canAsk": g.can_ask,
+        "maxText": chat::MAX_TEXT,
+        // What can go with a message (pictures, files), so the page offers only that.
+        "takes": {"pictures": takes.0, "files": takes.1},
         // Someone who may only read the page sees what they wrote and what was addressed to them, never the page's
         // conversation with its agent or what's between other people.
         "messages": g.chat.history(space, folder).iter().filter(|m| g.can_ask || seen_by_reader(m, &g.person)).map(|m| {
@@ -1344,24 +1352,76 @@ struct QuoteIn {
 
 #[derive(Deserialize)]
 struct ChatIn {
+    #[serde(default)]
     text: String,
     #[serde(default)]
     quote: Option<QuoteIn>,
+    /// Pictures, shrunk in the browser to a JPEG (which leaves their metadata behind): `[{data}]`, base64.
+    #[serde(default)]
+    images: Vec<PictureIn>,
+    /// Files of any kind: `[{name, data}]`, base64.
+    #[serde(default)]
+    files: Vec<FileIn>,
+}
+
+#[derive(Deserialize)]
+struct PictureIn {
+    data: String,
+}
+
+#[derive(Deserialize)]
+struct FileIn {
+    name: String,
+    data: String,
+}
+
+/// The most a chat message's request may be: its attachments as base64 (8 MB of bytes) and its words.
+const CHAT_BODY_MAX: usize = 12 << 20;
+
+/// A message's pictures' bytes, and its files' names and bytes.
+type Decoded = (Vec<Vec<u8>>, Vec<(String, Vec<u8>)>);
+
+/// The attachments' bytes, or why they didn't arrive.
+fn decoded(m: &mut ChatIn) -> Result<Decoded, String> {
+    use base64::Engine as _;
+    let b64 = |d: &str| base64::engine::general_purpose::STANDARD.decode(d.as_bytes());
+    let pictures = std::mem::take(&mut m.images)
+        .into_iter()
+        .map(|p| b64(&p.data).map_err(|_| "A picture didn't arrive whole: add it again.".to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let files = std::mem::take(&mut m.files)
+        .into_iter()
+        .map(|f| match b64(&f.data) {
+            Ok(d) => Ok((f.name, d)),
+            Err(_) => {
+                Err(format!("{} didn't arrive whole: add it again.", f.name.chars().take(60).collect::<String>()))
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((pictures, files))
 }
 
 async fn chat_post(
     State(app): Ctx,
     headers: HeaderMap,
     UrlPath((space, folder)): UrlPath<(String, String)>,
-    axum::Json(m): axum::Json<ChatIn>,
+    axum::Json(mut m): axum::Json<ChatIn>,
 ) -> Response {
     let g = match chat_gate(&app, &headers, &space, &folder, true).await {
         Ok(g) => g,
         Err(r) => return r,
     };
+    let (pictures, files) = match decoded(&mut m) {
+        Ok(x) => x,
+        Err(e) => return json_error(StatusCode::BAD_REQUEST, &e),
+    };
+    let attaching = !(pictures.is_empty() && files.is_empty());
     let text = m.text.trim().to_string();
-    if text.is_empty() || text.len() > chat::MAX_TEXT {
-        return json_error(StatusCode::BAD_REQUEST, &format!("a message is 1 to {} characters", chat::MAX_TEXT));
+    if (text.is_empty() && !attaching) || text.chars().count() > chat::MAX_TEXT {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            &format!("a message is 1 to {} characters", chat::thousands(chat::MAX_TEXT)),
+        );
     }
     if text.starts_with('/') || text.starts_with('!') {
         // The line said starts with the page's name, so a command can't run; still, it isn't a chat message.
@@ -1373,6 +1433,22 @@ async fn chat_post(
     if to_people.is_empty() && !g.can_ask {
         return cant_ask();
     }
+    if attaching && !to_people.is_empty() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Pictures and files go to the page's agent: send them without @names.",
+        );
+    }
+    // Checked against what the session takes now; the control plane and its node check them again.
+    let uploads = if attaching {
+        let say = g.chat.seen(&g.session.address).and_then(|s| s.say);
+        match chat::check_uploads(say.as_ref(), pictures, files) {
+            Ok(u) => u,
+            Err(e) => return json_error(StatusCode::BAD_REQUEST, &e),
+        }
+    } else {
+        vec![]
+    };
     let quote = match m.quote {
         None => None,
         Some(q) => {
@@ -1380,7 +1456,7 @@ async fn chat_post(
                 return json_error(StatusCode::BAD_REQUEST, "quotes work on Markdown pages only");
             }
             let qt = q.text.trim();
-            if qt.is_empty() || qt.len() > chat::MAX_TEXT {
+            if qt.is_empty() || qt.chars().count() > chat::MAX_TEXT {
                 return json_error(StatusCode::BAD_REQUEST, "select less text to quote");
             }
             let src =
@@ -1432,6 +1508,7 @@ async fn chat_post(
             text.clone(),
             quote,
             untrusted,
+            uploads,
         )
         .await
     {
@@ -1468,7 +1545,7 @@ async fn chat_resume(
         Ok(_) => {
             g.chat.saw(
                 &g.session.address,
-                chat::Seen { status: "unknown".into(), session_id: Some(id), since: Some(chat::now()) },
+                chat::Seen { status: "unknown".into(), session_id: Some(id), since: Some(chat::now()), say: None },
             );
             axum::Json(serde_json::json!({})).into_response()
         }
@@ -1514,20 +1591,22 @@ async fn chat_events(
     let page = format!("{space}/{folder}");
     let session = format!("@{}", g.session.address);
     let rx = g.chat.updates.subscribe();
+    // Every event carries data: a browser never dispatches one whose data is empty, so a chat whose `ready` had none
+    // never loaded its messages, and never showed a reply as it came (sc-10566).
     let stream = futures::stream::unfold((rx, true), move |(mut rx, first)| {
         let (page, session) = (page.clone(), session.clone());
         async move {
             if first {
-                return Some((Ok::<_, Infallible>(Event::default().event("ready").data("")), (rx, false)));
+                return Some((Ok::<_, Infallible>(Event::default().event("ready").data("ready")), (rx, false)));
             }
             loop {
                 match rx.recv().await {
                     Ok(k) if k == page || k == session => {
-                        return Some((Ok(Event::default().event("chat").data("")), (rx, false)));
+                        return Some((Ok(Event::default().event("chat").data("chat")), (rx, false)));
                     }
                     Ok(_) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        return Some((Ok(Event::default().event("chat").data("")), (rx, false)));
+                        return Some((Ok(Event::default().event("chat").data("chat")), (rx, false)));
                     }
                     Err(_) => return None,
                 }
@@ -3370,13 +3449,19 @@ pub(crate) mod tests {
         assert_eq!(r.status(), StatusCode::OK, "{}", body(r).await);
         let chat = app.chat.clone().unwrap();
         // Waiting on a prompt: it waits (while it works, it's said: Claude Code queues it).
-        chat.saw("review@agents", chat::Seen { status: "blocked".into(), session_id: Some("s-1".into()), since: None });
+        chat.saw(
+            "review@agents",
+            chat::Seen { status: "blocked".into(), session_id: Some("s-1".into()), since: None, say: None },
+        );
         chat.deliver(&app, "personal", "2026-11-27-qa").await;
         assert!(seen.lock().unwrap().is_empty());
         let h = chat.history("personal", "2026-11-27-qa");
         assert_eq!(h[0].state.as_deref(), Some("waiting"));
         // Idle: said, as alice, with the quote found in the file.
-        chat.saw("review@agents", chat::Seen { status: "idle".into(), session_id: Some("s-1".into()), since: None });
+        chat.saw(
+            "review@agents",
+            chat::Seen { status: "idle".into(), session_id: Some("s-1".into()), since: None, say: None },
+        );
         chat.deliver(&app, "personal", "2026-11-27-qa").await;
         let calls = seen.lock().unwrap().clone();
         assert_eq!(calls.len(), 1);
@@ -3400,7 +3485,10 @@ pub(crate) mod tests {
         let token = chat_token(&alice);
         let origin = Some("https://pages.example");
         let chat = app.chat.clone().unwrap();
-        chat.saw("review@agents", chat::Seen { status: "working".into(), session_id: Some("s-1".into()), since: None });
+        chat.saw(
+            "review@agents",
+            chat::Seen { status: "working".into(), session_id: Some("s-1".into()), since: None, say: None },
+        );
         let r =
             post_chat(&app, &alice, Some(&token), origin, serde_json::json!({"text": "Look at the login page"})).await;
         assert_eq!(r.status(), StatusCode::OK);
@@ -3423,6 +3511,83 @@ pub(crate) mod tests {
         let calls = seen.lock().unwrap().clone();
         assert_eq!(calls[1].0, "say");
         assert_eq!(chat.history("personal", "2026-11-27-qa")[0].state.as_deref(), Some("sent"));
+    }
+
+    /// The chat's stream says it's ready with data, as a browser needs to dispatch the event at all.
+    #[tokio::test]
+    async fn the_chats_stream_events_carry_data() {
+        let (app, _d, _) = chat_app(CHAT_PAGE).await;
+        let alice = person(&app, "p_1").await;
+        let r = get(&app, "/_/chat/personal/2026-11-27-qa/events", Some(&alice)).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let mut body = r.into_body().into_data_stream();
+        let first = futures::StreamExt::next(&mut body).await.unwrap().unwrap();
+        assert_eq!(String::from_utf8_lossy(&first), "event: ready\ndata: ready\n\n");
+    }
+
+    /// Pictures and files go with a message to a session that takes them, kept here only while it waits; past the
+    /// limit is refused, and words too long for one line go as a text file (sc-10554).
+    #[tokio::test]
+    async fn attachments_go_with_the_say_and_long_words_as_a_file() {
+        use base64::Engine as _;
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let (app, d, seen) = chat_app(CHAT_PAGE).await;
+        let alice = person(&app, "p_1").await;
+        let (token, origin) = (chat_token(&alice), Some("https://pages.example"));
+        let chat = app.chat.clone().unwrap();
+        let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+        let file = serde_json::json!({"text": "", "files": [{"name": "../logs/run 1.txt", "data": b64(b"log")}]});
+        let idle = |say: Option<serde_json::Value>| chat::Seen {
+            status: "blocked".into(),
+            session_id: Some("s-1".into()),
+            since: None,
+            say,
+        };
+        chat.saw("review@agents", idle(None));
+        let r = post_chat(&app, &alice, Some(&token), origin, file.clone()).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        assert!(body(r).await.contains("doesn't take files"));
+        chat.saw("review@agents", idle(Some(serde_json::json!({"pictures": {"max": 2}, "files": {}}))));
+        let st = body(get(&app, "/_/chat/personal/2026-11-27-qa", Some(&alice)).await).await;
+        assert!(st.contains(r#""maxText":10000"#) && st.contains(r#""pictures":{"max":2,"#), "{st}");
+        // A picture is told by its bytes.
+        let bad = serde_json::json!({"text": "x", "images": [{"data": b64(b"<svg/>")}]});
+        let r = post_chat(&app, &alice, Some(&token), origin, bad).await;
+        assert!(body(r).await.contains("PNG and JPEG"));
+        let r = post_chat(&app, &alice, Some(&token), origin, serde_json::json!({"text": "x".repeat(10_001)})).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST, "past 10,000 characters");
+        let r = post_chat(&app, &alice, Some(&token), origin, serde_json::json!({"text": "é".repeat(10_000)})).await;
+        assert_eq!(r.status(), StatusCode::OK, "10,000 characters, whatever their bytes");
+        let msg = serde_json::json!({"text": "See these", "images": [{"data": b64(&png)}],
+            "files": [{"name": "../logs/run 1.txt", "data": b64(b"log")}]});
+        let r = post_chat(&app, &alice, Some(&token), origin, msg).await;
+        let v: serde_json::Value = serde_json::from_str(&body(r).await).unwrap();
+        let names: Vec<_> = v["message"]["attachments"].as_array().unwrap().iter().map(|a| a["name"].clone()).collect();
+        assert_eq!(names, ["picture-1.png", "run 1.txt"]);
+        let kept = d.path().join(".state/chat-files/personal/2026-11-27-qa").join(v["message"]["id"].as_str().unwrap());
+        assert!(kept.join("0").exists() && kept.join("1").exists(), "kept while it waits");
+        // Line breaks flattened past what one line holds: the words go as a file.
+        let r = post_chat(&app, &alice, Some(&token), origin, serde_json::json!({"text": "a\n".repeat(4000)})).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        chat.saw("review@agents", chat::Seen { status: "idle".into(), ..idle(None) });
+        for _ in 0..3 {
+            chat.deliver(&app, "personal", "2026-11-27-qa").await;
+            let mut s = chat.seen("review@agents").unwrap();
+            s.status = "idle".into();
+            chat.saw("review@agents", s);
+        }
+        let calls = seen.lock().unwrap().clone();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert!(calls[0].2.get("images").is_none(), "words alone carry nothing more");
+        assert_eq!(calls[1].2["text"], "[personal/2026-11-27-qa] See these");
+        assert_eq!(calls[1].2["images"][0]["mediaType"], "image/png");
+        assert_eq!(calls[1].2["images"][0]["data"], b64(&png));
+        assert_eq!(calls[1].2["files"][0], serde_json::json!({"name": "run 1.txt", "data": b64(b"log")}));
+        assert!(!kept.exists(), "gone once it's sent");
+        let said = calls[2].2["text"].as_str().unwrap();
+        assert!(said.starts_with("[personal/2026-11-27-qa] (my message is in the attached message-"), "{said}");
+        let words = base64::engine::general_purpose::STANDARD.decode(calls[2].2["files"][0]["data"].as_str().unwrap());
+        assert_eq!(words.unwrap(), "a\n".repeat(4000).trim().as_bytes());
     }
 
     #[tokio::test]

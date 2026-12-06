@@ -115,6 +115,46 @@ pub fn make(root: &Path, state: &Path) -> anyhow::Result<history::History> {
     Ok(h)
 }
 
+/// The QA page's chat so far: Sam's question with a picture, and the agent's answer. Fixed, like the pages.
+const CHAT: &str = r#"{"messages": [
+  {"id": "demo-m1", "at": "2026-11-29T10:12:00Z", "from": "person:sam", "state": "sent", "to": "qa@build-server",
+   "text": "The signature box still clips on my phone. Here's what I see.",
+   "attachments": [{"name": "picture-1.jpg", "kind": "picture", "bytes": 184320},
+                   {"name": "console-log.txt", "kind": "file", "bytes": 6144}]},
+  {"id": "demo-m2", "at": "2026-11-29T10:14:00Z", "from": "qa@build-server",
+   "text": "Found it: the box kept a fixed 340px width. It now fits the column at 320 and 390 pixels, and the page shows both."}
+]}"#;
+
+/// The demo's chat: a made-up control plane on loopback whose one session, `qa@build-server`, is idle and takes
+/// pictures and files, and takes every message it's sent.
+async fn chat(dir: &Path) -> anyhow::Result<Arc<crate::chat::Chat>> {
+    use axum::routing::{get, post};
+    let fleet = serde_json::json!({"sessions": [{"sessionId": "demo-qa", "node": "build-server", "meta": {
+        "tab": "qa", "status": "idle", "statusChangedAt": "2026-11-29T10:14:00Z",
+        "capabilities": {"say": {"multiline": true, "pictures": {}, "files": {}}}}}]});
+    let r = axum::Router::new()
+        .route("/v1/fleet", get(move || std::future::ready(axum::Json(fleet.clone()))))
+        .route("/v1/sessions/{action}", post(|| async { axum::Json(serde_json::json!({})) }))
+        .layer(axum::extract::DefaultBodyLimit::max(16 << 20));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://127.0.0.1:{}", l.local_addr()?.port());
+    tokio::spawn(async move { axum::serve(l, r).await });
+    let token = dir.join("control-token");
+    std::fs::write(&token, "made-up")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600))?;
+    }
+    let chats = dir.join("state/chats/demo");
+    std::fs::create_dir_all(&chats)?;
+    std::fs::write(chats.join("2026-11-28-signing-qa.json"), CHAT)?;
+    let control = crate::chat::Control::new(&crate::chat::ControlConfig { url, token_file: token }, dir)?;
+    let chat = Arc::new(crate::chat::Chat::new(control, &dir.join("state"))?);
+    chat.read_fleet().await;
+    Ok(chat)
+}
+
 /// `fleetlayer-pages demo [--listen <address>]`.
 pub async fn run(args: &[String]) -> anyhow::Result<()> {
     let mut listen: SocketAddr = "127.0.0.1:7695".parse()?;
@@ -160,7 +200,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         base_url: None,
         apps_domain: None,
         broker: apps::Broker::default(),
-        chat: None,
+        chat: Some(chat(&dir).await?),
         shares: None,
         private_behind_cloudflare: false,
     };
@@ -171,7 +211,11 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         dir.display(),
         auth::COOKIE
     );
-    web::serve(Arc::new(app), listener).await
+    let app = Arc::new(app);
+    if let Some(chat) = app.chat.clone() {
+        tokio::spawn(chat.run(app.clone()));
+    }
+    web::serve(app, listener).await
 }
 
 #[cfg(test)]

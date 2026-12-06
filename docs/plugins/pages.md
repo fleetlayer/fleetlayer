@@ -204,6 +204,18 @@ From a page: [personal/2026-11-29-signing-qa, index.md line 13, under "Desktop",
   heading itself. A selection from a block that's no longer in the file (the page changed since) is refused, and you
   select it again; one it can't find word for word in its block (across a footnote mark, say) is sent with the
   block's place, as `near index.md line N`.
+- **Long messages and attachments.** A message is up to 10,000 characters, and from 9,000 a banner above the box
+  counts them. Past the limit, Send waits, and the banner offers **Send as a file**, which turns the text into
+  `message-<date>-<time>.txt`. A paste that would go past the limit is never cut short: it's attached as
+  `pasted-text-<date>-<time>.txt`, and what you'd typed stays. The paperclip beside the box attaches pictures and
+  files, as do pasting and dropping them on the chat. You see each one before it goes and can take it back. They
+  reach the agent as they do from the phone and the dashboard: through say, only to a session whose node says it
+  takes them, at most 4 pictures and 4 files, 5 MB each and 8 MB together. Each picture is redrawn in your browser as
+  a JPEG of at most 2,048 pixels a side, which leaves its metadata (where it was taken, the camera) behind. A file
+  goes as it is, under a safe name. While a message waits, its attachments wait in the pages service's state folder,
+  never in the vault, and they're deleted once it's sent. A message whose line breaks would take it past what one
+  line holds goes as `message-<date>-<time>.txt` too, with a line saying so. Attachments go to the page's agent only,
+  never with a message to people.
 - **The quote** travels in the same line, up to 300 characters, JSON-quoted so it stays one line (curly quote marks
   and line separators become plain ones, so a page can't make its quote look closed). The agent reads a longer one in
   full with `fleetlayer pages chat`. In a space marked `untrusted`, or on a page pushed by an agent that
@@ -263,7 +275,7 @@ plugins:
 ```
 
 > [!IMPORTANT]
-> A `speak` token does four things and nothing else: says something in a session and presses its Stop, only from a
+> A `speak` token does four things and nothing else: says something in a session (with pictures and files) and presses its Stop, only from a
 > page's chat (`page` names a page the person may read; never send-now), and resumes one, as the person it names (any
 > member the policy lets attach to or start that session, without a fresh passkey), shares pages with
 > people as that person (decided by the policy, as theirs), and reads the fleet's sessions. It can't decide approvals or read events, people or the audit log, unlike a `delegate` token. The pages

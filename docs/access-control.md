@@ -102,7 +102,7 @@ takes it as the person's own words, approvals included. So it takes a delegate t
 (the `Fleetlayer-Person` header, as the dashboard sends), is decided as that person's `attach` on the session (by
 default, people may on sessions of nodes they own), is audited as them with the exact text, and arrives exactly as
 written, whether it came from the dashboard, the phone or a page's [chat](plugins/pages.md#chat). It may have up to
-200 lines, and no line can start with `/` or `!`. A send token, an agent or a node can't say anything. Whoever holds a delegate token
+400 lines (10,000 characters from a person), and no line can start with `/` or `!`. A send token, an agent or a node can't say anything. Whoever holds a delegate token
 can speak as any member with `attach` on a session, with no fresh passkey, so a service holding one runs under its
 own Unix user with the token out of agents' reach. Both routes are rate-limited: 20 a minute per caller, 10 a
 minute per session, answered with 429 (`-32016`) past either; a try the node refuses as busy (409) did nothing and

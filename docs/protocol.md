@@ -652,7 +652,7 @@ or that its node hasn't reported (a node from before files would drop them unrea
 On the link they ride in `SessionAction::Say.files`. The node writes each file as it came, never opened, run or made
 executable, to the session's inbox as `<message key>-f<n>-<name>` (mode 0600, never through a link, once per message,
 removed after 30 days with the pictures), and adds a line `File: <path>` for each after the person's words, checked
-again with them as anything typed is (8,000 bytes, 200 lines). The node
+again with them as anything typed is (12,000 characters, 400 lines). The node
 offers files to every agent that takes several lines (`say.multiline`), through its terminal or its own API.
 
 **Who said it.** In a session on a node the person doesn't own (a team's or a tenant's node, or someone else's
@@ -716,8 +716,8 @@ out (not `working` or `prompt`), are a problem on the node's health. This is the
 treats it as an instruction from them (an approval, a decision), which is why only a person can do it. It takes a
 delegate token acting for a signed-in person (`Fleetlayer-Person`, as the dashboard sends), is checked as that
 person's `attach` on the session, and is audited as them with the exact text. No node, plugin, agent or service can
-ask for it in its own name: there's no command, plugin method or link method for it. The text is up to 8000 bytes
-in at most 200 lines (counted with its prefix), with no control characters (a tab becomes four spaces), none that
+ask for it in its own name: there's no command, plugin method or link method for it. The text is up to 12,000 characters
+(48,000 bytes) in at most 400 lines (counted with its prefix; a person writes up to 10,000 of them), with no control characters (a tab becomes four spaces), none that
 reorder or hide text (bidirectional overrides, tags), and no line that starts with `/` or `!` (a command, a shell
 line), even behind spaces or characters that don't show. One line is typed as it is. Several lines are for Claude
 Code sessions only, and go in two steps: the first line is typed alone and must read back in the input box; only

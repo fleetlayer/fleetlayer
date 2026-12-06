@@ -2178,8 +2178,9 @@ mod tests {
         let e = crate::api::say_posted(app.clone(), h.clone(), say).await.unwrap_err();
         assert_ne!(e.0, StatusCode::UNAUTHORIZED);
         assert_ne!(e.0, StatusCode::FORBIDDEN, "{e:?}");
-        // A say's body: nobody unknown gets it read; a device, or the dashboard's delegate token acting for a person
-        // (sc-9814), may send its pictures' worth, anything else (a page's chat) the usual 2 MB and no pictures.
+        // A say's body: nobody unknown gets it read; a device, the dashboard's delegate token acting for a person
+        // (sc-9814) or the pages service's speak token (a page's chat, sc-10554) may send its pictures' worth, anything
+        // else the usual 2 MB and no pictures.
         let post =
             |h: HeaderMap, body: Vec<u8>| crate::api::post_say(State(app.clone()), h, axum::body::Body::from(body));
         let words =
@@ -2195,11 +2196,18 @@ mod tests {
         dash_as_sam.insert(crate::api::PERSON_HEADER, sam.parse().unwrap());
         assert_ne!(post(dash_as_sam.clone(), words(3 << 20)).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(post(dash_as_sam.clone(), words(14 << 20)).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
-        assert_eq!(post(page_as_sam.clone(), words(3 << 20)).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_ne!(post(page_as_sam.clone(), words(3 << 20)).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(post(page_as_sam.clone(), words(14 << 20)).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
         let pictured =
             json!({"to": "api@laptop", "text": "hi", "images": [{"mediaType": "image/png", "data": "iVBORw0KGgo="}]});
-        let e = post(page_as_sam, pictured.to_string().into_bytes()).await.unwrap_err();
-        assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("own device or the dashboard"), "{e:?}");
+        // The pages service's pictures go only from a page's chat: named page or not, they're checked as Sam's.
+        let e = post(page_as_sam.clone(), pictured.to_string().into_bytes()).await.unwrap_err();
+        assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("page's chat"), "no page named: {e:?}");
+        let send = db::add_scoped_token(&app.db, DEFAULT_TENANT, "x-send-say", "send", None, None).await.unwrap();
+        let mut send_as_sam = bearer(&send);
+        send_as_sam.insert(crate::api::PERSON_HEADER, sam.parse().unwrap());
+        let e = post(send_as_sam, pictured.to_string().into_bytes()).await.unwrap_err();
+        assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("own device, the dashboard or a page's chat"), "{e:?}");
         let e = post(dash_as_sam, pictured.to_string().into_bytes()).await.unwrap_err();
         // Past the token as Sam: what stops these is only that the session takes no pictures.
         assert!(e.1.contains("doesn't take pictures"), "the dashboard's pictures go as Sam: {e:?}");

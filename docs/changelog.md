@@ -58,7 +58,14 @@ Most releases need only the installer or a node's own update. These need more, o
 - **The phone's chat takes 10,000 characters, and never cuts a message short** (sc-10555). From 9,000 the count shows
   above the message box; past the limit it says so, and Send as a file moves the message into a .txt file. A paste
   that would take it past the limit goes as `pasted-text-<date>-<time>.txt` instead of into the box.
-- **A page's chat takes messages twice as long** (Nathan, 7 Dec): up to 8,000 characters, and a quoted passage the same, up from 4,000.
+- **A page's chat takes pictures and files, and messages up to 10,000 characters** (sc-10554). The paperclip beside
+  the box attaches pictures and files, as do pasting and dropping, with previews to take back before sending; they
+  reach the agent the way the phone's and the dashboard's do. From 9,000 characters a banner above the box counts up to
+  the limit. Past it, Send waits and the banner offers to send the text as a file. Nothing is cut short any more: a
+  paste that would go past the limit is attached as `pasted-text-<date>-<time>.txt`. What a person says in a session,
+  from any app, may now be 12,000 characters (48,000 bytes) in up to 400 lines, up from 8,000 bytes in 200, so a
+  page's chat has room for its place and quote in front of 10,000 characters of the person's own. The control plane
+  takes pictures and files from the pages service's `speak` token, only from a page's chat.
 - **A question at the bottom of a chat folds away to answer later** (sc-10514). The chevron at the top of a question's
   card, or of a blocked session's prompt, folds it to one line saying what it asks; the chat and the message box carry
   on, and a tap on the line opens it again.

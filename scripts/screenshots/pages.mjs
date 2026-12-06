@@ -53,7 +53,67 @@ async function steady(p) {
   });
 }
 
+// The page's chat (sc-10554): open, then with a picture and a file attached and the length banner counting, then past
+// the limit, then with a paste past the limit attached as a text file. Files arrive as a drop and a paste would, made
+// in the page, so nothing depends on the machine.
+async function chatShots(p, theme, width) {
+  // A fixed clock: the chat's day line and a pasted file's name come from it.
+  await p.clock.setFixedTime(new Date("2026-11-29T10:20:00"));
+  await p.goto(base + page, { waitUntil: "load" });
+  await p.click(".chat-toggle");
+  await p.waitForSelector(".chat .msg.agent");
+  await p.waitForSelector(".chat .attach:not([hidden])");
+  await shot(p, "chat", theme, width, false);
+  await p.evaluate(async () => {
+    const c = document.createElement("canvas");
+    c.width = 390;
+    c.height = 640;
+    const g = c.getContext("2d");
+    g.fillStyle = "#eef0f5";
+    g.fillRect(0, 0, 390, 640);
+    g.fillStyle = "#4f46e5";
+    g.fillRect(24, 40, 342, 48);
+    g.strokeStyle = "#c2410c";
+    g.lineWidth = 4;
+    g.strokeRect(24, 380, 400, 120);
+    const png = await new Promise((done) => c.toBlob(done, "image/png"));
+    const dt = new DataTransfer();
+    dt.items.add(new File([png], "phone.png", { type: "image/png" }));
+    dt.items.add(new File(["GET /sign 200\nlayout: box 340px > column 320px\n"], "console-log.txt", { type: "text/plain" }));
+    const form = document.querySelector(".chat .composer");
+    form.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  });
+  await p.waitForSelector(".chat .attachments .attachment.is-picture img");
+  const words = (n) => "The signature box clips at 320 pixels. ".repeat(Math.ceil(n / 39) + 1).slice(0, n);
+  await p.fill(".chat .box", words(9412));
+  await p.evaluate(() => document.activeElement?.blur());
+  await shot(p, "chat-attach", theme, width, false);
+  await p.fill(".chat .box", words(10240));
+  await p.evaluate(() => document.activeElement?.blur());
+  await shot(p, "chat-over", theme, width, false);
+  await p.fill(".chat .box", "Here's the whole log:");
+  await p.evaluate((text) => {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", text);
+    document.querySelector(".chat .box").dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, words(23410));
+  await p.waitForSelector(".chat .limit-banner.is-note");
+  await p.evaluate(() => document.activeElement?.blur());
+  await shot(p, "chat-paste", theme, width, false);
+}
+
 try {
+  // The chat first: opening the editor tells the page's agent so in the chat, at the time it happens.
+  for (const theme of ["light", "dark"]) {
+    for (const [width, height] of widths) {
+      const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
+      await context.addCookies([{ name: "pages_session", value: "demo-session", domain: host, path: "/" }]);
+      const p = await context.newPage();
+      p.setDefaultTimeout(20000);
+      await chatShots(p, theme, width);
+      await context.close();
+    }
+  }
   for (const theme of ["light", "dark"]) {
     for (const [width, height] of widths) {
       const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });

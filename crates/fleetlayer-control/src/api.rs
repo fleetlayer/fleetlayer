@@ -2621,9 +2621,10 @@ async fn moved_on(app: &App, to: &str, expected: &str) -> Result<(), (StatusCode
 /// `Fleetlayer-Person` (a service people sign in to, acting for them), checked as that person's `attach` on the
 /// session and audited as them with the exact text: no service or agent says anything on its own.
 pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, body: axum::body::Body) -> ApiResult {
-    // Who's asking is settled before a byte of the body is read: a person's device, or the dashboard's delegate token
-    // acting for them (sc-9814), may send pictures with it (up to `SAY_BODY_WITH_PICTURES`), anything else the usual
-    // 2 MB, and nobody without a token gets the body read at all.
+    // Who's asking is settled before a byte of the body is read: a person's device, the dashboard's delegate token
+    // acting for them (sc-9814), or the pages service's speak token for a page's chat (sc-10554) may send pictures
+    // and files with it (up to `SAY_BODY_WITH_PICTURES`), anything else the usual 2 MB, and nobody without a token gets
+    // the body read at all.
     let device = crate::devices::of(&app, &headers).await?.is_some();
     let mut pictured = device;
     if !device {
@@ -2634,7 +2635,7 @@ pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, body: axu
         let Some(scope) = scope else {
             return Err((StatusCode::UNAUTHORIZED, "a delegate token is needed".to_string()));
         };
-        pictured = scope == "delegate";
+        pictured = scope == "delegate" || scope == "speak";
     }
     let limit = if pictured { SAY_BODY_WITH_PICTURES } else { 2 << 20 };
     // A few big bodies at a time, each given half a minute to arrive.
@@ -2649,11 +2650,12 @@ pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, body: axu
     drop(_slot);
     let s: PostSay = serde_json::from_slice(&bytes).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     drop(bytes);
-    // Pictures only from the person's own device or the dashboard acting for them: a page's chat sends words.
+    // Pictures and files only from the person's own device or a service acting for them (the dashboard, a page's
+    // chat, which `speak_for_page` holds to the page they're on).
     if !pictured && !(s.images.is_empty() && s.files.is_empty()) {
         return Err((
             StatusCode::FORBIDDEN,
-            "pictures and files are sent from a person's own device or the dashboard".into(),
+            "pictures and files are sent from a person's own device, the dashboard or a page's chat".into(),
         ));
     }
     say_posted(app, headers, s).await

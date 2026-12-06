@@ -200,6 +200,16 @@
     let seenAgent = -1;
     let pendingQuote = null;
     let starting = false;
+    // The longest message, in characters (code points, as the service counts them): the same in every app.
+    const maxText = 10000;
+    const nearText = 9000;
+    const chars = (t) => [...t].length;
+    // Pictures and files to send with the next message: {kind, name, data (base64), bytes, url}.
+    let attached = [];
+    // A line for the banner that stays until the next edit (a paste that became a file).
+    let notice = "";
+    // Message ID → this browser's copies of the pictures it sent, for drawing them while the page stays open.
+    const shownPictures = new Map();
 
     const icon = (name) => {
       const paths = {
@@ -207,6 +217,9 @@
         x: '<path d="M6 6l12 12M18 6 6 18"/>',
         send: '<path d="M12 19V5M5 12l7-7 7 7"/>',
         stop: '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor"/>',
+        clip: '<path d="m20 11.5-7.8 7.8a5 5 0 0 1-7-7l8.4-8.4a3.3 3.3 0 0 1 4.7 4.7l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/>',
+        file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/>',
+        image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-9 9"/>',
       };
       return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>`;
     };
@@ -229,8 +242,10 @@
       <button class="btn btn-ghost icon-btn chat-close" type="button" aria-label="Close the chat">${icon("x")}</button></div>
       <div class="msgs" aria-live="polite"></div>
       <form class="composer"><div class="quoted-panel" hidden><span class="ql"><b>Quoted text:</b> <span class="qtext"></span></span><button class="x" type="button" aria-label="Remove the quote">${icon("x")}</button></div>
+      <div class="limit-banner" role="status" hidden><span class="limit-text"></span><button class="btn btn-sm limit-file" type="button" hidden>Send as a file</button></div>
+      <ul class="attachments" aria-label="To send with your message" hidden></ul>
       <p class="composer-error" role="alert" hidden></p>
-      <div class="composer-row"><textarea class="box" rows="1" maxlength="8000"></textarea><button class="btn stop" type="button" aria-label="Stop" title="Stop" hidden>${icon("stop")}</button><button class="btn btn-primary send" type="submit" aria-label="Send">${icon("send")}</button></div></form>`;
+      <div class="composer-row"><button class="btn btn-ghost attach" type="button" aria-label="Attach pictures or files" title="Attach pictures or files" hidden>${icon("clip")}</button><input class="attach-input" type="file" multiple hidden><textarea class="box" rows="1"></textarea><button class="btn stop" type="button" aria-label="Stop" title="Stop" hidden>${icon("stop")}</button><button class="btn btn-primary send" type="submit" aria-label="Send">${icon("send")}</button></div></form>`;
     document.body.append(side);
     side.querySelector(".chat-who b").textContent = session;
     const msgs = side.querySelector(".msgs");
@@ -323,7 +338,8 @@
         const bubble = el("div", "bubble");
         if (person) bubble.textContent = m.text;
         else bubble.innerHTML = m.html || "";
-        box_.append(bubble);
+        if (!person || m.text) box_.append(bubble);
+        if (m.attachments && m.attachments.length) box_.append(sentAttachments(m));
         if (m.state === "waiting") box_.append(el("span", "msg-state wait", "Waiting to send"));
         if (m.state === "failed") box_.append(el("span", "msg-state fail", `Not sent: ${m.error || "refused"}`));
         if (m.told) box_.append(toldEl(m.told));
@@ -387,6 +403,7 @@
       if (!res.ok) return;
       state = await res.json();
       if (state.status !== "gone" && state.status !== "unknown") starting = false;
+      paintAttach();
       if (seenAgent < 0) seenAgent = agentCount();
       render();
     }
@@ -404,9 +421,14 @@
       return v;
     }
 
-    async function send(text, quote) {
+    async function send(text, quote, items = []) {
       errorLine.hidden = true;
-      const v = await post(api, { text, quote: quote || undefined });
+      const images = items.filter((a) => a.kind === "picture").map((a) => ({ data: a.data }));
+      const files = items.filter((a) => a.kind === "file").map((a) => ({ name: a.name, data: a.data }));
+      const v = await post(api, { text, quote: quote || undefined, images, files });
+      // Pictures stay drawn from this browser's copies while the page is open: the service keeps none once sent.
+      const urls = items.map((a) => a.url || null);
+      if (urls.some(Boolean)) shownPictures.set(v.message.id, urls);
       if (v.told && !v.message.told) v.message.told = v.told;
       state.messages.push(v.message);
       render();
@@ -452,18 +474,250 @@
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const text = box.value.trim();
-      if (!text) return;
+      if (!text && !attached.length) return;
+      if (chars(text) > maxText) { showLimit(); return; }
+      const items = attached;
       try {
-        await send(text, pendingQuote);
+        await send(text, pendingQuote, items);
         box.value = "";
         grow(box);
         setQuote(null);
+        attached = [];
+        notice = "";
+        drawAttached();
       } catch (err) {
         errorLine.textContent = err.message;
         errorLine.hidden = false;
       }
     });
     panel.querySelector(".x").addEventListener("click", () => setQuote(null));
+
+    // ------------------------------------------------ attachments and the length banner (sc-10554)
+
+    const banner = side.querySelector(".limit-banner");
+    const bannerText = banner.querySelector(".limit-text");
+    const asFile = banner.querySelector(".limit-file");
+    const list = side.querySelector(".attachments");
+    const attachBtn = side.querySelector(".attach");
+    const picker = side.querySelector(".attach-input");
+    const sendBtn = side.querySelector(".send");
+    const fmt = (n) => n.toLocaleString("en-US");
+    const size = (n) => (n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.ceil(n / 1024))} KB`);
+    const stamp = () => {
+      const d = new Date();
+      const p = (n) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+    };
+    const takes = () => (state.takes || {});
+    const count = (kind) => attached.filter((a) => a.kind === kind).length;
+    const total = () => attached.reduce((n, a) => n + a.bytes, 0);
+    const allowed = () => Math.max(takes().pictures?.totalBytes || 0, takes().files?.totalBytes || 0);
+
+    function tell(message) {
+      errorLine.textContent = message;
+      errorLine.hidden = false;
+    }
+
+    // The banner over the message box: quiet from 9,000 characters, a warning past the cap (sending held, with the
+    // text offered as a file), or a note that a paste became a file.
+    function showLimit() {
+      const n = chars(box.value.trim());
+      const over = n > maxText;
+      banner.classList.toggle("is-over", over);
+      banner.classList.toggle("is-note", !over && !!notice && n < nearText);
+      asFile.hidden = !over || !takes().files;
+      if (over) {
+        bannerText.textContent = takes().files
+          ? `Over the ${fmt(maxText)}-character limit: shorten it, or send it as a file.`
+          : `Over the ${fmt(maxText)}-character limit: shorten it to send.`;
+      } else if (n >= nearText) {
+        bannerText.textContent = `${fmt(n)} / ${fmt(maxText)} characters`;
+      } else {
+        bannerText.textContent = notice;
+      }
+      banner.hidden = !over && n < nearText && !notice;
+      sendBtn.disabled = over;
+    }
+
+    function drawAttached() {
+      list.replaceChildren(...attached.map((a, i) => {
+        const li = el("li", `attachment ${a.kind === "picture" ? "is-picture" : "is-file"}`);
+        if (a.kind === "picture") {
+          const img = el("img");
+          img.src = a.url;
+          img.alt = `Picture ${count("picture") > 1 ? i + 1 : ""} to send`.replace("  ", " ");
+          li.append(img);
+        } else {
+          const ic = el("span", "attachment-icon");
+          ic.innerHTML = icon("file");
+          const name = el("span", "attachment-name", a.name);
+          name.title = a.name;
+          li.append(ic, name, el("span", "attachment-size", size(a.bytes)));
+        }
+        const x = el("button", "attachment-remove");
+        x.type = "button";
+        x.setAttribute("aria-label", `Remove ${a.kind === "picture" ? "this picture" : a.name}`);
+        x.innerHTML = icon("x");
+        x.addEventListener("click", () => {
+          if (a.url) URL.revokeObjectURL(a.url);
+          attached = attached.filter((b) => b !== a);
+          drawAttached();
+          box.focus();
+        });
+        li.append(x);
+        return li;
+      }));
+      list.hidden = attached.length === 0;
+      showLimit();
+    }
+
+    const base64 = (blob) => new Promise((done, fail) => {
+      const r = new FileReader();
+      r.onload = () => done(String(r.result).split(",")[1] || "");
+      r.onerror = fail;
+      r.readAsDataURL(blob);
+    });
+    // A picture drawn afresh as a JPEG of at most 2048 pixels a side, small enough for the session: its metadata (where
+    // it was taken, the camera) stays behind, as from the phone and the dashboard.
+    async function redraw(file, limit) {
+      const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+      let scale = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
+      let out = null;
+      for (let tries = 0; tries < 4 && !(out && out.size <= limit); tries++, scale *= 0.7) {
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(bitmap.width * scale));
+        c.height = Math.max(1, Math.round(bitmap.height * scale));
+        const g = c.getContext("2d");
+        g.fillStyle = "#fff"; // JPEG has no transparency: a see-through picture goes on white
+        g.fillRect(0, 0, c.width, c.height);
+        g.drawImage(bitmap, 0, 0, c.width, c.height);
+        for (const quality of [0.85, 0.7, 0.55]) {
+          out = await new Promise((done) => c.toBlob(done, "image/jpeg", quality));
+          if (out && out.size <= limit) break;
+        }
+      }
+      bitmap.close();
+      if (!out || out.size > limit) throw new Error("That picture is too big to send, even made smaller.");
+      return out;
+    }
+    const isPicture = (f) => /^image\/(png|jpeg|gif|webp|heic|heif|avif|bmp)$/.test(f.type);
+
+    async function add(files) {
+      errorLine.hidden = true;
+      const t = takes();
+      for (const f of files) {
+        try {
+          if (t.pictures && isPicture(f)) {
+            if (count("picture") >= t.pictures.max) throw new Error(`At most ${t.pictures.max} ${t.pictures.max === 1 ? "picture" : "pictures"} with one message.`);
+            const blob = await redraw(f, t.pictures.maxBytes).catch((e) => { throw new Error(e.message.startsWith("That") ? e.message : "That picture couldn't be read here: try a PNG or JPEG."); });
+            attached.push({ kind: "picture", name: f.name, data: await base64(blob), bytes: blob.size, url: URL.createObjectURL(blob) });
+          } else if (t.files) {
+            if (count("file") >= t.files.max) throw new Error(`At most ${t.files.max} ${t.files.max === 1 ? "file" : "files"} with one message.`);
+            if (f.size > t.files.maxBytes) throw new Error(`${f.name} is too big: at most ${size(t.files.maxBytes)} a file.`);
+            attached.push({ kind: "file", name: f.name || "file", data: await base64(f), bytes: f.size });
+          } else {
+            throw new Error(t.pictures ? `${session} takes pictures, not other files.` : `${session} doesn't take pictures or files.`);
+          }
+          if (total() > allowed()) {
+            const a = attached.pop();
+            if (a.url) URL.revokeObjectURL(a.url);
+            throw new Error(`Those come to over ${size(allowed())} together: send some in another message.`);
+          }
+        } catch (e) {
+          tell(e.message || "That file couldn't be read here.");
+        }
+      }
+      drawAttached();
+    }
+
+    // Words as a text file: a paste past the limit, or the box's own text from the banner's button.
+    function textFile(text, name) {
+      const bytes = new TextEncoder().encode(text);
+      const t = takes().files;
+      if (!t || count("file") >= t.max || bytes.length > t.maxBytes || total() + bytes.length > allowed()) return false;
+      const bin = Array.from(bytes, (b) => String.fromCharCode(b)).join("");
+      attached.push({ kind: "file", name, data: btoa(bin), bytes: bytes.length });
+      return true;
+    }
+
+    function sentAttachments(m) {
+      const strip = el("ul", "sent-attachments");
+      const urls = shownPictures.get(m.id) || [];
+      m.attachments.forEach((a, i) => {
+        const li = el("li", `attachment ${a.kind === "picture" && urls[i] ? "is-picture" : "is-file"}`);
+        if (a.kind === "picture" && urls[i]) {
+          const img = el("img");
+          img.src = urls[i];
+          img.alt = "A picture you sent";
+          li.append(img);
+        } else {
+          const ic = el("span", "attachment-icon");
+          ic.innerHTML = icon(a.kind === "picture" ? "image" : "file");
+          const name = el("span", "attachment-name", a.kind === "picture" ? "Picture" : a.name);
+          name.title = a.name;
+          li.append(ic, name, el("span", "attachment-size", size(a.bytes)));
+        }
+        strip.append(li);
+      });
+      return strip;
+    }
+
+    function startAttachments() {
+      box.addEventListener("input", () => { notice = ""; showLimit(); });
+      asFile.addEventListener("click", () => {
+        const text = box.value.trim();
+        if (!textFile(text, `message-${stamp()}.txt`)) { tell("That's too big to send as a file here."); return; }
+        box.value = "";
+        grow(box);
+        notice = "";
+        drawAttached();
+        box.focus();
+      });
+      box.addEventListener("paste", (e) => {
+        const cd = e.clipboardData;
+        const files = [...(cd?.files || [])];
+        if (files.length && (takes().pictures || takes().files)) {
+          e.preventDefault();
+          add(files);
+          return;
+        }
+        const text = cd?.getData("text/plain") || "";
+        const kept = chars(box.value) - chars(box.value.slice(box.selectionStart, box.selectionEnd));
+        // A short paste (a word, an autocorrection) stays in the box, as on the phone.
+        if (!text || chars(text) < 20 || kept + chars(text) <= maxText) return;
+        // Past the limit: never cut, never pasted in. It goes as a file, or, where files can't go, in as it is, and
+        // the banner says to shorten it.
+        const name = `pasted-text-${stamp()}.txt`;
+        if (!textFile(text, name)) return;
+        e.preventDefault();
+        notice = `Your paste of ${fmt(chars(text))} characters is attached as ${name}.`;
+        drawAttached();
+      });
+      attachBtn.addEventListener("click", () => picker.click());
+      picker.addEventListener("change", () => { add([...picker.files]); picker.value = ""; });
+      const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes("Files") && (takes().pictures || takes().files);
+      form.addEventListener("dragover", (e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        form.classList.add("is-dropping");
+      });
+      form.addEventListener("dragleave", (e) => { if (!form.contains(e.relatedTarget)) form.classList.remove("is-dropping"); });
+      form.addEventListener("drop", (e) => {
+        form.classList.remove("is-dropping");
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        add([...e.dataTransfer.files]);
+      });
+    }
+
+    // What the session takes decides whether there's anything to attach.
+    function paintAttach() {
+      const t = takes();
+      attachBtn.hidden = !(t.pictures || t.files);
+      picker.accept = t.files ? "" : "image/*";
+      if (!state.canAsk) attachBtn.hidden = true;
+    }
+    startAttachments();
 
     function setQuote(q) {
       pendingQuote = q;
@@ -488,7 +742,7 @@
       const block = startNode?.closest("[data-src]");
       if (!block || !prose.contains(block)) return null;
       const text = sel.toString().trim();
-      if (!text || text.length > 8000) return null;
+      if (!text || chars(text) > maxText) return null;
       let offset = 0;
       try {
         const before = document.createRange();
@@ -530,7 +784,7 @@
       const rect = q.range.getBoundingClientRect();
       inline = el("form", "inline-composer");
       inline.innerHTML = `<div class="to-line">To <b></b></div><div class="quote"><span class="qt"></span></div>
-        <textarea class="box" rows="2" maxlength="8000"></textarea><p class="composer-error" role="alert" hidden></p>
+        <textarea class="box" rows="2"></textarea><p class="composer-error" role="alert" hidden></p>
         <div class="hint">Shift+Return for a new line</div>`;
       inline.querySelector(".to-line b").textContent = session;
       inline.querySelector(".qt").textContent = q.text;
@@ -555,6 +809,11 @@
         e.preventDefault();
         const text = t.value.trim();
         if (!text) return;
+        if (chars(text) > maxText) {
+          err.textContent = `Over the ${maxText.toLocaleString("en-US")}-character limit: shorten it, or open the chat to send it as a file.`;
+          err.hidden = false;
+          return;
+        }
         try {
           await send(text, quote);
           hideInline();

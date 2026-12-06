@@ -75,7 +75,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 ## Pages and apps
 
 - [Pages and apps your agents publish, behind one sign-in](guides/pages.md)
-- [Chat with the agent that made a page, from inside the page](plugins/pages.md#chat)
+- [Chat with the agent that made a page, from inside the page, with pictures and files and up to 10,000 characters (a longer paste goes as a file, never cut short)](plugins/pages.md#chat)
 - [Share one page with a teammate, the rest stays private, and let them ask its agent for changes; they hear about it in Slack](plugins/pages.md#sharing-a-page-with-people)
 - [Share one session with a teammate or a team, to read or to chat and approve its prompts, from the dashboard or the command line; nothing else of yours shows](guides/working-with-your-team.md#share-a-session)
 - [Tag a teammate in a page's chat: they hear about it directly, and the agent never sees it](plugins/pages.md#chat)

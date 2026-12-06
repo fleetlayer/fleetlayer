@@ -15,6 +15,10 @@
 //!   and sends what's waiting the moment it's idle.
 //! - **Replies** come from `fleetlayer pages reply`, through the control plane (`_fleetlayer.dev/pages/chat`), checked
 //!   there as `write` on the page.
+//! - **Attachments** (pictures and files, sc-10554) go the way the phone's and the dashboard's do (sc-9814): with the
+//!   say, as `images` and `files`, to a session whose node says it takes them; the node keeps each in the session's
+//!   inbox and adds its path to what's typed. While a message waits, its attachments wait in this service's state
+//!   folder (`chat-files/<space>/<folder>/<id>/`, never the vault), and they're deleted once it's sent or failed.
 //! - **History** is kept in this service's state folder (`chats/<space>/<folder>.json`), never in the vault, so an agent
 //!   writing files can't put words in a person's mouth.
 
@@ -34,8 +38,8 @@ const KEEP: usize = 1000;
 const MAX_WAITING: usize = 30;
 /// A message still waiting after this is given up on.
 const GIVE_UP: Duration = Duration::from_secs(24 * 3600);
-/// The longest message a person sends, in bytes.
-pub const MAX_TEXT: usize = 8000;
+/// The longest message a person sends, in characters: the same in every app (sc-10554).
+pub const MAX_TEXT: usize = fleetlayer_protocol::link::SAY_PERSON_MAX;
 /// How much of a quote travels in the line that's said; the rest is in the history.
 const QUOTE_IN_LINE: usize = 300;
 /// How long a session-write or attach decision is remembered.
@@ -200,6 +204,147 @@ pub struct Message {
     /// What became of telling the people it mentions (the control plane's `results`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told: Option<Value>,
+    /// Pictures and files sent with it: what they are, never their bytes (kept apart while it waits).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+}
+
+/// A picture or file sent with a person's message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    /// The name it goes under, made safe (`link::file_name`); a picture's is shown only.
+    pub name: String,
+    /// `picture` (a PNG or a JPEG, by its bytes) or `file`.
+    pub kind: String,
+    pub bytes: u64,
+}
+
+/// An attachment as it arrives: what it is, and its bytes.
+pub struct Upload {
+    pub attachment: Attachment,
+    pub data: Vec<u8>,
+}
+
+/// What a session takes with a say (its node's `capabilities.say`, as the fleet lists it): at most the control plane's
+/// limits, None for a session that takes none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Takes {
+    pub max: usize,
+    pub max_bytes: usize,
+    pub total_bytes: usize,
+}
+
+impl Takes {
+    fn read(v: &Value, plane: Takes) -> Option<Takes> {
+        let v = v.as_object()?;
+        let n = |k: &str, d: usize| v.get(k).and_then(Value::as_u64).map_or(d, |x| x as usize);
+        Some(Takes {
+            max: n("max", plane.max).clamp(1, plane.max),
+            max_bytes: n("maxBytes", plane.max_bytes).min(plane.max_bytes),
+            total_bytes: n("totalBytes", plane.total_bytes).min(plane.total_bytes),
+        })
+    }
+}
+
+/// The control plane's limits (`link::SAY_*`): pictures and files together stay under the same total.
+const PLANE_PICTURES: Takes = Takes {
+    max: fleetlayer_protocol::link::SAY_IMAGES_MAX,
+    max_bytes: fleetlayer_protocol::link::SAY_IMAGE_MAX,
+    total_bytes: fleetlayer_protocol::link::SAY_IMAGES_TOTAL_MAX,
+};
+const PLANE_FILES: Takes = Takes {
+    max: fleetlayer_protocol::link::SAY_FILES_MAX,
+    max_bytes: fleetlayer_protocol::link::SAY_FILE_MAX,
+    total_bytes: fleetlayer_protocol::link::SAY_IMAGES_TOTAL_MAX,
+};
+
+/// What a session's `capabilities.say` lets go with a message: (pictures, files).
+pub fn takes(say: Option<&Value>) -> (Option<Takes>, Option<Takes>) {
+    let Some(say) = say else { return (None, None) };
+    (Takes::read(&say["pictures"], PLANE_PICTURES), Takes::read(&say["files"], PLANE_FILES))
+}
+
+/// A count with thousands separators: `10,000`.
+pub fn thousands(n: usize) -> String {
+    let d = n.to_string();
+    let mut out = String::new();
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A size in words: `840 KB`, `2.4 MB`.
+pub fn size_words(n: usize) -> String {
+    if n >= 1 << 20 {
+        format!("{:.1} MB", n as f64 / f64::from(1 << 20))
+    } else {
+        format!("{} KB", n.div_ceil(1024).max(1))
+    }
+}
+
+/// The attachments checked against what the session takes, or why they can't go, in words. A picture is told by its
+/// first bytes (PNG or JPEG only), never by what the browser said; a file keeps only a safe name.
+pub fn check_uploads(
+    say: Option<&Value>,
+    pictures: Vec<Vec<u8>>,
+    files: Vec<(String, Vec<u8>)>,
+) -> Result<Vec<Upload>, String> {
+    let (tp, tf) = takes(say);
+    let mut out = vec![];
+    if !pictures.is_empty() {
+        let l = tp.ok_or("This session doesn't take pictures.")?;
+        if pictures.len() > l.max {
+            return Err(format!(
+                "At most {} {} with one message.",
+                l.max,
+                if l.max == 1 { "picture" } else { "pictures" }
+            ));
+        }
+        for (i, data) in pictures.into_iter().enumerate() {
+            let ext = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+                "png"
+            } else if data.starts_with(&[0xff, 0xd8, 0xff]) {
+                "jpg"
+            } else {
+                return Err("Only PNG and JPEG pictures can be sent.".into());
+            };
+            if data.len() > l.max_bytes {
+                return Err(format!("A picture is too big: at most {} each.", size_words(l.max_bytes)));
+            }
+            let a = Attachment {
+                name: format!("picture-{}.{ext}", i + 1),
+                kind: "picture".into(),
+                bytes: data.len() as u64,
+            };
+            out.push(Upload { attachment: a, data });
+        }
+    }
+    if !files.is_empty() {
+        let l = tf.ok_or("This session doesn't take files.")?;
+        if files.len() > l.max {
+            return Err(format!("At most {} {} with one message.", l.max, if l.max == 1 { "file" } else { "files" }));
+        }
+        for (name, data) in files {
+            let safe = fleetlayer_protocol::link::file_name(&name).unwrap_or_else(|| "file".into());
+            if data.len() > l.max_bytes {
+                return Err(format!("{safe} is too big: at most {} a file.", size_words(l.max_bytes)));
+            }
+            let a = Attachment { name: safe, kind: "file".into(), bytes: data.len() as u64 };
+            out.push(Upload { attachment: a, data });
+        }
+    }
+    let total: usize = out.iter().map(|u| u.data.len()).sum();
+    let limit = tp.iter().chain(tf.iter()).map(|t| t.total_bytes).max().unwrap_or(0);
+    if total > limit {
+        return Err(format!("Those come to over {} together: send some in another message.", size_words(limit)));
+    }
+    Ok(out)
 }
 
 impl Message {
@@ -286,6 +431,8 @@ pub struct Seen {
     pub session_id: Option<String>,
     /// When it changed to this, RFC 3339.
     pub since: Option<String>,
+    /// Its node's `capabilities.say` (what can go with a message), from the fleet; kept across status events.
+    pub say: Option<Value>,
 }
 
 /// What became of a say.
@@ -383,11 +530,27 @@ impl Control {
     /// Says `text` in session `to` as the person `sub`, from a page.
     /// `message_id` is the page message's own: every try of it goes under it, so the node finishes or finds gone
     /// what an earlier try left, and never types it twice.
-    pub async fn say(&self, sub: &str, to: &str, text: &str, message_id: &str, page: &str) -> Said {
+    /// `images` and `files` are as the say takes them (`[{mediaType, data}]`, `[{name, data}]`).
+    pub async fn say(
+        &self,
+        sub: &str,
+        to: &str,
+        text: &str,
+        message_id: &str,
+        page: &str,
+        images: Vec<Value>,
+        files: Vec<Value>,
+    ) -> Said {
         // The page names the session: the control plane lets someone the page was shared with for asking (a `chat`
         // share) say this through this service only.
-        let body =
+        let mut body =
             json!({"to": to, "text": text, "from": "a page", "page": page, "messageId": format!("page-{message_id}")});
+        if !images.is_empty() {
+            body["images"] = json!(images);
+        }
+        if !files.is_empty() {
+            body["files"] = json!(files);
+        }
         match self.post_raw("/v1/sessions/say", sub, &body).await {
             Ok(_) => Said::Sent,
             Err((0, e)) => Said::Later(e),
@@ -541,6 +704,13 @@ pub fn say_line(space: &str, folder: &str, quote: Option<&Quote>, text: &str, un
     format!("[{head}] {}", one_line(text))
 }
 
+/// Whether a line fits in one say, with the `From a page: ` the control plane puts in front.
+fn fits(line: &str) -> bool {
+    const PREFIX: &str = "From a page: ";
+    line.chars().count() + PREFIX.len() <= fleetlayer_protocol::link::SAY_MAX
+        && line.len() + PREFIX.len() <= fleetlayer_protocol::link::SAY_MAX_BYTES
+}
+
 /// (verb, who, target) of a remembered decision.
 type DecisionKey = (String, String, String);
 
@@ -663,8 +833,47 @@ impl Chat {
             }
         }
         self.save(space, folder, &h).map_err(|e| format!("saving the chat: {e}"))?;
+        // A message's attachments are kept only while it waits.
+        for m in h.messages.iter().filter(|m| !m.attachments.is_empty() && m.state.as_deref() != Some("waiting")) {
+            let d = self.uploads_dir(space, folder, &m.id);
+            if d.exists() {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
         let _ = self.updates.send(format!("{space}/{folder}"));
         Ok(out)
+    }
+
+    /// Where a waiting message's attachments are kept, one file per attachment, by its place in the message.
+    fn uploads_dir(&self, space: &str, folder: &str, id: &str) -> PathBuf {
+        self.state.join("chat-files").join(space).join(folder).join(id)
+    }
+
+    fn keep_uploads(&self, space: &str, folder: &str, id: &str, uploads: &[Upload]) -> std::io::Result<()> {
+        let d = self.uploads_dir(space, folder, id);
+        std::fs::create_dir_all(&d)?;
+        for (i, u) in uploads.iter().enumerate() {
+            std::fs::write(d.join(i.to_string()), &u.data)?;
+        }
+        Ok(())
+    }
+
+    /// A waiting message's attachments, as the say takes them: (`images`, `files`), or None when one is missing.
+    fn read_uploads(&self, space: &str, folder: &str, m: &Message) -> Option<(Vec<Value>, Vec<Value>)> {
+        use base64::Engine as _;
+        let d = self.uploads_dir(space, folder, &m.id);
+        let (mut images, mut files) = (vec![], vec![]);
+        for (i, a) in m.attachments.iter().enumerate() {
+            let data = std::fs::read(d.join(i.to_string())).ok()?;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&data);
+            if a.kind == "picture" {
+                let t = if data.starts_with(&[0xff, 0xd8, 0xff]) { "image/jpeg" } else { "image/png" };
+                images.push(json!({"mediaType": t, "data": b64}));
+            } else {
+                files.push(json!({"name": a.name, "data": b64}));
+            }
+        }
+        Some((images, files))
     }
 
     /// A person's message: kept as waiting, then said as soon as the session is idle.
@@ -679,11 +888,31 @@ impl Chat {
         text: String,
         quote: Option<Quote>,
         untrusted: bool,
+        mut uploads: Vec<Upload>,
     ) -> Result<Message, String> {
-        let line = say_line(space, folder, quote.as_ref(), &text, untrusted);
-        if line.len() + "From a page: ".len() > fleetlayer_protocol::link::SAY_MAX {
-            return Err("that's too long to send in one message".into());
+        let mut line = say_line(space, folder, quote.as_ref(), &text, untrusted);
+        if !fits(&line) {
+            // Line breaks flattened to ⏎ (and a quote) can take words the person kept under the limit past what one
+            // line holds: they go as a text file, when the session takes files.
+            let (_, files) = takes(self.seen(&to.address).and_then(|s| s.say).as_ref());
+            let name = format!("message-{}.txt", jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S"));
+            let room = files.is_some_and(|l| {
+                uploads.iter().filter(|u| u.attachment.kind == "file").count() < l.max
+                    && text.len() <= l.max_bytes
+                    && uploads.iter().map(|u| u.data.len()).sum::<usize>() + text.len() <= l.total_bytes
+            });
+            if !room {
+                return Err("That's too long to send in one message: send it as a file.".into());
+            }
+            line =
+                say_line(space, folder, quote.as_ref(), &format!("(my message is in the attached {name})"), untrusted);
+            let a = Attachment { name, kind: "file".into(), bytes: text.len() as u64 };
+            uploads.push(Upload { attachment: a, data: text.clone().into_bytes() });
+            if !fits(&line) {
+                return Err("That's too long to send in one message: quote less of the page.".into());
+            }
         }
+        let attachments: Vec<Attachment> = uploads.iter().map(|u| u.attachment.clone()).collect();
         let m = Message {
             id: new_id(),
             at: now(),
@@ -700,17 +929,30 @@ impl Chat {
             line: Some(line),
             to_people: vec![],
             told: None,
+            attachments,
         };
+        // The bytes first, then the message that names them: a message never waits without its attachments.
+        if !uploads.is_empty() {
+            self.keep_uploads(space, folder, &m.id, &uploads).map_err(|e| {
+                tracing::warn!("keeping a page message's attachments: {e}");
+                "its attachments couldn't be kept here: try again".to_string()
+            })?;
+        }
         let mm = m.clone();
-        self.change(space, folder, move |h| {
-            let waiting = h.messages.iter().filter(|m| m.state.as_deref() == Some("waiting")).count();
-            if waiting >= MAX_WAITING {
-                return Err(format!("{waiting} messages are already waiting for this session"));
-            }
-            h.messages.push(mm);
-            Ok(())
-        })
-        .await?;
+        let kept = self
+            .change(space, folder, move |h| {
+                let waiting = h.messages.iter().filter(|m| m.state.as_deref() == Some("waiting")).count();
+                if waiting >= MAX_WAITING {
+                    return Err(format!("{waiting} messages are already waiting for this session"));
+                }
+                h.messages.push(mm);
+                Ok(())
+            })
+            .await;
+        if let Err(e) = kept {
+            let _ = std::fs::remove_dir_all(self.uploads_dir(space, folder, &m.id));
+            return Err(e);
+        }
         self.waiting.lock().unwrap_or_else(|e| e.into_inner()).insert((space.into(), folder.into()));
         self.kick.notify_one();
         Ok(m)
@@ -747,6 +989,7 @@ impl Chat {
             line: None,
             to_people: vec![],
             told: None,
+            attachments: vec![],
         };
         self.change(space, folder, move |h| {
             h.messages.push(m);
@@ -782,6 +1025,7 @@ impl Chat {
             line: None,
             to_people,
             told,
+            attachments: vec![],
         };
         let mm = m.clone();
         self.change(space, folder, move |h| {
@@ -868,7 +1112,7 @@ impl Chat {
     }
 
     /// A status change (a `session.status` event's body, or a fleet session).
-    pub fn saw(&self, address: &str, seen: Seen) {
+    pub fn saw(&self, address: &str, mut seen: Seen) {
         if let Some(id) = &seen.session_id
             && valid_session_id(id)
             && let Some(state) = self.dir.parent()
@@ -877,6 +1121,10 @@ impl Chat {
         }
         let changed = {
             let mut s = self.statuses.lock().unwrap_or_else(|e| e.into_inner());
+            // A status event doesn't carry what the session takes: what the fleet said stays.
+            if seen.say.is_none() && seen.status != "gone" {
+                seen.say = s.get(address).and_then(|o| o.say.clone());
+            }
             let old = s.insert(address.to_string(), seen.clone());
             old.as_ref().map(|o| &o.status) != Some(&seen.status)
         };
@@ -899,6 +1147,7 @@ impl Chat {
                 status: status_of(body),
                 session_id: body["sessionId"].as_str().map(str::to_string),
                 since: body["statusChangedAt"].as_str().map(str::to_string),
+                say: None,
             },
         );
     }
@@ -926,6 +1175,7 @@ impl Chat {
                 status: status_of(s),
                 session_id: s["sessionId"].as_str().map(str::to_string),
                 since: s["meta"]["statusChangedAt"].as_str().or(s["ended"].as_str()).map(str::to_string),
+                say: Some(s["meta"]["capabilities"]["say"].clone()).filter(|v| v.is_object()),
             };
             let address = format!("{tab}@{node}");
             let keep = match best.get(&address) {
@@ -939,7 +1189,7 @@ impl Chat {
         // A session the fleet doesn't list any more has gone.
         let known: Vec<String> = self.statuses.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
         for a in known {
-            best.entry(a).or_insert_with(|| Seen { status: "gone".into(), session_id: None, since: None });
+            best.entry(a).or_insert_with(|| Seen { status: "gone".into(), session_id: None, since: None, say: None });
         }
         for (a, s) in best {
             self.saw(&a, s);
@@ -1109,7 +1359,11 @@ impl Chat {
             }
             Err(_) => return,
         }
-        match self.control.say(&sub, &to, &line, &m.id, &format!("page:{space}/{folder}")).await {
+        let Some((images, files)) = self.read_uploads(space, folder, &m) else {
+            let _ = self.change(space, folder, fail("its attachments are gone from this service".into())).await;
+            return;
+        };
+        match self.control.say(&sub, &to, &line, &m.id, &format!("page:{space}/{folder}"), images, files).await {
             Said::Sent => {
                 let id = m.id.clone();
                 let _ = self

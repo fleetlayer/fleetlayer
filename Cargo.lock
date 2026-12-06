@@ -2462,6 +2462,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "base64 0.23.1",
  "diffy",
  "flate2",
  "fleetlayer-oidc",
