@@ -61,6 +61,10 @@ Most releases need only the installer or a node's own update. These need more, o
   of Sessions, with Update (the App Store) when it's the app that's behind; it asks again after a wait, so the notice
   goes once either side is upgraded. It reads the control plane's capabilities from `GET /v1/contracts` once connected,
   so newer features can check before they're offered.
+- **New Session never picks a shared machine for you (sc-10303).** When the control plane suggests no machine, the
+  phone and the dashboard used to fall back to the first one with room, which could be a team's. Now they pick one of
+  yours or one nobody owns, and otherwise ask you to choose. The dashboard also marks shared machines in its machine
+  menu and, once you choose one, says who else can read and message sessions there, as the phone does.
 - **The phone's New Session says which machines are shared (sc-10260).** A team's machine shows as "shared" in the
   machine menu, and once chosen the form says which team can read and message sessions there ("everyone" for the
   organisation's own machines). Your own machines, and one nobody owns, say nothing.

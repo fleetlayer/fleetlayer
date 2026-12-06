@@ -93,7 +93,9 @@ class NewSessionForm(
         }
         loadFailed = null
         options = got
-        if (got.node(node) == null) choose(got.suggested ?: got.nodes.firstOrNull { it.full == null }?.node ?: got.nodes.firstOrNull()?.node)
+        // The fleet's suggestion, else one of the person's own or nobody's with room. Never a team's or the
+        // organisation's on its own: others read sessions there, so the person picks that themselves (sc-10303).
+        if (got.node(node) == null) choose(got.suggested ?: got.nodes.firstOrNull { it.full == null && it.sharedWith == null }?.node)
     }
 
     /** The models the chosen harness may pick from; empty when the node doesn't know them, so one is typed. */

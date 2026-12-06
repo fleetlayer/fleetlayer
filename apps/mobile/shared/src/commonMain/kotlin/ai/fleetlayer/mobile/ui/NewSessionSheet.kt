@@ -84,7 +84,7 @@ private fun Form(form: NewSessionForm) {
         ) {
             row {
                 MenuRow(
-                    it, "Machine", form.node ?: "",
+                    it, "Machine", form.node ?: "Choose one",
                     options.nodes.map { n ->
                         MenuItem(
                             n.node + listOfNotNull(if (n.full != null) "full" else null, n.sharedWith?.let { "shared" })

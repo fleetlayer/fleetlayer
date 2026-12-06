@@ -177,6 +177,8 @@ goes through the same checks as `fleetlayer session start`, as the person.
 Each machine's `owner` says who else reads what's started there: a team's machine (`team:<name>`) is marked shared,
 and the form names the team ("everyone" for `tenant`). The person's own machines and ones nobody owns say nothing:
 on a fleet of one there's nobody else, and with several people only admins read an unowned machine.
+When the control plane suggests no machine (every one with room is shared), the form picks one of the person's own or
+an unowned one with room, and otherwise none: the person chooses a shared machine themselves.
 
 The new session isn't in the fleet the moment the start answers: the pane waits for the fleet to list it (a few
 seconds at most) before opening its conversation, or the conversation would open on "This session is gone".

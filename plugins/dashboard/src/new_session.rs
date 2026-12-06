@@ -143,12 +143,24 @@ fn approval_hint(problem: &str) -> Option<&'static str> {
     )
 }
 
-/// The machine the form is for: the one asked for, if the person may start there; else the one with the most room;
-/// else the first.
+/// The machine the form is for: the one asked for, if the person may start there; else the control plane's
+/// suggestion; else one of the person's own or nobody's with room. Never a team's or the organisation's on its own:
+/// others read sessions there, so the person picks that themselves (sc-10303).
 fn chosen<'a>(options: &'a Value, asked: Option<&str>) -> Option<&'a Value> {
     let nodes = options["nodes"].as_array()?;
     let named = |n: Option<&str>| n.and_then(|n| nodes.iter().find(|x| x["node"].as_str() == Some(n)));
-    named(asked).or_else(|| named(options["suggested"].as_str())).or_else(|| nodes.first())
+    named(asked)
+        .or_else(|| named(options["suggested"].as_str()))
+        .or_else(|| nodes.iter().find(|n| n["full"].is_null() && shared_with(n).is_none()))
+}
+
+/// Who else reads the sessions started on `node`, in words: a team's name, or "everyone" on the organisation's own
+/// machine. None on the person's own machine and on one nobody owns (as the phone's `sharedWith`).
+fn shared_with(node: &Value) -> Option<String> {
+    match node["owner"].as_str()? {
+        "tenant" => Some("everyone".into()),
+        o => o.strip_prefix("team:").filter(|t| !t.is_empty()).map(|t| format!("the {t} team")),
+    }
 }
 
 fn strings(v: &Value) -> Vec<&str> {
@@ -183,28 +195,38 @@ pub fn page(
             return o;
         }
     };
-    let Some(node) = chosen(options, asked.or(kept.map(|k| k.node.as_str()))) else {
+    let nodes = options["nodes"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if nodes.is_empty() {
         o.push_str(
             r#"<p class="empty">There's no machine you may start a session on now: none is online with a harness, or the access rules don't let you start one.</p>"#,
         );
         return o;
-    };
-    let name = node["node"].as_str().unwrap_or_default();
-    let nodes = options["nodes"].as_array().map(Vec::as_slice).unwrap_or_default();
+    }
+    let node = chosen(options, asked.or(kept.map(|k| k.node.as_str())));
+    let name = node.and_then(|n| n["node"].as_str()).unwrap_or_default();
 
     // The machine is a form of its own (sent on change, or with its button without script), so the rest shows that
     // machine's harnesses, managers and folders.
     o.push_str(
         r#"<div class="new-session"><form class="new-session-node" method="get" action="/sessions/new"><label class="field"><span class="label">Machine</span><select class="input" name="node" data-autosubmit>"#,
     );
+    if node.is_none() {
+        o.push_str(r#"<option value="" selected>Choose a machine</option>"#);
+    }
     for n in nodes {
         let n_name = n["node"].as_str().unwrap_or_default();
         let room = n["room"].as_str().unwrap_or_default();
-        let label = match n["full"].as_str() {
-            Some(_) => format!("{n_name} (full)"),
-            None if room.is_empty() => n_name.to_string(),
-            None => format!("{n_name} ({room})"),
-        };
+        let mut about: Vec<&str> = vec![];
+        match n["full"].as_str() {
+            Some(_) => about.push("full"),
+            None if !room.is_empty() => about.push(room),
+            None => {}
+        }
+        if shared_with(n).is_some() {
+            about.push("shared");
+        }
+        let label =
+            if about.is_empty() { n_name.to_string() } else { format!("{n_name} ({})", about.join(", ")) };
         let _ = write!(
             o,
             r#"<option value="{}"{}>{}</option>"#,
@@ -214,6 +236,21 @@ pub fn page(
         );
     }
     o.push_str(r#"</select></label><noscript><button class="btn btn-sm">Use this machine</button></noscript></form>"#);
+    let Some(node) = node else {
+        o.push_str(
+            r#"<p class="hint" role="note">Every machine with room here is shared with other people, who can read and message the sessions started on it. Choose one to go on.</p></div>"#,
+        );
+        return o;
+    };
+    if let Some(who) = shared_with(node) {
+        let _ = write!(
+            o,
+            r#"<div class="notice is-warn" role="note">{}<p class="notice-text">Shared with {}: they can read and message sessions on {}.</p></div>"#,
+            icon("users"),
+            esc(&who),
+            esc(name)
+        );
+    }
     if let Some(full) = node["full"].as_str() {
         let other = options["suggested"].as_str().filter(|s| *s != name);
         let _ = write!(
@@ -348,6 +385,28 @@ mod tests {
 
     fn page_for(node: &str) -> String {
         page(Ok(&options()), Some(node), "c", None, None)
+    }
+
+    #[test]
+    fn a_machine_others_read_is_marked_and_never_picked_for_the_person() {
+        let mine = serde_json::json!({"node": "laptop", "harnesses": ["claude"], "full": null, "owner": "yours"});
+        let team = serde_json::json!({"node": "studio", "harnesses": ["claude"], "full": null, "owner": "team:design"});
+        let org = serde_json::json!({"node": "office", "harnesses": ["claude"], "full": null, "owner": "tenant"});
+        // No suggestion and only shared machines with room: the person chooses, and nothing else is shown yet.
+        let o = serde_json::json!({"suggested": null, "nodes": [team, org]});
+        let p = page(Ok(&o), None, "c1", None, None);
+        assert!(p.contains(r#"<option value="" selected>Choose a machine</option>"#), "{p}");
+        assert!(p.contains("studio (shared)") && p.contains("office (shared)"), "{p}");
+        assert!(!p.contains("Start session"), "{p}");
+        // With one of their own, that's picked; choosing the team's says who else reads its sessions.
+        let o = serde_json::json!({"suggested": null, "nodes": [team, mine]});
+        let p = page(Ok(&o), None, "c1", None, None);
+        assert!(p.contains(r#"<option value="laptop" selected>laptop</option>"#), "{p}");
+        assert!(!p.contains("Shared with"), "{p}");
+        let p = page(Ok(&o), Some("studio"), "c1", None, None);
+        assert!(p.contains("Shared with the design team: they can read and message sessions on studio."), "{p}");
+        let o = serde_json::json!({"suggested": null, "nodes": [org]});
+        assert!(page(Ok(&o), Some("office"), "c1", None, None).contains("Shared with everyone"));
     }
 
     #[test]

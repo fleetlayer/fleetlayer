@@ -37,6 +37,23 @@ class NewSessionFormTests {
     }
 
     @Test
+    fun withNoSuggestionAMachineOthersReadIsNeverPickedForThePerson() = runTest {
+        fun loaded(json: String) = NewSessionForm(Client(Scripted { 200 to json }))
+        // Only a team's and the organisation's have room: nothing is picked, so the person chooses (sc-10303).
+        val shared = loaded("""{"suggested":null,"nodes":[{"node":"studio","harnesses":["codex"],"owner":"team:design"},
+            {"node":"office","harnesses":["codex"],"owner":"tenant"}]}""")
+        shared.load()
+        assertNull(shared.node)
+        shared.name = "api"
+        assertFalse(shared.canStart, "no machine is chosen yet")
+        // One nobody owns with room is fine to start on.
+        val spare = loaded("""{"suggested":null,"nodes":[{"node":"studio","harnesses":["codex"],"owner":"team:design"},
+            {"node":"spare","harnesses":["codex"]}]}""")
+        spare.load()
+        assertEquals("spare", spare.node)
+    }
+
+    @Test
     fun eachMachineSaysWhoElseReadsItsSessions() {
         val nodes = StartOptions.fromJson(
             Json.parseToJsonElement(
