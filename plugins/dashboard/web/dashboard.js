@@ -1,3 +1,17 @@
+// Swaps in fresh HTML but keeps the question cards ([data-keep]) the person is filling in or sending, when the fresh
+// HTML still has them (sc-10503): the live view mustn't wipe a half-written answer.
+function swapKeeping(target, html) {
+  const kept = new Map();
+  target.querySelectorAll("[data-keep]").forEach((el) => {
+    if (el.dataset.dirty || el.querySelector(".is-sending")) kept.set(el.dataset.keep, el);
+  });
+  target.innerHTML = html;
+  kept.forEach((el, key) => {
+    const fresh = [...target.querySelectorAll("[data-keep]")].find((n) => n.dataset.keep === key);
+    if (fresh) fresh.replaceWith(el);
+  });
+}
+
 // On a phone the sidebar is a menu: the button opens it over the page; a tap outside it, a link in it or Escape
 // closes it.
 (() => {
@@ -46,7 +60,7 @@
 
   async function tick() {
     if (document.hidden || busy) return;
-    if (main.contains(document.activeElement) && document.activeElement.matches("button, input, a.btn")) return;
+    if (main.contains(document.activeElement) && document.activeElement.matches("button, input, textarea, a.btn")) return;
     busy = true;
     try {
       const res = await fetch(main.dataset.refresh, { credentials: "same-origin", headers: { Accept: "text/html" } });
@@ -55,11 +69,19 @@
         return;
       }
       if (!res.ok) throw new Error(String(res.status));
+      const waiting = res.headers.get("x-fleetlayer-questions");
+      if (waiting !== null) {
+        document.querySelectorAll("[data-questions]").forEach((c) => {
+          c.textContent = waiting === "0" ? "" : waiting;
+          c.hidden = waiting === "0";
+          c.setAttribute("aria-label", `${waiting} waiting`);
+        });
+      }
       const html = await res.text();
       // The callout from an action belongs to the first view only.
       if (html !== last) {
         const y = window.scrollY;
-        main.innerHTML = html;
+        swapKeeping(main, html);
         last = html;
         window.scrollTo(0, y);
         state("updated", "Live");
@@ -202,6 +224,17 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
       const shownId = card && (data.promptId || "") === answered ? card.dataset.prompt : data.promptId || "";
       if (card && typeof data.prompt === "string" && card.dataset.prompt !== shownId && !card.querySelector(".is-sending")) {
         card.outerHTML = data.prompt;
+      }
+      // The questions it asked without stopping: replaced when the versions shown change, keeping one being answered.
+      const forms = document.getElementById("chat-forms");
+      if (forms && typeof data.forms === "string" && forms.dataset.forms !== (data.formsKey || "")) {
+        const t = document.createElement("template");
+        t.innerHTML = data.forms;
+        const fresh = t.content.firstElementChild;
+        if (fresh) {
+          swapKeeping(forms, fresh.innerHTML);
+          forms.dataset.forms = fresh.dataset.forms || "";
+        }
       }
       const stop = chat.querySelector(".composer-stop");
       if (stop) stop.hidden = !busy;
@@ -635,3 +668,76 @@ document.addEventListener("submit", (e) => {
     Object.keys(localStorage).filter((k) => k.startsWith("fleetlayer-draft:")).forEach((k) => localStorage.removeItem(k));
   } catch { /* private mode */ }
 });
+
+// Questions (sc-10503): a card agents' questions are answered on, on the Questions page and a session's page, and the
+// prompt cards on the Questions page. Send waits until every question has an answer; words written for a single
+// choice replace the option ticked, and ticking an option clears them, so what's sent is what's shown. The answer's
+// words, or why it wasn't taken, show on the card; the live view then moves it to "Answered recently".
+(() => {
+  const ready = (f) => {
+    const send = f.querySelector(".prompt-send button");
+    if (!send || f.classList.contains("is-sending")) return;
+    send.disabled = ![...f.querySelectorAll("fieldset[data-q]")].every(
+      (q) => q.querySelector("input:checked") || [...q.querySelectorAll("textarea")].some((t) => t.value.trim()),
+    );
+  };
+  const all = () => document.querySelectorAll("form.q-answer").forEach(ready);
+  all();
+  new MutationObserver(all).observe(document.body, { childList: true, subtree: true });
+
+  const touched = (e) => {
+    const f = e.target.closest("form");
+    const keep = e.target.closest("[data-keep]");
+    if (!f || !keep) return;
+    keep.dataset.dirty = "1";
+    const q = e.target.closest("fieldset[data-q]");
+    if (q && f.matches("form.q-answer")) {
+      if (e.target.matches("textarea") && e.target.value.trim()) {
+        q.querySelectorAll('input[type="radio"]').forEach((r) => { r.checked = false; });
+      } else if (e.target.matches('input[type="radio"]') && e.target.checked) {
+        q.querySelectorAll("textarea").forEach((t) => { t.value = ""; });
+      }
+      ready(f);
+    }
+  };
+  document.addEventListener("input", touched);
+  document.addEventListener("change", touched);
+
+  document.addEventListener("submit", async (e) => {
+    const f = e.target;
+    if (!f.matches("form.q-answer, .q-item .chat-prompt form")) return;
+    e.preventDefault();
+    if (f.classList.contains("is-sending")) return;
+    const card = f.closest(".chat-prompt");
+    const keep = f.closest("[data-keep]");
+    const say = card.querySelector(".prompt-note");
+    const body = new URLSearchParams(new FormData(f, e.submitter));
+    const show = (ok, words) => {
+      say.textContent = words;
+      say.classList.toggle("is-bad", !ok);
+    };
+    f.classList.add("is-sending");
+    const controls = [...f.elements];
+    controls.forEach((el) => { el.disabled = true; });
+    show(true, "Sending…");
+    let ok = false;
+    try {
+      const res = await fetch(f.getAttribute("action"), { method: "POST", body, credentials: "same-origin", headers: { Accept: "application/json" } });
+      if (res.redirected || res.status === 401) { location.reload(); return; }
+      const data = await res.json().catch(() => ({ ok: false, words: "That didn't go through: reload the page and try again." }));
+      ok = Boolean(data.ok);
+      show(ok, data.words || "");
+    } catch {
+      show(false, "That didn't go through: check your connection and try again.");
+    } finally {
+      f.classList.remove("is-sending");
+      if (ok) {
+        // Answered: it stays as sent, without its buttons, until the page's next update takes it away.
+        if (keep) delete keep.dataset.dirty;
+      } else {
+        controls.forEach((el) => { el.disabled = false; });
+        ready(f);
+      }
+    }
+  });
+})();

@@ -24,7 +24,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [A summary of each hour of every session](plugins/summaries.md)
 - [Prompts sent to a session on a schedule](plugins/scheduler.md)
 - [Presence: agents know whether you're at your desk, away or asleep](plugins/presence.md)
-- [Agents ask you questions without stopping: answer from the phone app, and the answer comes back to the session as a message](plugins/questions.md)
+- [Agents ask you questions without stopping: answer from the phone app or the dashboard's Questions page, and the answer comes back to the session as a message](plugins/questions.md)
 - [Claude Code's own questions (AskUserQuestion) asked the same way, so a session keeps working while it waits for you](plugins/questions.md#claude-codes-askuserquestion)
 - [Search everything your agents said, across every machine](guides/day-to-day.md#5-search-what-your-agents-did); a machine whose search index breaks rebuilds it by itself
 - [Watches: your session hears once when something happens](events.md)
@@ -124,7 +124,6 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 ## Coming soon
 
 - Fleetlayer's Android app (built, not yet on Google Play), and notifications from the phone apps
-- Answering agents' questions from the dashboard
 - Slack approval buttons
 - Paseo's agents in your fleet
 - SAML sign-in providers

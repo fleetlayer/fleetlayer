@@ -22,7 +22,7 @@ use crate::views::{self, Ctx, esc};
 mod act;
 pub(crate) mod lease_end;
 pub(crate) mod node_restart;
-use act::{session_answer, session_interrupt, session_restart, session_say, session_send_now};
+use act::{form_answer, session_answer, session_interrupt, session_restart, session_say, session_send_now};
 
 pub struct App {
     pub source: Source,
@@ -48,6 +48,8 @@ pub struct App {
     pub browser: Option<crate::browser_keys::Browser>,
     /// The node this dashboard runs under, when it does: transcripts are read through it (`crate::through_node`).
     pub node: Option<fleetlayer_plugin::Peer>,
+    /// What each viewer answered on the Questions page in the last day (sc-10503).
+    pub answered: crate::questions::Recent,
 }
 
 /// The dashboard's control plane token: its scope, and the tenant it shows (people signed in to another are turned
@@ -148,6 +150,7 @@ impl App {
             view_only: false,
             browser: None,
             node: None,
+            answered: Default::default(),
         }
     }
 
@@ -453,6 +456,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/usage", get(page_usage))
         .route("/services", get(page_services))
         .route("/sessions", get(page_sessions))
+        .route("/questions", get(page_questions))
         .route("/managers", get(page_managers))
         .route("/sessions/{node}/{session}", get(page_session))
         .route("/_/sessions/{node}/{session}/chat", get(session_chat))
@@ -489,6 +493,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/nodes/{node}/restart", post(node_restart::node_restart))
         .route("/_/leases/{node}/{id}/end", post(lease_end::lease_end))
         .route("/_/sessions/{node}/{session}/answer", post(session_answer))
+        .route("/_/questions/{node}/{session}/{form}", post(form_answer))
         .route("/_/sessions/{node}/{session}/share", post(session_share))
         .route("/_/sessions/{node}/{session}/shares/{id}/end", post(session_share_end))
         .route("/sessions/new", get(page_new_session))
@@ -599,6 +604,7 @@ enum Page {
     Usage,
     Services,
     Sessions,
+    Questions,
     Managers,
     Events,
     Approvals,
@@ -615,6 +621,7 @@ enum Page {
 const NAV: &[(Page, &str, &str)] = &[
     (Page::Overview, "/", "Overview"),
     (Page::Sessions, "/sessions", "Sessions"),
+    (Page::Questions, "/questions", "Questions"),
     (Page::Managers, "/managers", "Managers"),
     (Page::Events, "/events", "Events"),
     (Page::Approvals, "/approvals", "Approvals"),
@@ -640,6 +647,7 @@ const SIDEBAR: &[(&str, &[(Page, &str)])] = &[
         &[
             (Page::Overview, "layout-dashboard"),
             (Page::Sessions, "list-details"),
+            (Page::Questions, "help-circle"),
             (Page::Approvals, "hand-stop"),
             (Page::Managers, "terminal-2"),
             (Page::Events, "webhook"),
@@ -721,9 +729,10 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
             let Some((_, href, label)) = NAV.iter().find(|(x, _, _)| x == p) else { continue };
             let _ = write!(
                 nav,
-                r#"<li><a href="{href}"{}>{}<span>{label}</span></a></li>"#,
+                r#"<li><a href="{href}"{}>{}<span>{label}</span>{}</a></li>"#,
                 if *p == page { r#" aria-current="page""# } else { "" },
-                crate::icons::icon(icon)
+                crate::icons::icon(icon),
+                if *p == Page::Questions { QUESTIONS_COUNT } else { "" }
             );
         }
         nav.push_str("</ul>");
@@ -766,6 +775,41 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
         head = fleetlayer_web::HEAD,
         banner = if app.public.is_some() { DEMO_BANNER } else { "" },
     )
+}
+
+/// The Questions item's count in the sidebar, filled in by [`with_questions`] where the page knows it and kept up by
+/// the live view (each fragment's `x-fleetlayer-questions` header).
+const QUESTIONS_COUNT: &str = r#"<span class="nav-count" data-questions hidden></span>"#;
+
+/// A page with the number of questions waiting on the viewer in its sidebar.
+fn with_questions(page: String, n: usize) -> String {
+    if n == 0 {
+        return page;
+    }
+    page.replacen(
+        QUESTIONS_COUNT,
+        &format!(r#"<span class="nav-count" data-questions aria-label="{n} waiting">{n}</span>"#),
+        1,
+    )
+}
+
+/// Who "Answered recently" belongs to: the person, or for the login key this dashboard session.
+fn answered_by(v: &Viewer) -> &str {
+    person_id(v).unwrap_or(&v.csrf)
+}
+
+/// The viewer's handle, which a form's `to` names.
+fn handle(v: &Viewer) -> Option<&str> {
+    v.person.as_ref().and_then(|p| p.handle.as_deref())
+}
+
+/// What the viewer answered here lately; the demo adds a made-up answer of its own.
+async fn answered_of(app: &App, v: &Viewer, now: i64) -> Vec<crate::questions::Answered> {
+    let mut a = app.answered.of(answered_by(v), now).await;
+    if let Source::Demo(d) = &app.source {
+        a.extend(d.answered(now));
+    }
+    a
 }
 
 /// Above every page of the public demo.
@@ -858,6 +902,10 @@ async fn page_usage(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
 
 async fn page_sessions(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Sessions).await
+}
+
+async fn page_questions(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
+    page(s, h, q, Page::Questions).await
 }
 
 async fn page_managers(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
@@ -1002,8 +1050,11 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     };
     // What each lease claims, as the leases plugin answers this person (sc-10266).
     let claims = if which == Page::Leases { lease_end::claims(&app, &v, &snap).await } else { None };
+    // Before the context below, which can't be held over an await.
+    let answered = answered_of(&app, &v, views::now_ms()).await;
     let stepup = |id: &str| if powers.windows { app.stepup_url(&v, id) } else { None };
     let c = Ctx { can_act: powers.act, csrf: &v.csrf, now: views::now_ms(), stepup: &stepup, here: path };
+    let waiting = crate::questions::waiting(&snap, handle(&v), &answered, c.now);
     let mut main = match which {
         Page::Overview => views::overview(&snap, &c),
         Page::Machines => views::machines_with(&snap, &c, app.put_secret_url(&v).as_deref()),
@@ -1019,6 +1070,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
             &c,
             views::SessionsFilter { node: q.node.as_deref(), manager: q.manager.as_deref(), by: q.by.as_deref() },
         ),
+        Page::Questions => crate::questions::page(&waiting, &answered, &v.csrf, can_say(&app, &v), c.now),
         Page::Managers => crate::managers::page(&snap, &c),
         Page::Events => views::events(&snap, &c),
         Page::Approvals => views::approvals(&snap, &c),
@@ -1063,9 +1115,11 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         if app.public.is_some() {
             main.insert_str(0, DEMO_BANNER);
         }
-        return Html(main).into_response();
+        let mut r = Html(main).into_response();
+        r.headers_mut().insert("x-fleetlayer-questions", HeaderValue::from(waiting.len()));
+        return r;
     }
-    Html(shell(which, &v, &app, &refresh, &main)).into_response()
+    Html(with_questions(shell(which, &v, &app, &refresh, &main), waiting.len())).into_response()
 }
 
 #[derive(Deserialize)]
@@ -1323,6 +1377,7 @@ async fn page_session(
         }
         None => String::new(),
     };
+    let answered = answered_of(&app, &v, now).await;
     let stepup = |_: &str| None;
     let c = Ctx { can_act: powers.act, csrf: &v.csrf, now, stepup: &stepup, here: &here };
     let details_open = q.share.is_some() || q.err.is_some() || q.msg.is_some();
@@ -1334,8 +1389,11 @@ async fn page_session(
         (Some(m), None) => Some(Ok(m.as_str())),
         _ => None,
     };
+    let forms = crate::questions::forms_for(x, handle(&v), &answered);
+    let waiting = crate::questions::waiting(&snap, handle(&v), &answered, now).len();
     let foot = format!(
-        "{}{}{}",
+        "{}{}{}{}",
+        crate::questions::session_forms(x, &forms, &v.csrf, can, now),
         crate::prompt::card(x, &base, &v.csrf, can),
         views::session_queue(x, &base, &v.csrf, can.is_ok()),
         views::composer(x, &base, &v.csrf, person_id(&v).unwrap_or("you"), can, note)
@@ -1354,7 +1412,7 @@ async fn page_session(
         let at = main.find("</header>").map_or(0, |i| i + "</header>".len());
         main.insert_str(at, &crate::new_session::tier_notice(t));
     }
-    let mut r = Html(shell(Page::Sessions, &v, &app, "", &main)).into_response();
+    let mut r = Html(with_questions(shell(Page::Sessions, &v, &app, "", &main), waiting)).into_response();
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r
 }
@@ -1464,6 +1522,9 @@ async fn session_chat(
     let html = crate::chat::rows_html(&crate::chat::rows(&items, !busy), &w);
     let base = format!("/_/sessions/{}/{}", enc(&node), enc(&id));
     let can = can_say(&app, &v);
+    let now = views::now_ms();
+    let answered = answered_of(&app, &v, now).await;
+    let forms = crate::questions::forms_for(x, handle(&v), &answered);
     no_store(
         axum::Json(serde_json::json!({
             "epoch": epoch,
@@ -1473,6 +1534,8 @@ async fn session_chat(
             "queue": views::session_queue(x, &base, &v.csrf, can.is_ok()),
             "prompt": crate::prompt::card(x, &base, &v.csrf, can),
             "promptId": crate::prompt::of(x).and_then(|p| p["id"].as_str()).unwrap_or_default(),
+            "forms": crate::questions::session_forms(x, &forms, &v.csrf, can, now),
+            "formsKey": crate::questions::forms_key(x, &forms),
             "busy": busy,
         }))
         .into_response(),
@@ -3130,6 +3193,58 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), before, "{:?}", seen.lock().unwrap());
     }
 
+    /// A question an agent asked without stopping is answered on Questions as the person (sc-10503): only the forms
+    /// for them, the version they saw, the answer through form-answer, then listed as answered; someone quicker is
+    /// named; a forged form, an old version or another's question sends nothing.
+    #[tokio::test]
+    async fn a_question_is_answered_on_the_questions_page_as_the_person() {
+        let (app, sam, csrf, seen) = signed_in_person("delegate").await;
+        let page = get_page(&app, "/questions", &sam).await;
+        assert!(
+            page.contains("Ship it now?") && !page.contains("Kim&#x27;s alone") && !page.contains("Kim's alone"),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"action="/_/questions/laptop/s1/q_1""#) && page.contains("make deploy"),
+            "the form and the prompt: {page}"
+        );
+        assert!(page.contains(r#"data-questions aria-label="2 waiting">2<"#), "the sidebar's count: {page}");
+        let before = seen.lock().unwrap().len();
+        for bad in [
+            format!("csrf={csrf}&version=1&q0=0"),
+            "csrf=forged&version=2&q0=0".into(),
+            format!("csrf={csrf}&version=2"),
+            format!("csrf={csrf}&version=1&t0=mine"),
+        ] {
+            let r = post_form(&app, "/_/questions/laptop/s1/q_1", &sam, bad).await;
+            assert!(r.headers()[header::LOCATION].to_str().unwrap().contains("err="), "{:?}", r.headers());
+        }
+        let r = post_form(&app, "/_/questions/laptop/s1/q_kim", &sam, format!("csrf={csrf}&version=1&t0=mine")).await;
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().contains("someone+else"), "{:?}", r.headers());
+        assert_eq!(seen.lock().unwrap().len(), before, "{:?}", seen.lock().unwrap());
+        let r =
+            post_form(&app, "/_/questions/laptop/s1/q_1", &sam, format!("csrf={csrf}&version=2&q0=1&t0=late")).await;
+        assert!(
+            r.headers()[header::LOCATION].to_str().unwrap().contains("Answered+by+kim+from+Kim"),
+            "{:?}",
+            r.headers()
+        );
+        let r = post_form(&app, "/_/questions/laptop/s1/q_1", &sam, format!("csrf={csrf}&version=2&q0=1")).await;
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().contains("msg=Sent"), "{:?}", r.headers());
+        assert!(
+            seen.lock().unwrap().contains(&(r#"form s1@laptop q_1 v2 [{"chosen":[1]}]"#.into(), Some("p_sam".into()))),
+            "{:?}",
+            seen.lock().unwrap()
+        );
+        let page = get_page(&app, "/questions", &sam).await;
+        assert!(
+            page.contains("Answered recently") && !page.contains(r#"action="/_/questions/laptop/s1/q_1""#),
+            "{page}"
+        );
+        let (_, _, body) = get(&app, "/_/sessions/laptop/s1/chat?after=600&epoch=e", Some(&sam)).await;
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["formsKey"], "", "gone from the session's page too");
+    }
+
     /// A session's page reads its conversation and handoffs as the person signed in, shows a refusal as the control
     /// plane words it, and has no page for a session outside their view (sc-8029).
     #[tokio::test]
@@ -3612,7 +3727,9 @@ mod tests {
                         "restartNeeded": ["Claude Code 2.1.338 is installed, and it runs 2.1.337"],
                         "capabilities": {"say": {"pictures": {}, "files": {}}, "prompts": {"answer": {}}},
                         "prompt": {"id": "p1", "kind": "permission", "tool": {"name": "Bash", "kind": "shell", "command": "make deploy"},
-                            "options": [{"n": 1, "label": "Yes"}, {"n": 2, "label": "No, and tell Claude what to do differently"}]}}});
+                            "options": [{"n": 1, "label": "Yes"}, {"n": 2, "label": "No, and tell Claude what to do differently"}]},
+                        "forms": [{"id": "q_1", "version": 2, "plugin": "questions", "askedAt": "2026-12-07T10:00:00Z", "questions": [{"question": "Ship it now?", "kind": "yesNo", "options": [{"label": "Yes"}, {"label": "No"}]}]},
+                            {"id": "q_kim", "version": 1, "to": "kim", "askedAt": "2026-12-07T10:01:00Z", "questions": [{"question": "Kim's alone", "kind": "text"}]}]}});
                     let inv = serde_json::json!({"sessionId": "s2", "node": "billing", "meta": {"tab": "invoices-tab", "status": "idle"}});
                     let laptop = serde_json::json!({"name": "laptop", "online": true});
                     let billing = serde_json::json!({"name": "billing", "online": true});
@@ -3701,6 +3818,19 @@ mod tests {
                     move |h: HeaderMap, axum::Json(b): axum::Json<serde_json::Value>| async move {
                         s7.lock().unwrap().push((format!("answer {} {} {}", b["to"].as_str().unwrap_or_default(), b["prompt"].as_str().unwrap_or_default(), b["answers"]), person(&h)));
                         axum::Json(serde_json::json!({"done": "answered"}))
+                    }
+                }),
+            )
+            .route(
+                "/v1/sessions/form-answer",
+                post({
+                    let s8 = seen.clone();
+                    move |h: HeaderMap, axum::Json(b): axum::Json<serde_json::Value>| async move {
+                        s8.lock().unwrap().push((format!("form {} {} v{} {}", b["to"].as_str().unwrap_or_default(), b["formId"].as_str().unwrap_or_default(), b["version"], b["answers"]), person(&h)));
+                        if b["answers"][0]["text"] == "late" {
+                            return axum::Json(serde_json::json!({"done": "refused", "form": {"taken": false, "reason": "answered", "answeredBy": {"person": "kim", "from": "Kim's phone", "at": "2026-12-07T10:02:00Z"}}}));
+                        }
+                        axum::Json(serde_json::json!({"done": "taken", "form": {"taken": true}}))
                     }
                 }),
             )

@@ -709,17 +709,44 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 .prompt-words summary { list-style: none; }
 .prompt-words summary::-webkit-details-marker { display: none; }
 .prompt-words[open] summary { border-color: var(--color-accent); }
-.prompt-words textarea, .prompt-other input {
+.prompt-words textarea, .prompt-other input, .prompt-other textarea {
   width: 100%; margin-top: var(--space-2xs); padding: var(--space-xs) var(--space-sm); border: 1px solid var(--color-rule-2);
   border-radius: var(--radius-md); background: var(--color-paper); color: var(--color-ink); font: inherit; resize: vertical;
 }
 .prompt-other input { margin-top: 0; }
-.prompt-words textarea:focus, .prompt-other input:focus { outline: none; border-color: var(--color-accent); box-shadow: 0 0 0 3px var(--color-accent-soft); }
+.prompt-other textarea { margin-top: 0; }
+.prompt-words textarea:focus, .prompt-other input:focus, .prompt-other textarea:focus { outline: none; border-color: var(--color-accent); box-shadow: 0 0 0 3px var(--color-accent-soft); }
 .prompt-send { display: flex; justify-content: flex-end; margin-top: var(--space-2xs); }
 .prompt-note { min-height: 0; margin: 0; font-size: var(--text-xs); color: var(--color-ink-2); }
 .prompt-note:empty { display: none; }
 .prompt-note.is-bad { color: var(--color-bad); }
 .prompt-off { margin: 0; }
+
+/* Questions agents ask without stopping (sc-10503): a card of their own tint, as on the phone, since the session
+   carries on while one waits. On a session's page they sit above its prompt; on Questions each is under its session. */
+.chat-forms:empty { display: none; }
+.chat-forms { display: grid; gap: var(--space-xs); margin-bottom: var(--space-xs); max-height: min(50vh, 30rem); overflow-y: auto; overscroll-behavior: contain; }
+.chat-forms .chat-prompt { margin: 0; }
+.q-form { background: color-mix(in oklch, var(--color-warn-soft) 55%, var(--color-surface)); }
+.q-marks { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs); }
+.q-topic { font-size: var(--text-xs); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--color-warn-ink); }
+.q-rec { font-size: var(--text-xs); font-weight: 600; color: var(--color-accent); }
+.prompt-send button:disabled { cursor: not-allowed; opacity: 0.55; }
+.q-list { display: grid; gap: var(--space-lg); }
+.q-item { display: grid; gap: var(--space-2xs); min-width: 0; }
+.q-item .chat-prompt { max-height: none; overflow: visible; margin: 0; }
+.q-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3xs) var(--space-xs); min-width: 0; }
+.q-session { font-weight: 600; text-decoration: none; overflow-wrap: anywhere; min-width: 0; }
+.q-open { margin-left: auto; }
+.q-open svg.i { width: 1rem; height: 1rem; }
+
+/* The Questions item's count in the sidebar. */
+.nav-count {
+  margin-left: auto; min-width: 1.375rem; padding: 0 0.375rem; border-radius: 999px; background: var(--color-warn-soft);
+  color: var(--color-warn-ink); font-size: var(--text-xs); font-weight: 600; line-height: 1.375rem; text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.nav-count[hidden] { display: none; }
 
 /* Pictures with a message (sc-9814, stage 4): the button beside the box, and what will go above it, each removable. */
 .composer-attach {

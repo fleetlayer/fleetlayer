@@ -97,6 +97,16 @@ impl Can<'_> {
     }
 }
 
+/// The card with its own element IDs (`dom`), for a page that shows several (the Questions page, sc-10503): its
+/// heading's and its text boxes' IDs are made from it.
+pub fn card_as(x: &Session, base: &str, csrf: &str, can: Result<(), &str>, dom: &str) -> String {
+    card(x, base, csrf, can)
+        .replace(r#"id="chat-prompt""#, &format!(r#"id="{}""#, esc(dom)))
+        .replace(r#""prompt-head""#, &format!(r#""{}-head""#, esc(dom)))
+        .replace(r#"id="words"#, &format!(r#"id="{}-words"#, esc(dom)))
+        .replace(r#"for="words"#, &format!(r#"for="{}-words"#, esc(dom)))
+}
+
 /// The card, in the chat's foot above the queue: always the `#chat-prompt` element, empty when there's no prompt, so
 /// the chat's live updates can put one in or take it away. `can` is why the person can't answer from here, when they
 /// can't (no person, no delegate token): the card shows what it asks, without its buttons.

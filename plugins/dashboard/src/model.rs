@@ -167,6 +167,9 @@ pub struct SessionMeta {
     pub running: Option<bool>,
     pub human_attached: Option<bool>,
     pub prompt: Option<Value>,
+    /// Questions its agent asked without stopping (`fleetlayer ask`, sc-10149): every plugin's forms, oldest first.
+    /// Read one by one ([`Session::forms`]), so one the dashboard can't read never hides the session.
+    pub forms: Option<Vec<Value>>,
     /// The project its node groups it under (sc-9141), when the node has `projects:`.
     pub project: Option<String>,
     /// The messages waiting in its queue, oldest first (`[{text, at, from?, messageId?}]`), when the harness says.
@@ -225,6 +228,11 @@ impl Session {
 
     pub fn harness(&self) -> &str {
         self.meta.harness.as_deref().or(self.harness_plugin.as_deref()).unwrap_or("agent")
+    }
+
+    /// Its forms that read cleanly, oldest first.
+    pub fn forms(&self) -> Vec<fleetlayer_protocol::forms::Form> {
+        self.meta.forms.iter().flatten().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()
     }
 
     /// What it's blocked on, in a few words.

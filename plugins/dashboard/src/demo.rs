@@ -180,6 +180,19 @@ impl Demo {
     }
 
     /// The handoffs in the demo: one session's work moved to the workers machine.
+    /// An answer given a little while ago, for the Questions page's "Answered recently".
+    pub fn answered(&self, now: i64) -> Vec<crate::questions::Answered> {
+        vec![crate::questions::Answered {
+            key: "reviewer/c310/q_pr9a/1".into(),
+            node: "reviewer".into(),
+            session_id: "c310".into(),
+            session: "pr-review@reviewer".into(),
+            what: "Should the review block on the missing tests for the retry path?".into(),
+            lines: vec!["Yes".into()],
+            at: now - 41 * 60_000,
+        }]
+    }
+
     pub fn handoffs(&self) -> Vec<Value> {
         let now = now_ms();
         vec![json!({"id": "h0000000000000001", "from": "api-refactor@laptop",
@@ -413,6 +426,26 @@ impl Demo {
                     {"n": 1, "label": "The docs site"}, {"n": 2, "label": "The changelog"},
                     {"n": 3, "label": "The newsletter", "description": "Goes out on Thursday"}]}
             ]});
+        }
+        // Questions agents asked without stopping (`fleetlayer ask`, sc-10503): one high priority with a recommended
+        // option, one of two questions under a topic.
+        if let Some(x) = sessions.iter_mut().find(|x| x["sessionId"] == "9be4") {
+            x["meta"]["forms"] = json!([{"id": "q_rn41", "version": 1, "plugin": "questions", "priority": "high",
+                "askedAt": iso(now - 12 * min), "questions": [{"header": "Version", "kind": "one",
+                "question": "The release has a breaking change to the export API. Which version should it ship as?",
+                "recommended": 0, "other": true, "options": [
+                    {"label": "2.0.0", "description": "A major version: the export API changes shape"},
+                    {"label": "1.9.0", "description": "A minor version, with the old export kept for one release"},
+                    {"label": "Hold it", "description": "Ship next week with the migration guide"}]}]}]);
+        }
+        if let Some(x) = sessions.iter_mut().find(|x| x["sessionId"] == "44aa") {
+            x["meta"]["forms"] = json!([{"id": "q_ob7c", "version": 2, "plugin": "questions", "topic": "design",
+                "title": "Two things before the new sign-up screens go to review", "askedAt": iso(now - 26 * min),
+                "questions": [
+                    {"header": "Steps", "kind": "yesNo", "question": "Should the team invite step be skippable?",
+                        "options": [{"label": "Yes"}, {"label": "No"}], "other": true},
+                    {"header": "Copy", "kind": "text", "other": true,
+                        "question": "What should the welcome screen's heading say?"}]}]);
         }
         // Shared with the viewer by a teammate, on a node they can't see.
         let mut shared = session(
@@ -1084,11 +1117,19 @@ mod tests {
                 crate::views::access(&s, &c),
                 crate::capacity::page(&s, &c),
                 crate::usage::page(&s, &c, None),
+                crate::questions::page(
+                    &crate::questions::waiting(&s, None, &[], at),
+                    &d.answered(at),
+                    "tok",
+                    Ok(()),
+                    at,
+                ),
             ]
             .concat()
         };
         let first = render();
         assert!(first.contains("38 min"), "times are relative to the pinned moment");
+        assert!(first.contains("Which version should it ship as?") && first.contains("Answered recently"));
         for _ in 0..3 {
             assert_eq!(render(), first);
         }

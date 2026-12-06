@@ -67,7 +67,7 @@ fn short_or_block(d: &str, one: impl Fn(&str) -> String) -> String {
     if d.trim_end().contains('\n') { detail_block(d) } else { one(d) }
 }
 
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
@@ -121,7 +121,7 @@ fn ago_iso(s: Option<&str>, now: i64) -> String {
     s.and_then(iso_ms).map(|ms| ago(ms, now)).unwrap_or_default()
 }
 
-fn time_tag(ms: i64, now: i64) -> String {
+pub(crate) fn time_tag(ms: i64, now: i64) -> String {
     let iso = jiff::Timestamp::from_millisecond(ms).map(|t| t.to_string()).unwrap_or_default();
     format!(r#"<time datetime="{0}" title="{0}">{1}</time>"#, esc(&iso), esc(&ago(ms, now)))
 }
@@ -971,6 +971,16 @@ fn manager_word(m: &str) -> &str {
     }
 }
 
+/// The questions its agent asked without stopping (sc-10503), as the phone marks them beside its name. Whoever they
+/// are for: the Questions page shows only the viewer's.
+fn questions_tag(x: &Session) -> String {
+    match x.forms().len() {
+        0 => String::new(),
+        1 => r#" <a class="tag is-warn" href="/questions">Has a question</a>"#.into(),
+        n => format!(r#" <a class="tag is-warn" href="/questions">Has {n} questions</a>"#),
+    }
+}
+
 /// One session's line in a list.
 fn session_row(x: &Session, now: i64) -> String {
     format!(
@@ -981,6 +991,7 @@ fn session_row(x: &Session, now: i64) -> String {
         addr(&x.address()),
         esc(x.harness()),
         x.prompt_line().map(|p| format!(r#" <span class="tag is-warn">{}</span>"#, esc(&p))).unwrap_or_default()
+            + &questions_tag(x)
             + &usage_tag(x)
             + if x.meta.restart_needed.as_ref().is_some_and(|r| !r.is_empty()) {
                 r#" <span class="tag">Restart needed</span>"#

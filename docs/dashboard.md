@@ -14,7 +14,7 @@ look around, not the only way in. The same dashboard works with a control plane 
 ## The pages
 
 The pages are down the left (on a phone, behind the Menu button), in three groups: what's happening (Overview,
-Sessions, Approvals, Managers, Events), the fleet (Machines, Capacity, Leases, Usage, Services, Sync, Architecture, Readings) and its
+Sessions, Questions, Approvals, Managers, Events), the fleet (Machines, Capacity, Leases, Usage, Services, Sync, Architecture, Readings) and its
 admin (People, Teams, Rules, Access, Guests).
 
 - **Overview**: what needs you first (an agent waiting at a prompt, a request to approve, an open admin window, an
@@ -69,6 +69,14 @@ admin (People, Teams, Rules, Access, Guests).
   service's clients (the `signin.clients` reading, which needs the `reading.publish` grant on the sign-in plugin) and
   the links (`/v1/links`). Behind a proxy that serves TLS, set `public_scheme: https` in `gateway.yaml` so the links say
   https.
+- **Questions**: everything your agents are waiting on you for, with the number in the sidebar: the questions they
+  asked without stopping (`fleetlayer ask`, [fleetlayer-questions](plugins/questions.md)) and sessions stopped on a
+  harness question or permission prompt. High priority and stopped sessions come first, then the oldest; each shows
+  its session (linked to its page), when it was asked, the question and its options. Answer in place (pick an
+  option, write your own words) or open the session. Only questions for you are listed (one `--to` someone else
+  isn't), and the answer goes as you, checked by the control plane and the asking node like the phone's. Answered
+  ones leave the list; what you answered here in the last day is under Answered recently. A session's page shows its
+  questions above the message box too, and Sessions marks a session that has one.
 - **Sessions**: every running session, grouped by whether it's waiting on you, working, idle or done, with who
   started it and its latest one-line summary, its usage tier and whether it's paused for usage
   ([Pausing](usage.md#pausing-optional-sessions)); filter by node, or by session manager from the Managers page. On machines with `projects:` in their node.yaml,

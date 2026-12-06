@@ -323,3 +323,86 @@ pub(super) fn restart_form(x: &crate::model::Session, base: &str, csrf: &str, ca
         crate::icons::icon("refresh"),
     )
 }
+
+/// `POST /_/questions/<node>/<session>/<form>`: a question an agent asked without stopping, answered on the
+/// Questions page or the session's page (sc-10503), as the person, through the control plane's
+/// `POST /v1/sessions/form-answer`. The control plane checks they may answer the session, the session's node that the
+/// form is theirs, and the form's plugin takes the first answer; what happened comes back in the phone's words. The
+/// page's script asks for JSON (`{ok, words}`); without script, the form posts and comes back to Questions.
+pub(super) async fn form_answer(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id, form_id)): UrlPath<(String, String, String)>,
+    body: axum::body::Bytes,
+) -> Response {
+    let fields: Vec<(String, String)> = form_urlencoded::parse(&body).into_owned().collect();
+    let field = |k: &str| fields.iter().find(|(f, _)| f == k).map(|(_, v)| v.as_str()).unwrap_or_default();
+    let json =
+        headers.get(header::ACCEPT).and_then(|a| a.to_str().ok()).is_some_and(|a| a.contains("application/json"));
+    let done = |ok: bool, words: String| -> Response {
+        if json {
+            let status = if ok { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY };
+            return no_store((status, axum::Json(serde_json::json!({"ok": ok, "words": words}))).into_response());
+        }
+        Redirect::to(&format!("/questions?{}", flash_qs(&headers, if ok { "msg" } else { "err" }, &words)))
+            .into_response()
+    };
+    let v = match viewer(&app, &headers, "/questions").await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !auth_eq(&v.csrf, field("csrf")) {
+        return done(false, "That page had expired: reload it and answer again.".into());
+    }
+    if let Err(why) = can_say(&app, &v) {
+        return done(false, why.to_string());
+    }
+    let snap = app.snapshot(&v).await;
+    let Some(x) = snap.sessions.iter().find(|s| s.node == node && s.session_id == id) else {
+        return done(false, "That session isn't in your view of the fleet any more.".into());
+    };
+    let Some(f) = x.forms().into_iter().find(|f| f.id == form_id) else {
+        return done(false, "That question is gone.".into());
+    };
+    // Shown only to whom it's for; the node refuses anyone else's answer whatever the page says.
+    if !crate::questions::for_person(&f, handle(&v)) {
+        return done(false, "That question is for someone else.".into());
+    }
+    if field("version").parse::<u32>().ok() != Some(f.version) {
+        return done(false, "The question changed. Look again and answer.".into());
+    }
+    let answers = match crate::questions::answers(&f, &fields) {
+        Ok(a) => a,
+        Err(why) => return done(false, why),
+    };
+    let body =
+        serde_json::json!({"to": format!("{id}@{node}"), "formId": f.id, "version": f.version, "answers": answers});
+    let answer = match (&app.source, app.acting_as(&v)) {
+        (Source::Demo(_), _) => Ok(serde_json::json!({"done": "taken", "form": {"taken": true}})),
+        (Source::Control(c), person) => c.post_for("/v1/sessions/form-answer", &body, person).await,
+    };
+    let outcome = match answer {
+        Ok(a) => crate::questions::outcome(&a, handle(&v)),
+        Err(Failed::Missing(_)) => Err("That question is gone.".into()),
+        Err(e) => Err(act_refused(&e)),
+    };
+    tracing::info!(who = %v.label(), %node, session = %id, form = %f.id, taken = outcome.is_ok(), "answered a question from the dashboard");
+    match outcome {
+        Ok(()) => {
+            let what = f.title.clone().or_else(|| f.questions.first().map(|q| q.question.clone())).unwrap_or_default();
+            let a = crate::questions::Answered {
+                key: crate::questions::form_key(&node, &id, &f.id, f.version),
+                node: node.clone(),
+                session_id: id.clone(),
+                session: x.address(),
+                what,
+                lines: crate::questions::answer_lines(&f, &answers),
+                at: views::now_ms(),
+            };
+            app.answered.add(answered_by(&v), a).await;
+            app.cache.forget().await;
+            done(true, "Sent.".into())
+        }
+        Err(why) => done(false, why),
+    }
+}

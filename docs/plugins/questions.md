@@ -2,9 +2,9 @@
 
 Questions an agent asks its person without stopping. The agent runs `fleetlayer ask "Ship it today?"` and carries on
 with whatever doesn't depend on the answer. The question shows on its session in the person's phone app, with a mark
-of its own beside a session that's still working, and in the app's list of every question waiting for them. The
-dashboard doesn't show these questions yet. The person answers from whichever phone they have, and the answer comes
-back to the session as a message:
+of its own beside a session that's still working, and in the app's list of every question waiting for them; the
+[dashboard](../dashboard.md) shows it on the session's page and on its Questions page. The person answers from
+whichever device they have, and the answer comes back to the session as a message:
 
 ```
 Your question q_3 ("The release") was answered by alice from iPhone:
@@ -54,6 +54,12 @@ the node's plugin named `questions`, about a session that node has, named as the
 
 ## Answering
 
+- **On the dashboard.** Questions, under Sessions in the sidebar with the number waiting, lists every question for
+  you, high priority and stopped sessions first, then the oldest: each under its session, with when it was asked,
+  its options (the recommended one chosen to start with) and a box for your own words, sent with Send, never on a
+  click. Sessions stopped on a harness prompt are there too, answered as on the session's page. What you answered on
+  the dashboard in the last day is under Answered recently. The dashboard answers with its delegate token, as you
+  ([The dashboard](../dashboard.md)).
 - **The first answer wins.** Several devices may show the same question; the first answer taken is the answer, and
   every other device is told who answered and from where.
 - **A changed question.** The agent can replace a question it asked (`--replaces q_3`). An answer to the old version

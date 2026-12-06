@@ -37,6 +37,7 @@ mod model;
 mod new_session;
 mod pictures;
 mod prompt;
+mod questions;
 mod services;
 mod share;
 mod sync;
