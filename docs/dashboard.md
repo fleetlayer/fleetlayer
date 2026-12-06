@@ -359,7 +359,7 @@ each signed-in person on the Capacity or Readings page, `/v1/readings` as them, 
 
 | Call | For |
 |---|---|
-| `GET /v1/fleet` | Nodes (linked or not, version, `versionProblem` when it's older than the control plane supports, last seen) and sessions with their summaries, and the handoffs that link them (`handoffFrom`, `handoffTo`). |
+| `GET /v1/fleet` | Nodes (linked or not, version, `versionProblem` when it's older than the control plane supports, last seen) and sessions with their summaries, and the handoffs that link them (`handoffFrom`, `handoffTo`). A session whose node is reconnecting is still listed, with `reconnecting: true` and `lastSeen` (when the node last answered, or linked, in milliseconds): the sessions of a node that isn't linked, for `reconnect_minutes:` in `control.yaml` (5 by default) after it was last seen (after that they're listed unmarked under a node that's offline, as before), and those a node that linked within the last minute hasn't listed again yet. Treat such a session as still there, not gone. |
 | `POST /v1/search` | `{q, limit?, perSession?}`: every node's transcripts searched as the person named in `Fleetlayer-Person` (or a device's, or a scoped read token's), best first, with the nodes that couldn't answer in `missing` ([Transcript search](protocol.md#transcript-search)). |
 | `GET /v1/sessions/timeline` | A page of a session's conversation, read as the person named in `Fleetlayer-Person` (the phone app's timeline, in the [protocol](protocol.md)), for a session's page and its live updates (`after=`). |
 | `GET /v1/sessions/image` | A picture an agent showed in its conversation, a piece at a time, read as the person named in `Fleetlayer-Person`, for a session's page. |

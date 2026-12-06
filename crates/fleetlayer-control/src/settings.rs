@@ -14,6 +14,7 @@
 //! policy_files: [~/fleet/policy.yaml]    # optional, as --policy-file
 //! handoff_days: 30                       # optional: how long handoffs and their notes are kept
 //! event_days: 30                         # optional: how long events are kept (session.status: 7 at most)
+//! reconnect_minutes: 5                   # optional: how long an unlinked node's sessions stay listed (sc-10119)
 //! signin: https://signin.example.com     # optional: the sign-in service's address, told to apps that ask
 //! plane_signer: { node: plane, plugin: plane-signer, id: fp_… }   # optional: the plane's key (docs/plane-identity.md);
 //!                                        # id: first pins the ID of the first card that node gives (a new hosted cell)
@@ -63,6 +64,7 @@ struct File {
     policy_files: Vec<String>,
     handoff_days: Option<u32>,
     event_days: Option<u32>,
+    reconnect_minutes: Option<u32>,
     signin: Option<String>,
     dashboard: Option<String>,
     #[serde(default)]
@@ -166,6 +168,8 @@ pub struct Settings {
     /// How long handoffs and their notes are kept, in days (30 when absent).
     pub handoff_days: Option<u32>,
     pub event_days: Option<u32>,
+    /// How long an unlinked node's sessions stay listed as reconnecting, in minutes (5 when absent; `reconnecting`).
+    pub reconnect_minutes: Option<u32>,
     /// The sign-in service's address (its OpenID Connect issuer), which `/.well-known/fleetlayer` tells apps.
     pub signin: Option<String>,
     /// The dashboard's address, which `/.well-known/fleetlayer` tells nodes so their shared browsers refuse it.
@@ -308,6 +312,7 @@ impl Settings {
             policy_files: policy,
             handoff_days: f.handoff_days,
             event_days: f.event_days,
+            reconnect_minutes: f.reconnect_minutes,
             signin,
             dashboard,
             other_names: f
@@ -624,6 +629,9 @@ mod tests {
         assert!(s.dashboard_address().is_err(), "checked as dashboard: is");
         assert!(Settings::parse("dashboard: https://a.example\ndashboard_file: /f\n").is_err(), "one or the other");
         assert!(Settings::parse("view_token_at_start: { name: \"a b\", token_hash_file: /f }\n").is_err());
-        assert_eq!(Settings::parse("dashboard: https://a.example\n").unwrap().dashboard_address().unwrap().as_deref(), Some("https://a.example"));
+        assert_eq!(
+            Settings::parse("dashboard: https://a.example\n").unwrap().dashboard_address().unwrap().as_deref(),
+            Some("https://a.example")
+        );
     }
 }

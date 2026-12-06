@@ -97,6 +97,8 @@ pub struct Links {
     /// The tokens (hashes) each live link counts as, by connection number: the one it linked with, and the newest
     /// token a rotation sent over it (`node_tokens::send`). The link stays open while either is the node's.
     link_tokens: std::sync::Mutex<HashMap<u64, Vec<String>>>,
+    /// When each node last linked, and the sessions its lists left out since while it catches up (`reconnecting`).
+    pub held: crate::reconnecting::Held,
 }
 
 /// Resolves once `closing` turns true (without holding its value across an await, which isn't `Send`).
@@ -272,6 +274,7 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
     if !token_still_valid(&app.db, &tenant, &name, &token_hash).await.unwrap_or(false) {
         kicked.notify_one();
     }
+    app.links.held.linked(&tenant, &name);
     app.links.fleet_touched();
     tracing::info!(node = %name, tenant = %tenant, "node linked");
     crate::plane::linked(&tenant, &name);
@@ -392,6 +395,8 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
     }
     drop(nodes);
     app.links.fleet_touched();
+    // Its sessions stay listed as reconnecting for a while: a client waiting on a change hears when they go.
+    crate::reconnecting::touch_at(&app, db::now_ms() + crate::reconnecting::grace());
     tracing::info!(node = %name, "node unlinked");
 }
 
@@ -1290,8 +1295,9 @@ impl Handler for FromNode {
                         rows: t.rows,
                         caller,
                     };
-                    if let Err(e) =
-                        server.request_within::<_, Value>(l::method::TERMINAL_SERVE, &serve, Duration::from_secs(20)).await
+                    if let Err(e) = server
+                        .request_within::<_, Value>(l::method::TERMINAL_SERVE, &serve, Duration::from_secs(20))
+                        .await
                     {
                         app.streams.forget(&id).await;
                         crate::streams::finish(app, &id, 0, 0, &format!("refused: {}", e.message)).await;
@@ -1525,6 +1531,7 @@ impl Handler for FromNode {
                     let old = db::node_sessions(db, tenant, node).await.unwrap_or_default();
                     let r = db::replace_sessions(db, tenant, node, &s.sessions).await;
                     if r.is_ok() {
+                        self.app.links.held.listed(&self.app, tenant, node, &old, &s.sessions);
                         crate::status::observe(&self.app, tenant, node, &old, &s.sessions, true);
                         self.app.links.fleet_touched();
                     }

@@ -176,7 +176,9 @@ pub async fn delegated_person(app: &App, headers: &HeaderMap) -> Result<Option<S
 pub(crate) async fn viewing_person(app: &App, headers: &HeaderMap) -> Result<String, (StatusCode, String)> {
     match headers.get(PERSON_HEADER).and_then(|v| v.to_str().ok()).filter(|p| !p.is_empty()) {
         Some(id) => person_name(app, id).await,
-        None => Err((StatusCode::FORBIDDEN, "a view token reads as a person: send their ID in Fleetlayer-Person".into())),
+        None => {
+            Err((StatusCode::FORBIDDEN, "a view token reads as a person: send their ID in Fleetlayer-Person".into()))
+        }
     }
 }
 
@@ -446,8 +448,11 @@ pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Res
     } else {
         Default::default()
     };
-    let nodes: Vec<Value> = db::nodes(&app.db, tenant)
-        .await?
+    let rows = db::nodes(&app.db, tenant).await?;
+    // When each node last answered, for its sessions while it reconnects.
+    let seen: std::collections::HashMap<String, i64> =
+        rows.iter().filter_map(|n| Some((n.name.clone(), n.last_seen_at?))).collect();
+    let nodes: Vec<Value> = rows
         .into_iter()
         .map(|n| {
             let linked = online.contains(&n.name);
@@ -472,6 +477,7 @@ pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Res
             s
         })
         .collect();
+    crate::reconnecting::mark(app, tenant, &online, &seen, &mut sessions);
     crate::handoffs::link_sessions(&mut sessions, &crate::handoffs::recent(&app.db, tenant, 1000).await?);
     crate::parents::link_sessions(&mut sessions, &crate::parents::all(app, tenant).await?);
     crate::pausing::mark_sessions(app, tenant, &mut sessions).await?;

@@ -13,10 +13,10 @@ mod approvals;
 mod approvers;
 mod audit;
 mod authz;
-mod browser_view;
-mod db;
 mod browser_keys;
 mod browser_login;
+mod browser_view;
+mod db;
 mod devices;
 mod directory;
 mod endpoint_config;
@@ -53,6 +53,7 @@ mod provision;
 mod push;
 mod readers;
 mod readings;
+mod reconnecting;
 mod revocation;
 mod room;
 mod route;
@@ -1035,6 +1036,7 @@ async fn main() -> anyhow::Result<()> {
     api::dashboard_is(settings.dashboard_address()?);
     api::other_names_are(settings.other_names.clone());
     pausing::configure(settings.pausing.clone());
+    reconnecting::configure(settings.reconnect_minutes);
     plane::configure(settings.plane_signer.clone());
     push::configure(settings.push_relays.clone());
     summaries::seal(settings.sealed_summaries);
@@ -1135,6 +1137,8 @@ async fn main() -> anyhow::Result<()> {
             }
             tokio::spawn(audit::run(app.clone(), audit_anchor_dir));
             tokio::spawn(starts::run(app.clone()));
+            // Every node's sessions are listed as reconnecting until it links: a client waiting hears when they go.
+            reconnecting::touch_at(&app, db::now_ms() + reconnecting::grace());
             tokio::spawn(link::sync_approved(app.clone()));
             tokio::spawn(windows::run(app.clone()));
             tokio::spawn(instructions::run(app.clone()));

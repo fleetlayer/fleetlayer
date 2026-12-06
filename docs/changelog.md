@@ -57,6 +57,13 @@ Most releases need only the installer or a node's own update. These need more, o
   request that waited for the link sent it once the link came back, even to a plane restarted with `sealed_names`
   on meanwhile. Now the node refuses to send such a request ("try again"), and the second try names the session by
   its ID.
+- **Sessions don't vanish while their node reconnects** (sc-10119). A restarted node's first lists hold only what its
+  session managers have reported so far, and each list replaced the last, so `/v1/fleet` briefly left out sessions that
+  were still running, and a phone's chat said "This session is gone" mid-typing. The sessions of a node that isn't
+  linked (the control plane's own restart included) are now listed with `reconnecting: true` and `lastSeen` for
+  `reconnect_minutes` (in `control.yaml`, 5 by default; after that they're listed unmarked under an offline node, as
+  before), and those a node leaves out within a minute of linking stay listed the same way until it lists them again.
+  [Dashboard](dashboard.md)
 - **A late "yes" about a browser key no longer undoes a "no".** The dashboard's answer cache took whichever answer
   arrived last, so an older check's "yes" landing after a newer "no" let a browser that was signing in just then see
   pages for up to a minute after its key stopped working. Answers are now numbered by when they were asked, and an
