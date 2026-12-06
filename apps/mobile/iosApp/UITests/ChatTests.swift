@@ -418,4 +418,46 @@ final class ChatTests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Done'")).firstMatch.tap()
         XCTAssertTrue(element(app, containing: "Send a secret").waitForNonExistence(timeout: 5), "the sheet closes")
     }
+
+    /// 16. The first tap into the message box puts the cursor there, so what's typed next goes in, and so does a tap after
+    /// the keyboard was hidden (sc-10513: the keyboard came up with no cursor, and typing did nothing).
+    func test16TheFirstTapTypes() {
+        for round in 0..<4 {
+            let app = launch()
+            spot(app).tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "round \(round): the keyboard")
+            shot("16-round\(round)-tapped")
+            app.typeText("first\(round)")
+            XCTAssertTrue(typed(app).contains("first\(round)"), "round \(round): typed after the first tap, not \"\(typed(app))\"")
+            // A tap on a blank spot of the conversation hides the keyboard; the next tap types again.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+            sleep(1)
+            spot(app).tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "round \(round): the keyboard again")
+            app.typeText(" again")
+            XCTAssertTrue(typed(app).contains("first\(round) again"), "round \(round): typed after the second tap, not \"\(typed(app))\"")
+            app.terminate()
+        }
+    }
+
+    /// 17. A question at the bottom of the chat folds to one line, the chat goes on, and it opens again (sc-10514).
+    func test17FoldsAQuestionToAnswerLater() {
+        let app = launch("docs-1@server")
+        XCTAssertTrue(element(app, containing: "Before I publish the install guide").waitForExistence(timeout: 10), "the question's card")
+        let fold = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Fold the question'")).firstMatch
+        XCTAssertTrue(fold.waitForExistence(timeout: 5), "the fold button")
+        fold.tap()
+        XCTAssertTrue(element(app, containing: "Everything on a Mac").waitForNonExistence(timeout: 5), "its options folded away")
+        XCTAssertTrue(element(app, containing: "Before I publish the install guide").exists, "its one line stays")
+        spot(app).tap()
+        app.typeText("Meanwhile")
+        sleep(1)
+        shot("17-folded")
+        XCTAssertTrue(typed(app).contains("Meanwhile"), "the message box types while it's folded")
+        let show = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Show the question'")).firstMatch
+        XCTAssertTrue(show.exists, "the button that opens it")
+        show.tap()
+        XCTAssertTrue(element(app, containing: "Everything on a Mac").waitForExistence(timeout: 5), "its options back")
+        shot("17-open")
+    }
 }

@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -61,6 +62,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -74,6 +76,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -567,6 +571,8 @@ private fun PromptView(session: Session, prompt: BlockedPrompt, chats: Chats) {
     val scope = rememberCoroutineScope()
     val terminal = "Answer this one in its terminal."
     val can = session.canAnswerAll(prompt)
+    // Folded to one line, to go on chatting and answer later (sc-10514).
+    var folded by rememberSaveable(prompt.id) { mutableStateOf(false) }
     fun send(answers: List<PromptAnswer>, then: String? = null) {
         sending = true
         scope.launch {
@@ -579,6 +585,15 @@ private fun PromptView(session: Session, prompt: BlockedPrompt, chats: Chats) {
         Modifier.fillMaxWidth().background(colours.red.copy(alpha = 0.08f), RoundedCornerShape(14.dp)).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        if (prompt.kind != BlockedPrompt.Kind.OTHER) {
+            val summary = when (prompt.kind) {
+                BlockedPrompt.Kind.QUESTION -> form.questions.firstOrNull()?.question ?: "Question"
+                BlockedPrompt.Kind.PLAN -> "Plan to approve"
+                else -> prompt.tool?.let { it.description ?: it.command ?: it.name } ?: "Tool call"
+            }
+            FoldRow(folded, summary, colours.red, toggle = { folded = !folded })
+            if (folded) return@Column
+        }
         when (prompt.kind) {
             BlockedPrompt.Kind.QUESTION -> {
                 val several = form.questions.size > 1
@@ -642,11 +657,19 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
     val queued = chats.queuedForm(session, form)
     val later = chats.formProblem(session, form)
     val open = !sending && !queued && (!sent || later != null)
+    var folded by rememberSaveable(form.id) { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().background(colours.orange.copy(alpha = 0.1f), RoundedCornerShape(14.dp)).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        form.topic?.let { Txt(it.uppercase(), Type.caption.weight(FontWeight.SemiBold), colours.orange) }
+        val summary = form.title ?: form.questions.firstOrNull()?.question ?: form.topic ?: "Question"
+        FoldRow(folded, summary, colours.orange, toggle = { folded = !folded }) {
+            form.topic?.let { Txt(it.uppercase(), Type.caption.weight(FontWeight.SemiBold), colours.orange, Modifier.weight(1f)) } ?: Spacer(Modifier.weight(1f))
+        }
+        if (folded) {
+            if (queued) Txt("Waiting to send", Type.caption, colours.secondary)
+            return@Column
+        }
         form.title?.let { Txt(it, Type.headline) }
         val several = form.questions.size > 1
         form.questions.forEachIndexed { q, question ->
@@ -818,5 +841,37 @@ internal fun offline(node: Node, now: Instant): String {
         gone < 1.hours -> "${node.name} has been offline for ${gone.inWholeMinutes} min"
         gone < 1.days -> "${node.name} has been offline for ${gone.inWholeHours} h"
         else -> "${node.name} has been offline for ${gone.inWholeDays} d"
+    }
+}
+
+/**
+ * The top of a question card (sc-10514): unfolded, `lead` and the fold button; folded, the one line it asks, which
+ * opens it again on a tap, so the person can go on chatting and answer later.
+ */
+@Composable
+private fun FoldRow(
+    folded: Boolean,
+    summary: String,
+    tint: Color,
+    toggle: () -> Unit,
+    lead: @Composable RowScope.() -> Unit = { Spacer(Modifier.weight(1f)) },
+) {
+    val tap = toggle
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .then(if (folded) Modifier.clickable(remember { MutableInteractionSource() }, indication = null, onClick = tap) else Modifier),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (folded) Txt(summary, Type.subheadline.weight(FontWeight.SemiBold), colours.label, Modifier.weight(1f), maxLines = 1) else lead()
+        Box(
+            Modifier
+                .size(28.dp)
+                .clickable(remember { MutableInteractionSource() }, indication = null, onClick = tap)
+                .semantics { contentDescription = if (folded) "Show the question" else "Fold the question" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Symbol(if (folded) Symbols.chevronDown else Symbols.chevronUp, tint, 13.dp)
+        }
     }
 }

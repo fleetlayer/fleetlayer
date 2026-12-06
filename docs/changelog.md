@@ -50,6 +50,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A question at the bottom of a chat folds away to answer later** (sc-10514). The chevron at the top of a question's
+  card, or of a blocked session's prompt, folds it to one line saying what it asks; the chat and the message box carry
+  on, and a tap on the line opens it again.
 - **The phone no longer flashes "offline" while a machine relinks** (sc-10532). A deploy of the control plane unlinks
   every node for a few seconds; the chat said "<machine> is offline" each time. A node counts as offline only once it's
   been away a while (30 seconds after its link ended, and at least 10 seconds after the phone first saw it unlinked); before that
