@@ -606,6 +606,25 @@ mod tests {
         assert!(kept.is_empty() && left.len() == 5);
     }
 
+    /// Through `same_owner` itself: off, every anchored node reads; on, with this node's own owner unknown (here no
+    /// sign-in service to ask), none does, so it seals to itself alone.
+    #[tokio::test]
+    async fn with_its_own_owner_unknown_a_node_seals_to_itself_alone() {
+        crate::test_watchdog::watch();
+        let dir = tempfile::tempdir().unwrap();
+        let mut node = crate::Node::for_test(dir.path());
+        let now = jiff::Timestamp::now().as_second();
+        let pins = json!({"desk": {"x25519": "age1x", "pq": "age1pq1y", "pq_seen": now,
+            "anchored": {"checked": now, "binding_at": now, "issuer": "https://sign-in.test", "key": "k"}}});
+        let path = crate::sync::state_dir(&node).join("known-keys.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, pins.to_string()).unwrap();
+        let names = |v: Pins| v.into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        assert_eq!(names(same_owner(&node).await), ["desk"], "off: every anchored node");
+        std::sync::Arc::get_mut(&mut node).unwrap().same_owner = true;
+        assert!(same_owner(&node).await.is_empty(), "on, with this node's owner unknown: none");
+    }
+
     fn rec() -> SummaryRecord {
         let t: jiff::Timestamp = "2026-12-05T10:00:00Z".parse().unwrap();
         SummaryRecord {
