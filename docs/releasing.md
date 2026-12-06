@@ -109,7 +109,8 @@ release:
 
 The release is made as a draft and published only when all of it is up, so a published `main-` prerelease is always
 complete; drafts are builds in progress. Builds run one at a time, and a newer commit waiting replaces an older one,
-so on a busy day some commits get no build. The newest build is the published `main-` prerelease with the highest
+so on a busy day some commits get no build. A commit whose workflow files differ from main's by the time its CI
+passes gets none either (GitHub won't let the workflow's own token tag it); the next commit does. The newest build is the published `main-` prerelease with the highest
 `build.json` height (`GET /repos/fleetlayer/fleetlayer/releases`). `main-prune.yml` deletes builds older than 14 days,
 always keeping the newest 50. `scripts/release/verify main-<sha12>` checks one the way it checks a release. A
 consumer ordering builds by height should check it too: GitHub's compare from a build it trusts to the new one
