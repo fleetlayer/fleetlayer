@@ -169,7 +169,9 @@ assumes: its cookies are Secure). It may then listen on any address, and adds:
 
 Every action is answered with a demo notice and changes nothing, the search answers from made-up hits, and nothing
 calls out. The image is `ghcr.io/fleetlayer/fleetlayer-demo` (`deploy/Dockerfile.demo`), built by the Demo workflow
-on every push to main that touches the dashboard. It runs as uid 65532 on a read-only root filesystem, listening on
+on every push to main that touches the dashboard, tagged with its commit and, once it has passed its checks and been
+signed, `:main` (labelled with the commit as `org.opencontainers.image.revision`). A deployment that follows `:main`
+runs the newest green build. It runs as uid 65532 on a read-only root filesystem, listening on
 7690, with `/healthz` for probes. An uptime check that loads `/machines` and looks for `workers` and "This is a demo"
 proves the right mode is running.
 

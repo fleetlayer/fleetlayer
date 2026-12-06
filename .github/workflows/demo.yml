@@ -1,8 +1,9 @@
 name: Demo
 
 # The public demo's image (demo.fleetlayer.ai, deploy/Dockerfile.demo): built on every push to main that touches the
-# dashboard or what it's built from, and pushed to ghcr.io/fleetlayer/fleetlayer-demo as :<commit> and :main. The
-# digest is in the run's summary; the cluster pins it by digest (docs/demo.md says how it's deployed). It's signed with
+# dashboard or what it's built from, and pushed to ghcr.io/fleetlayer/fleetlayer-demo as :<commit>, then :main once it
+# has passed the smoke test, the scan and signing (the deployed demo follows :main by itself). The
+# digest is in the run's summary; the cluster pins it by digest (docs/dashboard.md). It's signed with
 # cosign (keyless: the certificate names this workflow on main) and carries a build provenance attestation, so a
 # cluster that runs only signed images takes it.
 on:
@@ -51,9 +52,10 @@ jobs:
           build-args: FLEETLAYER_COMMIT=${{ github.sha }}
           push: true
           provenance: false
-          tags: |
-            ghcr.io/fleetlayer/fleetlayer-demo:${{ github.sha }}
-            ghcr.io/fleetlayer/fleetlayer-demo:main
+          # :main is added at the end, once the image has passed its checks: the demo's deployer takes :main as the
+          # newest green build. The revision label names the commit in its deploy commits.
+          tags: ghcr.io/fleetlayer/fleetlayer-demo:${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=demo
           cache-to: type=gha,scope=demo,mode=max
       # The image answers as the public demo before anyone deploys it: the banner and the made-up fleet.
@@ -91,6 +93,10 @@ jobs:
           subject-name: ghcr.io/fleetlayer/fleetlayer-demo
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+      - name: Tag as main
+        env:
+          IMAGE: ghcr.io/fleetlayer/fleetlayer-demo@${{ steps.build.outputs.digest }}
+        run: docker buildx imagetools create --tag ghcr.io/fleetlayer/fleetlayer-demo:main "$IMAGE"
       - name: Summary
         run: echo "ghcr.io/fleetlayer/fleetlayer-demo@${STEPS_BUILD_OUTPUTS_DIGEST}" >> "$GITHUB_STEP_SUMMARY"
         env:
