@@ -48,15 +48,18 @@ esac
 if command -v cosign >/dev/null 2>&1; then
   if [ -n "$main" ]; then
     signed=yes identity="https://github.com/$repo/.github/workflows/main-build.yml@refs/heads/main"
+    trigger=workflow_run ref=refs/heads/main
   else
     signed=$(echo "${version#v}" | awk -F'[.-]' '{ print ($1 * 1000000 + $2 * 1000 + $3 > 4027) ? "yes" : "" }')
     identity="https://github.com/$repo/.github/workflows/release.yml@refs/tags/$version"
+    trigger=push ref=refs/tags/$version
   fi
   if [ -n "$signed" ]; then
     curl -fsSL -o "$tmp/SHA256SUMS.sigstore.json" "$base/SHA256SUMS.sigstore.json" ||
       { echo "fleetlayer: couldn't download $version's signature, SHA256SUMS.sigstore.json" >&2; exit 1; }
     cosign verify-blob --bundle "$tmp/SHA256SUMS.sigstore.json" "$tmp/SHA256SUMS" \
-      --certificate-identity "$identity" \
+      --certificate-identity "$identity" --certificate-github-workflow-repository "$repo" \
+      --certificate-github-workflow-trigger "$trigger" --certificate-github-workflow-ref "$ref" \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null 2>"$tmp/cosign.err" ||
       { cat "$tmp/cosign.err" >&2; echo "fleetlayer: $version's SHA256SUMS doesn't carry $repo's workflow signature (cosign's answer above)" >&2; exit 1; }
     echo "Signature checked: built by $repo's ${identity##*/workflows/} for $version."

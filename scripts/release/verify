@@ -12,10 +12,10 @@ set -euo pipefail
 tag=${1:?usage: scripts/release/verify <tag> [<owner/repo>]}
 repo=${2:-fleetlayer/fleetlayer}
 if [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-  workflow=release.yml ref=refs/tags/$tag
+  workflow=release.yml ref=refs/tags/$tag trigger=push
   images_ref="(tags/${tag//./\\.}|heads/main)"
 elif [[ $tag =~ ^main-[0-9a-f]{12}$ ]]; then
-  workflow=main-build.yml ref=refs/heads/main images_ref="heads/main"
+  workflow=main-build.yml ref=refs/heads/main trigger=workflow_run images_ref="heads/main"
 else
   echo "verify: not a release tag or a main build's tag: $tag" >&2
   exit 2
@@ -29,7 +29,9 @@ cd "$tmp"
 
 [ -f SHA256SUMS.sigstore.json ] || { echo "verify: $tag has no SHA256SUMS.sigstore.json (released before signing began?)" >&2; exit 1; }
 cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS --certificate-oidc-issuer "$iss" \
-  --certificate-identity "https://github.com/$repo/.github/workflows/$workflow@$ref" >/dev/null 2>&1 ||
+  --certificate-identity "https://github.com/$repo/.github/workflows/$workflow@$ref" \
+  --certificate-github-workflow-repository "$repo" --certificate-github-workflow-trigger "$trigger" \
+  --certificate-github-workflow-ref "$ref" >/dev/null 2>&1 ||
   { echo "verify: SHA256SUMS isn't signed by $repo's $workflow for $tag" >&2; exit 1; }
 echo "ok  SHA256SUMS signed by $workflow@$ref"
 if command -v sha256sum >/dev/null; then sha256sum --check --strict --quiet SHA256SUMS; else shasum -a 256 --check --quiet SHA256SUMS; fi

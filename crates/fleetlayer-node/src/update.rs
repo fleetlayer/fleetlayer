@@ -220,6 +220,18 @@ fn signer(tag: &str) -> String {
     }
 }
 
+/// What else the certificate must say about the run that signed (sc-10227): the repository, the event that started it
+/// and the ref it ran on, as cosign's `--certificate-github-workflow-*` flags check them.
+fn signer_run(tag: &str) -> [(&'static str, String); 3] {
+    let (trigger, git_ref) =
+        if is_main_tag(tag) { ("workflow_run", "refs/heads/main".to_string()) } else { ("push", format!("refs/tags/{tag}")) };
+    [
+        ("--certificate-github-workflow-repository", REPO.to_string()),
+        ("--certificate-github-workflow-trigger", trigger.to_string()),
+        ("--certificate-github-workflow-ref", git_ref),
+    ]
+}
+
 /// `main-<12 hex>`.
 fn is_main_tag(tag: &str) -> bool {
     tag.strip_prefix("main-")
@@ -295,17 +307,19 @@ async fn verify_signature(cosign: &Path, dir: &Path, tag: &str, sums: &str, bund
     let (sums_path, bundle_path) = (dir.join("SHA256SUMS"), dir.join(BUNDLE));
     std::fs::write(&sums_path, sums)?;
     std::fs::write(&bundle_path, bundle)?;
-    let run = tokio::process::Command::new(cosign)
+    let mut command = tokio::process::Command::new(cosign);
+    command
         .arg("verify-blob")
         .arg("--bundle")
         .arg(&bundle_path)
         .arg("--certificate-identity")
         .arg(signer(tag))
         .arg("--certificate-oidc-issuer")
-        .arg(OIDC_ISSUER)
-        .arg(&sums_path)
-        .kill_on_drop(true)
-        .output();
+        .arg(OIDC_ISSUER);
+    for (flag, value) in signer_run(tag) {
+        command.arg(flag).arg(value);
+    }
+    let run = command.arg(&sums_path).kill_on_drop(true).output();
     let out = tokio::time::timeout(Duration::from_secs(120), run)
         .await
         .map_err(|_| anyhow::anyhow!("cosign took over two minutes"))??;
@@ -558,6 +572,25 @@ async fn at_or_before(client: &reqwest::Client, build: &str, plane: &str) -> any
     Ok(matches!(v["status"].as_str(), Some("ahead" | "identical")))
 }
 
+/// Whether `b`'s height is what main says: as many commits after `own`'s as GitHub counts from `own.commit` to
+/// `b.commit` (sc-10227). A build.json with a made-up height, signed or not, would otherwise rank above every real build
+/// and stop a node updating for good.
+async fn height_holds(client: &reqwest::Client, own: &Build, b: &Build) -> anyhow::Result<bool> {
+    let v: serde_json::Value = client
+        .get(format!("https://api.github.com/repos/{REPO}/compare/{}...{}", own.commit, b.commit))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(height_matches(&v, own, b))
+}
+
+fn height_matches(compare: &serde_json::Value, own: &Build, b: &Build) -> bool {
+    compare["status"].as_str() == Some("ahead")
+        && compare["ahead_by"].as_u64().is_some_and(|n| Some(n) == b.height.checked_sub(own.height))
+}
+
 /// A commit as a plane names it: 12 to 40 lower-case hex.
 pub fn commit_ok(c: &str) -> bool {
     (12..=40).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -620,6 +653,16 @@ async fn check_main(
             }
             compared += 1;
             if !at_or_before(client, &b.commit, p).await? {
+                continue;
+            }
+        }
+        if let Some(o) = own.as_ref().filter(|o| commit_ok(&o.commit)) {
+            if compared == COMPARE_BUILDS {
+                break;
+            }
+            compared += 1;
+            if !height_holds(client, o, &b).await? {
+                tracing::warn!("skipping {}: its height ({}) isn't main's count from this node's build", b.tag, b.height);
                 continue;
             }
         }
@@ -1101,9 +1144,35 @@ mod tests {
         let after = |flag: &str| args[args.iter().position(|a| *a == flag).unwrap() + 1];
         assert_eq!(after("--certificate-identity"), signer("v0.5.0"));
         assert_eq!(after("--certificate-oidc-issuer"), OIDC_ISSUER);
+        assert_eq!(after("--certificate-github-workflow-repository"), REPO);
+        assert_eq!(after("--certificate-github-workflow-trigger"), "push");
+        assert_eq!(after("--certificate-github-workflow-ref"), "refs/tags/v0.5.0");
         assert_eq!(after("--bundle"), dir.path().join(BUNDLE).to_str().unwrap());
         assert_eq!(*args.last().unwrap(), dir.path().join("SHA256SUMS").to_str().unwrap());
         assert_eq!(std::fs::read_to_string(dir.path().join("SHA256SUMS")).unwrap(), "abc  x.tar.gz\n");
+    }
+
+    #[test]
+    fn a_main_build_is_pinned_to_its_trigger_and_ref() {
+        let run = signer_run("main-0123456789ab");
+        assert_eq!(run[1].1, "workflow_run");
+        assert_eq!(run[2].1, "refs/heads/main");
+    }
+
+    #[test]
+    fn a_height_must_match_mains_count_of_commits() {
+        let b = |h: u64| Build {
+            tag: format!("main-{h:012x}"),
+            commit: format!("{h:040x}"),
+            version: "0.4.29-1-gabc".into(),
+            height: h,
+            migrations: None,
+        };
+        let cmp = |status: &str, n: u64| serde_json::json!({"status": status, "ahead_by": n});
+        assert!(height_matches(&cmp("ahead", 5), &b(100), &b(105)));
+        assert!(!height_matches(&cmp("ahead", 5), &b(100), &b(1_000_000)), "a made-up height");
+        assert!(!height_matches(&cmp("diverged", 5), &b(100), &b(105)), "not after this node's build");
+        assert!(!height_matches(&cmp("ahead", 5), &b(100), &b(50)), "lower than this node's");
     }
 
     #[tokio::test]

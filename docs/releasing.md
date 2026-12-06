@@ -104,18 +104,21 @@ release:
 | --- | --- |
 | `fleetlayer-main-<sha12>-<target>.tar.gz` | Linux (x86-64, ARM) and macOS (Apple silicon, Intel), the binaries and skills a release has |
 | `build.json` | `{tag, commit, version, height, migrations, builtAt}`: `height` is the number of commits on main (order builds by it, and never go to a lower one); `version` is describe-style (`0.4.30-12-gabc123def456`); `migrations` is the control plane's newest migration (an older control plane refuses a database migrated past it, so don't roll back over a higher one) |
-| `SHA256SUMS`, `SHA256SUMS.sigstore.json` | every tarball's and build.json's checksum, signed by `main-build.yml@refs/heads/main` |
+| `SHA256SUMS`, `SHA256SUMS.sigstore.json` | every tarball's and build.json's checksum, signed by `main-build.yml@refs/heads/main` (trigger `workflow_run`, repository `fleetlayer/fleetlayer`; pin all three). Only the job that signs, which runs no code from the commit built, can mint the certificate |
 | `IMAGES`, `IMAGES.sigstore.json` | the five ghcr images tagged `main-<sha12>`, by digest, signed by `images.yml@refs/heads/main`; ghcr's `:main` tag moves to the newest (pin the digests, never `:main`) |
 
 The release is made as a draft and published only when all of it is up, so a published `main-` prerelease is always
 complete; drafts are builds in progress. Builds run one at a time, and a newer commit waiting replaces an older one,
 so on a busy day some commits get no build. The newest build is the published `main-` prerelease with the highest
 `build.json` height (`GET /repos/fleetlayer/fleetlayer/releases`). `main-prune.yml` deletes builds older than 14 days,
-always keeping the newest 50. `scripts/release/verify main-<sha12>` checks one the way it checks a release.
+always keeping the newest 50. `scripts/release/verify main-<sha12>` checks one the way it checks a release. A
+consumer ordering builds by height should check it too: GitHub's compare from a build it trusts to the new one
+(`ahead_by`) must equal the difference in height, so a made-up height can't rank above every real build.
 
 Nodes follow it with `update: {channel: main}` ([node services](guides/node-services.md)), always checking the
 signature: the highest build at least `min_age_minutes` old (30), never past their control plane's commit (the plane
-names it when a node links, and GitHub's compare says which builds come before it), on trial until they link again,
+names it when a node links, and GitHub's compare says which builds come before it), skipping a build whose height
+isn't GitHub's count of commits from the node's own build to it, on trial until they link again,
 rolled back if they don't. A control plane follows main by whatever deploys it, taking the same builds. To install a
 main build in the first place, `FLEETLAYER_VERSION=main-<sha12>` with the installer: with cosign installed it checks
 the main build workflow's signature, and it keeps the build's `build.json` so the node knows where on main it is.
@@ -158,7 +161,9 @@ Or check one piece by hand:
 # The checksums, then the tarball against them
 cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --certificate-identity https://github.com/fleetlayer/fleetlayer/.github/workflows/release.yml@refs/tags/v0.4.28 \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-repository fleetlayer/fleetlayer --certificate-github-workflow-trigger push \
+  --certificate-github-workflow-ref refs/tags/v0.4.28
 sha256sum --check --ignore-missing SHA256SUMS
 
 # A tarball's build attestation: the workflow and commit that built it
