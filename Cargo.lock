@@ -2123,6 +2123,7 @@ dependencies = [
  "sha2 0.11.2",
  "similar",
  "sqlx",
+ "stacker",
  "subtle",
  "tempfile",
  "tokio",

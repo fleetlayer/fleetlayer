@@ -45,6 +45,13 @@ pub const DEFAULT_OWNER_PATHS: &[&str] = &["inbox", "mail", "quietdeck"];
 /// tool there (a browser, writable folders) is left out too: it takes a rule with `confirm_sensitive: true` (sc-9039).
 pub const TENANT_SHARED_VERBS: &[&str] = &["read", "use_tool", "message"];
 
+/// Cedar refuses to decide ("recursion limit reached") when little of the thread's stack is left, so a decision made
+/// deep in a call (an access check inside an event's delivery inside a request) failed for want of stack, not of a rule.
+/// Evaluating a policy takes several hundred KiB: it gets a fresh 2 MiB segment whenever less than 1 MiB is left.
+fn with_stack<T>(f: impl FnOnce() -> T) -> T {
+    stacker::maybe_grow(1024 * 1024, 2 * 1024 * 1024, f)
+}
+
 /// What a subject may do.
 pub const VERBS: &[&str] = &[
     "message",
@@ -1829,7 +1836,7 @@ impl Compiled {
         ])?;
         let request = Request::new(principal, uid("Action", verb), resource, context, None)?;
         let authorizer = Authorizer::new();
-        let resp = authorizer.is_authorized(&request, &self.enforced, &entities);
+        let resp = with_stack(|| authorizer.is_authorized(&request, &self.enforced, &entities));
         if let Some(e) = resp.diagnostics().errors().next() {
             anyhow::bail!("deciding: {e}");
         }
@@ -1885,7 +1892,7 @@ impl Compiled {
         }
         let mut audit_would_deny = vec![];
         if allowed {
-            let a = authorizer.is_authorized(&request, &self.audit, &entities);
+            let a = with_stack(|| authorizer.is_authorized(&request, &self.audit, &entities));
             if a.decision() == Decision::Deny {
                 audit_would_deny = a.diagnostics().reason().map(|id| self.describe(id)).collect();
                 audit_would_deny.sort();
