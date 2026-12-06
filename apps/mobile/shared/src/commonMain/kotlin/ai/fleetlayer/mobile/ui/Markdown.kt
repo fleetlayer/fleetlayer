@@ -55,11 +55,39 @@ object Markdown {
         return out.filter { it.text.isNotEmpty() }
     }
 
-    /** Inline Markdown: bold, italics, code, struck-through text and links; anything else as it's written. */
+    /**
+     * Inline Markdown: bold, italics, code, struck-through text and links, a bare `http(s)://` address a link too;
+     * anything else as it's written.
+     */
     fun inline(text: String): List<Span> {
         val out = mutableListOf<Span>()
         Reader(text, out).read(0, text.length, Span(""))
-        return merge(out)
+        return merge(out).flatMap(::bareLinks)
+    }
+
+    /** An address written out (`https://…`, up to white space) as a link, without the punctuation that ends a sentence. */
+    private val BARE = Regex("""https?://[^\s<>"'`]+""")
+
+    /** Text as it's written, only its addresses (`https://…`) made links: a person's own words aren't read as Markdown. */
+    fun links(text: String): List<Span> = bareLinks(Span(text))
+
+    private fun bareLinks(span: Span): List<Span> {
+        if (span.code || span.link != null || !span.text.contains("://")) return listOf(span)
+        val out = mutableListOf<Span>()
+        var at = 0
+        for (m in BARE.findAll(span.text)) {
+            var url = m.value.trimEnd('.', ',', ';', ':', '!', '?', '\'', '"')
+            // A closing bracket belongs to the address only when it opened one.
+            while ((url.endsWith(')') && url.count { it == ')' } > url.count { it == '(' }) ||
+                (url.endsWith(']') && url.count { it == ']' } > url.count { it == '[' })
+            ) url = url.dropLast(1)
+            if (url.length <= "https://".length) continue
+            if (m.range.first > at) out += span.copy(text = span.text.substring(at, m.range.first))
+            out += span.copy(text = url, link = url)
+            at = m.range.first + url.length
+        }
+        if (at < span.text.length) out += span.copy(text = span.text.substring(at))
+        return out
     }
 
     private fun merge(spans: List<Span>): List<Span> {

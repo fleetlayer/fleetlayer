@@ -274,14 +274,16 @@ private val prose = Type.body.leading(22f)
 private fun Bubble(text: String, from: String? = null, quiet: Boolean = false) {
     Column(Modifier.fillMaxWidth().padding(start = 44.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         if (from != null) Txt(from, Type.caption, colours.secondary)
+        val accent = colours.accent
+        val annotated = remember(text, accent) { Markdown.links(text).annotated(accent) }
         SelectableText(text) {
-            Txt(
-                text,
-                prose,
-                modifier = Modifier
+            BasicText(
+                annotated,
+                Modifier
                     .background(if (quiet) colours.fillTertiary else colours.accent.copy(alpha = 0.18f), RoundedCornerShape(17.dp))
                     .padding(horizontal = 13.dp, vertical = 9.dp)
-                    .noOrphan(text, prose),
+                    .noOrphan(annotated, prose),
+                style = prose.copy(color = colours.label),
             )
         }
     }
@@ -567,7 +569,7 @@ private fun PromptView(session: Session, prompt: BlockedPrompt, chats: Chats) {
                 form.questions.forEachIndexed { q, question ->
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (several && !question.header.isNullOrBlank()) Txt(question.header.uppercase(), Type.caption.weight(FontWeight.SemiBold), colours.secondary)
-                        Txt(question.question, Type.subheadline.weight(FontWeight.SemiBold))
+                        QuestionText(question.question)
                         for (option in form.options(q)) {
                             OptionCard(option, picked = form.picked(q, option.n), multi = form.isMulti(q), enabled = can && !sending) {
                                 if (form.answersOnTap) send(listOf(PromptAnswer(pick = option.n))) else form.tap(q, option.n)
@@ -634,7 +636,7 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
         form.questions.forEachIndexed { q, question ->
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (several && question.header != null) Txt(question.header.uppercase(), Type.caption.weight(FontWeight.SemiBold), colours.secondary)
-                Txt(question.question, Type.subheadline.weight(FontWeight.SemiBold))
+                QuestionText(question.question)
                 for (option in answers.options(q)) {
                     OptionCard(option, picked = answers.picked(q, option.n), multi = answers.isMulti(q), enabled = open, recommended = question.recommended == option.n) {
                         answers.tap(q, option.n)
@@ -764,4 +766,14 @@ internal fun rememberGlow(reveal: Pair<String, Int>?): Pair<String, Float>? {
         lit = null
     }
     return lit?.let { it to glow.value }
+}
+
+/** A question's words: its links open, and a long press selects or copies them (sc-10509). */
+@Composable
+internal fun QuestionText(text: String) {
+    val accent = colours.accent
+    val annotated = remember(text, accent) { Markdown.spans(text).annotated(accent) }
+    SelectableText(annotated.text) {
+        BasicText(annotated, Modifier.fillMaxWidth(), style = Type.subheadline.weight(FontWeight.SemiBold).copy(color = colours.label))
+    }
 }

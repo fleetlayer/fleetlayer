@@ -152,39 +152,27 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(typed(app).contains("simple enough"), "the rich paste's words, not \"\(typed(app))\"")
     }
 
-    /// A choice in the app's own menu (a long press on a message: Copy, Select Text).
+    /// A choice in a menu (iOS's edit menu after a long press on a message: Copy).
     private func choose(_ app: XCUIApplication, _ title: String) {
         let item = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 5), "\(title) in the message's menu")
         item.tap()
     }
 
-    /// 6. Select Text opens the message in iOS's own text view, where one gesture, press, hold and drag, selects across
-    /// it and iOS's Copy copies just that (sc-10159).
-    func test6PressHoldAndDragSelects() {
+    /// 6. A long press starts a selection in the message itself, as in any iOS app, with iOS's edit menu; its Copy
+    /// copies just the selection (sc-10515: no menu of the app's own, no sheet).
+    func test6LongPressSelectsInPlace() {
         UIPasteboard.general.string = ""
         let app = launch()
         let message = element(app, containing: "I've drafted it in")
         XCTAssertTrue(message.waitForExistence(timeout: 10))
+        let whole = message.label
         message.press(forDuration: 1.2)
-        choose(app, "Select Text")
-        let view = app.textViews["Selectable message"]
-        XCTAssertTrue(view.waitForExistence(timeout: 5), "the message in a text view")
         sleep(1)
-        shot("6-select-text")
-        // From the first word to the end of its second line, in one touch.
-        let origin = view.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
-        let start = origin.withOffset(CGVector(dx: 24, dy: 24))
-        let end = origin.withOffset(CGVector(dx: view.frame.width * 0.9, dy: 46))
-        start.press(forDuration: 1.0, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.5)
-        sleep(1)
-        shot("6-dragged")
-        let copy = app.menuItems["Copy"].firstMatch
-        XCTAssertTrue(copy.waitForExistence(timeout: 5), "Copy in the edit menu")
-        copy.tap()
-        sleep(1)
-        // What was copied, pasted into the message box: on iOS 27 the test runner may not read another app's pasteboard.
-        choose(app, "Done")
+        shot("6-selected")
+        let own = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Select Text")).firstMatch
+        XCTAssertFalse(own.exists, "no menu of the app's own")
+        choose(app, "Copy")
         sleep(1)
         let at = spot(app)
         at.tap()
@@ -192,9 +180,9 @@ final class ChatTests: XCTestCase {
         paste(app, at: at)
         sleep(1)
         shot("6-pasted")
-        let pasted = typed(app)
-        XCTAssertTrue(pasted.contains("drafted"), "the dragged-over words, not \"\(pasted)\"")
-        XCTAssertFalse(pasted.contains("settle"), "a part of the message, not all of it: \"\(pasted)\"")
+        let pasted = typed(app).replacingOccurrences(of: " | ", with: "").trimmingCharacters(in: .whitespaces)
+        XCTAssertFalse(pasted.isEmpty, "the selected words, pasted")
+        XCTAssertTrue(pasted.count < whole.count, "a part of the message, not all of it: \"\(pasted)\"")
     }
 
     // 7 to 10: the made-up fleet does something to the open session 8 seconds after launch (`-demoBlip`), for 8 seconds

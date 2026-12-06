@@ -50,6 +50,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The phone app selects text the usual way, and addresses are links** (sc-10509, sc-10515). A long press on a
+  message starts a selection in place with handles and the system's Copy menu, instead of a Copy / Select Text menu
+  and a sheet. A question's text can be selected too, and `https://` addresses in messages and questions open with a
+  tap.
 - **A corrupt transcript index rebuilds itself** (sc-10494). A node whose `transcript-index.db` SQLite found corrupt
   failed every round until someone moved the file by hand. Now the node moves it aside as `transcript-index.corrupt.db`
   (one copy, kept seven days), builds it again from the transcripts, says so once in its log and in the status
