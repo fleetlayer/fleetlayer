@@ -1,5 +1,7 @@
 package ai.fleetlayer.mobile
 
+import ai.fleetlayer.mobile.app.ConnectLink
+import ai.fleetlayer.mobile.app.Links
 import ai.fleetlayer.mobile.app.Phone
 import ai.fleetlayer.mobile.ui.Shell
 import ai.fleetlayer.mobile.ui.Start
@@ -42,5 +44,10 @@ private object Started {
     private var started: Launched? = null
 
     fun get(arguments: List<String>, phone: Phone?): Launched =
-        started ?: launch(arguments, phone, CoroutineScope(SupervisorJob() + Dispatchers.Main)).also { started = it }
+        started ?: launch(arguments, phone, CoroutineScope(SupervisorJob() + Dispatchers.Main)).also { launched ->
+            started = launched
+            // Links that open the app on a fleet: http://localhost too in debug builds (and the made-up fleet's).
+            val local = phone?.debug ?: true
+            Links.listen { link -> ConnectLink.fleet(link, local)?.let(launched.model::linked) }
+        }
 }

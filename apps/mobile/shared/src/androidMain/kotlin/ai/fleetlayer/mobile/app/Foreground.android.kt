@@ -18,7 +18,8 @@ import kotlinx.coroutines.withContext
 /**
  * The activity the app is shown in, for what needs one: the fingerprint and face prompts (`BiometricPrompt`) and the
  * sign-in sheet (a Custom Tab), and the addresses the sign-in service sends the person back to
- * (`ai.fleetlayer.mobile:/…`, which the manifest routes to it). The host calls [attach] once its activity is made.
+ * (`ai.fleetlayer.mobile:/…`, which the manifest routes to it), and the links that open the app on a fleet
+ * ([ConnectLink], the same scheme). The host calls [attach] once its activity is made.
  */
 object Foreground {
     private var current: WeakReference<FragmentActivity>? = null
@@ -29,8 +30,12 @@ object Foreground {
     /** Takes `activity` as the app's own: its lifecycle, and the addresses that come back to it. */
     fun attach(activity: FragmentActivity) {
         current = WeakReference(activity)
-        activity.intent?.data?.let { Sheet.arrived(it) }
-        activity.addOnNewIntentListener(Consumer<Intent> { intent -> intent.data?.let { Sheet.arrived(it) } })
+        activity.intent?.data?.let { address ->
+            arrived(address)
+            // Taken once: the activity made again when the phone turns gets the same intent.
+            if (ConnectLink.isConnect(address.toString())) activity.intent = Intent(activity.intent).setData(null)
+        }
+        activity.addOnNewIntentListener(Consumer<Intent> { intent -> intent.data?.let(::arrived) })
         activity.lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onPause(owner: LifecycleOwner) = Sheet.left()
@@ -42,6 +47,12 @@ object Foreground {
                 }
             },
         )
+    }
+
+    /** A link that opens the app on a fleet goes to the app; anything else is the sign-in sheet's answer. */
+    private fun arrived(address: Uri) {
+        val text = address.toString()
+        if (ConnectLink.isConnect(text)) Links.arrived(text) else Sheet.arrived(address)
     }
 }
 

@@ -54,6 +54,11 @@ targets:
         FleetlayerAppGroup: $(APP_GROUP)
         # The sessions opened, donated as messages so the share sheet suggests them (ShareSuggestions.ios.kt).
         NSUserActivityTypes: [INSendMessageIntent]
+        # Links that open the app on a fleet (ai.fleetlayer.mobile:/connect?fleet=…, ConnectLink.kt). The sign-in
+        # sheet's answers come back on the same scheme, inside ASWebAuthenticationSession.
+        CFBundleURLTypes:
+          - CFBundleURLName: ai.fleetlayer.mobile
+            CFBundleURLSchemes: [ai.fleetlayer.mobile]
     preBuildScripts: &compileShared
       # Also copies the shared Kotlin's resources (the icons' font) into the target's bundle, so the share extension
       # runs it too; the second run finds the framework already built.

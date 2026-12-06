@@ -47,6 +47,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A link opens the phone app on a fleet (sc-10202).** `ai.fleetlayer.mobile:/connect?fleet=<address>` fills the
+  fleet's address in on the first screen (or "Add a fleet"), and shows a fleet the phone is already signed in to.
+  Only https addresses; it never signs in by itself.
 - **The push relay's image honours `FLEETLAYER_PUSH_CONFIG`.** Its image passed `--config /etc/fleetlayer-push/push.yaml`
   itself, which overrode the variable, so a deployment that set it crash-looped looking for the default path. The
   path now comes from the variable, else that default.

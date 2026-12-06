@@ -202,6 +202,14 @@ class ConnectForm(private val model: AppModel) {
         }
     }
 
+    /** A fleet's address from a link ([ConnectLink]): in the field as a person would type it, ready for Continue. */
+    fun prefill(fleet: String) {
+        address = fleet.removePrefix("https://")
+        service = ""
+        asksForService = false
+        problem = null
+    }
+
     suspend fun connect() = act { model.connect(address, token) }
 
     suspend fun demo() = act { model.connect(DemoOptions.ADDRESS, "demo") }

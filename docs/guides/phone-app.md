@@ -171,6 +171,22 @@ answers after the switch is dropped. The other fleets are followed only enough t
 person. `apps/mobile/ios/Fleetlayer/Storage.swift` (`Account`, `Files.scope`) and `AppModel.swift` (`leave`, `enter`,
 `watchOthers`).
 
+## A link that opens the app on a fleet
+
+A sign-in service can send someone who just accepted an invite straight into the app, on the right fleet:
+`ai.fleetlayer.mobile:/connect?fleet=<the fleet's address, URL-encoded>`, as a button or a QR code (the phone's camera
+opens it). The app fills the address into its first screen, or into "Add a fleet" when it's already signed in to
+another, and shows a fleet it's already signed in to. It accepts only `https://` addresses (`http://localhost` too in
+debug builds), and never signs in by itself: a link any web page can open only fills in a field, and the person taps
+Continue.
+
+It's a custom scheme, not a universal link, because an app's associated domains are fixed when it's built: a
+self-hosted fleet's own address could never open it. Without the app installed the link does nothing (Safari says the
+address is invalid), so a page offering it keeps the "type this address" text and the store links beside it.
+`apps/mobile/shared/.../app/ConnectLink.kt`; iOS registers the scheme in `project.yml` (`CFBundleURLTypes`, which
+leaves `ASWebAuthenticationSession`'s callbacks on the same scheme working) and hears it with `onOpenURL`; Android's
+existing intent filter catches it, and `Foreground.android.kt` tells it apart from the sign-in sheet's answers.
+
 ## Sharing a screenshot straight to a session
 
 The share sheet's "Fleetlayer" is an iOS share extension: a second program in its own sandbox, which can't read the

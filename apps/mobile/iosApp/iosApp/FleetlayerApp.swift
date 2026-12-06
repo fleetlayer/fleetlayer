@@ -10,6 +10,8 @@ struct FleetlayerApp: App {
     var body: some Scene {
         WindowGroup {
             SharedApp().ignoresSafeArea()
+                // A link that opens the app on a fleet (ConnectLink.kt): the address filled in, never a sign-in.
+                .onOpenURL { url in Links.shared.arrived(link: url.absoluteString) }
         }
     }
 }

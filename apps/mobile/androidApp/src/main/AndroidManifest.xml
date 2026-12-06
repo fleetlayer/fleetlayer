@@ -29,7 +29,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
             <!-- Where the sign-in service sends the person back from the sign-in sheet (ai.fleetlayer.mobile:/signin,
-                 :/stepup). singleTask, so it comes back to this activity and closes the Custom Tab above it. -->
+                 :/stepup), and links that open the app on a fleet (:/connect?fleet=…). singleTask, so it comes back to
+                 this activity and closes the Custom Tab above it. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

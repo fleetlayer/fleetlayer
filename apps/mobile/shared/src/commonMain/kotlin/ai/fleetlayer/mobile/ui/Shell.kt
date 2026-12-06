@@ -151,10 +151,28 @@ fun Shell(model: AppModel, lock: Lock = remember { Lock(OpenLock()) }, start: St
         val enabled = model.current != null
         Box(Modifier.fillMaxSize().hidesKeyboard()) {
             if (model.current == null) ConnectScreen() else Tabs(model, start)
+            AddsALinkedFleet(model)
             LockCover(lock, enabled)
         }
         LocksInBackground(lock, enabled)
     }
+}
+
+/**
+ * A link named a fleet the phone isn't signed in to while another is shown (ConnectLink): the sheet that adds a fleet,
+ * with its address filled in. The first screen fills it in by itself when no fleet is shown.
+ */
+@Composable
+private fun AddsALinkedFleet(model: AppModel) {
+    var adding by remember { mutableStateOf(false) }
+    LaunchedEffect(model.invited, model.current) { if (model.invited != null && model.current != null) adding = true }
+    if (!adding) return
+    val shown = remember { model.current?.id }
+    Sheet("Add a fleet", fraction = 0.92f, dismiss = { adding = false }, leading = SheetButton("Cancel") { adding = false }, trailing = null) {
+        ConnectScreen(adding = true)
+    }
+    // Signed in to the new one: it's the fleet shown now.
+    LaunchedEffect(model.current?.id) { if (model.current?.id != shown) adding = false }
 }
 
 /**

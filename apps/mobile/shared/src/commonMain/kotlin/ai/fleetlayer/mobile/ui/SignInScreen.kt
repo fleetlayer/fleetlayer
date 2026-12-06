@@ -50,6 +50,8 @@ fun ConnectScreen(adding: Boolean = false) {
             form.signIn()
         }
     }
+    // A link that named a fleet (ConnectLink): its address in the field. Signing in stays the person's tap.
+    LaunchedEffect(model.invited) { model.takeInvited()?.let(form::prefill) }
     LaunchedEffect(form.focusService) {
         if (form.focusService) {
             // The field comes in with the same change, so it's there to focus a frame or two later.

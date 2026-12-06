@@ -106,6 +106,39 @@ class SignInTests {
     }
 
     @Test
+    fun aLinkFillsInTheFleetAndLeavesSigningInToThePerson() = runTest {
+        val signIn = AnsweringSignIn("fld_new")
+        val tokens = MemoryTokens()
+        val model = fresh(signIn, tokens)
+        model.linked("https://fleet.example.com")
+        assertEquals("https://fleet.example.com", model.invited)
+        // Nothing signs in by itself.
+        runCurrent()
+        assertTrue(signIn.ran.isEmpty())
+        assertNull(model.current)
+        val form = ConnectForm(model)
+        model.takeInvited()?.let(form::prefill)
+        assertNull(model.invited)
+        assertEquals("fleet.example.com", form.address)
+        assertTrue(form.canSignIn)
+        form.signIn()
+        runCurrent()
+        assertEquals("https://fleet.example.com", model.current?.address)
+    }
+
+    @Test
+    fun aLinkToAFleetThePhoneHasShowsIt() = runTest {
+        val tokens = MemoryTokens()
+        val model = fresh(AnsweringSignIn("fld_new"), tokens)
+        assertNull(model.connect("fleet.example.com", "fld_one"))
+        assertNull(model.connect(DemoOptions.ADDRESS, "demo"))
+        assertEquals(DemoOptions.ADDRESS, model.current?.address)
+        model.linked("https://FLEET.example.com")
+        assertNull(model.invited)
+        assertEquals("https://fleet.example.com", model.current?.address)
+    }
+
+    @Test
     fun signingInKeepsTheDeviceTokenAndShowsTheFleet() = runTest {
         val tokens = MemoryTokens()
         val signIn = AnsweringSignIn(token = "fld_new")
