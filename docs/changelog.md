@@ -58,6 +58,14 @@ Most releases need only the installer or a node's own update. These need more, o
   account and nothing has got through since, or when more than half of a platform's recent sends failed for reasons
   that aren't one phone's. Error messages no longer carry the request URL, which held a phone's push token. New page:
   [The push relay](push-relay.md).
+- **Icon pictures come from the plane, never from an agent's address** (sc-10224). A session icon's `--picture` or
+  `--site` is fetched by the control plane as the rule is set (https only, a host name that resolves to public
+  addresses, checked on every redirect, 1 MiB at most), re-encoded as a PNG of 256 pixels at most, and served from
+  `GET /v1/icons/<hash>` to people whose fleet shows it. An agent that sets a picture learns nothing about who views
+  it; the source address stays in the audit log and `fleetlayer icon list` for the agent that set it. Apps load a
+  `picture` from the plane with their own token. A picture or site rule set before this shows no icon until it's set
+  again.
+
 - **A passkey made during a hold is never the agent's** (sc-10206). When a person takes over a browser from their
   phone, the bridge removes every virtual authenticator the agent added beforehand (`WebAuthn.disable` in every tab and every other site's frame in it)
   before anything is shown, and ends the hold if the browser won't; the agent can't add one back until the hold ends.

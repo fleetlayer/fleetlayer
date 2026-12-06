@@ -28,6 +28,7 @@ fn icons_are_one_kind_with_a_colour_if_wanted() {
         assert!(clean(&json!({"picture": bad})).is_err(), "{bad}");
     }
     assert!(clean(&json!({"site": "192.168.1.1"})).is_err(), "never an address");
+    assert!(clean(&json!({"site": "10.0.0.0x1"})).is_err(), "nor one a URL parser reads as an address");
     assert!(clean(&json!({"text": "a\u{202E}"})).is_err(), "no invisible marks");
     assert!(clean(&json!({"text": "abc"})).is_err());
     assert!(clean(&json!({"icon": "Rocket!"})).is_err());
@@ -77,8 +78,8 @@ async fn an_agent_sets_rules_its_node_may_and_the_fleet_shows_them() {
     let fleet = crate::api::fleet(&app, T).await.unwrap();
     assert_eq!(fleet["sessions"][0]["icon"], json!({"icon": "globe"}));
 
-    // Its logo now: the folder rule is more specific.
-    let logo = json!({"picture": "https://example.com/logo.png"});
+    // A folder rule is more specific (pictures are fetched: icon_images's tests).
+    let logo = json!({"text": "S", "colour": "#2f9e44"});
     from_agent(&app, T, "laptop", ask(Some("folder:~/code/site/"), Some(logo.clone()))).await.unwrap();
     let fleet = crate::api::fleet(&app, T).await.unwrap();
     assert_eq!(fleet["sessions"][0]["icon"], logo);

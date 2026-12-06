@@ -514,13 +514,18 @@ pub async fn get_fleet(State(app): State<Arc<App>>, headers: HeaderMap, Query(q)
     if let Some(device) = crate::devices::of(&app, &headers).await? {
         return Ok(Json(crate::devices::fleet_when_changed(&app, &device, &headers, &q).await?));
     }
+    Ok(Json(fleet_of(&app, &headers).await?))
+}
+
+/// The fleet a token other than a device's may read.
+pub(crate) async fn fleet_of(app: &App, headers: &HeaderMap) -> Result<Value, (StatusCode, String)> {
     // A speak token reads the sessions too: a page's chat shows whether its agent is idle, working or gone.
-    if scope_of(&app, &headers).await != Some(Scope::Speak) {
-        guard_reader(&app, &headers).await?;
+    if scope_of(app, headers).await != Some(Scope::Speak) {
+        guard_reader(app, headers).await?;
     }
-    match reader(&app, &headers).await? {
-        Reader::All => Ok(Json(fleet(&app, DEFAULT_TENANT).await.map_err(internal)?)),
-        Reader::As { who, .. } => Ok(Json(crate::devices::fleet_as(&app, &who, None).await.map_err(internal)?)),
+    match reader(app, headers).await? {
+        Reader::All => fleet(app, DEFAULT_TENANT).await.map_err(internal),
+        Reader::As { who, .. } => crate::devices::fleet_as(app, &who, None).await.map_err(internal),
     }
 }
 

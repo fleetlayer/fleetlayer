@@ -550,6 +550,10 @@ own node shared with them, never their defaults, and not once they've turned age
 audited. When you mute a session for someone, a permission prompt they may answer still reaches them: only they
 can silence those.
 
+A `--picture` or `--site` is fetched by the control plane as you set it, and viewers load the plane's copy: the rule is
+refused, with why, when it can't be fetched or isn't a PNG, JPEG, GIF, WebP, ICO or BMP (not SVG). Set it again to
+pick up a changed logo.
+
 ## Shared tools
 
 A tool another machine shares becomes your MCP server through `fleetlayer mcp <tool>@<node>`:

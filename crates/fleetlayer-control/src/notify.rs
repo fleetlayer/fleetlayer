@@ -404,4 +404,4 @@ pub async fn put(State(app): State<Arc<App>>, headers: HeaderMap, Json(p): Json<
 
 #[cfg(test)]
 #[path = "notify_tests.rs"]
-mod tests;
+pub(crate) mod tests;

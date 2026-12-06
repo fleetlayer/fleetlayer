@@ -68,9 +68,19 @@ A session's icon is the most specific rule that matches it:
    picked in the session). Project names are each node's own, so a project on two machines takes a rule on each.
 
 An icon is one of `--icon <name>` (from the icon set the apps share), `--text <one or two characters>`, `--site
-<host>` (the site's own icon, fetched by the apps) or `--picture <https address>` (a logo), with `--colour #rrggbb`
-if wanted. A site or a picture's host is a host name, never an IP address or one with credentials: every viewer's app
-fetches it, so it's never sent to an address on their own network.
+<host>` (the site's own icon) or `--picture <https address>` (a logo), with `--colour #rrggbb` if wanted.
+
+**The plane fetches pictures, never the viewers.** When a rule names a picture or a site, the control plane fetches it
+once, as the rule is set, and the rule then names the plane's copy (`picture: /v1/icons/<hash>`). An agent that sets
+a picture so learns nothing about who opens the fleet or when, and can't show each viewer a different one. The fetch
+is https only, from a host name (never an IP address, never credentials), and is refused when the host resolves to a
+private, loopback or link-local address, checked again on every redirect (5 at most). It reads 1 MiB at most, takes
+PNG, JPEG, GIF, WebP, ICO or BMP up to 2048 pixels a side (not SVG), and keeps a fresh PNG of 256 pixels at most,
+with none of the source's metadata. The plane fetches three at once at most, and gives one rule 20 seconds. A fetch
+that fails says only that it failed (or what the site answered), never why the plane's network refused it. A site's icon is found the way the phone app finds one ([its guide](guides/phone-app.md)): the front page's
+icon links, PNG and the largest first, then the usual paths. A fetch that fails refuses the rule and says why; to
+pick up a changed logo, set the rule again. The address it came from is kept in the audit log and shown to the agent
+that set it (`fleetlayer icon list`), never in the fleet.
 
 ```sh
 fleetlayer icon set --project Garden --icon plant --colour '#2f9e44'
@@ -81,7 +91,8 @@ fleetlayer icon list
 ```
 
 A new project usually starts with a library icon; once it has a logo, its agent moves the project's rule to the logo
-and every session of the project follows. Each session in `GET /v1/fleet` carries its `icon`; a person's own icon for a
+and every session of the project follows. Each session in `GET /v1/fleet` carries its `icon`; a `picture` there is a path on the plane, loaded with the same
+token (`GET /v1/icons/<hash>`, only for someone whose fleet shows it, and cacheable for good); a person's own icon for a
 session (their view, `GET /v1/me/view`) still wins on their devices.
 
 Who may set one: a session for itself and any session on its own node, and for folders and projects on its own node (a

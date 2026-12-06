@@ -27,7 +27,7 @@ async fn node(db: &Db, name: &str, owner: &str) {
 
 /// Sam owns the laptop, Ana the kitchen; the laptop runs `project` (s1) and `sam-q` (s2). Everyone may read
 /// everything, so only the notification rules decide.
-async fn family() -> (Arc<App>, String, String) {
+pub(crate) async fn family() -> (Arc<App>, String, String) {
     let app = crate::peers::tests::app().await;
     let (sam, ana) = (person(&app.db, "sam").await, person(&app.db, "ana").await);
     node(&app.db, "laptop", &sam).await;

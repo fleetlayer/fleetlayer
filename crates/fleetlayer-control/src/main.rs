@@ -24,6 +24,7 @@ mod find;
 mod guests;
 mod handoffs;
 mod hooks;
+mod icon_images;
 mod icon_rules;
 mod instructions;
 mod interviews;
@@ -2830,6 +2831,7 @@ async fn serve(
         .route("/v1/me/view", get(devices::get_view).put(devices::put_view))
         .route("/v1/me/notifications", get(notifications::get).put(notifications::put))
         .route("/v1/me/notify", get(notify::get).put(notify::put))
+        .route("/v1/icons/{hash}", get(icon_images::get))
         .route("/v1/sessions/timeline", get(devices::get_timeline))
         .route("/v1/sessions/record", get(devices::get_record))
         .route("/v1/sessions/subagents", get(devices::get_subagents))

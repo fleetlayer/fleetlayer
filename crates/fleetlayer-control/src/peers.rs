@@ -840,6 +840,9 @@ pub(crate) fn private(ip: std::net::IpAddr) -> bool {
                 || (s[0] & 0xffc0) == 0xfec0 // fec0::/10, site local (old)
                 || s[0] == 0x2002 // 2002::/16, 6to4: an IPv4 address inside
                 || (s[0] == 0x64 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0]) // 64:ff9b::/96, NAT64
+                || (s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1) // 64:ff9b:1::/48, local-use NAT64
+                || (s[0] == 0x2001 && s[1] == 0) // 2001::/32, Teredo: an IPv4 address inside
+                || s[0..6] == [0, 0, 0, 0, 0, 0] // ::/96, IPv4-compatible (::a.b.c.d)
                 || v.to_ipv4_mapped().is_some_and(|m| private(std::net::IpAddr::V4(m)))
         }
     }

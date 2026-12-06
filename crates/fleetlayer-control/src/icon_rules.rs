@@ -6,7 +6,8 @@
 //! Who may set one: a session for itself and for sessions on its own node, and for folders and projects on its own
 //! node (a project only once one of its sessions there is under it); anything on another node needs `close` on the
 //! sessions it covers. A caller lists only the rules it could see. Every change is audited; 200 rules per node at most.
-//! A picture or site is a host name, never an address or credentials: viewers' apps fetch it.
+//! A picture or site is fetched by the plane and served from it (`icon_images`): viewers' apps never load an
+//! address an agent gave.
 
 use fleetlayer_protocol::link as l;
 use fleetlayer_protocol::rpc::RpcError;
@@ -76,11 +77,13 @@ fn host(s: &str) -> bool {
         && labels
             .iter()
             .all(|p| !p.is_empty() && p.len() <= 63 && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
-        && labels.last().is_some_and(|t| t.chars().any(|c| c.is_ascii_alphabetic()))
+        // A last label that starts with a digit (`0x1`, `017`) makes a URL parser read the whole host as an IPv4
+        // address (the URL standard), so it must start with a letter.
+        && labels.last().is_some_and(|t| t.starts_with(|c: char| c.is_ascii_alphabetic()))
 }
 
 /// An https address of a host (no credentials, no IP address), in plain URL characters.
-fn picture(s: &str) -> bool {
+pub(crate) fn picture(s: &str) -> bool {
     let Some(rest) = s.strip_prefix("https://") else { return false };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let name =
@@ -89,6 +92,15 @@ fn picture(s: &str) -> bool {
         && !authority.contains('@')
         && host(&name.to_ascii_lowercase())
         && s.chars().all(|c| c.is_ascii_alphanumeric() || "-._~:/?#[]!$&()*+,;=%".contains(c))
+        && url::Url::parse(s).is_ok_and(|u| domain_url(&u))
+}
+
+/// A parsed address that's https to a host name, as the parser itself reads it (never an IP address, however written).
+pub(crate) fn domain_url(u: &url::Url) -> bool {
+    u.scheme() == "https"
+        && u.username().is_empty()
+        && u.password().is_none()
+        && matches!(u.host(), Some(url::Host::Domain(d)) if host(d))
 }
 
 /// Every rule: (scope, icon, set by).
@@ -158,7 +170,11 @@ pub async fn apply(db: &Db, tenant: &str, sessions: &mut [Value]) -> anyhow::Res
     }
     for s in sessions.iter_mut() {
         let node = s["node"].as_str().unwrap_or_default().to_string();
-        if let Some(icon) = icon_for(&rules, &node, s) {
+        // A picture is only ever the plane's copy: a rule from before the plane fetched them shows none.
+        let fetched = |i: &Value| {
+            i.get("site").is_none() && i["picture"].as_str().is_none_or(|p| p.starts_with(crate::icon_images::PREFIX))
+        };
+        if let Some(icon) = icon_for(&rules, &node, s).filter(fetched) {
             s["icon"] = icon;
         }
     }
@@ -176,6 +192,16 @@ pub async fn from_agent(app: &App, tenant: &str, from_node: &str, r: l::Icon) ->
     // (or, for a folder or project, `close` that node's sessions, as setting them needs).
     let list = || async {
         let mut out = Vec::new();
+        let sources: std::collections::HashMap<String, String> = sqlx::query_as(
+            "SELECT scope, source FROM icon_rules WHERE tenant = ? AND set_by = ? AND source IS NOT NULL",
+        )
+        .bind(tenant)
+        .bind(&caller)
+        .fetch_all(&app.db)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .collect();
         for (scope, icon, by) in rules(&app.db, tenant).await.map_err(internal)? {
             let node = scope.rsplit_once('@').map(|(_, n)| n).unwrap_or_default();
             let visible = node == from_node
@@ -187,7 +213,11 @@ pub async fn from_agent(app: &App, tenant: &str, from_node: &str, r: l::Icon) ->
                     None => crate::authz::may_quietly(app, tenant, &caller, "close", &format!("*@{node}")).await,
                 };
             if visible {
-                out.push(json!({"scope": scope, "icon": icon, "setBy": by}));
+                let mut r = json!({"scope": scope, "icon": icon, "setBy": by});
+                if by == caller {
+                    r["source"] = json!(sources.get(&scope));
+                }
+                out.push(r);
             }
         }
         Ok::<_, RpcError>(json!({"rules": out}))
@@ -223,26 +253,33 @@ pub async fn from_agent(app: &App, tenant: &str, from_node: &str, r: l::Icon) ->
             )));
         }
     }
+    let reason = icon.as_ref().map_or("cleared".to_string(), Value::to_string);
+    let (icon, source, image) = match icon {
+        Some(i) => fetched(app, tenant, i).await?,
+        None => (None, None, None),
+    };
     let entry = Entry {
         decision: "changed".into(),
         subject: caller.clone(),
         verb: "icon".into(),
         target: stored.clone(),
-        reason: icon.as_ref().map_or("cleared".to_string(), Value::to_string),
+        reason,
     };
     app.audit.record(&app.db, tenant, entry).await.map_err(internal)?;
     match icon {
         Some(icon) => {
             sqlx::query(
-                "INSERT INTO icon_rules (tenant, scope, icon, set_by, updated_at) VALUES (?, ?, ?, ?, ?)
+                "INSERT INTO icon_rules (tenant, scope, icon, set_by, updated_at, source, image) VALUES (?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT (tenant, scope) DO UPDATE SET icon = excluded.icon, set_by = excluded.set_by,
-                 updated_at = excluded.updated_at",
+                 updated_at = excluded.updated_at, source = excluded.source, image = excluded.image",
             )
             .bind(tenant)
             .bind(&stored)
             .bind(icon.to_string())
             .bind(&caller)
             .bind(now_ms())
+            .bind(source)
+            .bind(image)
             .execute(&app.db)
             .await
             .map_err(internal)?;
@@ -256,8 +293,30 @@ pub async fn from_agent(app: &App, tenant: &str, from_node: &str, r: l::Icon) ->
                 .map_err(internal)?;
         }
     }
+    crate::icon_images::forget_unused(&app.db, tenant).await.map_err(internal)?;
     app.links.fleet_touched();
     list().await
+}
+
+/// A picture or site icon fetched by the plane: the rule names the copy (`picture: /v1/icons/<hash>`) and keeps the
+/// source; a library icon or text as it is. A fetch that fails refuses the rule, with why.
+async fn fetched(
+    app: &App,
+    tenant: &str,
+    mut icon: Value,
+) -> Result<(Option<Value>, Option<String>, Option<String>), RpcError> {
+    let got = match (icon["picture"].as_str(), icon["site"].as_str()) {
+        (Some(url), _) => Some((format!("picture:{url}"), crate::icon_images::picture(&app.db, tenant, url).await)),
+        (_, Some(host)) => Some((format!("site:{host}"), crate::icon_images::site(&app.db, tenant, host).await)),
+        _ => None,
+    };
+    let Some((source, hash)) = got else { return Ok((Some(icon), None, None)) };
+    let hash = hash.map_err(RpcError::invalid_params)?;
+    if let Some(o) = icon.as_object_mut() {
+        o.remove("site");
+        o.insert("picture".into(), json!(format!("{}{hash}", crate::icon_images::PREFIX)));
+    }
+    Ok((Some(icon), Some(source), Some(hash)))
 }
 
 /// The rule's scope as stored, and the target to check `close` on (None: the caller may without asking).

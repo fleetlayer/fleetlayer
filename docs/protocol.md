@@ -874,6 +874,9 @@ enrolled with its token) are removed with it, however it goes. With it:
   say. A mute here or at `/v1/sessions/mark` is theirs from then on. Theirs alone, as `/v1/me/notifications` below.
   In a device's `GET /v1/fleet` each session carries `notify` (`{events, devices, muted, byAgent}`), and every reader's
   fleet carries each session's `icon` from its icon rules.
+- `GET /v1/icons/<hash>` → `image/png`: an icon's picture, fetched and re-encoded by the plane when its rule was
+  set (a session's `icon.picture` names it). Only for a token whose fleet shows a session using it, else 404;
+  cacheable for good, since a new picture has a new hash ([Notifications](notifications.md#session-icons)).
 - `GET /v1/me/notifications` → `{kinds: {shared: {chosen, routes}, mentioned: {chosen, routes}}, routes: ["slack",
   "email"]}`: how the person is told when something is shared with them or they're mentioned. A kind they never chose
   has `chosen: false` and `routes: ["default"]` (one route: Slack where it reaches them, else email). `PUT

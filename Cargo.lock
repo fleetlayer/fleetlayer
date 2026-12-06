@@ -2112,6 +2112,7 @@ dependencies = [
  "futures",
  "hex",
  "hmac 0.13.0",
+ "image",
  "jiff 1.0.3",
  "rand 0.10.4",
  "regex",
