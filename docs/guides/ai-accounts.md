@@ -246,7 +246,7 @@ room, telling it to carry on. It never answers the menu's "Add funds". Sessions 
 Fleetlayer, start on Claude Code's own sign-in as before.
 
 For sessions to switch accounts as they fill, install [the many-sessions fork of the Claude account
-rotator](https://github.com/ndbroadbent/claude-account-rotator), version 0.7.7 or later, in Claude Code. Its sessions
+rotator](https://github.com/ndbroadbent/claude-account-rotator), version 0.10.2 or later, in Claude Code. Its sessions
 find the coordinator the plugin serves and use it. The rotator's panel then says the sign-ins come from the auth hub
 and offers no Sign in, Add or Remove: those happen on the hub's page.
 

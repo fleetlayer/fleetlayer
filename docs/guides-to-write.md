@@ -3798,3 +3798,53 @@ docs. Rough edges still open are stories on the Fleetlayer board.
   passkey writes the origin with a trailing `/`, which a browser never does.
 - **Where it lives now:** crates/fleetlayer-node/src/secret_put_passkey.rs, plugins/signin/src/workload/puts.rs,
   docs/credentials.md. The guide: approving a specific action with a passkey, checked by someone other than the site.
+
+## Docs drift while features ship: check every command in them against the command line
+
+- **What it is:** a project that ships several features a day (here, from parallel agent sessions) ends up with docs
+  that call shipped things "coming soon", name flags that were renamed and describe screens as they were. A sweep on
+  7 Dec 2026 changed 68 pages: the phone app was still under Coming soon after its App Store release, the homepage
+  called connected fleets "coming next" a release after they shipped, and docs named commands that don't exist
+  (`fleetlayer events --subject`).
+- **How it was solved:** the test that already checked the skills' `fleetlayer …` commands against clap's definition
+  now reads every page under `docs/` too (not the changelog, which names commands as they were). Prose needs a few
+  rules so it doesn't cry wolf: a choice (`start|resume`) is checked once per choice, a signed format's header
+  (`fleetlayer browser key v1`), the program as a flag's value (`-n fleetlayer`) or a script's argument aren't commands.
+  Claims ("planned", "not yet") can't be tested that way, so a sweep checks them against the code and the changelog,
+  page by page, with one reader per group of pages.
+- **Where it lives now:** `crates/fleetlayer-cli/src/skill_check.rs` (and `fleetlayer-control`'s copy of the test).
+  The guide: keeping docs true in a fast-moving project.
+
+## The phone app for someone who isn't building it
+
+- **What it is:** there's no docs page on using Fleetlayer's iPhone app: installing it, signing in to your own fleet
+  (the address, the connect link), approving with Face ID, becoming a reader of your own machines' sealed summaries,
+  names and transcripts (Settings, then Approve from this phone, then Read sealed sessions here), and what it shows.
+  Pages link the App Store and fleetlayer.ai/phone/ instead; `docs/guides/phone-app.md` is for people building it.
+- **Where it lives now:** spread across `docs/guides/household-and-company.md`, `docs/envelopes.md`,
+  `docs/plane-root.md` and the site's /phone/ page. The guide: Fleetlayer on your phone, from install to approvals.
+
+## Sealing on a fleet several people share: the order of the steps
+
+- **What it is:** for each person's machines to seal their summaries, names and transcripts only to that person, the
+  machines' owners must be recorded at the sign-in service before the second person joins, the plane root pinned, and
+  the phone made a reader; same-owner sealing then starts by itself. For the dashboard to open sealed conversations it
+  needs both the dashboard plugin's `transcript.read` grant and its entry in the policy's `act_for_people`; with only
+  one of them it shows "Sealed", which looks like a bug.
+- **Where it lives now:** `docs/plugins/summaries.md` (Sealed summaries), `docs/envelopes.md`,
+  `docs/guides/household-and-company.md`. The guide: a household fleet, private by default.
+
+## After upgrading Claude Code everywhere: restart the sessions that need it
+
+- **What it is:** a running Claude Code session keeps the version and the MCP tools it started with. Sessions now say
+  "Restart needed" with the reason, and `fleetlayer session restart --needed --fleet` (or the dashboard's "Restart
+  sessions…" on a machine, or a long press on a machine in the phone app) restarts only those, one at a time, each
+  resumed by its session ID in the same tab.
+- **Where it lives now:** `docs/guides/day-to-day.md` (Restart sessions to pick up a change), `docs/usage.md`. The
+  guide: upgrading the tools under a running fleet.
+
+## Taking back an approval that's held for a long time
+
+- **What it is:** an approval with a long `for:` (leases suggest `for: 365d`) can't be revoked early: there's no revoke
+  command or API yet (sc-10504). Until there is, a `deny:` rule matching the payload refuses it from the next lease on.
+- **Where it lives now:** `docs/plugins/leases.md` (Approval). The guide: approvals that last, and how to end one.
