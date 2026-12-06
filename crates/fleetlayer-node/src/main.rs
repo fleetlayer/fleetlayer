@@ -194,6 +194,9 @@ pub struct Node {
     pub instructions: bool,
     /// `identity:` and `openbao:` in node.yaml (`openbao.rs`).
     pub workload_identity: Option<config::IdentityConfig>,
+    /// `summaries: {same_owner: true}` in node.yaml: seal summaries and session names only to nodes with this node's
+    /// owner (`sealed::same_owner`, sc-10322).
+    pub same_owner: bool,
     /// The person's own instruction files this node may change (`own_instructions:` in node.yaml, `own_files.rs`).
     pub own_instructions: Vec<config::OwnInstructionsConfig>,
     pub openbao: Option<config::OpenBaoConfig>,
@@ -274,6 +277,7 @@ impl Node {
             )),
             instructions: true,
             workload_identity: None,
+            same_owner: false,
             own_instructions: vec![],
             openbao: None,
             // No key: commands run without a control plane to record them in (`audit.rs` tests give one).
@@ -478,6 +482,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         )),
         instructions: cfg.instructions,
         workload_identity: cfg.identity.clone(),
+        same_owner: cfg.summaries.same_owner,
         own_instructions: cfg.own_instructions.clone(),
         openbao: {
             if cfg.openbao.is_some() {

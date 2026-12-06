@@ -176,6 +176,11 @@ pub struct SummariesConfig {
     /// Seal every summary this node publishes, as when the control plane's `sealed_summaries` is on (one-way).
     #[serde(default)]
     pub sealed: bool,
+    /// Seal summaries and session names only to the anchored nodes whose owner, as an admin confirmed it at the sign-in
+    /// service, is this node's own (sc-10322). Off, every anchored node reads them, as before. Turn it on once every
+    /// node's owner is recorded there (`fleetlayer identity status` shows it).
+    #[serde(default)]
+    pub same_owner: bool,
 }
 
 /// One of the person's own instruction files, granted on this node (`own_instructions:`).
@@ -498,5 +503,8 @@ mod tests {
         let c: NodeConfig = yaml_serde::from_str("name: laptop\nsummaries: { sealed: true }\n").unwrap();
         assert!(c.summaries.sealed);
         assert!(yaml_serde::from_str::<NodeConfig>("name: laptop\nsummaries: { seal: true }\n").is_err());
+        assert!(!c.summaries.same_owner, "every anchored node reads them unless the person turns this on");
+        let c: NodeConfig = yaml_serde::from_str("name: laptop\nsummaries: { same_owner: true }\n").unwrap();
+        assert!(c.summaries.same_owner);
     }
 }

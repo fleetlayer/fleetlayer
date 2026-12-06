@@ -178,8 +178,8 @@ work is still known by its session ID.
   clear, and handing off a session on another node names it in the prompt.
 
 Each node also puts its sessions' names (tab, title, folder and workspace) in its session reports as a **sealed
-directory entry** (kind `session.directory`, subject `<node> <session id>`), sealed to itself and the nodes it anchored,
-as summaries are, and sends none of them in the clear, nor the fields that can carry a name or a folder (the session
+directory entry** (kind `session.directory`, subject `<node> <session id>`), sealed to itself and the nodes it anchored
+(only those with its owner, with `summaries: {same_owner: true}`), as summaries are, and sends none of them in the clear, nor the fields that can carry a name or a folder (the session
 manager's open link and resume command). The plane passes the entry on unread; a node opens it in the fleet it lists
 (`fleetlayer fleet`, the MCP `fleet` tool, and plugins such as the dashboard through it), believing an entry only from
 the node it names and never an older one after a newer (remembered until that node restarts).

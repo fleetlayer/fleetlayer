@@ -6,10 +6,16 @@
 //! is believed.
 //!
 //! - **Readers:** this node, and the nodes whose keys this node has anchored at the sign-in service (`known-keys.json`
-//!   pins with an `anchored` record, made when secrets were sealed to them): a person confirmed those keys there. A
-//!   node the fleet lists is never pinned for this.
-//! - **Senders:** this node, and a node whose sign key is the workload key its anchor names; each only for its own
-//!   sessions (the subject names the node, and must be the record's node).
+//!   pins with an `anchored` record, made when secrets were sealed to them): a person confirmed those keys there. With
+//!   `summaries: {same_owner: true}` in node.yaml, only the ones with this node's own owner, as an admin confirmed each
+//!   at the sign-in service ([`crate::openbao::owner_of`], sc-10322): a member's summaries go to her machines, never
+//!   to another member's or the admins' machines (the admins' devices follow the plane's `adminDevices`, in
+//!   `seal_now`). An owner that can't be checked (not confirmed yet, the sign-in service unreachable past an hour)
+//!   leaves that node out, and this node's own unknown owner leaves them all out. A node the fleet lists is never
+//!   pinned for this.
+//! - **Senders:** this node, and a node whose sign key is the workload key its anchor names (with `same_owner`, only
+//!   one with this node's owner); each only for its own sessions (the subject names the node, and must be the record's
+//!   node).
 //! - **The switch is one-way:** once the control plane has said summaries are sealed, or node.yaml does
 //!   (`summaries: {sealed: true}`, written at every start, so a plane someone else runs can't keep them readable),
 //!   this node seals them from then on (`sealed-summaries` in its state folder, with when), whatever the plane says
@@ -239,10 +245,103 @@ fn admin_devices(fleet: Option<&Value>) -> bool {
     fleet.is_some_and(|f| f["adminDevices"] == true)
 }
 
+/// How old an owner from the sign-in service may be for sealing (seconds): a handover counts within the hour.
+const OWNER_MAX_AGE: i64 = 3600;
+
+/// The anchored pins whose node has this node's owner (sc-10322), both as an admin confirmed them at the sign-in
+/// service, with `summaries: {same_owner: true}` (every anchored pin without it): the readers of this node's summaries
+/// and session names, and the only other senders it believes for them.
+pub(crate) async fn same_owner(node: &Node) -> Pins {
+    let pins = anchored(node).await;
+    // Until the person turns it on (`summaries: {same_owner: true}`): every anchored node, as before owners were
+    // recorded at the sign-in service.
+    if !node.same_owner || pins.is_empty() {
+        return pins;
+    }
+    let mine = owner(node, &node.name).await;
+    let theirs = if mine.is_ok() {
+        // At once, so an unreachable sign-in service costs one wait, not one per node.
+        let owners = futures::future::join_all(pins.iter().map(|(name, _)| owner(node, name))).await;
+        pins.into_iter().zip(owners).map(|((name, pin), o)| (name, pin, o)).collect()
+    } else {
+        // This node's own owner unknown: every one is left out, so none is asked about.
+        pins.into_iter().map(|(name, pin)| (name, pin, Err("not asked".to_string()))).collect()
+    };
+    let (kept, mut left) = owned_alike(&mine, theirs);
+    left.sort();
+    note_left_out(&mine, &left);
+    kept
+}
+
+/// [`crate::openbao::owner_of`] for sealing, with a failure remembered for a minute: summaries, session reports and
+/// fleet listings ask often, and an unconfirmed node or an unreachable sign-in service mustn't cost a signed request
+/// (and its wait) every time.
+async fn owner(node: &Node, target: &str) -> Owner {
+    static FAILED: std::sync::Mutex<Option<HashMap<String, (Instant, String)>>> = std::sync::Mutex::new(None);
+    if let Some((at, e)) = FAILED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(target)
+        && at.elapsed() < Duration::from_secs(60)
+    {
+        return Err(e.clone());
+    }
+    let got = crate::openbao::owner_of(node, target, OWNER_MAX_AGE).await;
+    let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
+    let failed = failed.get_or_insert_with(HashMap::new);
+    match &got {
+        Ok(_) => {
+            failed.remove(target);
+        }
+        Err(e) => {
+            if failed.len() > 10_000 {
+                failed.clear();
+            }
+            failed.insert(target.to_string(), (Instant::now(), e.clone()));
+        }
+    }
+    got
+}
+
+type Owner = Result<Option<String>, String>;
+type Pins = Vec<(String, crate::pq::Pin)>;
+
+/// Which pins share `mine`: both owners known and equal (nobody's, the admins', is equal only to nobody's). The rest by
+/// name, with why.
+fn owned_alike(
+    mine: &Owner,
+    theirs: Vec<(String, crate::pq::Pin, Owner)>,
+) -> (Pins, Vec<(String, String)>) {
+    let mut kept = Vec::new();
+    let mut left = Vec::new();
+    for (name, pin, owner) in theirs {
+        match (mine, owner) {
+            (Ok(m), Ok(t)) if *m == t => kept.push((name, pin)),
+            (Ok(_), Ok(_)) => left.push((name, "another owner".to_string())),
+            (Err(_), _) => left.push((name, "this node's owner isn't known".to_string())),
+            (Ok(_), Err(e)) => left.push((name, e)),
+        }
+    }
+    (kept, left)
+}
+
+/// Says once, each time the nodes left out change, which anchored nodes don't read this node's summaries and why.
+fn note_left_out(mine: &Owner, left: &[(String, String)]) {
+    static LAST: std::sync::Mutex<Option<Vec<(String, String)>>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_deref() == Some(left) {
+        return;
+    }
+    *last = Some(left.to_vec());
+    if let Err(e) = mine {
+        tracing::warn!("summaries and session names are sealed to this node alone: {e}");
+    }
+    for (name, why) in left.iter().filter(|(_, why)| why != "this node's owner isn't known") {
+        tracing::info!(node = %name, "{name} doesn't read this node's sealed summaries: {why}");
+    }
+}
+
 async fn seal_now(node: &Node, r: &SummaryRecord) -> Result<SummaryRecord, String> {
     let signer = node.audit.envelope_signer().ok_or("this node has no sign key")?;
     let mut readers = vec![Reader::trusted(&node.pq_public_key)?];
-    for (_, pin) in anchored(node).await {
+    for (_, pin) in same_owner(node).await {
         if let Some(pq) = &pin.pq {
             readers.push(Reader::trusted(pq)?);
         }
@@ -257,15 +356,25 @@ async fn seal_now(node: &Node, r: &SummaryRecord) -> Result<SummaryRecord, Strin
 }
 
 /// Each sender this node believes, by key ID, with its node: itself, and each node whose sign key (as the fleet lists
-/// it) is the workload key its anchor names.
+/// it) is the workload key its anchor names. Any anchored node, whoever owns it: for sealed addresses, which one person's
+/// session may send to another's.
 pub(crate) async fn senders(node: &Node) -> HashMap<String, (String, Admin)> {
+    senders_among(node, anchored(node).await).await
+}
+
+/// The senders of summaries and session names: this node and the anchored nodes with its owner ([`same_owner`]).
+pub(crate) async fn owners_senders(node: &Node) -> HashMap<String, (String, Admin)> {
+    senders_among(node, same_owner(node).await).await
+}
+
+async fn senders_among(node: &Node, pins: Pins) -> HashMap<String, (String, Admin)> {
     let mut out = HashMap::new();
     if let Some(s) = node.audit.envelope_signer() {
         let a = envelope::Signer::admin(&s).clone();
         out.insert(a.kid.clone(), (node.name.clone(), a));
     }
     let anchors: HashMap<String, String> =
-        anchored(node).await.into_iter().filter_map(|(name, p)| Some((name, p.anchored?.key))).collect();
+        pins.into_iter().filter_map(|(name, p)| Some((name, p.anchored?.key))).collect();
     if anchors.is_empty() {
         return out;
     }
@@ -395,7 +504,7 @@ pub async fn open_in(node: &Node, what: Answer, answer: &mut Value) {
     if since.is_none() && !serde_json::to_string(answer).is_ok_and(|t| t.contains("\"sealed\"")) {
         return;
     }
-    let o = Opener { me: &node.pq_identity, senders: senders(node).await, sealed_since: since };
+    let o = Opener { me: &node.pq_identity, senders: owners_senders(node).await, sealed_since: since };
     let mut guard = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     read(what, answer, &o, guard.get_or_insert_with(Seen::default));
 }
@@ -468,6 +577,33 @@ mod tests {
         assert!(!admin_devices(Some(&json!({"adminDevices": false}))));
         assert!(!admin_devices(Some(&json!({"nodes": []}))));
         assert!(!admin_devices(None));
+    }
+
+    /// Readers are the anchored nodes with this node's owner, both confirmed (sc-10322): another person's, a team's, the
+    /// admins' (nobody's) for a member's machine, or one whose owner isn't known all stay out; this node's own owner
+    /// unknown leaves every one out.
+    #[test]
+    fn only_machines_with_this_nodes_owner_read_its_summaries() {
+        let pin = || crate::pq::Pin { x25519: "age1x".into(), pq: Some("age1pq1y".into()), ..Default::default() };
+        let some = |o: &str| Ok(Some(o.to_string()));
+        let theirs = || {
+            vec![
+                ("hers".to_string(), pin(), some("p_a")),
+                ("his".to_string(), pin(), some("p_b")),
+                ("team".to_string(), pin(), some("team:ops")),
+                ("admins".to_string(), pin(), Ok(None)),
+                ("unconfirmed".to_string(), pin(), Err("not confirmed".to_string())),
+            ]
+        };
+        let names = |v: Vec<(String, crate::pq::Pin)>| v.into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        let (kept, left) = owned_alike(&some("p_a"), theirs());
+        assert_eq!(names(kept), ["hers"]);
+        assert_eq!(left.len(), 4);
+        assert!(left.contains(&("unconfirmed".to_string(), "not confirmed".to_string())));
+        assert_eq!(names(owned_alike(&Ok(None), theirs()).0), ["admins"]);
+        assert_eq!(names(owned_alike(&some("team:ops"), theirs()).0), ["team"]);
+        let (kept, left) = owned_alike(&Err("down".into()), theirs());
+        assert!(kept.is_empty() && left.len() == 5);
     }
 
     fn rec() -> SummaryRecord {

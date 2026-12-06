@@ -8,7 +8,9 @@
 //!
 //! Each node trusts the other's keys only once they're anchored at the sign-in service, which this test doesn't run:
 //! it writes the anchored pins into each node's `known-keys.json` itself, as a sign-in check would have, from the keys
-//! the fleet lists (there's no command that anchors without the sign-in service).
+//! the fleet lists (there's no command that anchors without the sign-in service). With `summaries: {same_owner: true}`,
+//! a node seals names only to nodes with its own owner (sc-10322), which it asks the sign-in service for: a stand-in
+//! answers that one person owns both.
 //!
 //! The tmux half is skipped when tmux isn't installed, unless FLEETLAYER_REQUIRE_TMUX is set (CI sets it). Run it alone
 //! with `scripts/on-dev test -p fleetlayer-cli --test sealed_names -- --nocapture`.
@@ -61,6 +63,54 @@ fn fingerprint(sign_key: &str) -> String {
     fleetlayer_secrets::workload::fingerprint(&raw)
 }
 
+/// A stand-in sign-in service that answers `POST /workload/owner` for any node: pinned, owned by one person. The rest
+/// (a node posting its binding) gets an empty answer.
+fn owner_service() -> u16 {
+    use base64::Engine;
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream);
+            let (mut first, mut length) = (String::new(), 0usize);
+            let _ = reader.read_line(&mut first);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0; length.min(64 * 1024)];
+            let _ = reader.read_exact(&mut body);
+            let answer = if first.starts_with("POST /workload/owner ") {
+                // The form's `request` is base64url JSON (no characters a form escapes); its `aud` is the node asked about.
+                let form = String::from_utf8_lossy(&body);
+                let request = form.split('&').find_map(|kv| kv.strip_prefix("request=")).unwrap_or_default();
+                let req: Value = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .decode(request)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice(&b).ok())
+                    .unwrap_or_default();
+                json!({"node": req["aud"], "pinned": true, "owner": "p_one", "ownerAt": 1})
+            } else {
+                json!({})
+            };
+            let text = answer.to_string();
+            let mut stream = reader.into_inner();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+                text.len()
+            );
+        }
+    });
+    port
+}
+
 struct Tmux {
     program: String,
     socket: String,
@@ -106,7 +156,9 @@ fn with_names_sealed_the_plane_holds_no_session_names() {
     alpha.write("policy.yaml", "version: 2\ndefault: allow\nask: []\n");
     alpha.control_cli(&["acl", "apply", alpha.home.join("policy.yaml").to_str().unwrap()]);
 
-    // The nodes. Beta also runs a private tmux whose `claude` is the fake.
+    // The nodes, each asking the stand-in sign-in service for owners. Beta also runs a private tmux whose `claude` is
+    // the fake.
+    let issuer = format!("http://127.0.0.1:{}", owner_service());
     let tmux_socket = format!("fl-seal-{}", std::process::id());
     for m in [&alpha, &beta] {
         let name = m.instance.trim_start_matches("sealed-");
@@ -123,7 +175,7 @@ fn with_names_sealed_the_plane_holds_no_session_names() {
         m.write(
             ".config/fleetlayer/node.yaml",
             &format!(
-                "name: {name}\nskills: false\ncontrol:\n  url: \"ws://127.0.0.1:{port}/v1/link\"\n  token_file: {h}/.config/fleetlayer/node-token\nplugins:\n  - name: claude-code\n    command: fleetlayer-claude-code\n    config:\n      hooks: false\n{tmux}"
+                "name: {name}\nskills: false\nidentity:\n  issuer: {issuer}\nsummaries:\n  same_owner: true\ncontrol:\n  url: \"ws://127.0.0.1:{port}/v1/link\"\n  token_file: {h}/.config/fleetlayer/node-token\nplugins:\n  - name: claude-code\n    command: fleetlayer-claude-code\n    config:\n      hooks: false\n{tmux}"
             ),
         );
         std::fs::create_dir_all(m.home.join("tmp")).unwrap();

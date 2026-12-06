@@ -38,7 +38,8 @@ control plane never does. The two meet without anyone enrolling a node by hand:
   names of the sessions messages go to. A cell's access policy names sessions by node (`*@home`), not one by one.
   The plane's operator chooses those settings; a customer who doesn't want to rely on them sets
   `summaries: {sealed: true}` and `names: {sealed: true}` in every one of their nodes' node.yaml, so their nodes seal
-  whatever the plane says (a node seals names only to nodes that do too).
+  whatever the plane says (a node seals names only to nodes that do too), and `summaries: {same_owner: true}` so
+  only machines with the same owner read them.
 
 The signer starts with no keys. `create` (or the provisioner) makes the plane's **setup code** and shows it once:
 only its hash is kept, in a Secret of its own (`cell-setup`), which the provisioner replaces when asked for a new

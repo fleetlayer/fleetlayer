@@ -50,6 +50,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Sealed summaries and session names can go only to machines with the same owner (sc-10322).** With
+  `summaries: {same_owner: true}` in node.yaml, a node seals them to itself and to the anchored nodes whose owner, as an
+  admin confirmed it at the sign-in service, is its own, and believes them only from those: a member's summaries never
+  reach another member's machine or the admins' machines. An owner that can't be checked leaves that node out, and a
+  handover counts within 15 minutes. Off by default: nodes confirmed before owners were recorded have none, so confirm those again
+  first (`fleetlayer identity status` shows which).
 - **The sign-in service records each node's owner, confirmed with an admin's passkey (sc-10322, sc-10117).**
   Confirming a node's key now shows its owner as the control plane names it (a person, shown by handle and recorded by
   ID, which no one else can take later; a team; the organisation; or nobody: the admins'), and records exactly that

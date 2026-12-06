@@ -1,7 +1,7 @@
 //! The sealed directory (sc-9581, step 2b; docs/envelopes.md): with session names sealed, a node puts each session's
 //! names (its tab, title and folder) in its session reports as an envelope (kind `session.directory`, subject
-//! `<node> <session id>`) sealed to the same readers as summaries ([`crate::sealed`]): itself and the nodes it anchored.
-//! A reader's node opens them in the fleet it lists (`fleetlayer fleet`, the MCP `fleet` tool, the apps through it).
+//! `<node> <session id>`) sealed to the same readers as summaries ([`crate::sealed`]): itself and the nodes it anchored
+//! that have its owner. A reader's node opens them in the fleet it lists (`fleetlayer fleet`, the MCP `fleet` tool, the apps through it).
 //! The control plane passes them on unread. The clear fields aren't sent while names are sealed (step 2b-ii C3), nor
 //! the ones that can carry a name or a folder (`openUrl`, `resumeCommand`); a reader whose own node seals names shows
 //! no name for a session whose entry doesn't open, never one the plane put in the clear.
@@ -116,7 +116,7 @@ pub async fn add_entries(node: &Node, sessions: &mut [Value]) {
 async fn seal_entries(node: &Node, sessions: &mut [Value]) {
     let Some(signer) = node.audit.envelope_signer() else { return };
     let mut keys = vec![node.pq_public_key.clone()];
-    keys.extend(crate::sealed::anchored(node).await.into_iter().filter_map(|(_, pin)| pin.pq));
+    keys.extend(crate::sealed::same_owner(node).await.into_iter().filter_map(|(_, pin)| pin.pq));
     // In one order whatever order the pins are read in, so the same readers are the same set.
     keys.sort();
     keys.dedup();
@@ -183,7 +183,7 @@ pub async fn open_in(node: &Node, answer: &mut Value) {
     if !any {
         return;
     }
-    let senders = crate::sealed::senders(node).await;
+    let senders = crate::sealed::owners_senders(node).await;
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let seen = seen.get_or_insert_with(HashMap::new);
     if seen.len() > MAX_REMEMBERED {

@@ -3683,3 +3683,17 @@ docs. Rough edges still open are stories on the Fleetlayer board.
 - **Where it lives now:** docs/protocol.md (joining, the fleet view), docs/plugins/machines.md (pause and resume). The
   guide: snapshotting and restoring a node (which keys to keep or remake, and what a join token does), and how a deploy
   health check should read `online`, `lastSeenAt` and `linkRefused`.
+
+## Who reads a machine's sealed summaries: the owner a person confirmed, never the server's word
+
+- **What it is:** on a plane with several people, every node a node had anchored read its summaries, so a member's
+  summaries reached other members' machines and the admins'. The owner of a machine has to come from somewhere the
+  control plane (which the sealing hides things from) can't change.
+- **How it was solved (sc-10322):** the sign-in service records each node's owner when an admin confirms its key with
+  their passkey; a node asks it, with a signed request, for its own owner and each anchored node's, and seals only to
+  the nodes whose owner equals its own (nobody's, the admins', is equal only to nobody's). An owner it can't check
+  leaves that node out, never in. It's a node.yaml setting (`summaries: {same_owner: true}`), off by default.
+  Footgun: nodes confirmed before owners were recorded have none, so turning it on before every node is confirmed
+  again drops their readers; check with `fleetlayer identity status` first.
+- **Where it lives now:** `crates/fleetlayer-node/src/sealed.rs` (`same_owner`), `crates/fleetlayer-node/src/openbao.rs`
+  (`owner_of`), docs/plugins/summaries.md (who can read them). The guide: upgrading a shared plane to per-owner sealing.

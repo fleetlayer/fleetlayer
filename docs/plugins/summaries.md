@@ -33,6 +33,25 @@ signed by the node it names, with the key that node's anchor names, and only for
 node, session and hour), so the control plane can't move it. On a fleet without a sign-in service, each node
 reads only its own sealed summaries.
 
+**Only the same owner's machines,** with this in node.yaml:
+
+```yaml
+summaries:
+  same_owner: true
+```
+
+The node then seals its summaries and session names only to the anchored nodes with its own owner (the same person, the
+same team, the whole organisation, or nobody: the admins'), and believes them only from those, so on a plane with
+several people a member's summaries never reach another member's machine or the admins' machines (the admins' devices
+still follow the plane's `adminDevices`, below). It takes each owner only from the sign-in service, as an admin
+confirmed it there with their passkey, never from the control plane, and asks again every 15 minutes, so a machine
+handed to someone else stops reading within 15 minutes (within the hour while the sign-in service can't be reached). A
+node whose owner isn't confirmed, or can't be checked for over an hour, is left out (and the node logs which, and why,
+asking again a minute later); while its own owner isn't known, a node seals only to itself. Owners are recorded when an
+admin confirms a node's key, so nodes confirmed before that have none: before turning this on, check each node with
+`fleetlayer identity status` (it shows `owner`, or `ownerError`), and confirm again any without one (`fleetlayer
+identity enrol` on it, then `/workload/confirm`). Turn it on for every node of a plane with several people.
+
 **The plane's admin devices** are readers too, on the admins' machines only: every machine while one person signs
 in, then a machine an admin, the tenant or nobody owns. A member's machine and a team's never seal to the admins'
 devices, so a member's sessions stay hers (the control plane says which in its fleet answer, `adminDevices`; one that
