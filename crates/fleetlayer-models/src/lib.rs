@@ -3,6 +3,7 @@
 //! breaks a rule. The tests run the checker, so a model can't drift unnoticed: change the code it describes and the
 //! model with it.
 
+pub mod browser_keys;
 pub mod leases;
 pub mod local_send;
 pub mod peer_link;

@@ -47,6 +47,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Internals: browser keys are model-checked** (sc-10103). A new section shows a tab's sign-in as a state machine and
+  checks that a challenge signs in once, that no page is shown on a "yes" older than a "no" the dashboard heard, and
+  that the idle sweep spares a key used since it read it. The model found two races, both now fixed: the sweep revoked
+  a key used a moment after it read it as idle, and an old "yes" arriving after a newer "no" let a browser signing in
+  just then see pages ([Internals](internals.md#browser-keys-a-key-that-cant-sign-in-shows-nothing-more)).
 - **A request that waited out a link outage isn't sent in the clear to a plane that began sealing names (sc-10036).**
   A node that hadn't heard names were sealed worked out a session's name as its tab while its link was down, and a
   request that waited for the link sent it once the link came back, even to a plane restarted with `sealed_names`

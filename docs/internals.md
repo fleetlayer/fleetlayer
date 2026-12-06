@@ -30,6 +30,7 @@ flowchart LR
     sender["Sending session"] -- "Messages" --- node["Target's node"]
     node -- "Held messages" --- session["Paused session"]
     node -- "Switching agents" --- plane
+    dashboard["View-only dashboard"] -- "Browser keys" --- plane
 ```
 <!-- end generated -->
 
@@ -736,3 +737,112 @@ works):
   across restarts.
 - **Which answers are certain** is one list (`RpcError::certainly_not_started`) that the node and the control plane
   both use, and a refusal keeps its mark through a node that seals tab names.
+
+## Browser keys: a key that can't sign in shows nothing more
+
+**How it works.** A view-only dashboard can sign a person in with their browser's own key
+([Browser keys](browser-keys.md)). The dashboard asks the control plane for a challenge, which can be used once and lasts a
+minute. The browser signs it, and the control plane takes the challenge, checks that the key is still usable (not
+revoked, and used within 90 days), checks the signature and marks the key used. While the person looks, the dashboard
+asks the control plane at most once a minute whether the key can still sign in, and keeps the answer for that minute.
+A "no" ends the key's sessions. A key is revoked by an admin, by its owner, when its person is removed or signs out
+everywhere, and by a sweep that revokes keys unused for 90 days: it reads which keys are idle, then revokes each.
+
+A tab's sign-in, drawn from every state the model reaches:
+
+<!-- generated: browser-keys-states -->
+```mermaid
+stateDiagram-v2
+    state "signed out" as Out
+    state "challenge signed" as Signed
+    state "challenge taken" as Taken
+    state "key usable, signature good" as Verified
+    state "answering: signed in" as Yes
+    state "answering: refused" as No
+    state "signed in, looking" as In
+    In --> Out: 12 hours pass, or sign-out / a cached no / a no from the control plane
+    No --> Out: the dashboard hears the answer
+    Out --> Signed: a signed challenge is sent again / the browser signs a fresh challenge
+    Signed --> No: the challenge is taken, or found used
+    Signed --> Taken: the challenge is taken, or found used
+    Taken --> No: the key is checked: active, used within 90 days
+    Taken --> Verified: the key is checked: active, used within 90 days
+    Verified --> Yes: the key is marked used
+    Yes --> In: the dashboard hears the answer
+    [*] --> Out
+```
+<!-- end generated -->
+
+**The model** (`crates/fleetlayer-models/src/browser_keys.rs`) has one key, two browser tabs, two challenges and up to
+three questions, two of them on their way at once. Each database statement is one step. Requests and answers between
+the dashboard and the control plane can take as long as they like. Between any two steps, the key can go 90 days
+unused, a person can revoke it, the sweep can run, and someone can send a signed challenge again.
+
+**The rules:** **a challenge signs in at most once**; **no page is shown on a "yes" older than a "no" the dashboard has
+heard**; and **the idle sweep never revokes a key used since it read it**. A key can come back: a sign-in that found the
+key usable can mark it used after it went idle, before the sweep revokes it. So a "yes" asked after a "no" is honest,
+and the rule is about old answers, not about every page after a "no".
+
+### What it found
+
+- **The sweep revoked a key used a moment ago.** The sweep read a key as idle, and then revoked it whatever happened in
+  between. A sign-in that had found the key usable and marked it used in that gap lost it all the same. Now the sweep's
+  revoke checks in the same statement that the key is still idle.
+
+<!-- generated: browser-keys-swept -->
+```mermaid
+sequenceDiagram
+    participant B as Browser tabs
+    participant D as Dashboard
+    participant C as Control plane
+    B ->> C: tab 0 signs challenge 0
+    Note over C: takes challenge 0
+    Note over C: tab 0's key is usable
+    Note over C: the key's 90 unused days run out
+    Note over C: the sweep reads the key as idle
+    Note over C: marks the key used
+    Note over C: the sweep revokes it
+```
+<!-- end generated -->
+
+- **An old "yes" replaced a newer "no".** The dashboard kept whichever answer arrived last. Two pages asked at once,
+  and the first question's "yes" took longer than the second's "no". In the meantime a sign-in that had found the key
+  usable before it stopped started a new session, and the old "yes" then let it be shown a page. Keeping the newest
+  answer only by comparing with the cached one wasn't enough: once the "no" had expired from the cache, the old "yes"
+  went in. Now the dashboard keeps an answer only if it was asked after every answer it has heard for the key.
+
+<!-- generated: browser-keys-stale -->
+```mermaid
+sequenceDiagram
+    participant B as Browser tabs
+    participant D as Dashboard
+    participant C as Control plane
+    B ->> C: tab 0 signs challenge 0
+    Note over C: takes challenge 0
+    Note over C: tab 0's key is usable
+    Note over C: marks the key used
+    C ->> D: signed in: a session for tab 0
+    D ->> C: tab 0's page asks question 0
+    D ->> C: tab 0's page asks question 1
+    B ->> C: tab 1 signs challenge 1
+    Note over C: takes challenge 1
+    Note over C: tab 1's key is usable
+    Note over C: marks the key used
+    Note over C: question 0: yes
+    Note over C: the key's 90 unused days run out
+    Note over C: question 1: no
+    C ->> D: answer 1: no, sessions end
+    C ->> D: signed in: a session for tab 1
+    C ->> D: answer 0: yes, kept
+    D ->> B: tab 1: page as answer 0 said (yes)
+```
+<!-- end generated -->
+
+### What it leaves out
+
+The model has one key and one person, so it doesn't check one person's keys against each other (the limit of ten), or
+the enrolment statement's signature. Those are tested in `browser_keys_tests.rs`. Sessions end after 12 hours, which
+only shortens them, so the model lets a session end at any moment. At most five challenges wait for one key, and a new
+one drops the oldest: that can cost an honest browser a retry but never lets anyone in, so it isn't modelled. Sign-out
+everywhere revokes the keys added before it, and an admin adding a key after it is a new decision, so it's modelled as
+an ordinary revoke.

@@ -84,15 +84,72 @@ fn the_internals_page_shows_the_models() {
     let forgotten = HandoffSwitch { switch_survives_restart: false, ..switch };
     let forgotten = fleetlayer_models::shortest(&forgotten, handoff_switch::WORK_CARRIES_ON).expect("forgotten");
 
+    use fleetlayer_models::browser_keys::{self, BrowserKeys};
+    let keys = BrowserKeys { sweep_rechecks_idle: true, newest_answer_kept: true };
+    let swept = BrowserKeys { sweep_rechecks_idle: false, ..keys };
+    let swept = fleetlayer_models::shortest(&swept, browser_keys::SWEEP_SPARES_USED).expect("swept");
+    let old_yes = BrowserKeys { newest_answer_kept: false, ..keys };
+    let old_yes = fleetlayer_models::shortest(&old_yes, browser_keys::NO_PAGE_AFTER_NO).expect("an old yes");
+
     // the map of which section covers which part: each edge names a section, which must be on the page
     let sections = [
         ("device", "Device", "server", "Sync server", "Folder sync", "Folder sync: no write is lost"),
-        ("holder", "Lock holder", "authority", "Lease authority", "Leases", "Leases: a lock that ran out can't finish its write"),
-        ("plane", "Control plane", "peer", "Another fleet's plane", "Key history", "Connected fleets: a peer's key history only grows"),
-        ("plane", "Control plane", "peer", "Another fleet's plane", "Messages to it", "Connected fleets: a message is delivered once, and the sender told the truth"),
-        ("sender", "Sending session", "node", "Target's node", "Messages", "A message to a session: it arrives once, and the sender is told the truth"),
-        ("node", "Target's node", "session", "Paused session", "Held messages", "Messages held for a paused session: none lost, none twice, in order"),
-        ("node", "Target's node", "plane", "Control plane", "Switching agents", "Switching a session's agent: one session in the tab, and it can read its note"),
+        (
+            "holder",
+            "Lock holder",
+            "authority",
+            "Lease authority",
+            "Leases",
+            "Leases: a lock that ran out can't finish its write",
+        ),
+        (
+            "plane",
+            "Control plane",
+            "peer",
+            "Another fleet's plane",
+            "Key history",
+            "Connected fleets: a peer's key history only grows",
+        ),
+        (
+            "plane",
+            "Control plane",
+            "peer",
+            "Another fleet's plane",
+            "Messages to it",
+            "Connected fleets: a message is delivered once, and the sender told the truth",
+        ),
+        (
+            "sender",
+            "Sending session",
+            "node",
+            "Target's node",
+            "Messages",
+            "A message to a session: it arrives once, and the sender is told the truth",
+        ),
+        (
+            "node",
+            "Target's node",
+            "session",
+            "Paused session",
+            "Held messages",
+            "Messages held for a paused session: none lost, none twice, in order",
+        ),
+        (
+            "node",
+            "Target's node",
+            "plane",
+            "Control plane",
+            "Switching agents",
+            "Switching a session's agent: one session in the tab, and it can read its note",
+        ),
+        (
+            "dashboard",
+            "View-only dashboard",
+            "plane",
+            "Control plane",
+            "Browser keys",
+            "Browser keys: a key that can't sign in shows nothing more",
+        ),
     ];
     let mut map = vec!["flowchart LR".to_string()];
     let mut named = std::collections::BTreeSet::new();
@@ -108,6 +165,9 @@ fn the_internals_page_shows_the_models() {
 
     let diagrams = [
         ("internals-map", map),
+        ("browser-keys-states", browser_keys::state_diagram()),
+        ("browser-keys-swept", browser_keys::sequence_diagram(swept)),
+        ("browser-keys-stale", browser_keys::sequence_diagram(old_yes)),
         ("leases-states", leases::state_diagram()),
         ("peer-link-states", peer_link::state_diagram()),
         ("peer-send-states", peer_send::state_diagram()),
