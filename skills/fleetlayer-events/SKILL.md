@@ -16,7 +16,9 @@ subscribed to them, as outside data:
 ```sh
 fleetlayer subscribe infrastructure-alerts                  # every event on the channel
 fleetlayer subscribe infrastructure-alerts --subject backup  # only those about one subject (a service you own)
-fleetlayer subscribe ci --commit                             # your own commit's CI results (ends by itself)
+fleetlayer subscribe ci --commit                             # your own commit's CI: a failure at once, the rest
+                                                             # as one summary when all finished (ends by itself)
+fleetlayer subscribe ci --commit --each                      # ...each result as a message of its own
 fleetlayer subscribe ci --commit --within 20m                # ...and tells you if none has come in 20 minutes,
                                                              # with GitHub's own record of the commit's runs
 fleetlayer subscribe ci --branch                             # the checked-out branch: CI, and its PR's reviews,
@@ -59,7 +61,8 @@ fleetlayer unsubscribe infrastructure-alerts
   busy channel brings it back every ten minutes. Closing it doesn't stop that: `fleetlayer unsubscribe … --target <tab>@<node>` does
   (`fleetlayer session close` prints the command).
 - **CI and pull requests: subscribe, never poll.** After a push, `fleetlayer subscribe ci --commit` and carry on;
-  the result arrives as a message and wakes you. Every agent running `gh` as the same person shares one GitHub
+  a failure wakes you at once, and one summary when every workflow has finished. A workflow the summary lists as
+  cancelled was usually replaced by a newer push: follow that commit with the command the summary gives. Every agent running `gh` as the same person shares one GitHub
   allowance (5,000 calls an hour), so never loop over `gh run watch`, `gh pr checks --watch` or `gh run list`. Check
   GitHub yourself once, only when the subscription tells you no result came. Where a repository has no webhook yet,
   one `gh run watch <id> --interval 60` per run is the most to spend.

@@ -116,7 +116,7 @@ That covers every way a result goes missing before it reaches Fleetlayer: a deli
 plane was restarting (GitHub gets an error and never retries), a webhook that was switched off, a workflow that never
 reports. A result Fleetlayer has but couldn't hand to the agent (its machine's link was down for a moment, or the
 control plane was restarting) is tried again every minute for as long as the subscription would have waited, and the
-subscription ends only once the commit's last result has reached the agent.
+subscription ends only once the commit's last result, or its summary, has reached the agent.
 
 `--commit` reads the repository from the remote you push to (the branch's `pushRemote`, `remote.pushDefault`, the
 branch's upstream, else `origin`, so a fork's checkout names the fork; `--remote <name>` picks one) and the commit
@@ -126,26 +126,39 @@ found:
 
 ```
 Subscribed to ci for your-org/your-repo@1a2b3c4.
-Already in (sent to you now): Site success on your-org/your-repo@main 1a2b3c4 "Fix the login form" https://github.com/…
-Pending: CI. Each result arrives as a message when it completes.
+Completed so far: Site success.
+Pending: CI. A failure arrives as a message at once; the rest as one summary when every run has completed.
 ```
 
+A failure (failed, timed out, didn't start) arrives the moment its run ends. Everything else is gathered: once every
+run of the commit has finished, the agent gets one message saying what passed, what failed and what was cancelled:
+
+```
+ci for your-org/your-repo@1a2b3c4 is done: passed: Lint, Site; failed: CI. This subscription has ended.
+```
+
+A skipped run isn't named, and nor is a run its own workflow replaced (a cancelled run whose next run passed). A run
+cancelled with no later run of its own usually means someone pushed on top: the summary names that newer commit and
+the command to follow it (`fleetlayer subscribe ci --commit <sha>`). `--each` sends every result as a message of its
+own, successes included, as earlier releases did.
+
 A commit subscription ends by itself. The control plane tracks every run of the commit (GitHub tells it when each is
-requested), and once none is pending, the subscription is removed. A workflow that finished before the agent
-subscribed (a 30-second docs build) is sent straight away. If everything has already finished, the results are sent
-and the subscription waits five more minutes for a re-run (`gh run rerun` and then subscribing: GitHub's word that the
+requested), and once none is pending, the summary is sent and the subscription is removed. Results that came before
+the agent subscribed (a 30-second docs build) are listed in the command's output, not sent again; with `--each`
+they're sent straight away. If everything has already finished, the command lists the results and the subscription
+waits five more minutes for a re-run (`gh run rerun` and then subscribing: GitHub's word that the
 new attempt started can come a moment after), then ends quietly. A re-run's start gives the subscription its whole
 wait again. Runs are remembered for a day.
 
-Each result arrives as one message, marked as outside data:
+A failure (and with `--each`, each result) arrives as one message, marked as outside data:
 
 ```
 CI failure on your-org/your-repo@main 1a2b3c4 "Fix the login form" https://github.com/your-org/your-repo/actions/runs/123
 ```
 
 followed by the details (workflow, conclusion, branch, commit, run URL, attempt). A `cancelled` result usually means
-someone pushed on top, and a workflow that cancels older runs stopped this one: the agent fetches and subscribes to the
-newer commit. Sessions never get GitHub's raw
+someone pushed on top, and a workflow that cancels older runs stopped this one: the agent subscribes to the newer
+commit the summary names. Sessions never get GitHub's raw
 payload, which is long and full of URLs (a ping's includes the webhook's own URL, secret path and all): other GitHub
 events arrive as a short summary of the same fields (a commit status, which CircleCI and others send per job,
 keeps its `context` and `state`; a pull request its `number` and whether it `merged`), a ping as one line, and the endpoint's secret is removed from

@@ -214,11 +214,11 @@ before pushing: it fails on a number used twice, a gap, or a new migration numbe
 that's on main: deployed databases have applied it by its number. CI runs the same check, and a test in
 `fleetlayer-control` checks the numbering.
 
-After pushing, run `fleetlayer subscribe ci --commit` in your checkout. Each workflow's result for your
-commit, success or failure, arrives as a message within seconds of the run ending, and the subscription ends by
-itself; if none has come within 45 minutes (`--within` changes it), you're told so, and then check once with `gh run
+After pushing, run `fleetlayer subscribe ci --commit` in your checkout. A failure arrives as a message within
+seconds of the run ending; the rest comes as one summary once every workflow for your commit has finished (`--each`
+sends each result on its own), and the subscription ends by itself; if none has come within 45 minutes (`--within` changes it), you're told so, and then check once with `gh run
 view <id>`. Don't poll, and never loop over `gh run list`, `gh pr checks --watch` or `gh run watch`: every session shares one GitHub API limit (5,000 calls an hour), and polling sessions used it up on
 27 Nov and again on 4 Dec 2026. The same holds for any other GitHub wait (a review, a merge, a release):
-`fleetlayer subscribe ci --branch` or `--pr <n>` hears those, and `fleetlayer watch` tells you once. A "cancelled" result means
-another session pushed on top of yours: subscribe to the newer commit (`git fetch`, then `fleetlayer subscribe ci
---commit <newer sha>`) to hear the run that includes your change. Releases still follow the rhythm below. Quote commit hashes only from git output, after committing.
+`fleetlayer subscribe ci --branch` or `--pr <n>` hears those, and `fleetlayer watch` tells you once. A run the summary lists as
+cancelled means another session pushed on top of yours: subscribe to the newer commit the summary names (or `git
+fetch`, then `fleetlayer subscribe ci --commit <newer sha>`) to hear the run that includes your change. Releases still follow the rhythm below. Quote commit hashes only from git output, after committing.

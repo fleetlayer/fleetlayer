@@ -17,6 +17,7 @@ mod authz;
 mod browser_keys;
 mod browser_login;
 mod browser_view;
+mod commit_summary;
 mod db;
 mod devices;
 mod directory;

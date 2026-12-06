@@ -17,7 +17,7 @@ The same pieces run both; the difference is which ones you switch on.
 
 | Piece | What it does | A | B |
 |---|---|---|---|
-| [CI results to the agent that pushed](ci-results.md) | Each workflow's result arrives in the session that pushed the commit, from a webhook: no polling | yes | yes |
+| [CI results to the agent that pushed](ci-results.md) | A failure at once, then one summary, arrive in the session that pushed the commit, from a webhook: no polling | yes | yes |
 | [Leases](../plugins/leases.md) | Build slots on shared machines; a lock per named thing (a Terraform component) that ends when its holder dies | build slots | build slots, Terraform claims |
 | [Deploy Queue](../built-on-fleetlayer.md#deploy-queue) | Branches take turns on staging, with a live page of who holds it and where each deploy is | no | yes |
 | Your deploy tool's approvals | A person approves production, with their key | no | yes |

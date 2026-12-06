@@ -863,8 +863,9 @@ struct SubscribeArgs {
     #[arg(long)]
     subject: Option<String>,
     /// A commit of the git repository here (default HEAD): its CI results, matched by commit, so a push to a branch
-    /// others push to too (main) reaches only you. Ends by itself once every run of the commit has completed, or
-    /// with a message when no result has come within --within.
+    /// others push to too (main) reaches only you. A failure arrives at once; the rest comes as one summary once
+    /// every run of the commit has completed, and the subscription ends. If no result has come within --within,
+    /// you're told so.
     #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "REV", conflicts_with = "subject")]
     commit: Option<String>,
     /// The git repository here's branch (default the one checked out): its CI results, and its pull request's
@@ -884,6 +885,9 @@ struct SubscribeArgs {
     /// 45m, at most 1d). Past it, you're told no result came (it may have been lost) and the subscription ends.
     #[arg(long, requires = "commit", value_name = "DURATION")]
     within: Option<String>,
+    /// With --commit: every result as a message of its own when it comes, successes too, in place of one summary.
+    #[arg(long, requires = "commit")]
+    each: bool,
     /// `<tab>@<node>`. Default: the session this runs in.
     #[arg(long)]
     target: Option<String>,
@@ -2765,7 +2769,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 .map_err(|e| anyhow::anyhow!(e))?;
             let args = json!({"channel": a.channel, "subject": subject, "target": a.target, "caller": caller(),
                 "start": start, "within": within, "kinds": a.kinds, "failures": a.failures, "actions": a.actions,
-                "skipBots": a.skip_bots, "skipAuthors": a.skip_authors});
+                "skipBots": a.skip_bots, "skipAuthors": a.skip_authors, "each": a.each});
             let v: Value = ask(&peer, method, &args).await?;
             if cli.json {
                 println!("{v}");
@@ -3676,6 +3680,15 @@ fn commit_report(channel: &str, c: &Value) -> String {
         None => subject.to_string(),
     };
     let mut out = format!("Subscribed to {channel} for {short}.\n");
+    let gathered = c["gathered"].as_bool() == Some(true);
+    let results = c["results"].as_array().cloned().unwrap_or_default();
+    if gathered && !results.is_empty() {
+        let line: Vec<String> = results
+            .iter()
+            .map(|r| format!("{} {}", r["workflow"].as_str().unwrap_or("?"), r["conclusion"].as_str().unwrap_or("?")))
+            .collect();
+        out.push_str(&format!("Completed so far: {}.\n", line.join(", ")));
+    }
     let delivered = c["delivered"].as_array().cloned().unwrap_or_default();
     for d in &delivered {
         let how = if d["ok"].as_bool() == Some(true) { "sent to you now" } else { "couldn't be sent" };
@@ -3684,11 +3697,13 @@ fn commit_report(channel: &str, c: &Value) -> String {
     let pending: Vec<&str> = c["pending"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     let wait = c["waitSecs"].as_u64().map(|s| format!("{} minutes", (s / 60).max(1)));
     let within = wait.as_deref().map(|w| format!(" If none has come within {w}, you're told so.")).unwrap_or_default();
+    let arrives = if gathered {
+        "A failure arrives as a message at once; the rest as one summary when every run has completed."
+    } else {
+        "Each result arrives as a message when it completes."
+    };
     if !pending.is_empty() {
-        out.push_str(&format!(
-            "Pending: {}. Each result arrives as a message when it completes.{within}\n",
-            pending.join(", ")
-        ));
+        out.push_str(&format!("Pending: {}. {arrives}{within}\n", pending.join(", ")));
     } else if c["rerunGrace"].as_bool() == Some(true) {
         out.push_str(&format!(
             "Nothing pending now. A re-run that starts in the next {} is heard too; then the subscription ends.\n",
@@ -3696,10 +3711,8 @@ fn commit_report(channel: &str, c: &Value) -> String {
         ));
     } else if c["ended"].as_bool() == Some(true) {
         out.push_str("Nothing pending, so the subscription has ended.\n");
-    } else if delivered.is_empty() {
-        out.push_str(&format!(
-            "No runs seen yet for this commit; each result arrives as a message when it completes.{within}\n"
-        ));
+    } else if delivered.is_empty() && results.is_empty() {
+        out.push_str(&format!("No runs seen yet for this commit. {arrives}{within}\n"));
     }
     out
 }
@@ -3879,7 +3892,7 @@ mod commit_tests {
         let c = json!({"subject": "o/r@1a2b3c4d5e", "pending": [], "delivered": [], "ended": false, "waitSecs": 1200});
         assert!(
             commit_report("ci", &c)
-                .contains("No runs seen yet for this commit; each result arrives as a message when it completes. If none has come within 20 minutes, you're told so.\n"),
+                .contains("No runs seen yet for this commit. Each result arrives as a message when it completes. If none has come within 20 minutes, you're told so.\n"),
             "{}",
             commit_report("ci", &c)
         );
@@ -3891,6 +3904,13 @@ mod commit_tests {
             ),
             "{}",
             commit_report("ci", &c)
+        );
+        let c = json!({"subject": "o/r@1a2b3c4d5e", "pending": ["CI"], "delivered": [], "gathered": true,
+            "results": [{"workflow": "Lint", "conclusion": "success"}], "ended": false});
+        assert_eq!(
+            commit_report("ci", &c),
+            "Subscribed to ci for o/r@1a2b3c4.\nCompleted so far: Lint success.\nPending: CI. A failure arrives as a \
+             message at once; the rest as one summary when every run has completed.\n"
         );
     }
 }

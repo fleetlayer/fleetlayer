@@ -202,6 +202,9 @@ struct SubscribeArgs {
     /// CI results only when they failed (`--failures`).
     #[serde(default)]
     failures: bool,
+    /// A commit subscription hears each result on its own, not one summary (`--each`).
+    #[serde(default)]
+    each: bool,
     /// Only events with these GitHub actions (`--actions`).
     #[serde(default)]
     actions: Vec<String>,
@@ -325,7 +328,7 @@ impl Local {
                             m,
                             json!({"channel": s.channel, "subject": s.subject, "target": target, "start": start,
                             "within": s.within, "kinds": s.kinds, "failures": s.failures, "actions": s.actions,
-                            "skipBots": s.skip_bots, "skipAuthors": s.skip_authors}),
+                            "skipBots": s.skip_bots, "skipAuthors": s.skip_authors, "each": s.each}),
                         )
                     }
                 };

@@ -59,6 +59,11 @@ Most releases need only the installer or a node's own update. These need more, o
   (`transcripts: {sealed: true}`) can now be read from the owner's phone once the phone is a reader: conversations, subagents,
   records, images and search hits open with the same checks a node makes, the machine's key taken from the sign-in
   service. Turn sealing on for a machine once its owner's phone is a reader.
+- **One CI summary per commit (sc-10358).** `fleetlayer subscribe ci --commit` still sends a failure the moment it
+  happens, but gathers the rest into one message once every workflow for the commit has finished: what passed, what
+  failed, and what was cancelled, with the newer push that took over and the command to follow it. Skipped runs, and
+  a run its own workflow replaced, aren't messages. Subscribing again shows the results so far in the command's
+  output instead of sending them again. `--each` keeps one message per result ([CI results](guides/ci-results.md)).
 - **`ask` is an MCP tool (sc-10149).** Fleetlayer's MCP server offers `ask`, which does what `fleetlayer ask` does: one
   question from its fields, or up to four as a form, answered with the question's ID, the answer arriving as a
   message. Agents without a shell can ask without stopping too ([MCP](mcp.md), [questions](plugins/questions.md)).

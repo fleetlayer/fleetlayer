@@ -398,15 +398,20 @@ async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Ev
     };
     let ended = async {
         db::record_run(&app.db, &tenant, channel, &run, Some(id)).await?;
-        let (pending, _) = db::commit_state(&app.db, &tenant, channel, &run.repo, &run.sha).await?;
+        let (pending, done) = db::commit_state(&app.db, &tenant, channel, &run.repo, &run.sha).await?;
         if circleci && pending.is_empty() {
             // Another workflow of the pipeline may still come: wait a little, then end quietly.
             let at = db::now_ms() + CIRCLECI_SETTLE_SECS * 1000;
             db::set_commit_deadlines(&app.db, &tenant, channel, &commit, at).await?;
             Ok(vec![])
         } else if pending.is_empty() {
+            // Those that gather their results hear the summary; one that couldn't be told stays, to try again. A
+            // missed failure needs no retry there: the summary names it.
+            let (gathers, untold) =
+                crate::commit_summary::send(&app, &tenant, channel, &run.repo, &run.sha, &done).await?;
+            let keep: Vec<String> = missed.into_iter().filter(|t| !gathers.contains(t)).chain(untold).collect();
             let retry_at = db::now_ms() + COMMIT_RETRY_SECS * 1000;
-            db::end_commit_subscriptions(&app.db, &tenant, channel, &commit, &missed, retry_at).await
+            db::end_commit_subscriptions(&app.db, &tenant, channel, &commit, &keep, retry_at).await
         } else {
             Ok(vec![])
         }
@@ -674,7 +679,9 @@ pub async fn subscribe(app: &App, tenant: &str, s: &Subscription, within: Option
     db::subscribe(&app.db, tenant, s).await.map_err(RpcError::internal)?;
     let (pending, done) = db::commit_state(&app.db, tenant, &s.channel, repo, sha).await.map_err(RpcError::internal)?;
     let mut delivered = vec![];
-    for id in done.iter().copied() {
+    // One that gathers its results isn't sent the ones it missed: its answer shows them (sc-10358).
+    let gathered = s.gathers();
+    for id in done.iter().copied().filter(|_| !gathered) {
         // Only the results its filters take (`--kind`, `--failures`).
         if let Some((e, source)) = db::event(&app.db, id).await.map_err(RpcError::internal)?.filter(|(e, _)| s.wants(e))
         {
@@ -689,8 +696,16 @@ pub async fn subscribe(app: &App, tenant: &str, s: &Subscription, within: Option
     db::set_commit_deadline(&app.db, tenant, s, db::now_ms() + wait as i64 * 1000, within)
         .await
         .map_err(RpcError::internal)?;
-    Ok(json!({"commit": {"subject": format!("{repo}@{sha}"), "pending": pending, "delivered": delivered,
-        "ended": false, "waitSecs": wait, "rerunGrace": rerun_grace}}))
+    let subject = format!("{repo}@{sha}");
+    // Every run had completed and its answer shows them all: no summary is owed, unless a re-run comes.
+    if gathered && rerun_grace {
+        db::set_summarized(&app.db, tenant, &s.channel, &subject, &s.target, true).await.map_err(RpcError::internal)?;
+    }
+    let (list, _) =
+        crate::commit_summary::summary(app, tenant, &s.channel, repo, sha, &done).await.map_err(RpcError::internal)?;
+    Ok(json!({"commit": {"subject": subject, "pending": pending, "delivered": delivered,
+        "results": crate::commit_summary::shown(&list), "gathered": gathered, "ended": false, "waitSecs": wait,
+        "rerunGrace": rerun_grace}}))
 }
 
 /// Every 30 seconds, end the commit subscriptions past their deadline (see [`expire_commit_subscriptions`]).
@@ -739,6 +754,38 @@ async fn retry_results(
             channel: channel.into(),
             subject: Some(subject.into()),
             target: target.into(),
+            each: true,
+            ..Default::default()
+        };
+        db::subscribe(&app.db, tenant, &s).await?;
+        db::set_commit_deadline(&app.db, tenant, &s, now + COMMIT_RETRY_SECS * 1000, within as u64).await?;
+    }
+    Ok(())
+}
+
+/// Tell `target` the summary of a commit whose runs all completed; while it can't be told and the last result is
+/// younger than the subscription's wait (`within`, seconds), it comes back [`COMMIT_RETRY_SECS`] away to try again.
+async fn retry_summary(
+    app: &App,
+    tenant: &str,
+    channel: &str,
+    subject: &str,
+    target: &str,
+    done: &[i64],
+    within: i64,
+    now: i64,
+) -> anyhow::Result<()> {
+    let Some((repo, sha)) = commit_subject(subject) else { return Ok(()) };
+    let (list, words) = crate::commit_summary::summary(app, tenant, channel, repo, sha, done).await?;
+    if crate::commit_summary::tell(app, tenant, channel, subject, target, &words).await {
+        return Ok(());
+    }
+    let last = list.iter().map(|o| o.at).max().unwrap_or(now);
+    if now - last < within.max(COMMIT_RETRY_SECS) * 1000 {
+        let s = Subscription {
+            channel: channel.into(),
+            subject: Some(subject.into()),
+            target: target.into(),
             ..Default::default()
         };
         db::subscribe(&app.db, tenant, &s).await?;
@@ -755,7 +802,8 @@ pub async fn expire_commit_subscriptions(app: &App, now: i64) -> anyhow::Result<
     // Not in the same moment as a result for the same commit: never both the result and "no result".
     let _one_at_a_time = app.hook_limits.commits.lock().await;
     let mut told = 0;
-    for (tenant, channel, subject, target, within) in db::take_expired_subscriptions(&app.db, now).await? {
+    for x in db::take_expired_subscriptions(&app.db, now).await? {
+        let db::Expired { tenant, channel, subject, target, within, gathers, summarized } = x;
         let Some((repo, sha)) = commit_subject(&subject) else { continue };
         let (pending, done) = db::commit_state(&app.db, &tenant, &channel, repo, sha).await?;
         // Not one run of the commit was heard while a session waited for it: a miss, for a repository whose CI
@@ -769,8 +817,13 @@ pub async fn expire_commit_subscriptions(app: &App, now: i64) -> anyhow::Result<
         }
         if pending.is_empty() && !done.is_empty() {
             // Every run completed: what it waited for is the results, so any that didn't reach the session go again
-            // now, and keep going while it's within its wait; then it ends quietly.
-            if !target.starts_with("plugin:") {
+            // now, and keep going while it's within its wait; then it ends quietly. One that gathers them is owed
+            // only its summary (CircleCI's, after the pipeline settled; or one that couldn't be told before).
+            if gathers {
+                if !summarized {
+                    retry_summary(app, &tenant, &channel, &subject, &target, &done, within, now).await?;
+                }
+            } else if !target.starts_with("plugin:") {
                 retry_results(app, &tenant, &channel, &subject, &target, &done, within, now).await?;
             }
             continue;
@@ -1438,7 +1491,7 @@ mod tests {
 
     const SHA: &str = "1a2b3c4d5e6f70811a2b3c4d5e6f70811a2b3c4d";
 
-    fn run(workflow: &str, id: i64, action: &str, conclusion: Option<&str>) -> Value {
+    pub(in crate::hooks) fn run(workflow: &str, id: i64, action: &str, conclusion: Option<&str>) -> Value {
         serde_json::json!({"action": action, "repository": {"full_name": "fleetlayer/fleetlayer"},
             "workflow_run": {"id": id, "name": workflow, "head_branch": "main", "head_sha": SHA, "run_attempt": 1,
                 "conclusion": conclusion, "event": "push", "html_url": format!("https://github.com/fleetlayer/fleetlayer/actions/runs/{id}"),
@@ -1916,7 +1969,7 @@ mod tests {
         }
     }
 
-    mod commits {
+    pub(in crate::hooks) mod commits {
         use std::sync::Arc;
 
         use async_trait::async_trait;
@@ -1929,10 +1982,10 @@ mod tests {
 
         /// A linked node that accepts every delivery, keeping (target name, text).
         #[derive(Default)]
-        struct Inbox {
-            got: AsyncMutex<Vec<(String, String)>>,
+        pub(in crate::hooks) struct Inbox {
+            pub(in crate::hooks) got: AsyncMutex<Vec<(String, String)>>,
             /// Refuse every delivery, as a node that's linked but whose session can't take it.
-            refuse: std::sync::atomic::AtomicBool,
+            pub(in crate::hooks) refuse: std::sync::atomic::AtomicBool,
         }
 
         #[async_trait]
@@ -1955,7 +2008,7 @@ mod tests {
             }
         }
 
-        async fn fleet() -> (Arc<App>, Arc<Inbox>, db::Endpoint) {
+        pub(in crate::hooks) async fn fleet() -> (Arc<App>, Arc<Inbox>, db::Endpoint) {
             let app = Arc::new(App {
                 db: db::open_memory().await.unwrap(),
                 links: Default::default(),
@@ -1984,22 +2037,24 @@ mod tests {
             (app, inbox, endpoint)
         }
 
-        async fn hook(app: &Arc<App>, endpoint: &db::Endpoint, delivery: &str, body: Value) {
+        pub(in crate::hooks) async fn hook(app: &Arc<App>, endpoint: &db::Endpoint, delivery: &str, body: Value) {
             let e = to_event("ci", &github_headers(delivery), &HashMap::new(), body.to_string().as_bytes());
             handle(app.clone(), "default".into(), endpoint.clone(), e, "github webhook".into()).await;
         }
 
-        fn sub(target: &str) -> Subscription {
+        /// A commit subscription that hears each result (`--each`).
+        pub(in crate::hooks) fn sub(target: &str) -> Subscription {
             Subscription {
                 channel: "ci".into(),
                 subject: Some(format!("fleetlayer/fleetlayer@{SHA}")),
                 target: target.into(),
                 start: None,
+                each: true,
                 ..Default::default()
             }
         }
 
-        async fn taken(inbox: &Inbox) -> Vec<(String, String)> {
+        pub(in crate::hooks) async fn taken(inbox: &Inbox) -> Vec<(String, String)> {
             std::mem::take(&mut *inbox.got.lock().await)
         }
 
@@ -2055,8 +2110,12 @@ mod tests {
         #[tokio::test]
         async fn a_subject_fallback_takes_failures_on_its_subjects_before_the_channel_fallback() {
             let (app, inbox, ep) = fleet().await;
-            crate::unheard::set_subject_fallback(&app.db, "default", "ci", "fleetlayer/*", Some("owner@laptop")).await.unwrap();
-            crate::unheard::set_subject_fallback(&app.db, "default", "ci", "other/*", Some("stranger@laptop")).await.unwrap();
+            crate::unheard::set_subject_fallback(&app.db, "default", "ci", "fleetlayer/*", Some("owner@laptop"))
+                .await
+                .unwrap();
+            crate::unheard::set_subject_fallback(&app.db, "default", "ci", "other/*", Some("stranger@laptop"))
+                .await
+                .unwrap();
             let mut failed = run("CI", 1, "completed", Some("failure"));
             failed["repository"]["default_branch"] = json!("main");
             hook(&app, &ep, "d1", failed.clone()).await;
@@ -2065,7 +2124,15 @@ mod tests {
             assert!(got[0].1.contains("the fallback for the subjects matching `fleetlayer/*`"), "{}", got[0].1);
 
             // The repository itself is a closer pattern than its owner's prefix.
-            crate::unheard::set_subject_fallback(&app.db, "default", "ci", "fleetlayer/fleetlayer", Some("repo@laptop")).await.unwrap();
+            crate::unheard::set_subject_fallback(
+                &app.db,
+                "default",
+                "ci",
+                "fleetlayer/fleetlayer",
+                Some("repo@laptop"),
+            )
+            .await
+            .unwrap();
             failed["workflow_run"]["id"] = json!(2);
             hook(&app, &ep, "d2", failed.clone()).await;
             assert_eq!(taken(&inbox).await[0].0, "repo");
@@ -2553,8 +2620,8 @@ mod tests {
             assert!(got[0].1.contains("Release v0.4.0 published on fleetlayer/fleetlayer https://"), "{}", got[0].1);
         }
 
-        /// CircleCI's workflow result reaches the commit's subscriber, success too, and the subscription ends quietly
-        /// a little later (CircleCI never says a workflow started, so nothing is pending).
+        /// CircleCI's workflow result reaches the commit's subscriber: a success in the summary a little later, once
+        /// the pipeline settled (CircleCI never says a workflow started, so nothing is pending); with --each at once.
         #[tokio::test]
         async fn a_circleci_workflow_reaches_the_commits_subscriber() {
             let (app, inbox, ep) = fleet().await;
@@ -2578,17 +2645,18 @@ mod tests {
             for e in read(&cci, &h, &HashMap::new(), body.to_string().as_bytes()) {
                 handle(app.clone(), "default".into(), cci.clone(), e, "circleci webhook".into()).await;
             }
-            let got = taken(&inbox).await;
-            assert_eq!(got.len(), 1, "a success is passed on: {got:?}");
-            assert_eq!(got[0].0, "pusher");
-            assert!(got[0].1.contains("success on example-org/app@main 1dc6aa6"), "{}", got[0].1);
+            assert!(taken(&inbox).await.is_empty(), "a success is gathered");
             assert_eq!(
                 db::subscriptions(&app.db, "default").await.unwrap().len(),
                 1,
                 "waits for the pipeline's others"
             );
             let later = db::now_ms() + CIRCLECI_SETTLE_SECS * 1000 + 1000;
-            assert_eq!(expire_commit_subscriptions(&app, later).await.unwrap(), 0, "ends quietly: it had its result");
+            assert_eq!(expire_commit_subscriptions(&app, later).await.unwrap(), 0, "no missing result to tell");
+            let got = taken(&inbox).await;
+            assert_eq!(got.len(), 1, "the summary: {got:?}");
+            assert_eq!(got[0].0, "pusher");
+            assert!(got[0].1.contains("ci for example-org/app@1dc6aa6 is done: passed: "), "{}", got[0].1);
             assert!(db::subscriptions(&app.db, "default").await.unwrap().is_empty());
         }
 
@@ -2794,3 +2862,7 @@ mod tests {
         assert!(odd.get("url").is_none(), "{odd}");
     }
 }
+
+#[cfg(test)]
+#[path = "commit_summary_tests.rs"]
+mod commit_summary_tests;

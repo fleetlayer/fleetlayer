@@ -1,0 +1,314 @@
+//! A commit's workflow runs, and the subscriptions waiting on them (`fleetlayer subscribe --commit`).
+
+use super::*;
+
+/// How long runs and commit subscriptions are kept.
+pub const COMMIT_KEEP_MS: i64 = 24 * 3600 * 1000;
+
+/// A workflow run's state, as GitHub's last action for it said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitRun {
+    pub repo: String,
+    pub sha: String,
+    pub run_id: i64,
+    pub workflow: String,
+    pub attempt: i64,
+    pub status: String,
+}
+
+pub async fn record_run(db: &Db, tenant: &str, channel: &str, r: &CommitRun, event: Option<i64>) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO commit_runs (tenant, channel, repo, sha, run_id, workflow, attempt, status, event_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (tenant, channel, repo, run_id) DO UPDATE SET sha = excluded.sha, workflow = excluded.workflow,
+           attempt = excluded.attempt, status = excluded.status, event_id = excluded.event_id,
+           updated_at = excluded.updated_at
+         -- GitHub doesn't promise order: a late 'in_progress' never undoes 'completed' of the same attempt.
+         WHERE excluded.attempt > commit_runs.attempt
+            OR (excluded.attempt = commit_runs.attempt AND commit_runs.status != 'completed')",
+    )
+    .bind(tenant)
+    .bind(channel)
+    .bind(&r.repo)
+    .bind(&r.sha)
+    .bind(r.run_id)
+    .bind(&r.workflow)
+    .bind(r.attempt)
+    .bind(&r.status)
+    .bind(event)
+    .bind(now_ms())
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// A commit's runs: the workflows still pending, and the stored events of those completed (oldest first).
+pub async fn commit_state(
+    db: &Db,
+    tenant: &str,
+    channel: &str,
+    repo: &str,
+    sha: &str,
+) -> anyhow::Result<(Vec<String>, Vec<i64>)> {
+    let rows = sqlx::query(
+        "SELECT workflow, status, event_id FROM commit_runs WHERE tenant = ? AND channel = ? AND repo = ? AND sha = ?
+         ORDER BY updated_at, run_id",
+    )
+    .bind(tenant)
+    .bind(channel)
+    .bind(repo)
+    .bind(sha)
+    .fetch_all(db)
+    .await?;
+    let (mut pending, mut done) = (vec![], vec![]);
+    for r in rows {
+        let (workflow, status, event): (String, String, Option<i64>) = (r.get(0), r.get(1), r.get(2));
+        if status == "completed" {
+            done.extend(event);
+        } else {
+            pending.push(workflow);
+        }
+    }
+    Ok((pending, done))
+}
+
+/// End the subscriptions to a commit whose runs all completed: each is removed, except those of `keep` (targets its
+/// last result didn't reach), which get the deadline `retry_at` instead. Answers the targets removed.
+pub async fn end_commit_subscriptions(
+    db: &Db,
+    tenant: &str,
+    channel: &str,
+    subject: &str,
+    keep: &[String],
+    retry_at: i64,
+) -> anyhow::Result<Vec<String>> {
+    let keep = serde_json::to_string(keep)?;
+    sqlx::query(
+        "UPDATE subscriptions SET expires_at = ? WHERE tenant = ? AND channel = ? AND subject = ?
+         AND target IN (SELECT value FROM json_each(?))",
+    )
+    .bind(retry_at)
+    .bind(tenant)
+    .bind(channel)
+    .bind(subject)
+    .bind(&keep)
+    .execute(db)
+    .await?;
+    let rows = sqlx::query(
+        "DELETE FROM subscriptions WHERE tenant = ? AND channel = ? AND subject = ?
+         AND target NOT IN (SELECT value FROM json_each(?)) RETURNING target",
+    )
+    .bind(tenant)
+    .bind(channel)
+    .bind(subject)
+    .bind(&keep)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|r| r.get(0)).collect())
+}
+
+/// The targets of a commit's subscriptions that gather their results into one summary (sc-10358).
+pub async fn gathering_subscriptions(
+    db: &Db,
+    tenant: &str,
+    channel: &str,
+    subject: &str,
+) -> anyhow::Result<Vec<String>> {
+    let rows = sqlx::query(
+        "SELECT target FROM subscriptions WHERE tenant = ? AND channel = ? AND subject = ?
+         AND each_result = 0 ORDER BY target",
+    )
+    .bind(tenant)
+    .bind(channel)
+    .bind(subject)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|r| r.get(0)).collect())
+}
+
+/// Record whether a commit subscription's summary is still owed to its session.
+pub async fn set_summarized(
+    db: &Db,
+    tenant: &str,
+    channel: &str,
+    subject: &str,
+    target: &str,
+    summarized: bool,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE subscriptions SET summarized = ? WHERE tenant = ? AND channel = ? AND subject = ? AND target = ?",
+    )
+    .bind(summarized)
+    .bind(tenant)
+    .bind(channel)
+    .bind(subject)
+    .bind(target)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// The newest commit on `branch` of `repo` with a workflow run heard after `since` (ms), other than `sha`: the push
+/// that usually replaced a cancelled run.
+pub async fn newer_commit(
+    db: &Db,
+    tenant: &str,
+    channel: &str,
+    repo: &str,
+    branch: &str,
+    sha: &str,
+    since: i64,
+) -> anyhow::Result<Option<String>> {
+    let row = sqlx::query(
+        "SELECT json_extract(body, '$.sha') FROM events WHERE tenant = ? AND channel = ? AND kind = 'github.workflow_run'
+         AND json_extract(body, '$.repository') = ? AND json_extract(body, '$.branch') = ?
+         AND json_extract(body, '$.sha') != ? AND at >= ? ORDER BY id DESC LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(channel)
+    .bind(repo)
+    .bind(branch)
+    .bind(sha)
+    .bind(since)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.and_then(|r| r.get(0)))
+}
+
+/// Of the events `ids`, those whose delivery to `target` failed and never got through since: `(id, at)`.
+pub async fn undelivered(db: &Db, tenant: &str, target: &str, ids: &[i64]) -> anyhow::Result<Vec<(i64, i64)>> {
+    let rows = sqlx::query(
+        "SELECT e.id, e.at FROM events e WHERE e.tenant = ? AND e.id IN (SELECT value FROM json_each(?))
+           AND EXISTS (SELECT 1 FROM json_each(e.deliveries) d WHERE json_extract(d.value, '$.target') = ?)
+           AND NOT EXISTS (SELECT 1 FROM json_each(e.deliveries) d WHERE json_extract(d.value, '$.target') = ?
+                           AND json_extract(d.value, '$.ok'))
+         ORDER BY e.id",
+    )
+    .bind(tenant)
+    .bind(serde_json::to_string(ids)?)
+    .bind(target)
+    .bind(target)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+}
+
+/// Record that event `id` reached `target` after all (a later try): its delivery says ok, with no error.
+pub async fn mark_delivered(db: &Db, id: i64, target: &str) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE events SET deliveries = (SELECT json_group_array(CASE WHEN json_extract(d.value, '$.target') = ?
+             THEN json_remove(json_set(d.value, '$.ok', json('true')), '$.error') ELSE json(d.value) END)
+           FROM json_each(events.deliveries) d) WHERE id = ?",
+    )
+    .bind(target)
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Remove every subscription to `subject` on `channel`: the targets it had.
+pub async fn drop_subject(db: &Db, tenant: &str, channel: &str, subject: &str) -> anyhow::Result<Vec<String>> {
+    let rows =
+        sqlx::query("DELETE FROM subscriptions WHERE tenant = ? AND channel = ? AND subject = ? RETURNING target")
+            .bind(tenant)
+            .bind(channel)
+            .bind(subject)
+            .fetch_all(db)
+            .await?;
+    Ok(rows.into_iter().map(|r| r.get(0)).collect())
+}
+
+/// Give a commit subscription its deadline: it ends at `expires_at` (ms), told so unless every run had completed;
+/// `within_secs` is how far a run starting again moves it on.
+pub async fn set_commit_deadline(
+    db: &Db,
+    tenant: &str,
+    s: &Subscription,
+    expires_at: i64,
+    within_secs: u64,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE subscriptions SET expires_at = ?, within_secs = ?
+         WHERE tenant = ? AND channel = ? AND subject IS ? AND target = ?",
+    )
+    .bind(expires_at)
+    .bind(within_secs as i64)
+    .bind(tenant)
+    .bind(&s.channel)
+    .bind(&s.subject)
+    .bind(&s.target)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// One of a commit's runs started (a re-run too): its subscriptions wait their whole time again from now.
+pub async fn extend_commit_deadlines(db: &Db, tenant: &str, channel: &str, subject: &str) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE subscriptions SET expires_at = MAX(expires_at, ? + within_secs * 1000)
+         WHERE tenant = ? AND channel = ? AND subject = ? AND expires_at IS NOT NULL AND within_secs IS NOT NULL",
+    )
+    .bind(now_ms())
+    .bind(tenant)
+    .bind(channel)
+    .bind(subject)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// A subscription that reached its deadline, removed.
+pub struct Expired {
+    pub tenant: String,
+    pub channel: String,
+    pub subject: String,
+    pub target: String,
+    pub within: i64,
+    /// It gathers its results into one summary (sc-10358), and whether that summary was told.
+    pub gathers: bool,
+    pub summarized: bool,
+}
+
+/// Remove the subscriptions past their deadline at `now` (ms).
+pub async fn take_expired_subscriptions(db: &Db, now: i64) -> anyhow::Result<Vec<Expired>> {
+    let rows = sqlx::query(
+        "DELETE FROM subscriptions WHERE expires_at IS NOT NULL AND expires_at <= ?
+         RETURNING tenant, channel, subject, target, within_secs, each_result, summarized",
+    )
+    .bind(now)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let subject: Option<String> = r.get(2);
+            let within: Option<i64> = r.get(4);
+            let each: bool = r.get(5);
+            let subject = subject.unwrap_or_default();
+            let gathers = !each && crate::hooks::commit_subject(&subject).is_some();
+            Expired {
+                tenant: r.get(0),
+                channel: r.get(1),
+                subject,
+                target: r.get(3),
+                within: within.unwrap_or(0),
+                gathers,
+                summarized: r.get(6),
+            }
+        })
+        .collect())
+}
+
+/// Forget runs, and subscriptions to commits (`<repo>@<40 hex>`), older than a day.
+pub async fn prune_commits(db: &Db) -> anyhow::Result<()> {
+    let before = now_ms() - COMMIT_KEEP_MS;
+    sqlx::query("DELETE FROM commit_runs WHERE updated_at < ?").bind(before).execute(db).await?;
+    let sha = format!("*@{}", "[0-9a-f]".repeat(40));
+    sqlx::query("DELETE FROM subscriptions WHERE created_at < ? AND subject GLOB ?")
+        .bind(before)
+        .bind(sha)
+        .execute(db)
+        .await?;
+    Ok(())
+}
