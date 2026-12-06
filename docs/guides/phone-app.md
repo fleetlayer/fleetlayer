@@ -396,7 +396,8 @@ clear, so the screens don't know the difference:
 
 A machine that seals names ([envelopes](../envelopes.md#sealed-session-names)) sends each session's tab, title and
 folder only in a sealed directory entry (`directory` on the session, kind `session.directory`, subject `<node>
-<session id>`). `core/SealedDirectory.kt` opens it with the node's checks (sealed_directory.rs), the sender's key from
+<session id>`), which the plane passes on only for the sealing key a fleet read names: once the phone is a reader it
+asks `GET /v1/fleet?reader=<its sealing key ID>`. `core/SealedDirectory.kt` opens it with the node's checks (sealed_directory.rs), the sender's key from
 the sign-in service as for conversations above. A key not had yet is fetched in the background and the fleet opened
 again once it's in (asked again after a minute when the service had none). Once a machine has sent an entry, none of
 its sessions shows a name in the clear for the app's run; one whose entry doesn't open is named by the start of its

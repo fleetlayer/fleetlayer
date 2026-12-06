@@ -65,9 +65,17 @@ class APIRequest(
         /** Marks a session read or unread (until it next changes status), or muted. */
         val view = APIRequest(path = "v1/me/view")
 
-        /** The fleet once it differs from the one `etag` named, waiting up to `wait` seconds (60 at most) for that. */
-        fun fleet(unless: String, wait: Int): APIRequest =
-            APIRequest(path = "v1/fleet", query = listOf(QueryItem("unless", unless), QueryItem("wait", wait.toString())))
+        /**
+         * The fleet once it differs from the one `etag` named, waiting up to `wait` seconds (60 at most) for that; with
+         * `reader`, the sealed names sealed to that sealing key ID.
+         */
+        fun fleet(unless: String, wait: Int, reader: String? = null): APIRequest = APIRequest(
+            path = "v1/fleet",
+            query = listOfNotNull(QueryItem("unless", unless), QueryItem("wait", wait.toString()), reader?.let { QueryItem("reader", it) }),
+        )
+
+        /** The fleet now; with `reader`, the sealed names sealed to that sealing key ID. */
+        fun fleet(reader: String?): APIRequest = if (reader == null) fleet else APIRequest(path = "v1/fleet", query = listOf(QueryItem("reader", reader)))
 
         fun removeDevice(id: String): APIRequest = APIRequest(method = "DELETE", path = "v1/devices/$id")
 
@@ -312,6 +320,12 @@ class Client<T : Transport>(val transport: T) {
     var sealed: SealedTranscripts? = null
 
     /**
+     * This device's sealing key ID, named on every fleet read so the control plane passes on the sessions' sealed names
+     * sealed to it (sc-10459); null where the device opens none. A plane that doesn't know it ignores it.
+     */
+    var reader: String? = null
+
+    /**
      * A transcript read through `request(nonce)`, its answer read by `read`: a sealed page is opened and made into the
      * answer the route gives (`answer`); one this device can't open says so.
      */
@@ -387,7 +401,7 @@ class Client<T : Transport>(val transport: T) {
     /** The capabilities the control plane's app API has: what this app may use beyond the version it offers. */
     suspend fun capabilities(): Set<String> = get(APIRequest.contracts) { appApiCapabilities(it) }
 
-    suspend fun fleet(): Fleet = get(APIRequest.fleet) { Fleet.fromJson(it) }
+    suspend fun fleet(): Fleet = get(APIRequest.fleet(reader = reader)) { Fleet.fromJson(it) }
 
     /**
      * Waits up to `wait` seconds for the fleet to differ from `held`; null when it didn't. The transport's own timeout
@@ -395,7 +409,7 @@ class Client<T : Transport>(val transport: T) {
      */
     suspend fun fleet(after: Fleet, wait: Int = 50): Fleet? {
         val etag = after.etag ?: return fleet()
-        val answer = get(APIRequest.fleet(unless = etag, wait = wait)) { FleetAnswer.fromJson(it) }
+        val answer = get(APIRequest.fleet(unless = etag, wait = wait, reader = reader)) { FleetAnswer.fromJson(it) }
         if (answer.unchanged == true) return null
         val nodes = answer.nodes ?: throw APIError.Unreadable
         val sessions = answer.sessions ?: throw APIError.Unreadable

@@ -174,6 +174,10 @@ class ClientsTest {
         assertEquals(listOf("server"), second.nodes.map { it.name })
         assertNull(client.fleet(after = second))
         assertEquals(listOf("e2", "50"), APIRequest.fleet(unless = "e2", wait = 50).query.map { it.value })
+        // A reader names its sealing key ID, for the sealed names sealed to it (sc-10459).
+        assertEquals(listOf("unless" to "e2", "wait" to "50", "reader" to "K1"), APIRequest.fleet(unless = "e2", wait = 50, reader = "K1").query.map { it.name to it.value })
+        assertEquals(listOf("reader" to "K1"), APIRequest.fleet(reader = "K1").query.map { it.name to it.value })
+        assertEquals(APIRequest.fleet, APIRequest.fleet(reader = null))
     }
 
     @Test

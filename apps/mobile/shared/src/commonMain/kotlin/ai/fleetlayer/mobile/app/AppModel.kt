@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.app
 
+import ai.fleetlayer.mobile.core.PlaneRoot
 import ai.fleetlayer.mobile.core.SealedDirectory
 import ai.fleetlayer.mobile.core.SealedTranscripts
 import ai.fleetlayer.mobile.core.APIError
@@ -485,6 +486,8 @@ class AppModel(
         senderKeys = summaryCrypto?.takeIf { reads != null }?.let { crypto ->
             IssuerSenderKeys(reads!!, { approvals?.approver?.takeIf { approvals.enrolment?.active == true } }, crypto)
         }
+        // The fleet's sealed names come only for the sealing key it names.
+        client.reader = senderKeys?.let { sealingKey.recipient() }?.let { PlaneRoot.kid(it.encodeToByteArray()) }
         client.sealed = senderKeys?.let { keys ->
             SealedTranscripts(
                 recipient = sealingKey::recipient,
