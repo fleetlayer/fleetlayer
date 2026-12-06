@@ -47,6 +47,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A late "yes" about a browser key no longer undoes a "no".** The dashboard's answer cache took whichever answer
+  arrived last, so an older check's "yes" landing after a newer "no" let a browser that was signing in just then see
+  pages for up to a minute after its key stopped working. Answers are now numbered by when they were asked, and an
+  older one never replaces a newer one, even after the newer one stops being trusted. Found by the browser-keys model.
 - **The idle sweep no longer revokes a browser key used while it ran.** It picked keys unused for 90 days, then revoked
   each, so a key that signed a browser in between was revoked anyway. The revoke now checks the key is still unused, in
   the same statement. Found by the browser-keys model.

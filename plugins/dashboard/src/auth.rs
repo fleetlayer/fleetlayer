@@ -149,11 +149,25 @@ pub struct Auth {
     demo_viewer: Option<Viewer>,
     /// Browsers sign in with their keys (`browser_keys` in the config).
     pub browser: bool,
-    sessions: Mutex<HashMap<String, (Viewer, Instant)>>,
+    pub(crate) sessions: Mutex<HashMap<String, (Viewer, Instant)>>,
     decisions: Mutex<HashMap<(String, String), (bool, Instant)>>,
     /// Whether each browser key can still sign in, as the control plane last said.
-    browser_checks: Mutex<HashMap<String, (bool, Instant)>>,
+    browser_checks: Mutex<HashMap<String, BrowserCheck>>,
+    /// Numbers each question about a browser key, so an answer to an older one never replaces a newer one's.
+    pub(crate) browser_asks: std::sync::atomic::AtomicU64,
 }
+
+/// The newest answer heard about a browser key: the number of the question it answered, the answer and when it came.
+/// It's trusted for [`DECISION`] and remembered for [`ASK_MEMORY`], so an older question's answer arriving after it
+/// (the model in `docs/internals.md` found a late "yes" undoing a "no") is dropped even once it's no longer trusted.
+struct BrowserCheck {
+    asked: u64,
+    ok: bool,
+    at: Instant,
+}
+
+/// Longer than any question to the control plane can take (each attempt times out after 10 seconds).
+const ASK_MEMORY: Duration = Duration::from_secs(600);
 
 impl Auth {
     pub fn new(
@@ -179,6 +193,7 @@ impl Auth {
             sessions: Mutex::default(),
             decisions: Mutex::default(),
             browser_checks: Mutex::default(),
+            browser_asks: Default::default(),
         })
     }
 
@@ -204,6 +219,7 @@ impl Auth {
             sessions: Mutex::default(),
             decisions: Mutex::default(),
             browser_checks: Mutex::default(),
+            browser_asks: Default::default(),
         }
     }
 
@@ -236,21 +252,30 @@ impl Auth {
     }
 
     /// May a browser signed in with key `kid` still look? `ask` asks the control plane, at most once a minute per key;
-    /// a "no" ends every session of that key, and a failure to ask is "can't tell", never yes.
+    /// a "no" ends every session of that key, and a failure to ask is "can't tell", never yes. An answer to a question
+    /// asked before the newest one heard is dropped, and the newest one's stands.
     pub async fn browser_may_view<F>(&self, kid: &str, ask: F) -> Access
     where
         F: std::future::Future<Output = Result<bool, String>>,
     {
-        if let Some((ok, at)) = self.browser_checks.lock().await.get(kid)
-            && at.elapsed() < DECISION
+        if let Some(c) = self.browser_checks.lock().await.get(kid)
+            && c.at.elapsed() < DECISION
         {
-            return if *ok { Access::Yes } else { Access::No };
+            return if c.ok { Access::Yes } else { Access::No };
         }
+        let asked = self.browser_asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         match ask.await {
             Ok(ok) => {
                 let mut c = self.browser_checks.lock().await;
-                c.retain(|_, (_, at)| at.elapsed() < DECISION);
-                c.insert(kid.to_string(), (ok, Instant::now()));
+                c.retain(|_, c| c.at.elapsed() < ASK_MEMORY);
+                let ok = match c.get(kid) {
+                    // Overtaken: a newer question was answered first.
+                    Some(newer) if newer.asked > asked => newer.ok,
+                    _ => {
+                        c.insert(kid.to_string(), BrowserCheck { asked, ok, at: Instant::now() });
+                        ok
+                    }
+                };
                 drop(c);
                 if !ok {
                     self.sessions.lock().await.retain(|_, (v, _)| v.browser_key.as_deref() != Some(kid));

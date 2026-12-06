@@ -311,3 +311,27 @@ async fn a_view_token_dashboard_is_healthy_while_the_control_plane_takes_its_tok
     let (status, _, _) = send(&app_on("http://127.0.0.1:1"), get_with("/healthz", None)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
+
+/// An older question's "yes" arriving after a newer one's "no" doesn't undo it, nor keep a session started in between
+/// (the browser-keys model in docs/internals.md found it: a sign-in still in flight, then the late "yes").
+#[tokio::test]
+async fn a_late_yes_to_an_older_question_never_undoes_a_newer_no() {
+    let auth = Arc::new(Auth::new(None, None, None, "dashboard".into(), true).unwrap());
+    let (send_old, old) = tokio::sync::oneshot::channel::<Result<bool, String>>();
+    let first = {
+        let auth = auth.clone();
+        tokio::spawn(async move { auth.browser_may_view("k", async { old.await.unwrap() }).await })
+    };
+    tokio::task::yield_now().await;
+    while auth.browser_asks.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(auth.browser_may_view("k", async { Ok(false) }).await, crate::auth::Access::No);
+    let person =
+        fleetlayer_oidc::Person { sub: "p_sam".into(), tenant: "home".into(), handle: None, name: None, sid: None };
+    let sid = auth.start_browser(person, "k".into()).await;
+    send_old.send(Ok(true)).unwrap();
+    assert_eq!(first.await.unwrap(), crate::auth::Access::No, "the older yes is dropped");
+    assert_eq!(auth.browser_may_view("k", async { Ok(true) }).await, crate::auth::Access::No, "the no stays cached");
+    assert!(!auth.sessions.lock().await.contains_key(&sid), "and the session started in between is ended");
+}
