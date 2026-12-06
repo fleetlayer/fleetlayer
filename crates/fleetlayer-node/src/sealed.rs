@@ -284,16 +284,18 @@ pub(crate) async fn same_owner(node: &Node) -> Pins {
     kept
 }
 
-/// Whether the sign-in service shows this node owned by a person or a team and another person or team owning one of
-/// the nodes it anchored: the plane has more than one owner, which the plane itself can't fake or hide (sc-10378).
-/// Nobody's and the organisation's machines never start it: one person with a server nobody owns stays as before.
+/// Whether the owners the sign-in service shows, this node's and those of the nodes it anchored, include two different
+/// people or teams: the plane has more than one owner, which the plane itself can't fake or hide (sc-10378). Nobody's
+/// and the organisation's machines don't count: one person with a server nobody owns stays as before, while that
+/// server, once it sees two people's machines, starts too.
 fn another_owner(mine: &Owner, theirs: &[(String, crate::pq::Pin, Owner)]) -> bool {
     let someone = |o: &Owner| match o {
         Ok(Some(o)) if o.starts_with("p_") || o.starts_with("team:") => Some(o.clone()),
         _ => None,
     };
-    let Some(m) = someone(mine) else { return false };
-    theirs.iter().any(|(_, _, o)| someone(o).is_some_and(|t| t != m))
+    let owners: std::collections::BTreeSet<String> =
+        std::iter::once(mine).chain(theirs.iter().map(|(_, _, o)| o)).filter_map(someone).collect();
+    owners.len() > 1
 }
 
 fn same_owner_file(node: &Node) -> std::path::PathBuf {
@@ -776,6 +778,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let node = owned_node(dir.path(), "so5", &one, None);
         assert_eq!(names(same_owner(&node).await), ["hers5", "mine5"]);
+        assert!(!same_owner_file(&node).exists());
+        // A server nobody owns starts once it sees two people's machines, and not for one person's.
+        let two = owners_service(&[("so7", "-"), ("mine7", "p_n"), ("hers7", "p_m")]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let node = owned_node(dir.path(), "so7", &two, None);
+        assert!(same_owner(&node).await.is_empty(), "nobody else is nobody's");
+        assert!(same_owner_file(&node).exists());
+        let one = owners_service(&[("so8", "-"), ("mine8", "p_n"), ("hers8", "p_n")]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let node = owned_node(dir.path(), "so8", &one, None);
+        assert_eq!(names(same_owner(&node).await), ["hers8", "mine8"]);
         assert!(!same_owner_file(&node).exists());
         // A team's machine beside a person's does start it.
         let team = owners_service(&[("so6", "p_n"), ("mine6", "p_n"), ("hers6", "team:ops")]).await;

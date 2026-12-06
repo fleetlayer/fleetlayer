@@ -51,11 +51,10 @@ Most releases need only the installer or a node's own update. These need more, o
 ## Unreleased
 
 - **Same-owner sealing starts by itself (sc-10378).** Without `same_owner` in node.yaml, a node starts sealing summaries
-  and session names only to machines with its own owner the first time the sign-in service shows it owned by a person or
-  a team and a different person or team owning one of the nodes it anchored, and stays on (`same-owner` in its state
-  folder): a plane with one person, or without recorded owners, changes nothing, and the control plane can't turn it
-  off. `same_owner: true` turns it on from the start, `same_owner: false` keeps it off (with a warning at start if it
-  had started).
+  and session names only to machines with its own owner the first time the owners the sign-in service shows (its own and
+  its anchored nodes') include two different people or teams, and stays on (`same-owner` in its state folder): a plane
+  with one person, or without recorded owners, changes nothing, and the control plane can't turn it off. `same_owner:
+  true` turns it on from the start, `same_owner: false` keeps it off (with a warning at start if it had started).
 - **A person's own machines seal summaries to her own devices (sc-10321, the node's part).** A machine a person
   owns asks the sign-in service, with a signed request, for the devices she recorded there and seals each summary to
   them too; the answer's version is kept on disk so a removed phone is never brought back by an older answer, and a

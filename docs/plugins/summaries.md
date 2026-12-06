@@ -42,10 +42,11 @@ machine handed to someone else stops reading within 15 minutes (within the hour 
 reached). A node whose owner isn't confirmed, or can't be checked for over an hour, is left out (and the node logs
 which, and why, asking again a minute later); while its own owner isn't known, a node seals only to itself.
 
-It starts by itself, the first time the sign-in service shows this node owned by a person or a team and a different
-person or team owning one of the nodes it anchored (machines nobody or the whole organisation owns never start it), and
-stays on from then (`same-owner` in its state folder records when): a plane with one person, or whose owners aren't
-recorded, changes nothing, and the control plane can't turn it off by saying anything. node.yaml can decide instead:
+It starts by itself, the first time the owners the sign-in service shows, this node's and those of the nodes it
+anchored, include two different people or teams (machines nobody or the whole organisation owns don't count, so a server
+nobody owns starts too once it sees two people's machines), and stays on from then (`same-owner` in its state folder
+records when): a plane with one person, or whose owners aren't recorded, changes nothing, and the control plane can't
+turn it off by saying anything. node.yaml can decide instead:
 
 ```yaml
 summaries:
