@@ -269,7 +269,7 @@ async fn serve(app: &App, headers: &HeaderMap, hash: &str) -> Result<Vec<u8>, (S
         Some(device) => crate::devices::fleet_for(app, &device)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
-        None => crate::api::fleet_of(app, headers).await?,
+        None => crate::devices::fleet_of(app, headers).await?,
     };
     // Only a session's own icon counts: any other text in the fleet (a tab's name) is no one's permission.
     let wanted = format!("{PREFIX}{hash}");

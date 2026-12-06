@@ -512,6 +512,19 @@ pub async fn fleet_for(app: &App, device: &Device) -> anyhow::Result<Value> {
 ///
 /// A session they may read on a node they may not (one shared with them, sc-9038) is listed with `sharedBy` when a
 /// share reaches them, and its node with its name only, `{name, shared: true}`: a client can group the session, and
+/// The fleet a token other than a device's may read.
+pub(crate) async fn fleet_of(app: &App, headers: &HeaderMap) -> Result<Value, (StatusCode, String)> {
+    use crate::api::{Reader, Scope, internal};
+    // A speak token reads the sessions too: a page's chat shows whether its agent is idle, working or gone.
+    if crate::api::scope_of(app, headers).await != Some(Scope::Speak) {
+        crate::api::guard_reader(app, headers).await?;
+    }
+    match crate::api::reader(app, headers).await? {
+        Reader::All => crate::api::fleet(app, DEFAULT_TENANT).await.map_err(internal),
+        Reader::As { who, .. } => fleet_as(app, &who, None).await.map_err(internal),
+    }
+}
+
 /// nothing else about the node (its machine, user, version, keys, whether it's online) is told (sc-9065).
 pub async fn fleet_as(app: &App, who: &str, marks: Option<&HashMap<(String, String), Mark>>) -> anyhow::Result<Value> {
     let who = who.to_string();

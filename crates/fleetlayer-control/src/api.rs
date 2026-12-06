@@ -112,7 +112,7 @@ async fn person_name(app: &App, id: &str) -> Result<String, (StatusCode, String)
 }
 
 /// Who the request reads the fleet and events as.
-async fn reader(app: &App, headers: &HeaderMap) -> Result<Reader, (StatusCode, String)> {
+pub(crate) async fn reader(app: &App, headers: &HeaderMap) -> Result<Reader, (StatusCode, String)> {
     match scope_of(app, headers).await {
         Some(Scope::Read) => match db::read_token_scope(&app.db, bearer_of(headers)).await.map_err(internal)? {
             Some((Some(owner), channels)) => Ok(Reader::As { who: person_name(app, &owner).await?, channels }),
@@ -294,7 +294,7 @@ async fn guard(app: &App, headers: &HeaderMap) -> Result<(), (StatusCode, String
 }
 
 /// [`guard`] without refusing a scoped read token: for the routes that filter to its person.
-async fn guard_reader(app: &App, headers: &HeaderMap) -> Result<(), (StatusCode, String)> {
+pub(crate) async fn guard_reader(app: &App, headers: &HeaderMap) -> Result<(), (StatusCode, String)> {
     match scope_of(app, headers).await {
         Some(Scope::Read | Scope::Admin | Scope::Delegate) => Ok(()),
         Some(Scope::View) => viewing_person(app, headers).await.map(|_| ()),
@@ -514,19 +514,7 @@ pub async fn get_fleet(State(app): State<Arc<App>>, headers: HeaderMap, Query(q)
     if let Some(device) = crate::devices::of(&app, &headers).await? {
         return Ok(Json(crate::devices::fleet_when_changed(&app, &device, &headers, &q).await?));
     }
-    Ok(Json(fleet_of(&app, &headers).await?))
-}
-
-/// The fleet a token other than a device's may read.
-pub(crate) async fn fleet_of(app: &App, headers: &HeaderMap) -> Result<Value, (StatusCode, String)> {
-    // A speak token reads the sessions too: a page's chat shows whether its agent is idle, working or gone.
-    if scope_of(app, headers).await != Some(Scope::Speak) {
-        guard_reader(app, headers).await?;
-    }
-    match reader(app, headers).await? {
-        Reader::All => fleet(app, DEFAULT_TENANT).await.map_err(internal),
-        Reader::As { who, .. } => crate::devices::fleet_as(app, &who, None).await.map_err(internal),
-    }
+    Ok(Json(crate::devices::fleet_of(&app, &headers).await?))
 }
 
 #[derive(serde::Deserialize)]
