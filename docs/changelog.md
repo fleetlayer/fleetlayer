@@ -58,6 +58,10 @@ Most releases need only the installer or a node's own update. These need more, o
   soon after an upgrade that brought a newer peer-link version (a failed health check) still links to its peers, and
   their pins follow it down; after a day, a lower version, a lost protection or a plain hello is refused as before. The
   pin is kept in a new `peers.link_pin` column (migration 0119); a version recorded before it counts as long settled.
+- **A session's page keeps its head and message box in view (sc-9814).** In the dashboard, the session's name and
+  status stay at the top of the window as the conversation scrolls (under the bar on a phone), with Details at their
+  right; Details opens as a panel over the conversation. The message box stays at the bottom of the window all the way
+  to the newest message, and the page opens at the newest message even when pictures in it load late.
 - **Same-owner sealing starts by itself (sc-10378).** Without `same_owner` in node.yaml, a node starts sealing summaries
   and session names only to machines with its own owner the first time the owners the sign-in service shows (its own and
   its anchored nodes') include two different people or teams, and stays on (`same-owner` in its state folder): a plane

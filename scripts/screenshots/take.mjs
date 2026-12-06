@@ -57,6 +57,39 @@ const widths = [
   [390, 844],
 ];
 
+// A session's page as a reader sees it in the window, at the newest message: its head stays at the top (under the
+// phone's bar) with Details at its right, and the message box stays at the bottom, all the way to the end of the
+// conversation (sc-9814). Checked halfway down and at the end, and the end is shot: a break fails the run.
+async function sessionWindow(page, theme, width) {
+  await page.goto(base + "/sessions/workers/d1f0", { waitUntil: "networkidle" });
+  await page.evaluate(() => document.fonts.ready);
+  for (const at of ["middle", "end"]) {
+    const got = await page.evaluate((at) => {
+      const doc = document.documentElement;
+      window.scrollTo(0, at === "end" ? doc.scrollHeight : (doc.scrollHeight - innerHeight) / 2);
+      const box = (s) => document.querySelector(s).getBoundingClientRect();
+      const bar = document.querySelector(".mobilebar");
+      return {
+        scrolled: Math.round(scrollY),
+        end: doc.scrollHeight - innerHeight,
+        top: Math.round(box(".session-top").top),
+        under: bar && getComputedStyle(bar).display !== "none" ? Math.round(bar.getBoundingClientRect().bottom) : 0,
+        detailsRight: Math.round(box(".session-details > summary").right),
+        headRight: Math.round(box(".session-top").right),
+        footBottom: Math.round(box(".chat-foot").bottom),
+        window: innerHeight,
+      };
+    }, at);
+    const broken = [];
+    if (got.end < 200) broken.push(`the conversation is too short to scroll (${got.end}px)`);
+    if (got.top !== got.under) broken.push(`the head is at ${got.top}px, not ${got.under}px`);
+    if (got.headRight - got.detailsRight > 32) broken.push(`Details ends ${got.headRight - got.detailsRight}px left of the head's right`);
+    if (Math.abs(got.footBottom - got.window) > 1) broken.push(`the message box ends at ${got.footBottom}px, not the window's ${got.window}px`);
+    if (broken.length) throw new Error(`session page, ${theme} ${width}px, scrolled to the ${at}: ${broken.join("; ")}`);
+  }
+  await page.screenshot({ path: `${out}/session-end-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
+}
+
 mkdirSync(out, { recursive: true });
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
 try {
@@ -70,6 +103,12 @@ try {
         // From the top: a page that scrolls itself (a session's chat opens at its newest message) would otherwise
         // catch the sticky sidebar or top bar partway down the full-page shot.
         await page.evaluate(() => window.scrollTo(0, 0));
+        // At the top, a chat loads its earlier messages and scrolls by their height to keep the reader's place: wait for
+        // the whole conversation, then go back to the top, so the shot is the same every run.
+        if (await page.$("[data-chat] .chat-older")) {
+          await page.waitForFunction(() => !document.querySelector("[data-chat] .chat-older"), null, { timeout: 10000 });
+          await page.evaluate(() => window.scrollTo(0, 0));
+        }
         // A full-page shot is one tall window, so the chat's message box, stuck to the window's bottom, would land
         // wherever the first window ended, over the conversation: in the shot it sits where it does at the end.
         // (Set through the CSSOM: the dashboard's policy refuses an inline style sheet.)
@@ -83,6 +122,7 @@ try {
           caret: "hide",
         });
       }
+      if (!browserKeys) await sessionWindow(page, theme, width);
       await context.close();
     }
     if (browserKeys) continue;

@@ -76,8 +76,8 @@ admin (People, Teams, Rules, Access, Guests).
   works, and what waits in its queue shows above the box with Send now. When the agent waits on you, its prompt
   shows above the box, answered there as on the phone: the command or tool it asks to run with its menu (a refusal
   can say what to do instead), each question of a form with its options, previews and "Type something", or the plan
-  to approve or say what to change. Its summary, folder, session ID, handoffs and Share are
-  under Details.
+  to approve or say what to change. The session's name and status stay at the top of the window, the message box at
+  the bottom. Its summary, folder, session ID, handoffs and Share are under Details, at the right of its name.
 - **Managers**: each session manager in use (herdr, Rex, tmux, any plugin with the session-manager
   role), the nodes that run it with its plugin's version and health on each (from the node's `node.status` reading),
   and how many sessions it holds on each node, linking to those sessions. Sessions no manager holds (a plain terminal)

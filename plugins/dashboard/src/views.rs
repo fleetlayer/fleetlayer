@@ -1473,12 +1473,6 @@ pub fn session_page(
         esc(&enc(&x.node)),
         esc(&x.node)
     );
-    let _ = write!(
-        o,
-        r#"<div class="page-head session-head"><h1>{}</h1><p class="summary" id="session-status" aria-live="polite">{}</p></div>"#,
-        esc(&x.address()),
-        session_status(x, c.now)
-    );
 
     // What it is, folded: the chat is what the page is for.
     let mut facts = String::new();
@@ -1524,11 +1518,14 @@ pub fn session_page(
         }
         facts.push_str("</div></section>");
     }
+    // The head stays at the top while the conversation scrolls under it, with Details at its right (sc-9814).
     let _ = write!(
         o,
-        r#"<div class="session-bar"><details class="session-details"{}><summary class="btn btn-sm">{}Details</summary><div class="session-details-body">{facts}{sharing}</div></details></div>"#,
+        r#"<header class="session-top"><div class="session-title"><h1 title="{name}">{name}</h1><p class="summary" id="session-status" aria-live="polite">{}</p></div><details class="session-details"{}><summary class="btn btn-sm">{}Details</summary><div class="session-details-body">{facts}{sharing}</div></details></header>"#,
+        session_status(x, c.now),
         if details_open { " open" } else { "" },
         icon("list-details"),
+        name = esc(&x.address()),
     );
 
     let w = crate::chat::Where { node: &x.node, id: &x.session_id };

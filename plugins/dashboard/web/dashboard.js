@@ -241,7 +241,15 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
     timer = null;
     if (!document.hidden) tick();
   });
-  window.addEventListener("scroll", () => { if (jump && !jump.hidden && atBottom()) jump.hidden = true; }, { passive: true });
+  // A picture or a font that arrives after the page opened makes it taller: a reader at the newest message stays there.
+  let stuck = false;
+  window.addEventListener("scroll", () => {
+    stuck = atBottom();
+    if (jump && !jump.hidden && stuck) jump.hidden = true;
+  }, { passive: true });
+  const settle = () => { if (stuck) toBottom(); };
+  rows.addEventListener("load", settle, true);
+  if (document.fonts) document.fonts.ready.then(settle);
   if (jump) jump.addEventListener("click", () => { jump.hidden = true; toBottom(); });
 
   // What the person sent, shown at once until the transcript has it (a row of theirs written after they sent it).
@@ -607,8 +615,12 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
 
   localTimes(chat);
   tail = null;
-  // Opens at the newest message, unless the page was opened at a part of it (#share) or with Details open.
-  if (!location.hash && !document.querySelector(".session-details[open]")) toBottom();
+  // Opens at the newest message, unless the page was opened at a part of it (#share). Details, open or not, stays in
+  // the page's head, which stays at the top.
+  if (!location.hash) {
+    toBottom();
+    stuck = true;
+  }
   if (earlier && "IntersectionObserver" in window) {
     // Only once the page has settled at the bottom, so opening it doesn't read the whole history.
     setTimeout(() => new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) loadOlder(); }, { rootMargin: "200px 0px 0px 0px" }).observe(earlier), 600);

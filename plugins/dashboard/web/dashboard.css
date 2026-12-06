@@ -446,23 +446,44 @@ select.input { appearance: auto; }
 .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .pager { display: flex; gap: var(--space-sm); margin: 0 0 var(--space-sm); font-size: var(--text-sm); }
 
-/* The session page (sc-9814): what it is folded into Details beside Share, then the conversation as a chat. */
-.session-head { margin-bottom: var(--space-xs); }
-.session-bar { margin-bottom: var(--space-md); }
-.session-details-body .sharing { margin: var(--space-md) 0 0; }
-.session-details { min-width: 0; }
-.session-details > summary { list-style: none; width: fit-content; }
+/* The session page (sc-9814): a head that stays at the top (under the phone's bar), with what the session is folded into
+   Details at its right, then the conversation as a chat whose message box stays at the bottom of the window. */
+main.wrap:has(> .session-top) {
+  --gutter: var(--space-sm);
+  display: flex; flex-direction: column; min-height: 100dvh; padding-top: 1.5rem; padding-bottom: 0;
+}
+@media (min-width: 40rem) { main.wrap:has(> .session-top) { --gutter: var(--space-md); } }
+.session-top {
+  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: var(--space-sm);
+  max-width: calc(50rem + 2 * var(--gutter)); margin: 0 calc(-1 * var(--gutter)) var(--space-md);
+  padding: var(--space-xs) var(--gutter); border-bottom: 1px solid var(--color-rule);
+  background: color-mix(in oklch, var(--color-paper) 90%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+}
+.session-title { flex: 1; min-width: 0; display: grid; gap: 0.125rem; }
+.session-title h1 { font-size: var(--text-xl); line-height: 1.25; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.session-title .summary { font-size: var(--text-sm); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.session-details { flex: none; }
+.session-details > summary { list-style: none; }
 .session-details > summary::-webkit-details-marker { display: none; }
 .session-details[open] > summary { background: var(--color-surface-2); }
+/* Open, it drops down from the head, over the conversation, and scrolls on its own when it's long. */
 .session-details-body {
-  margin-top: var(--space-sm); padding: var(--space-md); max-width: 46rem;
-  border: 1px solid var(--color-rule); border-radius: var(--radius-lg); background: var(--color-surface);
+  position: absolute; top: calc(100% + var(--space-2xs)); right: var(--gutter); width: min(46rem, calc(100vw - 2 * var(--gutter)));
+  max-height: calc(100dvh - 9rem); overflow-y: auto; overscroll-behavior: contain; padding: var(--space-md);
+  border: 1px solid var(--color-rule); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: var(--shadow-pop);
+}
+.session-details-body .sharing { margin: var(--space-md) 0 0; }
+@media (max-width: 47.99rem) {
+  /* On a phone the head stays just under the bar. */
+  .session-top { top: 3.25rem; }
+  main.wrap:has(> .session-top) { min-height: calc(100dvh - 3.25rem); padding-top: var(--space-sm); }
 }
 .session-details-body .facts { margin-bottom: 0; }
 .session-details-body section { margin-top: var(--space-md); }
 
 /* The chat: the person's words as bubbles on the right, the agent's answers as text, its work folded into a line. */
-.chat { position: relative; max-width: 50rem; }
+.chat { position: relative; max-width: 50rem; margin-top: 0; flex: 1; display: flex; flex-direction: column; }
+.chat-scroll { flex: 1; }
 .chat-scroll:focus { outline: none; }
 .chat-scroll:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 4px; border-radius: var(--radius-sm); }
 .chat-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-sm); }
@@ -546,7 +567,7 @@ select.input { appearance: auto; }
 .thought { margin-top: var(--space-3xs); color: var(--color-ink-2); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
 
 /* Under the newest messages: what waits in its queue, and the message box, kept in view at the bottom. */
-.chat-foot { position: sticky; bottom: 0; z-index: 2; padding: var(--space-xs) 0 var(--space-sm); background: linear-gradient(to bottom, transparent, var(--color-paper) var(--space-sm)); }
+.chat-foot { position: sticky; bottom: 0; z-index: 2; padding: var(--space-xs) 0 max(var(--space-sm), env(safe-area-inset-bottom)); background: linear-gradient(to bottom, transparent, var(--color-paper) var(--space-sm)); }
 .chat-pending { list-style: none; margin: var(--space-sm) 0 0; padding: 0; display: grid; gap: var(--space-sm); }
 .chat-pending:empty { display: none; }
 .msg.is-pending .bubble { opacity: 0.75; }

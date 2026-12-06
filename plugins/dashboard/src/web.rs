@@ -1311,7 +1311,7 @@ async fn page_session(
     );
     if let Some(t) = tier {
         // Under the page's head: what the person asked for that didn't happen.
-        let at = main.find(r#"<div class="session-bar">"#).unwrap_or(0);
+        let at = main.find("</header>").map_or(0, |i| i + "</header>".len());
         main.insert_str(at, &crate::new_session::tier_notice(t));
     }
     let mut r = Html(shell(Page::Sessions, &v, &app, "", &main)).into_response();
