@@ -21,6 +21,8 @@ pre-commit:
 pre-push:
   commands:
     # No glob or file list, so it runs on every push. Secrets aren't in it: the pre-commit hook scanned each commit,
-    # and CI scans the whole history.
+    # and CI scans the whole history. length and dup run here too: a push checks the tree after its last rebase, and a
+    # file cap or the copied-code baseline that another session moved on main is what a check run before the rebase
+    # misses (three red mains on 6 Dec).
     lint:
-      run: scripts/lint actions zizmor typos shell docker js deny
+      run: scripts/lint actions zizmor typos shell docker js deny length dup
