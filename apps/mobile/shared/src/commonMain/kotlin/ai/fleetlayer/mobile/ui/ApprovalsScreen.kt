@@ -182,8 +182,8 @@ private fun DecisionBar(detail: ApprovalDetail, modifier: Modifier, decide: (Boo
     ) {
         detail.problem?.let { Txt(it, Type.footnote, colours.red, align = TextAlign.Center) }
         if (shown != null && !shown.decides) {
-            // Their own request, which only the fleet's admins decide.
-            Txt("An admin of your fleet decides this request.", Type.footnote, colours.secondary, align = TextAlign.Center)
+            // One they see but someone else decides: their agent's that goes to an admin, someone else's browser takeover.
+            Txt("Someone else decides this request.", Type.footnote, colours.secondary, align = TextAlign.Center)
         } else {
             val enabled = shown != null && !detail.busy
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

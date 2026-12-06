@@ -254,8 +254,9 @@ struct ApprovalView: View {
             VStack(spacing: 10) {
                 if let problem { Text(problem).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center) }
                 if let shown, !shown.decides {
-                    // Their own request, which only the fleet's admins decide.
-                    Text("An admin of your fleet decides this request.")
+                    // One they see but someone else decides: their agent's that goes to an admin, someone else's
+                    // browser takeover.
+                    Text("Someone else decides this request.")
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 } else {
                     HStack(spacing: 12) {

@@ -4191,7 +4191,7 @@ mod tests {
         let kim = format!("{}={}", auth::COOKIE, app.auth.start(Some(kim)).await);
         let page = get_page(&app, "/approvals", &kim).await;
         assert!(!page.contains("tool:b@n"), "{page}");
-        assert!(page.contains("tool:kim@n") && page.contains("An admin decides"), "{page}");
+        assert!(page.contains("tool:kim@n") && page.contains("Someone else decides"), "{page}");
         assert!(!page.contains("/_/approvals/ap_kim"), "no buttons on it: {page}");
         // An admin sees them.
         let (admin_app, sam, _, _) = signed_in_person("delegate").await;

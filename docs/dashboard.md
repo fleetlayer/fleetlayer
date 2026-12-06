@@ -337,9 +337,11 @@ figures from an earlier month, and marks a figure not read for twice its interva
   minutes), as a change to people does, and the control plane refuses a chat share without it. It's a plain form with the dashboard's form token, so it works without
   JavaScript.
 - A node's **shared tools** show only to those who see the node. **Pending requests, role windows and approver keys**
-  are read as the signed-in person: the tenant's admins see them all and decide them; anyone else sees their own
-  (requests from the agents and machines they may read, the roles whose `asked_by` names them, their own approving
-  devices), with "An admin decides" in place of the buttons. The machines nobody owns show only to the dashboard's
+  are read as the signed-in person, and each request is decided only by whoever it goes to
+  ([access control](access-control.md)): a request someone sees but doesn't decide (their agent's that goes to an
+  admin, someone else's browser takeover for an admin) shows "Someone else decides" in place of the buttons. Admins
+  see role windows and approver keys; anyone else sees the roles whose `asked_by` names them and their own approving
+  devices. The machines nobody owns show only to the dashboard's
   admins (`admin` on `service:dashboard`) and the login key's holder.
 - The **Capacity** and **Readings** pages show a signed-in person only the readings from nodes the access policy lets
   them `read` (asked of the control plane as them, with the delegate token). They don't say how many they left out:

@@ -56,6 +56,9 @@ Most releases need only the installer or a node's own update. These need more, o
 - **The push relay's image honours `FLEETLAYER_PUSH_CONFIG`.** Its image passed `--config /etc/fleetlayer-push/push.yaml`
   itself, which overrode the variable, so a deployment that set it crash-looped looking for the default path. The
   path now comes from the variable, else that default.
+- **A request you see but don't decide says "Someone else decides", not "An admin decides".** Since requests go to
+  whoever owns what they're about, an admin sees others' browser takeovers without deciding them, and a member's
+  agents' requests may go to an admin or to a team: the dashboard and the phone no longer name an admin (sc-10143).
 - **A member's approval requests go to her, not to every admin (sc-10116).** A request goes to whoever owns what it's
   about: the person or team that owns its target, the tenant's admins for the tenant's own things, and the asking
   agent's owner for nobody's. Only whoever it goes to sees it, decides it and gets the push; an admin also sees their own agents'.

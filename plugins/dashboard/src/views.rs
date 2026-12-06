@@ -250,9 +250,10 @@ fn ask_title(a: &crate::model::Approval) -> String {
 }
 
 fn approval_buttons(id: &str, verb: &str, strong: bool, may_decide: bool, c: &Ctx) -> String {
-    // A request of theirs that only the fleet's admins decide: shown, without buttons.
+    // A request they see but someone else decides (their agent's that goes to an admin, someone else's browser
+    // takeover): shown, without buttons.
     if !may_decide {
-        return r#"<span class="row-meta">An admin decides</span>"#.into();
+        return r#"<span class="row-meta">Someone else decides</span>"#.into();
     }
     if !c.can_act {
         return String::new();
