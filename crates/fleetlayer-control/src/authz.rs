@@ -1661,10 +1661,16 @@ pub async fn admins_node(app: &App, tenant: &str, node: &str) -> bool {
 }
 
 pub async fn owner_of(app: &App, tenant: &str, name: &str) -> String {
-    let Ok(fleet) = app.authz.fleet(&app.db).await else { return String::new() };
-    let Some(t) = fleet.tenant(tenant) else { return String::new() };
-    let Ok(p) = app.authz.policy(&app.db, &t.id).await else { return String::new() };
-    p.owner_of(Some(Scope::from_home(&fleet, t, Some(tenant))), name)
+    try_owner_of(app, tenant, name).await.unwrap_or_default()
+}
+
+/// [`owner_of`], but an error when the fleet or the policy can't be read, rather than nobody: for answers that get
+/// recorded (the sign-in service's owner of a node, sc-10322), where nobody would be a wrong answer kept.
+pub async fn try_owner_of(app: &App, tenant: &str, name: &str) -> anyhow::Result<String> {
+    let fleet = app.authz.fleet(&app.db).await.map_err(|e| anyhow::anyhow!("reading the fleet: {e:?}"))?;
+    let Some(t) = fleet.tenant(tenant) else { return Ok(String::new()) };
+    let p = app.authz.policy(&app.db, &t.id).await.map_err(|e| anyhow::anyhow!("reading the policy: {e:?}"))?;
+    Ok(p.owner_of(Some(Scope::from_home(&fleet, t, Some(tenant))), name))
 }
 
 /// Whether messages from `who` are delivered as outside data: any of its tenants says so.

@@ -21,8 +21,11 @@ pub struct Membership {
 /// The control plane's answer about a node's workload token.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WorkloadCheck {
-    /// It doesn't refuse: the tenant's slug, and which enrolment of the node this is.
-    Allowed { slug: String, enrolment: String },
+    /// It doesn't refuse: the tenant's slug, which enrolment of the node this is, and who owns the node
+    /// (`person:<handle>`, `team:<name>`, `tenant`, or empty for nobody), named only when no audience is asked: a
+    /// proposal for the confirm page, recorded once an admin confirms it with their passkey (sc-10322).
+    /// `owner_id` is what's recorded: a person by ID (`p_…`), a team or the organisation as `owner` names them.
+    Allowed { slug: String, enrolment: String, owner: String, owner_id: String },
     /// The node isn't enrolled (removed): its pin goes.
     NotEnrolled(String),
     /// The policy refuses it.
@@ -313,7 +316,12 @@ impl Control {
             .ok_or_else(|| anyhow::anyhow!("the control plane has no /v1/signin/workload_check"))?;
         let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
         Ok(if v["allowed"] == true {
-            WorkloadCheck::Allowed { slug: s("tenantSlug"), enrolment: s("enrolment") }
+            WorkloadCheck::Allowed {
+                slug: s("tenantSlug"),
+                enrolment: s("enrolment"),
+                owner: s("owner"),
+                owner_id: s("ownerId"),
+            }
         } else if v["enrolled"] == false {
             WorkloadCheck::NotEnrolled(s("reason"))
         } else {

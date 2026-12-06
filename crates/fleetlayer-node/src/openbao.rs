@@ -85,11 +85,116 @@ pub(crate) fn issuer(node: &Node) -> Result<String, String> {
     Ok(i)
 }
 
-/// `node/identity_status`: the key's fingerprint, to compare with the sign-in service's confirmation page.
-pub fn status(node: &Node) -> Result<Value, String> {
+/// `node/identity_status`: the key's fingerprint, to compare with the sign-in service's confirmation page, and the
+/// node's owner as the sign-in service has it (once its key is confirmed there).
+pub async fn status(node: &Node) -> Result<Value, String> {
     let key = wl::NodeKey::load_or_create(&key_path(node))?;
-    Ok(json!({"node": node.name, "fingerprint": key.fingerprint(),
-              "issuer": node.workload_identity.as_ref().map(|i| &i.issuer), "openbao": node.openbao.as_ref().map(|o| &o.address)}))
+    let mut v = json!({"node": node.name, "fingerprint": key.fingerprint(),
+              "issuer": node.workload_identity.as_ref().map(|i| &i.issuer), "openbao": node.openbao.as_ref().map(|o| &o.address)});
+    if node.workload_identity.is_some() {
+        match owner_of(node, &node.name, 60).await {
+            Ok(owner) => v["owner"] = json!(owner.unwrap_or_else(|| "none (the admins')".into())),
+            Err(e) => v["ownerError"] = json!(e),
+        }
+    }
+    Ok(v)
+}
+
+/// A node's owner as the sign-in service last told this node, and when it did.
+#[derive(Debug, Clone, PartialEq)]
+struct Owned {
+    owner: Option<String>,
+    /// The sign-in service's time for that owner (ms): it never goes back.
+    at: i64,
+    /// When this node asked (Unix seconds).
+    fetched: i64,
+}
+
+/// What a fresh answer (or a failed ask) means, given the last answer and the newest `ownerAt` this node has ever seen
+/// for the target (`floor`, kept across restarts): an older owner than one seen is refused (a rollback), and a failed
+/// ask keeps the last answer only while it's within `max_age` seconds, never after.
+fn settle(
+    prev: Option<&Owned>,
+    floor: i64,
+    got: Result<(Option<String>, i64), String>,
+    now: i64,
+    max_age: i64,
+) -> Result<Owned, String> {
+    match got {
+        Ok((_, at)) if at < floor || prev.is_some_and(|p| at < p.at) => {
+            Err("the sign-in service named an older owner than it did before: refused".into())
+        }
+        Ok((owner, at)) => Ok(Owned { owner, at, fetched: now }),
+        Err(e) => match prev {
+            Some(p) if now - p.fetched <= max_age => Ok(p.clone()),
+            _ => Err(format!("its owner can't be checked at the sign-in service: {e}")),
+        },
+    }
+}
+
+/// Who owns `target` (this node included): a person by ID (`p_…`), `team:<name>` or `tenant`, or None (nobody's, so the
+/// admins'), as an admin confirmed it at the sign-in service with their passkey (`POST /workload/owner`, a signed
+/// request). This is the only place a node takes an owner from: never the control plane's word, a copy it relays or
+/// a file. `max_age` (seconds) bounds how old an answer may be: an hour for sealing, a minute for accepting a secret
+/// put (sc-10117), so a handover or someone leaving counts at once there. Asked again after a quarter of it; refused,
+/// never guessed, once it's older and the sign-in service can't be asked.
+pub async fn owner_of(node: &Node, target: &str, max_age: i64) -> Result<Option<String>, String> {
+    static SEEN: std::sync::LazyLock<tokio::sync::Mutex<std::collections::HashMap<String, Owned>>> =
+        std::sync::LazyLock::new(Default::default);
+    if !url_safe_name(target) {
+        return Err(format!("{target:?} isn't a node's name"));
+    }
+    let now = jiff::Timestamp::now().as_second();
+    if let Some(p) = SEEN.lock().await.get(target)
+        && now - p.fetched <= max_age / 4
+    {
+        return Ok(p.owner.clone());
+    }
+    // Not held while asking: one slow answer doesn't hold up every other lookup.
+    let got = ask_owner(node, target).await;
+    let mut seen = SEEN.lock().await;
+    let path = crate::sync::state_dir(node).join("owners-seen.json");
+    let mut floors = crate::sync::read_map(&path);
+    let floor = floors.get(target).and_then(Value::as_i64).unwrap_or(0);
+    let owned = settle(seen.get(target), floor, got, now, max_age)?;
+    if owned.at > floor {
+        floors.insert(target.to_string(), json!(owned.at));
+        if let Err(e) = crate::sync::write_map(&path, &floors) {
+            return Err(format!("keeping the newest owner seen for {target}: {e}"));
+        }
+    }
+    seen.insert(target.to_string(), owned.clone());
+    Ok(owned.owner)
+}
+
+async fn ask_owner(node: &Node, target: &str) -> Result<(Option<String>, i64), String> {
+    let issuer = issuer(node)?;
+    let key = wl::NodeKey::load_or_create(&key_path(node))?;
+    let req = wl::Request {
+        purpose: "owner".into(),
+        node: node.name.clone(),
+        kid: key.fingerprint(),
+        aud: target.to_string(),
+        iat: jiff::Timestamp::now().as_second(),
+        nonce: wl::nonce(),
+        public_key: None,
+        approval: None,
+    };
+    let v = post(&format!("{issuer}/workload/owner"), &key, &req).await?;
+    if v["node"].as_str() != Some(target) {
+        return Err("the sign-in service answered for another node".into());
+    }
+    // Only a confirmed owner counts, "nobody" included: a node not pinned there (or another tenant's), or pinned before
+    // owners were recorded, isn't anyone's yet, and never reads as the admins'.
+    let at = v["ownerAt"].as_i64().unwrap_or(0);
+    if v["pinned"] != true || at <= 0 {
+        return Err(format!(
+            "{target}'s owner isn't confirmed at the sign-in service (run fleetlayer identity enrol on it and have an \
+             admin confirm)"
+        ));
+    }
+    let owner = v["owner"].as_str().filter(|o| !o.is_empty() && o.len() <= 200).map(str::to_string);
+    Ok((owner, at))
 }
 
 /// `node/identity_enrol`: ask the sign-in service to pin this node's key; a person confirms it on the page it names.
@@ -108,7 +213,7 @@ pub async fn enrol(node: &Node) -> Result<Value, String> {
     };
     let answer = post(&format!("{issuer}/workload/enrol"), &key, &req).await?;
     Ok(json!({"node": node.name, "fingerprint": key.fingerprint(), "confirmUrl": answer["confirmUrl"],
-              "pinned": answer["pinned"] == true}))
+              "pinned": answer["pinned"] == true, "ownerChange": answer["ownerChange"] == true}))
 }
 
 /// The tenant this node's workload key is pinned in at the sign-in service (`POST /workload/whoami`, a signed request),
@@ -526,6 +631,31 @@ pub(crate) async fn pinned_key(issuer: &str, key: &str) -> Result<Pin, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An owner is never older than one seen (a rollback is refused), and a failed ask keeps the last answer only within
+    /// its maximum age: past it, refused, never the stale one.
+    #[test]
+    fn an_owner_is_never_rolled_back_or_taken_stale() {
+        let p = Owned { owner: Some("p_a".into()), at: 100, fetched: 1_000 };
+        let got = |o: &str, at: i64| Ok((Some(o.to_string()), at));
+        assert_eq!(settle(None, 0, got("p_a", 5), 1_000, 60).unwrap().owner.as_deref(), Some("p_a"));
+        // A handover: newer, taken.
+        let next = settle(Some(&p), 0, got("p_b", 200), 1_030, 60).unwrap();
+        assert_eq!((next.owner.as_deref(), next.at, next.fetched), (Some("p_b"), 200, 1_030));
+        // The same word again is fine; an older one is refused.
+        assert!(settle(Some(&p), 0, got("p_a", 100), 1_030, 60).is_ok());
+        assert!(settle(Some(&p), 0, got("p_b", 99), 1_030, 60).unwrap_err().contains("older owner"));
+        // Nobody's (None) is an answer like any other.
+        assert_eq!(settle(Some(&p), 0, Ok((None, 300)), 1_030, 60).unwrap().owner, None);
+        // The sign-in service can't be asked: the last answer within the maximum age, refused after it.
+        assert_eq!(settle(Some(&p), 0, Err("down".into()), 1_060, 60).unwrap(), p);
+        let e = settle(Some(&p), 0, Err("down".into()), 1_061, 60).unwrap_err();
+        assert!(e.contains("can't be checked") && e.contains("down"), "{e}");
+        assert!(settle(None, 0, Err("down".into()), 1_000, 3_600).is_err());
+        // The newest seen before a restart (no answer in memory) still bounds it.
+        assert!(settle(None, 150, got("p_b", 120), 2_000, 60).unwrap_err().contains("older owner"));
+        assert_eq!(settle(None, 150, got("p_b", 150), 2_000, 60).unwrap().at, 150);
+    }
 
     /// A browser view's node proof (sc-9817) made with the workload key checks out with the plane crate's check (the
     /// two crates build the same bytes), and is never the phone's proof.

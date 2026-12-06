@@ -287,7 +287,8 @@ anything, since the outer layer still needs the node's own X25519 key.
   the sign-in service, for its tenant. When a source with an identity issuer first pins a node's keys, it checks them
   once against that node's binding in its own tenant, fetched from the sign-in service, never the control plane: a
   match is recorded on the pin for good, and a binding naming other keys refuses the node from then on, until a person
-  removes its pin. So faking a node's keys takes both the control plane and the sign-in
+  removes its pin. `fleetlayer secrets put` records that anchor only once the target's receipt is back, so a put the
+  control plane refuses anchors nothing. So faking a node's keys takes both the control plane and the sign-in
   service, and pins anchored before elliptic curves fall stay trustworthy after. A node not enrolled yet stays
   unanchored but still has to prove its key; enrol each node to anchor it.
 - **A key can't be stripped.** Once a source has pinned a node's post-quantum key, a fleet listing without it counts

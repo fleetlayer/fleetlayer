@@ -50,6 +50,16 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The sign-in service records each node's owner, confirmed with an admin's passkey (sc-10322, sc-10117).**
+  Confirming a node's key now shows its owner as the control plane names it (a person, shown by handle and recorded by
+  ID, which no one else can take later; a team; the organisation; or nobody: the admins'), and records exactly that
+  owner, never the admin who confirms (who may be setting up someone else's machine); confirming again after a
+  handover (`fleetlayer identity enrol` once the owner changed) records the new one. Nodes of the same tenant ask for
+  it with a signed `POST /workload/owner`, and a node takes an owner only from there, never from the control plane: an
+  answer is used for at most the age its check allows, never an older owner than one seen, and refused rather than
+  guessed when the sign-in service can't be asked. `fleetlayer identity status` shows the node's own. Machines
+  confirmed before this have no recorded owner: other nodes treat theirs as unknown, never as nobody's, until an admin
+  confirms them again.
 - **`fleetlayer lease values` and `applied` work through the MCP tool server.** The leases plugin listed both tools
   but answered "no tool called values" when they were called, so an applier (Quietdeck's Gmail-filter runner) could
   never report what it accepts or whether a claim was applied. The server now serves every tool it lists.

@@ -527,12 +527,18 @@ With `workload:` set, the sign-in service also vouches for nodes, so they can lo
 trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides/openbao.md)):
 
 - `POST /workload/enrol`: a node asks for its Ed25519 key to be trusted (at most 30 a minute, 200 waiting). An admin
-  confirms it on `/workload/confirm`, seeing the node's name and the key's fingerprint, with this service's own passkey
-  used after the node asked and within ten minutes (never a sign-in through an upstream provider). It's recorded in the
-  tenant's audit log (`workload_key_confirmed`). Confirmed keys are kept in `workload/nodes.json`, each bound to the
-  node's enrolment at the control plane: enrolled again, or removed, and the key is dropped. An enrolment waiting
-  for its admin is kept in `workload/enrolling.json` (by its code's hash, never the code), so a restart or an update
-  doesn't break a confirm link someone is about to open; it lapses after 15 minutes as before.
+  confirms it on `/workload/confirm`, seeing the node's name, the key's fingerprint and the node's owner (a person,
+  shown by handle and recorded by ID, which no one else can take later; a team; the whole organisation; or nobody: the
+  admins'), with this service's own passkey used after the node asked and within ten minutes (never a sign-in through
+  an upstream provider). The owner is the one the control plane names, and it's recorded only as shown: if it changed
+  while the page was open, confirming is refused. Never the admin who confirms, who may be setting up someone else's
+  machine. A team is recorded by its name, so a team deleted and made again under the same name owns its machines
+  again. A handover is confirmed the same way (`fleetlayer identity enrol` again once the control plane names the new
+  owner), and the newer confirmation wins. It's recorded in the tenant's audit log (`workload_key_confirmed`, with the
+  owner). Confirmed keys are kept in `workload/nodes.json`, each bound to the node's enrolment at the control plane:
+  enrolled again, or removed, and the key is dropped. An enrolment waiting for its admin is kept in
+  `workload/enrolling.json` (by its code's hash, never the code), so a restart or an update doesn't break a confirm
+  link someone is about to open; it lapses after 15 minutes as before.
 - `/workload/nodes`: the trusted node keys in an admin's fleets, each with a button to stop trusting it
   (`workload_key_revoked`).
 - **Who may.** Confirming a key, stopping trusting one, and approving an ask-each-time read need someone on this
@@ -590,6 +596,11 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
 - `POST /workload/whoami`: a form signed by a confirmed key (purpose `whoami`), fresh and never reused: `{tenant,
   node}` the key is pinned for. A node signs its bindings for that tenant and looks other nodes up in it, never taking
   the control plane's word for its tenant.
+- `POST /workload/owner`: a form signed by a confirmed key (purpose `owner`, `aud` the node asked about), fresh and
+  never reused: `{node, pinned, owner, ownerAt}`, that node's owner as an admin confirmed it here, for nodes of the
+  asker's own tenant only (another tenant's node reads `pinned: false`). Nodes take a node's owner only from here,
+  never from the control plane: it decides whose machines may read a person's sealed summaries and who may put a
+  secret onto a machine.
 - `POST /workload/node_keys`: a node's binding of its sealing keys (form `binding`, `signature`): its tenant, name and
   age X25519 and post-quantum public keys, signed with its confirmed workload key, for the tenant and node that key is
   pinned for. Kept, the newest per key (an older or equal one, or one dated more than five minutes ahead, is refused),

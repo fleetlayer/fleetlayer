@@ -92,11 +92,13 @@ Then, on the node:
 
 ```sh
 fleetlayer identity enrol     # prints a link for an admin
-fleetlayer identity status    # the key's fingerprint, to compare
+fleetlayer identity status    # the key's fingerprint, to compare, and its owner once confirmed
 ```
 
 An admin opens the link, signs in with their passkey, checks the fingerprint matches `fleetlayer identity status` on
-the node, and confirms it for their fleet. The passkey must be the sign-in service's own, used after the node asked
+the node and the owner is right (the person whose machine it is, a team, or nobody for the admins' own), and confirms
+it for their fleet. Set the owner first (`fleetlayer-control node owner <node> <person>`) when it's someone else's machine: the page shows
+what the control plane says, and confirming records exactly that. The passkey must be the sign-in service's own, used after the node asked
 and within the last ten minutes: a sign-in through Google or another provider doesn't count. The control plane must
 know the node (it's enrolled there), or confirming is refused.
 

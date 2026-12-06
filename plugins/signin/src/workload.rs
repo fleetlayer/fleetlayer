@@ -85,6 +85,15 @@ pub struct Pinned {
     /// again, or removed and added, needs a new confirmation.
     #[serde(default)]
     pub enrolment: String,
+    /// The node's owner (a person by ID, `p_…`, never a handle someone else may take later; `team:<name>`; `tenant`) as
+    /// the confirming admin saw it on the page
+    /// and confirmed it with their passkey; None: nobody's, so the admins'. Never `confirmed_by`: an admin sets up
+    /// other people's machines (sc-10322). Served only to signed requests from nodes of the same tenant (`owner`).
+    #[serde(default)]
+    pub owner: Option<String>,
+    /// When that owner was confirmed (ms): nodes refuse an answer older than one they've seen.
+    #[serde(default)]
+    pub owner_at: i64,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -545,29 +554,62 @@ pub async fn get_node_keys(State(app): State<Arc<App>>, Path((tenant, node)): Pa
 /// the control plane's word for its tenant.
 pub async fn whoami(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Response {
     let Some(w) = &app.workload else { return off() };
+    match asker(w, &f, "whoami").await {
+        Ok((_, pin)) => Json(serde_json::json!({"tenant": pin.tenant, "node": pin.node})).into_response(),
+        Err((status, why)) => bad(status, why),
+    }
+}
+
+/// `POST /workload/owner` (a signed form, purpose `owner`, `aud` the node asked about): that node's owner as an admin
+/// confirmed it here, for a node of the same tenant only (sc-10322). The only place a node takes another's owner
+/// from: never the control plane, never a copy relayed by it.
+pub async fn owner(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Response {
+    let Some(w) = &app.workload else { return off() };
+    let (req, me) = match asker(w, &f, "owner").await {
+        Ok(a) => a,
+        Err((status, why)) => return bad(status, why),
+    };
+    let target = req.aud;
+    if target.is_empty() || target.len() > 64 {
+        return bad(StatusCode::BAD_REQUEST, "name the node asked about");
+    }
+    let pins = w.pins.lock().await;
+    let found = pins.keys.values().find(|p| p.node == target && p.tenant == me.tenant);
+    Json(serde_json::json!({
+        "node": target,
+        "pinned": found.is_some(),
+        "owner": found.and_then(|p| p.owner.clone()),
+        "ownerAt": found.map_or(0, |p| p.owner_at),
+    }))
+    .into_response()
+}
+
+/// A signed request for `purpose` from a node whose key is pinned here, checked (signature, age, node, nonce): the
+/// request and that node's pin.
+async fn asker(w: &Workload, f: &Signed, purpose: &str) -> Result<(wl::Request, Pinned), (StatusCode, String)> {
     let now = now_ms();
     let req = match wl::read(&f.request) {
-        Ok(r) if r.purpose == "whoami" => r,
-        Ok(_) => return bad(StatusCode::BAD_REQUEST, "not a whoami request"),
-        Err(e) => return bad(StatusCode::BAD_REQUEST, e),
+        Ok(r) if r.purpose == purpose => r,
+        Ok(_) => return Err((StatusCode::BAD_REQUEST, format!("not a {purpose} request"))),
+        Err(e) => return Err((StatusCode::BAD_REQUEST, e.to_string())),
     };
     let Some(pin) = w.pins.lock().await.keys.get(&req.kid).cloned() else {
-        return bad(StatusCode::NOT_FOUND, "this node's key isn't confirmed here");
+        return Err((StatusCode::NOT_FOUND, "this node's key isn't confirmed here".to_string()));
     };
     let raw = match wl::public_key(&pin.public_key) {
         Ok(k) => k,
-        Err(e) => return bad(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
     };
     if let Err(e) = wl::verify(&f.request, &f.signature, &raw, now / 1000) {
-        return bad(StatusCode::UNAUTHORIZED, e);
+        return Err((StatusCode::UNAUTHORIZED, e.to_string()));
     }
     if req.node != pin.node {
-        return bad(StatusCode::UNAUTHORIZED, "this key was confirmed for another node");
+        return Err((StatusCode::UNAUTHORIZED, "this key was confirmed for another node".to_string()));
     }
     if !w.fresh_nonce(&req.kid, &req.nonce, now).await {
-        return bad(StatusCode::UNAUTHORIZED, "this request was used already");
+        return Err((StatusCode::UNAUTHORIZED, "this request was used already".to_string()));
     }
-    Json(serde_json::json!({"tenant": pin.tenant, "node": pin.node})).into_response()
+    Ok((req, pin))
 }
 
 /// Where a request came from, for the per-address limit: the address the trusted proxy appended to
@@ -702,17 +744,27 @@ pub async fn enrol(State(app): State<Arc<App>>, peer: Peer, headers: HeaderMap, 
     if !w.fresh_nonce(&req.kid, &req.nonce, now).await {
         return bad(StatusCode::UNAUTHORIZED, "this request was used already");
     }
-    if let Some(p) = w.pins.lock().await.keys.get(&req.kid)
-        && p.node == req.node
-    {
-        return Json(json!({"pinned": true, "tenant": p.tenant, "fingerprint": req.kid})).into_response();
+    let pinned = w.pins.lock().await.keys.get(&req.kid).filter(|p| p.node == req.node).cloned();
+    // Trusted already: nothing to confirm, unless the control plane now names another owner than an admin confirmed
+    // here (a handover). Then the same key is confirmed again, so an admin's passkey records the new owner.
+    let mut owner_change = false;
+    if let Some(p) = pinned {
+        let now_owner = match app.control.workload_check(&p.tenant, &p.node, None).await {
+            Ok(crate::control::WorkloadCheck::Allowed { owner_id, .. }) => Some(owner_id).filter(|o| !o.is_empty()),
+            _ => p.owner.clone(),
+        };
+        if now_owner == p.owner {
+            return Json(json!({"pinned": true, "tenant": p.tenant, "fingerprint": req.kid})).into_response();
+        }
+        owner_change = true;
     }
     let code = match w.start_enrolment(&req.node, public, &req.kid, now).await {
         Ok(code) => code,
         Err((status, why)) => return bad(status, why),
     };
     let url = format!("{}/workload/confirm?code={}", app.settings.issuer, code);
-    Json(json!({"confirmUrl": url, "fingerprint": req.kid, "expiresIn": ENROL_MS / 1000})).into_response()
+    Json(json!({"confirmUrl": url, "fingerprint": req.kid, "expiresIn": ENROL_MS / 1000, "ownerChange": owner_change}))
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -801,13 +853,49 @@ pub async fn confirm_page(State(app): State<Arc<App>>, headers: HeaderMap, Query
             node = esc(&node)
         )
     };
+    // The node's owner in each tenant, as the control plane proposes it: the admin confirms it with the key, and the
+    // confirmation records only the owner shown here (sc-10322).
+    let mut owners = vec![];
+    for m in &admin_of {
+        let (owner, named) = match app.control.workload_check(&m.tenant, &node, None).await {
+            Ok(crate::control::WorkloadCheck::Allowed { owner, owner_id, .. }) => {
+                (Some(owner_id).filter(|o| !o.is_empty()), owner)
+            }
+            Ok(_) => (None, String::new()),
+            Err(_) => {
+                return page(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Try again soon",
+                    "<p>Sign-in can't reach Fleetlayer now.</p>",
+                );
+            }
+        };
+        let mut label = owner_label(owner.as_deref(), &named);
+        // A handover: say what's recorded now, beside what confirming records instead.
+        let recorded = w.pins.lock().await.keys.values().find(|p| p.node == node && p.tenant == m.tenant).cloned();
+        if let Some(r) = recorded.filter(|r| r.owner_at > 0 && r.owner != owner) {
+            label = format!("{label}, handed over from {}", owner_label(r.owner.as_deref(), ""));
+        }
+        owners.push((owner, label));
+    }
     // One tenant isn't named (AGENTS.md: someone with one of each never sees tenants); several get a button each.
     let one = admin_of.len() == 1;
+    let owner_line =
+        if one { format!("<p>Its owner: <strong>{}</strong>.</p>", esc(&owners[0].1)) } else { String::new() };
     let buttons: String = admin_of
         .iter()
-        .map(|m| {
-            let label = if one { "Confirm".to_string() } else { format!("Confirm for {}", esc(&m.name)) };
-            format!("<button class=\"btn btn-primary btn-block\" data-tenant=\"{}\">{label}</button>", esc(&m.tenant))
+        .zip(&owners)
+        .map(|(m, (owner, label))| {
+            let text = if one {
+                "Confirm".to_string()
+            } else {
+                format!("Confirm for {} (owner: {})", esc(&m.name), esc(label))
+            };
+            format!(
+                "<button class=\"btn btn-primary btn-block\" data-tenant=\"{}\" data-owner=\"{}\">{text}</button>",
+                esc(&m.tenant),
+                esc(owner.as_deref().unwrap_or_default())
+            )
         })
         .collect();
     let body = json!({"code": code});
@@ -818,12 +906,13 @@ pub async fn confirm_page(State(app): State<Arc<App>>, headers: HeaderMap, Query
         &format!(
             "<p>The node <strong>{}</strong> asks to prove who it is with this key, for short-lived tokens that \
              services such as OpenBao trust:</p><p><code>{}</code></p>\
-             <p>Check the node shows the same fingerprint (<code>fleetlayer identity status</code> on it).</p>{warning}\
+             <p>Check the node shows the same fingerprint (<code>fleetlayer identity status</code> on it).</p>{owner_line}\
+             {warning}\
              {buttons}<p id=\"msg\" role=\"alert\"></p>\
              <script>const body = {};\
              document.querySelectorAll('[data-tenant]').forEach(b => b.addEventListener('click', async () => {{\
                const r = await fetch('/workload/confirm', {{method: 'POST', headers: {{'content-type': 'application/json'}},\
-                 body: JSON.stringify({{...body, tenant: b.dataset.tenant}})}});\
+                 body: JSON.stringify({{...body, tenant: b.dataset.tenant, owner: b.dataset.owner}})}});\
                const j = await r.json().catch(() => ({{}}));\
                if (r.ok && j.redirect) {{ location.href = j.redirect; }}\
                else {{ document.getElementById('msg').textContent = j.error || 'That didn\\'t work: reload and try again.'; }}\
@@ -839,16 +928,33 @@ pub async fn confirm_page(State(app): State<Arc<App>>, headers: HeaderMap, Query
 pub struct ConfirmBody {
     code: String,
     tenant: String,
+    /// The owner the page showed (empty: none); recorded only if it's still the control plane's.
+    #[serde(default)]
+    owner: String,
+}
+
+/// A node's owner in words for the confirm page: a person (their handle, as the policy names them, and the ID that's
+/// recorded), a team, the organisation, or nobody.
+fn owner_label(owner: Option<&str>, named: &str) -> String {
+    match owner {
+        None => "nobody: it's the admins'".into(),
+        Some("tenant") => "the whole organisation".into(),
+        Some(o) => match (o.split_once(':'), named.strip_prefix("person:")) {
+            (Some(("team", team)), _) => format!("the team {team} ({o})"),
+            (_, Some(handle)) => format!("{handle} ({o})"),
+            _ => o.to_string(),
+        },
+    }
 }
 
 /// `POST /workload/confirm` (JSON, from the page above).
 pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<ConfirmBody>) -> Response {
     let Some(w) = &app.workload else { return off() };
     let now = now_ms();
-    let Some(created) = w.enrolment(&b.code, now).await.map(|e| e.created) else {
+    let Some(waiting) = w.enrolment(&b.code, now).await else {
         return bad(StatusCode::NOT_FOUND, "nothing is waiting: run fleetlayer identity enrol on the node again");
     };
-    let Some((session, _)) = vouching(&app, &headers, created).await else {
+    let Some((session, _)) = vouching(&app, &headers, waiting.created).await else {
         if let Some(why) = held_note(&app, &headers).await {
             return bad(StatusCode::FORBIDDEN, why);
         }
@@ -864,12 +970,12 @@ pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): J
     let Some(m) = person.tenants.iter().find(|m| m.tenant == b.tenant) else {
         return bad(StatusCode::FORBIDDEN, "you're not in that fleet");
     };
-    let Some(e) = w.take_enrolment(&b.code, now).await else {
-        return bad(StatusCode::NOT_FOUND, "nothing is waiting: run fleetlayer identity enrol on the node again");
-    };
-    // The node must be one of the tenant's: the control plane can only say no here.
-    let enrolment = match app.control.workload_check(&m.tenant, &e.node, None).await {
-        Ok(crate::control::WorkloadCheck::Allowed { enrolment, .. }) if !enrolment.is_empty() => enrolment,
+    // The node must be one of the tenant's: the control plane can only say no here. Checked before the enrolment is
+    // taken, so a refusal (an owner changed since the page loaded) leaves the link to reload.
+    let (enrolment, owner) = match app.control.workload_check(&m.tenant, &waiting.node, None).await {
+        Ok(crate::control::WorkloadCheck::Allowed { enrolment, owner_id, .. }) if !enrolment.is_empty() => {
+            (enrolment, Some(owner_id).filter(|o| !o.is_empty()))
+        }
         Ok(crate::control::WorkloadCheck::Allowed { .. }) => {
             return bad(StatusCode::FORBIDDEN, "the control plane named no enrolment for the node");
         }
@@ -877,6 +983,12 @@ pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): J
             return bad(StatusCode::FORBIDDEN, why);
         }
         Err(_) => return bad(StatusCode::SERVICE_UNAVAILABLE, "sign-in can't reach Fleetlayer now"),
+    };
+    if owner.as_deref().unwrap_or_default() != b.owner {
+        return bad(StatusCode::CONFLICT, "the machine's owner changed since this page loaded: reload it and check again");
+    }
+    let Some(e) = w.take_enrolment(&b.code, now).await.filter(|e| e.node == waiting.node) else {
+        return bad(StatusCode::NOT_FOUND, "nothing is waiting: run fleetlayer identity enrol on the node again");
     };
     {
         let mut pins = w.pins.lock().await;
@@ -887,6 +999,9 @@ pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): J
                 "this key is confirmed for a node in another tenant: give this node its own key",
             );
         }
+        // Each owner confirmed later than the one before it, whatever the clock did: nodes refuse an older one.
+        let before = pins.keys.values().filter(|p| p.node == e.node && p.tenant == m.tenant).map(|p| p.owner_at).max();
+        let owner_at = now.max(before.unwrap_or(0) + 1);
         // One key per node name in a tenant: the old one stops working.
         pins.keys.retain(|_, p| !(p.node == e.node && p.tenant == m.tenant));
         pins.keys.insert(
@@ -898,6 +1013,8 @@ pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): J
                 confirmed_by: person.id.clone(),
                 confirmed_at: now,
                 enrolment,
+                owner: owner.clone(),
+                owner_at,
             },
         );
         if let Err(err) = w.save(&pins) {
@@ -905,7 +1022,7 @@ pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): J
             return bad(StatusCode::INTERNAL_SERVER_ERROR, "the key couldn't be saved");
         }
     }
-    let detail = format!("node {} key {}", e.node, e.kid);
+    let detail = format!("node {} key {} owner {}", e.node, e.kid, owner.as_deref().unwrap_or("none (the admins')"));
     app.control.event(&m.tenant, &person.id, "workload_key_confirmed", None, &detail).await;
     tracing::info!(node = %e.node, kid = %e.kid, tenant = %m.tenant, "a node's workload key was confirmed");
     // On to a page of its own: the form and its button are done with.
@@ -947,7 +1064,7 @@ pub async fn token(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Respon
         return bad(StatusCode::UNAUTHORIZED, "this request was used already");
     }
     let slug = match app.control.workload_check(&pin.tenant, &pin.node, Some(&aud.name)).await {
-        Ok(crate::control::WorkloadCheck::Allowed { slug, enrolment })
+        Ok(crate::control::WorkloadCheck::Allowed { slug, enrolment, .. })
             if !enrolment.is_empty() && enrolment == pin.enrolment =>
         {
             slug

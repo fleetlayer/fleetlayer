@@ -32,6 +32,8 @@ struct Seen {
     devices_down: bool,
     /// The sessions `/v1/signin/signed_out` was told of.
     sids_signed_out: Vec<String>,
+    /// The owner the stand-in control plane names for node agents (`person:nathan` unless a test sets one).
+    owner: Option<String>,
 }
 
 /// The control plane's `/v1/signin/*`, for one person (A) in one tenant (Acme), where `sign_in` is allowed on
@@ -292,7 +294,11 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                 let gone = b["node"] == "gone";
                 let reason = if gone { "node gone isn't enrolled in acme" } else { "deny[0]" };
                 let enrolment = format!("e{}", s.lock().unwrap().enrolment.max(1));
-                Json(json!({"allowed": ok, "enrolled": !gone, "reason": reason, "tenantSlug": "acme", "enrolment": enrolment}))
+                let owner = s.lock().unwrap().owner.clone().unwrap_or_else(|| "person:nathan".into());
+                // The ID a person's handle resolves to: `p_<handle>` here.
+                let owner_id = owner.strip_prefix("person:").map_or(owner.clone(), |h| format!("p_{h}"));
+                Json(json!({"allowed": ok, "enrolled": !gone, "reason": reason, "tenantSlug": "acme", "enrolment": enrolment,
+                    "owner": owner, "ownerId": owner_id}))
                 }
             }),
         )
@@ -2379,7 +2385,7 @@ async fn a_node_gets_workload_tokens_only_after_an_admin_confirms_its_key() {
                 "POST",
                 "/workload/confirm",
                 Some(&cookie),
-                Some(Body::from(json!({"code": code, "tenant": "t_acme"}).to_string())),
+                Some(Body::from(json!({"code": code, "tenant": "t_acme", "owner": "p_nathan"}).to_string())),
                 "application/json",
             )
             .await
@@ -2447,7 +2453,7 @@ async fn a_node_gets_workload_tokens_only_after_an_admin_confirms_its_key() {
         "POST",
         "/workload/confirm",
         Some(&cookie_for(fresh)),
-        Some(Body::from(json!({"code": code, "tenant": "t_acme"}).to_string())),
+        Some(Body::from(json!({"code": code, "tenant": "t_acme", "owner": "p_nathan"}).to_string())),
         "application/json",
     )
     .await;
@@ -2519,7 +2525,7 @@ async fn a_node_gets_workload_tokens_only_after_an_admin_confirms_its_key() {
             "POST",
             "/workload/confirm",
             Some(&cookie_for(value)),
-            Some(Body::from(json!({"code": code, "tenant": tenant}).to_string())),
+            Some(Body::from(json!({"code": code, "tenant": tenant, "owner": "p_nathan"}).to_string())),
             "application/json",
         )
         .await;
@@ -2675,6 +2681,8 @@ async fn an_approved_token_needs_the_persons_yes_checked_here() {
             confirmed_by: "p_a".into(),
             confirmed_at: 1,
             enrolment: "e1".into(),
+            owner: None,
+            owner_at: 0,
         },
     )
     .await;
@@ -2941,6 +2949,8 @@ async fn listed_admins_add_others_who_are_admins_and_never_empty_the_list() {
             confirmed_by: "p_a".into(),
             confirmed_at: 1,
             enrolment: "e1".into(),
+            owner: None,
+            owner_at: 0,
         },
     )
     .await;
@@ -3279,6 +3289,8 @@ async fn a_nodes_sealing_key_binding_is_kept_and_served_for_its_tenant() {
         confirmed_by: "p_a".into(),
         confirmed_at: 1,
         enrolment: "e1".into(),
+        owner: None,
+        owner_at: 0,
     };
     w.pin_for_test(&key.fingerprint(), pin).await;
     w.keep_binding(&b, &s, now).await.unwrap();
@@ -3422,7 +3434,7 @@ async fn a_passkey_an_invite_adds_to_a_known_person_vouches_for_nothing_until_th
     let page = call(&a, "GET", &format!("/workload/confirm?code={code}"), Some(&cookie), None, "").await;
     assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.text);
     assert!(page.text.contains("passkeys approve"), "{}", page.text);
-    let body = json!({"code": code, "tenant": "t_acme"}).to_string();
+    let body = json!({"code": code, "tenant": "t_acme", "owner": "p_nathan"}).to_string();
     let r =
         call(&a, "POST", "/workload/confirm", Some(&cookie), Some(Body::from(body.clone())), "application/json").await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
@@ -3651,3 +3663,6 @@ async fn a_waiting_enrolment_survives_a_restart() {
 
 #[path = "links_tests.rs"]
 mod links;
+
+#[path = "owner_tests.rs"]
+mod owner;

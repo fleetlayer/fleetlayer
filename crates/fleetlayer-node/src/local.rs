@@ -464,7 +464,7 @@ impl Local {
                 node.secrets.remember(secrets);
                 answer(&json!({"remembered": n, "forSecs": crate::secrets::ASKED_FOR.as_secs()}))
             }
-            "node/identity_status" => answer(&crate::openbao::status(node).map_err(RpcError::refused)?),
+            "node/identity_status" => answer(&crate::openbao::status(node).await.map_err(RpcError::refused)?),
             "node/identity_enrol" => answer(&crate::openbao::enrol(node).await.map_err(RpcError::refused)?),
             // bao:// references for one run, read with a workload token for this node (`openbao.rs`): values only
             // to this Unix user's processes, over this socket, and kept redacted from what the node sends for a day.

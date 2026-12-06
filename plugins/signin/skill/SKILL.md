@@ -160,6 +160,12 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
   config is managed, add `{tenant, person}` under `workload: admins:` in the sign-in config; `admins list [--json]`
   shows the list. Never add someone your person didn't name. Someone listed before they joined gets their first
   passkey held, like a recovery's: approve it with `passkeys approve` once they've signed up.
+- **A node's owner** (with `workload:` set): confirming a node's key also records its owner, exactly as the confirm
+  page shows it (the control plane's: a person, a team, the organisation, or nobody), never the admin confirming.
+  Other nodes take a node's owner only from here, to decide whose machines read a person's sealed summaries and who
+  may put secrets onto it. For someone else's machine, set its owner first (`fleetlayer-control node owner <node>
+  <person>`); after a handover, run `fleetlayer identity enrol` on the node again and have an admin confirm the new
+  owner. `fleetlayer identity status` on the node shows the owner recorded.
 - **Changing its address:** put the old one in `previous_issuers` and repoint every client before the old address
   goes. See "Change its address" in the reference. Passkeys keep working only under the same domain.
 

@@ -2444,16 +2444,24 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             if v["pinned"] == true {
                 println!("The sign-in service trusts this key already.");
             } else if let Some(url) = v["confirmUrl"].as_str() {
-                println!(
+                let what = if v["ownerChange"] == true {
+                    "Its owner changed: an admin confirms the new one within 15 minutes, signed in with their passkey"
+                } else {
                     "An admin confirms it within 15 minutes, signed in with their passkey, checking the fingerprint \
-                     matches:\n  {url}"
-                );
+                     matches"
+                };
+                println!("{what}:\n  {url}");
             } else {
                 println!(
                     "sign-in service: {}\nOpenBao: {}",
                     v["issuer"].as_str().unwrap_or("none (identity: in node.yaml)"),
                     v["openbao"].as_str().unwrap_or("none (openbao: in node.yaml)")
                 );
+                if let Some(owner) = v["owner"].as_str() {
+                    println!("owner: {owner} (as an admin confirmed it at the sign-in service)");
+                } else if let Some(e) = v["ownerError"].as_str() {
+                    println!("owner: unknown ({e})");
+                }
             }
         }
         Command::Me => {

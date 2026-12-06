@@ -264,9 +264,14 @@ pub async fn post_workload_check(
     };
     // Which enrolment of the name this is: it changes when the node is added again or joins with a join token (a new
     // machine), so a key the sign-in service pinned for an earlier one stops working until a person confirms it again.
-    // A token rotation keeps it (`node_tokens`).
+    // A token rotation keeps it (`node_tokens`). Who owns the node, as the policy decides it (`owners:` first), only in
+    // the answer without an audience: a proposal for the sign-in service's confirm page, recorded there once an admin
+    // confirms it with their passkey (sc-10322). Never in a token's answer.
     let Some(aud) = r.aud else {
-        return Ok(Json(json!({"allowed": true, "tenantSlug": tenant.slug, "enrolment": enrolment})));
+        let owner = crate::authz::try_owner_of(&app, &tenant.id, &format!("-@{}", r.node)).await.map_err(internal)?;
+        let owner_id = owner_id(&app.db, &tenant.id, &owner).await;
+        return Ok(Json(json!({"allowed": true, "tenantSlug": tenant.slug, "enrolment": enrolment, "owner": owner,
+            "ownerId": owner_id})));
     };
     let req = fleetlayer_protocol::link::AccessCheck {
         tenant: tenant.id.clone(),
@@ -278,6 +283,17 @@ pub async fn post_workload_check(
     };
     let d = crate::authz::check_as(&app, &fleet, tenant, &req).await.map_err(|e| bad(e.message))?;
     Ok(Json(json!({"allowed": d.allowed, "reason": d.reason, "tenantSlug": tenant.slug, "enrolment": enrolment})))
+}
+
+/// What the sign-in service records for an owner the policy names: a person by their ID, never their handle, which
+/// can be renamed or taken by someone who joins later (a handle no current member has resolves to nobody, empty);
+/// a team or the organisation as named (sc-10322).
+async fn owner_id(db: &crate::db::Db, tenant: &str, owner: &str) -> String {
+    if owner.starts_with("person:") {
+        crate::people::resolve_person(db, tenant, owner).await.unwrap_or_default()
+    } else {
+        owner.to_string()
+    }
 }
 
 #[derive(Deserialize)]
@@ -807,6 +823,51 @@ mod tests {
         let default = p.tenants.iter().find(|t| t.tenant == "default").unwrap();
         assert_eq!(default.groups, ["default", "default/role:member"]);
         assert!(person(&db, "p_nobody").await.unwrap().is_none());
+    }
+
+    /// A person owner is recorded by ID: a current member's handle gives their ID, a removed member's handle (which
+    /// someone else may take later) gives nobody; teams and the organisation pass through.
+    #[tokio::test]
+    async fn an_owner_is_recorded_by_id_never_by_a_handle() {
+        let db = crate::db::open_memory().await.unwrap();
+        let acme = people::tenant_add(&db, "acme", "Acme", "admin").await.unwrap().id;
+        let invite = |handle: &'static str| {
+            let (db, acme) = (db.clone(), acme.clone());
+            async move {
+                let code = people::invite(
+                    &db,
+                    &acme,
+                    NewInvite { handle, role: "member", teams: &[], person: None },
+                    "admin",
+                )
+                .await
+                .unwrap();
+                people::invite_redeem(&db, &code, Redeemer::New { display_name: handle }).await.unwrap().person
+            }
+        };
+        let sam = invite("sam").await;
+        assert!(sam.starts_with("p_"));
+        assert_eq!(owner_id(&db, &acme, "person:sam").await, sam);
+        people::member_remove(&db, &acme, "sam", "admin").await.unwrap();
+        assert_eq!(owner_id(&db, &acme, "person:sam").await, "", "a removed member's handle names nobody");
+        // Invited back under another handle, which frees hers; someone new then takes it. It names them, a different
+        // ID, so a machine recorded for the first sam stays hers.
+        let back = people::invite(
+            &db,
+            &acme,
+            NewInvite { handle: "samantha", role: "member", teams: &[], person: Some(&sam) },
+            "admin",
+        )
+        .await
+        .unwrap();
+        people::invite_redeem(&db, &back, Redeemer::Existing { person: &sam }).await.unwrap();
+        assert_eq!(owner_id(&db, &acme, "person:samantha").await, sam);
+        let new_sam = invite("sam").await;
+        assert_ne!(new_sam, sam);
+        assert_eq!(owner_id(&db, &acme, "person:sam").await, new_sam);
+        assert_eq!(owner_id(&db, &acme, "team:ops").await, "team:ops");
+        assert_eq!(owner_id(&db, &acme, "tenant").await, "tenant");
+        assert_eq!(owner_id(&db, &acme, "").await, "");
     }
 
     fn bearer(t: &str) -> HeaderMap {
