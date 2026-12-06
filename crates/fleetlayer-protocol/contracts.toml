@@ -1,0 +1,136 @@
+# Every contract that crosses a process or a machine, with the version this build speaks (docs/compatibility.md).
+#
+# A contract's `version` goes up by one at each break; additions within a version are capabilities. `oldest` is the
+# oldest version this build still accepts: during alpha a break moves it up to `version`, so builds on either side
+# of the break refuse each other cleanly instead of failing strangely. `released` names the first release that
+# speaks each version, for refusal messages ("upgrade the node to Fleetlayer 0.5.0 or later"); a version not yet in
+# a release has no entry. `stability` is alpha, beta or stable: the rules each stage brings are in
+# docs/compatibility.md, and only stable fails CI on a break.
+#
+# The control plane's database isn't here: its version is its highest migration (refuse_newer). Nor is MCP: the
+# node speaks MCP's own dated versions (fleetlayer_protocol::mcp::PROTOCOL_VERSIONS).
+#
+# build.rs checks this file and turns it into fleetlayer_protocol::contract::CONTRACTS.
+
+[contract.link]
+summary = "A node's link to its control plane (docs/link.md)"
+stability = "alpha"
+version = 1
+oldest = 1
+released = { 1 = "0.4.29" }
+capabilities = [
+  # The control plane seals session names to the node's key (the welcome's sealedNames).
+  { name = "sealed-names", since = 1 },
+]
+
+[contract.plugin]
+summary = "A node and its plugins, JSON-RPC on stdio (docs/protocol.md)"
+stability = "alpha"
+version = 1
+oldest = 1
+released = { 1 = "0.4.29" }
+
+[contract.local]
+summary = "The node's local socket: the CLI, the gateway and plugins calling the node (docs/protocol.md)"
+stability = "alpha"
+version = 1
+oldest = 1
+released = { 1 = "0.4.29" }
+
+[contract.peer-link]
+summary = "A control plane's link to a connected fleet's (docs/connected-fleets.md)"
+stability = "alpha"
+version = 2
+oldest = 2
+released = { 2 = "0.4.29" }
+
+[contract.peer-join]
+summary = "Joining two fleets (docs/connected-fleets.md)"
+stability = "alpha"
+version = 1
+oldest = 1
+released = { 1 = "0.4.29" }
+
+[contract.guest-join]
+summary = "A guest joining another fleet (docs/connected-fleets.md)"
+stability = "alpha"
+version = 1
+oldest = 1
+released = { 1 = "0.4.29" }
+
+[contract.browser-view]
+summary = "A phone viewing a browser tab through its node (docs/protocol.md)"
+stability = "alpha"
+version = 1
+oldest = 1
+released = { 1 = "0.4.29" }
+
+[contract.app-api]
+summary = "The control plane's HTTP API for the phone app, the dashboard and the CLI (/v1)"
+stability = "alpha"
+version = 1
+oldest = 1
+released = { 1 = "0.4.29" }
+
+[contract.push-relay]
+summary = "The push relay's HTTP API, and the sealed payload a phone opens"
+stability = "alpha"
+version = 1
+oldest = 1
+released = { 1 = "0.4.29" }
+
+[contract.sync]
+summary = "The sync server and its clients"
+stability = "alpha"
+version = 1
+oldest = 1
+released = { 1 = "0.4.29" }
+
+[contract.events]
+summary = "Events on channels and what sessions are delivered (docs/events.md)"
+stability = "alpha"
+version = 1
+oldest = 1
+released = { 1 = "0.4.29" }
+
+[contract.cli-json]
+summary = "What the fleetlayer command prints with --json"
+stability = "alpha"
+version = 1
+oldest = 1
+released = { 1 = "0.4.29" }
+
+[contract.envelope]
+summary = "Sealed envelopes (docs/envelopes.md)"
+stability = "alpha"
+version = 1
+oldest = 1
+released = { 1 = "0.4.29" }
+
+[contract.card]
+summary = "A plane's signed card"
+stability = "alpha"
+version = 1
+oldest = 1
+released = { 1 = "0.4.29" }
+
+[contract.audit-entry]
+summary = "Audit log entries and their receipts"
+stability = "alpha"
+version = 1
+oldest = 1
+released = { 1 = "0.4.29" }
+
+[contract.node-config]
+summary = "A node's settings file (node.yaml)"
+stability = "alpha"
+version = 1
+oldest = 1
+released = { 1 = "0.4.29" }
+
+[contract.node-state]
+summary = "What a node keeps in its state directory"
+stability = "alpha"
+version = 1
+oldest = 1
+released = { 1 = "0.4.29" }

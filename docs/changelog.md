@@ -75,6 +75,13 @@ Most releases need only the installer or a node's own update. These need more, o
   escapes is read like any other, in the bridge and the browser guard. The phone hears when its input is dropped for
   coming too fast, the node gives up on a bridge that stops reading after five seconds, and Chrome starts without the
   node's `FLEETLAYER_*` variables (the bridge's focus key among them).
+- **Versions for every protocol** (sc-10181). Each protocol and format that crosses a process or a machine (the node
+  link, plugins, connected fleets, the HTTP API, events, the CLI's JSON and the rest) is now a contract with a name,
+  a version and a list of capabilities. They're listed in one registry file. `fleetlayer contracts` prints the
+  contracts your build speaks, and so does `GET /v1/contracts` on a control plane, which asks no sign-in. The
+  handshakes don't use it yet: the node link, plugins and connected fleets move to it one by one. A new page says
+  how two builds of different ages agree on a version, and which changes each stage allows
+  ([Versions and compatibility](compatibility.md)).
 - **A message of several paragraphs from the phone is sent again, instead of stopping half-typed in the input box.**
   Claude Code, when busy, shows a long typed line as a pasted block (`[Pasted text #4]`), and Fleetlayer waited for
   the line itself before pasting the rest, so a message with a long first paragraph stopped with only that paragraph

@@ -1,0 +1,119 @@
+# Versions and compatibility
+
+Fleetlayer is made of pieces that talk to each other across processes and machines: a node and its control plane, a
+node and its plugins, the phone app and the control plane, two connected fleets. Each piece updates on its own
+schedule, so a newer one often talks to an older one. This page says how each side finds out what the other speaks,
+what happens when they don't overlap, and which changes are allowed at each stage.
+
+While Fleetlayer is in alpha, anything may change. But every break bumps a version, so two builds on either side of
+a break refuse each other with a message that says which one to upgrade, instead of failing in some stranger way.
+
+## Contracts
+
+A contract is one protocol or format that crosses a process or a machine. Each has a name, a version (a whole number
+that goes up by one at each break), the oldest version a build still accepts, a stability level and a list of
+capabilities. They're all listed in one file, `crates/fleetlayer-protocol/contracts.toml`, which the code is built
+from. To see what your build speaks:
+
+```sh
+fleetlayer contracts          # a table
+fleetlayer contracts --json   # the same as GET /v1/contracts on a control plane
+```
+
+`GET /v1/contracts` asks no sign-in (like `/version`), so an app or a connected fleet can read what a control plane
+speaks before it connects. It answers:
+
+```json
+{
+  "build": {"version": "0.5.0", "commit": "abc1234def56"},
+  "contracts": [
+    {"name": "link", "summary": "A node's link to its control plane", "stability": "alpha",
+     "versions": [1, 1], "released": {"1": "0.4.29"},
+     "capabilities": [{"name": "sealed-names", "since": 1}]}
+  ]
+}
+```
+
+| Contract | What it covers |
+|---|---|
+| `link` | A node's link to its control plane ([Node link](link.md)) |
+| `plugin` | A node and its plugins ([Plugin protocol](protocol.md)) |
+| `local` | The node's local socket: the CLI, the gateway and plugins calling the node |
+| `peer-link`, `peer-join`, `guest-join` | Connected fleets ([Connected fleets](connected-fleets.md)) |
+| `browser-view` | A phone viewing a browser tab through its node |
+| `app-api` | The control plane's HTTP API (`/v1`) for the phone, the dashboard and the CLI |
+| `push-relay` | The push relay, and the sealed payload a phone opens |
+| `sync` | The sync server and its clients |
+| `events` | Events on channels, and what sessions are delivered ([Events](events.md)) |
+| `cli-json` | What `fleetlayer … --json` prints |
+| `envelope`, `card`, `audit-entry` | Signed and sealed data ([Sealed envelopes](envelopes.md)) |
+| `node-config`, `node-state` | A node's settings file and its state directory |
+
+Two formats version themselves and aren't listed: the control plane's database (its version is its newest migration,
+and a build refuses a database a newer build has migrated) and MCP (the node speaks MCP's own dated versions).
+
+## The handshake
+
+Every connection that starts with a handshake settles on a version and a set of capabilities the same way:
+
+1. The side that starts sends an offer: the oldest and newest versions it speaks, and the capabilities it supports.
+
+   ```json
+   "contract": {"name": "link", "versions": [2, 3], "capabilities": ["sealed-names"]}
+   ```
+
+2. The other side picks the highest version both speak, and answers with it and the capabilities both support at
+   that version. It ignores capabilities it doesn't know.
+
+   ```json
+   "contract": {"name": "link", "version": 3, "capabilities": ["sealed-names"]}
+   ```
+
+3. The side that started checks that the answer falls within what it offered.
+
+Code then asks whether a capability was agreed, and never compares version numbers: a feature added within a version
+is a capability, and works between any two builds that both have it.
+
+If the two ranges don't overlap, the side that notices refuses, with the JSON-RPC error `-32019` (or HTTP 426 on an
+HTTP API). The error's `data` has `contract`, `ours` and `theirs` (each `[oldest, newest]`), `upgrade` (the side that
+has to) and `release` (the first release that would do, when it's known). The side whose newest version is too old
+is the one to upgrade, and the message says so:
+
+> This control plane speaks link 3; the node speaks 1–2. Upgrade the node to Fleetlayer 0.5.0 or later.
+
+A build from before versioned contracts sends no offer, and is refused the same way, as the older side.
+
+## Stages
+
+Each contract has its own stability level, set in `contracts.toml`.
+
+| Stage | Within a version | A break | Overlap kept | CI |
+|---|---|---|---|---|
+| **alpha** | anything | bump `version`, and set `oldest` to it | none: builds on either side refuse each other | reports breaks |
+| **beta** | additions only: new optional fields, capabilities, enum values | bump, keeping the version before it | one release | fails on a break whose version wasn't bumped |
+| **stable** | additions only | bump, announced a release ahead | the version before, or 6 months, whichever is longer | fails on any break |
+
+Every contract is in alpha today. Moving one on is a one-word change to its `stability`.
+
+- **An addition** is a new optional field that readers can ignore, a new capability, or a new enum value that readers
+  take as unknown. Readers on the wire ignore fields they don't know. Signed data is the exception: a signature
+  covers exactly the fields its signer saw, so a new field there is a new version.
+- **A break** is anything else: a renamed or removed field, a field whose meaning or type changed, a new required
+  field, a method removed.
+- **A deprecation** marks a capability as on its way out (`deprecated` in `contracts.toml`, with the version that
+  removes it). The handshake's answer lists it under `deprecations`, so the older side can warn before it stops
+  working.
+- **In release notes**, a release that bumps a contract says so under "Contract changes", with what to upgrade and in
+  which order.
+
+## Changing a contract
+
+- **An addition:** add the field (optional, with a default) or the capability (in `contracts.toml`, `since` the
+  current version). Nothing else changes.
+- **A break during alpha:** bump the contract's `version` and set `oldest` to the same number. Name the release that
+  will first speak it in `released` once it's tagged. Say in the changelog what has to be upgraded together.
+- **A break to the node link or the peer link lands control plane first.** Fleets that deploy every commit update their
+  control plane and their nodes at different times, and connected fleets update independently. So for these two, the
+  commit that bumps `version` leaves `oldest` where it was, the new control plane keeps accepting the previous version,
+  and a later commit moves `oldest` up once nodes and peers have caught up. Tell the people who run those fleets
+  before you push either commit.

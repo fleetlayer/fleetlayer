@@ -190,7 +190,9 @@ the node could start sessions with it through ACP's own `session/new` and `sessi
 starts no plain ACP agents.
 
 If the plugin's `protocol` is one the node doesn't support, the node logs it, reports the plugin as broken, and
-doesn't restart it until it's upgraded.
+doesn't restart it until it's upgraded. The plugin protocol is the `plugin` contract in [Versions and
+compatibility](compatibility.md), which says how versions and capabilities will be agreed and what each change may
+break.
 
 ## 4. Sessions: the session-manager role
 

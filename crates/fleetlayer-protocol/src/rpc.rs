@@ -108,6 +108,9 @@ pub mod code {
     /// Fleetlayer: the session is paused for usage, so a message to it was held: it's delivered when the session carries
     /// on (a newer one with the same repeat key replaces it). `data` says until when.
     pub const HELD: i64 = -32018;
+    /// Fleetlayer: the two sides speak no version of a contract in common (docs/compatibility.md). `data` has
+    /// `contract`, `ours` and `theirs` (each `[oldest, newest]`), `upgrade` (the side that must) and `release`.
+    pub const VERSION_MISMATCH: i64 = -32019;
     /// Fleetlayer: the other side went away before answering.
     pub const CLOSED: i64 = -32099;
 }

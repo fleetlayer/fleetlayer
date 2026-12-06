@@ -3570,3 +3570,19 @@ throwaway plane. Each step below was hit for real:
 Where it lives now: the household guide (`docs/guides/household-and-company.md`, step 2) and the sign-in plugin's
 docs. Rough edges still open are stories on the Fleetlayer board.
 
+## Two fleets that deploy every commit, and the protocol between them
+
+- **What:** with federation, and with more than one person's fleet following main, a newer control plane talks to an
+  older one (and a newer node to an older plane) every day. Before versioned contracts, every check was an exact match
+  on a single number, a few wire types refused unknown fields (so even an added field broke the other side), and the
+  phone sent no version at all. A break showed up as a strange error, or a silent half-connection.
+- **How it's being solved (sc-10181):** every protocol and format that crosses a process or a machine is a contract
+  in one registry file (`contracts.toml`), with a version, the oldest version accepted, a stability level and
+  capabilities. Handshakes swap `{versions, capabilities}` and settle on the highest common version; features gate on
+  capabilities. During alpha a break bumps the version with no overlap, so the two sides refuse each other with a
+  message that names who must upgrade. Conventions borrowed: LSP/MCP initialize, protobuf's unknown-field rules,
+  Kubernetes' stability stages, Matrix's `/versions`, TLS's transcript binding against downgrades. Footgun: a node link
+  or peer link bump refuses every node or peer that hasn't updated yet, so a fleet that deploys every commit sees a
+  short gap; tell the operators first, and update the plane and nodes together.
+- **Where the knowledge lives now:** [Versions and compatibility](compatibility.md); guide to write: "Upgrading a
+  fleet and the fleets it's connected to", once the handshakes use contracts.

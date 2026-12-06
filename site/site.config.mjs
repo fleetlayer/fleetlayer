@@ -135,5 +135,6 @@ export const pages = [
   { file: "protocol", group: "Reference", label: "Plugin protocol", description: "Write a plugin: the JSON-RPC protocol between a node and its plugins, roles, sealed bundles, readings and status." },
   { file: "app-privacy", group: "Reference", label: "Phone app privacy", description: "What the Fleetlayer phone app for iPhone and Android does with your data: it talks only to your own fleet, and sends its publisher nothing but crash reports, which you can turn off." },
   { file: "internals", group: "Reference", label: "Internals: how it works, checked", description: "See how Fleetlayer's trickiest parts work (folder sync, leases, connected fleets, messages, held messages, switching agents), each as a state machine drawn from a model checked every way it can go, with what the checker found." },
+  { file: "compatibility", group: "Reference", label: "Versions and compatibility", description: "See which versions of each protocol your build speaks, how two builds of different ages agree on one, and which changes each stage allows." },
   { file: "link", group: "Reference", label: "Node link", description: "Reference for the node's link to the control plane: the WebSocket, its messages and how a moved control plane is followed." },
 ];

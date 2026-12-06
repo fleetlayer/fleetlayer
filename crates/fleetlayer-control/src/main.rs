@@ -2760,6 +2760,7 @@ async fn serve(
     let api = Router::new()
         .route("/healthz", get(api::healthz))
         .route("/version", get(version))
+        .route("/v1/contracts", get(contracts))
         .route("/.well-known/fleetlayer", get(api::well_known))
         .route("/.well-known/fleetlayer-plane", get(plane::well_known))
         .route("/.well-known/fleetlayer-plane-root", get(plane_root::well_known))
@@ -3081,8 +3082,6 @@ mod skill_command_tests {
     }
 }
 
-/// `GET /version`: the build, `{version, commit}` (commit null when the build doesn't know it), for a deployer that
-/// checks which build answers.
 /// `/` in a browser: what this address is, on a styled page (it serves only machines and apps otherwise).
 async fn home(headers: axum::http::HeaderMap) -> axum::response::Response {
     use axum::response::IntoResponse;
@@ -3099,6 +3098,8 @@ async fn home(headers: axum::http::HeaderMap) -> axum::response::Response {
     )
 }
 
+/// `GET /version`: the build, `{version, commit}` (commit null when the build doesn't know it), for a deployer that
+/// checks which build answers.
 async fn version() -> axum::Json<serde_json::Value> {
     axum::Json(serde_json::json!({
         "version": fleetlayer_protocol::build::VERSION,
@@ -3106,9 +3107,26 @@ async fn version() -> axum::Json<serde_json::Value> {
     }))
 }
 
+/// `GET /v1/contracts`: every contract this build speaks, with the versions it accepts and its capabilities
+/// (docs/compatibility.md), for an app or a peer to read before it connects. Asks no sign-in, like `/version`: it
+/// says no more than which build answers.
+async fn contracts() -> axum::Json<serde_json::Value> {
+    axum::Json(fleetlayer_protocol::contract::registry_json())
+}
+
 #[cfg(test)]
 mod home_tests {
     use axum::http::{HeaderMap, StatusCode};
+
+    /// An app or a peer can read which versions of each contract this plane speaks before it connects.
+    #[tokio::test]
+    async fn the_plane_answers_with_the_contracts_it_speaks() {
+        let axum::Json(v) = super::contracts().await;
+        let link = v["contracts"].as_array().unwrap().iter().find(|c| c["name"] == "link").unwrap().clone();
+        let c = fleetlayer_protocol::contract::get("link");
+        assert_eq!(link["versions"], serde_json::json!([c.oldest, c.version]));
+        assert_eq!(v["build"]["version"], fleetlayer_protocol::build::VERSION);
+    }
 
     /// The control plane's address opened in a browser: a styled page, never a white bare 404 (sc-9172).
     #[tokio::test]

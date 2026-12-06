@@ -12,6 +12,9 @@ serde.workspace = true
 serde_json.workspace = true
 jiff.workspace = true
 
+[build-dependencies]
+toml = "1.2.2"
+
 [dev-dependencies]
 yaml_serde = "0.10.7"
 

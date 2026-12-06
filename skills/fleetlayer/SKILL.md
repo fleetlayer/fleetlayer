@@ -653,6 +653,10 @@ The control plane checks every message, tool use, start and sync against the per
   another session, another tool): the rule is theirs to change, not yours.
 - **"… only with a reason"**: add `--why "<one line: what you're doing and why>"` (16 to 1000 characters), or set
   `FLEETLAYER_WHY` for an MCP server. It goes in the audit log, so make it true and specific.
+- **"This <piece> speaks <contract> 3; the <other> speaks 1–2. Upgrade the <other> …"**: two builds of different
+  ages share no version of a protocol. Nothing is wrong with your call: the piece it names needs upgrading. If it's
+  yours to upgrade (your node, a plugin on your machine), do so; otherwise tell whoever runs it. `fleetlayer contracts`
+  prints what your build speaks (`docs/compatibility.md`).
 
 Your person answers requests on their phone (Face ID), on their Mac (Touch ID) or in the dashboard, whichever they see
 first. Setting up a device for that is theirs alone: they open the Fleetlayer Approve app on their Mac (or Settings in

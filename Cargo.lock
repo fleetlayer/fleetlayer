@@ -2569,6 +2569,7 @@ dependencies = [
  "jiff 1.0.3",
  "serde",
  "serde_json",
+ "toml 1.2.3+spec-1.1.0",
  "yaml_serde",
 ]
 

@@ -82,6 +82,9 @@ enum Command {
     },
     /// The node and its plugins.
     Status,
+    /// The contracts this build speaks (docs/compatibility.md): each protocol and format that crosses a process or a
+    /// machine, with the versions it accepts, how settled it is and its capabilities. Needs no node.
+    Contracts,
     /// What this session may use from here: sessions to message, shared tools (with the line that adds each one),
     /// pages spaces, subscriptions, and whether its messages arrive as outside data. Asking files no approval request.
     Me,
@@ -2222,6 +2225,25 @@ async fn main() {
     }
 }
 
+/// `fleetlayer contracts`: this build's contract registry, as a table or (`--json`) as `GET /v1/contracts` answers it.
+fn contracts(json: bool) -> anyhow::Result<()> {
+    use fleetlayer_protocol::contract::CONTRACTS;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&fleetlayer_protocol::contract::registry_json())?);
+        return Ok(());
+    }
+    let width = CONTRACTS.iter().map(|c| c.name.len()).max().unwrap_or(0);
+    for c in CONTRACTS {
+        let versions =
+            if c.oldest == c.version { c.version.to_string() } else { format!("{}–{}", c.oldest, c.version) };
+        let stability = format!("{:?}", c.stability).to_lowercase();
+        let caps: Vec<&str> = c.capabilities.iter().filter(|k| k.removed.is_none()).map(|k| k.name).collect();
+        let caps = if caps.is_empty() { String::new() } else { format!("  ({})", caps.join(", ")) };
+        println!("{:width$}  {stability:6}  {versions:5}  {}{caps}", c.name, c.summary);
+    }
+    Ok(())
+}
+
 async fn run(cli: Cli) -> anyhow::Result<()> {
     match &cli.command {
         Command::Up(_) => {
@@ -2229,6 +2251,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             return up::up(a).await;
         }
         Command::Down => return up::down(),
+        Command::Contracts => return contracts(cli.json),
         Command::Plane { .. } => {
             let Command::Plane { command: PlaneCommand::Root { command } } = cli.command else { unreachable!() };
             return plane_root::run(command, cli.json).await;
@@ -2333,6 +2356,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         | Command::Move(_)
         | Command::MoveReceive { .. }
         | Command::Plane { .. }
+        | Command::Contracts
         | Command::Provider => {
             unreachable!("handled before connecting")
         }
