@@ -56,7 +56,8 @@ your company's account, and each person, team and machine gets its own permissio
 - **Work and home, kept apart.** You can belong to your company and to your own household at the same time. Each has its own agents and rules, and you choose which agents may work in both.
   https://fleetlayer.ai/docs/sso/
 
-Coming next: a company control plane that connects to the one you run at home.
+Your company's control plane can also connect to the one you run at home, so the agents you pair on each side can
+message each other. https://fleetlayer.ai/docs/connected-fleets/
 
 ## Multiplayer AI agents
 
