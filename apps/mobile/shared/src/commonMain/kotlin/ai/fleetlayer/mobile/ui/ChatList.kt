@@ -316,16 +316,20 @@ private fun ItemView(item: TimelineItem, user: String?, session: Session, agent:
     }
 }
 
-/** A small bordered button, as the iPhone's mini bordered buttons look. */
+/**
+ * A small bordered button, as the iPhone's mini bordered buttons look. `prominent`: the main one of a row, filled with
+ * its tint (the iPhone's mini bordered-prominent button).
+ */
 @Composable
-internal fun MiniButton(title: String, enabled: Boolean = true, destructive: Boolean = false, action: () -> Unit) {
+internal fun MiniButton(title: String, enabled: Boolean = true, destructive: Boolean = false, prominent: Boolean = false, action: () -> Unit) {
     val tint = if (destructive) colours.red else colours.accent
+    val filled = prominent && enabled
     Txt(
         title,
-        Type.footnote.weight(FontWeight.Medium),
-        if (enabled) tint else colours.tertiary,
+        Type.footnote.weight(if (filled) FontWeight.SemiBold else FontWeight.Medium),
+        if (filled) Color.White else if (enabled) tint else colours.tertiary,
         Modifier
-            .background(if (enabled) tint.copy(alpha = 0.15f) else colours.fillTertiary, RoundedCornerShape(50))
+            .background(if (filled) tint else if (enabled) tint.copy(alpha = 0.15f) else colours.fillTertiary, RoundedCornerShape(50))
             .then(if (enabled) Modifier.clickable(remember { MutableInteractionSource() }, indication = null, onClick = action) else Modifier)
             .padding(horizontal = 10.dp, vertical = 4.dp),
         maxLines = 1,
@@ -416,7 +420,16 @@ private fun MineView(message: SentMessage, state: OutboxMessage.State?, chats: C
                     Txt("Not delivered yet: $why", Type.caption, colours.secondary, align = TextAlign.End)
                 }
             }
-            is OutboxMessage.State.Held -> {
+            is OutboxMessage.State.Held -> if (held?.isHeldInBox == true) {
+                // Its text is in the session's input box with something beside it (sc-10153): Send anyway enters the
+                // box as it is, Retry sends this message again under its own ID.
+                Txt(held.waiting ?: "It's in the session's input box, not sent yet", Type.caption, colours.orange, align = TextAlign.End)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    MiniButton("Send anyway", prominent = true) { chats.sendAnyway(message.id) }
+                    MiniButton("Retry") { chats.retry(message.id) }
+                    MiniButton("Delete", destructive = true) { chats.discard(message.id) }
+                }
+            } else {
                 val words = if (state.why == OutboxMessage.Held.LEFT_GONE) held?.waiting ?: "It wasn't sent" else "It may or may not have been sent"
                 Txt(words, Type.caption, colours.orange, align = TextAlign.End)
                 Actions(message.id, send = "Send again", chats)

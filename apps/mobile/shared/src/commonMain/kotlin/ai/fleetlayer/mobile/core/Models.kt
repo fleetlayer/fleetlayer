@@ -164,6 +164,10 @@ data class Session(
      * be back. Null from a plane that drops such rows instead.
      */
     val reconnecting: Boolean? = null,
+    /** The person's messages held in its input box now, by ID (sc-10153): Send anyway can enter them. */
+    val leftSays: List<String>? = null,
+    /** Held messages resolved in the last 10 minutes, by ID: `sent`, or `gone` (cleared there without being sent). */
+    val resolvedSays: Map<String, String>? = null,
 ) {
     val hasPrompt: Boolean get() = prompt != null
 
@@ -313,6 +317,12 @@ data class Session(
                 pausedForUsage = pausedForUsage,
                 sharedBy = sharedBy,
                 reconnecting = reconnecting,
+                leftSays = lenient { m.optional("leftSays") { list -> list.asList { held -> held.asObject().required("messageId") { it.asString() } } } },
+                resolvedSays = lenient {
+                    m.optional("resolvedSays") { list ->
+                        list.asList { r -> r.asObject().let { o -> o.required("messageId") { it.asString() } to o.required("how") { it.asString() } } }.toMap()
+                    }
+                },
             )
         }
     }

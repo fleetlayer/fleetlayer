@@ -63,8 +63,18 @@ data class OutboxMessage(
      * once the session takes a turn after this, or a later message to it goes through, it's settled and leaves.
      */
     val heldAt: Instant? = null,
+    /**
+     * Stopped with its text still held in the session's input box (sc-10153): someone's text is beside it, or the node
+     * couldn't check it. Send anyway presses Enter on the box, Retry sends it again under the same ID.
+     */
+    val inBox: Boolean? = null,
+    /** The fleet listed it as held in the box (`leftSays`): once it isn't, it was dealt with there. */
+    val listed: Boolean? = null,
 ) {
     val isLeftGone: Boolean get() = state == State.Held(Held.LEFT_GONE)
+
+    /** Stopped, and its text is still in the session's input box for Send anyway to enter. */
+    val isHeldInBox: Boolean get() = isLeftGone && inBox == true
 
     enum class Held(val raw: String) {
         /**
@@ -127,7 +137,7 @@ data class OutboxMessage(
         "ifStatusChangedAt" to ifStatusChangedAt.json, "state" to state.toJson(), "unanswered" to unanswered.json,
         "waiting" to waiting.json, "left" to left.json, "images" to images.json, "inputLine" to inputLine.json,
         "files" to files?.let { list -> JsonArray(list.map { it.toJson() }) },
-        "heldAt" to heldAt?.toSavedJson(),
+        "heldAt" to heldAt?.toSavedJson(), "inBox" to inBox?.json, "listed" to listed?.json,
     )
 
     companion object {
@@ -151,6 +161,8 @@ data class OutboxMessage(
                 inputLine = o.optional("inputLine") { it.asBoolean() },
                 files = o.optional("files") { list -> list.asList { OutboxFile.fromJson(it) } },
                 heldAt = o.optional("heldAt") { it.asSavedTime() },
+                inBox = o.optional("inBox") { it.asBoolean() },
+                listed = o.optional("listed") { it.asBoolean() },
             )
         }
     }
@@ -182,7 +194,8 @@ data class OutboxFile(val name: String, val stored: String, val size: Int) {
 
 /** How one try at sending went. */
 sealed interface SendOutcome {
-    data object Sent : SendOutcome
+    /** Typed. `first`: messages held in the session's box that were entered ahead of it (`sentFirst`). */
+    data class Sent(val first: List<String> = emptyList()) : SendOutcome
 
     /** The session moved on since it was written (409 `moved_on`). */
     data object MovedOn : SendOutcome
@@ -201,7 +214,7 @@ sealed interface SendOutcome {
      * Its text was left in the input line and is gone from there, or can't be entered any more (409 `left_gone`): the
      * person decides.
      */
-    data class LeftGone(val why: String) : SendOutcome
+    data class LeftGone(val why: String, val inBox: Boolean = false) : SendOutcome
 
     /**
      * No answer from the control plane (no connection, a timeout, a proxy's error). It may have the message: the same
@@ -215,11 +228,11 @@ sealed interface SendOutcome {
     /** How a try's record names it, as the iPhone app wrote it: `tryLater(Optional("working"), left: false)`. */
     val description: String
         get() = when (this) {
-            Sent -> "sent"
+            is Sent -> "sent"
             MovedOn -> "movedOn"
             OutcomeUnknown -> "outcomeUnknown"
             is TryLater -> "tryLater(${why?.let { "Optional(${quoted(it)})" } ?: "nil"}, left: $left)"
-            is LeftGone -> "leftGone(${quoted(why)})"
+            is LeftGone -> "leftGone(${quoted(why)}${if (inBox) ", inBox" else ""})"
             NoAnswer -> "noAnswer"
             is Refused -> "refused(${quoted(why)})"
         }
@@ -230,14 +243,16 @@ sealed interface SendOutcome {
             val parsed = lenient { readJson(body.decodeToString()) { SayRefusal.fromJson(it) } }
             val text = parsed?.message ?: body.decodeToString()
             return when (status) {
-                in 200 until 300 -> Sent
+                in 200 until 300 -> Sent(lenient { readJson(body.decodeToString()) { SayDone.fromJson(it) } }?.sentFirst ?: emptyList())
                 409 -> when {
                     parsed?.error == "moved_on" -> MovedOn
                     parsed?.error == "outcome_unknown" -> OutcomeUnknown
                     parsed?.error == "left_gone" -> LeftGone(text.prefixCharacters(300))
                     // In the input line as a pasted block the node can't check: it will never enter it or take it back
-                    // itself, so trying again is no use until the person has looked at the terminal.
-                    parsed?.reason == "left_unchecked" -> LeftGone(text.prefixCharacters(300))
+                    // itself, so trying again is no use until the person has looked at the terminal. Send anyway can.
+                    parsed?.reason == "left_unchecked" -> LeftGone(text.prefixCharacters(300), inBox = true)
+                    // Held in the input box beside someone else's text: it stops for the person (Send anyway sends both).
+                    parsed?.reason == "typing" && parsed.typed == "left" -> LeftGone(text.prefixCharacters(300), inBox = true)
                     // Not delivered yet (it's blocked on a prompt, someone is typing in it, the screen changed).
                     else -> TryLater(
                         if (text.isEmpty()) null else text.prefixCharacters(200),
@@ -251,12 +266,19 @@ sealed interface SendOutcome {
                 in 500 until 600 -> NoAnswer
                 // Typed into the input line, then refused because the line read something else: the text is there and
                 // not the control plane's to enter, as with left_gone, so it's held, not failed.
-                else -> if (parsed?.reason == "typing" || parsed?.typed == "left") LeftGone(text.prefixCharacters(300)) else Refused(text)
+                else -> if (parsed?.reason == "typing" || parsed?.typed == "left") LeftGone(text.prefixCharacters(300), inBox = true) else Refused(text)
             }
         }
 
         private fun quoted(text: String): String =
             "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + "\""
+    }
+}
+
+/** What a say that went through says: the held messages entered ahead of it. */
+private class SayDone(val sentFirst: List<String>?) {
+    companion object {
+        fun fromJson(json: JsonElement): SayDone = SayDone(json.asObject().optional("sentFirst") { list -> list.asList { it.asString() } })
     }
 }
 
@@ -319,10 +341,11 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
 
     fun record(id: String, outcome: SendOutcome, now: Instant = Clock.System.now()) {
         when (outcome) {
-            SendOutcome.Sent -> {
-                // A later message went through: whatever was left in the input line before it is behind the session.
+            is SendOutcome.Sent -> {
+                // A later message went through: whatever was left in the input line before it is behind the session,
+                // entered just ahead of it (`first`) or gone from there.
                 val to = messages.firstOrNull { it.id == id }?.to
-                messages = messages.filter { it.id != id && !(it.to == to && it.isLeftGone) }
+                messages = messages.filter { it.id != id && it.id !in outcome.first && !(it.to == to && it.isLeftGone) }
             }
             SendOutcome.MovedOn -> update(id) { it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.MOVED_ON)) }
             SendOutcome.OutcomeUnknown -> update(id) { it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.OUTCOME_UNKNOWN)) }
@@ -333,7 +356,10 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
                 )
             }
             is SendOutcome.LeftGone -> update(id) {
-                it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.LEFT_GONE), waiting = outcome.why, left = false, heldAt = now)
+                it.copy(
+                    state = OutboxMessage.State.Held(OutboxMessage.Held.LEFT_GONE), waiting = outcome.why, left = false, heldAt = now,
+                    inBox = outcome.inBox.takeIf { b -> b },
+                )
             }
             SendOutcome.NoAnswer -> update(id) { it.copy(state = OutboxMessage.State.Queued) }
             is SendOutcome.Refused -> update(id) { it.copy(state = OutboxMessage.State.Failed(outcome.why)) }
@@ -361,8 +387,41 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
     fun settled(changedAt: Map<String, Instant>): List<String> = messages.filter { m ->
         val held = m.heldAt
         val changed = changedAt[m.to]
-        m.isLeftGone && held != null && changed != null && changed > held
+        m.isLeftGone && m.inBox != true && held != null && changed != null && changed > held
     }.map { it.id }
+
+    /**
+     * Follows what the fleet says of the messages stopped in a session's input box (`leftSays`, `resolvedSays`,
+     * sc-10153). One entered there leaves (its ID is returned: it was sent). One cleared there, or no longer listed
+     * after it was, is gone: the notice offers Send again. One listed is held, for Send anyway.
+     */
+    fun follow(sessions: List<Session>): List<String> {
+        val by = sessions.associateBy { it.address }
+        val sent = mutableListOf<String>()
+        for (m in messages) {
+            if (!m.isLeftGone) continue
+            val s = by[m.to] ?: continue
+            if (s.leftSays == null && s.resolvedSays == null && m.listed != true) continue
+            when {
+                s.resolvedSays?.get(m.id) == "sent" -> sent += m.id
+                s.resolvedSays?.get(m.id) == "gone" -> gone(m.id)
+                s.leftSays?.contains(m.id) == true -> update(m.id) { it.copy(inBox = true, listed = true) }
+                m.listed == true -> gone(m.id)
+            }
+        }
+        messages = messages.filter { it.id !in sent }
+        return sent
+    }
+
+    /** Its text is no longer in the session's input box, and it wasn't sent: Send again (a new ID) or Delete. */
+    fun gone(id: String, why: String = GONE) {
+        update(id) { it.copy(inBox = null, listed = null, left = false, waiting = why) }
+    }
+
+    /** Sent again under the same ID (Retry): the node presses Enter on it, types it again, or says it's gone. */
+    fun retry(id: String) {
+        update(id) { it.copy(state = OutboxMessage.State.Queued, unanswered = false, waiting = null, inputLine = null, inBox = null, listed = null) }
+    }
 
     /** The input line that held this message up was cleared: it goes on the next try, with nothing more said. */
     fun clearInputLine(id: String) {
@@ -410,7 +469,7 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
     /** Whether deleting this message must first take its text back out of the session's input line. */
     fun mustWithdraw(id: String): Boolean {
         val m = messages.firstOrNull { it.id == id } ?: return false
-        return m.left == true || m.state == OutboxMessage.State.Held(OutboxMessage.Held.OUTCOME_UNKNOWN)
+        return m.left == true || m.inBox == true || m.state == OutboxMessage.State.Held(OutboxMessage.Held.OUTCOME_UNKNOWN)
     }
 
     /** Says why a message is still here (a delete that couldn't go through yet). */
@@ -445,6 +504,9 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
     fun toJson(): JsonElement = jsonObjectOf("messages" to JsonArray(messages.map { it.toJson() }))
 
     companion object {
+        /** What a stopped message says once its text is gone from the session's input box. */
+        const val GONE = "It wasn't sent: its text was cleared from the session's input box."
+
         fun fromJson(json: JsonElement): Outbox =
             Outbox(json.asObject().required("messages") { list -> list.asList { OutboxMessage.fromJson(it) } })
     }
@@ -498,4 +560,19 @@ sealed interface Withdrawn {
      * reason when it gave one, and the person asks again later.
      */
     data class NotYet(val why: String?) : Withdrawn
+}
+
+/** What came of Send anyway: Enter pressed on a session's input box holding a stopped message (sc-10153). */
+sealed interface SentAnyway {
+    /** Entered: these messages (this one, and any held beside it) were sent. */
+    data class Sent(val with: List<String>) : SentAnyway
+
+    /** The box was already empty (sent or cleared in the terminal): not sent, so Send again or Delete. */
+    data object Gone : SentAnyway
+
+    /** Nothing of it is held there now (its node restarted): not known to be sent, so Send again or Delete. */
+    data object Nothing : SentAnyway
+
+    /** Not now: a try is running, or a prompt or menu is in the way. With why, for the person. */
+    data class NotYet(val why: String?) : SentAnyway
 }

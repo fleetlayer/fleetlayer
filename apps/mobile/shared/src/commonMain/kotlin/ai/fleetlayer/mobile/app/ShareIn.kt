@@ -292,7 +292,7 @@ class ShareIn(
         // Named under the message; the bytes stay with it only while it waits to go.
         val shared = SharedMessage(shown.account, message.id, to, message.text, message.createdAt, files = kept.map { it.copy(bytes = null) })
         return when (val outcome = client.say(message, images, files)) {
-            SendOutcome.Sent -> {
+            is SendOutcome.Sent -> {
                 sentFolder?.let { shared.leave(it, images) }
                 state = ShareState.Sent
                 true

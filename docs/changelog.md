@@ -92,7 +92,8 @@ Most releases need only the installer or a node's own update. These need more, o
   what the box holds, `POST /v1/sessions/send-anyway`) and Retry (Enter when it's all still there, or typed again in
   full when only part went in, however long ago). Your next message sends a held one first when the box still holds
   exactly it, so they arrive in order. A held message resolves by itself once its box empties, as sent or gone, through
-  each session's new `leftSays` and `resolvedSays`.
+  each session's new `leftSays` and `resolvedSays`. The phone app shows a held message with Send anyway, Retry and
+  Delete, and drops it or offers it again as the session's box resolves it.
 - **Internals: sealed names are model-checked** (sc-10144). Three models check that a plane that seals never receives a
   clear name, that a node shows only names the session's node sealed (never an older one after a newer), and that a
   sealed message reaches only the session it names, once. They found two gaps, both open and filed: a request that

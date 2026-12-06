@@ -124,6 +124,12 @@ class APIRequest(
             body = requestBody(jsonObjectOf("to" to to.json, "messageId" to messageId.json)),
         )
 
+        /** Presses Enter on a session's input box holding a stopped message, with whatever is beside it (sc-10153). */
+        fun sendAnyway(to: String, messageId: String): APIRequest = APIRequest(
+            method = "POST", path = "v1/sessions/send-anyway",
+            body = requestBody(jsonObjectOf("to" to to.json, "messageId" to messageId.json)),
+        )
+
         /** Empties a session's input line of text Fleetlayer didn't type there, which holds every message up. */
         fun clearInput(to: String): APIRequest =
             APIRequest(method = "POST", path = "v1/sessions/clear-input", body = requestBody(jsonObjectOf("to" to to.json)))
@@ -409,6 +415,34 @@ class Client<T : Transport>(val transport: T) {
                 }
                 return Withdrawn.NotYet(refusal?.message)
             }
+            else -> throw APIError.from(answer.status, answer.body) ?: APIError.Unreadable
+        }
+    }
+
+    /**
+     * Enters a session's input box that holds a stopped message (Send anyway). Throws only when there's no answer or
+     * one it can't read: every answer the control plane gives is a [SentAnyway].
+     */
+    suspend fun sendAnyway(to: String, messageId: String): SentAnyway {
+        val answer = answer(APIRequest.sendAnyway(to, messageId))
+        return when (answer.status) {
+            in 200 until 300 -> {
+                val done = lenient { readJson(answer.body.decodeToString()) { Unqueued.fromJson(it) } }
+                if (done?.done == "gone") SentAnyway.Gone else SentAnyway.Sent(done?.with ?: listOf(messageId))
+            }
+            409 -> {
+                val refusal = lenient { readJson(answer.body.decodeToString()) { Refusal.fromJson(it) } }
+                when {
+                    refusal?.error == "nothing" -> SentAnyway.Nothing
+                    refusal?.error == "delivered" -> SentAnyway.Sent(listOf(messageId))
+                    refusal?.error == "in_flight" -> SentAnyway.NotYet("It's being sent right now. Try again in a moment.")
+                    refusal?.reason == "prompt" || refusal?.reason == "menu" ->
+                        SentAnyway.NotYet("The session is showing a ${refusal.reason}. Answer it first, then send this.")
+                    else -> SentAnyway.NotYet(refusal?.message)
+                }
+            }
+            // A control plane from before Send anyway: Retry or Delete still work.
+            404 -> SentAnyway.NotYet("Your fleet can't do this yet. Retry, or delete it.")
             else -> throw APIError.from(answer.status, answer.body) ?: APIError.Unreadable
         }
     }

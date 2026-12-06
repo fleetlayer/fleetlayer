@@ -12,6 +12,7 @@ import ai.fleetlayer.mobile.core.OutboxFile
 import ai.fleetlayer.mobile.core.OutboxMessage
 import ai.fleetlayer.mobile.core.PromptAnswer
 import ai.fleetlayer.mobile.core.SayBackoff
+import ai.fleetlayer.mobile.core.SentAnyway
 import ai.fleetlayer.mobile.core.SayTry
 import ai.fleetlayer.mobile.core.Sayable
 import ai.fleetlayer.mobile.core.Sender
@@ -797,9 +798,43 @@ class Chats(
     fun settle(sessions: List<Session>) {
         val changed = sessions.mapNotNull { s -> s.changedAt?.let { s.address to it } }.toMap()
         val done = outbox.settled(changed)
-        if (done.isEmpty()) return
-        keepSent(sent.filter { it.id !in done })
-        change { o -> done.forEach(o::discard) }
+        if (done.isNotEmpty()) {
+            keepSent(sent.filter { it.id !in done })
+            change { o -> done.forEach(o::discard) }
+        }
+        // Held in a session's input box: the fleet says when each was entered or cleared there (sc-10153). One entered
+        // stays in the conversation as sent; the outbox lets it go.
+        val before = outbox.copy()
+        before.follow(sessions)
+        if (before != outbox) change { it.follow(sessions) }
+    }
+
+    /**
+     * Send anyway: presses Enter on the session's input box holding this stopped message, with whatever is beside it.
+     * What was entered leaves the outbox as sent; a box already empty leaves it to be sent again or deleted.
+     */
+    fun sendAnyway(id: String) {
+        val message = outbox.messages.firstOrNull { it.id == id } ?: return
+        scope.launch {
+            val done = try {
+                client.sendAnyway(message.to, id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: APIError) {
+                change { it.note(id, "Couldn't reach the fleet. Try again.") }
+                return@launch
+            }
+            when (done) {
+                is SentAnyway.Sent -> change { o -> (done.with + id).toSet().forEach(o::discard) }
+                SentAnyway.Gone, SentAnyway.Nothing -> change { it.gone(id) }
+                is SentAnyway.NotYet -> change { it.note(id, done.why ?: "It can't be sent right now. Try again in a moment.") }
+            }
+        }
+    }
+
+    /** Retry: the same message again, under its own ID, so it's never typed twice. */
+    fun retry(id: String) {
+        change { it.retry(id) }
     }
 
     /** Sends a stopped message again: under a new ID when its old one is never typed again. */

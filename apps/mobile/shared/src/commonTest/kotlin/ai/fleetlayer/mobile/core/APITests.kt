@@ -201,7 +201,7 @@ class ClientsTest {
     fun aSendThatGotNoAnswerIsTriedAgainWithTheSameID() = runTest {
         val message = OutboxMessage(id = "m-0001-abcd", to = "planning@server", text = "go", createdAt = DisplayClock.now, ifStatusChangedAt = null)
         assertEquals(SendOutcome.NoAnswer, Client(Scripted { throw Offline() }).say(message))
-        assertEquals(SendOutcome.Sent, Client(Scripted { 200 to """{"done":"typed","repeat":true}""" }).say(message))
+        assertEquals(SendOutcome.Sent(), Client(Scripted { 200 to """{"done":"typed","repeat":true}""" }).say(message))
         assertEquals(SendOutcome.OutcomeUnknown, Client(Scripted { 409 to """{"error":"outcome_unknown"}""" }).say(message))
     }
 }
@@ -344,7 +344,8 @@ class ALeftMessageTheNodeCantCheckTest {
 
     @Test
     fun stopsBeingTriedAndIsShown() {
-        assertEquals(SendOutcome.LeftGone("it's in the input line as a pasted block"), SendOutcome.from(409, body.encodeToByteArray()))
+        // Send anyway can still enter it (sc-10153).
+        assertEquals(SendOutcome.LeftGone("it's in the input line as a pasted block", inBox = true), SendOutcome.from(409, body.encodeToByteArray()))
         // Behind a prompt it's still on its way: tried again.
         val prompt = """{"code":-32012,"message":"behind a prompt","data":{"typed":"left","reason":"prompt"}}"""
         assertEquals(SendOutcome.TryLater("behind a prompt", left = true), SendOutcome.from(409, prompt.encodeToByteArray()))
@@ -378,5 +379,41 @@ class AnswersReadAsBeforeTest {
         val t = SayTry("m1", "a@b", Instant.fromEpochSeconds(978_307_200 + 10), 1.5.seconds, "sent")
         assertEquals("""{"id":"m1","to":"a@b","at":10.0,"took":1.5,"outcome":"sent"}""", t.toJson().toString())
         assertEquals(t, readJson(t.toJson().toString()) { SayTry.fromJson(it) })
+    }
+}
+
+/** Send anyway (sc-10153): Enter on a session's input box holding a stopped message, and every answer it can get. */
+class SendAnywayTest {
+    private suspend fun sentAnyway(status: Int, body: String): SentAnyway =
+        Client(
+            Scripted { request ->
+                assertEquals("v1/sessions/send-anyway", request.path)
+                val sent = readJson(request.body!!.decodeToString()) { it.asObject() }
+                assertEquals("api@laptop", sent["to"]?.asString())
+                assertEquals("m1", sent["messageId"]?.asString())
+                status to body
+            },
+        ).sendAnyway("api@laptop", "m1")
+
+    @Test
+    fun everyAnswerIsAnOutcome() = runTest {
+        assertEquals(SentAnyway.Sent(listOf("m1", "m2")), sentAnyway(200, """{"done":"sent","with":["m1","m2"]}"""))
+        assertEquals(SentAnyway.Gone, sentAnyway(200, """{"done":"gone"}"""))
+        assertEquals(SentAnyway.Nothing, sentAnyway(409, """{"error":"nothing","message":"nothing of it is held there"}"""))
+        assertEquals(SentAnyway.Sent(listOf("m1")), sentAnyway(409, """{"error":"delivered"}"""))
+        assertIs<SentAnyway.NotYet>(sentAnyway(409, """{"error":"in_flight"}"""))
+        val prompt = """{"code":-32012,"message":"api is showing a prompt","data":{"reason":"prompt"}}"""
+        assertEquals(SentAnyway.NotYet("The session is showing a prompt. Answer it first, then send this."), sentAnyway(409, prompt))
+        assertIs<SentAnyway.NotYet>(sentAnyway(404, "not found"))
+        apiError { sentAnyway(400, "another session's message") }
+    }
+
+    @Test
+    fun aSayThatEnteredHeldMessagesFirstSaysWhich() {
+        val body = """{"done":"typed","sentFirst":["m0"]}""".encodeToByteArray()
+        assertEquals(SendOutcome.Sent(listOf("m0")), SendOutcome.from(200, body))
+        // Beside someone else's text in the box: held for the person, not tried again by itself.
+        val beside = """{"code":-32012,"message":"someone is typing in api","data":{"typed":"left","reason":"typing"}}"""
+        assertEquals(SendOutcome.LeftGone("someone is typing in api", inBox = true), SendOutcome.from(409, beside.encodeToByteArray()))
     }
 }

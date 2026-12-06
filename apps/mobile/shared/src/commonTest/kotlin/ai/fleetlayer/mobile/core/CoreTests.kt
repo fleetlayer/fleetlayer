@@ -943,7 +943,7 @@ class OutboxesTest {
         assertEquals("someone is typing in it", box.messages.first().waiting)
         assertEquals("m1", box.next("api@server")?.id)
         box.sending("m1")
-        box.record("m1", SendOutcome.Sent)
+        box.record("m1", SendOutcome.Sent())
         assertEquals("m2", box.next("api@server")?.id)
         assertEquals(1, box.pending("api@server").size)
     }
@@ -982,7 +982,7 @@ class OutboxesTest {
     @Test
     fun theControlPlanesAnswers() {
         fun json(s: String) = s.encodeToByteArray()
-        assertEquals(SendOutcome.Sent, SendOutcome.from(200, json("""{"done":"typed"}""")))
+        assertEquals(SendOutcome.Sent(), SendOutcome.from(200, json("""{"done":"typed"}""")))
         assertEquals(SendOutcome.MovedOn, SendOutcome.from(409, json("""{"error":"moved_on","statusChangedAt":null}""")))
         assertEquals(SendOutcome.OutcomeUnknown, SendOutcome.from(409, json("""{"error":"outcome_unknown"}""")))
         assertEquals(SendOutcome.TryLater("working"), SendOutcome.from(409, json("""{"code":-32012,"message":"working"}""")))
@@ -1070,7 +1070,7 @@ class DeliveryContractTest {
 
     @Test
     fun theControlPlanesAnswersBecomeOutcomes() {
-        assertEquals(SendOutcome.Sent, SendOutcome.from(200, json("""{"done":"queued","repeat":true}""")))
+        assertEquals(SendOutcome.Sent(), SendOutcome.from(200, json("""{"done":"queued","repeat":true}""")))
         val typing = """{"code":-32012,"message":"someone is typing in api","data":{"typed":"none","reason":"typing"}}"""
         assertEquals(SendOutcome.TryLater("someone is typing in api", inputLine = true), SendOutcome.from(409, json(typing)))
         val left = """{"code":-32012,"message":"the turn ended before Enter","data":{"typed":"left","reason":"screen_changed"}}"""
@@ -1081,7 +1081,57 @@ class DeliveryContractTest {
         assertEquals(SendOutcome.Refused("not allowed"), SendOutcome.from(403, json("not allowed")))
         // Typed in, then the line read something else: held like left_gone, so it can go again and settles.
         val mixed = """{"code":-32003,"message":"the text went into api's input line, but the line then read something else","data":{"reason":"typing"}}"""
-        assertEquals(SendOutcome.LeftGone("the text went into api's input line, but the line then read something else"), SendOutcome.from(403, json(mixed)))
+        assertEquals(
+            SendOutcome.LeftGone("the text went into api's input line, but the line then read something else", inBox = true),
+            SendOutcome.from(403, json(mixed)),
+        )
+    }
+
+    private fun held(id: String) = message(id).copy(state = OutboxMessage.State.Held(OutboxMessage.Held.LEFT_GONE), inBox = true)
+
+    private fun session(left: List<String>? = null, resolved: Map<String, String>? = null) =
+        Session(node = "laptop", sessionId = "s1", tab = "api", leftSays = left, resolvedSays = resolved)
+
+    @Test
+    fun aHeldMessageFollowsWhatTheFleetSaysOfTheBox() {
+        val box = Outbox()
+        listOf(held("m1"), held("m2"), held("m3"), message("m4")).forEach(box::enqueue)
+        val api = session(left = listOf("m1", "m3"))
+        assertEquals("api@laptop", api.address)
+        assertEquals(emptyList(), box.follow(listOf(api)))
+        assertEquals(true, box.messages.first { it.id == "m1" }.listed)
+        // Entered in the terminal: sent, and it leaves. Cleared there: gone, offered again.
+        assertEquals(listOf("m1"), box.follow(listOf(session(left = listOf("m3"), resolved = mapOf("m1" to "sent", "m2" to "gone")))))
+        val m2 = box.messages.first { it.id == "m2" }
+        assertFalse(m2.isHeldInBox)
+        assertEquals(Outbox.GONE, m2.waiting)
+        // Listed before and not now, with no word of how: gone.
+        box.follow(listOf(session()))
+        assertFalse(box.messages.first { it.id == "m3" }.isHeldInBox)
+        // A queued one is left alone.
+        assertEquals(OutboxMessage.State.Queued, box.messages.first { it.id == "m4" }.state)
+    }
+
+    @Test
+    fun aFleetThatDoesntListHeldMessagesLeavesThemHeld() {
+        val box = Outbox()
+        box.enqueue(held("m1"))
+        box.follow(listOf(session()))
+        assertTrue(box.messages.single().isHeldInBox)
+    }
+
+    @Test
+    fun retryKeepsTheIDAndASayThatEnteredItFirstClearsIt() {
+        val box = Outbox()
+        box.enqueue(held("m1"))
+        box.retry("m1")
+        assertEquals(OutboxMessage.State.Queued, box.messages.single().state)
+        assertEquals("m1", box.messages.single().id)
+        box.enqueue(message("m2"))
+        box.record("m1", SendOutcome.LeftGone("someone is typing in api", inBox = true))
+        assertTrue(box.mustWithdraw("m1"))
+        box.record("m2", SendOutcome.Sent(first = listOf("m1")))
+        assertEquals(emptyList(), box.messages)
     }
 
     @Test
@@ -1152,11 +1202,11 @@ class DeliveryContractTest {
         box.sending("m1")
         box.record("m1", SendOutcome.LeftGone("gone"))
         box.sending("w1")
-        box.record("w1", SendOutcome.Sent)
+        box.record("w1", SendOutcome.Sent())
         assertEquals(listOf("m1", "m2"), box.messages.map { it.id })
         box.skipAhead("m2")
         box.sending("m2")
-        box.record("m2", SendOutcome.Sent)
+        box.record("m2", SendOutcome.Sent())
         assertTrue(box.messages.isEmpty())
     }
 
