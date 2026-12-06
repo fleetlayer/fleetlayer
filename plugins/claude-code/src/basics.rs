@@ -62,6 +62,38 @@ pub fn set(settings: &Path, on: bool) -> Result<bool, String> {
     crate::hooks::write_settings(&path, &before, after)
 }
 
+/// Whether the basics hook is in `settings` now.
+fn present(settings: &Path) -> Result<bool, String> {
+    let Some((_, v)) = crate::hooks::read_settings(settings, false)? else { return Ok(false) };
+    Ok(v["hooks"]["SessionStart"]
+        .as_array()
+        .is_some_and(|l| l.iter().any(|e| e["hooks"].as_array().is_some_and(|hs| hs.iter().any(ours)))))
+}
+
+/// What the plugin does with the hook as the node starts. The node restarts at every update (every commit on a fleet
+/// that follows main), so a hook the person deleted by hand must stay deleted: `mark` records that the plugin wrote it
+/// to this settings file, and a marked file without the hook is one the person took it out of. `basics: false` takes
+/// it out and clears the mark, so turning it on again puts it back. Answers what happened, for the log.
+pub fn at_start(settings: &Path, on: bool, mark: &Path) -> Result<&'static str, String> {
+    let marked = std::fs::read_to_string(mark).is_ok_and(|m| m.trim() == settings.to_string_lossy());
+    if !on {
+        let changed = set(settings, false)?;
+        let _ = std::fs::remove_file(mark);
+        return Ok(if changed { "took the basics hook out" } else { "" });
+    }
+    if marked && !present(settings)? {
+        return Ok(
+            "the basics hook was taken out by hand, so it stays out (basics: false in the plugin's config is the switch)",
+        );
+    }
+    let changed = set(settings, true)?;
+    if let Some(dir) = mark.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(mark, settings.to_string_lossy().as_bytes()).map_err(|e| format!("{}: {e}", mark.display()))?;
+    Ok(if changed { "installed the basics hook" } else { "" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,5 +188,21 @@ mod tests {
         set(&p, false).unwrap();
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(text.find("zebra").unwrap() < text.find("alpha").unwrap(), "{text}");
+    }
+
+    #[test]
+    fn a_hook_taken_out_by_hand_stays_out_across_restarts_until_switched_off_and_on() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, mark) = (d.path().join("settings.json"), d.path().join("state/basics-hook"));
+        assert_eq!(at_start(&p, true, &mark).unwrap(), "installed the basics hook");
+        assert!(present(&p).unwrap());
+        assert_eq!(at_start(&p, true, &mark).unwrap(), "", "a restart with it there changes nothing");
+        set(&p, false).unwrap(); // the person deletes it by hand
+        assert!(at_start(&p, true, &mark).unwrap().contains("by hand"));
+        assert!(!present(&p).unwrap(), "not put back at the next start");
+        at_start(&p, false, &mark).unwrap(); // basics: false
+        assert!(!mark.exists());
+        assert_eq!(at_start(&p, true, &mark).unwrap(), "installed the basics hook", "on again: back");
+        assert!(present(&p).unwrap());
     }
 }

@@ -291,12 +291,12 @@ impl Handler for Shared {
     }
 }
 
-/// Put the basics hook in or take it out, as `want` says (`basics.rs`).
-fn set_basics(settings: &Path, want: bool) {
-    match basics::set(settings, want) {
-        Ok(true) if want => tracing::info!("installed the basics hook in {}", settings.display()),
-        Ok(true) => tracing::info!("took the basics hook out of {}", settings.display()),
-        Ok(false) => {}
+/// The basics hook as the node starts (`basics::at_start`), with its mark beside the hooks' socket's state.
+fn set_basics(home: &Path, settings: &Path, want: bool) {
+    let mark = home.join(".local/state/fleetlayer/claude-basics-hook");
+    match basics::at_start(settings, want, &mark) {
+        Ok("") => {}
+        Ok(what) => tracing::info!("{what} in {}", settings.display()),
         Err(e) => tracing::warn!("the basics hook in {}: {e}", settings.display()),
     }
 }
@@ -310,9 +310,9 @@ async fn start_hooks(plugin: Arc<Plugin>, peer: Peer, home: PathBuf, settings: P
         }
         *started = true;
     }
-    // The basics hook once, as the node starts: one taken out by hand stays out until the next start (`basics: false`
-    // takes it out for good), and it's written before the prompt hooks' task starts, so the two never write at once.
-    set_basics(&settings, basics);
+    // The basics hook once, as the node starts (one taken out by hand stays out), before the prompt hooks' task
+    // starts, so the two never write at once.
+    set_basics(&home, &settings, basics);
     if !want {
         match hooks::uninstall(&settings) {
             Ok(true) => tracing::info!("took Fleetlayer's hooks out of {}", settings.display()),

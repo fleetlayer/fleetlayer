@@ -53,8 +53,8 @@ Most releases need only the installer or a node's own update. These need more, o
 - **The basics ask with `fleetlayer ask`.** Fleetlayer's basics and the `fleetlayer-practices` skill now tell agents
   to ask the person with `fleetlayer ask`, which doesn't stop the session, and to keep the harness's own question tool
   for when they truly can't go on without the answer.
-- **The basics hook, after review (sc-10341).** Claude Code's basics hook is written once as the node starts, so one
-  you delete by hand stays gone until the next start (`basics: false` turns it off for good); taking it out removes only
+- **The basics hook, after review (sc-10341).** A basics hook you delete by hand stays deleted, across restarts and
+  updates (the plugin keeps a mark that it wrote it; `basics: false` and on again reinstalls it); taking it out removes only
   that hook from an entry it shares with yours; the plugin no longer writes `settings.json` if something else changed
   it since it was read, and keeps your keys in their order. `skills: false` now also removes the skills the node
   installed before, so the hook prints nothing.
