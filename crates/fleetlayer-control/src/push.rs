@@ -15,6 +15,7 @@
 //! - **Who's told:** of a blocked session, each person with push on a device who may read the session and hasn't
 //!   muted it; of an approval, each person who may decide it. A handle the relay says is gone is forgotten.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -23,6 +24,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use base64::Engine;
 use fleetlayer_protocol::ext::Event;
+use fleetlayer_protocol::rpc::RpcError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -255,6 +257,76 @@ pub fn offer(tenant: &str, e: &Event) {
     }
 }
 
+/// The channel and kind of a question an agent asked its person (`fleetlayer ask`, the questions plugin).
+pub const QUESTIONS_CHANNEL: &str = "questions";
+pub const QUESTION_KIND: &str = "person.asked";
+
+/// The plugin that asks questions for a node's agents: its name in `node.yaml` must be this one, so no other plugin
+/// (one that relays outside input, say) can make phones buzz.
+pub const QUESTIONS_PLUGIN: &str = "questions";
+
+/// For an event a node publishes as `who`: whether it's a question for a person, which only the node's questions
+/// plugin may publish, about one of the node's own sessions it knows. Its body's `node` is set to `node` and its
+/// `session` to the session's own name there (its tab), whatever the plugin sent.
+pub async fn question_from(app: &App, tenant: &str, node: &str, who: &str, e: &mut Event) -> Result<bool, RpcError> {
+    if e.channel != QUESTIONS_CHANNEL || e.kind != QUESTION_KIND {
+        return Ok(false);
+    }
+    if who != format!("plugin:{QUESTIONS_PLUGIN}@{node}") {
+        return Err(RpcError::refused(format!(
+            "only the questions plugin (named {QUESTIONS_PLUGIN} in node.yaml) publishes {QUESTION_KIND}: it notifies \
+             people"
+        )));
+    }
+    let id = e.body["sessionId"].as_str().filter(|id| !id.is_empty()).map(str::to_string);
+    let form_ok = e.body["formId"].as_str().is_some_and(|f| !f.is_empty());
+    let (Some(id), true) = (id, form_ok) else {
+        return Err(RpcError::invalid_params(format!("{QUESTION_KIND} needs body {{sessionId, formId}}")));
+    };
+    let sessions = crate::db::node_sessions(&app.db, tenant, node).await.map_err(RpcError::internal)?;
+    let Some(s) = sessions.iter().find(|s| s["sessionId"].as_str() == Some(id.as_str())) else {
+        return Err(RpcError::refused(format!("{node} has no session {id}")));
+    };
+    let name = s["meta"]["tab"].as_str().filter(|t| !t.is_empty()).unwrap_or(&id).to_string();
+    e.body["node"] = json!(node);
+    e.body["session"] = json!(format!("{name}@{node}"));
+    Ok(true)
+}
+
+/// When each session's question last went to the phones: one push a minute at most, so an agent asking again and
+/// again can't keep buzzing a phone (its apps still show each question).
+static LAST_QUESTION: Mutex<Option<HashMap<String, std::time::Instant>>> = Mutex::new(None);
+const QUESTION_GAP: Duration = Duration::from_secs(60);
+
+/// Whether the session `key` may notify of a question at `now`: none in the last [`QUESTION_GAP`].
+fn question_due(key: &str, now: std::time::Instant) -> bool {
+    let mut last = LAST_QUESTION.lock().unwrap_or_else(|p| p.into_inner());
+    let last = last.get_or_insert_with(HashMap::new);
+    if last.get(key).is_some_and(|t| now.duration_since(*t) < QUESTION_GAP) {
+        return false;
+    }
+    last.retain(|_, t| now.duration_since(*t) < QUESTION_GAP);
+    last.insert(key.to_string(), now);
+    true
+}
+
+/// A question the questions plugin asked ([`question_from`]): to the phones of the people who may read its session.
+/// Only a question's first version notifies (a changed one shows in the apps), at most one a minute per session.
+pub fn offer_question(tenant: &str, e: &Event) {
+    if e.body["version"].as_u64().is_some_and(|v| v > 1) {
+        return;
+    }
+    let key = format!("{tenant}/{}/{}", e.body["node"].as_str().unwrap_or_default(), e.body["sessionId"]);
+    if !question_due(&key, std::time::Instant::now()) {
+        return;
+    }
+    if let Some(q) = QUEUE.get()
+        && q.try_send((tenant.to_string(), e.clone())).is_err()
+    {
+        tracing::warn!("too many push notifications waiting: dropped one ({})", e.kind);
+    }
+}
+
 fn wanted(e: &Event) -> bool {
     (e.channel == crate::status::CHANNEL && e.kind == "session.blocked")
         || (e.channel == "access" && e.kind == "access.ask")
@@ -305,6 +377,22 @@ pub fn compose(e: &Event) -> Option<Note> {
                 body: clip(&body, 300),
                 open: json!({"node": node, "sessionId": id}),
                 collapse: Some(format!("s{collapse}")),
+            })
+        }
+        QUESTION_KIND => {
+            let (node, id, form) = (b["node"].as_str()?, b["sessionId"].as_str()?, b["formId"].as_str()?);
+            let name = b["session"].as_str().and_then(|s| s.rsplit_once('@')).map_or(id, |(tab, _)| tab);
+            let body = match b["questions"].as_u64() {
+                Some(n) if n > 1 => format!("Has {n} questions for you"),
+                _ => "Has a question for you".to_string(),
+            };
+            Some(Note {
+                kind: "question",
+                title: clip(&format!("{name} · {node}"), 80),
+                body,
+                open: json!({"node": node, "sessionId": id}),
+                // A new version of the same question replaces the notice.
+                collapse: Some(format!("q{}", hex8(&format!("{node}/{id}/{form}")))),
             })
         }
         "access.ask" => {
@@ -402,6 +490,24 @@ async fn concerns(app: &App, tenant: &str, person: &str, e: &Event) -> bool {
             e.by_agent
                 && kind == Some("permission")
                 && crate::authz::may_quietly(app, tenant, &who, "answer", &about).await
+        }
+        QUESTION_KIND => {
+            // For one person only when it names one; a low-priority question waits in their apps.
+            if b["to"].as_str().is_some_and(|to| to != handle) || b["priority"] == "low" {
+                return false;
+            }
+            let (node, id) = (b["node"].as_str().unwrap_or_default(), b["sessionId"].as_str().unwrap_or_default());
+            let about = b["session"].as_str().unwrap_or_default();
+            if !crate::route::may_read_session(app, tenant, &who, about, Some(id), node).await {
+                return false;
+            }
+            match crate::notify::effective(&app.db, tenant, person, node, id).await {
+                Ok(e) => e.delivers("question", "phone"),
+                Err(err) => {
+                    tracing::warn!("reading notification settings for a push: {err:#}");
+                    true
+                }
+            }
         }
         "access.ask" => {
             let route = crate::stepup::Route {

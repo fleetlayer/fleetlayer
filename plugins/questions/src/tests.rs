@@ -133,11 +133,14 @@ fn a_question_for_one_person_takes_only_their_answer_even_before_the_node_shows_
     s.ask("review@laptop", "s1", ship(), Timestamp::now()).unwrap();
     let mut for_dana = ship();
     for_dana.replaces = Some("q_1".into());
-    for_dana.to = Some("dana".into());
+    for_dana.to = Some("@dana".into());
     let v2 = s.ask("review@laptop", "s1", for_dana, Timestamp::now()).unwrap();
     assert_eq!(v2.form.asked_at, s.get("q_1").unwrap().form.asked_at, "keeps its place");
     assert!(!s.answer(&answer("q_1", 2, "nathan")).taken);
     assert!(s.answer(&answer("q_1", 2, "dana")).taken);
+    let mut email = ship();
+    email.to = Some("dana@example.com".into());
+    assert!(s.ask("review@laptop", "s1", email, Timestamp::now()).unwrap_err().contains("handle"));
 }
 
 #[test]

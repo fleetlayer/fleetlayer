@@ -33,7 +33,11 @@ fn bearer(t: &str) -> HeaderMap {
 
 fn event(kind: &str, body: Value) -> Event {
     Event {
-        channel: if kind.starts_with("session.") { crate::status::CHANNEL.into() } else { "access".into() },
+        channel: match kind {
+            k if k.starts_with("session.") => crate::status::CHANNEL.into(),
+            QUESTION_KIND => QUESTIONS_CHANNEL.into(),
+            _ => "access".into(),
+        },
         kind: kind.into(),
         subject: None,
         at: jiff::Timestamp::now(),
@@ -274,4 +278,70 @@ async fn a_key_that_opens_none_of_the_handles_forgets_none() {
         .await
         .unwrap();
     assert_eq!(from_store(Some(&key), DEFAULT_TENANT, &device, &stored), Stored::Handle("ph_kept".into()));
+}
+
+/// sc-10149: a question an agent asked with `fleetlayer ask`, only from the node's questions plugin, about one of the
+/// node's own sessions, named as the plane knows it; never its words, and a new version replaces the notice.
+#[tokio::test]
+async fn a_question_is_taken_only_from_the_questions_plugin_about_its_own_nodes_session() {
+    let app = app().await;
+    crate::db::upsert_session(&app.db, DEFAULT_TENANT, "mac", &json!({"sessionId": "s1", "meta": {"tab": "deploy"}}))
+        .await
+        .unwrap();
+    let asked = |id: &str| {
+        event(QUESTION_KIND, json!({"session": "prod-deploy@mac", "sessionId": id, "formId": "q_1", "version": 1,
+            "questions": 2, "node": "elsewhere"}))
+    };
+    let from = |node: &'static str, who: &'static str, mut e: Event| {
+        let app = app.clone();
+        async move { question_from(&app, DEFAULT_TENANT, node, who, &mut e).await.map(|ok| (ok, e)) }
+    };
+    let (ok, e) = from("mac", "plugin:questions@mac", asked("s1")).await.unwrap();
+    assert!(ok);
+    assert_eq!((e.body["node"].as_str(), e.body["session"].as_str()), (Some("mac"), Some("deploy@mac")), "the plane's names");
+    assert!(from("mac", "-@mac", asked("s1")).await.is_err(), "not the node's agents");
+    assert!(from("mac", "plugin:slack@mac", asked("s1")).await.is_err(), "not another plugin");
+    assert!(from("laptop", "plugin:questions@laptop", asked("s1")).await.is_err(), "not another node's session");
+    assert!(from("mac", "plugin:questions@mac", asked("s9")).await.is_err(), "not a session it doesn't have");
+    let mut other = event("ci.failed", json!({}));
+    other.channel = "ci".into();
+    assert!(!from("mac", "-@mac", other).await.unwrap().0, "any other event passes untouched");
+    assert!(!wanted(&e), "pushed only through question_from, never as any publisher's event");
+    let n = compose(&e).unwrap();
+    assert_eq!((n.kind, n.title.as_str(), n.body.as_str()), ("question", "deploy · mac", "Has 2 questions for you"));
+    assert_eq!(n.open, json!({"node": "mac", "sessionId": "s1"}));
+    let mut v2 = e.clone();
+    v2.body["version"] = json!(2);
+    assert_eq!(compose(&v2).unwrap().collapse, n.collapse);
+}
+
+#[test]
+fn a_session_notifies_of_a_question_at_most_once_a_minute() {
+    let now = std::time::Instant::now();
+    assert!(question_due("t/mac/s-gap", now));
+    assert!(!question_due("t/mac/s-gap", now + Duration::from_secs(30)), "asking again and again");
+    assert!(question_due("t/mac/s-other", now + Duration::from_secs(30)), "another session's");
+    assert!(question_due("t/mac/s-gap", now + Duration::from_secs(61)));
+}
+
+#[tokio::test]
+async fn a_question_reaches_those_who_read_the_session_unless_its_for_someone_else_or_low() {
+    let app = app().await;
+    let ana = join(&app, "ana", "admin").await;
+    // Her machine, with the asking session on it.
+    crate::db::enrol(&app.db, DEFAULT_TENANT, "mac").await.unwrap();
+    let owner = crate::people::Owner::Person(ana.clone());
+    crate::people::node_owner(&app.db, DEFAULT_TENANT, "mac", Some(&owner), "admin", DEFAULT_TENANT).await.unwrap();
+    crate::db::upsert_session(&app.db, DEFAULT_TENANT, "mac", &json!({"sessionId": "s1", "meta": {"tab": "deploy"}}))
+        .await
+        .unwrap();
+    let mut e = event(QUESTION_KIND, json!({"session": "deploy@mac", "sessionId": "s1", "formId": "q_1",
+        "node": "mac"}));
+    assert!(concerns(&app, DEFAULT_TENANT, &ana, &e).await, "hers to read");
+    e.body["to"] = json!("dana");
+    assert!(!concerns(&app, DEFAULT_TENANT, &ana, &e).await, "for dana");
+    e.body["to"] = json!("ana");
+    assert!(concerns(&app, DEFAULT_TENANT, &ana, &e).await, "for her");
+    e.body["priority"] = json!("low");
+    assert!(!concerns(&app, DEFAULT_TENANT, &ana, &e).await, "low waits in the apps");
 }

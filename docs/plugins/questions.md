@@ -29,6 +29,15 @@ a priority (low, normal, high) and `--to <handle>`, when only one person on a sh
 questions at once go in as JSON (`--form`); `fleetlayer ask --help` has the shape. There's no secret field: answers are
 stored and shown on every device, so a question never asks for a password or a key.
 
+## Notifications
+
+Each question reaches the phones of the people who may read the asking session, under their `question` setting
+([Notifications](../notifications.md)): "Has a question for you" with the session's name, never the question's words
+(the app shows those once opened). A question `--to` one person (by handle) notifies only them, if they may read the
+session. A changed question updates in the apps without notifying again, a session notifies at most once a minute,
+and a `--priority low` question doesn't notify: it waits in the apps. The control plane takes this event only from
+the node's plugin named `questions`, about a session that node has, named as the plane knows it.
+
 ## Answering
 
 - **The first answer wins.** Several devices may show the same question; the first answer taken is the answer, and
@@ -49,6 +58,27 @@ stored and shown on every device, so a question never asks for a password or a k
 These rules are checked by a model (`fleetlayer-models`, `questions`: one answer, taken stays taken, the right
 version, delivered once). [Questions for a person](../protocol.md#questions-for-a-person-forms-on-a-session) in the
 protocol has the API apps use.
+
+## Claude Code's AskUserQuestion
+
+Agents trained on Claude Code reach for its own question tool. With `ask: true` in the Claude Code plugin's config, a
+hook turns that tool into `fleetlayer ask` wherever the node's questions plugin serves the session: the call is refused
+with the agent's own questions written as the form to pass (`fleetlayer ask --form - <<'EOF' … EOF`), and the agent
+is told to carry on with other work, or to finish its turn and wait, since the answer wakes it. When the presence
+plugin says the person is away or asleep, the refusal says so too ("alice is asleep since 23:00, until 08:00… Your
+question reaches them when they're back: meanwhile help other agents or move to work that doesn't need them").
+
+```yaml
+plugins:
+  - name: claude-code
+    command: fleetlayer-claude-code
+    config:
+      ask: true          # off by default
+```
+
+On a node without the questions plugin, or when the hook can't reach the node, the question goes ahead as usual. It's
+per node, so a role whose agents should keep the tool (or a person who prefers it) leaves it off there. Like the basics
+hook, one taken out of `~/.claude/settings.json` by hand stays out; `ask: false` and then `true` puts it back.
 
 ## Setup
 

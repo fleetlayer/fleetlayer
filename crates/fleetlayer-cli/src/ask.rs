@@ -59,12 +59,22 @@ enum AskCommand {
     Status { id: Option<String> },
     /// Withdraw an open question of this session's.
     Cancel { id: String },
+    /// Claude Code's `PreToolUse` hook on `AskUserQuestion` (installed by the claude-code plugin's `ask: true`): reads
+    /// the hook's JSON on stdin and, where this node's questions plugin serves the session, refuses the question with
+    /// how to ask it with `fleetlayer ask` instead. Prints nothing (the question goes ahead) anywhere else.
+    #[command(hide = true)]
+    Hook,
 }
 
 const CLIENT: &str = "fleetlayer ask";
 
 /// The `questions` tool on this session's own node: questions belong to the node the session runs on.
 async fn own_tool(socket: &Path) -> anyhow::Result<(String, String)> {
+    Ok(own_tools(socket).await?.0)
+}
+
+/// [`own_tool`], and the presence tool this session may use, if any.
+pub(crate) async fn own_tools(socket: &Path) -> anyhow::Result<((String, String), Option<(String, String)>)> {
     let stream = tokio::net::UnixStream::connect(socket).await.map_err(|e| {
         anyhow::anyhow!("can't reach the node at {} ({e}). Is fleetlayer-node running?", socket.display())
     })?;
@@ -72,16 +82,24 @@ async fn own_tool(socket: &Path) -> anyhow::Result<(String, String)> {
     let (peer, _task) = fleetlayer_plugin::connect(r, w, std::sync::Arc::new(crate::NoRequests));
     let v: Value = crate::ask(&peer, "node/me", &json!({"caller": crate::caller()})).await?;
     let node = v["node"].as_str().unwrap_or_default().to_string();
-    let shared = v["me"]["tools"].as_array().into_iter().flatten().any(|t| t["name"] == format!("questions@{node}"));
+    let tools: Vec<&str> = v["me"]["tools"].as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).collect();
     anyhow::ensure!(
-        shared,
+        tools.contains(&format!("questions@{node}").as_str()),
         "{node} doesn't share a questions tool with this session: its questions plugin isn't set up \
          (docs: fleetlayer-questions)"
     );
-    Ok(("questions".into(), node))
+    let presence = tools
+        .iter()
+        .filter_map(|t| t.rsplit_once('@'))
+        .find(|(tool, _)| *tool == "presence")
+        .map(|(t, n)| (t.to_string(), n.to_string()));
+    Ok((("questions".into(), node), presence))
 }
 
 pub async fn run(socket: &Path, args: AskArgs, as_json: bool) -> anyhow::Result<()> {
+    if matches!(args.command, Some(AskCommand::Hook)) {
+        return crate::ask_hook::run(socket).await;
+    }
     let target = own_tool(socket).await?;
     let call = |name: &'static str, a: Value| {
         let target = target.clone();
@@ -90,6 +108,7 @@ pub async fn run(socket: &Path, args: AskArgs, as_json: bool) -> anyhow::Result<
     let (op, v) = match args.command {
         Some(AskCommand::Status { id }) => ("status", call("status", json!({"id": id})).await?),
         Some(AskCommand::Cancel { id }) => ("cancel", call("cancel", json!({"id": id})).await?),
+        Some(AskCommand::Hook) => return Ok(()),
         None => ("ask", call("ask", form(&args)?).await?),
     };
     if as_json {

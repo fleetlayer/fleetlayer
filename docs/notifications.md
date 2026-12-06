@@ -9,7 +9,7 @@ person to tap through their settings.
 ## What a person can choose
 
 - **Events:** `needs-you` (a session waiting for them: a permission, a plan to read, its start-up screen), `question`
-  (a session asking them something), `done` (a session finished its turn) and `message` (every message). By default
+  (a session asking them something, whether it stopped to ask or asked with `fleetlayer ask` and carried on), `done` (a session finished its turn) and `message` (every message). By default
   `needs-you` and `question`.
 - **Devices:** `phone`, `web`, `desktop`, `slack`, `email`. By default all of them.
 - **Per session:** its own events and devices (overriding the defaults), and a mute: nothing from a muted session

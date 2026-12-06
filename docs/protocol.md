@@ -442,6 +442,10 @@ installs may switch off an option the person enabled (an upgrade takes out the h
 Apart from these, one `SessionStart` hook, not asynchronous, prints Fleetlayer's basics
 (`~/.claude/skills/fleetlayer/basics.md`) for Claude Code to add to the session's context; `basics: false` takes it out
 ([Tell your agents about Fleetlayer](guides/agents-know-fleetlayer.md#the-basics-in-every-session)).
+With `ask: true` in its config (off by default), one `PreToolUse` hook on `AskUserQuestion`, not asynchronous, runs
+`fleetlayer ask hook` (the CLI beside the plugin, by the same kind of path): where the node's questions plugin serves
+the session it answers `permissionDecision: "deny"` with how to ask with `fleetlayer ask` instead, and anywhere else
+it prints nothing, so the question goes ahead ([fleetlayer-questions](plugins/questions.md#claude-codes-askuserquestion)).
 
 **Permission prompts** are seen two ways, in every permission mode (default, auto, plan, and bypass where a dangerous
 removal still asks):

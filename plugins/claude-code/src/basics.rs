@@ -8,9 +8,13 @@
 //! plugin's config takes it out again. The file comes from the node's skill install, so `skills: false` in node.yaml
 //! (or a skill of the person's own named `fleetlayer`) leaves the hook printing nothing at all.
 
+#[cfg(test)]
 use std::path::Path;
 
+#[cfg(test)]
 use serde_json::{Value, json};
+
+use crate::managed::Managed;
 
 /// What marks the hook as Fleetlayer's: a shell comment at the end of its command.
 const MARK: &str = "# fleetlayer-claude-code basics";
@@ -20,78 +24,35 @@ const MARK: &str = "# fleetlayer-claude-code basics";
 pub const COMMAND: &str =
     "cat \"$HOME\"/.claude/skills/fleetlayer/basics.md 2>/dev/null || true # fleetlayer-claude-code basics";
 
-/// Whether one hook (an item of an entry's `hooks`) is this one.
-fn ours(hook: &Value) -> bool {
-    hook["command"].as_str().is_some_and(|c| c.ends_with(MARK))
+/// The basics hook, as [`crate::managed`] keeps it. Not async: Claude Code reads what it prints before the session's
+/// first turn.
+pub fn hook() -> Managed {
+    Managed {
+        name: "basics",
+        event: "SessionStart",
+        matcher: None,
+        mark: MARK,
+        command: COMMAND.into(),
+        timeout: 5,
+        switch: "basics: false",
+    }
 }
 
-/// Put the basics hook in `settings` (`on`), or take it out, leaving every other hook. Only the hook itself is taken
-/// out of an entry that holds others too; an entry left empty by that goes. A hook already there as it should be stays
-/// where it is. True when the file changed.
+/// Put the basics hook in `settings` (`on`), or take it out, leaving every other hook (`managed::set`).
+#[cfg(test)]
 pub fn set(settings: &Path, on: bool) -> Result<bool, String> {
-    let Some((path, before)) = crate::hooks::read_settings(settings, on)? else { return Ok(false) };
-    let mut after = before.clone();
-    let hooks = crate::hooks::hooks_of(&mut after, &path)?;
-    let list = hooks.entry("SessionStart").or_insert_with(|| Value::Array(vec![]));
-    let list = list.as_array_mut().ok_or_else(|| format!("hooks.SessionStart in {} isn't a list", path.display()))?;
-    // Not async: Claude Code reads what it prints before the session's first turn.
-    let want = json!({"type": "command", "command": COMMAND, "timeout": 5});
-    let mut kept = false;
-    let mut emptied = vec![];
-    for (i, entry) in list.iter_mut().enumerate() {
-        let Some(hs) = entry.get_mut("hooks").and_then(Value::as_array_mut) else { continue };
-        let n = hs.len();
-        hs.retain(|h| {
-            if !ours(h) {
-                return true;
-            }
-            let keep = on && !kept && *h == want;
-            kept |= keep;
-            keep
-        });
-        if n > 0 && hs.is_empty() {
-            emptied.push(i);
-        }
-    }
-    for i in emptied.into_iter().rev() {
-        list.remove(i);
-    }
-    if on && !kept {
-        list.push(json!({"hooks": [want]}));
-    }
-    crate::hooks::write_settings(&path, &before, after)
+    crate::managed::set(&hook(), settings, on)
 }
 
-/// Whether the basics hook is in `settings` now.
+#[cfg(test)]
 fn present(settings: &Path) -> Result<bool, String> {
-    let Some((_, v)) = crate::hooks::read_settings(settings, false)? else { return Ok(false) };
-    Ok(v["hooks"]["SessionStart"]
-        .as_array()
-        .is_some_and(|l| l.iter().any(|e| e["hooks"].as_array().is_some_and(|hs| hs.iter().any(ours)))))
+    crate::managed::present(&hook(), settings)
 }
 
-/// What the plugin does with the hook as the node starts. The node restarts at every update (every commit on a fleet
-/// that follows main), so a hook the person deleted by hand must stay deleted: `mark` records that the plugin wrote it
-/// to this settings file, and a marked file without the hook is one the person took it out of. `basics: false` takes
-/// it out and clears the mark, so turning it on again puts it back. Answers what happened, for the log.
-pub fn at_start(settings: &Path, on: bool, mark: &Path) -> Result<&'static str, String> {
-    let marked = std::fs::read_to_string(mark).is_ok_and(|m| m.trim() == settings.to_string_lossy());
-    if !on {
-        let changed = set(settings, false)?;
-        let _ = std::fs::remove_file(mark);
-        return Ok(if changed { "took the basics hook out" } else { "" });
-    }
-    if marked && !present(settings)? {
-        return Ok(
-            "the basics hook was taken out by hand, so it stays out (basics: false in the plugin's config is the switch)",
-        );
-    }
-    let changed = set(settings, true)?;
-    if let Some(dir) = mark.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    std::fs::write(mark, settings.to_string_lossy().as_bytes()).map_err(|e| format!("{}: {e}", mark.display()))?;
-    Ok(if changed { "installed the basics hook" } else { "" })
+/// What the plugin does with the hook as the node starts (`managed::at_start`).
+#[cfg(test)]
+fn at_start(settings: &Path, on: bool, mark: &Path) -> Result<String, String> {
+    crate::managed::at_start(&hook(), settings, on, mark)
 }
 
 #[cfg(test)]

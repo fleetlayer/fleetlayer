@@ -31,7 +31,8 @@ fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: a
 - Options are short labels; `--recommend` takes the option's number from 1. The person may also answer in their own
   words unless you pass `--no-other`.
 - `--to <handle>` when only one person may answer (on a fleet shared by several people).
-- `--title` names the whole form, and `--priority high` for something that holds up real work.
+- `--title` names the whole form, and `--priority high` for something that holds up real work. Each question
+  notifies the person's phone; `--priority low` doesn't (it waits in their apps), for things that can wait.
 - At most eight open questions per session. Withdraw the ones you no longer need, so the person isn't asked for nothing.
 - Never ask for a password, a token or a key: answers are stored and shown on every device. For a secret, create a
   stub 1Password item and name it (the `fleetlayer-1password` skill).
@@ -41,7 +42,9 @@ fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: a
 - Use it when you can go on with other work while you wait: a choice between two designs while you write tests, a
   name for something, whether to ship today.
 - When you truly can't go on without the answer, use your harness's own question tool, which stops the session
-  until they answer.
+  until they answer. Where the person has turned that tool into `fleetlayer ask` (Claude Code's AskUserQuestion comes back
+  refused with "AskUserQuestion is turned off on this fleet"), run the `fleetlayer ask --form` it gives you, then
+  carry on or finish your turn: the answer wakes you.
 - Ask once. Don't repeat the question in your replies or ask it again by message: it's already on their screen.
 
 ## Setting it up

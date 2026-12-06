@@ -1005,7 +1005,14 @@ impl Handler for FromNode {
                 crate::route::node_publish_allowed(&who, &e)?;
                 crate::peer_msgs::refuse_contained(&app.db, tenant, &who, "publish events").await?;
                 crate::authz::check(app, tenant, &who, "publish", &format!("channel:{}", e.channel)).await?;
-                let out = crate::route::publish(app, tenant, e, &source).await?;
+                // A question for a person (sc-10149) notifies their phone, so it's taken only from the node's questions
+                // plugin, about one of its own sessions, named as the plane knows them.
+                let mut e = e;
+                let asked = crate::push::question_from(app, tenant, &self.node, &who, &mut e).await?;
+                let out = crate::route::publish(app, tenant, e.clone(), &source).await?;
+                if asked && !out.duplicate {
+                    crate::push::offer_question(tenant, &e);
+                }
                 answer(&out)
             }
             l::method::SUBSCRIBE => {

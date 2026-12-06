@@ -63,6 +63,19 @@ Most releases need only the installer or a node's own update. These need more, o
   only when it's sealed to it, for the session it's shown under, and signed by that node's key as the fleet lists it
   and the phone pinned the first time. The app also now shows the control plane's summary sentence, which it skipped
   before.
+  before. The iPhone app follows.
+- **Claude Code's AskUserQuestion can become `fleetlayer ask` (sc-10149).** With `ask: true` in the Claude Code
+  plugin's config (off by default), a `PreToolUse` hook refuses AskUserQuestion wherever the node's questions plugin
+  serves the session, handing the agent its own questions as the `fleetlayer ask --form` to run and telling it to
+  carry on (or finish its turn: the answer wakes it), and saying when the person is away or asleep. Anywhere else the
+  question goes ahead. `fleetlayer ask hook` is the hook's command. Set-up:
+  [fleetlayer-questions](plugins/questions.md#claude-codes-askuserquestion).
+- **A question an agent asks with `fleetlayer ask` reaches your phone (sc-10149).** The plane pushes the questions
+  plugin's `person.asked` to the phones of the people who may read the asking session, under their `question`
+  setting: "Has a question for you" and the session's name, never the words. One `--to` a person notifies only them;
+  a changed question doesn't notify again, a session notifies at most once a minute, and a low-priority one doesn't
+  notify. The plane takes `person.asked` only from the node's plugin named `questions`, about a session that node has,
+  and names the session itself. `--to` takes a handle (`dana`, `@dana`) and refuses anything else.
 - **The basics ask with `fleetlayer ask`.** Fleetlayer's basics and the `fleetlayer-practices` skill now tell agents
   to ask the person with `fleetlayer ask`, which doesn't stop the session, and to keep the harness's own question tool
   for when they truly can't go on without the answer.

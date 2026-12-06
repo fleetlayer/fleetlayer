@@ -109,6 +109,18 @@ impl Store {
 
     /// Ask, or replace an open question of the same session. The question as it now stands.
     pub fn ask(&mut self, asker: &str, session_id: &str, mut a: Ask, now: Timestamp) -> Result<Question, String> {
+        // A person's handle, however the agent wrote it (`@dana`, `person:dana`); anything else would notify nobody.
+        if let Some(to) = &a.to {
+            let h = to.trim().trim_start_matches('@');
+            let h = h.strip_prefix("person:").unwrap_or(h);
+            let ok = !h.is_empty()
+                && h.len() <= 64
+                && h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+            if !ok {
+                return Err(format!("--to takes a person's handle (dana), not {to:?}"));
+            }
+            a.to = Some(h.to_string());
+        }
         for q in &mut a.questions {
             // Yes or no needs no options from the agent.
             if q.kind == FormKind::YesNo && q.options.is_empty() {

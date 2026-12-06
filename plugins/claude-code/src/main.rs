@@ -12,8 +12,10 @@
 //! A machine whose sessions run in bypass-permissions mode needs `"crossSessionInbound": "accept"` in
 //! `~/.claude/settings.json`, or Claude Code holds every message for the person's approval in the tab.
 
+mod ask_hook;
 mod basics;
 mod hooks;
+mod managed;
 mod queue;
 mod socket;
 mod trust;
@@ -48,6 +50,9 @@ struct Config {
     /// Put Fleetlayer's basics in every session's context through a `SessionStart` hook (default true); false takes
     /// the hook out (`basics.rs`).
     basics: Option<bool>,
+    /// Turn `AskUserQuestion` into `fleetlayer ask` where the node's questions plugin serves the session (default false;
+    /// `ask_hook.rs`): a question that doesn't stop the session.
+    ask: Option<bool>,
 }
 
 #[derive(Default)]
@@ -100,7 +105,7 @@ impl Handler for Shared {
                 });
                 *plugin.claude_json.lock().await = Some(claude_json);
                 let want_hooks = config.hooks.unwrap_or(true);
-                let want_basics = config.basics.unwrap_or(true);
+                let want_own = (config.basics.unwrap_or(true), config.ask.unwrap_or(false));
                 *plugin.claude_dir.lock().await =
                     Some(config.claude_dir.unwrap_or_else(|| PathBuf::from(&node.home).join(".claude")));
                 let settings_file = plugin.dir().await?.join("settings.json");
@@ -110,7 +115,7 @@ impl Handler for Shared {
                     PathBuf::from(&node.home),
                     settings_file,
                     want_hooks,
-                    want_basics,
+                    want_own,
                 )
                 .await;
                 let meta = PluginMeta::new(Roles {
@@ -291,18 +296,33 @@ impl Handler for Shared {
     }
 }
 
-/// The basics hook as the node starts (`basics::at_start`), with its mark beside the hooks' socket's state.
-fn set_basics(home: &Path, settings: &Path, want: bool) {
-    let mark = home.join(".local/state/fleetlayer/claude-basics-hook");
-    match basics::at_start(settings, want, &mark) {
-        Ok("") => {}
-        Ok(what) => tracing::info!("{what} in {}", settings.display()),
-        Err(e) => tracing::warn!("the basics hook in {}: {e}", settings.display()),
+/// The plugin's own hooks as the node starts (`managed::at_start`): the basics hook and, where the config turns it
+/// on, the `AskUserQuestion` hook, each with its mark beside the hooks' socket's state.
+fn set_own_hooks(home: &Path, settings: &Path, (basics, ask): (bool, bool)) {
+    let exe = std::env::current_exe().and_then(std::fs::canonicalize);
+    let mut own = vec![(basics::hook(), basics, "claude-basics-hook")];
+    match &exe {
+        Ok(exe) => own.push((ask_hook::hook(exe, home), ask, "claude-ask-hook")),
+        Err(e) => tracing::warn!("the AskUserQuestion hook: can't find this plugin's own path: {e}"),
+    }
+    for (hook, want, mark) in own {
+        match managed::at_start(&hook, settings, want, &home.join(".local/state/fleetlayer").join(mark)) {
+            Ok(what) if what.is_empty() => {}
+            Ok(what) => tracing::info!("{what} in {}", settings.display()),
+            Err(e) => tracing::warn!("the {} hook in {}: {e}", hook.name, settings.display()),
+        }
     }
 }
 
 /// Install (or take out) the hooks, keep them installed, and follow what they report.
-async fn start_hooks(plugin: Arc<Plugin>, peer: Peer, home: PathBuf, settings: PathBuf, want: bool, basics: bool) {
+async fn start_hooks(
+    plugin: Arc<Plugin>,
+    peer: Peer,
+    home: PathBuf,
+    settings: PathBuf,
+    want: bool,
+    own: (bool, bool),
+) {
     {
         let mut started = plugin.hooks_started.lock().await;
         if *started {
@@ -310,9 +330,9 @@ async fn start_hooks(plugin: Arc<Plugin>, peer: Peer, home: PathBuf, settings: P
         }
         *started = true;
     }
-    // The basics hook once, as the node starts (one taken out by hand stays out), before the prompt hooks' task
-    // starts, so the two never write at once.
-    set_basics(&home, &settings, basics);
+    // The plugin's own hooks once, as the node starts (one taken out by hand stays out), before the prompt hooks'
+    // task starts, so the two never write at once.
+    set_own_hooks(&home, &settings, own);
     if !want {
         match hooks::uninstall(&settings) {
             Ok(true) => tracing::info!("took Fleetlayer's hooks out of {}", settings.display()),
