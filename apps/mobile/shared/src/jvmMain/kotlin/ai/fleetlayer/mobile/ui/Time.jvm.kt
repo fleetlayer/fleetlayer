@@ -22,3 +22,7 @@ internal actual fun relativeLong(date: Instant, now: Instant, named: Boolean): S
 internal actual fun dateAndTime(date: Instant): String =
     DateTimeFormatter.ofPattern("MMM d, yyyy 'at' h:mm a", Locale.getDefault())
         .format(java.time.Instant.ofEpochSecond(date.epochSeconds).atZone(ZoneId.systemDefault()))
+
+internal actual fun fileStamp(date: Instant): String =
+    DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT)
+        .format(java.time.Instant.ofEpochSecond(date.epochSeconds).atZone(ZoneId.systemDefault()))

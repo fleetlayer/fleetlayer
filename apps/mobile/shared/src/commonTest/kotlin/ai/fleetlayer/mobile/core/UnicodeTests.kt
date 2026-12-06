@@ -20,10 +20,11 @@ private const val NEW_ZEALAND = "🇳🇿" // two regional indicators
 
 class CodePointsTest {
     @Test
-    fun aMessageIsMeasuredInBytesAndCheckedACodePointAtATime() {
-        assertNull(Sayable.problem(GRIN.repeat(2000)), "8000 bytes in 4000 chars")
-        assertEquals(SayProblem.TooLong, Sayable.problem(GRIN.repeat(2001)))
-        assertEquals(SayProblem.TooLong, Sayable.problem("é".repeat(4001)), "two bytes each")
+    fun aMessageIsMeasuredAndCheckedACodePointAtATime() {
+        assertNull(Sayable.problem(GRIN.repeat(10_000)), "10,000 characters in 20,000 chars and 40,000 bytes")
+        assertEquals(SayProblem.TooLong, Sayable.problem(GRIN.repeat(10_001)))
+        assertEquals(10_000, Sayable.length(GRIN.repeat(10_000)))
+        assertEquals(SayProblem.TooLong, Sayable.problem("é".repeat(10_001)))
         assertEquals(SayProblem.UnsayableCharacter, Sayable.problem("hi $LANGUAGE_TAG"))
         assertEquals(SayProblem.UnsayableCharacter, Sayable.problem("flag$TAG_A"))
         assertNull(Sayable.problem("$GRIN/clear"), "an emoji shows, so the line doesn't start with a slash")

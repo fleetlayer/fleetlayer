@@ -460,4 +460,46 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(element(app, containing: "Everything on a Mac").waitForExistence(timeout: 5), "its options back")
         shot("17-open")
     }
+
+    /// 18. A paste that would take the message past 10,000 characters goes as a .txt file, never cut short (sc-10555).
+    func test18ALongPasteGoesAsAFile() {
+        let line = String(repeating: "made-up log line ", count: 5) + "\n"
+        UIPasteboard.general.string = String(String(repeating: line, count: 300).prefix(23410))
+        let app = launch()
+        let at = spot(app)
+        at.tap()
+        sleep(1)
+        paste(app, at: at)
+        XCTAssertTrue(element(app, containing: "Your paste of 23,410 characters is attached as pasted-text-").waitForExistence(timeout: 10), "said above the box")
+        XCTAssertTrue(element(app, containing: ".txt").exists, "the file on the message")
+        shot("18-pasted")
+        XCTAssertFalse(typed(app).contains("made-up log line"), "nothing of it in the box: \"\(typed(app).prefix(120))\"")
+        app.typeText("see the log")
+        XCTAssertTrue(element(app, containing: "Your paste of").waitForNonExistence(timeout: 5), "gone at the next edit")
+    }
+
+    /// 19. Near the limit the count shows; past it, the message can go as a file (sc-10555).
+    func test19TheCountAndSendAsAFile() {
+        UIPasteboard.general.string = String(repeating: "x", count: 9995)
+        let app = launch()
+        let at = spot(app)
+        at.tap()
+        sleep(1)
+        paste(app, at: at)
+        XCTAssertTrue(element(app, containing: "9,995 / 10,000 characters").waitForExistence(timeout: 10), "the count")
+        shot("19-count")
+        // A short paste past the limit stays in the box. (XCUITest's typing doesn't reach a box this long.)
+        UIPasteboard.general.string = " and then"
+        paste(app, at: spot(app))
+        sleep(2)
+        shot("19-typed")
+        XCTAssertTrue(element(app, containing: "Over the 10,000-character limit: shorten it, or send it as a file.").waitForExistence(timeout: 5), "past it")
+        shot("19-over")
+        let button = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Send as a file'")).firstMatch
+        XCTAssertTrue(button.exists, "Send as a file")
+        button.tap()
+        XCTAssertTrue(element(app, containing: "message-").waitForExistence(timeout: 10), "the message as a file")
+        XCTAssertTrue(element(app, containing: "Over the").waitForNonExistence(timeout: 5), "the box empty again")
+        shot("19-file")
+    }
 }

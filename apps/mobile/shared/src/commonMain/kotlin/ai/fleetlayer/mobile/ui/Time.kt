@@ -87,6 +87,9 @@ internal expect fun relativeLong(date: Instant, now: Instant, named: Boolean): S
 /** A date and a time in the phone's own format, the date abbreviated ("Dec 3, 2026 at 5:42 PM"). */
 internal expect fun dateAndTime(date: Instant): String
 
+/** The local date and time for a file's name: `20261207-143012`. */
+internal expect fun fileStamp(date: Instant): String
+
 /** The same words as the iPhone's in full, in English, where the platform has none of its own. */
 internal fun englishRelativeLong(date: Instant, now: Instant, named: Boolean): String {
     val seconds = (date - now).inWholeSeconds

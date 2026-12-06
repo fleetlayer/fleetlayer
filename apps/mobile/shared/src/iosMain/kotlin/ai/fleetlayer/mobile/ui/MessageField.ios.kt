@@ -20,6 +20,7 @@ import androidx.compose.ui.viewinterop.UIKitInteropInteractionMode
 import androidx.compose.ui.viewinterop.UIKitInteropProperties
 import androidx.compose.ui.viewinterop.UIKitView
 import kotlinx.cinterop.BetaInteropApi
+import kotlinx.cinterop.CValue
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCSignatureOverride
 import kotlinx.cinterop.readValue
@@ -38,6 +39,7 @@ import platform.UIKit.UITextViewDelegateProtocol
 import platform.UIKit.UIView
 import platform.UIKit.setAccessibilityLabel
 import platform.UIKit.setIsAccessibilityElement
+import platform.Foundation.NSRange
 import platform.Foundation.setValue
 import platform.darwin.NSObject
 import platform.darwin.dispatch_async
@@ -62,8 +64,9 @@ private const val CORNER = 19.0
  */
 @OptIn(ExperimentalForeignApi::class, ExperimentalComposeUiApi::class)
 @Composable
-internal actual fun MessageField(text: String, change: (String) -> Unit, modifier: Modifier, hint: String) {
+internal actual fun MessageField(text: String, change: (String) -> Unit, modifier: Modifier, hint: String, diverts: (String, String) -> Boolean) {
     val changed by rememberUpdatedState(change)
+    val diverted by rememberUpdatedState(diverts)
     val focusManager = LocalFocusManager.current
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
@@ -71,6 +74,7 @@ internal actual fun MessageField(text: String, change: (String) -> Unit, modifie
     var height by remember { mutableStateOf(box.least) }
     val typing = remember { Typing(box) }
     typing.changed = { changed(it) }
+    typing.diverts = { old, new -> diverted(old, new) }
     typing.began = {
         // Tapped into: Compose's focus follows, so a tap outside the box ends the editing.
         if (!focused) {
@@ -121,6 +125,20 @@ private class Typing(val box: MessageBox) : NSObject(), UITextViewDelegateProtoc
     var changed: (String) -> Unit = {}
     var began: () -> Unit = {}
     var ended: () -> Unit = {}
+    var diverts: (String, String) -> Boolean = { _, _ -> false }
+
+    /** A change that goes elsewhere (a long paste, as a file) is told and never made: the box keeps its words. */
+    @ObjCSignatureOverride
+    override fun textView(textView: UITextView, shouldChangeTextInRange: CValue<NSRange>, replacementText: String): Boolean {
+        val old = textView.text
+        val new = shouldChangeTextInRange.useContents {
+            val from = location.toInt().coerceIn(0, old.length)
+            old.substring(0, from) + replacementText + old.substring((from + length.toInt()).coerceAtMost(old.length))
+        }
+        if (!diverts(old, new)) return true
+        changed(new)
+        return false
+    }
 
     @ObjCSignatureOverride
     override fun textViewDidChange(textView: UITextView) {

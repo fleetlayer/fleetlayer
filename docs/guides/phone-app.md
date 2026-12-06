@@ -408,6 +408,23 @@ the person. Only a message held in the session's input box keeps the rest waitin
 it, and the node never types a message beside text already in the box. `core/Outbox.kt` (`next`, `SendOutcome.from`),
 `ui/ChatList.kt` (`onItsWay`).
 
+## A long message: the 10,000-character limit
+
+A message holds up to 10,000 characters (code points, as the control plane counts them) in up to 400 lines, the same
+as the pages chat (sc-10555, sc-10554). The control plane takes 12,000: the rest is room for what a page's chat puts in
+front. Nothing is ever cut short:
+- From 9,000 characters the count shows above the message box ("9,412 / 10,000 characters").
+- Past the limit it says so in red, Send is off, and where the session takes files, Send as a file moves the whole
+  message into `message-YYYYMMDD-HHMMSS.txt` (local time) and empties the box.
+- A paste of 20 characters or more that would take the message past the limit isn't put in the box: it's attached as
+  `pasted-text-YYYYMMDD-HHMMSS.txt`, and the box says so until the next edit. A shorter paste, an autocorrection or a
+  character typed past the limit stays in the box. Where the session takes no more files, the paste goes into the box
+  after all, past the limit.
+
+`Sayable.spill` decides; on iOS the text view's `shouldChangeTextInRange` asks it first, so a long paste never lands in
+the box (`MessageField`'s `diverts`). XCUITest's `typeText` doesn't reach a box holding thousands of characters: a UI test
+taps the keys, or pastes.
+
 ## Restarting a node's sessions
 
 With sessions grouped by node, a long press on a linked node's heading offers "Restart all N sessions" and, when some

@@ -757,10 +757,10 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         #expect(Sayable.problem("a\n\u{FF0F}clear") == .commandLine(2))
         #expect(Sayable.problem("a\u{1B}[201~") == .unsayableCharacter)
         #expect(Sayable.problem("a \u{202E}b") == .unsayableCharacter)
-        #expect(Sayable.problem(String(repeating: "x", count: 8000)) == nil, "typed as written: nothing is put in front")
-        #expect(Sayable.problem(String(repeating: "x", count: 8001)) == .tooLong)
-        #expect(Sayable.problem(String(repeating: "x", count: 7984)) == nil)
-        #expect(Sayable.problem(Array(repeating: "x", count: 201).joined(separator: "\n")) == .tooLong)
+        #expect(Sayable.problem(String(repeating: "x", count: 10000)) == nil, "typed as written: nothing is put in front")
+        #expect(Sayable.problem(String(repeating: "x", count: 10001)) == .tooLong)
+        #expect(Sayable.problem(String(repeating: "\u{1F600}", count: 10000)) == nil, "counted in code points")
+        #expect(Sayable.problem(Array(repeating: "x", count: 401).joined(separator: "\n")) == .tooLong)
     }
 }
 

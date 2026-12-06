@@ -3,6 +3,7 @@ package ai.fleetlayer.mobile.ui
 import ai.fleetlayer.mobile.app.SharedItem
 import ai.fleetlayer.mobile.app.picturesOffered
 import ai.fleetlayer.mobile.core.AttachLimits
+import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.DraftFiles
 import ai.fleetlayer.mobile.core.OutboxFile
 import ai.fleetlayer.mobile.core.SayProblem
@@ -77,9 +78,12 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
     val files = kept.files
     var reading by remember(key) { mutableIntStateOf(0) }
     var choosing by remember { mutableStateOf(false) }
+    // A long paste that went as a file: said above the box until the next edit.
+    var pasteNote by remember(key) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    fun type(text: String) {
+    fun keep(text: String) {
+        if (text != draft) pasteNote = null
         draft = text
         chats.draft(key, text)
     }
@@ -123,6 +127,51 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
         return null
     }
 
+    // Words past the limit go as a .txt file, where the session takes one more file (sc-10555).
+    val takesText = limits.files > 0 && files.size < limits.files
+
+    /** Puts `text` on the message as a file named `name`; the reason when it can't go. */
+    suspend fun attachText(text: String, name: String): String? {
+        val bytes = text.encodeToByteArray()
+        reading += 1
+        try {
+            return add(SharedItem(name, bytes, bytes.size.toLong()))
+        } finally {
+            reading -= 1
+        }
+    }
+
+    /**
+     * The box's words changed to `text`. A long paste that takes the message past the limit isn't put in: it goes as
+     * a file, or into the box after all when it can't (never cut short).
+     */
+    fun type(text: String) {
+        val pasted = if (takesText) Sayable.spill(draft, text) else null
+        if (pasted == null) return keep(text)
+        val name = "pasted-text-${fileStamp(DisplayClock.now)}.txt"
+        scope.launch {
+            val problem = attachText(pasted, name)
+            if (problem == null) {
+                pasteNote = "Your paste of ${grouped(Sayable.codePoints(pasted))} characters is attached as $name."
+            } else {
+                keep(text)
+                stopProblem = problem
+            }
+        }
+    }
+
+    /** The whole message, typed past the limit, moved into a file; the box empties. */
+    fun sendAsFile() {
+        val text = draft
+        keep("")
+        scope.launch {
+            attachText(text, "message-${fileStamp(DisplayClock.now)}.txt")?.let {
+                keep(text)
+                stopProblem = it
+            }
+        }
+    }
+
     val room = maxOf(0, limits.pictures - attached.size) + maxOf(0, limits.files - files.size)
     val picker = rememberPicturePicker(maxOf(1, room), anyFile = session.takesFiles, fileLimit = limits.fileBytes) { picked ->
         scope.launch {
@@ -141,7 +190,7 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
     LaunchedEffect(edit) {
         if (edit == null) return@LaunchedEffect
         chats.edits = chats.edits - key
-        type(if (draft.isEmpty()) edit else edit + "\n" + draft)
+        keep(if (draft.isEmpty()) edit else edit + "\n" + draft)
     }
 
     val trouble = if (draft.isEmpty()) null else Sayable.problem(draft)
@@ -165,8 +214,22 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
         else -> trouble == null || trouble == SayProblem.Empty
     }
     Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val problem = trouble?.takeIf { it != SayProblem.Empty }?.let(::explain) ?: stopProblem ?: tooMany
+        val over = trouble == SayProblem.TooLong || trouble == SayProblem.TooManyLines
+        val problem = trouble?.takeIf { it != SayProblem.Empty && !over }?.let(::explain) ?: stopProblem ?: tooMany
         if (problem != null) Txt(problem, Type.caption, colours.red, Modifier.padding(horizontal = 20.dp))
+        val length = lengthLine(draft, trouble, takesText)
+        when {
+            pasteNote != null -> Txt(pasteNote!!, Type.caption, colours.secondary, Modifier.padding(horizontal = 20.dp))
+            over && length != null -> Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Txt(length, Type.caption, colours.red, Modifier.weight(1f))
+                if (takesText && !closed) MiniButton("Send as a file", enabled = reading == 0) { sendAsFile() }
+            }
+            length != null -> Txt(length, Type.caption.copy(fontFeatureSettings = "tnum"), colours.secondary, Modifier.padding(horizontal = 20.dp))
+        }
         if (attached.isNotEmpty() || files.isNotEmpty() || reading > 0) {
             Row(
                 // Each with room for its mark at the top right, which the scrolling would otherwise cut off.
@@ -225,7 +288,7 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
                 }
             }
             if (session.takesMessages) {
-                MessageField(draft, ::type, Modifier.weight(1f))
+                MessageField(draft, ::type, Modifier.weight(1f), diverts = { old, new -> takesText && Sayable.spill(old, new) != null })
             } else {
                 // Its node can't type into this kind of session yet: said here, not found out by a refused message.
                 Box(Modifier.weight(1f).heightIn(min = CONTROL), contentAlignment = Alignment.CenterStart) {
@@ -257,7 +320,7 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
                     .background(if (sendable) colours.accent else colours.sendOff, CircleShape)
                     .clickable(remember { MutableInteractionSource() }, indication = null, enabled = sendable && shows) {
                         val text = draft
-                        type("")
+                        keep("")
                         chats.say(text, session, attached, files)
                         hold(DraftFiles())
                         sent()
@@ -271,10 +334,18 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
 /**
  * The message box itself: as many lines as are typed, up to six, then it scrolls. On iOS a UIKit text view
  * (`MessageField.ios.kt`), so paste, the edit menu, dictation and selection are iOS's own (sc-10158); elsewhere
- * [ComposeMessageField].
+ * [ComposeMessageField]. `diverts`: whether a change from the first text to the second goes somewhere else than the
+ * box (a long paste, as a file): `change` hears it, and the box keeps what it had. Compose's field shows only what
+ * `change` keeps, so it needs no telling; the text view is told before it changes.
  */
 @Composable
-internal expect fun MessageField(text: String, change: (String) -> Unit, modifier: Modifier = Modifier, hint: String = "Message")
+internal expect fun MessageField(
+    text: String,
+    change: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    hint: String = "Message",
+    diverts: (String, String) -> Boolean = { _, _ -> false },
+)
 
 /** Compose's own text field as the message box: Android's and the desktop build's. */
 @Composable
@@ -320,9 +391,25 @@ private fun RemoveBadge(modifier: Modifier, remove: () -> Unit) {
     }
 }
 
+/** "9,412": a count with its thousands marked, as the pages chat shows it. */
+internal fun grouped(n: Int): String = n.toString().reversed().chunked(3).joinToString(",").reversed()
+
+/**
+ * What shows above the message box about its length (sc-10555): its count from [Sayable.COUNT_FROM] characters, and
+ * past the limit what to do about it; null while it's short. `asFile`: the session takes it as a file.
+ */
+internal fun lengthLine(text: String, problem: SayProblem?, asFile: Boolean): String? {
+    val then = if (asFile) "shorten it, or send it as a file." else "shorten it to send."
+    return when (problem) {
+        SayProblem.TooLong -> "Over the ${grouped(Sayable.MAX_CHARS)}-character limit: $then"
+        SayProblem.TooManyLines -> "Over the ${grouped(Sayable.MAX_LINES)}-line limit: $then"
+        else -> Sayable.length(text).takeIf { it >= Sayable.COUNT_FROM }?.let { "${grouped(it)} / ${grouped(Sayable.MAX_CHARS)} characters" }
+    }
+}
+
 private fun explain(problem: SayProblem): String = when (problem) {
     SayProblem.Empty -> ""
-    SayProblem.TooLong -> "Too long to send."
+    SayProblem.TooLong, SayProblem.TooManyLines -> "Too long to send."
     SayProblem.UnsayableCharacter -> "It holds a character that can't be typed."
     is SayProblem.CommandLine -> "Line ${problem.line} starts with / or !, which would run as a command."
 }

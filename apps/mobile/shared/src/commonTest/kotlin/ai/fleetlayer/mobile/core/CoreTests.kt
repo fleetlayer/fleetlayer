@@ -781,10 +781,42 @@ class SayablesTest {
         assertEquals(SayProblem.CommandLine(2), Sayable.problem("a\n／clear"))
         assertEquals(SayProblem.UnsayableCharacter, Sayable.problem("a\u001B[201~"))
         assertEquals(SayProblem.UnsayableCharacter, Sayable.problem("a ‮b"))
-        assertNull(Sayable.problem("x".repeat(8000)), "typed as written: nothing is put in front")
-        assertEquals(SayProblem.TooLong, Sayable.problem("x".repeat(8001)))
-        assertNull(Sayable.problem("x".repeat(7984)))
-        assertEquals(SayProblem.TooLong, Sayable.problem(List(201) { "x" }.joinToString("\n")))
+        assertNull(Sayable.problem("x".repeat(10_000)), "typed as written: nothing is put in front")
+        assertEquals(SayProblem.TooLong, Sayable.problem("x".repeat(10_001)))
+        assertNull(Sayable.problem(List(400) { "x" }.joinToString("\n")))
+        assertEquals(SayProblem.TooManyLines, Sayable.problem(List(401) { "x" }.joinToString("\n")))
+    }
+
+    @Test
+    fun aLongPasteGoesAsAFileAndNothingElseDoes() {
+        val near = "x".repeat(9_990)
+        val paste = "y".repeat(30)
+        assertEquals(paste, Sayable.spill(near, near + paste))
+        assertEquals(paste, Sayable.spill(near, near.take(5) + paste + near.drop(5)), "in the middle")
+        assertEquals(paste, Sayable.spill(near + "abc", near + paste), "over what was selected")
+        assertEquals("z".repeat(20_000), Sayable.spill("", "z".repeat(20_000)), "a long paste into an empty box")
+        assertNull(Sayable.spill("short", "short" + paste), "under the limit it's typed")
+        assertNull(Sayable.spill(near, near + "y".repeat(19)), "a short paste past the limit stays in the box")
+        assertNull(Sayable.spill(near + "y".repeat(20), near + "y".repeat(21)), "a character typed past it too")
+        assertNull(Sayable.spill(near + paste, near), "taking words out")
+        val lines = List(390) { "x" }.joinToString("\n")
+        val more = "\n" + List(20) { "line" }.joinToString("\n")
+        assertEquals(more, Sayable.spill(lines, lines + more), "past the lines")
+    }
+
+    @Test
+    fun theLengthShowsNearTheLimitAndPastIt() {
+        assertEquals("9,412", ai.fleetlayer.mobile.ui.grouped(9_412))
+        assertEquals("23,410", ai.fleetlayer.mobile.ui.grouped(23_410))
+        assertEquals("999", ai.fleetlayer.mobile.ui.grouped(999))
+        assertEquals("1,000,000", ai.fleetlayer.mobile.ui.grouped(1_000_000))
+        fun line(text: String, asFile: Boolean = true) = ai.fleetlayer.mobile.ui.lengthLine(text, Sayable.problem(text), asFile)
+        assertNull(line("x".repeat(8_999)))
+        assertEquals("9,000 / 10,000 characters", line("x".repeat(9_000)))
+        assertEquals("10,000 / 10,000 characters", line("x".repeat(10_000)))
+        assertEquals("Over the 10,000-character limit: shorten it, or send it as a file.", line("x".repeat(10_001)))
+        assertEquals("Over the 10,000-character limit: shorten it to send.", line("x".repeat(10_001), asFile = false))
+        assertEquals("Over the 400-line limit: shorten it, or send it as a file.", line(List(401) { "x" }.joinToString("\n")))
     }
 }
 

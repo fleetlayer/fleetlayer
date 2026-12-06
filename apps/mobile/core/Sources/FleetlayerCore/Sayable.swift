@@ -4,7 +4,7 @@ import Foundation
 /// say so before the message is queued.
 public enum SayProblem: Equatable, Sendable {
     case empty
-    /// More than 8000 bytes or 200 lines.
+    /// More than 10,000 characters (code points) or 400 lines.
     case tooLong
     /// A character that can't be typed: a control character, or one that reorders or hides text.
     case unsayableCharacter
@@ -13,8 +13,10 @@ public enum SayProblem: Equatable, Sendable {
 }
 
 public enum Sayable {
-    public static let maxBytes = 8000
-    public static let maxLines = 200
+    /// The most characters a person sends in one message (sc-10555); the control plane takes 12,000.
+    public static let maxChars = 10000
+    public static let maxBytes = 48000
+    public static let maxLines = 400
 
     /// The message as it will be typed (line ends made plain, a tab as four spaces, trailing spaces gone).
     public static func normal(_ text: String) -> String {
@@ -37,7 +39,7 @@ public enum Sayable {
         let text = normal(text)
         if text.isEmpty { return .empty }
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        if text.utf8.count > maxBytes || lines.count > maxLines { return .tooLong }
+        if text.unicodeScalars.count > maxChars || text.utf8.count > maxBytes || lines.count > maxLines { return .tooLong }
         for scalar in text.unicodeScalars where scalar != "\n" {
             let v = scalar.value
             if v < 0x20 || (0x7F...0x9F).contains(v) || (0x202A...0x202E).contains(v) || (0x2066...0x2069).contains(v)

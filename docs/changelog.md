@@ -50,6 +50,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The phone's chat takes 10,000 characters, and never cuts a message short** (sc-10555). From 9,000 the count shows
+  above the message box; past the limit it says so, and Send as a file moves the message into a .txt file. A paste
+  that would take it past the limit goes as `pasted-text-<date>-<time>.txt` instead of into the box.
 - **A page's chat takes messages twice as long** (Nathan, 7 Dec): up to 8,000 characters, and a quoted passage the same, up from 4,000.
 - **A question at the bottom of a chat folds away to answer later** (sc-10514). The chevron at the top of a question's
   card, or of a blocked session's prompt, folds it to one line saying what it asks; the chat and the message box carry

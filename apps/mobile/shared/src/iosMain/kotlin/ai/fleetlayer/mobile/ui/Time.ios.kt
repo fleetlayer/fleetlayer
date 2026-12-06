@@ -4,6 +4,7 @@ import kotlin.time.Instant
 import platform.Foundation.NSCalendar
 import platform.Foundation.NSDate
 import platform.Foundation.NSDateFormatter
+import platform.Foundation.NSLocale
 import platform.Foundation.NSRelativeDateTimeFormatter
 import platform.Foundation.NSDateFormatterMediumStyle
 import platform.Foundation.NSDateFormatterShortStyle
@@ -41,5 +42,13 @@ internal actual fun dateAndTime(date: Instant): String {
     format.dateStyle = NSDateFormatterMediumStyle
     format.timeStyle = NSDateFormatterShortStyle
     format.doesRelativeDateFormatting = false
+    return format.stringFromDate(date.date())
+}
+
+internal actual fun fileStamp(date: Instant): String {
+    val format = NSDateFormatter()
+    // The Gregorian calendar and Western digits whatever the phone's own, as a file's name should be.
+    format.locale = NSLocale(localeIdentifier = "en_US_POSIX")
+    format.dateFormat = "yyyyMMdd-HHmmss"
     return format.stringFromDate(date.date())
 }
