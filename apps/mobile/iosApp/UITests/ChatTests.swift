@@ -108,9 +108,7 @@ final class ChatTests: XCTestCase {
         let word = element(app, containing: "One thing to settle first")
         XCTAssertTrue(word.waitForExistence(timeout: 10))
         word.press(forDuration: 1.2)
-        let copy = app.menuItems["Copy"].firstMatch
-        XCTAssertTrue(copy.waitForExistence(timeout: 5), "Copy in the edit menu")
-        copy.tap()
+        choose(app, "Copy")
         sleep(1)
         print("PASTEBOARD \(pasteboard())")
         let at = spot(app)
@@ -154,29 +152,49 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(typed(app).contains("simple enough"), "the rich paste's words, not \"\(typed(app))\"")
     }
 
-    /// 6. One gesture, press, hold and drag, selects across a message, and the conversation stays where it is.
+    /// A choice in the app's own menu (a long press on a message: Copy, Select Text).
+    private func choose(_ app: XCUIApplication, _ title: String) {
+        let item = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "\(title) in the message's menu")
+        item.tap()
+    }
+
+    /// 6. Select Text opens the message in iOS's own text view, where one gesture, press, hold and drag, selects across
+    /// it and iOS's Copy copies just that (sc-10159).
     func test6PressHoldAndDragSelects() {
         UIPasteboard.general.string = ""
         let app = launch()
         let message = element(app, containing: "I've drafted it in")
         XCTAssertTrue(message.waitForExistence(timeout: 10))
-        let before = message.frame
+        message.press(forDuration: 1.2)
+        choose(app, "Select Text")
+        let view = app.textViews["Selectable message"]
+        XCTAssertTrue(view.waitForExistence(timeout: 5), "the message in a text view")
+        sleep(1)
+        shot("6-select-text")
         // From the first word to the end of its second line, in one touch.
-        let start = message.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.15))
-        let end = message.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
+        let origin = view.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+        let start = origin.withOffset(CGVector(dx: 24, dy: 24))
+        let end = origin.withOffset(CGVector(dx: view.frame.width * 0.9, dy: 46))
         start.press(forDuration: 1.0, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.5)
         sleep(1)
         shot("6-dragged")
-        let after = message.frame
-        print("FRAMES before=\(before) after=\(after)")
-        XCTAssertEqual(before.minY, after.minY, accuracy: 2, "the conversation didn't scroll")
         let copy = app.menuItems["Copy"].firstMatch
         XCTAssertTrue(copy.waitForExistence(timeout: 5), "Copy in the edit menu")
         copy.tap()
         sleep(1)
-        let copied = pasteboard()
-        print("PASTEBOARD \(copied)")
-        XCTAssertTrue(copied.contains("drafted") && copied.contains("fleet"), "the dragged-over words, not \(copied)")
+        // What was copied, pasted into the message box: on iOS 27 the test runner may not read another app's pasteboard.
+        choose(app, "Done")
+        sleep(1)
+        let at = spot(app)
+        at.tap()
+        sleep(1)
+        paste(app, at: at)
+        sleep(1)
+        shot("6-pasted")
+        let pasted = typed(app)
+        XCTAssertTrue(pasted.contains("drafted"), "the dragged-over words, not \"\(pasted)\"")
+        XCTAssertFalse(pasted.contains("settle"), "a part of the message, not all of it: \"\(pasted)\"")
     }
 
     // 7 to 10: the made-up fleet does something to the open session 8 seconds after launch (`-demoBlip`), for 8 seconds

@@ -272,7 +272,7 @@ private val prose = Type.body.leading(22f)
 private fun Bubble(text: String, from: String? = null, quiet: Boolean = false) {
     Column(Modifier.fillMaxWidth().padding(start = 44.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         if (from != null) Txt(from, Type.caption, colours.secondary)
-        SelectionContainer {
+        SelectableText(text) {
             Txt(
                 text,
                 prose,
@@ -300,7 +300,7 @@ private fun ItemView(item: TimelineItem, user: String?, session: Session, agent:
                     when (part) {
                         is MessagePart.Text -> {
                             val annotated = remember(part.text, accent) { Markdown.spans(part.text).annotated(accent) }
-                            SelectionContainer {
+                            SelectableText(annotated.text) {
                                 BasicText(annotated, Modifier.fillMaxWidth().noOrphan(annotated, prose), style = prose.copy(color = colours.label))
                             }
                         }

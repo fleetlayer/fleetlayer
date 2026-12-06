@@ -47,6 +47,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Select Text on the iPhone (sc-10159).** A long press on a message offers Copy (the whole message) and Select Text,
+  which opens it in iOS's own text view: press and drag to select, handles, scrolling at the edge, iOS's Copy, Look Up
+  and Translate. Android keeps selecting in place.
 - **Every Claude Code session starts with Fleetlayer's basics.** The `fleetlayer` skill gains `basics.md`, a short
   index of how to work on a fleet (ask the person so they see it, then keep going; message by address; never poll;
   resume by session ID; leases before heavy builds; secrets never in chat; checks on everything in the background;

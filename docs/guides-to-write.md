@@ -3609,8 +3609,11 @@ docs. Rough edges still open are stories on the Fleetlayer board.
 
 - **What it is:** on iOS, Compose Multiplatform draws the screen itself and rebuilds text input over it (the keyboard
   connection, the edit menu, selection, copy and paste). On iOS 27 pasting into the phone app's message box put
-  nothing in it, and copying a selection from a message put nothing on the pasteboard, while the same UI tests all
-  passed on iOS 26. Turning on Compose's experimental native text input didn't fix it.
+  nothing in it, while the same UI tests all passed on iOS 26. Turning on Compose's experimental native text input
+  didn't fix it. Selecting in a message also behaves unlike iOS (a press-and-drag scrolls the chat, no auto-scroll at
+  the edge, a tap clears the selection instead of offering Copy). A testing footgun on iOS 27: a UI test runner isn't
+  allowed to read the app's pasteboard ("Operation not authorized") and reads it as empty, so check a copy by pasting
+  it into a field in the app.
 - **How it was solved (sc-10158):** the message box became a `UITextView` inside a `UIKitView`, so iOS does the
   text editing itself; Android keeps Compose's field, which is Android's own. Footguns in the join: Compose has to set
   the height (the text view reports it), Compose's focus has to follow the text view or "tap outside to dismiss" stops

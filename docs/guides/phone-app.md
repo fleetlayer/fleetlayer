@@ -111,6 +111,13 @@ Compose's field, which is Android's own. What the join needs:
 - `accessibilityIdentifier` isn't on `UIView` in Kotlin/Native, and casting to the protocol that has it throws: set it
   with `setValue(_, forKey = "accessibilityIdentifier")`.
 
+**Selecting part of a message on iOS: Select Text** (sc-10159). Messages stay Compose text, which scrolls smoothly, but
+Compose's selection there isn't iOS's: a press-and-drag scrolled the chat, a handle at the edge didn't scroll on, a tap
+cleared the selection. A long press offers Copy and Select Text, which opens the message in a full-height sheet with a
+read-only `UITextView` (`SelectableText.ios.kt`), the ChatGPT and Claude apps' pattern. Android keeps Compose's
+selection in place. In UI tests on iOS 27, check what was copied by pasting it into the message box: the test runner
+may not read the app's pasteboard and sees it empty.
+
 SwiftUI gestures placed outside the representable never fired. `apps/mobile/ios/Fleetlayer/MessageField.swift`.
 
 **A chat that never blanks.** The plane's list of sessions leaves a live one out for a moment while its node

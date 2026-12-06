@@ -113,7 +113,7 @@ internal actual fun MessageField(text: String, change: (String) -> Unit, modifie
 /** The colours the box takes from the app's, which change with dark mode. */
 private data class Look(val field: Color, val label: Color, val hint: Color, val accent: Color)
 
-private fun Color.ui(): UIColor = UIColor.colorWithRed(red.toDouble(), green.toDouble(), blue.toDouble(), alpha.toDouble())
+internal fun Color.ui(): UIColor = UIColor.colorWithRed(red.toDouble(), green.toDouble(), blue.toDouble(), alpha.toDouble())
 
 /** What the text view tells: each change of its words, and when editing starts and ends. */
 @OptIn(ExperimentalForeignApi::class)
