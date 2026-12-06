@@ -34,6 +34,9 @@ case $version in
   main-*)
     echo "$version" | grep -Eqx 'main-[0-9a-f]{12}' || { echo "fleetlayer: not a main build's tag: $version" >&2; exit 1; }
     main=yes
+    # Main builds are newer than any tarball anyone checked by hand: never install one on its checksum alone.
+    command -v cosign >/dev/null 2>&1 ||
+      { echo "fleetlayer: installing a main build needs cosign on PATH, to check its signature (https://docs.sigstore.dev/cosign/system_config/installation/)" >&2; exit 1; }
     curl -fsSL -o "$tmp/build.json" "$base/build.json"
     expected=$(awk '$2 == "build.json" { print $1 }' "$tmp/SHA256SUMS")
     if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$tmp/build.json" | cut -d' ' -f1)

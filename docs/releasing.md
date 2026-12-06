@@ -119,9 +119,9 @@ Nodes follow it with `update: {channel: main}` ([node services](guides/node-serv
 signature: the highest build at least `min_age_minutes` old (30), never past their control plane's commit (the plane
 names it when a node links, and GitHub's compare says which builds come before it), skipping a build whose height
 isn't GitHub's count of commits from the node's own build to it, on trial until they link again,
-rolled back if they don't. A control plane follows main by whatever deploys it, taking the same builds. To install a
-main build in the first place, `FLEETLAYER_VERSION=main-<sha12>` with the installer: with cosign installed it checks
-the main build workflow's signature, and it keeps the build's `build.json` so the node knows where on main it is.
+rolled back if they don't (except over a change in the control plane's migrations on a machine that runs one: an older control plane can't open a database migrated past it, so that build stays, held). A control plane follows main by whatever deploys it, taking the same builds. To install a
+main build in the first place, `FLEETLAYER_VERSION=main-<sha12>` with the installer: it needs cosign and checks the
+main build workflow's signature, and it keeps the build's `build.json` so the node knows where on main it is.
 
 The signing certificate and the tarballs' provenance name the commit main was at when the build started, which can be
 later than the commit built (`workflow_run` runs on main's head): `build.json`'s `commit` is the one built, and the

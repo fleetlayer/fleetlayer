@@ -121,22 +121,49 @@ pub fn problem(lib: &Path, now: i64) -> Option<String> {
         format!("the update to {} was rolled back ({}), and {again}", h.tag, h.why)
     } else {
         format!(
-            "the update to {} failed its health check ({}), and there was no earlier build kept to go back to: rerun \
-             the installer to repair it",
+            "the update to {} failed its health check ({}), and wasn't rolled back: rerun the installer to repair it, or \
+             install a newer build",
             h.tag, h.why
         )
     })
 }
 
+/// A kept build's newest control plane migration, from its `build.json` (a release has none).
+fn migrations(lib: &Path, tag: &str) -> Option<u64> {
+    let b = std::fs::read(lib.join("versions").join(tag).join("build.json")).ok()?;
+    serde_json::from_slice::<crate::update::Build>(&b).ok()?.migrations
+}
+
+/// Whether going back from `t` could put an older control plane on a database the newer one has migrated (sc-10229):
+/// on a machine that runs a control plane (it has `control.yaml`), unless both builds name the same newest migration.
+/// An older control plane refuses to start on a database migrated past it.
+fn crosses_a_migration(lib: &Path, t: &Trial) -> bool {
+    // lib is <home>/.local/lib/fleetlayer.
+    let runs_control =
+        lib.ancestors().nth(3).is_some_and(|home| home.join(".config/fleetlayer/control.yaml").exists());
+    runs_control
+        && !matches!((migrations(lib, &t.tag), migrations(lib, &t.previous)), (Some(a), Some(b)) if a == b)
+}
+
 /// Go back to the build `t` replaced, and hold `t`'s.
 fn roll_back(lib: &Path, bin: &Path, t: &Trial, why: &str) -> anyhow::Result<()> {
     let previous = lib.join("versions").join(&t.previous);
-    let done = if previous.is_dir() {
+    let done = if crosses_a_migration(lib, t) {
+        Err(anyhow::anyhow!(
+            "it may have migrated this machine's control plane database past what {} can open, so it stays: \
+             install a newer build or repair this one",
+            t.previous
+        ))
+    } else if previous.is_dir() {
         crate::update::activate(lib, &previous, &t.previous, bin)
     } else {
         Err(anyhow::anyhow!("{} isn't kept under versions/, so there's nothing to go back to", t.previous))
     };
-    hold(lib, &t.tag, why, done.is_ok());
+    let why = match &done {
+        Err(e) => format!("{why}; {e}"),
+        Ok(()) => why.to_string(),
+    };
+    hold(lib, &t.tag, &why, done.is_ok());
     if done.is_ok() {
         let _ = std::fs::remove_dir_all(lib.join("versions").join(&t.tag));
     }
@@ -256,6 +283,38 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_with_a_control_plane_never_rolls_back_across_a_migration() {
+        let home = tempfile::tempdir().unwrap();
+        let (lib, bin) = (home.path().join(".local/lib/fleetlayer"), home.path().join("bin"));
+        std::fs::create_dir_all(home.path().join(".config/fleetlayer")).unwrap();
+        std::fs::write(home.path().join(".config/fleetlayer/control.yaml"), "db: x\n").unwrap();
+        let build = |dir: &Path, tag: &str, m: u64| {
+            let b = serde_json::json!({"tag": tag, "commit": "a".repeat(40), "version": "0.4.29-1-gaaa", "height": m, "migrations": m});
+            std::fs::write(dir.join("build.json"), b.to_string()).unwrap();
+        };
+        let old = release(&lib, "main-aaaaaaaaaaaa");
+        build(&old, "main-aaaaaaaaaaaa", 40);
+        crate::update::activate(&lib, &old, "main-aaaaaaaaaaaa", &bin).unwrap();
+        let new = release(&lib, "main-bbbbbbbbbbbb");
+        build(&new, "main-bbbbbbbbbbbb", 41);
+        crate::update::activate(&lib, &new, "main-bbbbbbbbbbbb", &bin).unwrap();
+        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa").unwrap();
+        for _ in 0..=MAX_STARTS {
+            assert!(!at_start(&lib, &bin));
+        }
+        assert_eq!(std::fs::read_to_string(lib.join("VERSION")).unwrap().trim(), "main-bbbbbbbbbbbb", "it stays");
+        assert!(is_held(&lib, "main-bbbbbbbbbbbb") && read(&lib).is_none());
+        // The same newest migration on both: back it goes.
+        build(&lib.join("versions/main-bbbbbbbbbbbb"), "main-bbbbbbbbbbbb", 40);
+        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa").unwrap();
+        for _ in 0..MAX_STARTS {
+            assert!(!at_start(&lib, &bin));
+        }
+        assert!(at_start(&lib, &bin));
+        assert_eq!(std::fs::read_to_string(lib.join("VERSION")).unwrap().trim(), "main-aaaaaaaaaaaa");
+    }
+
+    #[test]
     fn with_nothing_kept_to_go_back_to_the_trial_ends_and_the_build_is_held() {
         let home = tempfile::tempdir().unwrap();
         let lib = home.path().join("lib");
@@ -266,7 +325,7 @@ mod tests {
         assert!(roll_back(&lib, &home.path().join("bin"), &t, "x").is_err());
         assert!(is_held(&lib, "main-bbbbbbbbbbbb") && read(&lib).is_none());
         let p = problem(&lib, jiff::Timestamp::now().as_second()).unwrap();
-        assert!(p.contains("no earlier build"), "{p}");
+        assert!(p.contains("nothing to go back to") && p.contains("wasn't rolled back"), "{p}");
     }
 
     #[test]

@@ -106,7 +106,9 @@ Most releases need only the installer or a node's own update. These need more, o
   ([Following main](releasing.md#following-main)). The installer takes a main build too
   (`FLEETLAYER_VERSION=main-<sha12>`), checking its signature with cosign. Signatures are minted only by the job that signs, never one that runs
   build code; nodes, the installer and `scripts/release/verify` pin the signing run's repository, trigger and ref as
-  well as the workflow, and a node skips a main build whose height isn't GitHub's count of commits to it.
+  well as the workflow, and a node skips a main build whose height isn't GitHub's count of commits to it. The installer won't
+  install a main build without cosign, and a machine that runs a control plane never rolls back across a change in the
+  control plane's migrations (the failed build stays, held, and the heartbeat says so).
 - **A message of several paragraphs from the phone is sent again, instead of stopping half-typed in the input box.**
   Claude Code, when busy, shows a long typed line as a pasted block (`[Pasted text #4]`), and Fleetlayer waited for
   the line itself before pasting the rest, so a message with a long first paragraph stopped with only that paragraph
