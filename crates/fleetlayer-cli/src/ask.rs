@@ -82,6 +82,9 @@ pub(crate) async fn own_tools(socket: &Path) -> anyhow::Result<((String, String)
     let (peer, _task) = fleetlayer_plugin::connect(r, w, std::sync::Arc::new(crate::NoRequests));
     let v: Value = crate::ask(&peer, "node/me", &json!({"caller": crate::caller()})).await?;
     let node = v["node"].as_str().unwrap_or_default().to_string();
+    // A session the node doesn't know (a `claude` it didn't start) can't ask through its questions plugin, which takes
+    // questions only from the node's own sessions.
+    anyhow::ensure!(v["caller"] != "-", "{node} doesn't know this session, so its questions plugin can't ask for it");
     let tools: Vec<&str> = v["me"]["tools"].as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).collect();
     anyhow::ensure!(
         tools.contains(&format!("questions@{node}").as_str()),

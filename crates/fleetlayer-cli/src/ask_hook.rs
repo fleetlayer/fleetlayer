@@ -22,7 +22,9 @@ pub async fn run(socket: &Path) -> anyhow::Result<()> {
         let _ = crate::HOOK_SESSION.set(id.to_string());
     }
     // No questions plugin for this session (or no node): the question goes ahead.
-    let Ok((_, presence)) = crate::ask::own_tools(socket).await else { return Ok(()) };
+    // Within a few seconds (Claude Code waits for the hook, up to its 15-second timeout), or the question goes ahead.
+    let own = tokio::time::timeout(std::time::Duration::from_secs(4), crate::ask::own_tools(socket)).await;
+    let Ok(Ok((_, presence))) = own else { return Ok(()) };
     let away = match presence {
         Some(p) => away_line(socket, &p).await,
         None => None,
@@ -40,7 +42,7 @@ pub async fn run(socket: &Path) -> anyhow::Result<()> {
 /// The person's presence line when they're away or asleep (one person on the presence authority), else None.
 async fn away_line(socket: &Path, tool: &(String, String)) -> Option<String> {
     let call = crate::lease::call_tool(socket, tool, "fleetlayer ask hook", "get", json!({}));
-    let v = tokio::time::timeout(std::time::Duration::from_secs(5), call).await.ok()?.ok()?;
+    let v = tokio::time::timeout(std::time::Duration::from_secs(3), call).await.ok()?.ok()?;
     match v["people"].as_array()?.as_slice() {
         [p] if matches!(p["state"].as_str(), Some("away" | "asleep")) => p["line"].as_str().map(str::to_string),
         _ => None,
@@ -60,8 +62,10 @@ pub fn form_of(input: &Value) -> Value {
                 .flatten()
                 .map(|o| {
                     let mut opt = json!({"label": o["label"]});
-                    if let Some(d) = o["description"].as_str().filter(|d| !d.is_empty()) {
-                        opt["description"] = json!(d);
+                    for k in ["description", "preview"] {
+                        if let Some(d) = o[k].as_str().filter(|d| !d.is_empty()) {
+                            opt[k] = json!(d);
+                        }
                     }
                     opt
                 })

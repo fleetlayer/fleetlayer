@@ -8,6 +8,9 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+/// How every managed hook's mark starts: the prompt hooks (`hooks.rs`) leave a command with it alone.
+pub const MARK_PREFIX: &str = "# fleetlayer-claude-code ";
+
 /// One hook the plugin manages.
 pub struct Managed {
     /// What it's called in the log: "the {name} hook".
@@ -33,8 +36,10 @@ impl Managed {
         json!({"type": "command", "command": self.command, "timeout": self.timeout})
     }
 
+    /// Whether a hook of this one's may stay in `entry`: one with a matcher only in an entry with that matcher; one
+    /// without (the basics hook) in any, wherever the person moved it.
     fn entry_matches(&self, entry: &Value) -> bool {
-        entry.get("matcher").and_then(Value::as_str) == self.matcher
+        self.matcher.is_none() || entry.get("matcher").and_then(Value::as_str) == self.matcher
     }
 }
 

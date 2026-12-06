@@ -302,8 +302,10 @@ fn set_own_hooks(home: &Path, settings: &Path, (basics, ask): (bool, bool)) {
     let exe = std::env::current_exe().and_then(std::fs::canonicalize);
     let mut own = vec![(basics::hook(), basics, "claude-basics-hook")];
     match &exe {
-        Ok(exe) => own.push((ask_hook::hook(exe, home), ask, "claude-ask-hook")),
-        Err(e) => tracing::warn!("the AskUserQuestion hook: can't find this plugin's own path: {e}"),
+        Ok(exe) => own.push((ask_hook::hook(exe, home), ask, "claude-askuserquestion-hook")),
+        Err(e) if ask => tracing::warn!("the AskUserQuestion hook: can't find this plugin's own path: {e}"),
+        // Taking it out goes by its mark alone, so any path does.
+        Err(_) => own.push((ask_hook::hook(Path::new("fleetlayer-claude-code"), home), false, "claude-askuserquestion-hook")),
     }
     for (hook, want, mark) in own {
         match managed::at_start(&hook, settings, want, &home.join(".local/state/fleetlayer").join(mark)) {

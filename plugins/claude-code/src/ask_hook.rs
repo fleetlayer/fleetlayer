@@ -70,4 +70,21 @@ mod tests {
         assert!(v["hooks"].get("PreToolUse").is_none());
         assert_eq!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"], crate::basics::COMMAND);
     }
+
+    /// The prompt hooks' install and uninstall (which run after it at every start) leave it, and theirs, alone.
+    #[test]
+    fn the_prompt_hooks_leave_the_ask_hook_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let (p, mark) = (d.path().join("settings.json"), d.path().join("state/ask-hook"));
+        let (exe, home) = (Path::new("/home/a/.local/bin/fleetlayer-claude-code"), Path::new("/home/a"));
+        let cmd = crate::hooks::command(exe, home);
+        crate::hooks::install(&p, &cmd).unwrap();
+        crate::managed::at_start(&hook(exe, home), &p, true, &mark).unwrap();
+        crate::hooks::install(&p, &cmd).unwrap();
+        let has = || crate::managed::present(&hook(exe, home), &p).unwrap();
+        assert!(has(), "install leaves it");
+        crate::hooks::uninstall(&p).unwrap();
+        assert!(has(), "uninstall leaves it");
+        assert_eq!(crate::managed::at_start(&hook(exe, home), &p, true, &mark).unwrap(), "", "not seen as taken out");
+    }
 }

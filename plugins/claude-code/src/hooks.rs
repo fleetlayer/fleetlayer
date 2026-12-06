@@ -95,9 +95,15 @@ pub fn uninstall(settings: &Path) -> Result<bool, String> {
     edit(settings, None)
 }
 
+/// Whether an entry holds one of the prompt hooks. Not the plugin's own marked hooks (`managed.rs`: the basics and
+/// `AskUserQuestion` hooks, whose commands end with `# fleetlayer-claude-code <name>`), which it must never take out.
 fn ours(entry: &Value) -> bool {
     entry["hooks"].as_array().is_some_and(|hs| {
-        hs.iter().any(|h| h["command"].as_str().is_some_and(|c| c.contains(MARK) && c.contains(" hook")))
+        hs.iter().any(|h| {
+            h["command"].as_str().is_some_and(|c| {
+                c.contains(MARK) && c.contains(" hook") && !c.contains(crate::managed::MARK_PREFIX)
+            })
+        })
     })
 }
 
