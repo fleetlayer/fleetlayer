@@ -28,7 +28,7 @@ class SealedDirectory(
      * The newest entry opened for each node and session (its `seq` and names): an older one served again shows the
      * newer names instead, so the control plane can't roll a session's names back. Kept for the app's run.
      */
-    private val newest: MutableMap<String, Pair<Long, SessionNames>> = mutableMapOf(),
+    private val newest: MutableMap<String, Opened> = mutableMapOf(),
     /** The nodes that sent a sealed entry this run: their sessions show no name in the clear from then on. */
     private val sealing: MutableSet<String> = mutableSetOf(),
 ) {
@@ -50,13 +50,18 @@ class SealedDirectory(
 
     /** The names in a session's entry, or the newer ones already opened; null when it doesn't open here. */
     fun names(node: String, sessionId: String, raw: JsonElement): SessionNames? {
-        val (seq, names) = runCatching { body(node, sessionId, raw) }.getOrNull() ?: return null
         val key = "$node $sessionId"
         val held = newest[key]
-        if (held != null && held.first > seq) return held.second
-        newest[key] = seq to names
+        // A node seals again only when the names change: the entry it sent last time isn't opened again.
+        if (held != null && held.entry == raw) return held.names
+        val (seq, names) = runCatching { body(node, sessionId, raw) }.getOrNull() ?: return null
+        if (held != null && held.seq > seq) return held.names
+        newest[key] = Opened(raw, seq, names)
         return names
     }
+
+    /** The newest entry opened for a session, as it came. */
+    class Opened(val entry: JsonElement, val seq: Long, val names: SessionNames)
 
     private fun body(node: String, sessionId: String, raw: JsonElement): Pair<Long, SessionNames>? {
         if (raw.toString().length > MAX_SEALED) return null

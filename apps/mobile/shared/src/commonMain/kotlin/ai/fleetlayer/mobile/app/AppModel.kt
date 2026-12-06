@@ -2,7 +2,6 @@ package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.SealedDirectory
 import ai.fleetlayer.mobile.core.SealedTranscripts
-import ai.fleetlayer.mobile.core.SessionNames
 import ai.fleetlayer.mobile.core.APIError
 import ai.fleetlayer.mobile.core.AccountUsage
 import ai.fleetlayer.mobile.core.Backoff
@@ -658,7 +657,7 @@ class AppModel(
     private var senderKeys: IssuerSenderKeys? = null
 
     /** The newest sealed names opened for each fleet's sessions, and the nodes that seal them. */
-    private val newestNames = mutableMapOf<String, MutableMap<String, Pair<Long, SessionNames>>>()
+    private val newestNames = mutableMapOf<String, MutableMap<String, SealedDirectory.Opened>>()
     private val sealingNames = mutableMapOf<String, MutableSet<String>>()
 
     /** When each node's key was last asked for and not had: asked again only after a minute. */

@@ -108,6 +108,15 @@ class SealedDirectoryTests {
     }
 
     @Test
+    fun theSameEntryIsOpenedOnce() {
+        var opens = 0
+        val o = SealedDirectory({ me }, { opens++; it }, { crypto.ed25519Public(home) }, crypto)
+        val entry = seal("home s1", names())
+        repeat(3) { assertEquals("review", o.open(listOf(session(entry = entry))).single().tab) }
+        assertEquals(1, opens)
+    }
+
+    @Test
     fun aNodeWhoseKeyIsntKnownYetIsAskedFor() {
         val o = opener(keys = emptyMap())
         val s = o.open(listOf(session(entry = seal("home s1", names())))).single()
