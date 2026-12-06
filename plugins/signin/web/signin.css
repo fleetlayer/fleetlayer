@@ -115,3 +115,5 @@ details > .section + .section { margin-top: var(--space-lg); }
   border-radius: var(--radius-md); background: var(--color-surface-2); }
 .login-card .next p { margin: 0; color: var(--color-ink-2); }
 .login-card .next .address { font-family: var(--font-mono, "JetBrains Mono"); word-break: break-all; color: var(--color-ink); }
+.login-card .next .btn { margin-top: var(--space-sm); }
+.login-card .next svg.qr { display: block; width: 160px; height: 160px; margin: var(--space-xs) auto 0; border-radius: var(--radius-md); }

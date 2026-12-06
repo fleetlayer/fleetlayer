@@ -2688,6 +2688,7 @@ dependencies = [
  "jiff 1.0.3",
  "openssl",
  "psl",
+ "qrcode",
  "rand 0.10.4",
  "reqwest",
  "rsa",

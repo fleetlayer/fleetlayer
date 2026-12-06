@@ -52,7 +52,7 @@ fleetlayer-control --tenant home invite add --handle alex --role member --team f
 ```
 
 They open the link on their phone, type their name and make a passkey. The page then tells them to install the
-Fleetlayer app, type your control plane's address, and sign in with the same passkey.
+Fleetlayer app and open it on your fleet (a button, a QR code, or the address to type), and sign in with the same passkey.
 
 **Their machines become theirs when they join:** each `--node` the invite names. Until then, every machine you
 enrolled is yours, theirs included. A machine you enrol later is given to them with

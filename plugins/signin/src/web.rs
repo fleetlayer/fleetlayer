@@ -1708,17 +1708,39 @@ fn phone_app_next(s: &Settings) -> String {
     if !s.clients.iter().any(|c| c.device) {
         return String::new();
     }
-    let address = match &s.fleet {
-        Some(f) => format!(
-            "type <b class=\"address\">{}</b> when it asks for your fleet",
-            esc(f.trim_start_matches("https://"))
-        ),
-        None => "type your fleet's address when it asks (whoever invited you has it)".to_string(),
+    let Some(f) = &s.fleet else {
+        return format!(
+            "<div class=\"next\"><p><b>Next: the Fleetlayer app.</b> Install it on your phone \
+             (<a href=\"{APP_STORE}\">App Store</a>), type your fleet's address when it asks (whoever invited you \
+             has it), and sign in with the passkey you just made.</p></div>"
+        );
     };
+    // The app (0.2.1 on) opens on this fleet from the link, filled in, and waits for Continue (sc-10137). Without the
+    // app, or with an older one, the link does nothing, so the address to type stays beside it.
+    let link = format!("ai.fleetlayer.mobile:/connect?fleet={}", form_urlencoded::byte_serialize(f.as_bytes()).collect::<String>());
     format!(
         "<div class=\"next\"><p><b>Next: the Fleetlayer app.</b> Install it on your phone \
-         (<a href=\"{APP_STORE}\">App Store</a>), {address}, and sign in with the passkey you just made.</p></div>"
+         (<a href=\"{APP_STORE}\">App Store</a>), type <b class=\"address\">{}</b> when it asks for your fleet, and \
+         sign in with the passkey you just made.</p>\
+         <a class=\"btn btn-block\" href=\"{}\">Open in the Fleetlayer app</a>\
+         <p class=\"hint\">On a computer? Scan this with your phone's camera:</p>{}</div>",
+        esc(f.trim_start_matches("https://")),
+        esc(&link),
+        qr_svg(&link)
     )
+}
+
+/// `text` as a QR code, an inline SVG (the pages' policy loads no images).
+fn qr_svg(text: &str) -> String {
+    let Ok(qr) = qrcode::QrCode::new(text.as_bytes()) else { return String::new() };
+    let svg = qr
+        .render::<qrcode::render::svg::Color<'_>>()
+        .min_dimensions(160, 160)
+        .dark_color(qrcode::render::svg::Color("#000000"))
+        .light_color(qrcode::render::svg::Color("#ffffff"))
+        .build();
+    let svg = svg.find("<svg").map_or(svg.as_str(), |at| &svg[at..]);
+    svg.replacen("<svg", r#"<svg class="qr" role="img" aria-label="The link to open the app, as a QR code""#, 1)
 }
 
 pub(crate) fn esc(s: &str) -> String {

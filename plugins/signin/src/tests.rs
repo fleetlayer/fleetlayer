@@ -302,7 +302,7 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                 let ok = (b["tenant"] == "t_acme" || b["tenant"] == "t_home")
                     && (b["who"] == "p_a" || b["who"] == "p_two")
                     && b["can"] == "sign_in"
-                    && (b["to"] == "service:hub" || b["to"] == "service:phone");
+                    && (b["to"] == "service:hub" || b["to"] == "service:phone" || b["to"] == "service:tablet");
                 Json(json!({"allowed": ok, "rules": if ok { vec!["allow[0]"] } else { vec![] },
                 "reason": if ok { "allow[0]".to_string() } else {
                     format!("person:a may not sign_in {} (access control: no rule allows it). If this stops you \
@@ -396,6 +396,7 @@ fn app_with(dir: &std::path::Path, control: &str, backchannel: Option<String>) -
             client("vault"),
             device("phone", Some("Fleetlayer <app>")),
             device("tablet", None),
+            device("kiosk", None),
         ],
     };
     Arc::new(web::App::new(settings, store, keys, crate::control::Control::new(control, "fls_test")).unwrap())
@@ -935,13 +936,13 @@ async fn an_app_the_policy_refuses_says_so_before_asking_for_a_passkey() {
     let cookie = register(&a, &mut key).await;
     let (_, challenge) = pkce();
     let uri = authorize_uri("hub", &challenge)
-        .replace("client_id=hub", "client_id=tablet")
+        .replace("client_id=hub", "client_id=kiosk")
         .replace("https%3A%2F%2Fhub.example.com%2Fcb", "ai.fleetlayer.app%3A%2Fsignin");
     // Signed in (just after an invite): the policy doesn't let them use this app, so no passkey is asked for.
     let r = call(&a, "GET", &uri, Some(&cookie), None, "").await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
     assert!(r.text.contains("No access") && !r.text.contains("Add this device?"), "{}", r.text);
-    assert!(r.text.contains("<b>tablet</b> in Acme"), "{}", r.text);
+    assert!(r.text.contains("<b>kiosk</b> in Acme"), "{}", r.text);
     assert!(!r.text.contains("report it to your person"), "{}", r.text);
     // Signed out, there's nobody to check yet: the passkey signs them in, and the check comes after.
     let r = call(&a, "GET", &uri, None, None, "").await;
@@ -960,6 +961,9 @@ async fn someone_who_has_just_joined_is_told_to_get_the_phone_app() {
     assert!(r.text.contains("Next: the Fleetlayer app."), "{}", r.text);
     assert!(r.text.contains("<b class=\"address\">control.example.com</b>"), "the address to type: {}", r.text);
     assert!(r.text.contains("https://apps.apple.com/app/fleetlayer/"), "{}", r.text);
+    let link = "ai.fleetlayer.mobile:/connect?fleet=https%3A%2F%2Fcontrol.example.com";
+    assert!(r.text.contains(&format!("href=\"{link}\"")), "opens the app on this fleet: {}", r.text);
+    assert!(r.text.contains("<svg class=\"qr\""), "and a QR code of it: {}", r.text);
 }
 
 #[tokio::test]
@@ -971,7 +975,7 @@ async fn an_invite_names_the_place_only_when_someone_named_it() {
     let named = call(&a, "GET", "/invite?code=good-invite", None, None, "").await;
     assert!(named.text.contains("Join Acme"), "{}", named.text);
     let plain = call(&a, "GET", "/invite?code=plain-invite", None, None, "").await;
-    assert!(plain.text.contains("You're invited") && !plain.text.contains("Join Default"), "{}", plain.text);
+    assert!(plain.text.contains("You&#39;re invited") && !plain.text.contains("Join Default"), "{}", plain.text);
     assert!(!plain.text.contains("masha"), "the handle is the admins' word, not hers: {}", plain.text);
 }
 
