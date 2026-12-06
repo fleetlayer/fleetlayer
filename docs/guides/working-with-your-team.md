@@ -93,9 +93,9 @@ fleetlayer session share review --with team:qa --for 7d --why "the QA team watch
 - **Chat**: they can also say things in it and answer its prompts. **Answering a permission prompt approves what your
   agent asked to do**, so give chat to someone you'd trust with that. Only you can give it, from the dashboard or the
   Fleetlayer app, and it asks for your passkey first (once in ten minutes, like changing people, and in the same
-  browser or device; a passkey an invite added counts only once the operator has approved it on the sign-in
-  machine): an agent asked to (`fleetlayer session share --chat`) is refused. What they say starts with a line
-  naming them, and every answer is in the audit log with the share that allowed it.
+  browser or device; a passkey that's held, one a recovery invite added, counts only once the operator has approved
+  it on the sign-in machine): an agent asked to (`fleetlayer session share --chat`) is refused. What they say starts
+  with a line naming them, and every answer is in the audit log with the share that allowed it.
 - **A team** (`--with team:<name>`) means its members as they change: someone who joins later sees it, someone who
   leaves doesn't.
 - **Their agents** (`--agents`, read only): their own agents may read it too, to catch up on your work. A chat share

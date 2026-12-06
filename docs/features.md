@@ -55,6 +55,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [What needs you first on the dashboard's overview, rented machines marked with a pill, and Approvals and Sync pages: each folder kept the same on other machines and where every version got to](dashboard.md#the-pages)
 - [An Architecture page: the fleet as an architecture diagram (machines, nodes, the webhooks it receives with a lock on each signed one, the services it calls) in seven layouts (among them a matrix of who may use what, where every secret is kept and which nodes it reaches, and each machine's networks with the ports it opens on each), light or dark, exported as SVG or PNG for a report](dashboard.md#the-pages)
 - [Fleetlayer's iPhone app, free on the App Store](https://fleetlayer.ai/phone/): every agent on every machine with what it's doing, its conversation as a chat, messages with pictures and files (or shared from any app), new sessions on the machine you choose and every question waiting for you in one list (an answer written with no signal goes once there is one)
+- [Your family on your fleet: their own private agents, a project you build together, and the app on their phone](guides/family.md)
 - [Every machine on your phone, through one herdr relay](guides/phone.md)
 
 ## Accounts and shared tools
