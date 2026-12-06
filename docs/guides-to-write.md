@@ -3848,3 +3848,17 @@ docs. Rough edges still open are stories on the Fleetlayer board.
 - **What it is:** an approval with a long `for:` (leases suggest `for: 365d`) can't be revoked early: there's no revoke
   command or API yet (sc-10504). Until there is, a `deny:` rule matching the payload refuses it from the next lease on.
 - **Where it lives now:** `docs/plugins/leases.md` (Approval). The guide: approvals that last, and how to end one.
+
+## Before sealing session names on a running fleet
+
+- **What it is:** with `sealed_names` on, a node can send by name only to nodes whose sealing keys it anchored at the
+  sign-in service, and a node anchors another only when it seals secrets to it (a sync bundle, `fleetlayer secrets
+  put`). On a fleet where most pairs of machines never exchanged secrets, turning it on quietly breaks sends between
+  them: each is refused as "keys aren't anchored". Subscriptions and fallbacks an admin named by tab keep delivering,
+  but leave that tab readable on the control plane. Found while getting a home plane ready to switch (sc-10511).
+  Anchoring every listed node by itself is planned (sc-9685).
+- **How it was solved:** `fleetlayer identity status` lists each other node as anchored, pinned, never sealed to,
+  without keys or refused; `fleetlayer identity status --fleet` shows every node's from its `node.status` reading; the
+  control plane logs the gaps at start with `sealed_names` on.
+- **Where it lives now:** `docs/envelopes.md` (Sealed session names), `docs/events.md` (Events nobody hears). The
+  guide: a checklist for switching on sealed names (every pair anchored, fallbacks named by session ID).

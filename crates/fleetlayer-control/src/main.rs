@@ -1207,6 +1207,7 @@ async fn main() -> anyhow::Result<()> {
                             .await
                             .map_err(|e| anyhow::anyhow!("tenant {}: {e}", t.id))?;
                     }
+                    readings::warn_anchoring_gaps(&app.db, &t.id).await?;
                 }
             }
             serve(app, listen, hooks_listen, moved_to).await

@@ -85,8 +85,8 @@ pub(crate) fn issuer(node: &Node) -> Result<String, String> {
     Ok(i)
 }
 
-/// `node/identity_status`: the key's fingerprint, to compare with the sign-in service's confirmation page, and the
-/// node's owner as the sign-in service has it (once its key is confirmed there).
+/// `node/identity_status`: the key's fingerprint, to compare with the sign-in service's confirmation page, the node's
+/// owner as the sign-in service has it (once its key is confirmed there), and which other nodes' keys it anchored.
 pub async fn status(node: &Node) -> Result<Value, String> {
     let key = wl::NodeKey::load_or_create(&key_path(node))?;
     let mut v = json!({"node": node.name, "fingerprint": key.fingerprint(),
@@ -97,6 +97,8 @@ pub async fn status(node: &Node) -> Result<Value, String> {
             Err(e) => v["ownerError"] = json!(e),
         }
     }
+    // Which other nodes' sealing keys it anchored: while names are sealed, the only nodes it can name sessions on.
+    v["anchoring"] = crate::anchoring::detail(node).await;
     Ok(v)
 }
 

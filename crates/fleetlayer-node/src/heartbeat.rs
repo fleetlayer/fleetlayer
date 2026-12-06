@@ -128,6 +128,8 @@ pub async fn status_reading(node: &Node, has_control: bool) -> serde_json::Value
             "placement": crate::placement::detect(&node.placement).await,
             "plugins": plugins,
             "transcriptIndex": node.transcript_index.detail(),
+            // Which other nodes' sealing keys it anchored, for `fleetlayer identity status --fleet` (sc-10511).
+            "anchoring": crate::anchoring::summary(node).await,
             // The projects its sessions are grouped under, in order, so lists show their headings in that order.
             "projects": projects,
         },

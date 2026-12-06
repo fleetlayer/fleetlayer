@@ -35,7 +35,7 @@ scripts. They may be deferred: look one up by name before its first use.
 - **A session** is one agent in one tab of a session manager (a herdr tab, a session in Rex, or a tmux pane). Its address is
   `<tab>@<node>`: `planning@laptop`. The tab name survives restarts; the harness's own session ID doesn't. When a tab
   name is unique in the fleet, the `@<node>` can be left out, except on a fleet whose session names are sealed (the control plane's `sealed_names`, or `names: {sealed:
-  true}` in your node's node.yaml): there a bare name reaches only sessions on your own node, and a refusal saying "name its node too" means add `@<node>`.
+  true}` in your node's node.yaml): there a bare name reaches only sessions on your own node, and a refusal saying "name its node too" means add `@<node>`. A refusal saying a node's "keys aren't anchored" means your node can't name sessions there yet: `fleetlayer identity status` lists the nodes it anchored, and `--fleet` every node's; tell the person, since anchoring follows a key an admin confirmed at the sign-in service.
 - **A shared tool** is `<tool>@<node>`: `browser@laptop`, `shared-folders@laptop`.
 - **A shared command** is `<command>@<node>`: `rack-gateway-run@laptop`.
 

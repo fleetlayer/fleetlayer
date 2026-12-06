@@ -64,6 +64,12 @@ Most releases need only the installer or a node's own update. These need more, o
   message starts a selection in place with handles and the system's Copy menu, instead of a Copy / Select Text menu
   and a sheet. A question's text can be selected too, and `https://` addresses in messages and questions open with a
   tap.
+- **See which nodes anchored which before sealing names** (sc-10511). With session names sealed, a node can send by
+  name only to nodes whose sealing keys it anchored at the sign-in service, and it anchors a node only when it seals
+  secrets to it. `fleetlayer identity status` now lists every other node with whether this one anchored it (and why
+  not), `fleetlayer identity status --fleet` shows every node's from the new `anchoring` part of its `node.status`
+  reading, and a control plane started with `sealed_names` logs each node with gaps. Subscriptions and fallbacks an
+  admin set by `<tab>@<node>` were checked: they still deliver with names sealed (docs/envelopes.md).
 - **A corrupt transcript index rebuilds itself** (sc-10494). A node whose `transcript-index.db` SQLite found corrupt
   failed every round until someone moved the file by hand. Now the node moves it aside as `transcript-index.corrupt.db`
   (one copy, kept seven days), builds it again from the transcripts, says so once in its log and in the status

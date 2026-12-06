@@ -15,6 +15,7 @@ mod ask_hook;
 mod browser_upload;
 mod chat;
 mod drain;
+mod identity;
 mod lease;
 mod machines;
 mod mcp_bridge;
@@ -388,8 +389,13 @@ enum IdentityCommand {
     /// Ask the sign-in service to trust this node's key: it prints a page for an admin to confirm with their passkey,
     /// comparing the fingerprint with `fleetlayer identity status`.
     Enrol,
-    /// The key's fingerprint, the sign-in service and OpenBao this node uses.
-    Status,
+    /// The key's fingerprint, the sign-in service and OpenBao this node uses, and which other nodes' sealing keys it
+    /// anchored there (with session names sealed, the only nodes it can name sessions on).
+    Status {
+        /// Every node's anchoring, from the nodes' status readings: check this before turning on sealed_names.
+        #[arg(long)]
+        fleet: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2446,7 +2452,22 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Identity { command } => {
             let v: Value = match command {
                 IdentityCommand::Enrol => ask(&peer, "node/identity_enrol", &json!({})).await?,
-                IdentityCommand::Status => ask(&peer, "node/identity_status", &json!({})).await?,
+                IdentityCommand::Status { fleet: true } => {
+                    let v: Value = ask(&peer, "node/readings", &json!({"kinds": ["node.status"]})).await?;
+                    if cli.json {
+                        let all: Vec<Value> = v["readings"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|r| json!({"node": r["key"], "anchoring": r["data"]["anchoring"]}))
+                            .collect();
+                        println!("{}", serde_json::to_string_pretty(&all)?);
+                    } else {
+                        identity::print_fleet(&v["readings"]);
+                    }
+                    return Ok(());
+                }
+                IdentityCommand::Status { fleet: false } => ask(&peer, "node/identity_status", &json!({})).await?,
             };
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
@@ -2473,6 +2494,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     println!("owner: {owner} (as an admin confirmed it at the sign-in service)");
                 } else if let Some(e) = v["ownerError"].as_str() {
                     println!("owner: unknown ({e})");
+                }
+                if v["anchoring"].is_object() {
+                    identity::print_own(&v["anchoring"]);
                 }
             }
         }

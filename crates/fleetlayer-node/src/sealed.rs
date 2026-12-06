@@ -68,7 +68,7 @@ pub(crate) async fn fleet(node: &Node) -> Option<Value> {
 }
 
 /// The fleet, asked again when the last answer is older than `max_age`.
-async fn fleet_within(node: &Node, max_age: Duration) -> Option<Value> {
+pub(crate) async fn fleet_within(node: &Node, max_age: Duration) -> Option<Value> {
     if let Some((at, v)) = FLEET.lock().unwrap_or_else(|e| e.into_inner()).clone()
         && at.elapsed() < max_age
     {

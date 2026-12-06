@@ -216,6 +216,35 @@ pub async fn latest(db: &Db, tenant: &str, kinds: &[String]) -> anyhow::Result<V
     Ok(out)
 }
 
+/// Each node whose last `node.status` says it hasn't anchored some other node's sealing keys, as a sentence: with
+/// session names sealed, its sends by name to those nodes are refused (sc-10511). What a node said, for a warning:
+/// the node itself decides what it seals to.
+pub async fn anchoring_gaps(db: &Db, tenant: &str) -> anyhow::Result<Vec<String>> {
+    let mut out = vec![];
+    for r in latest(db, tenant, &["node.status".to_string()]).await? {
+        let missing: Vec<&str> =
+            r["data"]["anchoring"]["missing"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if !missing.is_empty() {
+            out.push(format!(
+                "node {} hasn't anchored {}'s keys, so it can't send to sessions there by name \
+                 (`fleetlayer identity status --fleet`)",
+                r["key"].as_str().unwrap_or("?"),
+                missing.join(", ")
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// Logs [`anchoring_gaps`] at start while session names are sealed: a node's sends by name to the nodes it hasn't
+/// anchored are refused (sc-10511).
+pub async fn warn_anchoring_gaps(db: &Db, tenant: &str) -> anyhow::Result<()> {
+    for gap in anchoring_gaps(db, tenant).await? {
+        tracing::warn!("session names are sealed, but {gap}");
+    }
+    Ok(())
+}
+
 /// Every kind of reading there is, for `GET /v1/readings` without `?kind=`.
 pub async fn kinds(db: &Db, tenant: &str) -> anyhow::Result<Vec<String>> {
     Ok(sqlx::query_scalar("SELECT DISTINCT kind FROM readings WHERE tenant = ? ORDER BY kind")
@@ -275,5 +304,26 @@ mod tests {
         assert_eq!(l.len(), 2);
         let hub = l.iter().find(|r| r["node"] == "hub").unwrap();
         assert_eq!(hub["data"]["sevenDay"], 50);
+    }
+
+    #[tokio::test]
+    async fn a_node_that_hasnt_anchored_another_is_named_with_the_nodes_it_misses() {
+        let db = crate::db::open_memory().await.unwrap();
+        for (node, anchoring) in [
+            ("home", json!({"anchored": ["laptop"], "missing": ["build", "phone"]})),
+            ("laptop", json!({"anchored": ["home", "build", "phone"], "missing": []})),
+            ("old", Value::Null),
+        ] {
+            sqlx::query("INSERT INTO readings (tenant, kind, key, node, at, data) VALUES ('default', 'node.status', ?, ?, 1, ?)")
+                .bind(node)
+                .bind(node)
+                .bind(json!({"healthy": true, "anchoring": anchoring}).to_string())
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        let gaps = anchoring_gaps(&db, "default").await.unwrap();
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert!(gaps[0].starts_with("node home hasn't anchored build, phone's keys"), "{}", gaps[0]);
     }
 }

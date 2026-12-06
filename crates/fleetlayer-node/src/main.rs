@@ -4,6 +4,7 @@
 
 mod accounts;
 mod acp_host;
+mod anchoring;
 mod act;
 mod audit;
 mod browser_bridge;
