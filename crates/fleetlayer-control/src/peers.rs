@@ -1660,7 +1660,7 @@ pub(crate) mod tests {
 
         // The joiner's signer refuses link proofs (nobody confirmed the plane there): no link.
         set_state(&a.db, t, "beta", "suspended", Some("again"), "admin").await.unwrap();
-        eventually("closed again", async || !b.links.peers.up(&ka.id()).await).await;
+        eventually("closed again", async || !b.links.peers.up(&ka.id()).await && !a.links.peers.up(&kb.id()).await).await;
         kb.refuse_links.store(true, std::sync::atomic::Ordering::Relaxed);
         set_state(&a.db, t, "beta", "active", None, "admin").await.unwrap();
         tokio::time::sleep(Duration::from_millis(800)).await;
