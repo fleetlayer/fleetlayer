@@ -586,7 +586,29 @@ impl Bridge {
                     out.extension.push(still);
                 }
                 if let Some(held) = self.view.held.as_mut() {
-                    held.stilled = others;
+                    held.stilled = others.clone();
+                }
+                // Virtual authenticators the agent added before the hold go, in every tab: a passkey the person makes
+                // here is theirs, never one the agent holds. Switching WebAuthn back on is refused for the hold
+                // ([`held_allows`]), and nothing comes back after it (sc-10206).
+                // Each frame from another site keeps its own: they go too. Only the held tab's failing ends the hold
+                // (another tab closing meanwhile mustn't).
+                for t in std::iter::once(tab).chain(others) {
+                    let what = if t == tab { "passkeys" } else { "passkeys elsewhere" };
+                    let drop = self.own(Own::View { what, hold, ask: 0 }, t, "WebAuthn.disable", json!({}));
+                    out.extension.push(drop);
+                    let frames: Vec<String> =
+                        self.tabs.get(&t).map(|x| x.frames.iter().cloned().collect()).unwrap_or_default();
+                    for s in frames {
+                        let drop = self.own_in(
+                            Own::View { what: "passkeys elsewhere", hold, ask: 0 },
+                            t,
+                            &s,
+                            "WebAuthn.disable",
+                            json!({}),
+                        );
+                        out.extension.push(drop);
+                    }
                 }
                 out.view.push(line(json!({"started": {"tab": tab, "url": url}})));
                 let params =
@@ -597,6 +619,10 @@ impl Bridge {
                     "Page.startScreencast",
                     params,
                 ));
+            }
+            "passkeys" if failed && this_hold => {
+                self.view_end("the browser wouldn't take the agent's virtual passkeys out of the tab", out);
+                self.events.push("WebAuthn.disable failed at the start of a person's hold".into());
             }
             "start" if failed && this_hold => {
                 self.view_end("the browser wouldn't show the tab", out);
@@ -1194,6 +1220,9 @@ pub(super) mod tests {
             let info =
                 json!({"id": look["id"], "result": {"targetInfo": {"url": "https://example.com/", "targetId": "M"}}});
             ext.send(Message::Text(info.to_string().into())).await.unwrap();
+            let passkeys = text(ext.next().await);
+            assert_eq!(passkeys["params"][1], "WebAuthn.disable", "the agent's virtual passkeys go first");
+            ext.send(Message::Text(json!({"id": passkeys["id"], "result": {}}).to_string().into())).await.unwrap();
             let start = text(ext.next().await);
             assert_eq!(start["params"][1], "Page.startScreencast");
             ext.send(Message::Text(json!({"id": start["id"], "result": {}}).to_string().into())).await.unwrap();
@@ -1420,6 +1449,39 @@ pub(super) mod tests {
         json!({"method": ON_EVENT, "params": [{"tabId": 7}, method, params]}).to_string()
     }
 
+    /// A browser that won't drop the agent's virtual authenticators isn't held: the person never signs in where the
+    /// agent's passkey store could catch it (sc-10206).
+    #[test]
+    fn a_hold_ends_when_the_agents_passkeys_cant_be_dropped() {
+        let mut b = bridge();
+        let now = Instant::now();
+        // Another site's frame in the tab, with a session of its own: its authenticators go too, and one it no longer
+        // has (detached) isn't asked.
+        for (session, kind) in [("F1", "iframe"), ("W1", "worker"), ("F2", "iframe")] {
+            b.on_extension(page_event(
+                "Target.attachedToTarget",
+                json!({"sessionId": session, "targetInfo": {"type": kind}}),
+            ));
+        }
+        b.on_extension(page_event("Target.detachedFromTarget", json!({"sessionId": "F2"})));
+        let started = hold(&mut b, "https://example.com/sign-in", now);
+        let disables: Vec<Value> =
+            sent(&started.extension).into_iter().filter(|m| m["params"][1] == "WebAuthn.disable").collect();
+        let sessions: Vec<Value> = disables.iter().map(|m| m["params"][0]["sessionId"].clone()).collect();
+        assert_eq!(sessions, [Value::Null, json!("F1")], "the tab and its other site's frame");
+        // A frame that went meanwhile failing its disable doesn't end the hold; the tab's own failing does.
+        let frame = disables[1]["id"].clone();
+        let out = b.on_extension(json!({"id": frame, "error": {"message": "No session"}}).to_string());
+        assert!(out.view.is_empty() && b.view.held.is_some(), "{out:?}");
+        let passkeys = disables[0]["id"].clone();
+        let out = b.on_extension(json!({"id": passkeys, "error": {"message": "nope"}}).to_string());
+        assert!(
+            sent(&out.view).iter().any(|l| l["ended"]["why"].as_str().is_some_and(|w| w.contains("virtual passkeys"))),
+            "{out:?}"
+        );
+        assert!(b.view.held.is_none());
+    }
+
     /// The whole hold: the phone hears where the tab is before any picture; every command of the agent's for it is
     /// refused but what keeps it alive, focus markers included; frames are swallowed and acked only when the phone
     /// acks; a tap aims only at the newest picture or one of the page as it is now; navigations say where; the end
@@ -1429,8 +1491,18 @@ pub(super) mod tests {
         let mut b = bridge();
         let now = Instant::now();
         let started = hold(&mut b, "https://example.com/sign-in", now);
-        assert_eq!(methods(&started), ["Page.startScreencast"]);
+        // A virtual authenticator the agent added before the hold goes before anything is shown (sc-10206).
+        assert_eq!(methods(&started), ["WebAuthn.disable", "Page.startScreencast"]);
         assert_eq!(sent(&started.view)[0]["started"], json!({"tab": 7, "url": "https://example.com/sign-in"}));
+        let passkeys = sent(&started.extension)[0]["id"].clone();
+        b.on_extension(json!({"id": passkeys, "result": {}}).to_string());
+        for m in ["WebAuthn.enable", "WebAuthn.addVirtualAuthenticator", "WebAuthn.getCredentials"] {
+            assert_eq!(
+                sent(&b.on_relay(command(50, 7, m, json!({}))).relay)[0]["error"],
+                BUSY,
+                "none added mid-hold: {m}"
+            );
+        }
 
         for (id, method, params) in [
             (3, "Input.dispatchMouseEvent", json!({})),

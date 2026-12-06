@@ -1262,7 +1262,9 @@ still being built).
   every command of the agent's in every tab of that browser connection, in words saying so, except what keeps the tabs
   alive (requests let through unchanged or failed, and only the domains a page needs switched on: Page, Runtime,
   Network, Fetch, Log, Target, Inspector, Security and Performance, never WebAuthn, FedCm, DeviceAccess, Autofill or
-  Debugger, and what those report from the held tab never reaches it): no input, navigation, scripts, snapshots or
+  Debugger, and what those report from the held tab never reaches it; any virtual authenticator the agent added before
+  the hold is removed from every tab as it starts, other sites' frames in them included, so a passkey the person makes is never the agent's, and the hold
+  ends if the browser won't remove them): no input, navigation, scripts, snapshots or
   screenshots, and none of the extension's own tab and window calls (a new tab is fine; its commands are refused too).
   Scripts in the other tabs the agent's browser has attached are paused meanwhile, tabs attached during the hold
   included. What the held page logs or throws while they hold it (and for two seconds after) never reaches the agent's
@@ -1279,8 +1281,7 @@ still being built).
   This doesn't hold against code the agent ran on that site before the hold: timers and listeners in the held page
   (`reload` clears those, and the phone offers it), a page it opened from the held tab that it never attached (which
   can reach the held page through `window.opener`, even after a reload), a service worker it registered (which sees
-  the site's requests and survives a reload), or a virtual authenticator it added before the hold (a passkey the
-  person creates there is the agent's: create passkeys on the person's own device instead). Snapshots and screenshots after the hand-back show what was typed into
+  the site's requests and survives a reload). Snapshots and screenshots after the hand-back show what was typed into
   fields other than passwords. What the person typed stays in the
   page after they hand it back, where the agent can read it like anything else on the page. The session is told when the person takes the tab and when they hand it back. The hold ends when the
   phone ends it, when nothing comes from the phone for 10 seconds, when either connection or the tab goes, when the

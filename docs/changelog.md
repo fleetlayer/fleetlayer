@@ -47,6 +47,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A passkey made during a hold is never the agent's** (sc-10206). When a person takes over a browser from their
+  phone, the bridge removes every virtual authenticator the agent added beforehand (`WebAuthn.disable` in every tab and every other site's frame in it)
+  before anything is shown, and ends the hold if the browser won't; the agent can't add one back until the hold ends.
 - **A link opens the phone app on a fleet (sc-10202).** `ai.fleetlayer.mobile:/connect?fleet=<address>` fills the
   fleet's address in on the first screen (or "Add a fleet"), and shows a fleet the phone is already signed in to.
   Only https addresses; it never signs in by itself.
@@ -67,7 +70,7 @@ Most releases need only the installer or a node's own update. These need more, o
 - **A held browser keeps more of the person's sign-in to themselves** (sc-10114). While a person holds a browser from
   their phone, the agent may switch on only the domains a page needs, no longer WebAuthn (which could route a passkey
   they create to the agent's virtual authenticator), FedCm, DeviceAccess, Autofill or Debugger, and what WebAuthn or
-  Autofill report from the held tab never reaches it (an authenticator added before the hold still isn't covered). A
+  Autofill report from the held tab never reaches it. A
   message from the agent's browser driver the bridge can't parse (a lone surrogate, nesting too deep) is refused,
   where it used to go on unchecked past the bridge's and the guard's refusals. An HTTP sign-in's
   `Fetch.authRequired` reaches the agent bare; a page that floods a hold with requests can't push the sign-in POST out

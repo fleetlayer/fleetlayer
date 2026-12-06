@@ -530,6 +530,9 @@ struct Tab {
     renamed: HashMap<String, String>,
     /// Chrome took the tab away and the bridge is getting it back.
     back: Option<Back>,
+    /// The sessions of the tab's frames in other processes (another site's iframe), as Chrome announces them: a
+    /// person's hold reaches into each (sc-10206).
+    frames: std::collections::BTreeSet<String>,
 }
 
 struct Setup {
@@ -645,6 +648,37 @@ impl Bridge {
                 self.own_to(own, c.to, c.method, c.params)
             })
             .collect()
+    }
+
+    /// A frame in another process attached to one of the tab's sessions, or gone: kept in [`Tab::frames`].
+    fn frame_sessions(&mut self, text: &str) {
+        let Some(params) = event(text, ON_EVENT) else { return };
+        let (Some(tab), Some(method)) =
+            (params.first().and_then(|p| p["tabId"].as_i64()), params.get(1).and_then(Value::as_str))
+        else {
+            return;
+        };
+        let Some(t) = self.tabs.get_mut(&tab) else { return };
+        let p = params.get(2).cloned().unwrap_or_default();
+        let Some(session) = p["sessionId"].as_str() else { return };
+        match method {
+            "Target.attachedToTarget" if p["targetInfo"]["type"] == "iframe" => {
+                t.frames.insert(session.to_string());
+            }
+            "Target.detachedFromTarget" => {
+                t.frames.remove(session);
+            }
+            _ => {}
+        }
+    }
+
+    /// [`Self::own`] in one of a tab's frame sessions.
+    fn own_in(&mut self, what: Own, tab: i64, session: &str, method: &str, params: Value) -> String {
+        self.next += 1;
+        self.own.insert(self.next, what);
+        json!({"id": self.next, "method": "chrome.debugger.sendCommand",
+            "params": [{"tabId": tab, "sessionId": session}, method, params]})
+        .to_string()
     }
 
     fn own(&mut self, what: Own, tab: i64, method: &str, params: Value) -> String {
@@ -1152,6 +1186,9 @@ impl Bridge {
             if !said.pass {
                 return out;
             }
+        }
+        if text.contains("Target.attachedToTarget") || text.contains("Target.detachedFromTarget") {
+            self.frame_sessions(&text);
         }
         if self.view.held.is_some() && self.view_event(&text, &mut out) {
             return out;
