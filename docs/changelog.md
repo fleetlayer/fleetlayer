@@ -66,6 +66,11 @@ Most releases need only the installer or a node's own update. These need more, o
   down by a rollback keeps the time its version was first agreed, and a plain peer hello within the day keeps the pin,
   so a side that rolls back again and again can't keep a pin from ever settling. A peer rolled back on purpose after its pin settled
   links again after `fleetlayer-control peer unpin <name>`, which the refusal now names.
+- **A shared tool's server moves to the new program after an update (sc-10362).** The tool keeper notices a server
+  whose program was replaced or removed since it started. It stops one no connection has, and the node no longer takes
+  one back after its restart or keeps one for a caller who left, so the caller's next connection starts the new
+  program. Before, a caller that reconnected within its keep window kept an old server through every update. A server
+  still on a replaced program after 6 hours turns the node's health red.
 - **An agent's question takes an answer over several lines on the phone.** The own-words box in a question card grows
   to eight lines and Return starts a new line. The questions plugin quotes each line of such an answer ("> ") in the
   message the agent gets, so a line starting with / or ! no longer makes the message impossible to type (it was

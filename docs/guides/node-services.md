@@ -182,7 +182,11 @@ stays yours. A node installed some other way doesn't do this: add the new binary
 shared browser), `install`, and the node each time it starts, also set up a second small service,
 `fleetlayer-node keeper` (`dev.fleetlayer.keeper` on a Mac, `fleetlayer-keeper.service` on Linux). It runs those
 servers so the node's own restarts don't end them, and is removed when no tool needs it. It's never restarted from
-the node: it moves to a new version by itself when it holds no server.
+the node: it moves to a new version by itself when it holds no server. A server whose program an update replaced (or
+removed) isn't kept past its caller's connection: the keeper stops one nobody is connected to, and the node neither
+takes one back after its restart nor keeps one for a caller who left, so the caller's next connection starts the new
+program. One still running a replaced program after 6 hours (its caller never disconnects) turns the node's health
+red.
 
 ## 6. Monitor it
 

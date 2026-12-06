@@ -15,6 +15,10 @@
 //!   answer), so a restarted node can carry on with it;
 //! - keeps all of this in memory only, the environment included: nothing is written to disk.
 //!
+//! A server whose program was replaced or deleted since it started (a release moved the command to a new binary) is
+//! stale: `list` says so, the keeper stops one no connection has, and the node stops one rather than take it back
+//! after a restart or keep it for a caller who left, so the caller's next connection starts the new binary.
+//!
 //! Its socket is `0600` in a `0700` folder, and it answers only connections from its own Unix user (checked on each
 //! connection), so only the node beside it (the same user) reaches it. It moves to a new binary (a release replaced
 //! `fleetlayer-node`) only when it holds no server.
@@ -22,9 +26,9 @@
 //! The protocol: each connection sends one JSON line and gets one back; `spawn` and `attach` then carry the server's
 //! lines both ways until either side closes.
 //!
-//! - `{"op":"hello"}` → `{version, pid, servers}`
+//! - `{"op":"hello"}` → `{version, pid, servers, stale}`
 //! - `{"op":"spawn", tool, caller, command, args, env, cwd, keepSecs, meta}` → `{id, pid}`, then the server's lines
-//! - `{"op":"list"}` → `{servers: [{id, tool, caller, pid, meta, attached}]}`
+//! - `{"op":"list"}` → `{servers: [{id, tool, caller, pid, meta, attached, stale}]}`
 //! - `{"op":"attach", id}` → `{ok: true}`, then the server's lines (refused while another connection has it)
 //! - `{"op":"meta", id, meta}` → `{ok: true}`
 //! - `{"op":"stop", id}` → `{ok: true}`: the server is stopped (the node is done with it)
@@ -76,6 +80,9 @@ pub struct Held {
     #[serde(default)]
     pub meta: Value,
     pub attached: bool,
+    /// Its program was replaced or deleted since it started.
+    #[serde(default)]
+    pub stale: bool,
 }
 
 // ---------------------------------------------------------------- the keeper
@@ -92,6 +99,15 @@ struct Server {
     out: Option<mpsc::UnboundedSender<String>>,
     /// Counts attaches, so a keep timer started before the last one doesn't stop it.
     generation: u64,
+    /// The program it runs, as found when it started, and that file's identity then.
+    exe: Option<(PathBuf, (u64, u64))>,
+}
+
+impl Server {
+    /// Its program isn't the file it started from any more: replaced (a release) or gone.
+    fn stale(&self) -> bool {
+        self.exe.as_ref().is_some_and(|(p, was)| identity(p) != Some(*was))
+    }
 }
 
 #[derive(Default)]
@@ -112,10 +128,28 @@ impl Keeper {
                 pid: x.pid,
                 meta: x.meta.clone(),
                 attached: x.out.is_some(),
+                stale: x.stale(),
             })
             .collect();
         v.sort_by_key(|h| h.id);
         v
+    }
+
+    /// Stop the stale servers no connection has: nothing is waiting on them, and whoever comes back for one starts the
+    /// new binary instead.
+    fn stop_stale_idle(&self) {
+        let idle: Vec<u64> = self
+            .servers
+            .lock()
+            .expect("servers")
+            .iter()
+            .filter(|(_, x)| x.out.is_none() && x.stale())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in idle {
+            tracing::info!(id, "a kept server's program was replaced: stopping it");
+            self.stop(id);
+        }
     }
 
     fn stop(&self, id: u64) {
@@ -197,7 +231,22 @@ async fn pipe(
     keeper.detached(id, generation);
 }
 
+/// Where `command` is: itself when it names a path, else the first match on `PATH` (the server's own, else the
+/// keeper's).
+fn program(command: &str, path: Option<&str>) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    if command.contains('/') {
+        return Some(PathBuf::from(command));
+    }
+    let path = path.map(str::to_string).or_else(|| std::env::var("PATH").ok())?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(command))
+        .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+}
+
 async fn spawn(keeper: &Arc<Keeper>, r: SpawnRequest) -> Result<(u64, u32), String> {
+    let exe = program(&r.command, r.env.get("PATH").map(String::as_str))
+        .and_then(|p| identity(&p).map(|i| (r.cwd.join(&p), i)));
     let mut child = tokio::process::Command::new(&r.command)
         .args(&r.args)
         .envs(&r.env)
@@ -222,6 +271,7 @@ async fn spawn(keeper: &Arc<Keeper>, r: SpawnRequest) -> Result<(u64, u32), Stri
             to_stdin,
             out: None,
             generation: 0,
+            exe,
         },
     );
     tracing::info!(id, pid, tool = %r.tool, caller = %r.caller, "started a server");
@@ -276,9 +326,15 @@ async fn connection(keeper: Arc<Keeper>, stream: UnixStream) {
     let id = req["id"].as_u64().unwrap_or(0);
     match req["op"].as_str().unwrap_or_default() {
         "hello" => {
-            let n = keeper.servers.lock().expect("servers").len();
-            reply(&mut w, &json!({"version": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "servers": n}))
-                .await;
+            let (n, stale) = {
+                let s = keeper.servers.lock().expect("servers");
+                (s.len(), s.values().filter(|x| x.stale()).count())
+            };
+            reply(
+                &mut w,
+                &json!({"version": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "servers": n, "stale": stale}),
+            )
+            .await;
         }
         "list" => {
             reply(&mut w, &json!({"servers": keeper.list()})).await;
@@ -364,6 +420,7 @@ pub async fn run(home: &Path) -> anyhow::Result<()> {
                 }
             }
             _ = tick.tick() => {
+                keeper.stop_stale_idle();
                 let replaced = match (&launched, was) {
                     (Some(p), Some(w)) => identity(p).is_some_and(|now| now != w),
                     _ => false,
@@ -388,6 +445,13 @@ pub async fn run(home: &Path) -> anyhow::Result<()> {
 
 static PROBLEM: Mutex<Option<String>> = Mutex::new(None);
 
+/// Servers running a replaced program for longer than [`STALE_FOR`]: the replacement isn't happening.
+static STALE: Mutex<Option<String>> = Mutex::new(None);
+
+/// How long a server may run a replaced program before the node's health says so: it's replaced when its caller's
+/// connection ends, which for an agent that stays connected can take a while.
+const STALE_FOR: Duration = Duration::from_secs(6 * 3600);
+
 /// Kept servers go to the keeper unless `FLEETLAYER_KEEPER=off` (the node then runs them itself, and a restart ends
 /// them, as before).
 pub fn wanted() -> bool {
@@ -406,9 +470,20 @@ pub fn unreachable(home: &Path, e: &str) {
     ));
 }
 
-/// Why the keeper can't be used, if it can't now.
+/// Why the keeper can't be used, if it can't now; or that servers have run a replaced program for too long.
 pub fn problem() -> Option<String> {
-    PROBLEM.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    PROBLEM.lock().unwrap_or_else(|p| p.into_inner()).clone().or_else(|| STALE.lock().unwrap_or_else(|p| p.into_inner()).clone())
+}
+
+/// What `n` servers on a replaced program since `since` mean for the node's health at `now`.
+fn stale_problem(n: u64, since: Option<tokio::time::Instant>, now: tokio::time::Instant) -> Option<String> {
+    since.filter(|s| n > 0 && now.duration_since(*s) >= STALE_FOR).map(|_| {
+        format!(
+            "{n} shared tool server(s) the keeper runs still run a program a release replaced, after {} hours: their \
+             callers stay connected. Restarting the node hands them the new one",
+            STALE_FOR.as_secs() / 3600
+        )
+    })
 }
 
 fn clear_problem() {
@@ -441,11 +516,16 @@ where
     Fut: std::future::Future<Output = ()>,
 {
     let mut failing = false;
+    let mut stale_since = None;
     loop {
         if service_file(&home).exists() {
             match reachable(&home, Duration::from_secs(5)).await {
                 Ok(()) => {
                     clear_problem();
+                    let n = hello(&home).await.ok().and_then(|v| v["stale"].as_u64()).unwrap_or(0);
+                    let now = tokio::time::Instant::now();
+                    stale_since = if n == 0 { None } else { stale_since.or(Some(now)) };
+                    *STALE.lock().unwrap_or_else(|p| p.into_inner()) = stale_problem(n, stale_since, now);
                     if failing {
                         tracing::info!("the tool keeper answers again");
                         on_back().await;
@@ -496,8 +576,7 @@ async fn ask(home: &Path, req: &Value) -> Result<(Value, UnixStream), String> {
     Ok((v, stream))
 }
 
-/// The keeper answers: its version.
-#[cfg(test)]
+/// The keeper answers: its version, how many servers it holds and how many of those are stale.
 pub async fn hello(home: &Path) -> Result<Value, String> {
     ask(home, &json!({"op": "hello"})).await.map(|(v, _)| v)
 }
@@ -505,6 +584,12 @@ pub async fn hello(home: &Path) -> Result<Value, String> {
 pub async fn list(home: &Path) -> Result<Vec<Held>, String> {
     let (v, _) = ask(home, &json!({"op": "list"})).await?;
     serde_json::from_value(v["servers"].clone()).map_err(|e| e.to_string())
+}
+
+/// Whether server `id`'s program was replaced or deleted since it started. Unknown (the keeper doesn't answer, or no
+/// longer holds it) reads as not: the caller keeps what it has.
+pub async fn stale(home: &Path, id: u64) -> bool {
+    list(home).await.is_ok_and(|held| held.iter().any(|h| h.id == id && h.stale))
 }
 
 #[cfg(test)]
@@ -565,6 +650,79 @@ mod tests {
         let mut s = String::new();
         tokio::time::timeout(Duration::from_secs(5), b.read_line(&mut s)).await.unwrap().unwrap();
         s
+    }
+
+    /// A copy of `cat` in `dir`, as a release would install a tool's program, and the request to start it.
+    fn installed(dir: &Path, caller: &str) -> (PathBuf, SpawnRequest) {
+        let bin = dir.join("srv");
+        std::fs::copy(program("cat", None).unwrap(), &bin).unwrap();
+        (bin.clone(), SpawnRequest { command: bin.display().to_string(), ..cat(caller, 60) })
+    }
+
+    /// A release puts a new file where the program was.
+    fn replace(bin: &Path) {
+        let next = bin.with_extension("new");
+        std::fs::copy(bin, &next).unwrap();
+        std::fs::rename(&next, bin).unwrap();
+    }
+
+    /// A server whose program a release replaced is stale: `list` and `hello` say so, and the keeper stops it once no
+    /// connection has it, never while one does (sc-10362).
+    #[tokio::test]
+    async fn a_server_on_a_replaced_program_is_stopped_once_nobody_has_it() {
+        crate::test_watchdog::watch();
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path().to_path_buf();
+        let task = tokio::spawn(async move { run(&h).await });
+        for _ in 0..100 {
+            if hello(home.path()).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (bin, req) = installed(home.path(), "a@n");
+        let mut p = spawn_server(home.path(), &req).await.unwrap();
+        p.input.write_all(b"one\n").await.unwrap();
+        assert_eq!(line(&mut *p.out).await, "one\n");
+        assert!(!list(home.path()).await.unwrap()[0].stale);
+        assert!(!stale(home.path(), p.id).await);
+        replace(&bin);
+        assert!(list(home.path()).await.unwrap()[0].stale);
+        assert!(stale(home.path(), p.id).await);
+        assert_eq!(hello(home.path()).await.unwrap()["stale"], 1);
+        // Removed altogether counts too.
+        std::fs::remove_file(&bin).unwrap();
+        assert!(stale(home.path(), p.id).await);
+        // Still in use: kept, and it still answers.
+        p.input.write_all(b"two\n").await.unwrap();
+        assert_eq!(line(&mut *p.out).await, "two\n");
+        task.abort();
+
+        // Nobody has it: stopped at the keeper's next look; a fresh one isn't.
+        let keeper = Arc::new(Keeper::default());
+        let (bin, req) = installed(home.path(), "b@n");
+        let (old, _) = spawn(&keeper, req.clone()).await.unwrap();
+        replace(&bin);
+        let (new, _) = spawn(&keeper, req).await.unwrap();
+        keeper.stop_stale_idle();
+        let left: Vec<u64> = keeper.list().iter().map(|h| h.id).collect();
+        assert_eq!(left, [new], "the stale one ({old}) stopped, the new one kept");
+        keeper.stop(new);
+    }
+
+    #[test]
+    fn servers_on_a_replaced_program_trouble_the_health_only_after_a_while() {
+        let t0 = tokio::time::Instant::now();
+        assert_eq!(stale_problem(0, None, t0), None);
+        assert_eq!(stale_problem(2, Some(t0), t0 + STALE_FOR - Duration::from_secs(1)), None);
+        assert!(stale_problem(2, Some(t0), t0 + STALE_FOR).unwrap().starts_with("2 shared tool server(s)"));
+        // A program named without a path is found on the server's PATH, else not at all.
+        let dir = tempfile::tempdir().unwrap();
+        installed(dir.path(), "c@n");
+        let path = dir.path().display().to_string();
+        assert_eq!(program("srv", Some(&path)), Some(dir.path().join("srv")));
+        assert_eq!(program("srv", Some("/nonexistent")), None);
+        assert_eq!(program("./x", None), Some(PathBuf::from("./x")));
     }
 
     /// A server outlives the connection that started it, is taken back with its meta, keeps running for its

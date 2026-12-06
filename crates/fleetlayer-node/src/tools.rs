@@ -2445,6 +2445,16 @@ async fn run_hold<R, W>(
         // waiting for a caller who went to the other one: each such server used to live for good.
         let (attach_tx, mut attach_rx) = tokio::sync::mpsc::channel::<Attach>(1);
         let id = next_kept_id();
+        // A server whose program a release replaced isn't kept: the caller's next connection starts the new one.
+        let kept_id = kept.as_ref().and_then(|k| *k.lock().unwrap_or_else(|e| e.into_inner()));
+        let stale = match kept_id {
+            Some(k) => crate::keeper::stale(&node.home, k).await,
+            None => false,
+        };
+        let attached = if stale {
+            tracing::info!(tool = %tool, caller = %caller, "the connection ended and its server's program was replaced: not keeping it");
+            None
+        } else {
         node.tool_connections.park(&tool, &caller, Kept { id, attach: attach_tx, resumed });
         tracing::info!(tool = %tool, caller = %caller, secs = config.reattach_secs,
             "the connection ended: keeping its server for the caller to come back");
@@ -2452,7 +2462,7 @@ async fn run_hold<R, W>(
         tokio::pin!(deadline);
         // Once taken over (by `take_parked`), its attach is on the way: only that ends the wait.
         let mut taken = false;
-        let attached = loop {
+        loop {
             tokio::select! {
                 // An attach (taken over), or none: the entry was replaced by a later server of the caller's.
                 a = attach_rx.recv() => break a,
@@ -2482,6 +2492,7 @@ async fn run_hold<R, W>(
                     taken = true;
                 }
             }
+        }
         };
         if let Some(a) = attached {
             tracing::info!(tool = %tool, caller = %caller, "the caller came back: it takes its server over");
@@ -2568,6 +2579,11 @@ pub async fn adopt(node: Arc<Node>) {
         .collect();
     sweep_markers(&dir, &live);
     for h in held.into_iter().filter(|h| !h.attached) {
+        if h.stale {
+            tracing::info!(tool = %h.tool, caller = %h.caller, "the keeper kept a server whose program was replaced since: stopping it, so the caller's next connection starts the new one");
+            let _ = crate::keeper::stop(&node.home, h.id).await;
+            continue;
+        }
         let tool = node.tools.iter().find(|t| t.name == h.tool && t.reattach_secs > 0 && t.url.is_none()).cloned();
         let Some(tool) = tool.filter(|t| allowed(t, &h.caller)) else {
             tracing::info!(tool = %h.tool, caller = %h.caller, "the keeper kept a server this node doesn't share for that caller now: stopping it");

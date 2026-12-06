@@ -427,8 +427,9 @@ running, and the restarted node takes each server back for the session it was st
 the same focus key. The call that was running when the node went gets an error ("went away during this call"); the
 next one works in the same tabs. The keeper is only a pipe, run as the node's own user: the node still decides who may
 use the browser and checks every call. It holds a server's environment, the `env_files` contents included, in
-memory only, writes nothing to disk, and drops what a server prints while no node has it. It moves to a new version
-by itself once it holds no server, and the node's health turns red while it can't be reached
+memory only, writes nothing to disk, and drops what a server prints while no node has it. A server whose program an
+update replaced isn't taken back or kept after its caller leaves: the next connection starts the new one (in new
+tabs). It moves to a new version by itself once it holds no server, and the node's health turns red while it can't be reached
 (`FLEETLAYER_KEEPER=off` in the node's environment runs servers in the node again, as before).
 
 A session that comes back within the time is matched by its name
