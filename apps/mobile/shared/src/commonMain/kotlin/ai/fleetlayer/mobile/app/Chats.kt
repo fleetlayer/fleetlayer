@@ -227,6 +227,12 @@ class Chats(
      * waiting messages are, with the share sheet's reason shown under it until then.
      */
     suspend fun adopt(message: SharedMessage, pictures: List<ByteArray>) {
+        if (message.draft) {
+            // What the share sheet couldn't send: after anything already typed there, once.
+            val there = drafts[message.to].orEmpty()
+            if (message.text !in there) draft(message.to, if (there.isBlank()) message.text else "$there\n\n${message.text}")
+            return
+        }
         if (sent.any { it.id == message.id } || outbox.messages.any { it.id == message.id }) return
         val names = pictures.mapNotNull { this.pictures.keep(it, ai.fleetlayer.mobile.core.SayImage.MAX_BYTES) }
         val images = names.ifEmpty { null }

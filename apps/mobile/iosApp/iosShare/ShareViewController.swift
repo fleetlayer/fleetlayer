@@ -20,12 +20,14 @@ final class ShareViewController: UIViewController {
             .prefix(Self.most)
         let suggested = (extensionContext?.intent as? INSendMessageIntent)?.conversationIdentifier
         let shared = Array(pictures) + Array(files)
-        let limit = SharedItems().fileLimit
+        let items = SharedItems()
+        let limit = items.fileLimit
+        // The screen first, so the sheet shows at once; the items arrive in it as they're read.
+        show(items, suggested: suggested)
         Task {
             let loaded = await Self.load(shared, fileLimit: limit)
-            let items = SharedItems()
             for (name, data, size, image) in loaded { items.add(name: name, data: data, size: size, image: image) }
-            show(items, suggested: suggested)
+            items.finish()
         }
     }
 

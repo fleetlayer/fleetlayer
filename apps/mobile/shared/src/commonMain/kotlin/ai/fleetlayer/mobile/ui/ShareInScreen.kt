@@ -40,31 +40,50 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * The share sheet's screen: the pictures and files shared, a line for words (starting with `words`, text another app
- * shared), and the sessions to send them to, the one picked first already chosen. Send sends; Cancel or a sent
- * message calls [done] (true once it's sent).
+ * The share sheet's screen: the words to send (starting with `words`, text another app shared), the pictures and files
+ * shared, and the sessions to send them to, the one picked first already chosen. Send sends; Cancel or a sent message
+ * calls [done] (true once it's sent or left for the app). `loading`: the shared items are still being read, so Send
+ * waits for them.
  */
 @Composable
-fun ShareInScreen(share: ShareIn, items: List<SharedItem>, words: String = "", done: (Boolean) -> Unit) {
+fun ShareInScreen(share: ShareIn, items: List<SharedItem>, words: String = "", loading: Boolean = false, done: (Boolean) -> Unit) {
     CompositionLocalProvider(LocalPalette provides if (isSystemInDarkTheme()) Palette.dark else Palette.light) {
         var text by remember { mutableStateOf(words) }
         val scope = rememberCoroutineScope()
+        val focus = LocalFocusManager.current
+        val keyboard = LocalSoftwareKeyboardController.current
         val state = share.state
         val sending = state == ShareState.Sending
         val queued = state as? ShareState.Queued
         val failed = state as? ShareState.Failed
+        val held = state as? ShareState.Held
+        // Only while it's being written: once it's on its way, the words stay as they went.
+        val editable = state == ShareState.Ready || failed != null
+        // A try with no answer for a while can be left to the app (it goes under the same ID), so the sheet never hangs.
+        var slow by remember { mutableStateOf(false) }
         LaunchedEffect(share.fleet) { share.refresh() }
         LaunchedEffect(state) {
+            slow = false
+            if (state == ShareState.Sending) {
+                delay(8_000)
+                slow = true
+            }
             if (state == ShareState.Sent) {
                 delay(300)
                 done(true)
             }
+        }
+        fun go(action: suspend () -> Unit) {
+            hideKeyboard(focus, keyboard)
+            scope.launch { action() }
         }
         // Clear of the status bar and the keyboard on Android, where the activity is edge to edge; iOS's share sheet
         // is already a sheet below them.
@@ -75,32 +94,49 @@ fun ShareInScreen(share: ShareIn, items: List<SharedItem>, words: String = "", d
                     ShareState.Sent -> "Sent"
                     is ShareState.Queued -> "Waiting"
                     is ShareState.Failed -> "Not Sent"
+                    is ShareState.Held -> "Held"
                     ShareState.Ready -> "Send to"
                 },
-                // Once it's waiting in the app, it's on its way: closing isn't cancelling it.
-                leading = if (queued != null) SheetButton("Done") { done(true) } else SheetButton("Cancel", enabled = !sending) { done(false) },
-                trailing = SheetButton("Send", prominent = true, enabled = share.chosen != null && !sending && (state == ShareState.Ready || failed != null)) {
-                    scope.launch { share.send(text, items) }
+                leading = when {
+                    // Once it's waiting in the app or held in the session's box, it's on its way: closing isn't cancelling it.
+                    queued != null || held != null -> SheetButton("Done") { done(true) }
+                    sending -> SheetButton("Done", enabled = slow) { if (share.leaveWaiting()) done(true) }
+                    else -> SheetButton("Cancel") {
+                        share.keepDraft(text)
+                        done(false)
+                    }
+                },
+                trailing = when {
+                    held != null -> SheetButton("Send Anyway", prominent = true) { go { share.sendAnyway() } }
+                    else -> SheetButton("Send", prominent = true, enabled = share.chosen != null && !loading && editable) { go { share.send(text, items) } }
                 },
             )
             // Under the bar, where it's seen however far the list is scrolled.
             val notice = when {
                 queued != null -> (queued.why?.let { "Not delivered yet: ${it.trimEnd('.')}. " } ?: "Not delivered yet. ") + "Fleetlayer sends it when you next open it."
+                held != null -> "It's in the session's input box, not sent: ${held.why.trimEnd('.')}. Send Anyway sends what the box holds."
                 failed != null -> failed.why
+                sending && slow -> "No answer yet. Done leaves it to Fleetlayer, which sends it once."
                 else -> null
             }
             if (notice != null) {
                 Txt(notice, Type.footnote, if (failed != null) colours.red else colours.secondary, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp))
             }
+            if (share.fleets.isNotEmpty() && editable) {
+                // Above the list, never scrolled under the bar: as many lines as are typed, up to six, then it scrolls.
+                MessageField(text, { text = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), hint = "Add a message")
+            }
             FormScroll {
+                if (!editable && text.isNotBlank()) {
+                    FormSection(gap = 8.dp) {
+                        row { _ -> Txt(text, Type.body, modifier = Modifier.fillMaxWidth().padding(horizontal = Measure.rowSide, vertical = 12.dp)) }
+                    }
+                }
                 Thumbs(items.filter { it.picture }.mapNotNull { it.bytes })
                 SharedFiles(items.filter { !it.picture })
                 if (share.fleets.isEmpty()) {
                     FormSection(footer = "Sign in to your fleet in Fleetlayer first.") {}
                     return@FormScroll
-                }
-                FormSection(gap = 16.dp) {
-                    row { place -> FieldRow(place, "Add a message", text, { text = it }, FieldKind.MESSAGE, lines = 6) }
                 }
                 if (share.fleets.size > 1) {
                     val shown = share.fleet
@@ -116,7 +152,7 @@ fun ShareInScreen(share: ShareIn, items: List<SharedItem>, words: String = "", d
                 FormSection(gap = 16.dp) {
                     for (session in share.listed) {
                         row { place ->
-                            FormRow(place, onClick = { if (!sending && queued == null) share.chosen = session.address }) {
+                            FormRow(place, onClick = { if (editable) share.chosen = session.address }) {
                                 ShareRow(session, share.look, Modifier.weight(1f))
                                 if (share.chosen == session.address) {
                                     Spacer(Modifier.width(12.dp))

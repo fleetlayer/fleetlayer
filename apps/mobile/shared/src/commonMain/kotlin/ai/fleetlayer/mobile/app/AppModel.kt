@@ -333,7 +333,10 @@ class AppModel(
     fun opened(session: Session) {
         lastOpened = session.address
         handOff(at = 0.seconds)
-        current?.let { suggestions?.opened(it, HandoffSession.of(session)) }
+        current?.let { fleet ->
+            val icon = icon(session)
+            suggestions?.opened(fleet, HandoffSession.of(session), icon?.icon, icon?.image?.let { iconPictures.read(it) })
+        }
     }
 
     /** Tells the share sheet the shown fleet's sessions, a moment after they stop changing. */

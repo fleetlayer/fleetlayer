@@ -39,6 +39,7 @@ import ai.fleetlayer.mobile.app.deviceName
 import ai.fleetlayer.mobile.app.filePictures
 import ai.fleetlayer.mobile.app.fileStores
 import ai.fleetlayer.mobile.app.memoryPictures
+import ai.fleetlayer.mobile.core.SessionIcon
 import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.platformNodeSealer
@@ -130,8 +131,8 @@ fun launch(
         },
         suggestions = phone.suggestions?.let { real ->
             object : ShareSuggestions {
-                override fun opened(fleet: Account, session: HandoffSession) {
-                    if (!madeUp(fleet.tokenName)) real.opened(fleet, session)
+                override fun opened(fleet: Account, session: HandoffSession, icon: SessionIcon?, picture: ByteArray?) {
+                    if (!madeUp(fleet.tokenName)) real.opened(fleet, session, icon, picture)
                 }
 
                 override fun forget(fleet: Account) = real.forget(fleet)

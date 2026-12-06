@@ -62,7 +62,7 @@ private const val CORNER = 19.0
  */
 @OptIn(ExperimentalForeignApi::class, ExperimentalComposeUiApi::class)
 @Composable
-internal actual fun MessageField(text: String, change: (String) -> Unit, modifier: Modifier) {
+internal actual fun MessageField(text: String, change: (String) -> Unit, modifier: Modifier, hint: String) {
     val changed by rememberUpdatedState(change)
     val focusManager = LocalFocusManager.current
     val focus = remember { FocusRequester() }
@@ -97,7 +97,7 @@ internal actual fun MessageField(text: String, change: (String) -> Unit, modifie
                 focused = it.isFocused
             }
             .focusTarget(),
-        update = { it.show(text, look) },
+        update = { it.show(text, look, hint) },
         // Above Compose's drawing, not under a hole cut in it: the rounded box's corners then show the bar around it,
         // not the window behind the app.
         // Touches go straight to the text view (no wait to see whether they scroll the chat): its own selection
@@ -144,7 +144,7 @@ private class Typing(val box: MessageBox) : NSObject(), UITextViewDelegateProtoc
 @OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
 private class MessageBox : UIView(frame = CGRectZero.readValue()) {
     val words = UITextView(frame = CGRectZero.readValue(), textContainer = null)
-    private val hint = UILabel(frame = CGRectZero.readValue())
+    val hint = UILabel(frame = CGRectZero.readValue())
     var onHeight: (Double) -> Unit = {}
     private var reported = 0.0
     private var look: Look? = null
@@ -179,7 +179,8 @@ private class MessageBox : UIView(frame = CGRectZero.readValue()) {
     /** One line's height. */
     val least: Double get() = line + 2 * INSET_V
 
-    fun show(text: String, look: Look) {
+    fun show(text: String, look: Look, placeholder: String) {
+        if (hint.text != placeholder) hint.text = placeholder
         if (this.look != look) {
             this.look = look
             backgroundColor = look.field.ui()

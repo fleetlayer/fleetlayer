@@ -273,6 +273,22 @@ class ChatsTests {
         assertEquals(listOf("share-1", "share-2"), chats.sent.map { it.id })
     }
 
+    /** What the share sheet couldn't send becomes the session's draft, after what's typed there, and only once. */
+    @Test
+    fun aShareThatDidntGoBecomesTheSessionsDraft() = runTest {
+        val model = model { NoSaying(it) }
+        val chats = model.chats()
+        val planning = model.tab("planning")
+        val at = DisplayClock.now
+        chats.draft(planning.address, "half a thought")
+        chats.adopt(SharedMessage(account, "share-1", planning.address, "my long message", at, draft = true), emptyList())
+        chats.adopt(SharedMessage(account, "share-1", planning.address, "my long message", at, draft = true), emptyList())
+        runCurrent()
+        assertEquals("half a thought\n\nmy long message", chats.drafts[planning.address])
+        assertTrue(chats.outbox.messages.isEmpty())
+        assertTrue(chats.sent.none { it.id == "share-1" })
+    }
+
     @Test
     fun aQueuedSharesFilesAreKeptToGoWithItAndASentOnesAreOnlyNamed() = runTest {
         val model = model { NoSaying(it) }

@@ -289,6 +289,9 @@ all through one App Group:
 - **Suggestions.** Each session the person opens is donated as an `INSendMessageIntent` (its identifier the session's
   address), which puts it in the share sheet's top row; the extension lists `INSendMessageIntent` in `IntentsSupported`
   and reads `extensionContext.intent` to pick it. The app needs `NSUserActivityTypes` with `INSendMessageIntent` too.
+  Without a picture each suggestion is a grey circle with the app's badge: set one on the intent with
+  `setImage(_:forParameterNamed: "speakableGroupName")`. The app gives the session's saved picture, else its icon or its
+  initials (the first letters of its first two words) on a colour its name keeps, drawn with Skia.
 
 Traps on the way:
 
@@ -315,6 +318,12 @@ starts the activity with `Intent.EXTRA_SHORTCUT_ID`, which picks the session. Gi
 `taskAffinity=""` and `excludeFromRecents`, or sharing brings the app's own task forward and replaces what it showed.
 Code: `androidApp/.../ShareActivity.kt`, `ShareSuggestions.android.kt`.
 
+A message that doesn't go never leaves the person stuck. A long first line a busy Claude Code shows as a pasted block
+is held in the session's input box: the sheet says Held and offers Send Anyway, which enters what the box holds under
+the message's ID. Send again after no answer goes under the same ID, so the control plane never types it twice. A try
+with no answer after eight seconds can be left to the app (Done), which sends it under that ID. What couldn't be sent
+is left in the App Group as the session's draft, which the app puts after anything already typed there.
+
 The screen is shared Compose (`ShareInScreen`), hosted by `apps/mobile/iosApp/iosShare/ShareViewController.swift`,
 which loads the pictures (a screenshot from the markup screen comes as an image, not a file) and the files. Code:
 `apps/mobile/shared/.../app/ShareIn.kt`, `Keychain.ios.kt` (`KeychainTokens`), `ShareSuggestions.ios.kt`.
@@ -330,6 +339,12 @@ Files of any kind take three things the pictures didn't:
 - **Android's `*/*` filter matches text too.** With the share activity open to any type, a link or a paragraph shared
   from a browser arrives with `EXTRA_TEXT` and no stream: put it in the message box rather than showing an empty share.
   The `<share-target>` in `shortcuts.xml` needs the same type, or the session shortcuts stop showing for files.
+- **Show the screen before the items are read.** A photo can come from iCloud, so reading it can take seconds; the
+  extension shows its screen at once and the items arrive in it (`SharedItems` holds Compose state), Send waiting for
+  them.
+- **A long message wants iOS's own text view.** Compose's text field on iOS slows with every character of a long
+  message; the share sheet uses the chat's `MessageField` (a `UITextView`), fixed under the bar rather than inside the
+  scrolling list, since a UIKit view placed over Compose isn't clipped by it.
 - **Swift 6 and Kotlin objects.** A Kotlin class isn't `Sendable`, so the extension loads tuples of `String`, `Data`
   and `Int64` off the main actor and builds `SharedItems` (the Kotlin side's collector) on it.
 

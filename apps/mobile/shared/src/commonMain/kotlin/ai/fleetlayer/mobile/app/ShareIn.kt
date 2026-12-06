@@ -8,7 +8,10 @@ import ai.fleetlayer.mobile.core.SayFile
 import ai.fleetlayer.mobile.core.SayImage
 import ai.fleetlayer.mobile.core.Sayable
 import ai.fleetlayer.mobile.core.SendOutcome
+import ai.fleetlayer.mobile.core.SentAnyway
 import ai.fleetlayer.mobile.core.Session
+import ai.fleetlayer.mobile.core.SessionIcon
+import ai.fleetlayer.mobile.core.HexColour
 import ai.fleetlayer.mobile.core.Status
 import ai.fleetlayer.mobile.core.StatusMark
 import ai.fleetlayer.mobile.core.ViewSettings
@@ -33,6 +36,7 @@ import ai.fleetlayer.mobile.core.required
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.serialization.json.Json
@@ -242,48 +246,166 @@ class ShareIn(
         if (chosen == null || sessions.none { it.address == chosen }) chosen = sessions.firstOrNull()?.address
     }
 
-    /** Sends `text` and what was shared to the chosen session. True once the fleet has it. */
+    /**
+     * The message last tried, with what goes with it: Send again sends it under the same ID while its words, session
+     * and items are the same, so the control plane never types it twice, and Send anyway names it.
+     */
+    private var tried: Tried? = null
+
+    private class Tried(
+        val fleet: HandoffFleet,
+        val text: String,
+        val items: List<SharedItem>,
+        val message: OutboxMessage,
+        val shared: SharedMessage,
+        val images: List<SayImage>,
+        val files: List<SayFile>,
+        val kept: List<SharedFile>,
+    )
+
+    /** Where what was typed is left for the app's draft when it isn't sent, under one name for this sheet. */
+    private val draftID = OutboxMessage.newID()
+
+    /** Sends `text` and what was shared to the chosen session. True once the fleet has it, or the app will send it. */
     suspend fun send(text: String, items: List<SharedItem>): Boolean {
         val shown = fleet ?: return false
         val to = chosen ?: return false
-        val client = client(shown) ?: return failed("Sign in to ${shown.account.host} in Fleetlayer first.")
+        val client = client(shown) ?: return failed("Sign in to ${shown.account.host} in Fleetlayer first.", text)
         state = ShareState.Sending
+        val again = tried?.takeIf { it.fleet == shown && it.message.to == to && it.text == text && it.items == items }
+        val attempt = again ?: build(shown, to, text, items) ?: return false
+        tried = attempt
+        val outcome = client.say(attempt.message, attempt.images, attempt.files)
+        return when (outcome) {
+            is SendOutcome.Sent -> sent(attempt)
+            // As the chat does: kept to go again, here by the app, which takes it from the App Group when it next runs.
+            // The same ID goes again, so a try the control plane already holds isn't typed twice.
+            SendOutcome.NoAnswer -> queue(attempt, "Couldn't reach ${shown.account.host}", unanswered = true)
+                ?: failed("Couldn't reach ${shown.account.host}. Try again.", text, keep = true)
+            // The control plane doesn't know whether an earlier try went: the app's outbox asks the person.
+            SendOutcome.OutcomeUnknown -> queue(attempt, "It may have gone already", unanswered = true)
+                ?: failed("It may have gone already: look in the session before sending it again.", text, keep = true)
+            is SendOutcome.TryLater -> queue(attempt, outcome.why, left = outcome.left)
+                ?: failed(outcome.why ?: "The session can't take it now. Try again.", text, keep = true)
+            // Its words are in the session's input box, not entered: Send anyway enters them.
+            is SendOutcome.LeftGone -> if (outcome.inBox) held(outcome.why) else failed(outcome.why, text)
+            is SendOutcome.Refused -> failed(outcome.why, text)
+            SendOutcome.MovedOn -> failed("The session moved on. Send it again if it still fits.", text)
+        }
+    }
+
+    /**
+     * Enters what the session's input box holds of the message held there ([ShareState.Held]). True once it's sent.
+     * The box emptied in the meantime (sent or cleared at the terminal) leaves it to the person to send again.
+     */
+    suspend fun sendAnyway(): Boolean {
+        val attempt = tried ?: return false
+        val held = state as? ShareState.Held ?: return false
+        val client = client(attempt.fleet) ?: return failed("Sign in to ${attempt.fleet.account.host} in Fleetlayer first.", attempt.text)
+        state = ShareState.Sending
+        val answer = try {
+            client.sendAnyway(attempt.message.to, attempt.message.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            state = held.copy(why = "Couldn't reach ${attempt.fleet.account.host}. Try again.")
+            return false
+        }
+        return when (answer) {
+            is SentAnyway.Sent -> sent(attempt)
+            SentAnyway.Gone, SentAnyway.Nothing -> {
+                // Not known to be sent: a new try goes under a new ID.
+                tried = null
+                failed("The session's input box is empty now: it was sent or cleared there. Look before sending it again.", attempt.text)
+            }
+            is SentAnyway.NotYet -> {
+                state = ShareState.Held(answer.why ?: "Not now: try again in a moment.")
+                false
+            }
+        }
+    }
+
+    /**
+     * The person closed the sheet while a try had no answer yet: it's left for the app under the same ID, so whatever
+     * the control plane makes of this try, the app's says the same and nothing is typed twice. False when there's
+     * nothing in flight or nowhere to leave it.
+     */
+    fun leaveWaiting(): Boolean {
+        if (state != ShareState.Sending) return false
+        val attempt = tried ?: return false
+        return queue(attempt, "No answer yet", unanswered = true) == true
+    }
+
+    /**
+     * What's typed, kept as the app's draft for the chosen session once a try didn't go: closing the sheet then never
+     * loses it. Cancelling before any try is the person's choice to drop it.
+     */
+    fun keepDraft(text: String) {
+        val folder = sentFolder ?: return
+        val to = chosen ?: return
+        val shown = fleet ?: return
+        if (text.isBlank() || state !is ShareState.Failed) return
+        SharedMessage(shown.account, draftID, to, text, Clock.System.now(), draft = true).leave(folder, emptyList())
+    }
+
+    private fun sent(attempt: Tried): Boolean {
+        sentFolder?.let {
+            attempt.shared.leave(it, attempt.images)
+            it.remove("$draftID.json")
+        }
+        tried = null
+        state = ShareState.Sent
+        return true
+    }
+
+    private fun held(why: String): Boolean {
+        sentFolder?.remove("$draftID.json")
+        state = ShareState.Held(why)
+        return false
+    }
+
+    /** The message for `text` and `items` to `to`, checked against what the session takes; null (and why) when it can't go. */
+    private suspend fun build(shown: HandoffFleet, to: String, text: String, items: List<SharedItem>): Tried? {
         val session = live[to]
         // A session the fleet hasn't answered for yet: what every node takes, and files left for the fleet to check.
         val limits = session?.let { AttachLimits.of(it, it.takesPictures != false) }
             ?: AttachLimits.UNKNOWN.copy(files = SayFile.MOST, total = SayImage.MAX_TOTAL)
+        fun no(why: String): Tried? {
+            failed(why, text)
+            return null
+        }
         val (pictures, others) = items.partition { it.picture && limits.pictures > 0 }
         others.firstOrNull { it.bytes == null || it.size > limits.fileBytes }?.let {
-            return failed("${it.name?.let(::sayFileName) ?: "One of these files"} is too big to send: at most ${fileSize(limits.fileBytes.toLong())} a file.")
+            return no("${it.name?.let(::sayFileName) ?: "One of these files"} is too big to send: at most ${fileSize(limits.fileBytes.toLong())} a file.")
         }
         if (others.isNotEmpty() && limits.files == 0) {
-            return failed(if (limits.pictures > 0) "This session takes pictures, not other files." else "This session takes words only.")
+            return no(if (limits.pictures > 0) "This session takes pictures, not other files." else "This session takes words only.")
         }
         if (pictures.size > limits.pictures) {
-            return failed(if (limits.pictures == 1) "This session takes one picture at a time." else "This session takes up to ${limits.pictures} pictures at a time.")
+            return no(if (limits.pictures == 1) "This session takes one picture at a time." else "This session takes up to ${limits.pictures} pictures at a time.")
         }
         if (others.size > limits.files) {
-            return failed(if (limits.files == 1) "This session takes one file at a time." else "This session takes up to ${limits.files} files at a time.")
+            return no(if (limits.files == 1) "This session takes one file at a time." else "This session takes up to ${limits.files} files at a time.")
         }
         // Each file's name and the bytes that go.
         val kept = mutableListOf<SharedFile>()
         for (item in others) {
-            val bytes = item.bytes ?: return failed("${item.name?.let(::sayFileName) ?: "One of these files"} is too big to send.")
+            val bytes = item.bytes ?: return no("${item.name?.let(::sayFileName) ?: "One of these files"} is too big to send.")
             // A picture to a session that takes files but not pictures is still drawn afresh, so its metadata stays here.
             val (name, sent) = if (item.picture) pictureFileName(item.name) to shrink(bytes, limits.fileBytes) else (item.name ?: "file") to bytes
             val safe = sayFileName(name)
-            if (sent == null || safe == null) return failed("${item.name?.let(::sayFileName) ?: "One of these files"} can't be sent.")
+            if (sent == null || safe == null) return no("${item.name?.let(::sayFileName) ?: "One of these files"} can't be sent.")
             kept += SharedFile(safe, sent.size, sent)
         }
-        val files = kept.map { SayFile.from(it.name, it.bytes!!) ?: return failed("${it.name} can't be sent.") }
+        val files = kept.map { SayFile.from(it.name, it.bytes!!) ?: return no("${it.name} can't be sent.") }
         val room = limits.total - kept.sumOf { it.size }
         val each = minOf(limits.pictureBytes, room / maxOf(1, pictures.size))
         if (room < 0 || (pictures.isNotEmpty() && each <= 0)) {
-            return failed("These come to over ${fileSize(limits.total.toLong())} together: send some in another message.")
+            return no("These come to over ${fileSize(limits.total.toLong())} together: send some in another message.")
         }
         val images = pictures.map { item ->
-            val bytes = item.bytes ?: return failed("One of these pictures is too big to read here.")
-            shrink(bytes, each)?.let(SayImage::from) ?: return failed("One of these pictures can't be sent.")
+            val bytes = item.bytes ?: return no("One of these pictures is too big to read here.")
+            shrink(bytes, each)?.let(SayImage::from) ?: return no("One of these pictures can't be sent.")
         }
         val message = OutboxMessage(
             id = OutboxMessage.newID(), to = to, text = Sayable.normal(text), createdAt = Clock.System.now(), ifStatusChangedAt = null,
@@ -291,35 +413,28 @@ class ShareIn(
         )
         // Named under the message; the bytes stay with it only while it waits to go.
         val shared = SharedMessage(shown.account, message.id, to, message.text, message.createdAt, files = kept.map { it.copy(bytes = null) })
-        return when (val outcome = client.say(message, images, files)) {
-            is SendOutcome.Sent -> {
-                sentFolder?.let { shared.leave(it, images) }
-                state = ShareState.Sent
-                true
-            }
-            // As the chat does: kept to go again, here by the app, which takes it from the App Group when it next runs.
-            // The same ID goes again, so a try the control plane already holds isn't typed twice.
-            SendOutcome.NoAnswer -> queue(shared.copy(files = kept), images, "Couldn't reach ${shown.account.host}", unanswered = true)
-                ?: failed("Couldn't reach ${shown.account.host}. Try again.")
-            is SendOutcome.TryLater -> queue(shared.copy(files = kept), images, outcome.why, left = outcome.left)
-                ?: failed(outcome.why ?: "The session can't take it now. Try again.")
-            is SendOutcome.Refused -> failed(outcome.why)
-            is SendOutcome.LeftGone -> failed(outcome.why)
-            else -> failed(outcome.description)
-        }
+        return Tried(shown, text, items, message, shared, images, files, kept)
     }
 
-    /** Leaves `shared` for the app to send once the session can take it; null when there's nowhere to leave it. */
-    private fun queue(shared: SharedMessage, images: List<SayImage>, why: String?, unanswered: Boolean = false, left: Boolean = false): Boolean? {
+    /** Leaves the message for the app to send once the session can take it; null when there's nowhere to leave it. */
+    private fun queue(attempt: Tried, why: String?, unanswered: Boolean = false, left: Boolean = false): Boolean? {
         val folder = sentFolder ?: return null
-        val queued = shared.copy(queued = true, waiting = why, unanswered = unanswered, left = left)
-        if (!queued.leave(folder, images)) return null
+        val queued = attempt.shared.copy(files = attempt.kept, queued = true, waiting = why, unanswered = unanswered, left = left)
+        if (!queued.leave(folder, attempt.images)) return null
+        folder.remove("$draftID.json")
+        tried = null
         state = ShareState.Queued(why)
         return true
     }
 
-    private fun failed(why: String): Boolean {
+    /**
+     * Says why it didn't go. `keep`: the same message may still be held by the control plane, so a try again goes under
+     * its ID; otherwise the next try is a new message. What was typed is kept as the app's draft meanwhile.
+     */
+    private fun failed(why: String, text: String = "", keep: Boolean = false): Boolean {
+        if (!keep) tried = null
         state = ShareState.Failed(why)
+        keepDraft(text)
         return false
     }
 
@@ -346,9 +461,42 @@ class ShareIn(
  * (iOS's donated `INSendMessageIntent`s, Android's sharing shortcuts). A fleet's go when the phone signs out of it.
  */
 interface ShareSuggestions {
-    fun opened(fleet: Account, session: HandoffSession)
+    /** `icon`: the session's own (or the one a rule gives it), `picture` a saved picture's bytes; else its [initials]. */
+    fun opened(fleet: Account, session: HandoffSession, icon: SessionIcon? = null, picture: ByteArray? = null)
 
     fun forget(fleet: Account)
+}
+
+/**
+ * One or two letters for a name with no icon: the first letters of its first two words. "fleetlayer" is F,
+ * "Fleetlayer mobile" FM.
+ */
+fun initials(name: String): String {
+    val words = name.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
+    if (words.isEmpty()) return name.trim().take(1).uppercase()
+    return words.take(2).joinToString("") { it.substring(0, if (it[0].isHighSurrogate() && it.length > 1) 2 else 1) }.uppercase()
+}
+
+/**
+ * A share suggestion's picture when the session has no saved picture: its icon's colour (or one its name always gets),
+ * dark or light ink on it, and its icon's glyph (`glyph`) or one or two characters: its icon's own, else its [initials].
+ */
+data class SuggestionArt(val fill: HexColour.Rgb, val ink: HexColour.Rgb, val text: String, val glyph: Boolean) {
+    companion object {
+        /** iOS's own colours, one per name, so a session keeps its colour from one share to the next. */
+        private val fills = listOf("#0A84FF", "#30B0C7", "#34C759", "#5856D6", "#AF52DE", "#FF2D55", "#FF9500", "#A2845E")
+            .map { HexColour.parse(it)!! }
+
+        /** `glyphs`: an icon's character in the icon font by its name, null when this version doesn't carry it. */
+        fun of(name: String, icon: SessionIcon?, glyphs: (String) -> String?): SuggestionArt {
+            val fill = (icon?.colour ?: fills[name.fold(0) { h, c -> (h * 31 + c.code) and 0x7fffffff } % fills.size]).rgb
+            val light = 0.299 * fill.red + 0.587 * fill.green + 0.114 * fill.blue > 0.6
+            val ink = if (light) HexColour.Rgb(0.1, 0.1, 0.1) else HexColour.Rgb(1.0, 1.0, 1.0)
+            icon?.icon?.let(glyphs)?.let { return SuggestionArt(fill, ink, it, glyph = true) }
+            val text = icon?.text?.takeIf { it.isNotBlank() } ?: initials(name)
+            return SuggestionArt(fill, ink, text, glyph = false)
+        }
+    }
 }
 
 sealed interface ShareState {
@@ -359,6 +507,9 @@ sealed interface ShareState {
     /** Not delivered yet: left for the app, which sends it as it sends its own waiting messages. With why, if known. */
     data class Queued(val why: String?) : ShareState
     data class Failed(val why: String) : ShareState
+
+    /** Its words are in the session's input box, not entered (a long first line, someone else's typing): with why. */
+    data class Held(val why: String) : ShareState
 }
 
 /** A file that went with a shared message, or waits to: its name, its size, and its bytes while it waits. */
@@ -390,6 +541,8 @@ data class SharedMessage(
     val left: Boolean = false,
     /** Its files: names and sizes, and the bytes of a queued one's, to go when the app sends it. */
     val files: List<SharedFile> = emptyList(),
+    /** Not sent: what was typed, for the app's draft in that session. */
+    val draft: Boolean = false,
 ) {
 
     fun toJson(): JsonElement = jsonObjectOf(
@@ -404,6 +557,7 @@ data class SharedMessage(
         "waiting" to waiting?.json,
         "unanswered" to (if (unanswered) JsonPrimitive(true) else null),
         "left" to (if (left) JsonPrimitive(true) else null),
+        "draft" to (if (draft) JsonPrimitive(true) else null),
         "files" to files.takeIf { it.isNotEmpty() }?.let { list -> JsonArray(list.map { jsonObjectOf("name" to it.name.json, "size" to JsonPrimitive(it.size)) }) },
     )
 
@@ -441,6 +595,7 @@ data class SharedMessage(
                         waiting = o.optional("waiting") { it.asString() },
                         unanswered = o.optional("unanswered") { it.asBoolean() } ?: false,
                         left = o.optional("left") { it.asBoolean() } ?: false,
+                        draft = o.optional("draft") { it.asBoolean() } ?: false,
                         files = o.optional("files") { list ->
                             list.asList { f ->
                                 val file = f.asObject()

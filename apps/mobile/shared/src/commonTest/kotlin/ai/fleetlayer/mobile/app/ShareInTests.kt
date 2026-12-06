@@ -3,6 +3,7 @@ package ai.fleetlayer.mobile.app
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.Scripted
 import ai.fleetlayer.mobile.core.HexColour
+import ai.fleetlayer.mobile.core.SessionIcon
 import ai.fleetlayer.mobile.core.MarkColours
 import ai.fleetlayer.mobile.core.StatusMark
 import ai.fleetlayer.mobile.core.ViewSettings
@@ -290,5 +291,109 @@ class SharedMessageTests {
         val share = ShareIn(handoff, tokens, { Scripted { 409 to busy } }, { b, _ -> b })
         assertFalse(share.send("hi", emptyList()))
         assertTrue((share.state as ShareState.Failed).why.startsWith("There's unsent text"))
+    }
+
+    private fun tokens(vararg accounts: Account) = MemoryTokens().also { t -> accounts.forEach { t.set("token", it.tokenName) } }
+
+    private val tiny: suspend (ByteArray, Int) -> ByteArray? = { bytes, _ -> bytes }
+
+    private fun one() = Handoff(listOf(HandoffFleet(home, listOf(HandoffSession("api@mac", "api", "mac", "idle")), last = "api@mac")))
+
+    private val leftUnchecked = """{"code":-32012,"message":"Its first line is shown as a pasted block","data":{"reason":"left_unchecked","typed":"left"}}"""
+
+    /** A long first line left as a pasted block is held in the box, not failed: Send anyway enters it under its ID (sc-10412). */
+    @Test
+    fun aMessageHeldInTheBoxIsSentAnywayUnderItsID() = runTest {
+        val folder = MemoryFolder()
+        val asked = mutableListOf<APIRequest>()
+        val share = ShareIn(one(), tokens(home), {
+            Scripted { r ->
+                asked += r
+                if (r.path == "v1/sessions/say") 409 to leftUnchecked else 200 to """{"done":"sent","with":["x"]}"""
+            }
+        }, tiny, sentFolder = folder)
+        assertFalse(share.send("a long first paragraph", emptyList()))
+        val held = assertIs<ShareState.Held>(share.state)
+        assertTrue("pasted block" in held.why, held.why)
+        assertTrue(folder.files.isEmpty(), "nothing for the app: it's in the session's box, ${folder.files.keys}")
+        assertTrue(share.sendAnyway())
+        assertIs<ShareState.Sent>(share.state)
+        val id = Regex("\"messageId\":\"([^\"]+)\"").find(body(asked.first()))!!.groupValues[1]
+        val anyway = asked.single { it.path == "v1/sessions/send-anyway" }
+        assertTrue("\"messageId\":\"$id\"" in body(anyway), body(anyway))
+        assertEquals("a long first paragraph", SharedMessage.take(folder, home).single().first.text)
+    }
+
+    @Test
+    fun aBoxEmptiedMeanwhileIsntCalledSent() = runTest {
+        val share = ShareIn(one(), tokens(home), {
+            Scripted { r -> if (r.path == "v1/sessions/say") 409 to leftUnchecked else 409 to """{"error":"nothing"}""" }
+        }, tiny, sentFolder = MemoryFolder())
+        share.send("hi", emptyList())
+        assertFalse(share.sendAnyway())
+        assertTrue("empty" in (share.state as ShareState.Failed).why)
+    }
+
+    /** Send again after no answer goes under the same ID, so the control plane never types it twice (sc-10411). */
+    @Test
+    fun sendAgainReusesTheIDUntilTheWordsChange() = runTest {
+        val ids = mutableListOf<String>()
+        var answer = false
+        val share = ShareIn(one(), tokens(home), {
+            Scripted { r ->
+                ids += Regex("\"messageId\":\"([^\"]+)\"").find(body(r))!!.groupValues[1]
+                if (answer) 200 to "{}" else throw IllegalStateException("offline")
+            }
+        }, tiny)
+        assertFalse(share.send("hello", emptyList()))
+        assertFalse(share.send("hello", emptyList()))
+        assertEquals(ids[0], ids[1])
+        answer = true
+        assertTrue(share.send("hello there", emptyList()))
+        assertTrue(ids[2] != ids[0], "changed words are a new message")
+    }
+
+    /** What was typed isn't lost when it can't go: the app takes it as the session's draft, and a later send removes it. */
+    @Test
+    fun whatCouldntGoIsLeftAsTheAppsDraft() = runTest {
+        val folder = MemoryFolder()
+        var ok = false
+        val share = ShareIn(one(), tokens(home), { Scripted { if (ok) 200 to "{}" else 403 to """{"message":"not allowed"}""" } }, tiny, sentFolder = folder)
+        assertFalse(share.send("my long thoughts", emptyList()))
+        val draft = SharedMessage.take(MemoryFolder().also { copy -> folder.files.forEach { (k, v) -> copy.write(k, v) } }, home).single().first
+        assertTrue(draft.draft)
+        assertEquals(listOf("api@mac", "my long thoughts"), listOf(draft.to, draft.text))
+        ok = true
+        assertTrue(share.send("my long thoughts", emptyList()))
+        val left = SharedMessage.take(folder, home)
+        assertEquals(listOf(false), left.map { it.first.draft }, "only the sent one is left")
+    }
+
+    @Test
+    fun cancellingBeforeAnyTryKeepsNoDraft() {
+        val folder = MemoryFolder()
+        ShareIn(one(), tokens(home), { Scripted { 200 to "{}" } }, tiny, sentFolder = folder).keepDraft("never mind")
+        assertTrue(folder.files.isEmpty())
+    }
+
+    @Test
+    fun initialsAreTheFirstLettersOfTheFirstTwoWords() {
+        assertEquals("F", initials("fleetlayer"))
+        assertEquals("FM", initials("Fleetlayer mobile"))
+        assertEquals("HP", initials("homeserver-pve"))
+        assertEquals("A1", initials("api 1 x"))
+        assertEquals("É", initials("élan"))
+        assertEquals("", initials(""))
+    }
+
+    @Test
+    fun aSuggestionTakesItsIconElseInitialsOnAColourItsNameKeeps() {
+        val red = HexColour.parse("#FF0000")!!
+        assertEquals(SuggestionArt(red.rgb, HexColour.Rgb(1.0, 1.0, 1.0), "★", glyph = true), SuggestionArt.of("x", SessionIcon(icon = "star", colour = red)) { "★" })
+        assertEquals("FL", SuggestionArt.of("x", SessionIcon(text = "FL")) { null }.text)
+        val plain = SuggestionArt.of("fleetlayer mobile", null) { null }
+        assertEquals("FM", plain.text)
+        assertEquals(plain, SuggestionArt.of("fleetlayer mobile", null) { null })
+        assertEquals(HexColour.Rgb(0.1, 0.1, 0.1), SuggestionArt.of("y", SessionIcon(colour = HexColour.parse("#FFFFFF")!!)) { null }.ink)
     }
 }

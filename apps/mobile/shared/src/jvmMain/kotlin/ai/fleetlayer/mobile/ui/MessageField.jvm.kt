@@ -4,4 +4,4 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 
 @Composable
-internal actual fun MessageField(text: String, change: (String) -> Unit, modifier: Modifier) = ComposeMessageField(text, change, modifier)
+internal actual fun MessageField(text: String, change: (String) -> Unit, modifier: Modifier, hint: String) = ComposeMessageField(text, change, modifier, hint)

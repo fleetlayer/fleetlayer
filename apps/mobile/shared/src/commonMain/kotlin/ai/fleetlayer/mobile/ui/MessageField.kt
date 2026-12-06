@@ -274,11 +274,11 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
  * [ComposeMessageField].
  */
 @Composable
-internal expect fun MessageField(text: String, change: (String) -> Unit, modifier: Modifier = Modifier)
+internal expect fun MessageField(text: String, change: (String) -> Unit, modifier: Modifier = Modifier, hint: String = "Message")
 
 /** Compose's own text field as the message box: Android's and the desktop build's. */
 @Composable
-internal fun ComposeMessageField(text: String, change: (String) -> Unit, modifier: Modifier = Modifier) {
+internal fun ComposeMessageField(text: String, change: (String) -> Unit, modifier: Modifier = Modifier, hint: String = "Message") {
     val style = Type.body.copy(color = colours.label)
     BasicTextField(
         text,
@@ -297,7 +297,7 @@ internal fun ComposeMessageField(text: String, change: (String) -> Unit, modifie
                     .padding(horizontal = FIELD_PADDING_H, vertical = FIELD_PADDING_V),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                if (text.isEmpty()) Txt("Message", Type.body, colours.tertiary, maxLines = 1)
+                if (text.isEmpty()) Txt(hint, Type.body, colours.tertiary, maxLines = 1)
                 inner()
             }
         },

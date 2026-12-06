@@ -7,16 +7,24 @@ import ai.fleetlayer.mobile.app.groupFolder
 import ai.fleetlayer.mobile.core.SayFile
 import ai.fleetlayer.mobile.ui.ShareInScreen
 import ai.fleetlayer.mobile.ui.toByteArray
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.ComposeUIViewController
 import platform.Foundation.NSData
 import platform.UIKit.UIViewController
 
 /**
- * What another app shared, as the share extension's Swift side loads it, one item at a time: a picture or a file, its
+ * What another app shared, as the share extension's Swift side loads it, one item at a time while the screen already
+ * shows: a picture or a file, its
  * name when it came with one, its bytes (none for a file over [fileLimit] bytes, never read), and its size.
  */
 class SharedItems {
-    internal val items = mutableListOf<SharedItem>()
+    internal val items = mutableStateListOf<SharedItem>()
+
+    /** Still reading them: the screen shows at once, and Send waits until [finish]. */
+    internal var loading by mutableStateOf(true)
 
     /** The most bytes a file is read at: one larger is added without its bytes, to be refused by name. */
     val fileLimit: Long = SayFile.MAX_BYTES.toLong()
@@ -24,6 +32,11 @@ class SharedItems {
     /** `image`: it came as a picture, so it's drawn afresh whatever its first bytes say. */
     fun add(name: String?, data: NSData?, size: Long, image: Boolean) {
         items += SharedItem(name, data?.toByteArray(), size, image)
+    }
+
+    /** Every item is in. */
+    fun finish() {
+        loading = false
     }
 }
 
@@ -35,7 +48,6 @@ class SharedItems {
  */
 @Suppress("FunctionName", "unused")
 fun ShareViewController(items: SharedItems, suggested: String?, done: (Boolean) -> Unit): UIViewController {
-    val shared = items.items.toList()
     val share = launchShareIn(groupFolder(), KeychainTokens(shared = appGroup()), suggested)
-    return ComposeUIViewController { ShareInScreen(share, shared, done = done) }
+    return ComposeUIViewController { ShareInScreen(share, items.items.toList(), loading = items.loading, done = done) }
 }

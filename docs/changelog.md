@@ -50,6 +50,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The share sheet never strands a message (sc-10411, sc-10412).** A long message held in the session's input box
+  (its first line shown as a pasted block) says **Held** and offers **Send Anyway**, instead of "Not Sent". Send again
+  goes under the same message ID, so a message is never typed twice; a try with no answer can be left to the app after
+  eight seconds; and text that couldn't be sent becomes that session's draft in the app. The message box is iOS's own
+  text view, so long messages type without lag, and Send hides the keyboard first (sc-10156, sc-10157). The sheet shows
+  at once while a photo is still being read (sc-10154), and its suggestions in the top row carry the session's picture,
+  icon or initials instead of a grey circle (sc-10155).
 - **Send a secret from the phone to an agent's machine (sc-10401).** A session's menu has **Send a secret** on the
   person's own machines: a name, the secret and the variable `fleetlayer secrets run` sets, signed with Face ID or a
   fingerprint by the phone's approver key and sealed on the phone to the machine's two keys, so the control plane
