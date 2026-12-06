@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.core
 
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -57,8 +58,10 @@ class SealedTranscripts(
      * TranscriptRange the control plane sends for this request, nonce included). `to` is the `<name>@<node>` asked
      * for. Null when the answer came in the clear from a node that never sealed: the caller reads it as it is.
      */
-    suspend fun page(to: String, range: JsonObject, answer: JsonObject): JsonObject? {
+    suspend fun page(to: String, range: JsonObject, answerJson: JsonElement): JsonObject? {
         val (asked, node) = split(to)
+        // Anything but an object is an answer in the clear too: held to the same rule.
+        val answer = answerJson as? JsonObject ?: JsonObject(emptyMap())
         val raw = answer["sealed"]?.takeIf { it !is JsonNull }
         if (raw == null) {
             if (seen.has(node)) throw SealedPageProblem("$node sealed its conversations before, and this came in the clear: not shown.")
@@ -85,10 +88,13 @@ class SealedTranscripts(
      */
     suspend fun hits(text: String, nonce: String, hits: List<JsonObject>): List<JsonObject> {
         val shown = mutableSetOf<Triple<String, String?, String?>>()
+        fun nodeOf(h: JsonObject) = (h["node"] as? JsonPrimitive)?.content
+        // A node with any sealed hit in this answer seals: its clear ones are left out too, even on the first search.
+        val sealing = hits.filter { h -> h["sealed"].let { it != null && it !is JsonNull } }.mapNotNull(::nodeOf).toSet()
         return hits.mapNotNull { h ->
-            val node = (h["node"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+            val node = nodeOf(h) ?: return@mapNotNull null
             val raw = h["sealed"]?.takeIf { it !is JsonNull }
-            if (raw == null) return@mapNotNull h.takeUnless { seen.has(node) }
+            if (raw == null) return@mapNotNull h.takeUnless { node in sealing || seen.has(node) }
             val inner = runCatching { openOne(node, HIT, nonce, raw) as? JsonObject }.getOrNull() ?: return@mapNotNull null
             val hit = inner["hit"] as? JsonObject ?: return@mapNotNull null
             val same = (inner["text"] as? JsonPrimitive)?.content == text &&
@@ -98,7 +104,8 @@ class SealedTranscripts(
             val key = Triple((hit["sessionId"] as? JsonPrimitive)?.content ?: "", hit["agentId"]?.let { (it as? JsonPrimitive)?.content }, hit["offset"]?.toString())
             if (!shown.add(key)) return@mapNotNull null
             seen.add(node)
-            val tab = hit["tab"]?.takeIf { it !is JsonNull } ?: h["tab"]
+            // The tab is only the node's own: none when it gave none.
+            val tab = hit["tab"]?.takeIf { it !is JsonNull }
             JsonObject(hit + buildMap {
                 put("node", JsonPrimitive(node))
                 tab?.let { put("tab", it) }
@@ -110,7 +117,16 @@ class SealedTranscripts(
     private fun same(a: JsonElement?, b: JsonElement?): Boolean = (a ?: JsonNull) == (b ?: JsonNull)
 
     /** The body of an envelope `node` sealed to this device for this request, as JSON; null when it doesn't open. */
-    private suspend fun openOne(node: String, kind: String, nonce: String, raw: JsonElement): JsonElement? {
+    private suspend fun openOne(node: String, kind: String, nonce: String, raw: JsonElement): JsonElement? = try {
+        openChecked(node, kind, nonce, raw)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // Anyone can seal a file to this device: what's inside is the sender's to vouch for, never a crash.
+        null
+    }
+
+    private suspend fun openChecked(node: String, kind: String, nonce: String, raw: JsonElement): JsonElement? {
         if (raw.toString().length > MAX_SEALED) return null
         val env = SealedEnvelope.fromJson(raw) ?: return null
         val me = recipient()?.let { PlaneRoot.kid(it.encodeToByteArray()) } ?: return null

@@ -332,7 +332,7 @@ class Client<T : Transport>(val transport: T) {
             return wrapRead(json, read)
         }
         val chunk = try {
-            opener.page(to, range(nonce), o ?: return wrapRead(json, read))
+            opener.page(to, range(nonce), json)
         } catch (e: SealedPageProblem) {
             throw APIError.Refused(e.message ?: "Sealed.")
         } ?: return wrapRead(json, read)

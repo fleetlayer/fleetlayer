@@ -101,6 +101,8 @@ transcripts:
   (`workload/node_keys/<tenant>/<node>`, for the tenant the service pins the phone's approver key to), never as the
   plane lists it; holds the range to the one the plane builds from its own query; and refuses a clear page from a node
   that sealed one before. A page it can't open says it's sealed to the devices of the machine's owner.
+  The sign-in service it asks is the one the plane named when the phone's approver key was set up, as for sending a
+  secret: a plane that lied then could name a service of its own.
 - **Older readers are refused with what to update:** a node or app that sends no nonce, and a read through a share
   (the person it's shared with has no devices this node can seal to yet).
 - **The dashboard** reads through the control plane with a delegate token, so it can't open what's sealed to a

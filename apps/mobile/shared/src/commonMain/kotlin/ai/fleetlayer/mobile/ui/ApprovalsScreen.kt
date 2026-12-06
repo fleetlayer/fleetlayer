@@ -499,14 +499,13 @@ private fun Reader(approvals: Approvals, reading: SummaryReading, keyID: String)
             reading.add(approver)
         }
     }
-    if (added) {
-        FormSection { row { ValueRow(it, "Sealed sessions", "Read here") } }
-    } else {
-        FormSection(footer = reading.fingerprint?.let { "The sign-in page shows $it." }) {
-            row {
-                ButtonRow(it, "Read sealed sessions here", enabled = !reading.busy) {
-                    approvals.approver?.let { approver -> scope.launch { reading.add(approver) } }
-                }
+    // Adding again stays offered once added: the phone can't see a removal on the sign-in service's devices page, and
+    // an "added" it was sent back with may not have been the page's.
+    FormSection(footer = reading.fingerprint?.let { "The sign-in page shows $it." }) {
+        if (added) row { ValueRow(it, "Sealed sessions", "Read here") }
+        row {
+            ButtonRow(it, if (added) "Add this phone again" else "Read sealed sessions here", enabled = !reading.busy) {
+                approvals.approver?.let { approver -> scope.launch { reading.add(approver) } }
             }
         }
     }

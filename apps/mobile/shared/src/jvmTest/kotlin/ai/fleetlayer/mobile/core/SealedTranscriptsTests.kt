@@ -185,4 +185,37 @@ class SealedTranscriptsTests {
         // Now that the node has sealed, a clear hit from it is left out too.
         assertTrue(opener.hits("footer", nonce, listOf(outside(40, sealed = null))).isEmpty())
     }
+
+    @Test
+    fun aClearRecordOfAnyShapeFromANodeThatSealedIsRefused() = runTest {
+        val seen = MemorySealedSeen()
+        val (env, inside) = timelinePage(newestRange)
+        client(Plane(answer(env)), inside, seen = seen).timeline("web@laptop", Timeline.Request.Newest)
+        for (clear in listOf("\"a record\"", "[1,2]", "{\"sessionId\":\"s1\",\"record\":{}}")) {
+            assertFailsWith<APIError.Refused>(clear) { client(Plane(clear), "", seen = seen).record("web@laptop", ItemID(40, 0)) }
+        }
+    }
+
+    @Test
+    fun whatsSealedInsideIsNeverACrash() = runTest {
+        // A real envelope to this device whose inside isn't JSON, or isn't an envelope's inside: sealed, not a crash.
+        val (env, _) = timelinePage(newestRange)
+        for (inside in listOf("not json", "[]", "{\"kind\":3}")) {
+            assertFailsWith<APIError.Refused>(inside) { client(Plane(answer(env)), inside).timeline("web@laptop", Timeline.Request.Newest) }
+            assertTrue(client(Plane(""), inside).sealed!!.hits("footer", nonce, emptyList()).isEmpty())
+        }
+    }
+
+    @Test
+    fun aClearHitBesideASealedOneFromTheSameNodeIsLeftOutTheFirstTime() = runTest {
+        val hit = """{"sessionId":"s1","offset":40,"excerpt":"the footer is fixed"}"""
+        val (env, inside) = seal("transcript.hit", "$node $nonce", """{"text":"footer","hit":$hit}""")
+        val opener = client(Plane(""), inside).sealed!!
+        val fake = Json.parseToJsonElement("""{"node":"$node","sessionId":"s1","offset":10,"excerpt":"made up","tab":"web"}""").jsonObject
+        val real = Json.parseToJsonElement("""{"node":"$node","sessionId":"s1","offset":40,"excerpt":"","tab":"plane's","sealed":$env}""").jsonObject
+        val other = Json.parseToJsonElement("""{"node":"desktop","sessionId":"s7","offset":1,"excerpt":"clear and fine"}""").jsonObject
+        val opened = opener.hits("footer", nonce, listOf(fake, real, other))
+        assertEquals(listOf("the footer is fixed", "clear and fine"), opened.map { it["excerpt"]!!.jsonPrimitive.content })
+        assertEquals(null, opened[0]["tab"], "the tab is only the node's own")
+    }
 }
