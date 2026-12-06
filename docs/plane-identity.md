@@ -169,8 +169,8 @@ there, never open one. A guest becomes a `collaborator` only by `fleetlayer-plan
   all, collaborators 12 an hour each and 40 in all), each counted only once the entry checks out, and the limits are
   kept on disk (`limits.json`).
 - **It keeps the control plane's push handles sealed at rest.** The signer holds a random secret of its own
-  (`storage.key` in its state directory, made at first use) and gives the control plane a key derived from it for one
-  purpose only, the push handles of people's phones (`link/plane_storage_key`; each request is in `signer.log`). The
+  (`storage.key` in its state directory, made at first use) and, once the plane is set up (a signer waiting for its
+  owner refuses), gives the control plane a key derived from it for one purpose only, the push handles of people's phones (`link/plane_storage_key`; each request is in `signer.log`). The
   control plane keeps that key in memory and stores each handle sealed (ChaCha20-Poly1305, bound to its device), so a
   copy of its database (a hosted cell's replica in its bucket, a backup) holds none in clear. The key travels sealed
   to a key the control plane makes for each request, so recording the link doesn't give it. The secret isn't

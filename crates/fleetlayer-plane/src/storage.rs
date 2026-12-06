@@ -82,6 +82,15 @@ pub fn wrap(key: &[u8; 32], to: &[u8; 32]) -> Result<(String, String), String> {
     Ok((B64.encode(mine.public()), seal(&wk, WRAP_CONTEXT, key)?))
 }
 
+/// An asker's X25519 public key (base64url, 32 bytes) for [`wrap`]: any 32 bytes are one (never read as an Ed25519
+/// key, which most of them aren't); a low-order one is refused when agreeing.
+pub fn x25519_from_b64(s: &str) -> Result<[u8; 32], String> {
+    B64.decode(s)
+        .map_err(|e| format!("not base64url: {e}"))?
+        .try_into()
+        .map_err(|_| "an X25519 public key is 32 bytes".to_string())
+}
+
 /// What [`wrap`] sealed to `mine`, from the sender's public key `from` (base64url); None if it doesn't open.
 pub fn unwrap(mine: &crate::link::Ephemeral, from: &str, sealed: &str) -> Option<[u8; 32]> {
     let from: [u8; 32] = B64.decode(from).ok()?.try_into().ok()?;

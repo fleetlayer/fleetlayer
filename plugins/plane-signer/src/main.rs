@@ -1110,19 +1110,8 @@ impl Handler for SignerHandler {
                     to: String,
                 }
                 let ask: Ask = serde_json::from_value(p).map_err(RpcError::invalid_params)?;
-                let to = plane::public_from_b64(&ask.to).map_err(RpcError::invalid_params)?;
-                if !plane::storage::PURPOSES.contains(&ask.purpose.as_str()) {
-                    return Err(RpcError::refused(format!("no storage key for {:?}", ask.purpose)));
-                }
                 let _held = self.0.dir.lock().await;
-                let secret = zeroize::Zeroizing::new(
-                    storage::secret(&dir).map_err(|e| RpcError::internal(format!("the storage secret: {e}")))?,
-                );
-                let key =
-                    zeroize::Zeroizing::new(plane::storage::derive(&secret, &ask.purpose).expect("a known purpose"));
-                let (from, sealed) = plane::storage::wrap(&key, &to).map_err(RpcError::invalid_params)?;
-                log(&dir, json!({"event": "storage_key", "purpose": ask.purpose}));
-                Ok(json!({"from": from, "key": sealed}))
+                storage::answer(&dir, &ask.purpose, &ask.to)
             }
             ext::method::PLANE_CARD => {
                 let Some(dir) = self.0.dir.lock().await.clone() else {

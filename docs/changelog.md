@@ -63,6 +63,10 @@ Most releases need only the installer or a node's own update. These need more, o
   `mayHaveArrived`. The node writes its delivery IDs on the blocking pool, still in order and before each handover.
   Docs: internals (a generated diagram), connected fleets.
 
+- **Fixed: the control plane's storage key from the plane signer failed about half the time** (sc-9507). The signer
+  read the control plane's one-time X25519 key as an Ed25519 key, which most X25519 keys aren't, so push handles often
+  stayed unsealed until a lucky retry. It also wrote the secret before a waiting signer had a folder; it now refuses
+  until the plane is set up. Found by the cells end-to-end run.
 - **`/healthz` names linked nodes too old for the control plane.** It knows the oldest node version it fully supports
   (now 0.4.28, raised with each "Upgrading" note that needs it) and lists linked nodes below it under `degraded`, by
   name and version, so an uptime check goes red when the control plane runs ahead of its nodes into a combination where
