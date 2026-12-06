@@ -278,7 +278,7 @@ pub async fn deliver_to_plugin(
 
 /// A first prompt, handoff or other text from a sender that reads untrusted input, framed as outside data with a
 /// fresh token, the warning before and after (sc-9161).
-fn untrusted_text(text: String) -> String {
+pub(crate) fn untrusted_text(text: String) -> String {
     let w = fleetlayer_protocol::ext::Warnings { outside_data: false, untrusted_sender: true };
     // The calling node's own line naming the sender stays outside the frame; only what follows it is framed.
     if let Some((head, rest)) = text.split_once(":\n\n")

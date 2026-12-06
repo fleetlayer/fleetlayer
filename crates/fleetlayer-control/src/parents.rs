@@ -457,7 +457,9 @@ async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: 
         } else {
             (None, None, Value::Null)
         };
-    let untrusted = crate::authz::untrusted(app, tenant, &child).await;
+    // A child on a team's machine telling a parent on a person's own: anyone in the team steers it (sc-10310).
+    let from_team = crate::authz::team_to_person(app, tenant, &child, parent).await;
+    let untrusted = from_team || crate::authz::untrusted(app, tenant, &child).await;
     let summary_line = match what {
         "done" => format!("{child}, the session {parent} started, is done"),
         "blocked" => format!("{child}, the session {parent} started, is blocked on a prompt"),
@@ -496,7 +498,9 @@ async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: 
     } else {
         let text = notice_text(&child, parent, what, last.as_deref(), summary.as_deref());
         let from = From {
-            label: if untrusted {
+            label: if from_team {
+                format!("{tab} ({}){}", p.child_node, crate::route::TEAM_MARK)
+            } else if untrusted {
                 format!("{tab} ({}) (reads untrusted input)", p.child_node)
             } else {
                 format!("{tab} ({})", p.child_node)

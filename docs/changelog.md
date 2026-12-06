@@ -173,6 +173,10 @@ Most releases need only the installer or a node's own update. These need more, o
   tenant's own subscribe to those; give a channel an owner (`owners: {"channel:ci": team:eng}`) or a rule to open it
   to others. Channels a team owns are open to its members' agents. `session.status`, `access` and `secrets` stay open
   (their events are filtered per subscriber), and a plane of one person is unchanged.
+- **A team's handoff notes and done notices are marked too** (security, sc-10310). A handoff note too long for the
+  first prompt, read with `fleetlayer session handoff-note`, arrived as plain text, and a session on a team's machine
+  telling its parent it's done didn't say it was the team's. Into a session on a person's own machine, both now arrive
+  as outside data, marked "a team's session: anyone in the team can steer it".
 - **A team's agent's first prompt into someone's own session is outside data too** (security, sc-10304). A team's
   messages into a person's own session already arrived as outside data (sc-10256); a session a team's agent starts or
   resumes there, where a rule allows it, now gets its first prompt framed the same way.

@@ -380,7 +380,7 @@ const SEALED_NOTE_WINDOW_MS: i64 = 5 * 60 * 1000;
 /// One handoff, for the session it went to or a caller who may read the session it came from.
 pub async fn get(app: &App, tenant: &str, from_node: &str, g: l::HandoffGet) -> Result<l::Handoff, RpcError> {
     let caller = format!("{}@{from_node}", g.caller);
-    let h = by_id(&app.db, tenant, &g.id)
+    let mut h = by_id(&app.db, tenant, &g.id)
         .await
         .map_err(RpcError::internal)?
         .ok_or_else(|| RpcError::refused(format!("there's no handoff {}", g.id)))?;
@@ -401,6 +401,22 @@ pub async fn get(app: &App, tenant: &str, from_node: &str, g: l::HandoffGet) -> 
         };
     if !is_new_session {
         crate::authz::check_why(app, tenant, &caller, "read", &h.from, g.justification.as_deref()).await?;
+    }
+    // A team's agent's note into a person's own session is outside data there, as its first prompt and its messages
+    // are (sc-10310): a note too long for the first prompt is read here.
+    let to_node = h.to.rsplit_once('@').map(|(_, n)| n).unwrap_or_default().to_string();
+    let into = match h.to_session_id.as_deref() {
+        Some(id) => format!("{id}@{to_node}"),
+        None => h.to.clone(),
+    };
+    if let Some(n) = h.note.take() {
+        let team = crate::authz::team_to_person(app, tenant, &h.by, &into).await;
+        h.note = Some(if team {
+            let head = format!("Message from {}{} via Fleetlayer", h.by, crate::route::TEAM_MARK);
+            crate::route::untrusted_text(format!("{head}:\n\n{n}"))
+        } else {
+            n
+        });
     }
     Ok(h)
 }

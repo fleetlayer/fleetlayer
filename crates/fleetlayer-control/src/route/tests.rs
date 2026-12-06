@@ -2126,6 +2126,53 @@ mod start {
         }
     }
 
+    /// sc-10310: a team's agent handing its work to a session on a person's own machine has its note read there as
+    /// outside data, marked as the team's, however long it is.
+    #[tokio::test]
+    async fn a_teams_handoff_note_into_a_persons_session_is_outside_data() {
+        let (app, _home) = fleet().await;
+        let policy = "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
+        crate::authz::store(&app.db, "default", policy).await.unwrap();
+        let mut ids = vec![];
+        for handle in ["nathan", "dana"] {
+            let i = crate::people::NewInvite { handle, role: "member", teams: &[], person: None };
+            let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+            let who = crate::people::Redeemer::New { display_name: handle };
+            ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
+        }
+        crate::people::team_add(&app.db, "default", "app", None, "admin").await.unwrap();
+        let dana = crate::people::Owner::Person(ids[1].clone());
+        crate::people::node_owner(&app.db, "default", "home", Some(&dana), "admin", "default").await.unwrap();
+        let team = crate::people::Owner::Team { tenant: "default".into(), team: "app".into() };
+        crate::people::node_owner(&app.db, "default", "laptop", Some(&team), "admin", "default").await.unwrap();
+        crate::db::replace_sessions(
+            &app.db,
+            "default",
+            "laptop",
+            &[json!({"sessionId": "p1", "meta": {"tab": "planning"}})],
+        )
+        .await
+        .unwrap();
+        let id = "h00000000000000bb";
+        crate::handoffs::start(&app, "default", "laptop", handoff("planning", "planning@laptop", id)).await.unwrap();
+        let get = l::HandoffGet {
+            id: id.into(),
+            caller: "review".into(),
+            caller_session_id: Some("s1".into()),
+            justification: None,
+        };
+        let h = crate::handoffs::get(&app, "default", "home", get).await.unwrap();
+        let note = h.note.unwrap();
+        assert!(
+            note.starts_with(
+                "Message from planning@laptop (a team's session: anyone in the team can steer it) via Fleetlayer:"
+            ),
+            "{note}"
+        );
+        assert!(note.contains("This message comes from a sender that reads untrusted input"), "{note}");
+        assert!(note.contains("│ Tests pass; the deploy is next."), "{note}");
+    }
+
     /// A session hands its own work off: the new session starts on the target, the note is kept for it, and the
     /// fleet links old and new. Someone else needs `read` on the old session, to hand it off or to read the note.
     #[tokio::test]
@@ -3137,6 +3184,37 @@ mod start {
 
     async fn status(app: &App, status: &str) {
         crate::parents::on_status(app, "default", "home", "s1", &child(status), status).await;
+    }
+
+    /// sc-10310: a session on a team's machine telling its parent, on a person's own machine, that it's done says
+    /// it's the team's: anyone in the team can steer it.
+    #[tokio::test]
+    async fn a_team_childs_notice_to_a_persons_session_carries_the_team_mark() {
+        let (app, _home) = fleet().await;
+        let laptop = link(&app, "laptop").await;
+        let policy = "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
+        crate::authz::store(&app.db, "default", policy).await.unwrap();
+        let mut ids = vec![];
+        for handle in ["nathan", "dana"] {
+            let i = crate::people::NewInvite { handle, role: "member", teams: &[], person: None };
+            let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+            let who = crate::people::Redeemer::New { display_name: handle };
+            ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
+        }
+        crate::people::team_add(&app.db, "default", "app", None, "admin").await.unwrap();
+        crate::people::team_member(&app.db, "default", "app", "dana", true, false, "admin").await.unwrap();
+        let dana = crate::people::Owner::Person(ids[1].clone());
+        crate::people::node_owner(&app.db, "default", "laptop", Some(&dana), "admin", "default").await.unwrap();
+        let team = crate::people::Owner::Team { tenant: "default".into(), team: "app".into() };
+        crate::people::node_owner(&app.db, "default", "home", Some(&team), "admin", "default").await.unwrap();
+        start_session(&app, "default", "laptop", req("planning", "review")).await.unwrap();
+        crate::db::replace_sessions(&app.db, "default", "home", &[child("idle")]).await.unwrap();
+        status(&app, "working").await;
+        status(&app, "done").await;
+        let got = deliveries(&laptop).await;
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0]["from"]["label"], "review (home) (a team's session: anyone in the team can steer it)");
+        assert_eq!(got[0]["untrustedSender"], true);
     }
 
     #[tokio::test]
