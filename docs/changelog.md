@@ -63,6 +63,12 @@ Most releases need only the installer or a node's own update. These need more, o
 - **`fleetlayer lease values` and `applied` work through the MCP tool server.** The leases plugin listed both tools
   but answered "no tool called values" when they were called, so an applier (Quietdeck's Gmail-filter runner) could
   never report what it accepts or whether a claim was applied. The server now serves every tool it lists.
+- **Another person's leases: the policy check works (sc-10309 fix).** The leases plugin asked the control plane
+  whether an agent may `read` a holder's session, a question the plane didn't answer ("isn't something a tenant
+  owns"), so another person's lease details were always hidden and every list logged a warning per holder. The plane now
+  answers a look-only `read` on a session (`_fleetlayer.dev/access/check` with `peek`); the plugin keeps each answer a
+  minute and logs a failed check once every 10 minutes.
+
 - **Agents whose work is done say so instead of idling.** The basics and `fleetlayer-practices` now tell a session that
   has finished its work to stop the pings (unsubscribe or hand its subscriptions over); a session another session
   started for that work also wraps up and closes, leaving new unrelated work to a fresh session, while every other

@@ -2,7 +2,7 @@
 # Lower a cap when a file shrinks; raise one only in the commit that needs it, or split the file instead.
 4100 crates/fleetlayer-cli/src/main.rs
 4250 crates/fleetlayer-control/src/api.rs
-3150 crates/fleetlayer-control/src/authz.rs
+3200 crates/fleetlayer-control/src/authz.rs
 2850 crates/fleetlayer-control/src/db.rs
 2700 crates/fleetlayer-control/src/devices.rs
 2600 crates/fleetlayer-control/src/guests.rs
@@ -23,6 +23,7 @@
 2600 plugins/ai-auth/src/hub.rs
 4505 plugins/dashboard/src/web.rs
 2250 plugins/leases/src/tests.rs
+2050 plugins/leases/src/runner.rs
 3500 plugins/machines/src/engine.rs
 4200 plugins/pages/src/web.rs
 3700 plugins/signin/src/tests.rs

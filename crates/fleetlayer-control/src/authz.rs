@@ -742,6 +742,21 @@ pub async fn check_as(
         let reason = if allowed { "allowed" } else { "not allowed" };
         return Ok(fleetlayer_protocol::link::AccessDecision { allowed, reason: reason.into(), ..Default::default() });
     }
+    // And one about another agent's session, only looked at: may this agent read it? The leases plugin asks it before
+    // showing an agent what another person's lease claims (sc-10309).
+    if req.can == "read"
+        && crate::directory::is_agent_side(&req.to)
+        && !req.to.contains(':')
+        && crate::directory::is_agent_side(&req.who)
+        && !req.who.contains(':')
+    {
+        if !req.peek {
+            return Err(RpcError::invalid_params("read on a session is only looked at: send peek"));
+        }
+        let allowed = matches!(dry(app, &tenant.id, &req.who, "read", &req.to).await, Dry::Allowed { .. });
+        let reason = if allowed { "allowed" } else { "not allowed" };
+        return Ok(fleetlayer_protocol::link::AccessDecision { allowed, reason: reason.into(), ..Default::default() });
+    }
     if !crate::directory::is_tenant_thing(&req.to) || req.to.starts_with("person:") {
         return Err(RpcError::invalid_params(format!(
             "{} isn't something a tenant owns: ask about service:…, page:… or app:…",
@@ -1968,7 +1983,6 @@ mod tests {
         assert!(a.ends_with("report it to your person"), "{a}");
     }
 
-
     /// A session can't pose as a person, team or role by its tab's name: `person:sam@laptop` would read as person sam
     /// in the places the policy tells people from agents by the `person:` prefix (sc-8150 review).
     #[test]
@@ -2801,6 +2815,31 @@ mod tests {
         assert!(last.last().unwrap().starts_with("allowed recipes@laptop use_tool"), "{last:?}");
         crate::windows::deactivate_db(&app.db, "default", "admin", "person").await.unwrap();
         assert!(check(&app, "default", "recipes@laptop", "message", "ops@web").await.is_err(), "off again at once");
+    }
+
+    #[tokio::test]
+    async fn a_node_looks_at_whether_an_agent_may_read_another_session() {
+        let (app, acme) = example().await;
+        let ask = |who: &str, to: &str, peek: bool| fleetlayer_protocol::link::AccessCheck {
+            tenant: "acme".into(),
+            who: who.into(),
+            can: "read".into(),
+            to: to.into(),
+            why: None,
+            peek,
+        };
+        let text = "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: \"*@laptop\", can: read, to: \"*@web\" }\n";
+        store(&app.db, &acme, text).await.unwrap();
+        people::agent_admit(&app.db, &acme, "ops@web", "admin").await.unwrap();
+        // The leases plugin's question (sc-10309): only looked at, a yes or no.
+        assert!(access_check(&app, "web", &ask("billing@laptop", "ops@web", true)).await.unwrap().allowed);
+        assert!(!access_check(&app, "web", &ask("ops@web", "billing@laptop", true)).await.unwrap().allowed);
+        // Not looked at: refused, from the node the agent is on as from any other.
+        let e = access_check(&app, "web", &ask("billing@laptop", "ops@web", false)).await.unwrap_err();
+        assert!(e.message.contains("only with peek"), "{}", e.message);
+        let e = access_check(&app, "web", &ask("ops@web", "billing@laptop", false)).await.unwrap_err();
+        assert!(e.message.contains("only looked at"), "{}", e.message);
+        assert!(crate::approvals::list(&app.db, &acme, false).await.unwrap().is_empty(), "looking files nothing");
     }
 
     #[tokio::test]

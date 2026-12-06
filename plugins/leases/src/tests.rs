@@ -2153,7 +2153,7 @@ async fn another_persons_lease_shows_in_the_queue_but_not_what_it_claims() {
     let shown = crate::serve::ask(&sock, "show", Some("a@laptop"), json!({"id": id}), |_| {}).await.unwrap();
     assert!(!shown.to_string().contains("her private build") && shown["lease"]["hidden"] == true, "{shown}");
     let asked = ("a@laptop".to_string(), "m@hers".to_string());
-    assert_eq!(*fake.read_asked.lock().unwrap(), [asked.clone(), asked], "asked once per holder in each answer");
+    assert_eq!(*fake.read_asked.lock().unwrap(), [asked], "asked once per holder, and the answer kept a minute");
     // She, her own node, and the node itself see it whole, without asking.
     fake.read_asked.lock().unwrap().clear();
     for who in [Some("m@hers"), Some("other@hers"), None] {
@@ -2161,9 +2161,10 @@ async fn another_persons_lease_shows_in_the_queue_but_not_what_it_claims() {
         assert_eq!(held(&list)["reason"], "her private build", "{who:?}");
     }
     assert!(fake.read_asked.lock().unwrap().is_empty());
-    // Once the policy lets the caller read her session (one person, or the same person's agents), it's whole.
+    // Once the policy lets a caller read her session (one person, or the same person's agents), it's whole: a caller
+    // not asked about in the last minute is asked again.
     fake.unreadable.lock().unwrap().clear();
-    let list = crate::serve::ask(&sock, "list", Some("a@laptop"), json!({}), |_| {}).await.unwrap();
+    let list = crate::serve::ask(&sock, "list", Some("b@laptop"), json!({}), |_| {}).await.unwrap();
     assert_eq!(held(&list)["reason"], "her private build");
     // Ended ones too.
     *fake.unreadable.lock().unwrap() = vec!["m@hers".into()];

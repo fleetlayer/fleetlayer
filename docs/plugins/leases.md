@@ -327,7 +327,8 @@ how it ended (`detail`) only to:
 - a caller the access policy lets `read` the holder's session (that person's own agents).
 
 Anyone else sees the lease with `"hidden": true`, the reason "(another person's)", and only its place and times. Each
-answer asks the policy once per holder, only looking, and a check that fails hides it. A busy refusal, a waiting line
+answer asks the policy once per holder, only looking (whether the caller may `read` the holder's session), and keeps
+the answer a minute; a check that fails hides it, is logged once every 10 minutes, and is asked again next time. A busy refusal, a waiting line
 and a stuck queue's status name who holds a slot, with reasons only for holders on the asker's own machine. With one
 person, nothing changes.
 

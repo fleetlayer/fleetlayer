@@ -84,6 +84,10 @@ const ROOM_PROBLEM_AFTER: SignedDuration = SignedDuration::from_mins(5);
 /// Room must hold this long before a holder who was told it had gone can be told again: a machine hovering around a
 /// threshold doesn't message anyone every round.
 const ROOM_SETTLED: SignedDuration = SignedDuration::from_mins(5);
+/// How long an answer about who may read a holder's session is kept (sc-10309).
+const READ_CACHED: SignedDuration = SignedDuration::from_mins(1);
+/// A check that keeps failing is logged this often at most.
+const READ_LOG_EVERY: SignedDuration = SignedDuration::from_mins(10);
 
 pub struct Authority {
     pub paths: Paths,
@@ -110,6 +114,11 @@ pub struct Authority {
     room_since: Mutex<BTreeMap<String, Timestamp>>,
     /// Since when, and why, the readings admission needs can't be read, for the status.
     room_error: Mutex<Option<(Timestamp, String)>>,
+    /// The access policy's answers to whether a caller may read a holder's session, for [`READ_CACHED`]: `list` is
+    /// asked many times a minute, the answer changes only with the policy.
+    reads: Mutex<BTreeMap<(String, String), (bool, Timestamp)>>,
+    /// When a failed check was last logged: once per [`READ_LOG_EVERY`], not once per holder per call.
+    read_logged: Mutex<Option<Timestamp>>,
     node: Arc<dyn Node>,
 }
 
@@ -135,6 +144,8 @@ impl Authority {
             told: Mutex::new(HashSet::new()),
             room_since: Mutex::new(BTreeMap::new()),
             room_error: Mutex::new(None),
+            reads: Mutex::new(BTreeMap::new()),
+            read_logged: Mutex::new(None),
             node,
         });
         Ok(a)
@@ -1658,7 +1669,8 @@ impl Authority {
     /// agents see the queue (who holds a kind, who waits), but a lease's payload, reason and how it ended only its
     /// holder, its own node, the kind's applier, and a caller the access policy lets read the holder's session (the
     /// same person's agents, or anyone on a plane with one person). A caller of none (the node itself) sees it all.
-    /// Asked once per holder, only looked at; a check that fails hides it.
+    /// Asked once per holder, only looked at, and kept for [`READ_CACHED`]; a check that fails hides it (and isn't
+    /// kept, so it's asked again next time).
     async fn hide_others(&self, caller: Option<&str>, v: &mut Value) {
         let Some(caller) = caller else { return };
         let settings = self.settings.lock().await.clone();
@@ -1679,15 +1691,41 @@ impl Authority {
         }
         let mut hidden = HashSet::new();
         for h in holders {
-            match self.node.may_read(caller, &h).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    hidden.insert(h);
-                }
-                Err(e) => {
-                    tracing::warn!(caller, holder = %h, "couldn't ask whether a caller sees a lease whole: {e}");
-                    hidden.insert(h);
-                }
+            let now = Timestamp::now();
+            let key = (caller.to_string(), h.clone());
+            let cached = self
+                .reads
+                .lock()
+                .await
+                .get(&key)
+                .filter(|(_, at)| now.duration_since(*at) < READ_CACHED)
+                .map(|(r, _)| *r);
+            let readable = match cached {
+                Some(r) => r,
+                None => match self.node.may_read(caller, &h).await {
+                    Ok(r) => {
+                        let mut reads = self.reads.lock().await;
+                        reads.retain(|_, (_, at)| now.duration_since(*at) < READ_CACHED);
+                        reads.insert(key, (r, now));
+                        r
+                    }
+                    Err(e) => {
+                        let mut logged = self.read_logged.lock().await;
+                        if logged.is_none_or(|at| now.duration_since(at) >= READ_LOG_EVERY) {
+                            *logged = Some(now);
+                            tracing::warn!(
+                                caller,
+                                holder = %h,
+                                "couldn't ask whether a caller sees a lease whole, so it's hidden (said once every \
+                                 10 minutes): {e}"
+                            );
+                        }
+                        false
+                    }
+                },
+            };
+            if !readable {
+                hidden.insert(h);
             }
         }
         if hidden.is_empty() {
