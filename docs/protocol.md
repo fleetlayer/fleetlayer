@@ -1164,7 +1164,9 @@ gets the notice without it. A dashboard's view or delegate token names the perso
 person, this check included ([browser keys](browser-keys.md)). Sealing each page to the reader's own device (next)
 leaves such tokens out.
 
-Anyone else gets a refusal that names the rule, and the node notes it in its audit log. A node whose owner the sign-in
+Anyone else gets a refusal that names the rule, and the node notes it in its audit log. A terminal on one of its
+sessions (`link/terminal_serve`, to watch or type) is held to the same readers, since its scrollback shows the same
+conversation. A node whose owner the sign-in
 service can't confirm serves only itself. This holds even when the policy is wrong. It takes the control plane's word
 for who is asking, and transcripts still cross the control plane unsealed (sealing each page to its reader is next).
 

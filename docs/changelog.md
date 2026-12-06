@@ -107,7 +107,8 @@ Most releases need only the installer or a node's own update. These need more, o
   - a read through a share.
 
   A parent's notice that its child finished carries the child's last message only when the child's machine shows it
-  to the parent's.
+  to the parent's. A terminal on one of her sessions is held to the same readers (sc-10390), since its scrollback
+  shows the conversation.
 
   Anyone else is refused, and the refusal is noted in the node's audit log. A wrong policy no longer shows one person's
   sessions to another. Transcripts still cross the control plane unsealed; sealing each page to its reader comes next.
