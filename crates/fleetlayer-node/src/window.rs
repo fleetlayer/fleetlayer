@@ -109,11 +109,18 @@ fn now_ms() -> i64 {
 }
 
 /// At start: windows saved as open that ended while the node wasn't running are closed now; the rest get their timers.
+///
+/// On a node whose control plane it doesn't trust, every saved window closes now, its `on_end` hook included: its
+/// opening was the plane's word, taken before the setting, so it isn't opened again (sc-10787).
 pub async fn at_start(node: Arc<Node>) {
     let saved: HashMap<String, Open> =
         std::fs::read(path(&node)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let untrusted = crate::hosted::untrusted(&node);
     for (id, o) in saved {
-        let n = WindowNotice { id, role: o.role, open: true, ends_at: o.ends_at, member: o.member };
+        let n = WindowNotice { id, role: o.role, open: !untrusted, ends_at: o.ends_at, member: o.member };
+        if untrusted {
+            crate::hosted::unsigned(&node, "window-close", &n.role, "a saved window, closed at start");
+        }
         notice(node.clone(), n).await;
     }
 }
@@ -347,5 +354,38 @@ mod tests {
         assert!(takes_from_plane(&node, &notice(false)), "a close");
         assert!(takes_from_plane(&node, &notice(true)), "an opening that already ended is a close");
         assert!(crate::hosted::problems().iter().any(|p| p.contains("a role window's opening")));
+    }
+
+    #[tokio::test]
+    async fn a_saved_window_closes_at_start_on_an_untrusted_node() {
+        crate::test_watchdog::watch();
+        for untrusted in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let out = dir.path().join("out");
+            let say = |w: &str| vec!["sh".into(), "-c".into(), format!("echo {w} >> {}", out.display())];
+            let mut node = crate::Node::for_test(dir.path());
+            {
+                let n = Arc::get_mut(&mut node).unwrap();
+                n.windows =
+                    Windows::new(vec![WindowHooks { role: "admin".into(), on_start: say("start"), on_end: say("end") }]);
+                n.control = Some(crate::config::ControlConfig {
+                    url: "ws://10.0.0.5:7600/v1/link".into(),
+                    token_file: "/t".into(),
+                    untrusted: Some(untrusted),
+                });
+            }
+            let saved = serde_json::json!({"ap_1": {"role": "admin", "endsAt": now_ms() + 3_600_000, "member": false}});
+            std::fs::create_dir_all(path(&node).parent().unwrap()).unwrap();
+            std::fs::write(path(&node), saved.to_string()).unwrap();
+            at_start(node.clone()).await;
+            let ran = std::fs::read_to_string(&out).unwrap_or_default();
+            if untrusted {
+                assert_eq!(ran.trim(), "end", "closed, never opened again");
+                assert!(node.windows.open.lock().await.is_empty());
+            } else {
+                assert_eq!(ran.trim(), "start", "a trusted plane's window opens again as before");
+                assert!(node.windows.open.lock().await.contains_key("ap_1"));
+            }
+        }
     }
 }

@@ -365,11 +365,12 @@ impl ControlConfig {
 
 /// Whether a link address is under fleetlayer.cloud, where Fleetlayer's hosted cells live. Only a default: a hosted
 /// plane on a domain of its own is marked by `untrusted: true`, which its join writes.
+/// The host is read with the same parser the link connects with; an address it can't read counts as hosted, so a
+/// strange address errs towards refusing.
 pub fn hosted_address(url: &str) -> bool {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = host.split(':').next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
+    let Ok(uri) = url.parse::<tokio_tungstenite::tungstenite::http::Uri>() else { return true };
+    let Some(host) = uri.host() else { return true };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
     host == "fleetlayer.cloud" || host.ends_with(".fleetlayer.cloud")
 }
 
@@ -542,6 +543,8 @@ mod tests {
             ("wss://example.com/fleetlayer.cloud/v1/link", false),
             ("wss://example.com/v1/link?h=x.fleetlayer.cloud", false),
             ("ws://10.0.0.5:7600/v1/link", false),
+            ("wss://a.fleetlayer.cloud\\x@evil.com/v1/link", true),
+            ("not a url at all", true),
         ] {
             assert_eq!(hosted_address(url), hosted, "{url}");
         }

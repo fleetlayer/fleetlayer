@@ -1278,11 +1278,12 @@ control:
     exactly as they are.
   - **Opening a role window** (`link/window`): the role's `on_start` hook doesn't run. Closing one is still taken,
     since it only takes things away (the sessions, what was delivered), and the audit journal records it as the
-    plane's, unsigned.
+    plane's, unsigned. A window the node saved as open before it was marked untrusted closes when it starts.
   - **A lasting move** (`link/moved`): the node follows the new address until it restarts, and never writes it into
     node.yaml.
-- **Where you see it:** each refusal is the caller's error, a line in the node's log and audit journal, and for a day
-  a problem in the node's health, which `fleetlayer status` and the node's heartbeat show. The node reports that
+- **Where you see it:** `fleetlayer status` says when a node doesn't trust its plane (and `--json` has
+  `control.untrusted`), so you can tell which mode each machine is in. Each refusal is the caller's error, a line in the node's log and audit journal, and a problem in
+  the node's health for a day (or until the node restarts), which `fleetlayer status` and the node's heartbeat show. The node reports that
   itself, so the plane can't hide it. Nothing it refuses changes a setting of yours: bypass mode and approvals stay as
   you set them.
 - **Still to come:** more refusals the node can make on its own (rules for single sessions on every kind of delivery,

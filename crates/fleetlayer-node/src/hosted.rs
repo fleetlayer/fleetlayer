@@ -7,7 +7,7 @@
 //!
 //! The refusals here need no signatures: they're what a node can turn down on its own until signed policy and a
 //! person's signed requests decide them (steps 2 and 3). Each refusal is the caller's error, a line in the node's log
-//! and audit journal, and for a day a problem in the node's health (`fleetlayer status`, the heartbeat), which the
+//! and audit journal, and for a day (or until a restart) a problem in the node's health (`fleetlayer status`, the heartbeat), which the
 //! node reports itself, so the plane can't keep it from the person. Nothing here changes a setting the person chose.
 
 use std::collections::BTreeMap;

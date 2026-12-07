@@ -251,8 +251,11 @@ impl Local {
                 for p in &node.plugins {
                     plugins.push(p.status().await);
                 }
+                let mut control = node.link.state().await;
+                // Which mode the node is in: whether it refuses what its control plane can't prove (`hosted.rs`).
+                control["untrusted"] = json!(crate::hosted::untrusted(node));
                 answer(&json!({
-                    "control": node.link.state().await,
+                    "control": control,
                     "health": crate::heartbeat::health(node, node.has_control).await,
                     "node": node.name,
                     "publicKey": node.public_key,

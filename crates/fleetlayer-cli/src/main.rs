@@ -2415,7 +2415,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 return Ok(());
             }
             let c = &v["control"];
-            let link = if c["connected"].as_bool() == Some(true) {
+            let mut link = if c["connected"].as_bool() == Some(true) {
                 "linked to the control plane".to_string()
             } else {
                 match c["lastError"].as_str() {
@@ -2423,6 +2423,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     None => "not linked to a control plane".into(),
                 }
             };
+            if c["untrusted"].as_bool() == Some(true) {
+                link.push_str(", which it doesn't trust (control.untrusted: it refuses what the plane can't prove)");
+            }
             println!(
                 "node {} on {} (user {}), version {}, {link}",
                 v["node"].as_str().unwrap_or("?"),
