@@ -18,8 +18,14 @@ pub struct Outcome {
     pub at: i64,
 }
 
+/// Cancelled (GitHub's spelling, or CircleCI's `canceled`).
+fn cancelled(conclusion: &str) -> bool {
+    matches!(conclusion, "cancelled" | "canceled")
+}
+
+/// A run that did nothing to report on its own: cancelled, or skipped (CircleCI's `not_run`).
 fn weak(conclusion: &str) -> bool {
-    matches!(conclusion, "cancelled" | "skipped")
+    cancelled(conclusion) || matches!(conclusion, "skipped" | "not_run")
 }
 
 fn failed(conclusion: &str) -> bool {
@@ -55,7 +61,7 @@ pub fn text(channel: &str, repo: &str, sha: &str, outcomes: &[Outcome], newer: O
     };
     let passed = names(&|c| !failed(c) && !weak(c));
     let failures = names(&failed);
-    let cancelled = names(&|c| c == "cancelled");
+    let cancels = names(&cancelled);
     let mut parts = vec![];
     if !passed.is_empty() {
         parts.push(format!("passed: {}", passed.join(", ")));
@@ -63,7 +69,7 @@ pub fn text(channel: &str, repo: &str, sha: &str, outcomes: &[Outcome], newer: O
     if !failures.is_empty() {
         parts.push(format!("failed: {}", failures.join(", ")));
     }
-    if !cancelled.is_empty() {
+    if !cancels.is_empty() {
         let why = match newer {
             Some(n) => format!(
                 "a newer push usually takes over: {repo}@{} has runs since; follow it with fleetlayer subscribe \
@@ -72,7 +78,7 @@ pub fn text(channel: &str, repo: &str, sha: &str, outcomes: &[Outcome], newer: O
             ),
             None => "a newer push usually takes over".to_string(),
         };
-        parts.push(format!("cancelled: {} ({why})", cancelled.join(", ")));
+        parts.push(format!("cancelled: {} ({why})", cancels.join(", ")));
     }
     if parts.is_empty() {
         parts.push("no runs that did anything (every one was skipped)".into());
@@ -96,8 +102,8 @@ pub async fn summary(
         }
     }
     let list = outcomes(&results);
-    let cancelled = list.iter().filter(|o| o.conclusion == "cancelled").min_by_key(|o| o.at);
-    let newer = match cancelled {
+    let first_cancel = list.iter().filter(|o| cancelled(&o.conclusion)).min_by_key(|o| o.at);
+    let newer = match first_cancel {
         Some(o) => match &o.branch {
             Some(b) => db::newer_commit(&app.db, tenant, channel, repo, b, sha, o.at - 3_600_000).await?,
             None => None,
@@ -206,6 +212,17 @@ mod tests {
             text("ci", "o/r", SHA, &list, None),
             "ci for o/r@b9fe28c is done: passed: CI, Site, Lint. This subscription has ended."
         );
+    }
+
+    /// CircleCI spells it `canceled`, and a workflow that didn't run is `not_run`: neither is a pass (sc-10612).
+    #[test]
+    fn circleci_spellings_are_cancelled_and_skipped() {
+        let list = outcomes(&[run("setup-workflow", "success", 1), run("test_build_deploy", "canceled", 2)]);
+        let t = text("ci", "o/r", SHA, &list, None);
+        assert!(t.contains("passed: setup-workflow; cancelled: test_build_deploy"), "{t}");
+        let list = outcomes(&[run("setup-workflow", "success", 1), run("deploy", "not_run", 2)]);
+        let t = text("ci", "o/r", SHA, &list, None);
+        assert!(t.contains("passed: setup-workflow."), "{t}");
     }
 
     #[test]

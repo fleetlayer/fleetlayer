@@ -280,7 +280,16 @@ same channel as GitHub's (`fleetlayer-control endpoint add --label circleci --ch
 agent that pushed hears its workflows' results through the same `fleetlayer subscribe ci --commit`: a failure at once,
 the rest in the commit's summary. CircleCI says nothing when a workflow starts, so the subscription can't know how many
 are coming: after a workflow's result it waits 15 minutes for the pipeline's others, then sends the summary and ends. A
-job is passed on only when it fails. In CircleCI, the webhook is a project setting (Project Settings, Webhooks), with
+job is passed on only when it fails.
+
+A project with dynamic config starts each pipeline with a setup workflow, which generates the real config and continues
+the pipeline into it. CircleCI's webhooks don't mark a setup workflow, so Fleetlayer knows one by its name: `setup`, or
+`setup` with `workflow`, `wf`, `config` or `dynamic` (`setup-workflow`, `setup_config`, `dynamic-setup`). When a setup
+workflow succeeds, the commit's subscriptions keep waiting their whole `--within` (45 minutes unless you say) for the
+workflows it continued into, however long the first of them takes, and the summary names them all. If none reports in
+that time, the session is told what it still waited for and checks CircleCI itself, once. A setup workflow with
+another name is taken for an ordinary workflow, so the summary would come 15 minutes after it: rename it to one of
+those. In CircleCI, the webhook is a project setting (Project Settings, Webhooks), with
 the events **Workflow completed** and **Job completed**.
 
 ## The notification email, through a triage agent

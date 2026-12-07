@@ -61,7 +61,8 @@ fleetlayer unsubscribe infrastructure-alerts
   busy channel brings it back every ten minutes. Closing it doesn't stop that: `fleetlayer unsubscribe … --target <tab>@<node>` does
   (`fleetlayer session close` prints the command).
 - **CI and pull requests: subscribe, never poll.** After a push, `fleetlayer subscribe ci --commit` and carry on;
-  a failure wakes you at once, and one summary when every workflow has finished. A workflow the summary lists as
+  a failure wakes you at once, and one summary when every workflow has finished (on CircleCI with dynamic config,
+  the workflows the setup workflow continued into too: don't poll CircleCI after the setup's result). A workflow the summary lists as
   cancelled was usually replaced by a newer push: follow that commit with the command the summary gives. Every agent running `gh` as the same person shares one GitHub
   allowance (5,000 calls an hour), so never loop over `gh run watch`, `gh pr checks --watch` or `gh run list`. Check
   GitHub yourself once, only when the subscription tells you no result came. Where a repository has no webhook yet,

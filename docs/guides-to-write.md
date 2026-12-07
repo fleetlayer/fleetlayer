@@ -920,6 +920,14 @@ managers, machines that sleep.
   (`v1=…,v2=…`): check only v1, its latest, to avoid a downgrade. A sender nobody built a reader for gets per-endpoint
   filters and templates (`fleetlayer endpoint config`). Not done: `--commit` subscriptions for CircleCI (`<repo>@<sha>`
   with its runs tracked) are GitHub's only. Written: `docs/guides/monitoring.md` (Sentry, CircleCI), `docs/events.md`.
+- **CircleCI dynamic config ends a commit's wait at the setup workflow.** With setup workflows, CircleCI's
+  `workflow-completed` for the setup arrives first, and nothing says more is coming: CircleCI sends no event when a
+  workflow starts, and the payload has no field marking a setup workflow (the continued workflows share the setup's
+  pipeline id and number). A subscriber that settles after a quiet spell reports the setup's success alone, and agents
+  go back to polling CircleCI. Solved (sc-10612) by knowing a setup workflow by its name (`setup`, `setup-workflow`…)
+  and keeping its pipeline pending until another workflow of the same pipeline reports
+  (`crates/fleetlayer-control/src/hooks_circleci.rs`). Footgun: a setup workflow with another name isn't recognised.
+  Written: `docs/guides/ci-results.md` (CircleCI).
 - **A session that owns errors doesn't have to stay open.** A "sentry errors" session used to need to be running, or
   its events waited unread. Solved with `fleetlayer subscribe … --start` (`crates/fleetlayer-control/src/starts.rs`,
   `docs/events.md`). Design reasons: the start is the session's own node's (`-@<node>`: only a node subscribes its own

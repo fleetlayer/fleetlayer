@@ -29,6 +29,9 @@ use crate::App;
 use crate::db::{self, CommitRun, Subscription};
 use crate::readers::{self, Reader, header};
 
+#[path = "hooks_circleci.rs"]
+mod circleci;
+
 const MAX_BODY: usize = 256 * 1024;
 /// Events from one endpoint in a minute before the rest are dropped (a sender in a loop).
 const PER_MINUTE: usize = 120;
@@ -357,6 +360,8 @@ async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Ev
     // Its commit's subscribers, and the whole repository's.
     let reaches = [commit.clone(), run.repo.clone()];
     let circleci = event.kind.starts_with("circleci.");
+    // A CircleCI setup workflow's success leaves its pipeline pending until the workflows it continued into report.
+    let continued = circleci::continuation(&event);
     let _one_at_a_time = app.hook_limits.commits.lock().await;
     if let Err(e) = db::prune_commits(&app.db).await {
         tracing::warn!("forgetting old workflow runs: {e}");
@@ -398,6 +403,13 @@ async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Ev
     };
     let ended = async {
         db::record_run(&app.db, &tenant, channel, &run, Some(id)).await?;
+        if let Some(c) = &continued {
+            db::record_run(&app.db, &tenant, channel, c, None).await?;
+            if c.status != "completed" {
+                // The setup's result starts the continued workflows: the subscriptions wait their whole time again.
+                db::extend_commit_deadlines(&app.db, &tenant, channel, &commit).await?;
+            }
+        }
         let (pending, done) = db::commit_state(&app.db, &tenant, channel, &run.repo, &run.sha).await?;
         if circleci && pending.is_empty() {
             // Another workflow of the pipeline may still come: wait a little, then end quietly.
@@ -579,7 +591,8 @@ fn circleci_run_id(uuid: &str) -> Option<i64> {
 pub const COMMIT_RETRY_SECS: i64 = 60;
 
 /// How long a commit's subscriptions still wait after a CircleCI workflow's result: the pipeline's other workflows
-/// usually finish within it. CircleCI says nothing when a workflow starts, so nothing is known to be pending.
+/// usually finish within it. CircleCI says nothing when a workflow starts, so nothing is known to be pending, except
+/// the workflows a setup workflow continued into (see `hooks_circleci.rs`), which are waited for in full.
 pub const CIRCLECI_SETTLE_SECS: i64 = 15 * 60;
 
 /// A subject naming a commit by a short sha (`owner/repo@1a2b3c4`), which no event ever matches.
@@ -2621,46 +2634,6 @@ mod tests {
             assert!(got[0].1.contains("Release v0.4.0 published on fleetlayer/fleetlayer https://"), "{}", got[0].1);
         }
 
-        /// CircleCI's workflow result reaches the commit's subscriber: a success in the summary a little later, once
-        /// the pipeline settled (CircleCI never says a workflow started, so nothing is pending); with --each at once.
-        #[tokio::test]
-        async fn a_circleci_workflow_reaches_the_commits_subscriber() {
-            let (app, inbox, ep) = fleet().await;
-            let sha = "1dc6aa69429bff4806ad6afe58d3d8f57e25973e";
-            subscribe(&app, "default", &subscription(&format!("example-org/app@{sha}"), "pusher@laptop"), None)
-                .await
-                .unwrap();
-            let mut body: Value = serde_json::from_slice(
-                &std::fs::read(format!(
-                    "{}/src/fixtures/webhooks/circleci-workflow-completed.json",
-                    env!("CARGO_MANIFEST_DIR")
-                ))
-                .unwrap(),
-            )
-            .unwrap();
-            body["workflow"]["status"] = json!("success");
-            let mut h = HeaderMap::new();
-            h.insert("circleci-event-type", "workflow-completed".parse().unwrap());
-            let mut cci = ep.clone();
-            cci.config.reader = Some(Reader::Circleci);
-            for e in read(&cci, &h, &HashMap::new(), body.to_string().as_bytes()) {
-                handle(app.clone(), "default".into(), cci.clone(), e, "circleci webhook".into()).await;
-            }
-            assert!(taken(&inbox).await.is_empty(), "a success is gathered");
-            assert_eq!(
-                db::subscriptions(&app.db, "default").await.unwrap().len(),
-                1,
-                "waits for the pipeline's others"
-            );
-            let later = db::now_ms() + CIRCLECI_SETTLE_SECS * 1000 + 1000;
-            assert_eq!(expire_commit_subscriptions(&app, later).await.unwrap(), 0, "no missing result to tell");
-            let got = taken(&inbox).await;
-            assert_eq!(got.len(), 1, "the summary: {got:?}");
-            assert_eq!(got[0].0, "pusher");
-            assert!(got[0].1.contains("ci for example-org/app@1dc6aa6 is done: passed: "), "{}", got[0].1);
-            assert!(db::subscriptions(&app.db, "default").await.unwrap().is_empty());
-        }
-
         /// Commit subscriptions that end with nothing delivered for their repository, twice in a row on different
         /// commits, make a health problem; the repository's next delivery clears it.
         #[tokio::test]
@@ -2867,3 +2840,7 @@ mod tests {
 #[cfg(test)]
 #[path = "commit_summary_tests.rs"]
 mod commit_summary_tests;
+
+#[cfg(test)]
+#[path = "hooks_circleci_tests.rs"]
+mod circleci_tests;

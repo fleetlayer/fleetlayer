@@ -501,6 +501,8 @@ pub fn circleci_events(
     insert_some(&mut out, "job", job.map(Value::from));
     out.insert("status".into(), json!(status));
     insert_some(&mut out, "pipeline", j.pointer("/pipeline/number").cloned());
+    // A setup workflow and the workflows it continues into share their pipeline (sc-10612).
+    insert_some(&mut out, "pipelineId", s("/pipeline/id").map(Value::from));
     insert_some(&mut out, "url", url.map(Value::from));
     Some(vec![Event {
         channel: channel.into(),

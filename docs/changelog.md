@@ -50,6 +50,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`fleetlayer subscribe ci --commit` follows a CircleCI pipeline past its setup workflow** (sc-10612). With dynamic
+  config, the subscription settled on the setup workflow's result and sent its summary 15 minutes later, before the
+  workflows it continued into had finished, so sessions went back to polling CircleCI. A setup workflow that succeeds
+  (named `setup`, `setup-workflow` and the like) now leaves the commit waiting its whole `--within` for the continued
+  workflows, and the summary names them all. CircleCI's workflow events now carry `pipelineId`. A CircleCI workflow
+  that was `canceled` (CircleCI's spelling) is named as cancelled in the summary, no longer as passed, and one that
+  was `not_run` as skipped.
 - **Cmd+Enter (Ctrl+Enter) sends the answer you're typing on the dashboard's Questions page** (Nathan, 7 Dec).
 - **Questions in Claude Code's terminal** (sc-10596). A Claude Code plugin, installed with the skills, shows the
   question this session asked as a card above the prompt (options on number keys, your own words), with a line under
