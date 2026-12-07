@@ -174,7 +174,7 @@ export const register: Register = on => {
       options.forEach((label, i) => {
         const hotkey = i < 9 ? String(i + 1) : undefined
         const isPicked = chosen.includes(i)
-        const note = q.recommended === i + 1 || q.recommended === i ? ' (recommended)' : ''
+        const note = q.recommended === i ? ' (recommended)' : ''
         const press =
           q.kind === 'many'
             ? () =>
@@ -205,7 +205,7 @@ export const register: Register = on => {
         rows.push(
           <Input
             key={`words-${key}-${step}`}
-            label={q.kind === 'text' ? 'Answer ' : 'Or in your own words '}
+            label={q.kind === 'text' ? 'Answer' : 'Or in your own words'}
             submitLabel={step + 1 < total ? 'next' : 'send'}
             onSubmit={text => (text.trim() === '' ? undefined : answer(chosen.length > 0 ? { chosen, text } : { text }))}
           />,

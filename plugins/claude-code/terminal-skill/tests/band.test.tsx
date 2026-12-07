@@ -24,7 +24,7 @@ const mine: Pending = {
       question: 'Who is answering?',
       kind: 'one',
       options: [{ label: 'Touch ID' }, { label: 'Passkey' }, { label: 'The terminal' }],
-      recommended: 1,
+      recommended: 0,
     },
   ], 'Who answers'),
 }
@@ -86,6 +86,7 @@ test('this session’s question is a card that answers from the terminal', async
     expect((await ui.find({ key: 'option-0' }))?.text).toContain('Touch ID')
     expect((await ui.find({ type: 'Text', text: /q_9 · 12m/ }))?.text).toContain('q_9 · 12m')
     expect((await ui.find({ key: 'option-0' }))?.text).toContain('(recommended)')
+    expect((await ui.find({ key: 'option-1' }))?.text).not.toContain('(recommended)')
     expect((await ui.find({ key: 'others' }))?.text).toContain('2 questions waiting in other sessions')
     await ui.press({ key: 'option-2' })
     expect(ran).toHaveLength(1)

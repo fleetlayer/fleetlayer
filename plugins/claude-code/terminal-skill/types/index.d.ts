@@ -26,6 +26,7 @@ export type Question = {
   question: string
   kind: 'one' | 'many' | 'yesNo' | 'text'
   options?: { label: string; description?: string }[]
+  /** The option recommended, by index from 0. */
   recommended?: number
   /** Whether an answer in the person's own words is taken (true by default). */
   other?: boolean
