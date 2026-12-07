@@ -74,7 +74,7 @@ jobs:
       - name: Install VisualCI
         if: env.VISUALCI_TOKEN != ''
         run: |
-          curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.22 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
+          curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.42 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Start a VisualCI build
         if: env.VISUALCI_TOKEN != ''
