@@ -109,7 +109,8 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
     let body = format!(
         "<p>Accounts at other providers that sign you in here, as well as your passkeys. Linking or unlinking one asks \
          for a passkey you have now.</p><ul class=\"passkeys\">{rows}</ul>{none}{actions}<p id=\"msg\" role=\"alert\"></p>\
-         <p><a href=\"/account/passkeys\">Your passkeys</a></p>\
+         <div class=\"actions\"><a class=\"btn\" href=\"/account/passkeys\">Your passkeys</a>\
+         <a class=\"btn btn-ghost\" href=\"/\">Back to your account</a></div>\
          <script>{PASSKEY_JS}\n{}\n{LINKS_JS}</script>",
         crate::passkeys::ASSERT_JS
     );

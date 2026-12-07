@@ -128,3 +128,11 @@ async fn answered_recently_keeps_the_last_ten_for_a_day() {
     assert!(r.of("p_kim", 12_000).await.is_empty(), "each viewer their own");
     assert!(r.of("p_sam", 11_000 + RECENT_MS).await.is_empty(), "a day later");
 }
+
+#[test]
+fn a_questions_web_address_is_a_link_and_the_rest_stays_escaped() {
+    let html = linked("1) Open https://signin.example.com/account/links and <b>sign in</b>.");
+    assert!(html.contains(r#"<a href="https://signin.example.com/account/links" target="_blank" rel="noopener noreferrer">https://signin.example.com/account/links</a>"#), "{html}");
+    assert!(html.contains("&lt;b&gt;sign in&lt;/b&gt;."), "{html}");
+    assert_eq!(linked("no address here"), "no address here");
+}

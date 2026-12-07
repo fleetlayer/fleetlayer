@@ -735,6 +735,15 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 .q-list { display: grid; gap: var(--space-lg); }
 .q-item { display: grid; gap: var(--space-2xs); min-width: 0; }
 .q-item .chat-prompt { max-height: none; overflow: visible; margin: 0; }
+.btn.is-busy { position: relative; color: transparent; pointer-events: none; }
+.btn.is-busy::after {
+  content: ""; position: absolute; inset: 0; margin: auto; width: 1em; height: 1em; border-radius: 50%;
+  border: 2px solid var(--color-ink-2); border-right-color: transparent; border-bottom-color: transparent;
+  animation: btn-spin 0.7s linear infinite;
+}
+@keyframes btn-spin { to { transform: rotate(360deg); } }
+.btn-primary.is-busy::after { border-color: #fff #fff transparent transparent; }
+@media (prefers-reduced-motion: reduce) { .btn.is-busy::after { animation-duration: 2s; } }
 .q-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3xs) var(--space-xs); min-width: 0; }
 .q-session { font-weight: 600; text-decoration: none; overflow-wrap: anywhere; min-width: 0; }
 .q-open { margin-left: auto; }

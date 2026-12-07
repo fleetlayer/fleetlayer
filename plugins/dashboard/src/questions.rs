@@ -157,17 +157,16 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
     let key = form_key(&x.node, &x.session_id, &f.id, f.version);
     let dom = format!("q-{}", dom_id(&key));
     let mut o = format!(
-        r#"<section class="chat-prompt q-form" id="{dom}" data-keep="{}" aria-labelledby="{dom}-head">"#,
-        esc(&key)
+        r#"<section class="chat-prompt q-form" id="{dom}" data-keep="{}" aria-label="{}">"#,
+        esc(&key),
+        esc(f.title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or("Question"))
     );
     o.push_str(&form_marks(f, now));
     let several = f.questions.len() > 1;
-    let head = match &f.title {
-        Some(t) if !t.trim().is_empty() => esc(t),
-        _ if several => "It has questions for you".into(),
-        _ => "It has a question for you".into(),
-    };
-    let _ = write!(o, r#"<p class="prompt-head" id="{dom}-head">{head}</p>"#);
+    // A title only when the asker gave one: "It has a question for you" said nothing (Nathan, 7 Dec).
+    if let Some(t) = f.title.as_deref().filter(|t| !t.trim().is_empty()) {
+        let _ = write!(o, r#"<p class="prompt-head" id="{dom}-head">{}</p>"#, linked(t));
+    }
     let answerable = can.is_ok();
     if answerable {
         let _ = write!(
@@ -190,7 +189,7 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
             } else {
                 String::new()
             },
-            esc(&q.question),
+            linked(&q.question),
             if multi { r#"<span class="prompt-q-hint">Pick any</span>"# } else { "" }
         );
         for (n, opt) in q.options.iter().enumerate() {
@@ -200,7 +199,7 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
                 body.push_str(r#"<span class="q-rec">Recommended</span>"#);
             }
             if let Some(d) = opt.description.as_deref().filter(|d| !d.is_empty()) {
-                let _ = write!(body, r#"<span class="prompt-desc">{}</span>"#, esc(d));
+                let _ = write!(body, r#"<span class="prompt-desc">{}</span>"#, linked(d));
             }
             if let Some(p) = opt.preview.as_deref().filter(|p| !p.is_empty()) {
                 let _ = write!(body, r#"<pre class="prompt-preview">{}</pre>"#, esc(p));
@@ -237,6 +236,24 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
     o
 }
 
+/// Text with its bare web addresses as links (a question naming a page to open, Nathan 7 Dec), escaped otherwise.
+fn linked(text: &str) -> String {
+    let mut o = String::new();
+    let mut at = 0;
+    for (start, end, href) in fleetlayer_web::markdown::bare_links(text) {
+        o.push_str(&esc(&text[at..start]));
+        let _ = write!(
+            o,
+            r#"<a href="{}" target="_blank" rel="noopener noreferrer">{}</a>"#,
+            esc(&href),
+            esc(&text[start..end])
+        );
+        at = end;
+    }
+    o.push_str(&esc(&text[at..]));
+    o
+}
+
 /// A key as an element ID: letters and digits kept, anything else a dash.
 fn dom_id(key: &str) -> String {
     key.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
@@ -262,7 +279,7 @@ pub fn forms_key(x: &Session, forms: &[Form]) -> String {
 pub fn page(waiting: &[Waiting<'_>], answered: &[Answered], csrf: &str, can: Result<(), &str>, now: i64) -> String {
     let mut o = views::page_head(
         "Questions",
-        "What your agents are waiting on you for: questions they asked while they carry on, and sessions stopped on a prompt. Answer here or on your phone; the answer reaches the session as a message.",
+        "What your agents are waiting on you for.",
     );
     o.push_str(r#"<section aria-labelledby="q-waiting">"#);
     o.push_str(&views::sec_head("q-waiting", "Waiting", Some(waiting.len()), None));
@@ -294,7 +311,7 @@ pub fn page(waiting: &[Waiting<'_>], answered: &[Answered], csrf: &str, can: Res
         let _ = write!(
             o,
             r#"<article class="q-item"{keep}><div class="q-meta"><a class="q-session" href="{href}">{}</a><span class="row-meta">{what} {}</span><a class="btn btn-sm btn-ghost q-open" href="{href}">Open session{}</a></div>{card}</article>"#,
-            views::addr(&x.address()),
+            format!(r#"<b>{}</b> on {}"#, esc(&x.name()), esc(&x.node)),
             views::time_tag(w.at, now),
             crate::icons::icon("chevron-right"),
         );

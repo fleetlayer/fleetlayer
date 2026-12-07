@@ -592,7 +592,8 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
       if (res.redirected || res.status === 401) { location.reload(); return; }
       const data = await res.json().catch(() => ({ ok: false, words: "That didn't go through: reload the page and try again." }));
       ok = Boolean(data.ok);
-      show(ok, data.words || "");
+      // Gone is the answer that it went (Nathan, 7 Dec: no "Sent." first); only a refusal is said.
+      if (!ok) show(false, data.words || "That didn't go through: try again.");
     } catch {
       show(false, "That didn't go through: check your connection and try again.");
     } finally {
@@ -719,23 +720,37 @@ document.addEventListener("submit", (e) => {
     f.classList.add("is-sending");
     const controls = [...f.elements];
     controls.forEach((el) => { el.disabled = true; });
-    show(true, "Sending…");
+    // A spinner on the button the person pressed, not a line of text under the card (Nathan, 7 Dec).
+    const pressed = e.submitter || f.querySelector('button[type="submit"]');
+    pressed?.classList.add("is-busy");
+    show(true, "");
     let ok = false;
     try {
       const res = await fetch(f.getAttribute("action"), { method: "POST", body, credentials: "same-origin", headers: { Accept: "application/json" } });
       if (res.redirected || res.status === 401) { location.reload(); return; }
       const data = await res.json().catch(() => ({ ok: false, words: "That didn't go through: reload the page and try again." }));
       ok = Boolean(data.ok);
-      show(ok, data.words || "");
+      // Gone is the answer that it went (Nathan, 7 Dec: no "Sent." first); only a refusal is said.
+      if (!ok) show(false, data.words || "That didn't go through: try again.");
     } catch {
       show(false, "That didn't go through: check your connection and try again.");
     } finally {
       f.classList.remove("is-sending");
+      pressed?.classList.remove("is-busy");
       if (ok) {
-        // Answered: it stays as sent, without its buttons, until the page's next update takes it away.
+        // Answered: it goes at once (Nathan, 7 Dec: it used to sit there until the next live update), and the counts
+        // that named it go down; the live view then puts it under "Answered recently".
         if (keep) delete keep.dataset.dirty;
+        const gone = f.closest(".q-item") || card;
+        gone.remove();
+        document.querySelectorAll('#q-waiting .count, a[href="/questions"] .count').forEach((c) => {
+          const n = Number(c.textContent) - 1;
+          if (n > 0) c.textContent = String(n);
+          else c.remove();
+        });
       } else {
         controls.forEach((el) => { el.disabled = false; });
+        if (pressed && pressed.textContent.trim() === "Send") pressed.textContent = "Send again";
         ready(f);
       }
     }

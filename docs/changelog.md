@@ -55,6 +55,7 @@ Most releases need only the installer or a node's own update. These need more, o
   first when it's missing (a Secure Note, its field holding a placeholder), with the machine's own `op`, signed in as a
   service account or as the person. The skills now tell agents to put that link, the vault, the item and the field in
   every request to paste a secret.
+- **The dashboard's Questions page is shorter and quicker to answer** (Nathan, 7 Dec): no "It has a question for you" heading, web addresses in a question are links, Send shows a spinner and the card goes the moment it's sent (the nav count drops with it), and a failed send says why and turns the button into "Send again". The sign-in service's links page has buttons for "Your passkeys" and back to the account.
 - **The AI auth hub's sign-in step has a copy button for the account's address** (Nathan, 7 Dec), for pasting into Claude's sign-in page, and no full stop after it.
 - **The phone's Send a secret shows how it went.** The screen no longer goes black while Face ID approves the
   secret: the form stays with a "Sending to …" notice, then gives way to a success mark naming the machine and the

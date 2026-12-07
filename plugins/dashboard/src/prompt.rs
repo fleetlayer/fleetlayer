@@ -138,8 +138,9 @@ pub fn card(x: &Session, base: &str, csrf: &str, can: Result<(), &str>) -> Strin
             let on_tap = qs.len() == 1 && qs[0]["multiSelect"] != true;
             let _ = write!(
                 o,
-                r#"<p class="prompt-head" id="prompt-head">{}</p>"#,
-                if several { "It has questions for you" } else { "It has a question for you" }
+                // Read out, not shown: the question itself says it (Nathan, 7 Dec).
+                r#"<p class="prompt-head sr-only" id="prompt-head">{}</p>"#,
+                if several { "Questions" } else { "Question" }
             );
             if answerable {
                 form_open(&mut o);
