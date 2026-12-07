@@ -501,20 +501,35 @@ pub async fn watch_nodes(ctx: Arc<Ctx>, health: Arc<Mutex<ManagerHealth>>) {
                     crate::failover::CellSeen {
                         name: c.name_any(),
                         node: s.node.clone(),
+                        stopped: c.spec.stopped(),
                         failing_over: c.spec.failover > s.failover_seen
                             || s.op.as_ref().is_some_and(|o| o.kind == crate::crd::OpKind::Failover),
                         failover: c.spec.failover,
+                        auto_failover_at: c
+                            .annotations()
+                            .get(crate::failover::AUTO_FAILOVER_AT)
+                            .and_then(|t| t.parse().ok()),
                     }
                 })
                 .collect();
             let mut all = listed.clone();
             all.extend(memory.missing_nodes(&listed, &seen, now));
-            let d = crate::failover::decide(&ctx.config.failover, &all, &seen, &mut memory, now);
+            let mut d = crate::failover::decide(&ctx.config.failover, &all, &seen, wall);
+            let mut failed = vec![];
             for (cell, failover) in &d.fail_over {
                 tracing::warn!(cell = %cell, "failing over from a lost node");
-                // As `fleetlayer-cells failover` does: a new volume wherever the scheduler puts it.
-                let patch = serde_json::json!({ "spec": { "failover": failover, "node": null } });
-                cells.patch(cell, &PatchParams::default(), &Patch::Merge(&patch)).await?;
+                // As `fleetlayer-cells failover` does: a new volume wherever the scheduler puts it. The annotation in
+                // the same patch is what the hourly cap counts.
+                let patch = serde_json::json!({
+                    "metadata": { "annotations": { crate::failover::AUTO_FAILOVER_AT: wall.to_string() } },
+                    "spec": { "failover": failover, "node": null }
+                });
+                if let Err(e) = cells.patch(cell, &PatchParams::default(), &Patch::Merge(&patch)).await {
+                    failed.push(format!("{cell}: {e}"));
+                }
+            }
+            if !failed.is_empty() {
+                d.problems.push(format!("failing over didn't work for {}", failed.join("; ")));
             }
             Ok(d)
         }

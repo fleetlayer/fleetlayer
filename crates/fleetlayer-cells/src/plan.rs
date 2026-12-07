@@ -126,8 +126,15 @@ pub fn decide(spec: &CellSpec, current: &CellStatus, seen: &Observed, config: &C
         let from = restore_point(&s);
         new_volume(&mut s, from);
         s.pinned = spec.node.clone();
-        begin(&mut s, OpKind::Failover, now);
         force_delete_old_pods = true;
+        // A stopped cell only moves: its new volume is restored from the replica when it's started again, and nothing
+        // runs before then (an operation in progress would start a pod).
+        if spec.stopped() {
+            s.op = None;
+            s.phase = Phase::Suspended;
+            return Decision { status: s, replicas: 0, force_delete_old_pods, delete_volumes };
+        }
+        begin(&mut s, OpKind::Failover, now);
         return finish(s, spec, force_delete_old_pods, delete_volumes);
     }
 
@@ -461,6 +468,33 @@ mod tests {
         assert_eq!(d.status.generation, 1);
         assert_eq!(d.status.pinned.as_deref(), Some("n1"));
         assert_eq!(d.status.phase, Phase::Running);
+    }
+
+    #[test]
+    fn a_stopped_cell_failed_over_only_moves_and_starts_from_its_replica_when_resumed() {
+        let c = sample();
+        let mut sp = spec("0.5.0");
+        let d = decide(&sp, &CellStatus::default(), &Observed::default(), &c, t(0));
+        let mut st = d.status;
+        st.healthy = true;
+        st.last_good = st.generation;
+        st.op = None;
+        st.phase = Phase::Running;
+        st.node = Some("n1".into());
+        sp.suspensions.insert("unpaid".into(), "2026-12-08T09:00:00Z".into());
+        let d = decide(&sp, &st, &Observed::default(), &c, t(10));
+        assert_eq!((d.status.phase.clone(), d.replicas), (Phase::Suspended, 0));
+        sp.failover = 1;
+        let d = decide(&sp, &d.status, &Observed::default(), &c, t(20));
+        assert_eq!((d.status.phase.clone(), d.replicas), (Phase::Suspended, 0), "nothing runs while it moves");
+        assert!(d.status.op.is_none());
+        assert_eq!(d.status.restore_from, Some(st.generation), "its new volume comes from the replica");
+        let generation = d.status.generation;
+        sp.suspensions.clear();
+        let d = decide(&sp, &d.status, &Observed::default(), &c, t(30));
+        assert_eq!((d.status.phase.clone(), d.replicas), (Phase::Starting, 1));
+        assert_eq!(d.status.generation, generation);
+        assert_eq!(d.status.restore_from, Some(st.generation));
     }
 
     #[test]
