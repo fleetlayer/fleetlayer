@@ -192,6 +192,9 @@ live view, opens it for the counts alone.
 - After a restart of the dashboard or the control plane, the browser reconnects within a few seconds and the page
   fetches its view once, for whatever it missed. The sidebar's **Live** turns to **Reconnecting** while the stream is
   down, and the page falls back to fetching every five seconds.
+- Coming back to the page (showing its tab, focusing the window, going back to it, the network returning) fetches
+  its view at once, even with the cursor in an answer box, and after 30 seconds away opens the stream afresh: a
+  laptop's sleep can leave a stream that looks open but carries nothing.
 - A heartbeat comment every 15 seconds keeps proxies from closing a quiet stream, and the answer carries
   `X-Accel-Buffering: no` and `Cache-Control: no-cache`. A proxy in front must not buffer or compress
   `text/event-stream` (Caddy and Traefik don't by default; nginx needs `proxy_buffering off` unless it honours that
