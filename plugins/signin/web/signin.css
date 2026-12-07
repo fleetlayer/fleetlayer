@@ -34,14 +34,13 @@ h1, h2, h3 { overflow-wrap: anywhere; }
 .or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--color-rule); }
 .hint, .login-card p.hint { font-size: var(--text-sm); color: var(--color-ink-3); }
 
-/* The reason behind a refusal, a warning, a passkey error */
-.login-card p.why, .login-card p.warn, #msg:not(:empty) {
+/* The reason behind a refusal, a warning. A message after a request (the msg slot) is a notice of its kind
+ * (fleetlayer_web::MESSAGE_SLOT, styled in web/fleetlayer.css): never give it a look of its own here. */
+.login-card p.why, .login-card p.warn {
   padding: var(--space-xs); border-radius: var(--radius-md); font-size: var(--text-sm); line-height: 1.45; overflow-wrap: anywhere;
 }
 .login-card p.why { background: var(--color-surface-2); color: var(--color-ink-2); }
 .login-card p.warn { background: var(--color-warn-soft); color: var(--color-warn-ink); }
-#msg:not(:empty) { background: var(--color-bad-soft); color: var(--color-bad); }
-#msg:empty { display: none; }
 
 /* A status mark at the top of a card: signed in, no access, a passkey */
 .mark { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; border-radius: var(--radius-lg); background: var(--color-accent-soft); color: var(--color-accent); }
@@ -94,7 +93,7 @@ main.wrap > h1 { font-size: var(--text-xl); }
 .inline-form { display: flex; align-items: end; gap: var(--space-xs); flex-wrap: wrap; margin: 0; }
 .inline-form .label { flex: 1 1 10rem; margin: 0; display: grid; gap: var(--space-2xs); }
 .inline-form button { flex: none; }
-.notice.is-info { background: var(--color-accent-soft); color: var(--color-ink); margin: 0; }
+.notice { margin: 0; }
 details > summary { cursor: pointer; color: var(--color-ink-2); font-weight: 550; font-size: var(--text-sm); width: fit-content; }
 details[open] > summary { margin-bottom: var(--space-md); }
 details > .section + .section { margin-top: var(--space-lg); }

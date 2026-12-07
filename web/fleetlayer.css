@@ -224,8 +224,14 @@ main.wrap { padding-top: var(--space-lg); padding-bottom: var(--space-xl); }
 
 .notice { display: flex; gap: var(--space-2xs); padding: var(--space-xs); border-radius: var(--radius-md); font-size: var(--text-sm); line-height: 1.45; overflow-wrap: anywhere; }
 .notice svg.i { margin-top: 2px; }
+/* Every notice names its kind: is-ok (success), is-info, is-warn (warning) or is-bad (error). There's no default
+ * look, so good news is never painted as a failure (fleetlayer_web::Kind, check_page). */
+.notice.is-ok { background: var(--color-ok-soft); color: var(--color-ok); }
+.notice.is-info { background: var(--color-accent-soft); color: var(--color-ink); }
 .notice.is-warn { background: var(--color-warn-soft); color: var(--color-warn-ink); }
 .notice.is-bad { background: var(--color-bad-soft); color: var(--color-bad); }
+/* A message slot (fleetlayer_web::MESSAGE_SLOT) stays out of the way until showMessage fills it. */
+[data-message]:empty, [data-message][hidden] { display: none; }
 .notice .notice-text { color: var(--color-ink); }
 
 

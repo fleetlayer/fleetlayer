@@ -11,6 +11,7 @@
 //! passkey and approver key it serves. The control plane sees the secret's name, the machine and who put it, never the
 //! value.
 
+use fleetlayer_web::MESSAGE_SLOT;
 use base64::Engine as _;
 use fleetlayer_protocol::link::{self as l, PasskeyKey, SecretPut};
 use sha2::Digest as _;
@@ -282,7 +283,7 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap, Query(q):
              <p class=\"muted\">It's sealed here in your browser to that machine's own keys: the control plane passes it on \
              without being able to read it. Your passkey's prompt names only this site, so check the machine and the name \
              above before you use it.</p>\
-             <p id=\"msg\" role=\"alert\"></p>\
+             {MESSAGE_SLOT}\
              <script type=\"application/json\" id=\"put-config\">{config}</script>\
              <script src=\"/account/secrets/age.js\" integrity=\"{integrity}\"></script>\
              <script>{PUT_JS}</script>",
@@ -297,7 +298,7 @@ const PUT_JS: &str = r#"
 (() => {
   const cfg = JSON.parse(document.getElementById('put-config').textContent);
   const $ = id => document.getElementById(id);
-  const say = t => { $('msg').textContent = t; };
+  const say = (kind, t) => showMessage(kind, t);
   const b2u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
   const u2b = s => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/') + '==='.slice((s.length+3)%4)), c => c.charCodeAt(0));
   const hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('');
@@ -311,7 +312,7 @@ const PUT_JS: &str = r#"
     e.preventDefault();
     const go = $('go');
     go.disabled = true;
-    say('');
+    say('info', '');
     const t = cfg.nodes[$('target').value];
     const plain = {kind: cfg.kind, action: 'put', target: t.node, name: $('name').value.trim(), signer: 'person:' + cfg.person,
       value: $('value').value, at: Date.now(), nonce: b2u(crypto.getRandomValues(new Uint8Array(16))), tenant: t.tenant};
@@ -345,11 +346,11 @@ const PUT_JS: &str = r#"
       // Done only when the machine's receipt (a hash of the nonce sealed inside, which only it could read) says so:
       // never on the control plane's word alone.
       const want = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('fleetlayer-secret-put-receipt/1\0' + plain.nonce)));
-      if (j.ok && j.receipt === want) say(`${plain.name} is on ${t.node} now.`);
-      else if (j.ok) say(`${t.node} didn't confirm it: it may not have arrived. Put it again.`);
-      else say(j.error || "That didn't work: try again.");
+      if (j.ok && j.receipt === want) say('success', `${plain.name} is on ${t.node} now.`);
+      else if (j.ok) say('warning', `${t.node} didn't confirm it: it may not have arrived. Put it again.`);
+      else say('error', j.error || "That didn't work: try again.");
     } catch (err) {
-      say(err && err.name === 'NotAllowedError' ? 'The passkey was cancelled, so nothing was sent.' : "That didn't work: try again.");
+      say('error', err && err.name === 'NotAllowedError' ? 'The passkey was cancelled, so nothing was sent.' : "That didn't work: try again.");
     } finally {
       body = '';
       $('value').value = '';

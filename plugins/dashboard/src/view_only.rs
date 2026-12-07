@@ -14,7 +14,7 @@ pub const SAYS: &str = "This dashboard is view-only.";
 
 /// Above every page of a view-only dashboard.
 pub const BANNER: &str =
-    r#"<div class="notice" role="note"><p class="notice-text">This dashboard is view-only.</p></div>"#;
+    r#"<div class="notice is-info" role="status"><p class="notice-text">This dashboard is view-only.</p></div>"#;
 
 /// A view-only dashboard's pages, without the forms that would change something (they'd answer 404 anyway: the
 /// routes aren't served) and without links to pages that exist only for that. Applied to every HTML answer, the live

@@ -15,6 +15,7 @@
 //!
 //! Tokens never appear in logs or errors.
 
+use fleetlayer_web::MESSAGE_SLOT;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -931,14 +932,14 @@ pub async fn confirm_page(State(app): State<Arc<App>>, headers: HeaderMap, Query
              services such as OpenBao trust:</p><p><code>{}</code></p>\
              <p>Check the node shows the same fingerprint (<code>fleetlayer identity status</code> on it).</p>{owner_line}\
              {warning}\
-             {buttons}<p id=\"msg\" role=\"alert\"></p>\
+             {buttons}{MESSAGE_SLOT}\
              <script>const body = {};\
              document.querySelectorAll('[data-tenant]').forEach(b => b.addEventListener('click', async () => {{\
                const r = await fetch('/workload/confirm', {{method: 'POST', headers: {{'content-type': 'application/json'}},\
                  body: JSON.stringify({{...body, tenant: b.dataset.tenant, owner: b.dataset.owner}})}});\
                const j = await r.json().catch(() => ({{}}));\
                if (r.ok && j.redirect) {{ location.href = j.redirect; }}\
-               else {{ document.getElementById('msg').textContent = j.error || 'That didn\\'t work: reload and try again.'; }}\
+               else {{ showMessage('error', j.error || 'That didn\\'t work: reload and try again.'); }}\
              }}));</script>",
             esc(&node),
             esc(&kid),
@@ -1255,12 +1256,12 @@ pub async fn nodes_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Resp
         Some(Mark::Key),
         "Nodes' keys",
         &format!(
-            "{body}<p id=\"msg\" role=\"alert\"></p><script>\
+            "{body}{MESSAGE_SLOT}<script>\
              document.querySelectorAll('[data-kid]').forEach(b => b.addEventListener('click', async () => {{\
                const r = await fetch('/workload/revoke', {{method: 'POST', headers: {{'content-type': 'application/json'}},\
                  body: JSON.stringify({{kid: b.dataset.kid}})}});\
                const j = await r.json().catch(() => ({{}}));\
-               if (r.ok && j.redirect) {{ location.href = j.redirect; }} else {{ document.getElementById('msg').textContent = j.error || 'That didn\\'t work.'; }}\
+               if (r.ok && j.redirect) {{ location.href = j.redirect; }} else {{ showMessage('error', j.error || 'That didn\\'t work.'); }}\
              }}));</script>"
         ),
     )
@@ -1510,13 +1511,13 @@ pub async fn admins_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Res
         Some(Mark::Key),
         "Who may confirm node keys",
         &format!(
-            "{body}<p id=\"msg\" role=\"alert\"></p><script>\
+            "{body}{MESSAGE_SLOT}<script>\
              document.querySelectorAll('[data-action]').forEach(b => b.addEventListener('click', async () => {{\
                const person = b.dataset.person || document.getElementById('add-' + b.dataset.tenant).value.trim();\
                const r = await fetch('/workload/admins', {{method: 'POST', headers: {{'content-type': 'application/json'}},\
                  body: JSON.stringify({{tenant: b.dataset.tenant, person, action: b.dataset.action}})}});\
                const j = await r.json().catch(() => ({{}}));\
-               if (r.ok && j.redirect) {{ location.href = j.redirect; }} else {{ document.getElementById('msg').textContent = j.error || 'That didn\\'t work.'; }}\
+               if (r.ok && j.redirect) {{ location.href = j.redirect; }} else {{ showMessage('error', j.error || 'That didn\\'t work.'); }}\
              }}));</script>"
         ),
     )

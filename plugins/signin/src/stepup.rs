@@ -5,6 +5,7 @@
 //! token that this person just confirmed this approval. The control plane holds the record (five minutes, single use)
 //! and accepts the approval only from that person.
 
+use fleetlayer_web::MESSAGE_SLOT;
 use std::sync::Arc;
 
 use axum::Json;
@@ -464,7 +465,7 @@ pub async fn page_for(State(app): State<Arc<App>>, headers: HeaderMap, Query(q):
                 "<p>Check both fingerprints are the same as the ones your device shows, character for character.</p>{}\
                  <button id=\"go\" class=\"btn btn-primary btn-block\" data-return=\"{}\">{KEY_ICON}They match: confirm with passkey</button>\
                  <button id=\"no\" class=\"btn btn-block\">They don't match</button>\
-                 <p id=\"msg\" role=\"alert\"></p>\
+                 {MESSAGE_SLOT}\
                  <p class=\"hint\">If they don't match, something else asked to act as you: say they don't, and tell \
                  whoever looks after your fleet.</p>\
                  <script>{PASSKEY_JS}\nsignIn('/stepup/start', '/stepup/finish', {});\
@@ -473,7 +474,7 @@ pub async fn page_for(State(app): State<Arc<App>>, headers: HeaderMap, Query(q):
                      body: JSON.stringify({{...{}, matches: false}})}});\
                    const j = await r.json().catch(() => ({{}}));\
                    if (r.ok && j.redirect) {{ location.href = j.redirect; }}\
-                   else {{ document.getElementById('msg').textContent = j.error || 'That didn\\'t work: reload and try again.'; }}\
+                   else {{ showMessage('error', j.error || 'That didn\\'t work: reload and try again.'); }}\
                  }});</script>",
                 html,
                 esc(&ret),
@@ -489,7 +490,7 @@ pub async fn page_for(State(app): State<Arc<App>>, headers: HeaderMap, Query(q):
         &format!(
             "<p>This request needs your passkey, even though you're signed in.</p>{}\
              <button id=\"go\" class=\"btn btn-primary btn-block\" data-return=\"{}\">{KEY_ICON}Confirm with your passkey</button>\
-             <p id=\"msg\" role=\"alert\"></p>\
+             {MESSAGE_SLOT}\
              <p class=\"hint\">Not something you expected? Close this page: nothing happens without your passkey.</p>\
              <script>{PASSKEY_JS}\nsignIn('/stepup/start', '/stepup/finish', {});</script>",
             html,

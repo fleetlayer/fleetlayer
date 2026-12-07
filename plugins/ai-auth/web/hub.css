@@ -20,6 +20,7 @@
   --color-accent-soft: oklch(95% 0.03 266);
   --color-focus: oklch(58% 0.19 266);
   --color-ok: oklch(60% 0.15 152);
+  --color-ok-soft: oklch(96% 0.03 152);
   --color-warn: oklch(72% 0.16 72);
   --color-warn-ink: oklch(50% 0.12 62);
   --color-warn-soft: oklch(96.5% 0.04 85);
@@ -76,6 +77,7 @@
     --color-accent-soft: oklch(27% 0.06 266);
     --color-focus: oklch(70% 0.16 266);
     --color-ok: oklch(72% 0.15 152);
+    --color-ok-soft: oklch(26% 0.04 152);
     --color-warn: oklch(80% 0.14 80);
     --color-warn-ink: oklch(84% 0.12 82);
     --color-warn-soft: oklch(26% 0.04 75);
@@ -365,8 +367,14 @@ dialog[open]::backdrop { animation: fade-in var(--dur-med) var(--ease-out); }
 
 .notice { display: flex; gap: var(--space-2xs); padding: var(--space-xs); border-radius: var(--radius-md); font-size: var(--text-sm); line-height: 1.45; overflow-wrap: anywhere; }
 .notice svg.i { margin-top: 2px; }
+/* Every notice names its kind: is-ok (success), is-info, is-warn (warning) or is-bad (error). There's no default
+ * look, so good news is never painted as a failure (fleetlayer_web::Kind, check_page). */
+.notice.is-ok { background: var(--color-ok-soft); color: var(--color-ok); }
+.notice.is-info { background: var(--color-accent-soft); color: var(--color-ink); }
 .notice.is-warn { background: var(--color-warn-soft); color: var(--color-warn-ink); }
 .notice.is-bad { background: var(--color-bad-soft); color: var(--color-bad); }
+/* A message slot (fleetlayer_web::MESSAGE_SLOT) stays out of the way until showMessage fills it. */
+[data-message]:empty, [data-message][hidden] { display: none; }
 .notice .notice-text { color: var(--color-ink); }
 
 /* Done */

@@ -79,6 +79,15 @@ Text is in Inter, JetBrains Mono for code and Space Grotesk for display, never a
 `style_errors` serves the faces at `/_/fonts/`, a stylesheet starts with `web/fonts.css` (`fleetlayer_web::FONT_FACES`),
 a policy allows `font-src 'self'`, and `check_page` fails a page that names a system font (`system-ui`, `Menlo`…).
 
+Every message a page shows (a banner, a note after a form, the line a script fills in after a request) names its kind:
+success, info, warning or error (Nathan, 7 Dec 2026, after "Recorded 6." showed in red like an error). There's no
+default look for a message slot, and a red or `role="alert"` element is never reused for good news. Server-side, write
+`fleetlayer_web::notice(Kind::…, …)` (or a `.notice` with one of `is-ok`, `is-info`, `is-warn`, `is-bad`); a script's
+message line is `fleetlayer_web::MESSAGE_SLOT`, filled only with `showMessage(kind, text)`, which throws on any other
+kind. Pick the kind from what happened: a batch that partly worked is a warning, a step in progress is info.
+`check_page` fails a notice with no kind, a `#msg` not made with `MESSAGE_SLOT`, a script writing `#msg` itself, and good
+news in an alert.
+
 ## Builds and tests run on a build server
 
 Rust builds, tests and clippy run on a build server, never on a laptop or the small agents VM. Use

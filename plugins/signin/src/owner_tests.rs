@@ -198,6 +198,13 @@ async fn an_admin_records_the_owners_of_older_keys_in_one_go() {
     assert!(page.text.contains("agents") && page.text.contains("agents-desk") && page.text.contains("nathan (p_nathan)"), "{}", page.text);
     assert!(page.text.contains("(2 listed)") && page.text.matches("type=\"checkbox\" checked").count() == 2, "{}", page.text);
     assert!(page.text.contains("enrolled again since"), "{}", page.text);
+    // "Recorded 6." is good news, so it shows as a success (green), never in the red the slot used to default to
+    // (Nathan, 7 Dec). A batch with machines left out is a warning, a failure an error; the slot has no look of its own.
+    assert!(page.text.contains(fleetlayer_web::MESSAGE_SLOT), "{}", page.text);
+    assert!(page.text.contains("showMessage(j.skipped.length ? 'warning' : 'success', 'Recorded '"), "{}", page.text);
+    assert!(page.text.contains("showMessage('error', j.error"), "{}", page.text);
+    fleetlayer_web::check_page(&page.text, None).unwrap();
+    assert!(!crate::web::CSS.contains("#msg"), "sign-in's stylesheet gives the message slot no colour of its own");
     let post = |nodes: serde_json::Value| {
         let (app, session) = (app.clone(), session.clone());
         let body = json!({"tenant": "t_acme", "nodes": nodes}).to_string();

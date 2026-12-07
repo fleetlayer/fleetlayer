@@ -9,6 +9,7 @@
 //! session last verified by it. Renaming needs only the signed-in session. A session that came through an upstream
 //! provider sees the list and can't change it. Every POST checks the browser's Origin is this service.
 
+use fleetlayer_web::MESSAGE_SLOT;
 use std::sync::Arc;
 
 use axum::Json;
@@ -203,7 +204,7 @@ pub(crate) fn body(keys: &[Shown], this: Option<&str>, may_change: bool, untold:
     };
     format!(
         "<p>Passkeys sign you in to Fleetlayer. Adding or removing one asks you to confirm with a passkey you have now.</p>\
-         <ul class=\"pk-list\">{}</ul>{add}<p id=\"msg\" role=\"alert\"></p>\
+         <ul class=\"pk-list\">{}</ul>{add}{MESSAGE_SLOT}\
          <div class=\"pk-everywhere\"><form method=\"post\" action=\"/logout/everywhere\">\
          <button class=\"btn btn-block btn-quiet-danger\">Sign out everywhere</button></form>\
          <p class=\"hint\">Ends every browser's session, this one too. Removing a passkey signs out only the browsers it \
@@ -242,7 +243,7 @@ async function assertion(options) {
     authenticatorData: b2u(c.response.authenticatorData), clientDataJSON: b2u(c.response.clientDataJSON),
     signature: b2u(c.response.signature), userHandle: c.response.userHandle ? b2u(c.response.userHandle) : null}};
 }
-const oops = e => msg(e.name === 'NotAllowedError' ? 'The passkey was cancelled or timed out. Try again.' : e.message);
+const oops = e => msg('error', e.name === 'NotAllowedError' ? 'The passkey was cancelled or timed out. Try again.' : e.message);
 "#;
 
 /// The page's half: a passkey for the action, then the action (and for an add, the new passkey). Rename and Remove's
@@ -250,7 +251,7 @@ const oops = e => msg(e.name === 'NotAllowedError' ? 'The passkey was cancelled 
 const MANAGE_JS: &str = r#"
 const add = document.getElementById('add');
 if (add) add.onclick = async () => {
-  msg(''); busy(add, true);
+  msg('info', ''); busy(add, true);
   try {
     const c = await post('/account/passkeys/confirm', {action: 'add'});
     const credential = await assertion(c.options);
@@ -271,7 +272,7 @@ function shut(row) {
   row.querySelectorAll('.pk-rename, .pk-confirm').forEach(x => x.hidden = true);
 }
 function open(row, what) {
-  document.querySelectorAll('.pk').forEach(shut); msg('');
+  document.querySelectorAll('.pk').forEach(shut); msg('info', '');
   row.classList.add(what === 'rename' ? 'is-editing' : 'is-confirming');
   const part = row.querySelector(what === 'rename' ? '.pk-rename' : '.pk-confirm');
   part.hidden = false;

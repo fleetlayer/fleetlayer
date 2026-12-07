@@ -16,6 +16,11 @@
 //!   `/_/fonts/<name>.woff2` by [`style_errors`] itself, so every service that has the layer serves them and no page
 //!   falls back to the system's fonts. A service's policy needs `font-src 'self'`.
 //!
+//! - [`Kind`], [`notice`] and [`MESSAGE_SLOT`]: every message a page shows (a banner, a note under a form, the line
+//!   a page's script fills in after a request) names its kind: success, info, warning or error. There's no default
+//!   look that a message falls into, so good news is never painted red. [`check_page`] fails a page with a notice
+//!   that names no kind, a message slot not made with [`MESSAGE_SLOT`], or a script that writes into one directly.
+//!
 //! Every style is inline, in two `<style>` elements whose hashes are [`STYLE_SRC`]: a service whose
 //! Content-Security-Policy doesn't allow `'unsafe-inline'` styles adds `STYLE_SRC` to its `style-src`.
 
@@ -175,6 +180,94 @@ pub const MARK: &str = "<svg viewBox=\"0 0 1024 1024\" aria-hidden=\"true\">\
 /// HTML-escape text for an element or an attribute.
 pub fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+/// What a message on a page is. Each has its look in web/fleetlayer.css (`.notice.is-ok` and the rest) and its role
+/// for screen readers: errors and warnings interrupt (`alert`), successes and information wait (`status`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// It worked: green.
+    Success,
+    /// Something to know: blue.
+    Info,
+    /// It worked, or will, but something needs a look: amber.
+    Warning,
+    /// It didn't happen: red.
+    Error,
+}
+
+/// The classes that name a notice's kind, one per [`Kind`].
+pub const KIND_CLASSES: [&str; 4] = ["is-ok", "is-info", "is-warn", "is-bad"];
+
+impl Kind {
+    /// The class beside `notice`.
+    pub fn class(self) -> &'static str {
+        match self {
+            Kind::Success => "is-ok",
+            Kind::Info => "is-info",
+            Kind::Warning => "is-warn",
+            Kind::Error => "is-bad",
+        }
+    }
+
+    /// The ARIA role.
+    pub fn role(self) -> &'static str {
+        match self {
+            Kind::Success | Kind::Info => "status",
+            Kind::Warning | Kind::Error => "alert",
+        }
+    }
+}
+
+/// A notice of its kind around `body_html`, which the caller has escaped.
+pub fn notice(kind: Kind, body_html: &str) -> String {
+    format!(r#"<div class="notice {}" role="{}">{body_html}</div>"#, kind.class(), kind.role())
+}
+
+/// The line a page's script fills in after a request (`#msg`), and `showMessage(kind, text)`, the only way to fill
+/// it: `kind` is `'success'`, `'info'`, `'warning'` or `'error'`, and anything else throws, so a script can't leave a
+/// message without a kind. An empty `text` hides the line. Put it where the message goes, before the script that
+/// uses it.
+pub const MESSAGE_SLOT: &str = "<p id=\"msg\" data-message aria-live=\"polite\" hidden></p><script>\
+function showMessage(kind, text) {\
+  const c = {success: 'is-ok', info: 'is-info', warning: 'is-warn', error: 'is-bad'}[kind];\
+  if (!c) throw new Error('showMessage: the kind is success, info, warning or error, not ' + kind);\
+  const m = document.getElementById('msg');\
+  m.className = 'notice ' + c;\
+  m.setAttribute('role', kind === 'success' || kind === 'info' ? 'status' : 'alert');\
+  m.textContent = text;\
+  m.hidden = !text;\
+}</script>";
+
+/// Why `html` has a message with no kind: a notice without one of [`KIND_CLASSES`], an `alert` that's good news, a
+/// `#msg` not made with [`MESSAGE_SLOT`], or a script writing `#msg`'s text itself.
+fn kindless_message(html: &str) -> Option<String> {
+    for tag in html.split('<').skip(1).filter_map(|t| t.split_once('>').map(|(t, _)| t)) {
+        if !tag.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        let attr = |name: &str| {
+            let at = tag.find(&format!(" {name}=\""))? + name.len() + 3;
+            tag[at..].split('"').next()
+        };
+        let classes: Vec<&str> = attr("class").map(|c| c.split_whitespace().collect()).unwrap_or_default();
+        let kinds = classes.iter().filter(|c| KIND_CLASSES.contains(c)).count();
+        if classes.contains(&"notice") && kinds != 1 {
+            return Some(format!(
+                "a notice that names {kinds} kinds, not one (<{tag}>): use fleetlayer_web::notice(Kind::…)"
+            ));
+        }
+        if attr("role") == Some("alert") && (classes.contains(&"is-ok") || classes.contains(&"is-info")) {
+            return Some(format!("good news in an alert (<{tag}>): a success or information is role=\"status\""));
+        }
+        if attr("id") == Some("msg") && !tag.contains(" data-message") {
+            return Some(format!("a #msg with no kind (<{tag}>): use fleetlayer_web::MESSAGE_SLOT and showMessage(kind, text)"));
+        }
+    }
+    let direct = ["getElementById('msg').textContent", "getElementById(\"msg\").textContent", "$('msg').textContent"];
+    direct.iter().find(|d| html.contains(*d)).map(|d| {
+        format!("a script writes #msg's text itself ({d}): call showMessage(kind, text), which names the kind")
+    })
 }
 
 /// A status mark at the top of a pane's card.
@@ -397,8 +490,12 @@ pub async fn restyle(navigation: bool, res: Response) -> Response {
 /// For tests across the services: whether `html` is a whole page that can't paint unstyled or flash white in dark
 /// mode. Its `<head>` declares `color-scheme`, sets a background before anything loads, and brings Fleetlayer's
 /// look (inline, or the service's stylesheet when `stylesheet` names it). And it names no system font
-/// ([`SYSTEM_FONTS`]): text is in Fleetlayer's own faces, on every machine. The reason when it isn't.
+/// ([`SYSTEM_FONTS`]): text is in Fleetlayer's own faces, on every machine. And every message on it names its kind
+/// ([`Kind`]). The reason when it isn't.
 pub fn check_page(html: &str, stylesheet: Option<&str>) -> Result<(), String> {
+    if let Some(why) = kindless_message(html) {
+        return Err(why);
+    }
     if let Some(f) = system_font_in(html) {
         return Err(format!(
             "names the system font {f:?}: use var(--font-sans) or var(--font-mono) (Inter, JetBrains Mono)"
@@ -446,6 +543,40 @@ mod tests {
             assert!(html.contains(&format!("<style>{CSS}</style>")));
         }
         assert!(check_page("<!doctype html><head><title>x</title></head>", None).is_err());
+    }
+
+    #[test]
+    fn every_message_names_its_kind() {
+        let page = |body: &str| pane_page("T", None, "H", body);
+        // A success renders as one, an error as one.
+        let ok = notice(Kind::Success, "Recorded 6.");
+        assert_eq!(ok, r#"<div class="notice is-ok" role="status">Recorded 6.</div>"#);
+        let bad = notice(Kind::Error, "That didn't work.");
+        assert_eq!(bad, r#"<div class="notice is-bad" role="alert">That didn't work.</div>"#);
+        for good in [ok.as_str(), bad.as_str(), &notice(Kind::Info, "x"), &notice(Kind::Warning, "x"), MESSAGE_SLOT] {
+            check_page(&page(good), None).unwrap_or_else(|e| panic!("{good}: {e}"));
+        }
+        // Each kind's look is in the shared stylesheet, and the slot has none until a kind is named.
+        for k in [Kind::Success, Kind::Info, Kind::Warning, Kind::Error] {
+            assert!(CSS.contains(&format!(".notice.{} {{", k.class())), "{k:?}");
+        }
+        assert!(!CSS.contains("#msg"), "no look for #msg itself: showMessage gives it its kind's");
+        for js_kind in ["success: 'is-ok'", "info: 'is-info'", "warning: 'is-warn'", "error: 'is-bad'", "throw new Error"] {
+            assert!(MESSAGE_SLOT.contains(js_kind), "{js_kind}");
+        }
+        for (bad, why) in [
+            (r#"<div class="notice" role="note">x</div>"#, "names 0 kinds"),
+            (r#"<div class="notice is-ok is-bad">x</div>"#, "names 2 kinds"),
+            (r#"<p class="notice is-ok" role="alert">Recorded 6.</p>"#, "good news in an alert"),
+            (r#"<p id="msg" role="alert"></p>"#, "a #msg with no kind"),
+            (
+                &format!("{MESSAGE_SLOT}<script>document.getElementById('msg').textContent = 'Recorded 6.';</script>"),
+                "writes #msg's text itself",
+            ),
+        ] {
+            let e = check_page(&page(bad), None).unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
     }
 
     #[test]

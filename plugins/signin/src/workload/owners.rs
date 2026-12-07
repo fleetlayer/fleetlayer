@@ -4,6 +4,7 @@
 //! owner the page showed is recorded, only for a key that's still pinned without one, and only while the control plane
 //! still names the same enrolment: anything else is left for the single confirm (`fleetlayer identity enrol`).
 
+use fleetlayer_web::MESSAGE_SLOT;
 use super::*;
 
 /// The most nodes one batch records.
@@ -144,16 +145,15 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
         Some(Mark::Key),
         "Record machines' owners",
         &format!(
-            "{body}<p id=\"msg\" role=\"alert\"></p>\
+            "{body}{MESSAGE_SLOT}\
              <script>document.querySelectorAll('[data-tenant]').forEach(b => b.addEventListener('click', async () => {{\
                b.disabled = true;\
                const r = await fetch('/workload/owners', {{method: 'POST', headers: {{'content-type': 'application/json'}},\
                  body: JSON.stringify({{tenant: b.dataset.tenant, nodes: [...document.querySelectorAll('input[data-for]')]\
                    .filter(i => i.dataset.for === b.dataset.tenant && i.checked).map(i => JSON.parse(i.dataset.item))}})}});\
                const j = await r.json().catch(() => ({{}}));\
-               const m = document.getElementById('msg');\
-               if (r.ok) {{ m.textContent = 'Recorded ' + j.recorded.length + '.' + (j.skipped.length ? ' Not recorded: ' + j.skipped.map(s => s.node + ' (' + s.why + ')').join(', ') : ''); }}\
-               else {{ b.disabled = false; m.textContent = j.error || 'That didn\\'t work: reload and try again.'; }}\
+               if (r.ok) {{ showMessage(j.skipped.length ? 'warning' : 'success', 'Recorded ' + j.recorded.length + '.' + (j.skipped.length ? ' Not recorded: ' + j.skipped.map(s => s.node + ' (' + s.why + ')').join(', ') : '')); }}\
+               else {{ b.disabled = false; showMessage('error', j.error || 'That didn\\'t work: reload and try again.'); }}\
              }}));</script>"
         ),
     )

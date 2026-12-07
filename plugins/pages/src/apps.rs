@@ -577,7 +577,7 @@ pub fn notice_html(info: &Info, state: &str) -> String {
         format!("It can reach: {}.", info.network.iter().map(|o| esc(o)).collect::<Vec<_>>().join(", "))
     };
     format!(
-        r#"<main class="wrap"><div class="notice"><h1>Open {title}?</h1><p>This app was made by the agent in the <strong>{space}</strong> space, which reads messages from outside (email, the web). Treat what it shows as you'd treat those messages.</p><p>{reach}</p><form method="post" action="/_/apps/authorize"><input type="hidden" name="app" value="{space}/{name}"><input type="hidden" name="state" value="{state}"><div class="notice-actions"><button class="btn btn-primary" type="submit">Open the app</button><a class="btn btn-ghost" href="/">Back</a></div></form></div></main>"#,
+        r#"<main class="wrap"><div class="ask-first"><h1>Open {title}?</h1><p>This app was made by the agent in the <strong>{space}</strong> space, which reads messages from outside (email, the web). Treat what it shows as you'd treat those messages.</p><p>{reach}</p><form method="post" action="/_/apps/authorize"><input type="hidden" name="app" value="{space}/{name}"><input type="hidden" name="state" value="{state}"><div class="notice-actions"><button class="btn btn-primary" type="submit">Open the app</button><a class="btn btn-ghost" href="/">Back</a></div></form></div></main>"#,
         title = esc(&info.title()),
         space = esc(&info.space),
         name = esc(&info.name),

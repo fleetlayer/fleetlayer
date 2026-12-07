@@ -93,7 +93,7 @@ async fn a_phone_is_added_with_its_approver_key_and_her_passkey_and_only_her_mac
     assert!(page.text.contains("A&#39;s phone") && page.text.contains(&print), "{}", page.text);
     assert!(page.text.contains("only you can read them"), "{}", page.text);
     // The script holds the values as JSON a browser runs, never as HTML entities (which a script never decodes).
-    let script = page.text.split("<script>").nth(1).unwrap();
+    let script = page.text.split("<script>").last().unwrap();
     assert!(script.contains("JSON.stringify({\"body\":\"") && !script.contains("&quot;"), "{script}");
 
     let post = |body: String| {

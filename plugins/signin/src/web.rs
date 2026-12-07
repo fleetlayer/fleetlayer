@@ -2,6 +2,7 @@
 //! userinfo, end-session), passkey sign-in and invite pages, a chooser for people in several places, `/api/check`
 //! and `/healthz`. `docs/sso.md` is the design.
 
+use fleetlayer_web::MESSAGE_SLOT;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -1032,7 +1033,7 @@ fn device_page(
         title,
         &format!(
             "{text}<button id=\"go\" class=\"btn btn-primary btn-block\" data-return=\"{}\">{KEY_ICON}{button}</button>\
-             {refuse}<p id=\"msg\" role=\"alert\"></p>{after}\
+             {refuse}{MESSAGE_SLOT}{after}\
              <script>{PASSKEY_JS}\nsignIn('/passkey/login/start', '/passkey/login/finish', {{device: true}});</script>",
             esc(here)
         ),
@@ -1297,7 +1298,7 @@ async fn login_page(State(app): State<Arc<App>>, Query(q): Query<ReturnQuery>) -
         &format!(
             "<p>Use the passkey on this device or in your password manager.</p>\
          <button id=\"go\" class=\"btn btn-primary btn-block\" data-return=\"{}\">{KEY_ICON}Sign in with a passkey</button>\
-         <p id=\"msg\" role=\"alert\"></p>{}<p class=\"hint\">New here? Open the invite link you were sent.</p>\
+         {MESSAGE_SLOT}{}<p class=\"hint\">New here? Open the invite link you were sent.</p>\
          <script>{PASSKEY_JS}\nsignIn();</script>",
             esc(&ret),
             crate::upstream::buttons(&app, &ret, None)
@@ -1362,7 +1363,7 @@ async fn invite_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): 
              <label class=\"label\">Your name <input id=\"name\" class=\"input\" autocomplete=\"name\" maxlength=\"100\" \
              placeholder=\"Your full name\"></label>\
              <button id=\"go\" class=\"btn btn-primary btn-block\" data-code=\"{}\">{KEY_ICON}Make my passkey</button>\
-             <p id=\"msg\" role=\"alert\"></p>{}<p class=\"hint\">New to Fleetlayer? <a href=\"{WHAT_IS}\">Here's what it \
+             {MESSAGE_SLOT}{}<p class=\"hint\">New to Fleetlayer? <a href=\"{WHAT_IS}\">Here's what it \
              is</a>.</p><script>{PASSKEY_JS}\nregister();</script>",
             esc(&code),
             crate::upstream::buttons(&app, "/?joined=1", Some(&code))
@@ -1878,17 +1879,18 @@ pub(crate) fn page_with_own_scripts(status: StatusCode, mark: Option<Mark>, titl
 }
 
 /// Fleetlayer's shared look, then what only sign-in shows.
-const CSS: &str = concat!(
+pub(crate) const CSS: &str = concat!(
     include_str!("../../../web/fonts.css"),
     include_str!("../../../web/fleetlayer.css"),
     include_str!("../web/signin.css")
 );
 
-/// The browser half of the passkey ceremonies: options from the server, base64url to bytes and back.
+/// The browser half of the passkey ceremonies: options from the server, base64url to bytes and back. `msg(kind, text)`
+/// fills the page's message line ([`fleetlayer_web::MESSAGE_SLOT`], before this script).
 pub(crate) const PASSKEY_JS: &str = r#"
 const b2u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const u2b = s => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/') + '==='.slice((s.length+3)%4)), c => c.charCodeAt(0));
-const msg = t => { document.getElementById('msg').textContent = t; };
+const msg = (kind, t) => showMessage(kind, t);
 const busy = (go, on) => { go.classList.toggle('is-loading', on); go.disabled = on; };
 async function post(path, body) {
   const r = await fetch(path, {method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body)});
@@ -1897,7 +1899,7 @@ async function post(path, body) {
 function signIn(start = '/passkey/login/start', finish = '/passkey/login/finish', extra = {}) {
   const go = document.getElementById('go');
   go.onclick = async () => {
-    msg(''); busy(go, true);
+    msg('info', ''); busy(go, true);
     try {
       const {id, options} = await post(start, extra);
       const pk = options.publicKey; pk.challenge = u2b(pk.challenge);
@@ -1908,15 +1910,15 @@ function signIn(start = '/passkey/login/start', finish = '/passkey/login/finish'
         signature: b2u(c.response.signature), userHandle: c.response.userHandle ? b2u(c.response.userHandle) : null}};
       const done = await post(finish, {...extra, id, credential, return: go.dataset.return});
       location.href = done.redirect;
-    } catch (e) { busy(go, false); msg(e.name === 'NotAllowedError' ? 'The passkey was cancelled or timed out. Try again.' : e.message); }
+    } catch (e) { busy(go, false); msg('error', e.name === 'NotAllowedError' ? 'The passkey was cancelled or timed out. Try again.' : e.message); }
   };
 }
 function register() {
   const go = document.getElementById('go');
   go.onclick = async () => {
     const display_name = document.getElementById('name').value.trim();
-    if (!display_name) { msg('Type your name first.'); document.getElementById('name').focus(); return; }
-    msg(''); busy(go, true);
+    if (!display_name) { msg('error', 'Type your name first.'); document.getElementById('name').focus(); return; }
+    msg('info', ''); busy(go, true);
     try {
       const {id, options} = await post('/passkey/register/start', {code: go.dataset.code, display_name});
       const pk = options.publicKey; pk.challenge = u2b(pk.challenge); pk.user.id = u2b(pk.user.id);
@@ -1927,7 +1929,7 @@ function register() {
         transports: c.response.getTransports ? c.response.getTransports() : []}};
       const done = await post('/passkey/register/finish', {id, credential});
       location.href = done.redirect;
-    } catch (e) { busy(go, false); msg(e.name === 'NotAllowedError' ? 'The passkey was cancelled or timed out. Try again.' : e.message); }
+    } catch (e) { busy(go, false); msg('error', e.name === 'NotAllowedError' ? 'The passkey was cancelled or timed out. Try again.' : e.message); }
   };
 }
 "#;

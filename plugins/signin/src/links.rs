@@ -17,6 +17,7 @@
 //! Each sends the person's security email and goes in each of their tenants' audit logs (`upstream_linked`,
 //! `upstream_unlinked`). A session that came through a provider sees the list and can't change it.
 
+use fleetlayer_web::MESSAGE_SLOT;
 use std::sync::Arc;
 
 use axum::Json;
@@ -108,7 +109,7 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
     };
     let body = format!(
         "<p>Accounts at other providers that sign you in here, as well as your passkeys. Linking or unlinking one asks \
-         for a passkey you have now.</p><ul class=\"passkeys\">{rows}</ul>{none}{actions}<p id=\"msg\" role=\"alert\"></p>\
+         for a passkey you have now.</p><ul class=\"passkeys\">{rows}</ul>{none}{actions}{MESSAGE_SLOT}\
          <div class=\"actions\"><a class=\"btn\" href=\"/account/passkeys\">Your passkeys</a>\
          <a class=\"btn btn-ghost\" href=\"/\">Back to your account</a></div>\
          <script>{PASSKEY_JS}\n{}\n{LINKS_JS}</script>",
@@ -120,7 +121,7 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
 /// The page's half: a passkey for the action, then off to the provider (linking) or the unlink.
 const LINKS_JS: &str = r#"
 document.querySelectorAll('[data-link]').forEach(b => b.onclick = async () => {
-  msg('First, confirm with a passkey you have now.'); busy(b, true);
+  msg('info', 'First, confirm with a passkey you have now.'); busy(b, true);
   try {
     const c = await post('/account/links/confirm', {action: 'link', upstream: b.dataset.link});
     const credential = await assertion(c.options);

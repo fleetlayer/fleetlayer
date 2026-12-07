@@ -50,6 +50,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Good news no longer shows in red on the sign-in pages** (Nathan, 7 Dec). Recording machines' owners said
+  "Recorded 6." in red, like an error, and putting a secret said "… is on … now." in red too: the pages' message line
+  had one look, an error's. Every message on Fleetlayer's pages now names its kind (success, info, warning or error),
+  each with its own colour, and the page checks every service's tests run fail a message that names none.
 - **A commit's summary no longer ends while another of its runs is queued** (sc-10651). An endpoint dropped deliveries
   past 120 a minute, and one GitHub organisation's webhook sent 314 in a busy minute, so a CI run's `requested` was
   lost and the summary said "passed: Audit" with CI still queued. An endpoint with a signing secret now takes 2,000 a

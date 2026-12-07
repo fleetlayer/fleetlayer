@@ -272,9 +272,9 @@ a.crumb:hover { color: var(--color-ink); }
 }
 .app-problems li + li { margin-top: var(--space-3xs); }
 
-.notice { max-width: 32rem; margin: var(--space-xl) 0; display: grid; gap: var(--space-sm); }
-.notice h1 { font-size: var(--text-2xl); }
-.notice p { color: var(--color-ink-2); }
+.ask-first { max-width: 32rem; margin: var(--space-xl) 0; display: grid; gap: var(--space-sm); }
+.ask-first h1 { font-size: var(--text-2xl); }
+.ask-first p { color: var(--color-ink-2); }
 .notice-actions { display: flex; flex-wrap: wrap; gap: var(--space-2xs); margin-top: var(--space-xs); }
 
 /* ---------------------------------------------------------------- a page */

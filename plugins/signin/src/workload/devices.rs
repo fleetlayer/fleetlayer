@@ -6,6 +6,7 @@
 //! her: never the control plane's word for either. She lists and removes them at `/account/devices`; an admin of the
 //! fleet can remove one, never add one.
 
+use fleetlayer_web::MESSAGE_SLOT;
 use std::path::Path as FsPath;
 
 use base64::Engine as _;
@@ -238,14 +239,14 @@ pub async fn add_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(f):
             "<p>Your machines will seal summaries to this phone so only you can read them.</p>\
              <p>Key <code>{}</code>: check the app shows the same.</p>{note}\
              <button id=\"add\" class=\"btn btn-primary btn-block\">Add this phone</button>{cancel_link}\
-             <p id=\"msg\" role=\"alert\"></p>\
+             {MESSAGE_SLOT}\
              <script>document.getElementById('add').addEventListener('click', async e => {{\
                e.target.disabled = true;\
                const r = await fetch('/account/devices/add', {{method: 'POST', headers: {{'content-type': 'application/json'}},\
                  body: JSON.stringify({})}});\
                const j = await r.json().catch(() => ({{}}));\
                if (r.ok && j.redirect) {{ location.href = j.redirect; }}\
-               else {{ e.target.disabled = false; document.getElementById('msg').textContent = j.error || 'That didn\\'t work: try again.'; }}\
+               else {{ e.target.disabled = false; showMessage('error', j.error || 'That didn\\'t work: try again.'); }}\
              }});</script>",
             esc(&fingerprint(&a.recipient)),
             script_json(&json!({"body": f.body, "sig": f.sig, "callback": f.callback})),
@@ -331,7 +332,7 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
         "Devices that read your summaries",
         &format!(
             "<p>Your machines seal summaries to these phones, so only you can read them there.</p>{body}\
-             <p id=\"msg\" role=\"alert\"></p>\
+             {MESSAGE_SLOT}\
              <script>document.querySelectorAll('[data-remove]').forEach(b => b.addEventListener('click', async () => {{\
                b.disabled = true;\
                const r = await fetch('/account/devices/remove', {{method: 'POST', headers: {{'content-type': 'application/json'}},\
@@ -339,7 +340,7 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
                const j = await r.json().catch(() => ({{}}));\
                if (r.ok) {{ b.closest('li').remove(); }}\
                else if (r.status === 401) {{ location.href = '/login?return=%2Faccount%2Fdevices'; }}\
-               else {{ b.disabled = false; document.getElementById('msg').textContent = j.error || 'That didn\\'t work: try again.'; }}\
+               else {{ b.disabled = false; showMessage('error', j.error || 'That didn\\'t work: try again.'); }}\
              }}));</script>"
         ),
     )
