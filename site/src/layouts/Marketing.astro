@@ -17,6 +17,12 @@ interface Props {
 const { title, description, path, markdown, image, published } = Astro.props;
 // The footer links the blog, and the head names its feed, only once a post is published.
 const hasBlog = (await loadPosts()).length > 0;
+const links = [
+  { href: "/docs/features/", label: "Features" },
+  { href: "https://demo.fleetlayer.ai/", label: "Demo" },
+  { href: "/docs/getting-started/", label: "Docs" },
+  { href: repo, label: "GitHub" },
+];
 const products = [
   { href: "/messaging/", label: "Messaging between agents" },
   { href: "/phone/", label: "The phone app" },
@@ -71,12 +77,17 @@ const products = [
           <span>Fleetlayer</span>
         </a>
         <nav class="nav__links" aria-label="Main">
-          <a href="/docs/features/">Features</a>
-          <a href="https://demo.fleetlayer.ai/">Demo</a>
-          <a href="/docs/getting-started/">Docs</a>
-          <a href={repo}>GitHub</a>
+          {links.map((l) => <a href={l.href}>{l.label}</a>)}
         </nav>
         <a class="btn btn--primary nav__cta" href="/#start">Set it up</a>
+        <!-- On a phone the links and the button fold into a menu, so nothing runs off the edge. -->
+        <details class="nav__menu">
+          <summary class="nav__menu-button">Menu</summary>
+          <nav class="nav__menu-panel" aria-label="Main">
+            {links.map((l) => <a href={l.href}>{l.label}</a>)}
+            <a class="btn btn--primary" href="/#start">Set it up</a>
+          </nav>
+        </details>
       </div>
     </header>
 
@@ -107,6 +118,19 @@ const products = [
       </div>
     </footer>
     <script>
+      // The phone menu closes once a link in it is followed (an anchor on this page leaves the page where it is), and
+      // on Escape.
+      for (const menu of document.querySelectorAll<HTMLDetailsElement>(".nav__menu")) {
+        menu.addEventListener("click", (event) => {
+          if ((event.target as Element).closest("a")) menu.open = false;
+        });
+        menu.addEventListener("keydown", (event) => {
+          if (event.key === "Escape" && menu.open) {
+            menu.open = false;
+            menu.querySelector("summary")?.focus();
+          }
+        });
+      }
       // Copy buttons: copy the text of the element named by data-copy, and say so for a moment.
       for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
         button.addEventListener("click", async () => {

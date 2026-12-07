@@ -1,0 +1,5 @@
+# Cloudflare's redirects for fleetlayer.ai. 302s, so a page can take the address later.
+# /pricing: there's no pricing page. Fleetlayer is free and open source, and hosted Fleetlayer has a waitlist on the
+# homepage, so that's where the address goes.
+/pricing /#waitlist 302
+/pricing/ /#waitlist 302

@@ -306,13 +306,14 @@ private fun Tabs(model: AppModel, start: Start) {
         if (showsBar) {
             // The system's soft edge: what scrolls under the bar fades into the background around it, so the bar stands
             // clear of it. Drawn over the screen but not into what the bar blurs, so its glass still shows what's under.
+            // Solid from the bar's middle down: a row's text never shows beside or below the capsule.
             val fade = colours.background
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .height(BAR_HEIGHT + barBottom + 24.dp)
-                    .background(Brush.verticalGradient(0f to fade.copy(alpha = 0f), 0.45f to fade.copy(alpha = 0.85f), 1f to fade.copy(alpha = 0.95f))),
+                    .background(Brush.verticalGradient(0f to fade.copy(alpha = 0f), 0.3f to fade.copy(alpha = 0.85f), 0.55f to fade, 1f to fade)),
             )
             TabBar(
                 tabs = tabs,

@@ -1013,7 +1013,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         private val APPROVER_FLEET = obj("id" to "t1", "name" to "Sam's fleet")
         private const val APPROVAL_LINE = "release@studio may call tool:1password/reveal/deploy@secrets"
         private const val PROPOSAL_LINE = "docs@server proposes new fleet instructions for everyone"
-        private const val SENSITIVE_LINE = "ci@studio wants to use browser@laptop"
+        private const val SENSITIVE_LINE = "The session “ci” on studio wants to use the browser tool on laptop"
 
         /** A sensitive tool's request, as the control plane writes its detail: in Fleetlayer's words only. */
         private const val SENSITIVE = "FROM FLEETLAYER: ci@studio asks to use_tool tool:browser@laptop, a sensitive tool, and isn't its owner's agent.\n\n" +

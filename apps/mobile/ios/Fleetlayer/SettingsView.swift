@@ -222,31 +222,22 @@ struct MachinesView: View {
         // A node listed only for a session shared with them is no machine of theirs.
         let nodes = model.fleet.nodes.filter { $0.shared != true }
         let machines = Dictionary(grouping: nodes) { $0.machine ?? $0.name }
+        let names = machines.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        // A machine with one node of the same name would be named twice, as a header over its one row: those share
+        // one section with no header, and only a machine with several nodes gets its name above them.
+        let single = names.filter { machines[$0]?.count == 1 && machines[$0]?.first?.name == $0 }
+        let grouped = names.filter { !single.contains($0) }
         let compact = model.settings.size == .compact
         return NavigationStack {
             List {
-                ForEach(machines.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }, id: \.self) { machine in
+                if !single.isEmpty {
+                    Section {
+                        ForEach(single.compactMap { machines[$0]?.first }) { node in row(node, compact: compact) }
+                    }
+                }
+                ForEach(grouped, id: \.self) { machine in
                     Section(machine) {
-                        ForEach(machines[machine] ?? []) { node in
-                            let count = model.fleet.sessions.count { $0.node == node.name }
-                            HStack(spacing: Measure.rowGap(compact)) {
-                                Circle().fill(node.online == false ? Color.secondary.opacity(0.4) : Color.green)
-                                    .frame(width: Measure.mark(compact), height: Measure.mark(compact))
-                                VStack(alignment: .leading, spacing: Measure.lineGap(compact)) {
-                                    Text(node.name).font(Measure.name(compact))
-                                    Text([node.user, node.version.map { "v\($0)" }].compactMap { $0 }.joined(separator: " · "))
-                                        .font(Measure.detail(compact)).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if node.online == false {
-                                    Text("Offline").font(.footnote).foregroundStyle(.secondary)
-                                } else if count > 0 {
-                                    Text("\(count)").font(.footnote).foregroundStyle(.secondary).monospacedDigit()
-                                }
-                            }
-                            .padding(.vertical, Measure.rowPadding(compact))
-                            .listRowInsets(Measure.rowInsets(compact))
-                        }
+                        ForEach(machines[machine] ?? []) { node in row(node, compact: compact) }
                     }
                 }
             }
@@ -254,5 +245,26 @@ struct MachinesView: View {
             .listMeasures(compact: compact)
             .topTitle("Machines")
         }
+    }
+
+    private func row(_ node: Node, compact: Bool) -> some View {
+        let count = model.fleet.sessions.count { $0.node == node.name }
+        return HStack(spacing: Measure.rowGap(compact)) {
+            Circle().fill(node.online == false ? Color.secondary.opacity(0.4) : Color.green)
+                .frame(width: Measure.mark(compact), height: Measure.mark(compact))
+            VStack(alignment: .leading, spacing: Measure.lineGap(compact)) {
+                Text(node.name).font(Measure.name(compact))
+                Text([node.user, node.version.map { "v\($0)" }].compactMap { $0 }.joined(separator: " · "))
+                    .font(Measure.detail(compact)).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if node.online == false {
+                Text("Offline").font(.footnote).foregroundStyle(.secondary)
+            } else if count > 0 {
+                Text("\(count)").font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+            }
+        }
+        .padding(.vertical, Measure.rowPadding(compact))
+        .listRowInsets(Measure.rowInsets(compact))
     }
 }

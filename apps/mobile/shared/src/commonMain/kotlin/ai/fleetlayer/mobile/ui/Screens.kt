@@ -47,9 +47,20 @@ fun MachinesScreen() {
             val list = rememberLazyListState()
             ScrollsToTop(list)
             LazyColumn(Modifier.headerFade { list.scrolled() }, state = list, contentPadding = PaddingValues(top = 4.dp, bottom = LocalBottomClearance.current)) {
-                machines.keys.sortedWith(::compareNames).forEachIndexed { index, machine ->
-                    item("machine:$machine") { SectionHeader(machine, top = if (index == 0) 9.dp else 26.7.dp) }
-                    val nodes = machines[machine].orEmpty()
+                // A machine with one node of the same name would be named twice, as a header over its one row: those
+                // share one card with no header, and only a machine with several nodes gets its name above them.
+                val names = machines.keys.sortedWith(::compareNames)
+                val single = names.filter { machines[it]?.singleOrNull()?.name == it }
+                val groups = buildList {
+                    if (single.isNotEmpty()) add(null to single.map { machines.getValue(it).single() })
+                    names.filter { it !in single }.forEach { add(it to machines.getValue(it)) }
+                }
+                groups.forEachIndexed { index, (machine, nodes) ->
+                    if (machine == null) {
+                        item("machines:single") { Spacer(Modifier.height(9.dp)) }
+                    } else {
+                        item("machine:$machine") { SectionHeader(machine, top = if (index == 0) 9.dp else 26.7.dp) }
+                    }
                     itemsIndexed(nodes, key = { _, node -> "node:${node.name}" }) { i, node ->
                         val count = model.fleet.sessions.count { it.node == node.name }
                         val offline = node.online == false

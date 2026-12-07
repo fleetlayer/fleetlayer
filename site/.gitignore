@@ -6,6 +6,7 @@ dist/
 src/content/docs/
 public/*
 !public/_headers
+!public/_redirects
 !public/favicon.svg
 !public/favicon.ico
 !public/favicon-16.png
