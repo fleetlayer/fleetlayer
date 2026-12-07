@@ -1283,6 +1283,14 @@ control:
     plane's, unsigned. A window the node saved as open before it was marked untrusted closes when it starts.
   - **A lasting move** (`link/moved`): the node follows the new address until it restarts, and never writes it into
     node.yaml.
+  - **Catch-ups past an hourly limit** (`link/catchup`): each one is a summary written on your AI account, so such a
+    plane gets at most `summaries: {catchups_per_hour: 6}` an hour (set it in node.yaml; 0 for none).
+  - **Holding back updates for long**: on the main channel the node waits for its plane's build at most three days,
+    then takes the newest signed build without it; and a build that only failed to link to that plane is tried again
+    the next day, never held for good. Builds are checked as always.
+  - **Events for plugins that may act on them** (`link/event_deliver`): until events are signed, only plugins whose
+    events merely inform them get that plane's events (pages' chat, the Mac's approval windows). The machines, mail and
+    Slack plugins, and any plugin that doesn't say so, get none.
 - **Where you see it:** `fleetlayer status` says when a node doesn't trust its plane (and `--json` has
   `control.untrusted`), so you can tell which mode each machine is in. Each refusal is the caller's error, a line in the node's log and audit journal, and a problem in
   the node's health for a day (or until the node restarts), which `fleetlayer status` and the node's heartbeat show. The node reports that

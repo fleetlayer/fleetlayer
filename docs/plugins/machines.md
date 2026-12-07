@@ -393,3 +393,6 @@ nodes with nothing to re-approve.
   kept at the provider.
 - Agents on a machine are the profile's team's agents: they get what your policy gives `machine:machines/build`,
   never anything given to a node by its name.
+- On a node whose control plane it doesn't trust (`control.untrusted`, such as a hosted one), the plugin gets no events
+  from it (`node.idle`, `lease.idle`, `lease.queue`), since a forged one could wake boxes or pause them: run the
+  provisioner on a node of a plane you run, or pause boxes by hand there, until events are signed.

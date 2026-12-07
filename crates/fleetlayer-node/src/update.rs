@@ -177,8 +177,51 @@ static HELD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// Since when the control plane hasn't named its build, while it hasn't.
 static PLANE_MISSING_SINCE: std::sync::Mutex<Option<i64>> = std::sync::Mutex::new(None);
 
+/// Where [`PLANE_MISSING_SINCE`] is kept across restarts, so a plane can't restart the three days by making the node
+/// restart (sc-10787).
+fn missing_since_path(home: &Path) -> PathBuf {
+    home.join(".local/state/fleetlayer/plane-build-missing-since")
+}
+
+/// Since when the plane hasn't named its build: kept from before, else now (and kept from now on).
+fn plane_missing_since(home: &Path, now: i64) -> i64 {
+    let mut kept = PLANE_MISSING_SINCE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(since) = *kept {
+        return since;
+    }
+    let path = missing_since_path(home);
+    let since = std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse().ok()).filter(|s| *s <= now);
+    let since = since.unwrap_or_else(|| {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(&path, now.to_string()) {
+            tracing::warn!("keeping since when the plane hasn't named its build: {e}");
+        }
+        now
+    });
+    *kept = Some(since);
+    since
+}
+
+/// The plane named its build again.
+fn plane_named(home: &Path) {
+    *PLANE_MISSING_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let _ = std::fs::remove_file(missing_since_path(home));
+}
+
 /// How long the main channel waits on the control plane before the node says so.
 const HOLD_AFTER_SECS: i64 = 24 * 3600;
+
+/// How long a control plane the node doesn't trust (`control.untrusted`) can hold the main channel back: past it, the
+/// node takes the newest signed build without waiting for that plane (sc-10787). Builds are still checked as always
+/// (the release workflow's signature, main's height); only the plane's say on when is dropped.
+const UNTRUSTED_HOLD_SECS: i64 = 3 * 24 * 3600;
+
+/// Whether a wait on an untrusted plane that began at `since` has gone on too long.
+fn overrules(untrusted: bool, since: i64, now: i64) -> bool {
+    untrusted && now - since >= UNTRUSTED_HOLD_SECS
+}
 
 /// Why updates are being refused or the install needs repair, for the heartbeat and the node's status.
 pub fn problem() -> Option<String> {
@@ -455,7 +498,8 @@ pub async fn run(node: Arc<Node>, cfg: UpdateConfig) {
             Channel::Releases => check(&client, &node.home).await.map(|r| r.map(|r| (r, None))),
             Channel::Main => {
                 let plane = node.link.plane_commit().await;
-                check_main(&client, &node.home, cfg.min_age_minutes, node.has_control, plane.as_deref())
+                let untrusted = crate::hosted::untrusted(&node).then_some(&*node);
+                check_main(&client, &node.home, cfg.min_age_minutes, node.has_control, plane.as_deref(), untrusted)
                     .await
                     .map(|r| r.map(|(r, b)| (r, Some(b))))
             }
@@ -636,16 +680,28 @@ async fn check_main(
     min_age: u64,
     has_control: bool,
     plane: Option<&str>,
+    untrusted: Option<&Node>,
 ) -> anyhow::Result<Option<(Release, Build)>> {
     let plane = plane.filter(|c| commit_ok(c));
     let now = jiff::Timestamp::now();
+    // An untrusted plane that hasn't named its build for too long has no more say on when (sc-10787): the builds
+    // below are then chosen as with no plane.
     if has_control && plane.is_none() {
-        tracing::info!("the control plane hasn't named its build: the main channel waits for it");
-        let since = *PLANE_MISSING_SINCE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(now.as_second());
-        set_held(hold_problem(Some(since), None, now.as_second()));
-        return Ok(None);
+        let since = plane_missing_since(home, now.as_second());
+        if let Some(node) = untrusted.filter(|_| overrules(true, since, now.as_second())) {
+            crate::hosted::refuse_notice(
+                node,
+                "a hold on the node's updates past three days",
+                "it hasn't named its build for three days, so the main channel no longer waits for it",
+            );
+        } else {
+            tracing::info!("the control plane hasn't named its build: the main channel waits for it");
+            set_held(hold_problem(Some(since), None, now.as_second()));
+            return Ok(None);
+        }
+    } else {
+        plane_named(home);
     }
-    *PLANE_MISSING_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let list: Vec<Release> = client
         .get(format!("https://api.github.com/repos/{REPO}/releases?per_page=60"))
         .send()
@@ -691,12 +747,23 @@ async fn check_main(
                 None => continue,
                 Some(false) => {
                     let at = r.published_at.as_deref().and_then(|t| t.parse::<jiff::Timestamp>().ok());
-                    if let Some(at) = at.map(|t| t.as_second())
-                        && behind.as_ref().is_none_or(|(_, t)| at < *t)
+                    // A build an untrusted plane has kept back for too long is taken anyway (sc-10787).
+                    if let Some(node) = untrusted
+                        && at.is_some_and(|t| overrules(true, t.as_second(), now.as_second()))
                     {
-                        behind = Some((b.tag.clone(), at));
+                        crate::hosted::refuse_notice(
+                            node,
+                            "a hold on the node's updates past three days",
+                            &format!("{} has been out three days and it isn't on it, so the node takes it anyway", b.tag),
+                        );
+                    } else {
+                        if let Some(at) = at.map(|t| t.as_second())
+                            && behind.as_ref().is_none_or(|(_, t)| at < *t)
+                        {
+                            behind = Some((b.tag.clone(), at));
+                        }
+                        continue;
                     }
-                    continue;
                 }
             }
         }
@@ -1232,6 +1299,25 @@ mod tests {
         let run = signer_run("main-0123456789ab");
         assert_eq!(run[1].1, "workflow_run");
         assert_eq!(run[2].1, "refs/heads/main");
+    }
+
+    #[test]
+    fn since_when_the_plane_hasnt_named_its_build_outlives_a_restart() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(plane_missing_since(home.path(), 100), 100);
+        *PLANE_MISSING_SINCE.lock().unwrap() = None; // a restart
+        assert_eq!(plane_missing_since(home.path(), 500), 100, "kept on disk");
+        plane_named(home.path());
+        assert_eq!(plane_missing_since(home.path(), 900), 900, "named, then missing again: from then");
+        plane_named(home.path());
+    }
+
+    #[test]
+    fn an_untrusted_plane_holds_updates_back_three_days_at_most() {
+        let day = 24 * 3600;
+        assert!(!overrules(true, 0, 3 * day - 1));
+        assert!(overrules(true, 0, 3 * day));
+        assert!(!overrules(false, 0, 30 * day), "a plane the node trusts decides when, however long");
     }
 
     #[test]

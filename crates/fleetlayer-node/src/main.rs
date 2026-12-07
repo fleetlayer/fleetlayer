@@ -50,6 +50,7 @@ mod person_calls;
 mod person_devices;
 mod placement;
 mod plane;
+mod plane_limits;
 mod plugins;
 mod pq;
 mod projects;
@@ -513,6 +514,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     if cfg.summaries.sealed {
         sealed::seal_by_config(&node);
     }
+    plane_limits::set_catchups_per_hour(cfg.summaries.catchups_per_hour);
     sealed::note_same_owner_off(&node);
     // Before it links, so its first session report already goes without names.
     if cfg.transcripts.sealed {

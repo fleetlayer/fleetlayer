@@ -198,6 +198,10 @@ pub struct SummariesConfig {
     /// anchored node whoever owns it.
     #[serde(default)]
     pub same_owner: Option<bool>,
+    /// Catch-ups ("since your last message") a control plane the node doesn't trust may ask for in an hour: 6 unless
+    /// set, 0 for none (`plane_limits.rs`, sc-10787). A plane the node trusts isn't limited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catchups_per_hour: Option<u32>,
 }
 
 /// One of the person's own instruction files, granted on this node (`own_instructions:`).

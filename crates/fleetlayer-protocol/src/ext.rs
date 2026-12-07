@@ -306,6 +306,12 @@ pub struct Roles {
     /// only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub people: Option<PeopleRole>,
+    /// The events it's handed (`_fleetlayer.dev/event/deliver`) only inform it: it shows them, and spends no money and
+    /// acts for nobody on them. A node whose control plane it doesn't trust (`control.untrusted`) hands that plane's
+    /// events only to plugins that say so, since events aren't signed yet (sc-10787): a plugin that doesn't (renting
+    /// machines, sending mail, posting to a team, or one that says nothing) gets none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub events_informational: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema)]

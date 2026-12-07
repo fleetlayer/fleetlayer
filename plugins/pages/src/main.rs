@@ -489,7 +489,11 @@ impl Handler for Shared {
                 answer(&InitializeResponse {
                     protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
                     agent_capabilities: Capabilities {
-                        meta: Some(ext::meta_with(meta_key::PLUGIN, &PluginMeta::new(Roles::default()))),
+                        meta: Some(ext::meta_with(meta_key::PLUGIN, &PluginMeta::new(Roles {
+                            // `session.status` only updates a page's chat.
+                            events_informational: true,
+                            ..Roles::default()
+                        }))),
                         ..Default::default()
                     },
                     agent_info: Some(Implementation {

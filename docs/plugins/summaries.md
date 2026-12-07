@@ -141,6 +141,8 @@ to keep all summaries sealed.
   until a person deletes the file on each node. A node's own `summaries: {sealed: true}` turns it on before
   the control plane ever does, and keeps it on even where that file can't be written.
 - A node that seals refuses catch-ups ("since your last message"): only the control plane would read their text.
+- A node whose control plane it doesn't trust (`control.untrusted`) writes at most `summaries: {catchups_per_hour: …}`
+  catch-ups an hour for it (6 unless set, 0 for none), since each one spends your AI usage.
 - Search and mentions (`fleetlayer summaries <words>`, `--mentions`, `fleetlayer find`) find nothing in sealed
   summaries. Searching on the reader's side comes later.
 - The dashboard shows "Sealed", and so does a phone that hasn't been made a reader (above).
