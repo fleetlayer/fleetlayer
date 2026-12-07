@@ -661,6 +661,12 @@ async fn suspend(server: &Server, keyid: &str, name: &str, on: bool, body: &[u8]
             json!({ "error": format!("reason is one of {}", crate::crd::SUSPEND_REASONS.join(", ")) }),
         );
     }
+    if req.reason == crate::crd::DELETED {
+        return answer(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({ "error": "a cell is deleted with DELETE and brought back with undelete" }),
+        );
+    }
     if config::check_cell_name(name).is_err() {
         return answer(StatusCode::NOT_FOUND, json!({ "error": "no such cell" }));
     }
@@ -677,21 +683,8 @@ async fn suspend(server: &Server, keyid: &str, name: &str, on: bool, body: &[u8]
     let cell = if cell.spec.suspensions.contains_key(&req.reason) == on {
         cell
     } else {
-        let max = server.settings.max_suspensions_per_hour;
-        if on && !server.burst.lock().expect("burst lock").take(max, std::time::Instant::now()) {
-            tracing::error!("refused suspending {name}: more than {max} suspensions in an hour");
-            // At once, not at the next renewal pass, which could come after the hour has passed.
-            if let Some((url, token)) = &server.heartbeat {
-                crate::reconcile::push_with(&server.http, token.as_deref(), url, false, &burst_problem(max)).await;
-            }
-            let _ = server.log.append(json!({
-                "event": "refused", "request": "suspend", "cell": name, "key": keyid, "reason": req.reason,
-                "why": "burst"
-            }));
-            return answer(
-                StatusCode::TOO_MANY_REQUESTS,
-                json!({ "error": format!("more than {max} cells were suspended in the last hour: ask again later") }),
-            );
+        if on && let Some(refused) = server.refuse_burst(keyid, name, "suspend", &req.reason).await {
+            return refused;
         }
         let at = jiff::Timestamp::now().to_string();
         // Logged before it acts, like every change.
@@ -701,17 +694,49 @@ async fn suspend(server: &Server, keyid: &str, name: &str, on: bool, body: &[u8]
             tracing::error!("writing the log: {e:#}");
             return answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the provisioner can't write its log" }));
         }
-        // A merge patch sets the reason's entry, or removes it with null, leaving the other reasons as they are.
-        let patch =
-            json!({ "spec": { "suspensions": { req.reason.as_str(): if on { json!(at) } else { Value::Null } } } });
-        match cells.patch(name, &PatchParams::default(), &Patch::Merge(&patch)).await {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::error!("{event} {name}: {e}");
-                let _ = server
-                    .log
-                    .append(json!({ "event": "failed", "cell": name, "request": event, "error": e.to_string() }));
-                return answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the cluster didn't answer" }));
+        let mut cell = cell;
+        let mut tries = 0;
+        loop {
+            // A merge patch sets the reason's entry, or removes it with null, leaving the other reasons as they are.
+            let mut patch =
+                json!({ "spec": { "suspensions": { req.reason.as_str(): if on { json!(at) } else { Value::Null } } } });
+            // Lifting the last one takes the purger's suspended-since off too, so a new suspension starts its own
+            // clock: only if nothing else was suspended meanwhile (the version read).
+            if !on && cell.spec.suspensions.len() == 1 {
+                patch["metadata"] = json!({
+                    "resourceVersion": cell.resource_version(),
+                    "annotations": { crate::crd::SUSPENDED_SINCE: null }
+                });
+            }
+            match cells.patch(name, &PatchParams::default(), &Patch::Merge(&patch)).await {
+                Ok(c) => break c,
+                // The cell changed since it was read (another suspension, the purger's mark): read it again and
+                // retry a few times, then ask the caller to.
+                Err(kube::Error::Api(e)) if e.code == 409 && tries < 3 => {
+                    tries += 1;
+                    match cells.get_opt(name).await {
+                        Ok(Some(c)) => cell = c,
+                        _ => {
+                            return answer(
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                json!({ "error": "the cluster didn't answer" }),
+                            );
+                        }
+                    }
+                }
+                Err(kube::Error::Api(e)) if e.code == 409 => {
+                    return answer(
+                        StatusCode::CONFLICT,
+                        json!({ "error": "the cell changed while this was asked: ask again" }),
+                    );
+                }
+                Err(e) => {
+                    tracing::error!("{event} {name}: {e}");
+                    let _ = server
+                        .log
+                        .append(json!({ "event": "failed", "cell": name, "request": event, "error": e.to_string() }));
+                    return answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the cluster didn't answer" }));
+                }
             }
         }
     };
@@ -831,6 +856,7 @@ pub fn random(n: usize) -> String {
 pub fn state(cell: &Cell, config: &Config, public: &PublicUrls) -> Value {
     let s = cell.status.clone().unwrap_or_default();
     let state = match s.phase {
+        _ if crate::deletion::purging(cell) => "purging",
         Phase::Suspended => "suspended",
         Phase::Failed if s.last_good == 0 => "failed",
         _ if s.last_good == 0 => "creating",
@@ -866,7 +892,7 @@ pub fn state(cell: &Cell, config: &Config, public: &PublicUrls) -> Value {
         "plane_root": s.plane_root,
         "suspended_reasons": reasons,
         "suspended_at": suspended_at,
-        "purge_at": Value::Null,
+        "purge_at": cell.spec.deletion.as_ref().map(|d| d.purge_at.clone()),
     })
 }
 
@@ -887,6 +913,28 @@ pub struct Server {
     pub http: reqwest::Client,
 }
 
+impl Server {
+    /// Takes one of the hour's suspensions (a suspend or a delete), or refuses: logged, answered 429, and the
+    /// heartbeat failed at once, not at the next renewal pass, which could come after the hour has passed.
+    pub(crate) async fn refuse_burst(&self, keyid: &str, name: &str, request: &str, reason: &str) -> Option<Response> {
+        let max = self.settings.max_suspensions_per_hour;
+        if self.burst.lock().expect("burst lock").take(max, std::time::Instant::now()) {
+            return None;
+        }
+        tracing::error!("refused {request} of {name}: more than {max} suspensions in an hour");
+        if let Some((url, token)) = &self.heartbeat {
+            crate::reconcile::push_with(&self.http, token.as_deref(), url, false, &burst_problem(max)).await;
+        }
+        let _ = self.log.append(json!({
+            "event": "refused", "request": request, "cell": name, "key": keyid, "reason": reason, "why": "burst"
+        }));
+        Some(answer(
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({ "error": format!("more than {max} cells were suspended in the last hour: ask again later") }),
+        ))
+    }
+}
+
 /// The message its heartbeat fails with while suspensions past the limit were refused in the last hour.
 fn burst_problem(max: usize) -> String {
     format!(
@@ -903,7 +951,7 @@ struct CreateRequest {
     plane: String,
 }
 
-fn answer(code: StatusCode, body: Value) -> Response {
+pub(crate) fn answer(code: StatusCode, body: Value) -> Response {
     (code, axum::Json(body)).into_response()
 }
 
@@ -954,13 +1002,8 @@ pub async fn handle(server: Arc<Server>, method: Method, uri: Uri, headers: Head
         (Method::POST, ["v1", "cells", name, "setup-code"]) => new_code(&server, &keyid, name).await,
         (Method::POST, ["v1", "cells", name, "suspend"]) => suspend(&server, &keyid, name, true, &body).await,
         (Method::POST, ["v1", "cells", name, "resume"]) => suspend(&server, &keyid, name, false, &body).await,
-        (Method::DELETE, ["v1", "cells", name]) => {
-            let _ = server.log.append(json!({ "event": "refused", "request": "delete", "cell": name, "key": keyid }));
-            answer(
-                StatusCode::FORBIDDEN,
-                json!({ "error": "deleting a cell needs its owner's device-signed statement, which isn't supported yet" }),
-            )
-        }
+        (Method::DELETE, ["v1", "cells", name]) => crate::deletion::delete(&server, &keyid, name, &body).await,
+        (Method::POST, ["v1", "cells", name, "undelete"]) => crate::deletion::undelete(&server, &keyid, name).await,
         _ => answer(StatusCode::NOT_FOUND, json!({ "error": "no such endpoint" })),
     }
 }
@@ -1215,6 +1258,14 @@ mod tests {
             st.phase = Phase::Suspended;
             st.healthy = false;
         };
+        let deleted = |cell: &mut Cell, reason: &str, purge: jiff::Timestamp| {
+            cell.spec.suspensions.insert(crate::crd::DELETED.into(), at.into());
+            cell.spec.deletion = Some(crate::crd::Deletion {
+                reason: reason.into(),
+                requested_at: at.into(),
+                purge_at: purge.to_string(),
+            });
+        };
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("contract/provisioner");
         let mut seen = 0;
         for entry in std::fs::read_dir(&dir).unwrap() {
@@ -1293,6 +1344,41 @@ mod tests {
                     setup_code_answer(code, expires)
                 }
                 "error-setup-code-not-found" => json!({ "error": "no such cell" }),
+                "delete-accepted" => {
+                    let mut cell = running(true);
+                    let purge = crate::deletion::purge_at(&cell.spec, at.parse().unwrap());
+                    deleted(&mut cell, "owner", purge);
+                    state(&cell, &config, &public)
+                }
+                "delete-unpaid-accepted" => {
+                    let mut cell = running(true);
+                    stopped(&mut cell);
+                    cell.spec.suspensions.insert("unpaid".into(), "2026-11-01T09:00:00Z".into());
+                    let purge = crate::deletion::purge_at(&cell.spec, at.parse().unwrap());
+                    deleted(&mut cell, "unpaid", purge);
+                    state(&cell, &config, &public)
+                }
+                "get-purging" => {
+                    let mut cell = running(true);
+                    stopped(&mut cell);
+                    deleted(&mut cell, "owner", "2027-01-07T09:00:00Z".parse().unwrap());
+                    cell.annotations_mut().insert(crate::crd::PURGING.into(), "2027-01-07T09:00:00Z".into());
+                    state(&cell, &config, &public)
+                }
+                "undelete" => {
+                    let mut cell = running(true);
+                    stopped(&mut cell);
+                    state(&cell, &config, &public)
+                }
+                "error-undelete-purging" => json!({ "error": "the cell's purge has begun: it can't be brought back" }),
+                "error-delete-bad-reason" => json!({
+                    "error": format!("a deletion's reason is one of {}", crate::crd::DELETE_REASONS.join(", "))
+                }),
+                "error-changed" => json!({ "error": "the cell changed while this was asked: ask again" }),
+                "error-delete-outside" => json!({ "error": "the cell is being deleted outside the provisioner" }),
+                "error-suspend-deleted" => {
+                    json!({ "error": "a cell is deleted with DELETE and brought back with undelete" })
+                }
                 "error-setup-code-plane-set-up" => {
                     json!({ "error": "this cell's plane is set up already: it has a root" })
                 }
@@ -1311,15 +1397,20 @@ mod tests {
             assert!(example["status"].is_u64() && example["request"]["path"].is_string(), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 17);
+        assert_eq!(seen, 26);
         // Every error text above is the handler's own.
-        let src = include_str!("provision.rs");
+        let src = [include_str!("provision.rs"), include_str!("deletion.rs")].concat();
         for text in [
             "\"no such cell\"",
             "\"the request isn't signed\"",
             "reason is one of {}",
             "\"that name is taken\"",
             "\"this cell's plane is set up already: it has a root\"",
+            "\"the cell's purge has begun: it can't be brought back\"",
+            "a deletion's reason is one of {}",
+            "\"the cell changed while this was asked: ask again\"",
+            "\"the cell is being deleted outside the provisioner\"",
+            "\"a cell is deleted with DELETE and brought back with undelete\"",
             "cells were suspended in the last hour: ask again later",
         ] {
             assert!(src.matches(text).count() >= 2, "{text} isn't in the handler");

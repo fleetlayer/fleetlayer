@@ -1,0 +1,33 @@
+{
+  "request": {
+    "method": "DELETE",
+    "path": "/v1/cells/acme",
+    "body": {
+      "reason": "owner"
+    }
+  },
+  "status": 202,
+  "note": "Deleted at 09:00 with no earlier suspension: purged 30 days later. Still ready until the manager has stopped it; undelete brings it back until the purge begins. Asking again answers the same.",
+  "body": {
+    "state": "ready",
+    "phase": "Running",
+    "healthy": true,
+    "address": "control.cell-acme.svc:7600",
+    "hooks_address": "control.cell-acme.svc:7601",
+    "dashboard_address": "dashboard.cell-acme.svc:7690",
+    "hooks_url": "https://hooks-acme.example.com",
+    "dashboard_url": "https://acme.dash.example.com",
+    "name": "acme",
+    "release": "0.5.0",
+    "updated_at": "2026-12-08T09:00:00Z",
+    "plane_id": "fp_abcdefghijklmnopqrstuvwxyz",
+    "waiting_for": null,
+    "plane_root": true,
+    "suspended_reasons": [
+      "deleted"
+    ],
+    "suspended_at": "2026-12-08T09:00:00Z",
+    "purge_at": "2027-01-07T09:00:00Z",
+    "message": null
+  }
+}

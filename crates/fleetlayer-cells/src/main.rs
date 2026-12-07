@@ -3,14 +3,17 @@
 mod config;
 mod crd;
 mod creds;
+mod deletion;
 mod failover;
 mod init;
 mod plan;
 mod policy;
 mod provision;
+mod purge;
 mod reconcile;
 mod render;
 mod rollout;
+mod s3;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -90,6 +93,15 @@ enum Cmd {
     Provision {
         #[arg(long, env = "FLEETLAYER_CELLS_CONFIG", default_value = "/etc/fleetlayer-cells/config.yaml")]
         config: PathBuf,
+    },
+    /// Run the purger: delete what's left of cells deleted through the provisioner once their time has come (the
+    /// settings' `purger:`).
+    Purge {
+        #[arg(long, env = "FLEETLAYER_CELLS_CONFIG", default_value = "/etc/fleetlayer-cells/config.yaml")]
+        config: PathBuf,
+        /// One pass, then exit (failing if anything couldn't go on): for tests.
+        #[arg(long)]
+        once: bool,
     },
     /// Send one signed request to a provisioner, as an account service would: for trying it out and for tests.
     Request {
@@ -276,6 +288,7 @@ async fn main() -> anyhow::Result<()> {
         }),
         Cmd::SignerInit { secret_dir, home, node_config } => init::signer_init(&secret_dir, &home, &node_config),
         Cmd::Provision { config } => provision::serve(Config::load(&config)?).await,
+        Cmd::Purge { config, once } => purge::run(Config::load(&config)?, once).await,
         Cmd::Request { method, url, key_id, key_file, body } => {
             provision::request(&url, &method.to_ascii_uppercase(), &key_id, &key_file, body).await
         }
@@ -537,6 +550,7 @@ async fn admin(cmd: Cmd) -> anyhow::Result<()> {
         | Cmd::CellInit { .. }
         | Cmd::SignerInit { .. }
         | Cmd::Provision { .. }
+        | Cmd::Purge { .. }
         | Cmd::Request { .. }
         | Cmd::NewRequestKey { .. }
         | Cmd::S3Credentials { .. }

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use jiff::Timestamp;
 use k8s_openapi::api::apps::v1::Deployment;
-use k8s_openapi::api::core::v1::{ConfigMap, PersistentVolumeClaim, Pod, Service, ServiceAccount};
+use k8s_openapi::api::core::v1::{ConfigMap, Namespace, PersistentVolumeClaim, Pod, Service, ServiceAccount};
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams};
 use kube::runtime::controller::{Action, Controller};
@@ -92,6 +92,7 @@ async fn apply(cell: &Cell, api: &Api<Cell>, ctx: &Ctx) -> Result<Action, Error>
     let ns = namespace(&name);
     let config = &ctx.config;
     let current = cell.status.clone().unwrap_or_default();
+    label_namespace(&ctx.client, &ns, cell).await?;
 
     let seen = match observe(&ctx.client, &ctx.http, &ns, current.generation).await {
         Ok(seen) => seen,
@@ -167,6 +168,22 @@ async fn apply(cell: &Cell, api: &Api<Cell>, ctx: &Ctx) -> Result<Action, Error>
     ctx.checked.lock().expect("checked lock").insert(name, Instant::now());
     let soon = status.op.is_some();
     Ok(Action::requeue(if soon { Duration::from_secs(5) } else { config.health.interval() }))
+}
+
+/// Mirrors a Cell's deletion onto its namespace (`fleetlayer.dev/deleting`, the request's time in Unix seconds), and
+/// takes it off after an undelete. The purger may delete only a namespace with that label, and only the manager sets
+/// it, from the Cell: a purger gone wrong can't reach a live cell's namespace.
+async fn label_namespace(client: &Client, ns: &str, cell: &Cell) -> Result<(), Error> {
+    let want = crate::purge::deleting_label(cell);
+    let namespaces: Api<Namespace> = Api::all(client.clone());
+    let Some(current) = namespaces.get_opt(ns).await? else { return Ok(()) };
+    if current.labels().get(crate::crd::DELETING_LABEL) == want.as_ref() {
+        return Ok(());
+    }
+    tracing::info!(cell = %cell.name_any(), label = ?want, "labelling the namespace for the cell's deletion");
+    let patch = serde_json::json!({ "metadata": { "labels": { crate::crd::DELETING_LABEL: want } } });
+    namespaces.patch(ns, &PatchParams::default(), &Patch::Merge(&patch)).await?;
+    Ok(())
 }
 
 /// A Cell whose namespace the manager can't reach: made without `fleetlayer-cells create`, or its namespace deleted.

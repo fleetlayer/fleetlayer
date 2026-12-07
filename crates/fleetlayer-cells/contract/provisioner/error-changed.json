@@ -1,0 +1,11 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/cells/acme/undelete"
+  },
+  "status": 409,
+  "note": "The Cell changed between reading and writing it (another request, the purger): nothing was done. Ask again.",
+  "body": {
+    "error": "the cell changed while this was asked: ask again"
+  }
+}

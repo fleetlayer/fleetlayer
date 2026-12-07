@@ -1,0 +1,10 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/cells/acme/undelete"
+  },
+  "status": 409,
+  "body": {
+    "error": "the cell's purge has begun: it can't be brought back"
+  }
+}

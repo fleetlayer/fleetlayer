@@ -40,6 +40,7 @@ provisioner:
   region: test
   shared_key: true
   keys: [{ id: t, public_key: "$request_public" }]
+purger: {}
 releases:
   - name: "1.0.0"
     control: registry.example/fleetlayer/control@sha256:1111111111111111111111111111111111111111111111111111111111111111
@@ -345,6 +346,69 @@ try denied "an owner reference on a Cell (the garbage collector would delete it)
 try denied "a finalizer on a Cell" patch cell newcell --type=merge -p '{"metadata":{"finalizers":["x/y"]}}'
 try denied "a reason the account service doesn't have" patch cell newcell --type=merge -p '{"spec":{"suspensions":{"mine":"now"}}}'
 try denied "a Cell's status" patch cell newcell --subresource=status --type=merge -p '{"status":{"generation":9}}'
+del='{"reason":"unpaid","requestedAt":"2026-12-08T09:00:00Z","purgeAt":"2027-01-07T09:00:00Z"}'
+try allowed "deleting a Cell (its suspension and its deletion)" patch cell newcell --type=merge \
+  -p '{"spec":{"suspensions":{"deleted":"2026-12-08T09:00:00Z"},"deletion":'"$del"'}}'
+try denied "a deletion without its suspension" patch cell newcell --type=merge -p '{"spec":{"deletion":'"$del"'}}'
+try denied "the deleted suspension without a deletion" patch cell newcell --type=merge \
+  -p '{"spec":{"suspensions":{"deleted":"2026-12-08T09:00:00Z"}}}'
+try denied "a deletion for a reason that isn't one" patch cell newcell --type=merge \
+  -p '{"spec":{"suspensions":{"deleted":"now"},"deletion":{"reason":"support","requestedAt":"a","purgeAt":"b"}}}'
+try denied "a Cell made deleted" create -f - <<'EOF2'
+apiVersion: fleetlayer.dev/v1alpha1
+kind: Cell
+metadata:
+  name: newcell4
+spec:
+  release: "1.0.0"
+  deletion: {reason: unpaid, requestedAt: a, purgeAt: b}
+EOF2
+try denied "a deletion whose times aren't RFC 3339" patch cell newcell --type=merge \
+  -p '{"spec":{"suspensions":{"deleted":"2026-12-08T09:00:00Z"},"deletion":{"reason":"owner","requestedAt":"yesterday","purgeAt":"2027-01-07T09:00:00Z"}}}'
+try denied "a Cell made with the purge's marks" create -f - <<'EOF2'
+apiVersion: fleetlayer.dev/v1alpha1
+kind: Cell
+metadata:
+  name: newcell5
+  annotations: {fleetlayer.dev/purge-seen-at: "2026-01-01T00:00:00Z", fleetlayer.dev/purge-confirmed: me}
+spec:
+  release: "1.0.0"
+EOF2
+# As the administrator: newcell deleted, then the provisioner may lift it but never bring its purge closer.
+k patch cell newcell --type=merge -p '{"spec":{"suspensions":{"deleted":"2026-12-08T09:00:00Z"},"deletion":'"$del"'}}' >/dev/null
+try denied "bringing a deletion's purge closer" patch cell newcell --type=merge \
+  -p '{"spec":{"deletion":{"purgeAt":"2026-12-08T10:00:00Z"}}}'
+try allowed "undeleting a Cell" patch cell newcell --type=merge -p '{"spec":{"suspensions":{"deleted":null},"deletion":null}}'
+# The purger has seen and held it: an undelete takes those marks off with it, and only an undelete does.
+k annotate cell newcell fleetlayer.dev/purge-seen-at=2026-12-08T09:05:00Z fleetlayer.dev/purge-held=2026-12-08T09:05:00Z >/dev/null
+try denied "undeleting a Cell but keeping its deletion's marks" patch cell newcell --type=merge \
+  -p '{"spec":{"suspensions":{"deleted":null},"deletion":null}}'
+try allowed "undeleting a Cell with its deletion's marks" patch cell newcell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purge-seen-at":null,"fleetlayer.dev/purge-held":null}},"spec":{"suspensions":{"deleted":null},"deletion":null}}'
+try denied "taking a deletion's marks off without undeleting" patch cell newcell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purge-held":null}}}'
+try denied "confirming a purge" patch cell newcell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purge-confirmed":"me"}}}'
+# The purger's clock (when it first saw the cell suspended): the provisioner never sets or changes it, and takes it off
+# only with the last suspension.
+try denied "setting the purger's suspended-since" patch cell newcell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purge-suspended-since":"1970-01-01T00:00:00Z"}}}'
+k annotate cell newcell fleetlayer.dev/purge-suspended-since=2026-12-08T09:05:00Z >/dev/null
+try denied "changing the purger's suspended-since" patch cell newcell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purge-suspended-since":"1970-01-01T00:00:00Z"}}}'
+try denied "taking the purger's suspended-since off while suspended" patch cell newcell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purge-suspended-since":null}}}'
+try denied "lifting the last suspension and keeping the purger's suspended-since" patch cell newcell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purge-seen-at":null,"fleetlayer.dev/purge-held":null}},"spec":{"suspensions":{"deleted":null},"deletion":null}}'
+try allowed "taking it off with the last suspension (an undelete)" patch cell newcell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purge-seen-at":null,"fleetlayer.dev/purge-held":null,"fleetlayer.dev/purge-suspended-since":null}},"spec":{"suspensions":{"deleted":null},"deletion":null}}'
+k annotate cell newcell fleetlayer.dev/purging=2026-12-09T09:00:00Z >/dev/null
+try denied "removing the purger's mark" patch cell newcell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purging":null}}}'
+try denied "undeleting a Cell the purger has begun on" patch cell newcell --type=merge \
+  -p '{"spec":{"suspensions":{"deleted":null},"deletion":null}}'
+try denied "suspending it for another reason once purging" patch cell newcell --type=merge \
+  -p '{"spec":{"suspensions":{"support":"1970-01-01T00:00:00Z"}}}'
 k create secret generic signer -n cell-acme --from-literal=join-token=flj_x >/dev/null
 k create secret generic cell-secrets -n cell-acme --from-literal=admin-token=x >/dev/null
 k create secret generic cell-replica -n cell-acme --from-literal=a=b >/dev/null
@@ -362,6 +426,103 @@ if k "${as[@]}" delete namespace cell-acme --dry-run=server >/dev/null 2>&1; the
 else
   pass "provisioner: can't delete a cell's namespace"
 fi
+
+# The manager may set or take off one label on a cell's namespace, the deletion's, and change nothing else of it.
+as=(--as=system:serviceaccount:fleetlayer-cells:manager)
+who=manager
+try allowed "labelling a cell's namespace for its deletion" label namespace cell-acme fleetlayer.dev/deleting=1765184400
+try denied "another label on a cell's namespace" label namespace cell-acme mine=yes
+try denied "loosening a cell namespace's pod security" label --overwrite namespace cell-acme \
+  pod-security.kubernetes.io/enforce=privileged
+try denied "labelling a namespace outside cell-*" label namespace default fleetlayer.dev/deleting=1765184400
+try denied "deleting a cell's namespace" delete namespace cell-acme
+# Of a Cell, it writes failover and placement: never a deletion, a suspension or the purge's marks, which would have
+# the purger wipe a live cell and its replica.
+try allowed "failing a Cell over" patch cell newcell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/auto-failover-at":"2026-12-08T09:00:00Z"}},"spec":{"failover":1}}'
+try denied "marking a Cell deleted" patch cell newcell --type=merge \
+  -p '{"spec":{"deletion":{"reason":"owner","requestedAt":"1970-01-01T00:00:00Z","purgeAt":"1970-01-01T00:00:00Z"}}}'
+try denied "suspending a Cell" patch cell newcell --type=merge -p '{"spec":{"suspensions":{"unpaid":"1970-01-01T00:00:00Z"}}}'
+for mark in purge-seen-at purge-held purge-confirmed purging purge-suspended-since; do
+  try denied "the purge's mark $mark on a Cell" patch cell newcell --type=merge \
+    -p '{"metadata":{"annotations":{"fleetlayer.dev/'"$mark"'":"1970-01-01T00:00:00Z"}}}'
+done
+
+# The purger deletes only a deleted, purging Cell and a cell's namespace the manager labelled; it changes a Cell only by
+# adding its own marks and finalizer.
+as=(--as=system:serviceaccount:fleetlayer-cells:purger)
+who=purger
+k create namespace cell-gone >/dev/null
+k create namespace other-gone >/dev/null
+k label namespace cell-gone fleetlayer.dev/deleting=1765184400 >/dev/null
+k label namespace other-gone fleetlayer.dev/deleting=1765184400 >/dev/null
+try allowed "deleting a cell's namespace labelled for its deletion" delete namespace cell-gone
+try denied "deleting a cell's namespace with no deletion label" delete namespace cell-acme
+try denied "deleting a labelled namespace outside cell-*" delete namespace other-gone
+k create -f - >/dev/null <<'EOF2'
+apiVersion: fleetlayer.dev/v1alpha1
+kind: Cell
+metadata:
+  name: gonecell
+spec:
+  release: "1.0.0"
+  suspensions: {deleted: "2026-12-08T09:00:00Z"}
+  deletion: {reason: owner, requestedAt: "2026-12-08T09:00:00Z", purgeAt: "2027-01-07T09:00:00Z"}
+EOF2
+k create -f - >/dev/null <<'EOF2'
+apiVersion: fleetlayer.dev/v1alpha1
+kind: Cell
+metadata:
+  name: livecell
+spec:
+  release: "1.0.0"
+EOF2
+seen='{"metadata":{"annotations":{"fleetlayer.dev/purge-seen-at":"2026-12-08T09:05:00Z"}}}'
+try allowed "marking a deletion seen" patch cell gonecell --type=merge -p "$seen"
+try allowed "holding a deletion" patch cell gonecell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purge-held":"2026-12-08T09:05:00Z"}}}'
+try denied "confirming its own purge" patch cell gonecell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purge-confirmed":"me"}}}'
+for mark in purge-seen-at purge-held purging; do
+  try denied "marking a live Cell $mark" patch cell livecell --type=merge \
+    -p '{"metadata":{"annotations":{"fleetlayer.dev/'"$mark"'":"2026-12-08T09:05:00Z"}}}'
+done
+# Its own clock: on a suspended Cell (any reason), once, and off only when nothing is suspended.
+since='{"metadata":{"annotations":{"fleetlayer.dev/purge-suspended-since":"2026-12-08T09:05:00Z"}}}'
+try denied "its suspended-since on a Cell that isn't suspended" patch cell livecell --type=merge -p "$since"
+try allowed "its suspended-since on a suspended Cell" patch cell gonecell --type=merge -p "$since"
+k patch cell gonecell --type=merge -p "$since" >/dev/null
+try denied "changing its suspended-since" patch cell gonecell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purge-suspended-since":"1970-01-01T00:00:00Z"}}}'
+try denied "taking its suspended-since off while suspended" patch cell gonecell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purge-suspended-since":null}}}'
+k annotate cell livecell fleetlayer.dev/purge-suspended-since=2026-12-08T09:05:00Z >/dev/null
+try allowed "taking its suspended-since off once nothing is suspended" patch cell livecell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purge-suspended-since":null}}}'
+try denied "its finalizer before purging" patch cell gonecell --type=merge -p '{"metadata":{"finalizers":["fleetlayer.dev/purge"]}}'
+try allowed "marking a purge begun, with its finalizer" patch cell gonecell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purging":"2027-01-07T09:05:00Z"},"finalizers":["fleetlayer.dev/purge"]}}'
+try denied "another annotation" patch cell gonecell --type=merge -p '{"metadata":{"annotations":{"fleetlayer.dev/plane":"x"}}}'
+try denied "another finalizer" patch cell gonecell --type=merge -p '{"metadata":{"finalizers":["x/y"]}}'
+try denied "changing a Cell's spec" patch cell gonecell --type=merge -p '{"spec":{"release":"2.0.0"}}'
+try denied "undeleting a Cell" patch cell gonecell --type=merge -p '{"spec":{"suspensions":{"deleted":null},"deletion":null}}'
+try denied "a Cell's status" patch cell gonecell --subresource=status --type=merge -p '{"status":{"generation":9}}'
+try denied "deleting a deleted Cell before its purge began" delete cell gonecell
+try denied "deleting a live Cell" delete cell livecell
+k patch cell gonecell --type=merge -p "$seen" >/dev/null
+try denied "changing when it saw the deletion" patch cell gonecell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purge-seen-at":"2026-12-01T09:00:00Z"}}}'
+try denied "taking off its seen mark" patch cell gonecell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purge-seen-at":null}}}'
+k patch cell gonecell --type=merge -p '{"metadata":{"annotations":{"fleetlayer.dev/purge-held":"2026-12-08T09:05:00Z"}}}' >/dev/null
+try denied "taking off its hold" patch cell gonecell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purge-held":null}}}'
+k patch cell gonecell --type=merge -p '{"metadata":{"annotations":{"fleetlayer.dev/purging":"2027-01-07T09:05:00Z"}}}' >/dev/null
+try denied "taking off its purging mark" patch cell gonecell --type=merge \
+  -p '{"metadata":{"annotations":{"fleetlayer.dev/purging":null}}}'
+try allowed "deleting a Cell marked deleted and purging" delete cell gonecell
+try denied "making a Cell" create -f - <"$work/cell.yaml"
+if k "${as[@]}" get secrets -n cell-acme >/dev/null 2>&1; then fail "purger: can read a cell's Secrets"; else pass "purger: can't read a cell's Secrets"; fi
 
 if [ "$fails" -gt 0 ]; then
   echo "$fails check(s) failed"

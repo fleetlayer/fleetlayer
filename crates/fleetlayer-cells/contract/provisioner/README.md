@@ -17,3 +17,12 @@ cell's first start never became healthy, and finding out why is the cluster oper
 `POST /v1/cells` makes no setup code. Ask for one (`setup-code`) when the owner is about to set the plane up: it works
 for 15 minutes from `expires_at`, and each new one replaces the one before. The code in `setup-code` is made up; a real
 one is random, in the same shape.
+
+`DELETE /v1/cells/<name>` with `{"reason"}` (`unpaid` or `owner`) stops the cell at once (the `deleted` suspension) and
+sets `purge_at`: 30 days after the earliest suspension still standing (this one included, so 30 days from the delete
+when there was none), and never sooner than a day after the delete. `delete-accepted` and `delete-unpaid-accepted` show
+both cases. Until the purge begins, `POST /v1/cells/<name>/undelete` lifts the deletion and its suspension; after that,
+state is `purging` and undelete answers 409. Once the purge has finished, the cell is gone: GET answers 404. Suspend and
+resume refuse the reason `deleted`, which only delete and undelete set and lift. A 409 `error-changed` means the cell
+changed while the request was handled: nothing was done, so ask again. DELETE answers 409
+`error-delete-outside` for a cell the cluster's operator is deleting itself.
