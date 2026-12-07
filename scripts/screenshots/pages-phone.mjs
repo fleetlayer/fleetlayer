@@ -31,6 +31,29 @@ setTimeout(() => {
 
 const words = (n) => "The signature box clips at 320 pixels. ".repeat(Math.ceil(n / 39) + 1).slice(0, n);
 
+// Messages sent during a run get the demo service's real time, not the page's fixed clock: pin every time that isn't
+// on the demo's day to one after the thread, so two runs of the same commit show the same times.
+function pinned(v) {
+  if (Array.isArray(v)) return v.map(pinned);
+  if (!v || typeof v !== "object") return v;
+  const o = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, pinned(x)]));
+  if (typeof o.at === "string" && !o.at.startsWith("2026-11-29")) o.at = "2026-11-29T10:31:00.000Z";
+  return o;
+}
+
+// The chat's answers on their way to the page, with their times pinned.
+async function pinTimes(p, rewrite = (j) => j) {
+  await p.route(/\/_\/chat\/demo\//, async (route) => {
+    // The events stream never ends: it passes untouched (it only says when to fetch again).
+    if (new URL(route.request().url()).pathname.endsWith("/events")) return route.continue();
+    const res = await route.fetch();
+    const type = res.headers()["content-type"] ?? "";
+    if (!type.includes("json")) return route.fulfill({ response: res });
+    const json = pinned(await res.json());
+    await route.fulfill({ response: res, json: route.request().method() === "GET" ? rewrite(json) : json });
+  });
+}
+
 // A long thread, for the chat's own state: the demo's two messages, then a back and forth, one message waiting while
 // the agent works and one the service refused.
 function thread(real) {
@@ -80,6 +103,7 @@ async function flows(browser, phone, theme) {
   const p = await context.newPage();
   p.setDefaultTimeout(20000);
   await p.clock.setFixedTime(new Date("2026-11-29T10:32:00"));
+  await pinTimes(p);
   const vp = profile.viewport;
   const dir = phone.name;
 
@@ -178,11 +202,7 @@ async function flows(browser, phone, theme) {
   const p2 = await c2.newPage();
   p2.setDefaultTimeout(20000);
   await p2.clock.setFixedTime(new Date("2026-11-29T10:32:00"));
-  await p2.route(/\/_\/chat\/demo\/[^/]+$/, async (route) => {
-    if (route.request().method() !== "GET") return route.continue();
-    const res = await route.fetch();
-    await route.fulfill({ response: res, json: thread(await res.json()) });
-  });
+  await pinTimes(p2, (j) => (j && Array.isArray(j.messages) ? thread(j) : j));
   await p2.goto(base + page, { waitUntil: "load" });
   await p2.tap(".chat-toggle");
   await p2.waitForSelector(".chat .msg-state.fail");
