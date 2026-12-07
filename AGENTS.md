@@ -123,7 +123,8 @@ pre-push hook runs it on every branch you push (the secret scan over the commits
   also elsewhere; the copies already on main are in `.jscpd-baseline.json`, so only a new one fails). Share the code;
   where a copy is meant, `scripts/lint dup --update` adds it to the baseline in the same commit.
   **changelog** (`scripts/changelog check`: the fragments in `docs/changelog.d/` are well formed, and nothing sits
-  under Unreleased in `docs/changelog.md`).
+  under Unreleased in `docs/changelog.md`). **guides** (each entry in `docs/guides-to-write.d/` is a file of its own, named
+  `<YYYY-MM-DD>-<slug>.md`).
   **Trivy** scans every image before it's signed (`scripts/scan-image`). Dependabot proposes updates after a 7-day
   cooldown, and a tool in `mise.toml` is bumped by hand only to a release at least 7 days old.
 - Each has a config at the root (`_typos.toml`, `.betterleaks.toml`, `.betterleaksignore`, `deny.toml`, `.hadolint.yaml`, `.oxlintrc.json`,
@@ -150,8 +151,8 @@ stays made up and timed from the frozen clock, never real hostnames or names.
 ## Guides
 
 Fleetlayer is "a small set of components you can run, and a large set of guides about how to plug them all together
-with what you already use". Every setup step or footgun others will hit goes into `docs/guides-to-write.md` in the
-same change: what it is, how it was solved, and where the knowledge lives now. That includes what Nathan runs into
+with what you already use". Every setup step or footgun others will hit goes into a file of its own in
+`docs/guides-to-write.d/` (its README says how) in the same change: what it is, how it was solved, and where the knowledge lives now. That includes what Nathan runs into
 outside Fleetlayer while running his fleet (Claude Code permissions and hooks, accounts, session managers): the
 guides cover the whole journey. When another agent fixes such a problem, add the entry here even if the fix lives
 elsewhere, without private names or hostnames.
@@ -166,8 +167,8 @@ When a feature ships, everything people and agents read about it is updated in t
 (Nathan, 29 Nov 2026):
 
 - **Its docs page** in `docs/`, and every other page it changes, so no page describes how things worked before.
-- **The guides** it affects (`docs/guides/`), and `docs/guides-to-write.md` for the setup steps and footguns found
-  while building it.
+- **The guides** it affects (`docs/guides/`), and a file in `docs/guides-to-write.d/` for each setup step or footgun
+  found while building it.
 - **The Features page** (`docs/features.md`), and the homepage (`site/src/pages/index.astro` and its twin
   `site/src/homepage.md`) only when the change alters a claim it makes. The homepage sells: it isn't a feature list.
 - **The changelog**, as a file of its own in `docs/changelog.d/` named `<YYYY-MM-DD>-<slug>.md` (today's date, a few

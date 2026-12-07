@@ -1,9 +1,7 @@
-# Guides to write
+# Guides to write, until 8 December 2026
 
-Every setup step, footgun or design reason others will hit goes here in the same change: what it is, how it was
-solved, and where the knowledge lives now. These become Fleetlayer's guides. They cover the whole journey of running a
-fleet of agents, not only Fleetlayer itself: Claude Code's permissions and hooks, accounts and sign-ins, session
-managers, machines that sleep.
+Every entry written while this was one file, docs/guides-to-write.md. New entries go in files of their own
+beside this one (README.md says how).
 
 - **An agent's parallel tool calls race in Playwright MCP.** Claude Code sends a turn's tool calls together, and
   Playwright MCP runs them concurrently, so a call that depends on another's tab (show the tab, type into it) can run

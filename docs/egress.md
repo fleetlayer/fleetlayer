@@ -214,7 +214,7 @@ Both plugins report through `plugin.status`, so the node's health check and hear
   a limit in the control plane is planned.
 - **One restricted user could take the proxy's port while the proxy is down.** The probe notices (a blocked host gets
   through), and reports it.
-- **Linux only for now.** On a Mac, run the agents in a Linux VM ([guides to come](https://github.com/fleetlayer/fleetlayer/blob/main/docs/guides-to-write.md)).
+- **Linux only for now.** On a Mac, run the agents in a Linux VM ([guides to come](https://github.com/fleetlayer/fleetlayer/tree/main/docs/guides-to-write.d)).
 
 ## Prior art
 

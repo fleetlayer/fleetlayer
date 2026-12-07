@@ -49,8 +49,9 @@ async function walk(dir) {
   const out = [];
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
-    // docs/changelog.d/ holds the changelog's unreleased entries, stitched into its page below: never pages themselves.
-    if (entry.isDirectory()) out.push(...(entry.name === "changelog.d" ? [] : await walk(path)));
+    // docs/changelog.d/ holds the changelog's unreleased entries, stitched into its page below, and
+    // docs/guides-to-write.d/ the notes guides will be written from: never pages themselves.
+    if (entry.isDirectory()) out.push(...(entry.name === "changelog.d" || entry.name === "guides-to-write.d" ? [] : await walk(path)));
     else if (entry.name.endsWith(".md")) out.push(path);
   }
   return out;
