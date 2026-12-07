@@ -130,6 +130,11 @@ on (the `fleetlayer-events` skill).
   `git diff --stat origin/main...HEAD` lists only your files.
 - **Check every step's exit status.** Never chain a rebase into a test run or a push, and never pipe a push or a test
   run through `grep` or `tail` where the pipe hides its failure.
+- **Where main takes changes only through pull requests or a merge queue,** push a branch, open the pull request,
+  `gh pr merge --auto`, and `fleetlayer subscribe ci --branch`: you hear its CI, the queue taking it (`enqueued`), the merge, or the
+  queue dropping it (`dequeued` with `"merged": false`: its run in the queue failed, so fix and queue it again). Never look for a way
+  round the queue; if it's stuck, tell the project's coordinator. After a squash merge, start the next change from
+  a fresh `origin/main`, never from the merged branch.
 - **Merging a pull request with `--delete-branch`** deletes the local branch too, and with it another session's
   worktree on that branch: delete the remote branch separately.
 - **Quote commit hashes, ticket numbers and other IDs only from tool output**, after the command that made them.

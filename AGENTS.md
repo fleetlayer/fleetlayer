@@ -110,7 +110,7 @@ after the tests had run, and so broke a base64 literal in a test on main (5 Dec 
 (`STANDARD.encode(b"…")`) rather than pasting base64, and add a real false positive to `_typos.toml`.
 
 `scripts/lint` runs every lint CI's Lint workflow runs, with the same tools at the versions in `mise.toml`; the
-pre-push hook runs it (all but the history-wide secret scan). The tools and why each:
+pre-push hook runs it on every branch you push (all but the history-wide secret scan), and main's merge queue requires it. The tools and why each:
 
 - **actionlint** and **zizmor** (workflow mistakes and workflow security; every action is pinned to a commit SHA, and
   `pinact run` pins a new one). **typos** (spelling). **Betterleaks** (secrets, the whole history in CI; GitHub's
@@ -142,9 +142,9 @@ pre-push hook runs it (all but the history-wide secret scan). The tools and why 
 
 **VisualCI** checks the dashboard's screens on every push that touches it (the `Screenshots` workflow,
 `visualci.yml`, `scripts/screenshots/take.mjs` against `fleetlayer-dashboard demo --frozen`). A change never fails CI:
-the commit's VisualCI check waits. Main has no pull requests, so nobody else reviews these builds: the agent that pushed
-a change to the dashboard's HTML, CSS or demo data reviews its own push's build, read over the VisualCI MCP server (`get_build`, then `get_snapshot` with `crop: changed` for each change). Approve intended
-changes with `review`; fix the code and push again when a change wasn't meant. fleetlayer.ai/screenshots shows only approved shots and rebuilds when the screenshots are taken, before anyone approves them: after approving new or changed shots, rebuild it once with `gh workflow run site.yml` (otherwise they show after the daily build). Never commit screenshots. Demo data
+the commit's VisualCI check waits, and the merge queue doesn't require it. Nobody else reviews these builds: the agent
+whose pull request changes the dashboard's HTML, CSS or demo data reviews that pull request's build before it queues it, read over the VisualCI MCP server (`get_pr_changeset` or `get_build`, then `get_snapshot` with `crop: changed` for each change). Approve intended
+changes with `review`; fix the code and push again when a change wasn't meant. What you approve becomes main's baseline when the pull request merges; one merged before its review puts its changes on main unreviewed. fleetlayer.ai/screenshots shows only approved shots and rebuilds when the screenshots are taken, before anyone approves them: after approving new or changed shots, rebuild it once with `gh workflow run site.yml` (otherwise they show after the daily build). Never commit screenshots. Demo data
 stays made up and timed from the frozen clock, never real hostnames or names.
 
 ## Guides
@@ -197,44 +197,70 @@ Deployers get one release per set of features: a version tag (`v0.2.0`) with rel
 tarball is checked before it's attested (`scripts/release/check-tarball`: every binary in release.yml's `BINARIES`, built
 for its target, the licence files and the skills, nothing else), so a new binary goes in that list. Each
 release can mean a backup and a rollout for them. A tag outside that rhythm only for an urgent security fix or a bug
-that breaks someone's work, and say which it is. In the release's commit, fold the changelog's fragments into the
+that breaks someone's work, and say which it is. A release goes through the queue like any change: in the release's pull request, fold the changelog's fragments into the
 release's section (`scripts/changelog release v0.2.0` writes the heading and deletes the files), take new contract snapshots
 (`scripts/check-contracts snapshot v0.2.0`), name the release in `released` for any contract version it first speaks
-(`contracts.toml`), and list the contract changes since the last one in its notes (docs/compatibility.md).
+(`contracts.toml`), and list the contract changes since the last one in its notes (docs/compatibility.md). Tag the commit
+the pull request became on main (`gh pr view <n> --json mergeCommit`), never a commit of your branch: a squash
+leaves those out of main's history.
 
 Nathan's own fleet doesn't wait for releases: it deploys every commit on main that passes CI, about half an hour
 after it lands, and rolls back on a failed health check. So main must be deployable at every commit: a half-finished
 feature stays on its branch or behind a setting that's off. His fleet is Fleetlayer's staging: tag a release only from a
 commit that has run there without trouble.
 A change that needs a config change on his machines (a renamed or removed setting, a new required grant) must reach
-homeserver pve before you push: send it what changes and the commit, so its templates switch with that commit (they
-gate on `git describe`); the deployer deploys commits, not config.
+homeserver pve before you queue its pull request: send it what changes and, once it has merged, the commit on main, so
+its templates switch with that commit (they gate on `git describe`); the deployer deploys commits, not config.
 
 ## Git
 
-Fleetlayer is built semi-autonomously: agent sessions commit, push to main, release and deploy as they go, without
-asking Nathan first (unlike projects where he reviews each change). Before pushing, tell the other sessions working in
-this repo what you're pushing and which files, and wait for them if they're mid-change in the same files. Each
-session works in its own git worktree (`git worktree add ../fleetlayer-<tab> main`), never in another session's
-checkout. To reach another session, use its herdr tab name, which survives restarts: `fleetlayer msg send --to "<tab>@<node>"`.
-Claude Code's own session names (`fleetlayer-3d`) are random and change whenever the machine restarts.
+Fleetlayer is built semi-autonomously: agent sessions commit, merge to main, release and deploy as they go, without
+asking Nathan first (unlike projects where he reviews each change). Each session works in its own git worktree
+(`git worktree add ../fleetlayer-<tab> main`), never in another session's checkout. To reach another session, use its
+herdr tab name, which survives restarts: `fleetlayer msg send --to "<tab>@<node>"`. Claude Code's own session names
+(`fleetlayer-3d`) are random and change whenever the machine restarts.
+
+**Main takes changes only through its merge queue** (Nathan, 7 Dec 2026, after direct pushes broke main three times
+in a day: a clippy error, a file-length cap, a flaky test, each hiding other sessions' results and stalling the
+fleet's deploys). Nobody can push to main, the repository's owner included, and agents push as the owner. A change
+lands like this:
+
+1. Commit on a branch of your own, named for the change, and push it (the pre-push hook runs the lints).
+2. `gh pr create`: the title becomes the commit's subject on main and the description its body (each pull request is
+   squashed into one commit), so write them as you'd write the commit message. Nobody needs to approve it.
+3. `gh pr merge --auto`, straight away if the change is ready: the pull request joins the queue as soon as its own
+   checks pass. The queue tests it on top of main and of the pull requests ahead of it, and merges it when CI's
+   `required` job and Lint's `lint` pass there. One that fails leaves the queue and nothing reaches main.
+4. `fleetlayer subscribe ci --branch` in your checkout, and carry on: you hear the branch's CI, and the pull
+   request joining the queue (`enqueued`), merging (`merged`), or being dropped: `dequeued` with `"merged": false`
+   (a `dequeued` comes with a merge too, so read `merged`). When it's dropped, look once at the queue's run
+   (`gh run list --event merge_group --limit 5`), fix, push, and `gh pr merge --auto` again.
+5. Once it has merged, GitHub deletes the branch there. Start the next change from a fresh `origin/main`: after a
+   squash, a branch that keeps going conflicts with its own merged commit. The commit on main is the one the queue
+   tested (`gh pr view <n> --json mergeCommit`).
+
+A pull request that conflicts with main can't join the queue: rebase onto `origin/main` and push again. Tell another
+session before you change files it's working in; the queue catches what doesn't build together, never two sessions
+writing the same thing twice. A docs-only pull request skips CI's jobs and still needs `required` and `lint`, which
+take a few minutes. If the queue itself is stuck (nothing merges, checks never report), tell the coordinator
+(`fleetlayer@agents`) and don't look for a way round it: there is no bypass, on purpose.
 
 To squash your commits, `git reset --soft` only onto the commit you branched from (`git merge-base HEAD origin/main`),
 never onto an `origin/main` that has moved since: the new commit would undo everyone else's newer changes. Before
-every push, check that `git diff --stat origin/main...HEAD` lists only your own files.
+opening a pull request, check that `git diff --stat origin/main...HEAD` lists only your own files.
 
 **Migrations** (`crates/fleetlayer-control/migrations/`) are numbered one after another, and parallel sessions reach
 for the same next number. Name yours after the highest on main. After every rebase, run `scripts/check-migrations`
-before pushing: it fails on a number used twice, a gap, or a new migration numbered at or below one main already has
+before pushing (the queue runs it too, against the main your change will land on): it fails on a number used twice, a gap, or a new migration numbered at or below one main already has
 (a deployed database would run it out of order), and says which number to take. Never rename or remove a migration
 that's on main: deployed databases have applied it by its number. CI runs the same check, and a test in
 `fleetlayer-control` checks the numbering.
 
-After pushing, run `fleetlayer subscribe ci --commit` in your checkout. A failure arrives as a message within
-seconds of the run ending; the rest comes as one summary once every workflow for your commit has finished (`--each`
+`fleetlayer subscribe ci --branch` lasts until you unsubscribe; for one commit (a tag you pushed, your merged commit
+on main: `gh pr view <n> --json mergeCommit`), run `fleetlayer subscribe ci --commit <sha>`. A failure arrives as a message within
+seconds of the run ending; the rest comes as one summary once every workflow for the commit has finished (`--each`
 sends each result on its own), and the subscription ends by itself; if none has come within 45 minutes (`--within` changes it), you're told so, and then check once with `gh run
 view <id>`. Don't poll, and never loop over `gh run list`, `gh pr checks --watch` or `gh run watch`: every session shares one GitHub API limit (5,000 calls an hour), and polling sessions used it up on
 27 Nov and again on 4 Dec 2026. The same holds for any other GitHub wait (a review, a merge, a release):
-`fleetlayer subscribe ci --branch` or `--pr <n>` hears those, and `fleetlayer watch` tells you once. A run the summary lists as
-cancelled means another session pushed on top of yours: subscribe to the newer commit the summary names (or `git
-fetch`, then `fleetlayer subscribe ci --commit <newer sha>`) to hear the run that includes your change. Releases still follow the rhythm below. Quote commit hashes only from git output, after committing.
+`fleetlayer subscribe ci --branch` or `--pr <n>` hears those, and `fleetlayer watch` tells you once. A run on main the summary lists as
+cancelled means a newer merge replaced it while it waited: the newer commit's run includes your change. Releases still follow the rhythm above. Quote commit hashes only from git output, after committing.
