@@ -920,8 +920,15 @@ impl Subscription {
         if repeats_runs(e) {
             return false;
         }
-        if !self.kinds.is_empty() && !self.kinds.iter().any(|k| k == &e.kind) {
+        let blocked = e.kind == crate::hooks_blocked::BLOCKED;
+        // A blocked pull request is a pull request's event to a `--kind github.pull_request` filter.
+        if !self.kinds.is_empty() && !self.kinds.iter().any(|k| k == &e.kind || (blocked && k == "github.pull_request"))
+        {
             return false;
+        }
+        if blocked {
+            // Like a failed run: it won't merge by itself, whoever dropped it (the queue's bot) and whatever --actions say.
+            return true;
         }
         let ci = ci_result(e);
         if (self.failures || self.gathers()) && ci.is_some_and(|failed| !failed) {

@@ -23,7 +23,9 @@ fleetlayer subscribe ci --commit --within 20m                # ...and tells you 
                                                              # with GitHub's own record of the commit's runs
 fleetlayer subscribe ci --branch                             # the checked-out branch: CI, and its PR's reviews,
                                                              # comments, merge queue (enqueued, dequeued), merge
-                                                             # and close (until you unsubscribe)
+                                                             # and close (until you unsubscribe); and
+                                                             # github.pull_request.blocked when the queue drops
+                                                             # it or its auto-merge goes off, even with --failures
 fleetlayer subscribe ci --pr 123                             # one PR's reviews and comments (ends when it closes)
 fleetlayer subscribe ci --subject your-org/your-repo --failures --skip-bots \
   --kind github.issues,github.issue_comment,github.pull_request,github.pull_request_review,github.workflow_run \
