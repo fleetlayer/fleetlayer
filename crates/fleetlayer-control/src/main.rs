@@ -84,6 +84,7 @@ mod status;
 mod stepup;
 mod streams;
 mod summaries;
+mod tlog;
 mod unheard;
 mod usage;
 mod watches;
