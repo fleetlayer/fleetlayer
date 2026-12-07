@@ -157,6 +157,7 @@ health:
 heartbeat:                       # optional, Gatus external-endpoint style
   cell_url: https://status.example.com/api/v1/endpoints/cells_{cell}/external?success={success}&error={error}
   manager_url: https://status.example.com/api/v1/endpoints/cells_manager/external?success={success}&error={error}
+  provisioner_url: https://status.example.com/api/v1/endpoints/cells_provisioner/external?success={success}&error={error}
   token_file: /secrets/heartbeat/token
 ```
 
@@ -262,8 +263,10 @@ The manager can't make cells: creating a namespace and writing Secrets are right
 (`fleetlayer-cells provision`) does that on requests signed by an account service, so the account service never holds
 the cluster's credentials. It can make a cell's namespace, the cell's two role bindings (to exactly the manager and
 itself), its five Secrets and its Cell, and nothing else. It can't delete anything, can't read any Secret but those
-five in a cell's namespace, and once a cell is made can change only its storage credentials (when it renews them) and
-its setup code (when the account service asks for a new one). A policy of its own (`fleetlayer-cells-provisioner`) enforces that.
+five in a cell's namespace, and once a cell is made can change only its storage credentials (when it renews them),
+its setup code (when the account service asks for a new one) and its suspensions. So a stolen account-service key
+can stop any customer's cell, but not delete it or lose its data: a resume undoes it, and every suspension is in the
+provisioner's log for the account service to check against its own. A policy of its own (`fleetlayer-cells-provisioner`) enforces that.
 
 ```yaml
 provisioner:
@@ -273,6 +276,7 @@ provisioner:
     - { id: cloud-1, public_key: … }
   escrow_recipients: [age1pq…] # each new cell's replica key, sealed to these, in the provisioner's log
   ingress_namespaces: [accounts] # only pods in these namespaces may reach it (a NetworkPolicy)
+  max_suspensions_per_hour: 5 # past this, it refuses suspensions for an hour and its heartbeat fails
   public:                     # optional: where your ingress publishes each cell, {cell} for its name
     hooks_url: https://hooks-{cell}.example.com
     dashboard_url: https://{cell}.dash.example.com
@@ -291,7 +295,8 @@ kubectl create secret generic fleetlayer-cells-provisioner -n fleetlayer-cells \
 ```
 
 The provisioner listens on port 7701 (the Service `provisioner`). `/healthz` fails when it hasn't checked credentials
-for renewal in three intervals. Every request it accepts, and what it did, goes into an append-only log on its volume
+for renewal in three intervals. After each renewal pass it pushes `heartbeat.provisioner_url`, which fails when renewal
+failed or when it refused suspensions past its limit in the last hour. Every request it accepts, and what it did, goes into an append-only log on its volume
 (`/data/provisioner.jsonl`, the claim `provisioner-log`), each line holding the SHA-256 of the line before, written
 before it acts. On node-local storage that volume stays on the node the provisioner first ran on: to choose the node,
 add a `nodeSelector` to its Deployment before applying `install`'s output. The chain shows
@@ -313,6 +318,9 @@ Ed25519 over these lines, joined by newlines:
 <hex SHA-256 of the body>
 ```
 
+Every answer is shown by example in `crates/fleetlayer-cells/contract/provisioner/`, one JSON file per request and
+outcome, which a test holds to what the provisioner answers: load those in an account service's fake provisioner.
+
 A request more than 300 seconds from the provisioner's clock is refused, and so is a nonce the same key used in the
 last ten minutes. `fleetlayer-cells request <method> <url> --key-id <id> --key-file <file> [--body <json>]` sends one,
 for trying it out.
@@ -320,8 +328,10 @@ for trying it out.
 | Request | Answer |
 | --- | --- |
 | `POST /v1/cells` with `{"name", "region", "plane"}` | 202 and the cell's state, plus `setup_code` in the answer that made the cell's Secrets: only its hash is kept, so keep it for the cell's owner. Asking again for the same name and plane gives the same answer without the code, and finishes a cell an earlier request started; another plane gives 409, another region 422. |
-| `GET /v1/cells/<name>` | 200 with `name`, `state` (`creating`, `ready`, `suspended` or `failed`), `phase`, `healthy`, `address` (the cell's Service, once ready), `hooks_address` (where the ingress sends the cell's webhooks, once ready), `dashboard_address` (its dashboard, once ready, when its release runs one), `hooks_url` and `dashboard_url` (the public addresses from `public` in the settings, with the same conditions; null when unset), `release`, `updated_at`, `plane_id` (once the owner's app set the plane up), `waiting_for` (`"owner"` while the plane's signer waits for it, else null) and `plane_root` (the owner made the root), or 404. The plane's fields come from the manager's health checks, so they trail by up to one interval. |
+| `GET /v1/cells/<name>` | 200 with `name`, `state` (`creating`, `ready`, `suspended` or `failed`), `phase`, `message` (the manager's words on what went wrong, or null), `healthy`, `address` (the cell's Service, once ready), `hooks_address` (where the ingress sends the cell's webhooks, once ready), `dashboard_address` (its dashboard, once ready, when its release runs one), `hooks_url` and `dashboard_url` (the public addresses from `public` in the settings, with the same conditions; null when unset), `release`, `updated_at`, `plane_id` (once the owner's app set the plane up), `waiting_for` (`"owner"` while the plane's signer waits for it, else null), `plane_root` (the owner made the root), `suspended_reasons` (every reason it's suspended for; `operator` when the cluster's operator suspended it with `fleetlayer-cells suspend`), `suspended_at` (when the earliest of the account service's suspensions began, or null) and `purge_at` (when a deleted cell's data goes, or null), or 404. The plane's fields come from the manager's health checks, so they trail by up to one interval. |
 | `POST /v1/cells/<name>/setup-code` | 200 `{"setup_code"}`: a new setup code, replacing the one before (lost, or the first answer never arrived). The cell's control plane reads the new hash from its mounted Secret, which Kubernetes updates within about a minute: until then the old code still works and the new one doesn't. 409 once the plane is set up (its keys, or its root): its root takes only the code that made its keys. |
+| `POST /v1/cells/<name>/suspend` with `{"reason"}` | 200 with the cell's state. No pod runs (the control plane, its signer and its dashboard stop), and the volume, the replica and the signer's keys stay. `reason` is `unpaid`, `owner`, `support` or `deleted`: each is a suspension of its own. `state` turns `suspended` once the manager has acted, within one health interval. Asking again changes nothing and answers the same. Past `max_suspensions_per_hour` (5) in any hour it answers 429, logs the refusal and fails its heartbeat (`heartbeat.provisioner_url`) at once and for the next hour, since a burst means the account service's key is in the wrong hands. |
+| `POST /v1/cells/<name>/resume` with `{"reason"}` | 200 with the cell's state. It lifts that reason's suspension only: the cell starts again, on the same volume and generation, when no reason is left (`ready` once healthy). Lifting a reason the cell doesn't have changes nothing. |
 | `DELETE /v1/cells/<name>` | 403 for now. Deleting a cell will need its owner's device-signed statement. |
 
 ## Testing it

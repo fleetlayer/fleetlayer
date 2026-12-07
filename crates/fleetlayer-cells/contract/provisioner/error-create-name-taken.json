@@ -1,0 +1,15 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/cells",
+    "body": {
+      "name": "acme",
+      "region": "eu",
+      "plane": "another-plane"
+    }
+  },
+  "status": 409,
+  "body": {
+    "error": "that name is taken"
+  }
+}

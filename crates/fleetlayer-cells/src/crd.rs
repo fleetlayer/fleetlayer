@@ -5,6 +5,7 @@
 use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(CustomResource, Deserialize, Serialize, Clone, Debug, Default, PartialEq, JsonSchema)]
 #[kube(
@@ -31,9 +32,14 @@ pub struct CellSpec {
     /// The volume's size, when not the manager's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<String>,
-    /// Stopped: no pod runs, the volume and replica stay.
+    /// Stopped by the cluster's operator: no pod runs, the volume and replica stay.
     #[serde(default)]
     pub suspended: bool,
+    /// Stopped by the account service, for each reason it gave (`unpaid`, `owner`, `support`), with when (RFC 3339).
+    /// The cell runs only when none is left and `suspended` is off. The provisioner writes these and nothing else of a
+    /// made Cell.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub suspensions: BTreeMap<String, String>,
     /// Raised by one to restore the cell from its replica on a new volume without waiting for the old pod to stop
     /// (its node is lost). The old pod, if it still runs somewhere, can no longer write anything that's read.
     #[serde(default)]
@@ -42,6 +48,17 @@ pub struct CellSpec {
     /// before that upgrade (writes since are lost).
     #[serde(default)]
     pub rollback: u64,
+}
+
+/// The reasons the account service may suspend a cell for: unpaid, its owner asked, support (abuse, an incident), and
+/// deleted (waiting for its purge).
+pub const SUSPEND_REASONS: [&str; 4] = ["unpaid", "owner", "support", "deleted"];
+
+impl CellSpec {
+    /// Whether the cell should be stopped: by its operator or for any of the account service's reasons.
+    pub fn stopped(&self) -> bool {
+        self.suspended || !self.suspensions.is_empty()
+    }
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq, Eq, JsonSchema)]

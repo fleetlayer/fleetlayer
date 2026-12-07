@@ -215,7 +215,7 @@ pub fn decide(spec: &CellSpec, current: &CellStatus, seen: &Observed, config: &C
         s.old_volumes = kept;
     }
 
-    if spec.suspended {
+    if spec.stopped() {
         s.phase = Phase::Suspended;
         return Decision { status: s, replicas: 0, force_delete_old_pods, delete_volumes };
     }
@@ -299,7 +299,7 @@ fn begin(s: &mut CellStatus, kind: OpKind, now: Timestamp) {
 }
 
 fn finish(s: CellStatus, spec: &CellSpec, force_delete_old_pods: bool, delete_volumes: Vec<u64>) -> Decision {
-    let replicas = if spec.suspended && s.op.is_none() { 0 } else { 1 };
+    let replicas = if spec.stopped() && s.op.is_none() { 0 } else { 1 };
     let mut s = s;
     if s.op.is_none() && s.phase != Phase::Failed && s.phase != Phase::Suspended {
         s.phase = Phase::Running;
@@ -522,6 +522,17 @@ mod tests {
         let d = step(&sp, &d.status, &up("n1"), 1020);
         assert!(d.status.message.as_deref().unwrap().contains("nothing to roll back to"));
         assert_eq!(d.status.release, "0.5.0");
+    }
+
+    #[test]
+    fn any_reason_stops_the_cell() {
+        let mut sp = spec("0.5.0");
+        assert!(!sp.stopped());
+        sp.suspensions.insert("unpaid".into(), "2026-12-07T10:00:00Z".into());
+        assert!(sp.stopped());
+        sp.suspensions.clear();
+        sp.suspended = true;
+        assert!(sp.stopped());
     }
 
     #[test]

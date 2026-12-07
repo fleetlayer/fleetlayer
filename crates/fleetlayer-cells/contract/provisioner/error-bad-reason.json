@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/cells/acme/suspend",
+    "body": {
+      "reason": "late"
+    }
+  },
+  "status": 422,
+  "body": {
+    "error": "reason is one of unpaid, owner, support, deleted"
+  }
+}

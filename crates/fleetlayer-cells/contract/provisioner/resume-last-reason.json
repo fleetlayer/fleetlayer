@@ -1,0 +1,31 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/cells/acme/resume",
+    "body": {
+      "reason": "unpaid"
+    }
+  },
+  "status": 200,
+  "body": {
+    "state": "suspended",
+    "phase": "Suspended",
+    "healthy": false,
+    "address": null,
+    "hooks_address": null,
+    "dashboard_address": null,
+    "hooks_url": null,
+    "dashboard_url": null,
+    "name": "acme",
+    "release": "0.5.0",
+    "updated_at": "2026-12-08T09:00:00Z",
+    "plane_id": "fp_abcdefghijklmnopqrstuvwxyz",
+    "waiting_for": null,
+    "plane_root": true,
+    "suspended_reasons": [],
+    "suspended_at": null,
+    "purge_at": null,
+    "message": null
+  },
+  "note": "Its last reason lifted: suspended_reasons is empty at once, and state stays suspended until the manager has started the cell again (ready once healthy)."
+}

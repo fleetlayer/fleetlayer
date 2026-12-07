@@ -1,0 +1,32 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/cells",
+    "body": {
+      "name": "acme",
+      "region": "eu",
+      "plane": "plane-acme"
+    }
+  },
+  "status": 202,
+  "body": {
+    "name": "acme",
+    "state": "creating",
+    "phase": "Pending",
+    "healthy": false,
+    "address": null,
+    "hooks_address": null,
+    "dashboard_address": null,
+    "hooks_url": null,
+    "dashboard_url": null,
+    "release": null,
+    "updated_at": "2026-12-08T09:00:00Z",
+    "plane_id": null,
+    "waiting_for": null,
+    "plane_root": false,
+    "suspended_reasons": [],
+    "suspended_at": null,
+    "purge_at": null,
+    "message": null
+  }
+}

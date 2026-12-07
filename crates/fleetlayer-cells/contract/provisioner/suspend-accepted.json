@@ -1,0 +1,33 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/cells/acme/suspend",
+    "body": {
+      "reason": "unpaid"
+    }
+  },
+  "status": 200,
+  "note": "Right after the call: the manager has not scaled the cell down yet, so state is still ready while suspended_reasons already names the reason.",
+  "body": {
+    "state": "ready",
+    "phase": "Running",
+    "healthy": true,
+    "address": "control.cell-acme.svc:7600",
+    "hooks_address": "control.cell-acme.svc:7601",
+    "dashboard_address": "dashboard.cell-acme.svc:7690",
+    "hooks_url": "https://hooks-acme.example.com",
+    "dashboard_url": "https://acme.dash.example.com",
+    "name": "acme",
+    "release": "0.5.0",
+    "updated_at": "2026-12-08T09:00:00Z",
+    "plane_id": "fp_abcdefghijklmnopqrstuvwxyz",
+    "waiting_for": null,
+    "plane_root": true,
+    "suspended_reasons": [
+      "unpaid"
+    ],
+    "suspended_at": "2026-12-08T09:00:00Z",
+    "purge_at": null,
+    "message": null
+  }
+}

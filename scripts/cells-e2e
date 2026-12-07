@@ -58,7 +58,12 @@ cleanup() {
     echo "left running (KEEP): KUBECONFIG=$KUBECONFIG"
     return
   fi
-  docker rm -f "$srv" "$agt" "$s3" >/dev/null 2>&1 || true
+  # k3s and the S3 server keep their data in anonymous volumes, which `rm -v` doesn't always take with it: note them
+  # first, and remove whatever is left.
+  vols=$(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' "$srv" "$agt" "$s3" 2>/dev/null || true)
+  docker rm -f -v "$srv" "$agt" "$s3" >/dev/null 2>&1 || true
+  # shellcheck disable=SC2086 # one name per word
+  [ -z "${vols// /}" ] || docker volume rm $vols >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
@@ -347,6 +352,22 @@ if curl -sf -X POST "$prov/v1/cells" -d '{"name":"x","region":"test","plane":"p"
   echo "an unsigned request was accepted"; exit 1
 fi
 echo "   refused: another plane, another region, a delete, an unsigned request"
+req POST /v1/cells/globex/suspend '{"reason":"unpaid"}' >/dev/null
+cell=globex
+wait_for "globex suspended" 120 phase=Suspended
+for _ in $(seq 1 60); do [ -z "$(k get pods -n cell-globex -o name)" ] && break; sleep 2; done
+[ -z "$(k get pods -n cell-globex -o name)" ] || { echo "globex still runs pods"; exit 1; }
+req GET /v1/cells/globex | grep -q '"state":"suspended"' || { req GET /v1/cells/globex; echo "globex doesn't show suspended"; exit 1; }
+req POST /v1/cells/globex/suspend '{"reason":"unpaid"}' | grep -q '"state":"suspended"' || { echo "suspending again didn't answer the same"; exit 1; }
+req POST /v1/cells/globex/suspend '{"reason":"support"}' >/dev/null
+req POST /v1/cells/globex/resume '{"reason":"unpaid"}' | grep -q '"suspended_reasons":\["support"\]' || { echo "lifting unpaid didn't leave support"; exit 1; }
+sleep 10
+[ -z "$(k get pods -n cell-globex -o name)" ] || { echo "globex started with support's suspension still on"; exit 1; }
+k get pvc -n cell-globex -o name | grep -q . || { echo "suspending globex lost its volume"; exit 1; }
+req POST /v1/cells/globex/resume '{"reason":"support"}' >/dev/null
+wait_for "globex running again on the same generation" 180 phase=Running healthy=true generation=1
+req GET /v1/cells/globex | grep -q '"state":"ready"' || { req GET /v1/cells/globex; echo "globex isn't ready after resuming"; exit 1; }
+echo "   suspended through the provisioner for two reasons (no pod, volume kept); runs again only when both are lifted, on the same generation"
 [ "$(k get secret -n cell-globex cell-replica -o jsonpath='{.data.prefix}' | base64 -d)" = globex/ ] ||
   { echo "globex's replica isn't under globex/"; exit 1; }
 k exec -n fleetlayer-cells deploy/provisioner -- fleetlayer-cells s3-credentials --dir /secrets/provisioner >/dev/null

@@ -1,0 +1,33 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/cells/acme/resume",
+    "body": {
+      "reason": "unpaid"
+    }
+  },
+  "status": 200,
+  "note": "Support suspended it too, so it stays stopped.",
+  "body": {
+    "state": "suspended",
+    "phase": "Suspended",
+    "healthy": false,
+    "address": null,
+    "hooks_address": null,
+    "dashboard_address": null,
+    "hooks_url": null,
+    "dashboard_url": null,
+    "name": "acme",
+    "release": "0.5.0",
+    "updated_at": "2026-12-08T09:00:00Z",
+    "plane_id": "fp_abcdefghijklmnopqrstuvwxyz",
+    "waiting_for": null,
+    "plane_root": true,
+    "suspended_reasons": [
+      "support"
+    ],
+    "suspended_at": "2026-12-07T16:30:00Z",
+    "purge_at": null,
+    "message": null
+  }
+}
