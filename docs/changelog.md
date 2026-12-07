@@ -64,7 +64,7 @@ Most releases need only the installer or a node's own update. These need more, o
   ([Dashboard: live updates](dashboard.md#live-updates)).
 - **Move a running session to another model, from the dashboard and the phone's API** (sc-10674). For when one
   model's limits run low and another has plenty left. Every Claude Code session now says which model it's on
-  (`meta.model`: `{name, id?, value?}`), in the dashboard beside its status and in `fleetlayer sessions --json`, and
+  (`meta.model`: `{name, id?, value?}`), in the dashboard beside its status and in `fleetlayer sessions --raw`, and
   it follows a change made in its terminal: the plugin hears a new session's model and every change from Claude
   Code's `SessionStart` and `PostModelSwitch` hooks, and reads the rest from the transcript. `POST /v1/sessions/model`
   `{to, model}` moves a session to one of its `capabilities.model.models`, while it's idle or working, for that

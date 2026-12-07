@@ -310,8 +310,10 @@ fn merge_unnamed(to: &mut Session, mut from: Session, manager_id: Option<String>
         to.meta.queued.take(),
     );
     let forms = to.meta.forms.take();
+    let model = to.meta.model.take();
     to.meta = from.meta;
     to.meta.forms = to.meta.forms.take().or(forms);
+    to.meta.model = model;
     take_turn(&mut to.meta.turn, turn);
     if to.harness_plugin.is_some() {
         (to.meta.prompt, to.meta.background, to.meta.deliverable) = (prompt, background, deliverable);
@@ -661,6 +663,7 @@ impl Registry {
                     // What the harness reports (a blocked prompt, background work) isn't the manager's to replace.
                     let (prompt, background, queued) =
                         (entry.meta.prompt.take(), entry.meta.background.take(), entry.meta.queued.take());
+                    let model = entry.meta.model.take();
                     let mut turn = entry.meta.turn.take();
                     take_turn(&mut turn, meta.turn.clone());
                     // The input line is the node's own reading (`crate::input`), never the manager's.
@@ -686,6 +689,7 @@ impl Registry {
                     startup_blocks(entry);
                     entry.meta.background = background;
                     entry.meta.queued = queued;
+                    entry.meta.model = model;
                     entry.ended = None;
                 }
                 Role::Harness => {
@@ -719,6 +723,9 @@ impl Registry {
                     if let Some(mut q) = meta.queued.clone() {
                         self.label_queued(&info.session_id, &mut q);
                         entry.meta.queued = Some(q);
+                    }
+                    if meta.model.is_some() {
+                        entry.meta.model = meta.model.clone();
                     }
                     take_turn(&mut entry.meta.turn, meta.turn.clone());
                     entry.meta.started_at = meta.started_at.or(entry.meta.started_at);
@@ -2107,6 +2114,29 @@ mod tests {
         assert_eq!(r.get("2a8e").await.unwrap().meta.queued.map(|q| q.len()), Some(2), "the manager's relist keeps it");
         r.plugin_gone("claude-code").await;
         assert_eq!(r.get("2a8e").await.unwrap().meta.queued, None);
+    }
+
+    /// The model a session is on is its harness's to say, in its list or in an update: the manager's relist, which
+    /// replaces the rest of what's known of the session, keeps it (found live: no session showed a model, sc-10674).
+    #[tokio::test]
+    async fn a_sessions_model_comes_from_its_harness_and_outlasts_a_managers_relist() {
+        crate::test_watchdog::watch();
+        let r = Registry::default();
+        r.replace("herdr", Role::Manager, vec![pane_named()]).await;
+        let mut cc = claude_code();
+        cc.meta.as_mut().unwrap().insert(
+            meta_key::SESSION.into(),
+            json!({"harness": "claude", "deliverable": true,
+                "model": {"name": "Opus 5.5", "id": "claude-opus-5-5", "value": "opus"}}),
+        );
+        r.replace("claude-code", Role::Harness, vec![cc]).await;
+        let name = |s: Session| s.meta.model.map(|m| m.name);
+        assert_eq!(name(r.get("2a8e").await.unwrap()).as_deref(), Some("Opus 5.5"), "from the harness's list");
+        r.replace("herdr", Role::Manager, vec![pane_named()]).await;
+        assert_eq!(name(r.get("2a8e").await.unwrap()).as_deref(), Some("Opus 5.5"), "the manager's relist keeps it");
+        // A harness list that names none (a session resumed, before its first reply) leaves what was known.
+        r.replace("claude-code", Role::Harness, vec![claude_code()]).await;
+        assert_eq!(name(r.get("2a8e").await.unwrap()).as_deref(), Some("Opus 5.5"));
     }
 
     /// herdr's pane before it ties it to the session's ID.

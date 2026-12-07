@@ -15,7 +15,7 @@
 6075 crates/fleetlayer-node/src/act.rs
 3200 crates/fleetlayer-node/src/browser_bridge.rs
 2200 crates/fleetlayer-node/src/commands.rs
-2340 crates/fleetlayer-node/src/sessions.rs
+2360 crates/fleetlayer-node/src/sessions.rs
 4350 crates/fleetlayer-node/src/tools.rs
 2670 crates/fleetlayer-protocol/src/link.rs
 2800 crates/fleetlayer-sync/tests/integration/sharing_tests.rs

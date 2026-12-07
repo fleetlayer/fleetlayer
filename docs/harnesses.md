@@ -160,7 +160,7 @@ under `harnesses:` (even with nothing set, `gemini: {}`) to offer it in the apps
 ### Changing a running session's model
 
 Each Claude Code session says which model it's on (`Opus 5.5`), in the phone app, on its page in the dashboard and in
-`fleetlayer sessions --json` (`meta.model`), and it follows a change you make in its terminal. You can move a running
+`fleetlayer sessions --raw` (`meta.model`), and it follows a change you make in its terminal. You can move a running
 session to another model from the phone (its … menu, Model) or the dashboard (Details on its page, Model): for when
 one model's limits run low and another has plenty left. It works while the session is idle and while it's working
 (the reply being written finishes on the model it started on), and it changes that session only: the default for new
