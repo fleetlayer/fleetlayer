@@ -54,6 +54,21 @@ pub async fn newest(db: &Db, tenant: &str) -> anyhow::Result<Option<SignedPolicy
     })
 }
 
+/// `tenant`'s signed versions after `after` and before `before`, oldest first: the ones a node keeping version `after`
+/// needs to follow on to version `before` (sc-10962). At most `limit`.
+pub async fn between(db: &Db, tenant: &str, after: u64, before: u64, limit: usize) -> anyhow::Result<Vec<SignedPolicy>> {
+    let bodies: Vec<String> = sqlx::query_scalar(
+        "SELECT body FROM signed_policies WHERE tenant = ? AND version > ? AND version < ? ORDER BY version LIMIT ?",
+    )
+    .bind(tenant)
+    .bind(i64::try_from(after)?)
+    .bind(i64::try_from(before)?)
+    .bind(i64::try_from(limit)?)
+    .fetch_all(db)
+    .await?;
+    bodies.iter().map(|b| Ok(serde_json::from_str(b)?)).collect()
+}
+
 /// Whether `tenant`'s policy changes only by signed versions: it has one, or every tenant's does here.
 pub async fn required(db: &Db, tenant: &str) -> anyhow::Result<bool> {
     if required_everywhere() {

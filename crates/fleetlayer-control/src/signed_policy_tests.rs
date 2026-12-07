@@ -163,3 +163,32 @@ async fn health_names_a_policy_signed_by_an_admin_the_root_has_dropped() {
     assert_eq!(p.len(), 1, "{p:?}");
     assert!(p[0].contains("no longer an admin") && p[0].contains(&a1.kid), "{}", p[0]);
 }
+
+/// sc-10962: a node that keeps an older version than the one before the newest asks for the versions between, and the
+/// plane sends the message again with exactly those, oldest first.
+#[tokio::test]
+async fn a_node_that_asks_for_the_versions_between_gets_them_with_the_message() {
+    use fleetlayer_protocol::rpc::RpcError;
+    use fleetlayer_protocol::session_rules::{Carried, GAP, TenantRules};
+    let (app, root) = planted().await;
+    let db = &app.db;
+    let admin = EdSigner::new(ed(1).0);
+    let v1 = sign(&root, &admin, 1, None, A, now() - 30);
+    let v2 = sign(&root, &admin, 2, Some(&v1.hash()), B, now() - 20);
+    let v3 = sign(&root, &admin, 3, Some(&v2.hash()), A, now() - 10);
+    for v in [&v1, &v2, &v3] {
+        accept(db, v, now()).await.unwrap();
+    }
+    assert_eq!(super::between(db, "default", 1, 3, 64).await.unwrap(), vec![v2.clone()]);
+    assert_eq!(super::between(db, "default", 0, 3, 1).await.unwrap(), vec![v1.clone()], "at most the limit");
+    let carried = Carried {
+        tenants: vec![TenantRules { rules: serde_json::to_value(&v3).unwrap(), needs_allow: false, between: vec![] }],
+        reply: false,
+    };
+    let mut e = RpcError::refused("a gap");
+    e.data = Some(serde_json::json!({ GAP: { "tenant": "default", "version": 1 } }));
+    let again = crate::session_rules::with_between(&app, &e, Some(&carried)).await.unwrap();
+    assert_eq!(again.tenants[0].between, vec![serde_json::to_value(&v2).unwrap()]);
+    let other = RpcError::refused("no gap");
+    assert!(crate::session_rules::with_between(&app, &other, Some(&carried)).await.is_none());
+}

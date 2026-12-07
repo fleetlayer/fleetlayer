@@ -6,7 +6,8 @@
 - **How it was solved** (sc-9495): the rules come from the tenant's signed policy. Every message carries the
   tenant's newest signed policy, and the node reads the rules out of the policy's own text. A node keeps one signed
   policy per tenant (`policy.json`) and takes only a version that follows the one it holds; an older version or a fork
-  is refused. A gap is accepted, and the key transparency log settles forks across one. `sign-rules`,
+  is refused. A gap isn't skipped: a plane that hid a version from one admin could have them sign a fork on an
+  older one, so the node asks for the versions between and replays them (sc-10962). `sign-rules`,
   `/v1/session-rules` and their table are gone. A plane whose names are sealed but whose policy isn't signed starts,
   holds the rules fail-closed, and health names `fleetlayer plane root sign-policy`. Health also flags a policy
   signed by an admin the root has since dropped.

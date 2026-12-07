@@ -6,9 +6,11 @@
 //! signed by the sender's node). The rules come with the message, in the tenant's newest signed policy (sc-9495,
 //! [`fleetlayer_plane::policy`]); this node checks its signature against the root its Unix user pinned
 //! (`crate::seal_devices::root_state`), keeps the newest version it has seen for each tenant in `policy.json` in its
-//! state folder, refuses older and forked versions ([`fleetlayer_plane::policy::advance`]), and checks every message
-//! from another node's session against the rules for single sessions in what it keeps, whatever the plane sends with
-//! it. So a plane can't change, drop or roll back a `deny` or `only` rule once this node has seen it.
+//! state folder, refuses older and forked versions and never skips one ([`fleetlayer_plane::policy::advance`]; it asks
+//! for the versions between, [`rules::GAP`]), and checks every message from another node's session against the rules
+//! for single sessions in what it keeps, whatever the plane sends with it. So a plane can't change, drop or roll back
+//! a `deny` rule once this node has seen it. Whether a message is a reply (which an `only` rule lets through) and
+//! whether an `allow` rule is needed are still the plane's word.
 //!
 //! A refusal says only what the plane says for a name its sender may not reach ("may message no session by that
 //! name"), with the rule in `data.sessionRule` for the plane's audit log.
@@ -48,12 +50,31 @@ fn unreadable(e: &str) -> RpcError {
     RpcError::refused("this node can't read the signed policies it keeps, so it takes no message now")
 }
 
+/// The refusal that asks the plane for the versions after `version`, the one this node keeps of `tenant`'s policy.
+fn gap(tenant: &str, version: u64) -> RpcError {
+    let mut e = RpcError::refused(format!(
+        "the tenant's policy came without the versions after version {version}, the one this node keeps, so it \
+         doesn't take the message"
+    ));
+    e.data = Some(serde_json::json!({ rules::GAP: { "tenant": tenant, "version": version } }));
+    e
+}
+
+/// Write `held` so that a crash leaves the old file or the new one, and the new one survives a power cut once this
+/// returns: a node that forgot a version it took could be sent an older one again.
 fn save(node: &Node, held: &Held) -> Result<(), RpcError> {
+    use std::io::Write as _;
     let p = path(node);
     let tmp = p.with_extension("json.tmp");
     let write = || -> std::io::Result<()> {
-        std::fs::write(&tmp, serde_json::to_vec_pretty(held).unwrap_or_default())?;
-        std::fs::rename(&tmp, &p)
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&serde_json::to_vec_pretty(held).unwrap_or_default())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, &p)?;
+        if let Some(dir) = p.parent() {
+            std::fs::File::open(dir)?.sync_all()?;
+        }
+        Ok(())
     };
     write().map_err(|e| {
         tracing::error!("policy.json can't be written: {e}");
@@ -170,12 +191,40 @@ where
                  it: {why}"
             ))
         })?;
-        let mut changed = false;
+        if c.tenants.len() > rules::MAX_TENANTS {
+            return Err(RpcError::refused(format!(
+                "a message that carries more than {} tenants' policies isn't taken",
+                rules::MAX_TENANTS
+            )));
+        }
+        // Versions kept for another root than the one pinned now (its person re-pinned the plane) are dropped: they
+        // can't follow on from anything the new root's admins sign.
+        let before = held.len();
+        held.retain(|_, h| h.root == state.root);
+        let mut changed = held.len() != before;
         for t in &c.tenants {
             let signed: SignedPolicy = serde_json::from_value(t.rules.clone())
                 .map_err(|e| RpcError::refused(format!("a tenant's policy that isn't a signed policy: {e}")))?;
+            if t.between.len() > rules::MAX_BETWEEN {
+                return Err(RpcError::refused(format!(
+                    "a tenant's policy came with more than {} versions between, which this node doesn't take",
+                    rules::MAX_BETWEEN
+                )));
+            }
+            let between = t
+                .between
+                .iter()
+                .map(|v| serde_json::from_value::<SignedPolicy>(v.clone()))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| RpcError::refused(format!("a version between that isn't a signed policy: {e}")))?;
             let kept = held.get(&signed.tenant).map(SignedPolicy::head);
-            match advance(&signed.tenant, kept.as_ref(), &signed, &state, now / 1000) {
+            if let Some(h) = &kept
+                && between.is_empty()
+                && signed.version > h.version.saturating_add(1)
+            {
+                return Err(gap(&signed.tenant, h.version));
+            }
+            match advance(&signed.tenant, kept.as_ref(), &between, &signed, &state, now / 1000) {
                 Ok(Step::Same) => {}
                 Ok(Step::Newer) => {
                     rules_of(&signed)?;
@@ -289,7 +338,7 @@ mod tests {
         };
         let carry = |s: &SignedPolicy, needs_allow: bool| {
             let rules = serde_json::to_value(s).unwrap();
-            Some(Carried { tenants: vec![TenantRules { rules, needs_allow }], reply: false })
+            Some(Carried { tenants: vec![TenantRules { rules, needs_allow, between: vec![] }], reply: false })
         };
         let from = From {
             label: "w".into(),
@@ -327,11 +376,16 @@ mod tests {
         assert!(run(&node, &worker, carry(&v3, true), &secret, &st).await.is_err());
         assert!(run(&node, &from, carry(&v3, true), &review, &st).await.is_err(), "its tab isn't worker");
         run(&node, &from, carry(&v3, false), &review, &st).await.unwrap();
-        // A message from this node's own sessions with no policy isn't checked. Version 5 skips 4: taken.
+        // A message from this node's own sessions with no policy isn't checked. Version 5 alone skips 4: refused,
+        // asking for the versions after 3 (sc-10962); with 4 between, taken.
         let own = From { node: Some("n".into()), ..worker.clone() };
         let v4 = sign(&admin, 4, Some(&v3), allow, now);
         let v5 = sign(&admin, 5, Some(&v4), deny, now + 1);
-        run(&node, &worker, carry(&v5, false), &review, &st).await.unwrap();
+        let e = run(&node, &worker, carry(&v5, false), &review, &st).await.unwrap_err();
+        assert_eq!(e.data.unwrap()[rules::GAP], serde_json::json!({"tenant": "default", "version": 3}));
+        let mut with = carry(&v5, false).unwrap();
+        with.tenants[0].between = vec![serde_json::to_value(&v4).unwrap()];
+        run(&node, &worker, Some(with), &review, &st).await.unwrap();
         assert!(run(&node, &worker, None, &secret, &st).await.is_err(), "version 5 kept");
         run(&node, &own, None, &secret, &st).await.unwrap();
     }
@@ -358,7 +412,7 @@ mod tests {
         };
         let signed = SignedPolicy::make(&d, &admin).unwrap();
         let carried =
-            Some(Carried { tenants: vec![TenantRules { rules: serde_json::to_value(&signed).unwrap(), needs_allow: false }], reply: false });
+            Some(Carried { tenants: vec![TenantRules { rules: serde_json::to_value(&signed).unwrap(), needs_allow: false, between: vec![] }], reply: false });
         let worker = From { label: "w".into(), name: Some("worker".into()), node: Some("build".into()), session_id: Some("1".into()) };
         let secret = ["secret@n".to_string(), "9@n".to_string()];
         let review = ["review@n".to_string(), "8@n".to_string()];

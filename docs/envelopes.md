@@ -364,14 +364,20 @@ decides.
 A node checks the signature against the plane root its Unix user pinned (`fleetlayer plane root show --root fr_…`, as
 for [sealed summaries](plugins/summaries.md#sealed-summaries)), keeps the newest version it has seen for each tenant
 in `policy.json` in its state folder, refuses older versions and another version with a number it has (a fork), takes
-the rules for single sessions from the policy text, and checks one message at a time. It checks every message from
-another node's session against the rules of every tenant it keeps, whatever the plane sends with it. So a plane can't change, drop or roll back a `deny` or `only` rule once a node has seen it. A model checks this
+the rules for single sessions from the policy text, and checks one message at a time. It never skips a version: when
+the plane sends version 5 to a node that keeps version 3, the node refuses and asks for the versions after 3, and the
+plane sends the message again with version 4, which must follow on from the 3 the node keeps. So a plane that hid a
+version from one admin can't have them sign a fork on an older one and pass it to nodes that saw the hidden one. It
+checks every message from another node's session, and anything that came by sealed address whatever kind the plane
+calls it, against the rules of every tenant it keeps, whatever the plane sends with it. So a plane can't change, drop
+or roll back a `deny` rule once a node has seen it. An `only` rule lets a reply through, and whether a message is a
+reply, like whether an `allow` rule is needed, is still the plane's word: a plane that lies about it gets past an
+`only` list (sc-10963 moves the reply check to the node). A model checks this
 with a plane that attaches any rules it holds or none, two messages at once and a restart
 ([internals](internals.md#rules-for-single-sessions-the-node-checks-what-the-plane-cant-read)).
 
 What a node can't tell yet is whether the version it holds is the newest: a plane can keep a newer, stricter version
-from a node that hasn't seen it, and send it the older one. A node also takes a version across a gap (version 5 after
-version 3) without seeing the ones between. The key transparency log will settle both: every version is logged, and a
+from a node that hasn't seen it, and send it the older one. The key transparency log will settle that: every version is logged, and a
 node checks what it's given against a checkpoint witnesses have signed. A version signed by an admin the root has since
 dropped is refused by every node, and `/healthz` says so until an admin signs the policy again.
 

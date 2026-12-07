@@ -253,7 +253,7 @@ pub async fn for_message(app: &App, home: &str, who: &str, target: &str) -> Resu
         let needs_allow =
             involved && !allowed_as(app, tenant, Scope { strict: true, ..scope }, (who, canonical), reply).await;
         let rules = serde_json::to_value(&signed).map_err(RpcError::internal)?;
-        tenants.push(TenantRules { rules, needs_allow });
+        tenants.push(TenantRules { rules, needs_allow, between: vec![] });
     }
     Ok((!tenants.is_empty()).then_some(Carried { tenants, reply }))
 }
@@ -361,7 +361,15 @@ pub async fn deliver(
         let _ = crate::acl::log_message(&app.db, home, who, target).await;
     }
     d.session_rules = rules;
-    let out = crate::route::deliver(app, home, target, d).await;
+    let mut out = crate::route::deliver(app, home, target, d.clone()).await;
+    // A node that keeps an older version than the one before the newest asks for the versions between: sent once more
+    // with them (sc-10962).
+    if let Err(e) = &out
+        && let Some(again) = with_between(app, e, d.session_rules.as_ref()).await
+    {
+        d.session_rules = Some(again);
+        out = crate::route::deliver(app, home, target, d).await;
+    }
     match &out {
         Ok(_) if checked => {
             let _ = crate::acl::log_message(&app.db, home, who, target).await;
@@ -376,6 +384,26 @@ pub async fn deliver(
         _ => {}
     }
     out
+}
+
+/// `carried` again with the versions between that a node's refusal `e` asks for ([`fleetlayer_protocol::session_rules::GAP`]),
+/// or None when it asks for none, or for a tenant the message doesn't carry.
+pub(crate) async fn with_between(app: &App, e: &RpcError, carried: Option<&Carried>) -> Option<Carried> {
+    use fleetlayer_protocol::session_rules::{GAP, MAX_BETWEEN};
+    let gap = e.data.as_ref()?.get(GAP)?;
+    let (tenant, kept) = (gap.get("tenant")?.as_str()?, gap.get("version")?.as_u64()?);
+    let mut carried = carried?.clone();
+    let t = carried.tenants.iter_mut().find(|t| t.rules["tenant"].as_str() == Some(tenant))?;
+    let newest = t.rules["version"].as_u64()?;
+    let between = match crate::signed_policy::between(&app.db, tenant, kept, newest, MAX_BETWEEN).await {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::error!(%tenant, "the versions a node asked for can't be read: {e}");
+            return None;
+        }
+    };
+    t.between = between.iter().filter_map(|v| serde_json::to_value(v).ok()).collect();
+    Some(carried)
 }
 
 #[cfg(test)]
