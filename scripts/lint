@@ -32,7 +32,11 @@ run_typos() { typos; }
 # The commits in LINT_SECRETS_RANGE (git log syntax: a pull request's base..head, the merge queue's group, the pre-push
 # hook's unpushed commits), or else the whole history of the commit checked out: a secret removed in a later commit is
 # still public. Never every branch: a commit on someone else's branch would fail everyone's pull requests (it did, 7 Dec).
-run_secrets() { betterleaks git --no-banner --redact --log-opts="${LINT_SECRETS_RANGE:-HEAD}" .; }
+# .betterleaks.toml's allowlist is checked first (scripts/check-secrets-config): it must not hide a real token.
+run_secrets() {
+  scripts/check-secrets-config
+  betterleaks git --no-banner --redact -c .betterleaks.toml --log-opts="${LINT_SECRETS_RANGE:-HEAD}" .
+}
 run_shell() { shell_scripts | tr '\n' '\0' | xargs -0 shellcheck --severity warning; }
 run_docker() { git ls-files -z '*Dockerfile*' | xargs -0 hadolint; }
 # The browser and Node scripts, the site and the harness shims (.oxlintrc.json leaves out the bundled editor), then the
