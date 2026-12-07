@@ -589,6 +589,8 @@ private fun PromptView(session: Session, prompt: BlockedPrompt, chats: Chats) {
     }
     // Open, the fold button sits in the card's corner beside the first heading, not on a row of its own.
     val besideFold = if (foldable) Modifier.padding(end = 24.dp) else Modifier
+    // A tool call's own > (show what it runs) keeps clear of the fold's ^, so the two never read as one control (sc-10861).
+    val besideFoldWide = if (foldable) Modifier.padding(end = 40.dp) else Modifier
     Box(Modifier.fillMaxWidth()) {
         Column(
             Modifier.fillMaxWidth().background(colours.red.copy(alpha = 0.08f), RoundedCornerShape(14.dp)).padding(14.dp),
@@ -622,7 +624,9 @@ private fun PromptView(session: Session, prompt: BlockedPrompt, chats: Chats) {
                 BlockedPrompt.Kind.PERMISSION, BlockedPrompt.Kind.PLAN -> {
                     if (prompt.kind == BlockedPrompt.Kind.PERMISSION) {
                         val tool = prompt.tool
-                        Box(besideFold) { if (tool != null) ToolAsked(tool) else Txt("Tool call", Type.subheadline.weight(FontWeight.SemiBold)) }
+                        Box(if (tool?.detail != null) besideFoldWide else besideFold) {
+                            if (tool != null) ToolAsked(tool) else Txt("Tool call", Type.subheadline.weight(FontWeight.SemiBold))
+                        }
                     } else {
                         Txt("Plan to approve", Type.subheadline.weight(FontWeight.SemiBold), colours.label, besideFold)
                         prompt.plan?.let { Txt(it, Type.footnote, maxLines = 12) }
