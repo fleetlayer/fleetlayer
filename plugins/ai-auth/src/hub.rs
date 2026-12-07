@@ -2301,8 +2301,8 @@ mod tests {
     /// A stand-in for `claude auth login`: prints a sign-in URL, says a code without a `#` is cut short and waits
     /// for another, refuses any other code; writes its process ID so a test can see it stopped.
     fn fake_claude(d: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let bin = d.join("claude");
+        let src = d.join("claude.src");
         let script = format!(
             "#!/bin/sh\necho $$ > {pid}\necho 'Visit: https://claude.ai/oauth/authorize?fake=1'\n\
             printf 'Paste code here if prompted > '\nwhile read code; do\n  case \"$code\" in\n    \
@@ -2310,8 +2310,11 @@ mod tests {
             *) printf \"That doesn't look like the full code.\\nPaste code here if prompted > \";;\n  esac\ndone\n",
             pid = d.join("pid").display()
         );
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&src, script).unwrap();
+        // Installed by a child process, as `codex::tests::fake_codex` is: a test thread forking while this process held
+        // the file open for writing would leave that descriptor in its child, and running it fails with ETXTBSY.
+        let ok = std::process::Command::new("install").arg("-m").arg("755").arg(&src).arg(&bin).status().unwrap();
+        assert!(ok.success());
         bin
     }
 
