@@ -1,6 +1,7 @@
 name: Screenshots
 
-# The dashboard's main pages, the pages site's (a page, its history, the editor), the AI auth hub's, sign-in's and the status page's, light and dark, wide and
+# The dashboard's main pages, the pages site's (a page, its history, the editor, and its chat on an iPhone in WebKit
+# and an Android phone in Chromium), the AI auth hub's, sign-in's and the status page's, light and dark, wide and
 # phone-sized, sent to VisualCI (visualci.yml). A changed screen
 # never fails this: the pull request's VisualCI check waits until an agent or a person reviews the change. Runs only
 # when something the dashboard shows can have changed.
@@ -66,10 +67,10 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
-      - name: Playwright's Chromium
+      - name: Playwright's Chromium and WebKit
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" playwright@1.61.0
-          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium webkit
       - name: Install VisualCI
         if: env.VISUALCI_TOKEN != ''
         run: |
@@ -90,6 +91,8 @@ jobs:
           for _ in $(seq 1 50); do curl -sf http://127.0.0.1:7695/healthz >/dev/null && break; sleep 0.2; done
           vault=$(sed -n 's/.*made-up pages in \(.*\)): .*/\1/p' "$RUNNER_TEMP/pages-demo.log")/vault
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/pages.mjs http://127.0.0.1:7695 screenshots "$vault"
+          # The page's chat on phones, each in its own engine, sent as its own platform below.
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/pages-phone.mjs http://127.0.0.1:7695 screenshots-phone
           target/debug/fleetlayer-ai-auth demo --listen 127.0.0.1:7697 &
           for _ in $(seq 1 50); do curl -sf http://127.0.0.1:7697/healthz >/dev/null && break; sleep 0.2; done
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/hub.mjs http://127.0.0.1:7697 screenshots
@@ -103,4 +106,6 @@ jobs:
         if: always() && env.VISUALCI_TOKEN != ''
         run: |
           visualci upload --platform chromium-linux
+          visualci upload --allow-empty --platform webkit-linux/iphone-13 --prefix pages-phone/iphone/ screenshots-phone/iphone
+          visualci upload --allow-empty --platform chromium-linux/galaxy-s8 --prefix pages-phone/android/ screenshots-phone/android
           visualci build finalize

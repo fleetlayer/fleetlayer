@@ -257,8 +257,35 @@
     let stopping = false;
 
     const isOpen = () => document.body.classList.contains("chat-open");
+
+    // On a phone the chat is as tall as what's visible of the page, and sits where that is: iOS Safari shrinks only
+    // the visual viewport when the keyboard opens and leaves fixed elements under it (sc-10566). The thread stays at
+    // its newest message while the keyboard or the box changes its height, if that's where it was.
+    const vv = window.visualViewport;
+    // Only the person's own scrolling moves it off the end: a scroll the layout causes (the keyboard, the box growing)
+    // mustn't.
+    let atEnd = true;
+    let touched = 0;
+    for (const e of ["touchstart", "wheel", "keydown", "pointerdown"]) {
+      msgs.addEventListener(e, () => { touched = Date.now(); }, { passive: true });
+    }
+    msgs.addEventListener("scroll", () => {
+      if (Date.now() - touched < 1500) atEnd = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 40;
+    }, { passive: true });
+    const toEnd = () => { if (atEnd) msgs.scrollTop = msgs.scrollHeight; };
+    new ResizeObserver(toEnd).observe(msgs);
+    function fit() {
+      if (!vv || !isOpen()) return;
+      side.style.setProperty("--chat-h", `${vv.height}px`);
+      side.style.setProperty("--chat-top", `${vv.offsetTop}px`);
+      toEnd();
+    }
+    vv?.addEventListener("resize", fit);
+    vv?.addEventListener("scroll", fit);
+
     function openChat(focus) {
       document.body.classList.add("chat-open");
+      fit();
       toggle.setAttribute("aria-pressed", "true");
       unread.hidden = true;
       seenAgent = agentCount();
@@ -360,7 +387,7 @@
         }
         msgs.append(card);
       }
-      if (atBottom || isOpen()) msgs.scrollTop = msgs.scrollHeight;
+      if (atBottom || isOpen()) { msgs.scrollTop = msgs.scrollHeight; atEnd = true; }
       if (!isOpen() && seenAgent >= 0 && agentCount() > seenAgent) unread.hidden = false;
       if (isOpen()) seenAgent = agentCount();
     }
@@ -730,6 +757,7 @@
     let pill = null;
     let inline = null;
     const touch = window.matchMedia("(pointer: coarse)").matches;
+    const phone = () => touch || window.innerWidth < 600;
 
     function selected() {
       if (!quotes) return null;
@@ -765,7 +793,7 @@
       pill = el("button", "sel-pill");
       pill.type = "button";
       pill.innerHTML = `${icon("chat")}<span>Chat about this</span>`;
-      if (touch || window.innerWidth < 600) {
+      if (phone()) {
         pill.classList.add("bottom");
       } else {
         const r = q.range.getClientRects()[0] || q.range.getBoundingClientRect();
@@ -774,7 +802,15 @@
         pill.style.top = `${window.scrollY + r.top}px`;
       }
       pill.addEventListener("mousedown", (e) => e.preventDefault());
-      pill.addEventListener("click", () => { hidePill(); openInline(q); });
+      // On a phone the quote goes into the chat, whose box sits above the keyboard; a box under the selection would
+      // be covered by it.
+      pill.addEventListener("click", () => {
+        hidePill();
+        if (!phone()) return openInline(q);
+        setQuote({ src: q.src, text: q.text, offset: q.offset });
+        window.getSelection()?.removeAllRanges();
+        openChat(true);
+      });
       document.body.append(pill);
     }
 

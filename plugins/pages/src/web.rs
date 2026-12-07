@@ -622,7 +622,7 @@ pub(crate) fn layout_full(
         ""
     };
     let signout = if signed_in {
-        r#"<form method="post" action="/_/logout"><button class="btn btn-ghost btn-sm" type="submit">Sign out</button></form>"#
+        r#"<form method="post" action="/_/logout"><button class="btn btn-ghost btn-sm signout" type="submit" aria-label="Sign out" title="Sign out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H4"/></svg><span class="live-label">Sign out</span></button></form>"#
     } else {
         ""
     };

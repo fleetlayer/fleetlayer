@@ -70,6 +70,12 @@ Most releases need only the installer or a node's own update. These need more, o
   workflows, and the summary names them all. CircleCI's workflow events now carry `pipelineId`. A CircleCI workflow
   that was `canceled` (CircleCI's spelling) is named as cancelled in the summary, no longer as passed, and one that
   was `not_run` as skipped.
+- **A page's chat works on a phone** (sc-10566, Nathan, 7 Dec: "the pages chat view on mobile is really bad"). It
+  stays as tall as what's visible, so iOS Safari's keyboard no longer covers its box; the thread keeps its newest
+  message in view as the keyboard opens and the box grows; tapping the box no longer zooms the page in (16-pixel text
+  on touch screens); Chat about this opens the chat with the quote instead of a box under the selection; buttons are
+  44 pixels; the bar keeps the page's title, with icon buttons (Sign out too). The Screenshots workflow runs the
+  chat's flows on an iPhone in WebKit and an Android phone in Chromium and sends them to VisualCI.
 - **Cmd+Enter (Ctrl+Enter) sends the answer you're typing on the dashboard's Questions page** (Nathan, 7 Dec).
 - **Questions in Claude Code's terminal** (sc-10596). A Claude Code plugin, installed with the skills, shows the
   question this session asked as a card above the prompt (options on number keys, your own words), with a line under

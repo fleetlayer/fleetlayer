@@ -180,6 +180,9 @@ it is in the file, makes the change if you ask for one, and answers in a sidebar
 it changes. The **Chat** button in the bar opens and closes the sidebar, with a dot when there's an answer you haven't
 seen. With the sidebar open, a selection shows as "Quoted text: …" above the box and goes with your next message.
 
+On a phone the chat covers the page and keeps its box just above the keyboard, with the newest message in view; Chat
+about this opens it with the quote above the box. The bar shows the page's title and the buttons as icons.
+
 The sidebar shows the agent as **Idle**, **Working**, **Needs you in its terminal** (it's waiting on a question there)
 or **Offline**. A message sent while it works goes straight in: Claude Code queues it and takes it in at its next step,
 as it does what you type ahead in its terminal. An agent that doesn't queue, or one waiting on a question, gets it
