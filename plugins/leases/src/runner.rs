@@ -26,6 +26,7 @@ use tokio::net::UnixStream;
 use tokio::sync::{Mutex, watch};
 
 use crate::admit::NoRoom;
+pub(crate) use crate::engine::start_down;
 use crate::engine::{Change, EndReason, Engine, FleetView, Phase, Refusal, Request, SessionInfo, State, Tie, short};
 use crate::settings::{self, Settings};
 
@@ -585,6 +586,7 @@ impl Authority {
         let now = Timestamp::now();
         let mut queued = false;
         start_down(engine, settings, now);
+        engine.note_room(settings, now);
         for k in settings.kinds.values() {
             let of = |p: Phase| engine.state.leases.values().filter(move |l| l.kind == k.name && l.phase == p);
             let waiting = of(Phase::Waiting).count();
@@ -592,23 +594,10 @@ impl Authority {
             let down = engine.state.down.contains_key(&k.name);
             let busy = of(Phase::Held).count() + waiting + of(Phase::Asking).count() > 0;
             let mut out = vec![];
-            // A pool's member that's down is started by its lease.queue: once the pool's requests have waited
-            // overflow_after with every member that's up full, the lowest-tier member that's down first (a higher one
-            // only once every lower one is up). Its own alert_wait_after doesn't apply then.
-            let wake =
-                settings.pools.values().find(|p| p.members.iter().any(|m| m.kind == k.name)).filter(|_| down).map(
-                    |p| {
-                        let tier = settings.tier_in(&p.name, &k.name).unwrap_or(0);
-                        let lower_down =
-                            p.members.iter().any(|m| m.tier < tier && engine.state.down.contains_key(&m.kind));
-                        let up_full = p
-                            .members
-                            .iter()
-                            .filter(|m| !engine.state.down.contains_key(&m.kind))
-                            .all(|m| !engine.member_free(settings, &m.kind));
-                        (p.overflow_after, !lower_down && up_full)
-                    },
-                );
+            // A pool's member that's down is started by its lease.queue (`Engine::wake_rule`): the lowest down first,
+            // after overflow_after with every member that's up full, or ROOM_HOLD when they all refuse for room. Its
+            // own alert_wait_after doesn't apply then.
+            let wake = engine.wake_rule(settings, &k.name, now);
             // Asked for by name while it's down (not as a pool's place): its own alert_wait_after counts from that
             // request, whatever the pool's other members are doing, so whatever starts the box hears someone wants
             // this one (sc-9071). A request like that is refused unless the kind has alert_wait_after.
@@ -914,6 +903,7 @@ impl Authority {
                     .collect(),
             );
             let tell = self.holders_to_tell(&engine, &verdicts).await;
+            self.nodes_back(&mut engine, &settings, fleet.as_ref(), Timestamp::now()).await;
             let changes = engine.tick(&settings, fleet.as_ref(), Timestamp::now());
             self.changed(&mut engine, changes).await;
             self.alerts(&mut engine, &settings).await;
@@ -1401,6 +1391,7 @@ impl Authority {
         {
             let mut engine = self.engine.lock().await;
             let was = engine.state.down.get(kind).cloned();
+            engine.state.down_quiet.remove(kind);
             if down {
                 engine.state.down.insert(
                     kind.to_string(),
@@ -1414,24 +1405,7 @@ impl Authority {
                 return Ok(json!({"kind": kind, "down": false, "changed": false}));
             }
             tracing::info!(kind, down, by = caller, "{why}");
-            // Every mark is an event on the kind's signals channel, so the control plane records it whichever node
-            // made it (a look at the policy leaves no audit entry of its own) and the owner can subscribe.
-            let event = if down { "lease.kind_down" } else { "lease.kind_up" };
-            let epoch = engine.state.epoch.clone();
-            engine.state.outbox.push_back(Event {
-                channel: settings.kinds[kind].signals.clone(),
-                kind: event.into(),
-                subject: Some(kind.to_string()),
-                at: now,
-                dedupe_key: Some(format!("lease:{}:{}:{kind}:{event}:{}", self.me, epoch, now.as_millisecond())),
-                summary: if down {
-                    format!("{kind} marked down by {caller}: {reason}")
-                } else {
-                    format!("{kind} marked up by {caller}")
-                },
-                body: json!({"kind": kind, "down": down, "by": caller, "reason": if down { Some(reason) } else { None },
-                             "peek": remote, "authority": self.me}),
-            });
+            self.kind_event(&mut engine, &settings, kind, down, caller, down.then_some(reason), remote, now);
             self.save(&mut engine).await;
         }
         let me = self.clone();
@@ -1440,6 +1414,57 @@ impl Authority {
         let me = self.clone();
         tokio::spawn(async move { me.round().await });
         Ok(json!({"kind": kind, "down": down, "changed": true}))
+    }
+
+    /// A mark as an event on the kind's signals channel, so the control plane records it whichever node made it (a
+    /// look at the policy leaves no audit entry of its own) and the owner can subscribe.
+    fn kind_event(
+        &self,
+        engine: &mut Engine,
+        settings: &Settings,
+        kind: &str,
+        down: bool,
+        by: &str,
+        reason: Option<&str>,
+        peek: bool,
+        now: Timestamp,
+    ) {
+        let event = if down { "lease.kind_down" } else { "lease.kind_up" };
+        let summary = match (down, reason) {
+            (true, r) => format!("{kind} marked down by {by}: {}", r.unwrap_or_default()),
+            (false, Some(r)) => format!("{kind} marked up by {by}: {r}"),
+            (false, None) => format!("{kind} marked up by {by}"),
+        };
+        engine.state.outbox.push_back(Event {
+            channel: settings.kinds[kind].signals.clone(),
+            kind: event.into(),
+            subject: Some(kind.to_string()),
+            at: now,
+            dedupe_key: Some(format!(
+                "lease:{}:{}:{kind}:{event}:{}",
+                self.me,
+                engine.state.epoch,
+                now.as_millisecond()
+            )),
+            summary,
+            body: json!({"kind": kind, "down": down, "by": by, "reason": reason, "peek": peek, "authority": self.me}),
+        });
+    }
+
+    /// Kinds with `up_when_node_back` that are down: marks up each whose node was offline and is online again
+    /// (someone started the box without `lease kind up`; on 7 Dec 2026 a build box sat idle like that while builds
+    /// queued). With no fleet view this round, nothing changes.
+    async fn nodes_back(&self, engine: &mut Engine, settings: &Settings, fleet: Option<&FleetView>, now: Timestamp) {
+        let Some(fleet) = fleet else { return };
+        let quiet = engine.state.down_quiet.clone();
+        for (kind, node) in engine.nodes_back(settings, fleet) {
+            tracing::info!(kind, node, "marked up: its node is online again");
+            let why = format!("{node} is online again");
+            self.kind_event(engine, settings, &kind, false, "leases (up_when_node_back)", Some(&why), false, now);
+        }
+        if quiet != engine.state.down_quiet {
+            self.save(engine).await;
+        }
     }
 
     /// Keep the lease attached while the caller waits for it to start; answers once it's held, or why it ended.
@@ -1997,26 +2022,6 @@ fn read_state(paths: &Paths) -> anyhow::Result<State> {
 const QUEUE_REMIND: SignedDuration = SignedDuration::from_mins(15);
 /// How long a tripped `lease.queue` stays tripped before it may clear, so a queue at its threshold doesn't flap.
 const QUEUE_HOLD: SignedDuration = SignedDuration::from_secs(5 * 60);
-
-/// Kinds seen for the first time with `start_down` are marked down. The first look takes every kind as seen.
-pub(crate) fn start_down(engine: &mut Engine, settings: &Settings, now: Timestamp) {
-    let Some(known) = engine.state.known_kinds.as_mut() else {
-        engine.state.known_kinds = Some(settings.kinds.keys().cloned().collect());
-        return;
-    };
-    for k in settings.kinds.values() {
-        if known.insert(k.name.clone())
-            && let Some(reason) = &k.start_down
-        {
-            engine.state.down.entry(k.name.clone()).or_insert_with(|| crate::engine::Down {
-                since: now,
-                by: "leases.yaml (start_down)".into(),
-                reason: reason.clone(),
-            });
-            tracing::info!(kind = %k.name, "a new kind starts down: {reason}");
-        }
-    }
-}
 
 /// What a holder hears when its lease ran into its TTL: how long it was held, that it's gone, and what to do next time.
 pub fn expired_text(ended: &crate::engine::Ended) -> String {

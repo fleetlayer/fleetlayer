@@ -112,7 +112,7 @@ pub fn parse_size(s: &str) -> Result<u64, String> {
     Ok((n * mult as f64) as u64)
 }
 
-fn node_name(s: &str, what: &str) -> Result<String, String> {
+pub(crate) fn node_name(s: &str, what: &str) -> Result<String, String> {
     let s = s.trim();
     if s.is_empty() || s.len() > 128 || s.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(format!("{what}: a node's name"));

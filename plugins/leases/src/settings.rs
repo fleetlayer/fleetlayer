@@ -85,9 +85,9 @@ struct RawMember {
     tier: u32,
 }
 
-/// Several kinds taken as one, cheapest first (`pools:`): a lease of the pool waits in every member's line. Tiers set
-/// the order: a member that's up with a free slot takes it once the request has waited `overflow_after` and no
-/// lower-tier member that's up has room; a member that's down costs nothing in the wait (`Engine::eligible`).
+/// Several kinds taken as one, cheapest first (`pools:`): a lease of the pool waits in every member's line and takes
+/// any free slot among the members that are up at once, the lowest tier first (`Engine::eligible`). Tiers and
+/// `overflow_after` decide when a member that's down is woken (`Engine::wake_rule`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pool {
     pub name: String,
@@ -128,6 +128,7 @@ struct RawKind {
     idle_after: Option<String>,
     signals: Option<String>,
     start_down: Option<String>,
+    up_when_node_back: Option<String>,
     #[serde(default)]
     applier: Vec<String>,
 }
@@ -219,6 +220,9 @@ pub struct Kind {
     /// Marked down with this reason when the authority first sees the kind (a box that has no server yet). After
     /// that the stored up or down state wins, so a reload never undoes a `kind up`.
     pub start_down: Option<String>,
+    /// The Fleetlayer node on the kind's machine: while the kind is marked down, its node going quiet and then
+    /// reporting again (a fresh `capacity.host` reading) marks it up, whoever started the box.
+    pub up_when_node_back: Option<String>,
     /// Who applies its leases (`<tab>@<node>` patterns): the service that acts on them (a mail filter's runner). Only
     /// it may say which payload values it takes and report whether a lease was applied.
     pub applier: Vec<String>,
@@ -505,6 +509,10 @@ fn kind(name: &str, raw: RawKind) -> Result<Kind, String> {
         idle_after,
         signals,
         start_down: raw.start_down.map(|r| r.trim().to_string()).filter(|r| !r.is_empty()),
+        up_when_node_back: raw
+            .up_when_node_back
+            .map(|n| crate::admit::node_name(&n, "up_when_node_back"))
+            .transpose()?,
         applier: raw.applier,
     })
 }
