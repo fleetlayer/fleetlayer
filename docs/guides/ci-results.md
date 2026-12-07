@@ -264,11 +264,13 @@ what; `fleetlayer unsubscribe ci --subject …` ends a branch subscription when 
 and subscriptions is in [Watch, steer and message your agents](day-to-day.md).
 
 **6. Watch the pipe.** The control plane notices pushes nobody heard about: when commit subscriptions to two
-different commits of a repository in a row end with not one run delivered for either, its health (`/healthz`; `/healthz?strict`
-fails, so the uptime check that alerts on it fires) shows a problem naming the repository, until the repository's next delivery clears it.
-That's the webhook missing (a repository nobody added it to), switched off or failing, caught by the agents' own
-pushes, with no request to GitHub. A repository whose pushes start no workflow at all (only paths a workflow skips)
-can show it too. Two more checks catch the rest: an uptime check of the public `/healthz` (the listener is up and
+different commits of a repository in a row end with not one run delivered for either, its health (`/healthz`;
+`/healthz?strict` fails, so the uptime check that alerts on it fires) shows a problem naming the repository, until the
+repository's next delivery clears it. It counts only repositories whose CI results have come in the last week, so it
+catches a webhook that was switched off or started failing, from the agents' own pushes, with no request to GitHub. A
+repository that never had a webhook (or whose CI reports only elsewhere) never shows it: the subscription's own
+deadline tells the agent instead. A repository whose pushes start no workflow at all (only paths a workflow skips) can
+show it too. Two more checks catch the rest: an uptime check of the public `/healthz` (the listener is up and
 reachable), and a scheduled job that reads the webhook's last delivery (`gh api repos/<repo>/hooks/<id>`, the
 `last_response.code` field) and fails when it isn't 200 (GitHub reached it, and it took the delivery). A hook that has
 never delivered has no code yet; treat that as fine only until the first push.
@@ -342,8 +344,8 @@ can't add one.
   [When GitHub says 5000/5000](github-rate-limit.md) walks through it.
 - **"names a commit by a short sha":** a subscription to `<owner/repo>@1a2b3c4` would never match, so it's refused.
   Use `--commit`, which reads the full sha.
-- **A health problem says nothing was delivered for a repository:** its webhook is missing or failing. Add one (step
-  3), or check its Recent Deliveries.
+- **A health problem says nothing was delivered for a repository:** its webhook was switched off, removed or is
+  failing. Check its Recent Deliveries, or add it again (step 3).
 - **The webhook fires but no session hears it:** check the subject. `fleetlayer subscriptions` shows what each session
   subscribed to; it must be exactly `<owner/repo>@<branch>`, or `<owner/repo>@<full 40-character sha>` (a short sha
   matches nothing: use `--commit`). Events nobody subscribed to go to the fallback, if there is one.

@@ -138,13 +138,16 @@ fleetlayer move pages server --dry-run   # the plan
 fleetlayer move pages server             # control, node, gateway, hub, pages, sign-in, or any plugin
 ```
 
-It stops the piece here, copies it sealed and checked, starts it there, and points this machine at its new address: the
-gateway routes `pages` there, so `http://pages.localhost:7680` keeps working here. [Moving a piece](moving.md) has the
-details: what each piece carries, addresses, the control plane's nodes following it, and what happens if it fails.
+It stops the piece here, copies it encrypted and checked, starts it there, and points this machine at its new address:
+the gateway routes `pages` there, so `http://pages.localhost:7680` keeps working here. [Moving a piece](moving.md) has
+the details: what each piece carries, addresses, the control plane's nodes following it, and what happens if it fails.
 
 - **Joining a fleet that already has a control plane:** on the server, `fleetlayer-control node add <laptop name>`
   prints a token; on the laptop, save it to a file and run
   `fleetlayer up --join wss://control.example/v1/link --token-file <file>`. No control plane starts on the laptop.
+  When someone else runs that control plane (a hosted one), add `--untrusted`: the node then refuses what such a plane
+  mustn't make it do, such as writing your agents' instructions (the default for addresses under `fleetlayer.cloud`;
+  [Access control](../access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)).
 
 ## On a server: Traefik and Gatus from the same list
 

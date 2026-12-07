@@ -32,7 +32,7 @@ allow:
 ```
 
 If you also deny everyone else, keep the [1Password plugin](1password.md)'s source node in the exceptions: a node the
-source can't read is missing from its list, and it refuses to seal the keys to it ("has no key yet").
+source can't read is missing from its list, and it refuses to encrypt the keys to it ("has no key yet").
 
 Deliver each key with the [1Password plugin](1password.md) as an env file only this user can read (mode 0600; a file
 others can read is refused), and add the plugin in `node.yaml`:

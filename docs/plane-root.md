@@ -11,8 +11,9 @@ runs the machines a plane lives on can reach its signer, so the root doesn't dep
 
 ## What a root holds
 
-- **Admins:** up to 16 device keys. A phone or Mac app's key lives in its Secure Enclave and never leaves it (P-256).
-  The command line's key is a file sealed with a passphrase you choose (Ed25519).
+- **Admins:** up to 16 device keys. The phone app's key lives in its secure hardware (the Secure Enclave, the Android
+  Keystore) and never leaves it (P-256). The Mac app has none yet.
+  The command line's key is a file encrypted with a passphrase you choose (Ed25519).
 - **The recovery key's hash.** The recovery key itself is given to you once, as a recovery kit, and kept nowhere on the
   plane.
 - **Versions.** Version 1 lists your first device and is signed by it. Each later version names the one before it by
@@ -44,7 +45,7 @@ fleetlayer plane root init --url https://fleet.example.com --kit-out ~/recovery-
 
 It shows the plane's ID and asks you to check it's the one your plane's page or operator gave you (`--plane fp_…`
 checks it for you). Then it asks for the setup code (typed, so it stays out of your shell's history and the process
-list) and a passphrase of at least 10 characters to seal this device's key with, writes the recovery kit, and sends
+list) and a passphrase of at least 10 characters to encrypt this device's key with, writes the recovery kit, and sends
 version 1. If the plane refuses it, nothing is kept. If its answer is lost, the kit and the key are kept and `init`
 says how to check whether the root was made.
 For a script setting up a test fleet, `FLEETLAYER_SETUP_CODE` and `FLEETLAYER_DEVICE_PASSPHRASE` answer the two

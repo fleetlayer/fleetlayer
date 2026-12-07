@@ -272,6 +272,11 @@ checkout's copy and its warm `target/`, so moving between hosts for each command
 With a dozen worktrees, the names spread them over the hosts. It then takes that host's slot (heavy or light) and runs
 inside that host's memory limits. `scripts/build-images` uses the first host.
 
+With a line `pool <name>` in the list (or `$FLEETLAYER_DEV_POOL`), `on-dev` takes its slot from that
+[lease pool](../plugins/leases.md#pools-own-machines-first-rented-boxes-as-overflow) instead and builds on the host
+whose slot the pool gave: your own machines first, and a paused box woken only when they're full or refuse for room.
+Mark that box's kind with `up_when_node_back` so it counts as up again however it was resumed.
+
 Keep the list in the one shared file. With a copy in each worktree, a new pool member reaches only the copies someone
 remembers to edit, and the pool hands it out to the rest anyway: they ask again without it (exit 75), so nothing fails,
 but the new box sits idle for most checkouts.

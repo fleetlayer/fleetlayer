@@ -340,8 +340,9 @@ anything, since the outer layer still needs the node's own X25519 key.
 
 TLS on rustls (a node's link to the control plane and the clients built on it) offers the hybrid X25519MLKEM768 key
 exchange first, and a test fails if that changes; what a server accepts is its own (a reverse proxy in front of the
-control plane may still choose X25519 alone). Not covered yet: the peer link between connected fleets (planned next),
-the other TLS stacks in the fleet, and signatures
+control plane may still choose X25519 alone). The link between [connected fleets](connected-fleets.md) adds its own
+hybrid X25519 and ML-KEM-768 encryption inside TLS, with no classical fallback. Not covered yet: the other TLS stacks
+in the fleet, and signatures
 (Ed25519 plane keys, node signatures, WebAuthn). After an elliptic-curve break, forged signatures could take over key
 pins, so post-quantum signatures are planned too.
 

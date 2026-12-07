@@ -155,7 +155,10 @@ spec:
 ```
 
 Then point your ingress at port 7600 on your private network. Nodes keep a WebSocket open to it, so it must pass
-upgrades through unbuffered, with an idle timeout well over the link's 30-second ping. Point a tunnel at port 7601 for
+upgrades through unbuffered, with an idle timeout well over the link's 30-second ping. If the ingress's certificate
+comes from your own certificate authority, add that authority to each node's machine, or name it with `SSL_CERT_FILE`
+or `SSL_CERT_DIR` in the node's environment, and restart the node
+([Getting started](../getting-started.md#a-control-plane-for-several-machines)). Point a tunnel at port 7601 for
 webhooks only (a path rule for `^/hooks/`, everything else 404). Enrol the first node with
 `kubectl exec -n fleetlayer deploy/control -- fleetlayer-control node add <name>`, and continue with
 [Add a machine](node-services.md).

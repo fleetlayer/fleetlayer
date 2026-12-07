@@ -14,6 +14,10 @@ what you install, what each piece can read, and where the boundaries are.
 - **Source you can read.** Everything is in [the repository](https://github.com/fleetlayer/fleetlayer), under the
   Apache License 2.0. [What's open source, and what stays private](open-source.md) lists the small part of the hosted
   service that isn't.
+- **Reporting a vulnerability.** Report it privately, through GitHub's
+  [Report a vulnerability](https://github.com/fleetlayer/fleetlayer/security/advisories/new) or to
+  security@fleetlayer.ai, never in a public issue ([the security
+  policy](https://github.com/fleetlayer/fleetlayer/blob/main/SECURITY.md)). Fixes go into the latest release only.
 
 ## `curl … | sh`, and how to check a release first
 
@@ -89,9 +93,12 @@ files, its node's token and key, and act as any of its sessions. So:
   rules ([An agent that reads strangers' text](guides/untrusted-input.md)).
 - **Anything you trust more than the agents beside it** (a runner of approved actions, the 1Password plugin) gets its
   own user too.
-- **The control plane can't read your secrets.** They travel sealed to each machine's key, and a sender pins each
-  machine's key the first time, so a control plane that lied about a key still couldn't read what's sent
+- **The control plane can't read your secrets.** They travel encrypted end to end to each machine's key, and a sender
+  pins each machine's key the first time, so a control plane that lied about a key still couldn't read what's sent
   ([Credentials](credentials.md)).
+- **A control plane someone else runs** can be marked untrusted in each machine's node.yaml, and the node then refuses
+  what such a plane could abuse on its word alone ([What an untrusted control plane can't make a node
+  do](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)).
 - **Within one user, sessions trust each other.** Which session did something is recorded, but nothing stops one
   session in a role reading what another in the same role can.
 

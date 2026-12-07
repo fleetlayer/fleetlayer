@@ -79,8 +79,9 @@ and doesn't store it. The hub gets only numbers back: usage, health and session 
 Each piece keeps all its state in one folder and its settings in one file, and never assumes it shares a machine with
 another piece. So you can start with everything on your laptop (`fleetlayer up`), then move the control plane, pages,
 sign-in or the AI auth hub to an always-on machine when you outgrow it with one command (`fleetlayer move pages
-server`): it stops the piece, copies its folder sealed and checked, starts it there and points the others at its new
-address ([Moving a piece](guides/moving.md)). A node keeps its key through a move, so secrets sealed to it stay readable.
+server`): it stops the piece, copies its folder encrypted and checked, starts it there and points the others at its new
+address ([Moving a piece](guides/moving.md)). A node keeps its key through a move, so secrets encrypted to it stay
+readable.
 
 ## Rules that shape the design
 
@@ -88,7 +89,7 @@ address ([Moving a piece](guides/moving.md)). A node keeps its key through a mov
 - **Plugins are separate processes.** Nothing is compiled into the node, so a plugin can't crash it, and you can write
   one in any language.
 - **Open protocols.** ACP for plugins, JSON-RPC over a WebSocket for the node's [link](link.md) to the control plane,
-  age keys for sealed secrets, OpenID Connect for sign-in.
+  age keys for encrypted secrets, OpenID Connect for sign-in.
 - **Everything in the background is monitored.** Every daemon, sync or scheduled job reports a heartbeat or answers a
   health check, and the check fails when it stops doing its job, not only when it stops running.
 

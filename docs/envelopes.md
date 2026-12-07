@@ -83,7 +83,7 @@ transcripts:
 
 - **Who reads it.** A node that asks (`fleetlayer transcript`, the MCP `transcript` tool, a search) gets it sealed to
   the key the serving node anchored for it at the sign-in service, or to its own key when it reads itself. A person
-  reading through the control plane (the phone and Mac apps) gets it sealed to her own devices, as she recorded them
+  reading through the control plane (the phone app) gets it sealed to her own devices, as she recorded them
   at the sign-in service; on a machine nobody owns (the admins'), to the admins' devices too. A node whose keys aren't
   anchored there, or a person with no device recorded, is refused, never served in the clear.
 - **One request, one page.** The reader puts a fresh `nonce` in each request. The envelope (kind `transcript.page`, or
@@ -398,7 +398,7 @@ that node's rules for single sessions.
   it always has ([who's calling](access-control.md#who-and-what)), and the receiving node enforces rules that protect
   its own sessions.
 
-**Not yet.** Signing from the phone and Mac apps (their Secure Enclave keys are root admins already), the reply window
+**Not yet.** Signing from the phone app (its admin key is a root admin already), the reply window
 kept by the nodes themselves, and rules for single sessions on anything but messages.
 
 ### Blind tags (next)

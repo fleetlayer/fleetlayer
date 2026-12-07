@@ -29,8 +29,8 @@ admin (People, Teams, Rules, Access, Guests).
   its limits refuse new ones ([Keep a machine out of swap](guides/day-to-day.md#keep-a-machine-out-of-swap-a-cap-and-a-memory-floor)).
   **Restart sessions…** under a node restarts its Claude Code and Codex sessions one at a time, all of them or only
   those that need a restart, as you (each decided as your `close` on it), and the row says how far it has got. For a
-  signed-in person, a link leads to the sign-in service's form for putting a secret on one of your machines, sealed in
-  your browser and signed with your passkey ([credentials](credentials.md)).
+  signed-in person, a link leads to the sign-in service's form for putting a secret on one of your machines, encrypted
+  end to end in your browser and signed with your passkey ([credentials](credentials.md)).
 - **Capacity**: how much room the machines have. Each machine's CPU, memory, swap, fullest disk and pressure, in one
   state (room to spare, busy, strained, critical) with the reasons in words, and the VMs, containers and Unix users
   inside it (the `capacity.host` reading from [`fleetlayer-capacity`](plugins/capacity.md)); and each lease queue now:
@@ -127,8 +127,8 @@ admin (People, Teams, Rules, Access, Guests).
 - **Sync**: each folder the [file-sync plugin](guides/sync.md) keeps the same on other nodes, from the node that sends
   it: how many files, the version sent and when, files it left out, and each target's state (up to date, offline and
   waiting, waiting for an approval, refused by the access policy or failing, with what to do), from the `file-sync.set`
-  and `sync.status` readings. Other deliveries sealed the same way (the cookies plugin's sets, the 1Password plugin's
-  items) follow, by name, never their contents.
+  and `sync.status` readings. Other deliveries encrypted end to end the same way (the cookies plugin's sets, the
+  1Password plugin's items) follow, by name, never their contents.
 - **Architecture**: the fleet as an architecture diagram, to understand it or to put in a report (a SOC 2 audit, a
   security review). It shows each machine with its nodes (one per Unix user) and their plugins, the services that send
   the fleet webhooks with the endpoint each posts to, and the outside services the nodes' plugins call (Claude,
@@ -141,8 +141,8 @@ admin (People, Teams, Rules, Access, Guests).
   pages space, every cell allowed, asks first, allowed to some of the other nodes, or denied, as the access policy
   decides now; for the dashboard's admins, from `GET /v1/access`) and **Secrets** (where each secret is kept, the node
   that sends it and the nodes that receive it: the 1Password plugin's grants, items delivered ahead or asked for each
-  run, the cookies plugin's shared sets, and the AI auth hub's Claude and Codex sign-ins, every delivery sealed to one
-  node's key through the control plane, from the readings those plugins publish) and **Network** (what each machine
+  run, the cookies plugin's shared sets, and the AI auth hub's Claude and Codex sign-ins, every delivery encrypted to
+  one node's key through the control plane, from the readings those plugins publish) and **Network** (what each machine
   runs on, physical, a VM or a container and on which host or cloud, a line for each network: the internet, the
   tailnet, each VPN and LAN, and on each network a machine is on, the ports it opens there: red to the internet, amber
   to a LAN, green to the tailnet or a VPN only; from each node's `placement`, below); each in a light or dark theme, or Auto to follow your setting. **Export SVG** downloads the diagram with its fonts and

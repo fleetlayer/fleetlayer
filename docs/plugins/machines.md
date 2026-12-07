@@ -148,7 +148,7 @@ else of it (its API, webhooks, the dashboard) is reachable from the box, and it 
 sends. The box's SSH server allows that one forward and no other. The connection is made again when it drops, and the
 plugin's status shows a problem when a box's tunnel has been down for five minutes. The provisioner must be able to
 reach the control plane itself, and the box is only useful while the provisioner's machine is awake, so tunnelled
-profiles default to a 4-hour lifetime (8 hours at most).
+profiles default to a 4-hour `lifetime` and an 8-hour `max_lifetime` (12 and 24 hours without a tunnel).
 
 Choose `reach` before you create machines from a profile: a box made without a tunnel doesn't allow the forward, and a
 tunnelled box's node keeps linking to its loopback.
@@ -299,8 +299,8 @@ join. A new sign key is a new workload identity too: where a secrets source pins
 sign-in), confirm the node's identity again after such a resume. With `keep_key: false`, the provisioner keeps no copy of the
 node's keys while the machine is paused (they're wiped off the box before its snapshot and deleted on the
 provisioner). The node keeps its name, team and sharing, but a join with a new key resets its enrolment, as any
-does: what was bound to the old key (sealed-secret pins, a confirmation of its key) starts again. Use it for boxes
-whose keys you don't want kept while they sleep.
+does: what was bound to the old key (pins for secrets encrypted to it, a confirmation of its key) starts again. Use
+it for boxes whose keys you don't want kept while they sleep.
 
 **Lifetimes.** A machine pauses itself when its lifetime ends; whoever asked for it hears an hour before. If that
 pause is refused (delivered secrets left in files on it), it's tried again each hour, and at its `max_lifetime` it's
@@ -364,7 +364,7 @@ node name): two that share one see each other's servers as unknown, and `cleanup
 delete the other's keys, firewalls, servers or snapshots.
 
 Everything the plugin keeps is in its state directory (`~/.local/state/fleetlayer/machines` unless `state_dir` says
-otherwise): the machines' records, their sealed node keys and the key that seals them, its SSH key for the boxes
+otherwise): the machines' records, their encrypted node keys and the key that encrypts them, its SSH key for the boxes
 (`ssh-key`), and the label its servers and snapshots carry (`fleet`, the provisioner node's name when it first ran,
 unless `fleet:` in `machines.yaml` names one). Its settings are `machines.yaml` and the provider's token file. To move
 it to another machine, or another node name:
@@ -378,7 +378,7 @@ it to another machine, or another node name:
 4. `fleetlayer-machines status` names the fleet's label: it's the old one, so the reconcile finds every server and
    snapshot it made. Then remove the old copy.
 
-The node's keys stay sealed to the provisioner's own key in the same directory, so paused machines resume as the same
+The node's keys stay encrypted to the provisioner's own key in the same directory, so paused machines resume as the same
 nodes with nothing to re-approve.
 
 ## Security

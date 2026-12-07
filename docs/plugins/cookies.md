@@ -44,7 +44,7 @@ You can still choose `source: file` on a Mac if you want it, and give those two 
 3. Once you approve, it starts its own Playwright MCP with the `storage` capability and calls `browser_cookie_list`
    for each domain. That opens one blank tab in a tab group named "fleetlayer cookies", which it closes, then it stops
    the process. Every cookie of the listed domains reaches the plugin's process on your machine, which keeps only the
-   named ones. Only those leave the machine, sealed to the target.
+   named ones. Only those leave the machine, encrypted end to end to the target.
 4. The delivery is an ordinary sync of `cookies/<set>`: approved once per target, then checked and audited each time.
 
 **Keep that ask in your own policy.** A fleet that turns approvals off (`ask: []`, or asks only for some things) drops
@@ -195,7 +195,7 @@ received in the node's secrets registry, as `cookie://<set>/<name>`, so the node
 the control plane ([scrubbing](../credentials.md#scrubbing-what-leaves-a-node)), and `fleetlayer secrets forget` (or a
 role's window ending) removes every file the plugin wrote.
 
-The control plane relays each bundle as ciphertext sealed to the target node's key and never stores it. A target that
+The control plane relays each bundle encrypted end to end to the target node's key and never stores it. A target that
 was offline gets the latest version when it's back, while the source is online.
 
 ## Monitoring

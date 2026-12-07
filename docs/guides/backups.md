@@ -46,7 +46,7 @@ with the default paths on the machine that runs each piece:
   database is SQLite in WAL mode: stop the control plane for a moment, or copy it with
   `sqlite3 control.db ".backup <file>"`, so the copy is consistent.
 - **Each node:** `~/.config/fleetlayer/node.yaml`, `node-token` and its keys (`node-key`, `node-pq-key` and
-  `node-sign-key`). The keys are the node's identity: secrets sealed to it can't be opened without them, and new keys
+  `node-sign-key`). The keys are the node's identity: secrets encrypted to it can't be opened without them, and new keys
   mean enrolling the node again.
 - **Sign-in:** `~/.local/state/fleetlayer/signin/` (passkeys, the token-signing key, sessions) and its token,
   `~/.config/fleetlayer/signin-token`. Without the folder everyone registers their passkeys again.
@@ -57,7 +57,7 @@ with the default paths on the machine that runs each piece:
   the index and the files are from the same moment ([Run your own sync server](sync-server.md#back-it-up)).
 - **The plane signer**, if you run one: its state directory (`~/.local/state/fleetlayer/plane-signer` as its own
   user), in a backup kept apart from the control plane's database, since together they hold both halves of the key
-  that seals phones' push handles. Its recovery key belongs in your password manager, not in a backup
+  that encrypts phones' push handles. Its recovery key belongs in your password manager, not in a backup
   ([Plane identity](../plane-identity.md)).
 - **Your policy files**, if they live outside a git repository.
 

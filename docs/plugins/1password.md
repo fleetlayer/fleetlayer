@@ -6,7 +6,7 @@ opens every item in its vaults, so every agent holding it can read all of them, 
 agent to narrow it is more work than anyone does.
 
 `fleetlayer-1password` holds the service-account token under a Unix user of its own, where agents can't read it. You
-grant items to roles, item by item. Each role's node gets exactly its items, sealed to its key, and again within
+grant items to roles, item by item. Each role's node gets exactly its items, encrypted end to end, and again within
 minutes whenever one changes in 1Password. Items you'd rather approve one run at a time are granted "ask each time"
 instead: an agent asks with a reason, and you approve the whole run once, with Face ID on your phone or Touch ID on
 your Mac ([below](#ask-each-time)). It ships with Fleetlayer as `fleetlayer-1password`; how it fits with the
@@ -40,7 +40,7 @@ plugins:
         token_files: [~/.config/fleetlayer/1password/token]
         roles:
           - role: everyday                 # a name for people and readings
-            nodes: [agents, mac-agents]    # the same role on two machines: each node gets its own sealed copy
+            nodes: [agents, mac-agents]    # the same role on two machines: each node gets its own encrypted copy
             read:
               - op://github/deploy-bot/token
               - op://cloudflare/dns-edit/credential
@@ -156,9 +156,9 @@ How it works:
   named by its set of references (the SHA-256 of the references, sorted, one per line), so a request covers exactly
   that set.
 - **The source checks the caller's node has an `ask` grant for every reference**, reads them with its service-account
-  token, and seals them to the caller's node key. They cross the control plane only as ciphertext, are opened by the
-  node on the caller's machine, and live only in that one run's environment. The command's output is redacted of them
-  like any delivered secret.
+  token, and encrypts them end to end to the caller's node key. They cross the control plane only as ciphertext, are
+  opened by the node on the caller's machine, and live only in that one run's environment. The command's output is
+  redacted of them like any delivered secret.
 - **Every request and every answer is in the audit log.** The source also keeps `reveals.log` in its state folder:
   when, which session, which references, the reason, the command and the outcome. Values never appear there.
 - **The command and the reason are the agent's stated purpose, not a lock.** You see them, they're in the audit log,
@@ -216,10 +216,10 @@ reference and a reason. Then:
    sessions) and that it's one of its `fill_hosts`, that the agent's node is granted the item as `fill` or `ask`, and
    that **the item is saved in 1Password for that site**: the same scheme and port, and the item's host or one under
    it (`login.example.com` for an item saved for `example.com`). An item with no website is never filled. It then
-   seals the value to the browser's node, with a one-time value the node sent, so an answer kept from an earlier
-   approval can't be used again.
+   encrypts the value end to end to the browser's node, with a one-time value the node sent, so an answer kept from an
+   earlier approval can't be used again.
 3. **The bridge types the value**, again in its isolated world, after checking that the focused field's frame still
-   has that origin. The value travels from the node to the bridge sealed with the connection's own key, so neither
+   has that origin. The value travels from the node to the bridge encrypted with the connection's own key, so neither
    Playwright nor the page holds it in the clear before it lands in the field. It goes in through the input's own value
    setter, with `input` and `change` events, so sign-in forms built with React and the like see it. The form is
    submitted when the agent asks (`submit: true`).
@@ -259,7 +259,7 @@ The control plane's policy must also let `-@mac` use `tool:1password@secrets`, a
 What it protects, and what it doesn't:
 
 - **The value never reaches the agent's context, its transcript or its machine.** It goes from the source to the
-  browser's node, sealed, and from there into one field of one page on a site the item is saved for.
+  browser's node, encrypted end to end, and from there into one field of one page on a site the item is saved for.
 - **A page can't trick the fill into another site.** The origin comes from the bridge's isolated world, 1Password
   checks it against the item's websites, and the bridge checks it again before typing.
 - **An agent that can read the page's code or traffic can read the password.** Playwright's `browser_evaluate` runs
@@ -347,7 +347,7 @@ the source's state folder, so they keep going up when the clock steps back or th
 ## Moving it
 
 The source keeps its state in `~/.local/state/fleetlayer/1password/` and its settings in `node.yaml`. To move it: stop
-its node, copy the token file (sealed, or through 1Password itself: it's a service-account token you can also make
-again), the node's config folder (its key) and that state folder, start it on the new machine, and remove the old
-node's token file. `fleetlayer move 1password <machine>` (or moving the whole node) carries the plugin's token files
+its node, copy the token file (encrypted end to end, or through 1Password itself: it's a service-account token you can
+also make again), the node's config folder (its key) and that state folder, start it on the new machine, and remove the
+old node's token file. `fleetlayer move 1password <machine>` (or moving the whole node) carries the plugin's token files
 and state folder with it.

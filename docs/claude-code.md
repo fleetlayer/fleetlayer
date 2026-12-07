@@ -100,9 +100,10 @@ together: Claude Code's permissions inside a session, Fleetlayer's policy betwee
 
 **Claude Code:** not its job. Credentials are whatever the session's environment holds.
 
-**Fleetlayer adds:** [secrets per role](credentials.md) from 1Password, delivered sealed and scrubbed from what leaves
-a machine; [network access per role](guides/egress.md); tools that live on one machine (a browser, your screenshots,
-a deploy command that needs your security key) shared with agents elsewhere, with the token staying where it is.
+**Fleetlayer adds:** [secrets per role](credentials.md) from 1Password, delivered encrypted end to end and scrubbed
+from what leaves a machine; [network access per role](guides/egress.md); tools that live on one machine (a browser,
+your screenshots, a deploy command that needs your security key) shared with agents elsewhere, with the token staying
+where it is.
 
 ## Self-hosted
 

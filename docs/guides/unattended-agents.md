@@ -260,8 +260,9 @@ after a restart knows them too.
 
 Claude Code's AskUserQuestion stops the session until someone answers, and while it waits it hears no messages or CI
 results. With the node's [questions plugin](../plugins/questions.md), an agent asks with `fleetlayer ask "Ship it
-today?"` instead and carries on with whatever doesn't depend on the answer. The question shows on your phone and the
-dashboard, and your answer comes back to the session as a message. To catch agents that reach for AskUserQuestion out
+today?"` instead and carries on with whatever doesn't depend on the answer. The question shows on your phone, the
+dashboard and, with the [terminal plugin](../plugins/claude-code-terminal.md), above the prompt in Claude Code, and
+your answer comes back to the session as a message. To catch agents that reach for AskUserQuestion out
 of habit, set `ask: true` in the Claude Code plugin's config: a hook refuses AskUserQuestion and hands the agent the
 `fleetlayer ask` command to run instead
 ([Claude Code's AskUserQuestion](../plugins/questions.md#claude-codes-askuserquestion)).

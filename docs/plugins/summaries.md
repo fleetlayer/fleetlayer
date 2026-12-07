@@ -20,11 +20,11 @@ summary goes to two places:
 
 ## Sealed summaries
 
-With `sealed_summaries: true` in the control plane's control.yaml, summaries reach the control plane only as
-[sealed envelopes](../envelopes.md). Each node seals what it publishes, signed with its own key, and the control plane
-keeps the envelope with `sentence: "Sealed"` and the rest empty, dropping any summary that arrives readable. A node
-opens them again when it reads them, so `fleetlayer summaries --session`, `fleetlayer fleet` and the `fleet` tool show
-the text as before.
+With `sealed_summaries: true` in the control plane's control.yaml, summaries reach the control plane only encrypted end
+to end, as [sealed envelopes](../envelopes.md). Each node encrypts what it publishes, signed with its own key, and the
+control plane keeps the envelope with `sentence: "Sealed"` and the rest empty, dropping any summary that arrives
+readable. A node opens them again when it reads them, so `fleetlayer summaries --session`, `fleetlayer fleet` and the
+`fleet` tool show the text as before.
 
 **Who can read them.** The node that wrote a summary, and the nodes whose keys it has anchored at the
 [sign-in service](signin.md): the nodes whose keys a person confirmed there, which a node checks for every node the
@@ -88,8 +88,9 @@ binding with the admin key (asking for your face or fingerprint) and sends it to
 the admins' machines seal each new summary to the phone too, and the phone shows its sentence. The phone believes a
 summary only when it's sealed to it, it's for the node and session it's shown under, and that node's signing key
 signed it, the key the fleet lists for the node and that the phone pinned the first time it opened one from it (a
-changed key isn't believed). Summaries it can't open show no line. The Android app has it, and the iPhone app from
-iOS 26 (its key in the phone's own Keychain, never synced); the Mac app comes later.
+changed key isn't believed). Summaries it can't open show no line. The iPhone app has it from iOS 26 (its key in the
+phone's own Keychain, never synced), and so does the Android app (built, not yet on Google Play); the Mac app comes
+later.
 
 **A person's own devices.** A machine a person owns (as an admin confirmed it at the sign-in service) also seals each
 summary to the devices that person recorded at the sign-in service herself: each device's key signed by its approver

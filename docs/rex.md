@@ -56,8 +56,8 @@ and every session manager you use:
 - **Agents that read untrusted input.** An agent that reads strangers' email or issues runs as its own user, and
   everything it sends is marked as outside data for the agents that receive it ([An agent that reads strangers'
   text](guides/untrusted-input.md)).
-- **Sealed secrets.** Tokens and keys are encrypted to each machine's own key; the control plane relays them without
-  being able to read them ([Secrets stay on your machines](concepts.md#secrets-stay-on-your-machines)).
+- **Secrets encrypted end to end.** Tokens and keys are encrypted to each machine's own key; the control plane relays
+  them without being able to read them ([Secrets stay on your machines](concepts.md#secrets-stay-on-your-machines)).
 - **Claude accounts.** Several Claude subscriptions shared across the fleet, with long-lived tokens on each machine
   ([AI accounts](guides/ai-accounts.md)).
 - **Shared tools.** One machine's MCP servers, such as the browser on your laptop, used by agents on other machines

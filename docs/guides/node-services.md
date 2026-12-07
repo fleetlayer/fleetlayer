@@ -213,7 +213,10 @@ reasons when something is wrong:
 - a role window didn't close cleanly;
 - a remote MCP server this node shares fails its check;
 - a shared command's program is missing;
-- the gateway's `/healthz` isn't answering, when node.yaml names the gateway.
+- the gateway's `/healthz` isn't answering, when node.yaml names the gateway;
+- it refused something a control plane marked `untrusted` asked of it, in the past day
+  ([what an untrusted control plane can't make a node do](../access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do));
+- rarer ones: an update refused for its signature, the audit log's receipts failing, too many files open.
 
 `fleetlayer status` shows which. When the node dies, the reports stop,
 and the monitor's own timeout raises the alert. The URL takes the form Gatus external endpoints use; the
@@ -298,6 +301,10 @@ pkill -f 'bin/[f]leetlayer-node'
   `fleetlayer-node install` again.
 - **"the control plane knows this node as …"**: `name:` in node.yaml doesn't match the name you enrolled. Set it to
   the name in the message.
+- **"invalid peer certificate: UnknownIssuer"**: the control plane's certificate comes from a private certificate
+  authority the machine doesn't trust yet. Add the CA to the machine's store, or set `SSL_CERT_FILE` or `SSL_CERT_DIR`
+  in the node's service, then restart the node ([A control plane, for several
+  machines](../getting-started.md#a-control-plane-for-several-machines)).
 - **A command from a new release isn't found**: see "New binaries in a release" above.
 - **"another node is already running on <socket> (pid N)"** (after the node has waited 10 seconds): a
   node already serves that socket, usually the real one while you start a second by hand. Stop it first, or give the
