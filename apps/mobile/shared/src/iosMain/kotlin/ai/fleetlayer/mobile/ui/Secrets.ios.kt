@@ -11,6 +11,7 @@ import platform.Foundation.dateWithTimeIntervalSinceNow
 import platform.UIKit.UIApplication
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIApplicationWillResignActiveNotification
+import platform.UIKit.UIApplicationDidEnterBackgroundNotification
 import platform.UIKit.UIColor
 import platform.UIKit.UIView
 import platform.UIKit.UIViewAutoresizingFlexibleHeight
@@ -44,7 +45,7 @@ internal actual fun HideFromScreenshots() {
     DisposableEffect(Unit) {
         val center = NSNotificationCenter.defaultCenter
         var cover: UIView? = null
-        val leaving = center.addObserverForName(UIApplicationWillResignActiveNotification, null, NSOperationQueue.mainQueue) { _ ->
+        fun hide() {
             @Suppress("DEPRECATION")
             val window = UIApplication.sharedApplication.keyWindow
             if (window != null && cover == null) {
@@ -55,14 +56,37 @@ internal actual fun HideFromScreenshots() {
                 }
             }
         }
+        // The app's own Face ID prompt makes it inactive too: covering the window then blacked the whole screen out
+        // behind the prompt (sc-10610). It's covered as it goes to the background whatever is asked.
+        val leaving = center.addObserverForName(UIApplicationWillResignActiveNotification, null, NSOperationQueue.mainQueue) { _ ->
+            if (!OwnPrompt.showing) hide()
+        }
+        val gone = center.addObserverForName(UIApplicationDidEnterBackgroundNotification, null, NSOperationQueue.mainQueue) { _ -> hide() }
         val back = center.addObserverForName(UIApplicationDidBecomeActiveNotification, null, NSOperationQueue.mainQueue) { _ ->
             cover?.removeFromSuperview()
             cover = null
         }
         onDispose {
             center.removeObserver(leaving)
+            center.removeObserver(gone)
             center.removeObserver(back)
             cover?.removeFromSuperview()
+        }
+    }
+}
+
+/** Whether the app's own Face ID or Touch ID prompt is up (a signature in the Secure Enclave), which makes it inactive. */
+internal object OwnPrompt {
+    private val count = kotlin.concurrent.AtomicInt(0)
+
+    val showing: Boolean get() = count.value > 0
+
+    suspend fun <T> during(block: suspend () -> T): T {
+        count.incrementAndGet()
+        try {
+            return block()
+        } finally {
+            count.decrementAndGet()
         }
     }
 }

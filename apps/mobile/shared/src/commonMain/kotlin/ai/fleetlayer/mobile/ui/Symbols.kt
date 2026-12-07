@@ -317,6 +317,14 @@ object Symbols {
         }
     }
 
+    val infoCircle = symbol("info.circle") {
+        stroke(1.7f) {
+            circle(12f, 12f, 9.2f)
+        }
+        stroke(2f) { moveTo(12f, 11f); lineTo(12f, 16.4f) }
+        fill { circle(12f, 7.7f, 1.15f) }
+    }
+
     val exclamationTriangle = symbol("exclamationmark.triangle") {
         stroke(1.7f) {
             moveTo(10.4f, 4.3f)

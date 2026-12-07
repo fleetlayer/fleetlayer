@@ -101,6 +101,8 @@ class DemoSecretSender : SecretSender {
         if (!SecretPuts.nameOk(name)) throw SecretPutProblem("A name of letters, digits, -, _ and . (up to 64).")
         if (env != null && !SecretPuts.envOk(env)) throw SecretPutProblem("A variable in capitals ending in _KEY, _TOKEN, _SECRET or the like.")
         delay(400)
+        // A name that asks for it gets the refusal a machine whose keys don't check gives: the sheet's error, on screen.
+        if (name.startsWith("refused")) throw SecretPutProblem("$node's keys at the sign-in service aren't signed by its key.")
         return SecretPutAnswer(told = session != null)
     }
 }

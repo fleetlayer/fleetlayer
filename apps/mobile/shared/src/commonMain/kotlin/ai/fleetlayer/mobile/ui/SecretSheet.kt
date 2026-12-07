@@ -5,6 +5,8 @@ import ai.fleetlayer.mobile.app.SignerProblem
 import ai.fleetlayer.mobile.core.SecretPutProblem
 import ai.fleetlayer.mobile.core.SecretPuts
 import ai.fleetlayer.mobile.core.Session
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -13,7 +15,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
@@ -35,7 +36,7 @@ fun SecretSheet(session: Session, sender: SecretSender, dismiss: () -> Unit) {
     var sent by remember { mutableStateOf<String?>(null) }
     val nameOk = SecretPuts.nameOk(name)
     val envOk = env.isEmpty() || SecretPuts.envOk(env)
-    val tab = session.tab ?: session.title ?: "The session"
+    val tab = session.tab ?: session.title
     Sheet(
         "Send a secret",
         fraction = 0.92f,
@@ -51,17 +52,17 @@ fun SecretSheet(session: Session, sender: SecretSender, dismiss: () -> Unit) {
                     try {
                         val answer = sender.put(session.node, name, value, env.ifEmpty { null }, session.sessionId)
                         value = ""
-                        sent = if (answer.told) "Sent to ${session.node}. $tab was told." else "Sent to ${session.node}."
+                        sent = sentWords(session.node, tab, answer.told)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: SignerProblem.Cancelled) {
                         // The person closed the prompt: nothing to say.
                     } catch (_: SignerProblem.Missing) {
-                        problem = "This phone's approver key is gone. Set approvals up again in Settings."
+                        problem = notSent("this phone's approver key is gone. Set approvals up again in Settings.")
                     } catch (e: SignerProblem.Refused) {
-                        problem = e.why
+                        problem = notSent(e.why)
                     } catch (e: SecretPutProblem) {
-                        problem = e.message
+                        problem = notSent(e.message)
                     } finally {
                         busy = false
                     }
@@ -69,31 +70,56 @@ fun SecretSheet(session: Session, sender: SecretSender, dismiss: () -> Unit) {
             }
         },
     ) {
-        FormScroll(Modifier.graphicsLayer { alpha = if (busy) 0.6f else 1f }) {
-            (sent ?: problem)?.let { said ->
-                Txt(
-                    said,
-                    Type.footnote,
-                    if (problem != null) colours.red else colours.secondary,
-                    Modifier.padding(start = Measure.cardSide + Measure.rowSide, end = Measure.cardSide + Measure.rowSide, top = 4.dp),
-                )
+        // The form stays in view while it's sent, in full colour (sc-10610: no blank or dimmed frame), and gives way
+        // to the outcome once the machine has it.
+        Crossfade(sent, animationSpec = tween(220)) { done ->
+            if (done != null) {
+                FormScroll { Outcome(NoticeKind.SUCCESS, done) }
+                return@Crossfade
             }
-            if (sent == null) {
+            FormScroll {
+                val notice = when {
+                    busy -> NoticeKind.INFO to "Sending to ${session.node}…"
+                    problem != null -> NoticeKind.ERROR to problem!!
+                    else -> null
+                }
+                notice?.let { (kind, words) ->
+                    Notice(kind, words, Modifier.padding(horizontal = Measure.cardSide).padding(top = 4.dp, bottom = 8.dp), busy = busy)
+                }
                 FormSection(
                     header = "To ${session.node}",
                     footer = if (name.isNotEmpty() && !nameOk) "Letters, digits, -, _ and ., up to 64." else null,
                     gap = 8.dp,
                 ) {
-                    row { FieldRow(it, "Name", name, { typed -> name = typed.trim() }) }
-                    row { FieldRow(it, "Secret", value, { typed -> value = typed }, kind = FieldKind.SECRET) }
+                    row { FieldRow(it, "Name", name, { typed -> if (!busy) name = typed.trim() }) }
+                    row { FieldRow(it, "Secret", value, { typed -> if (!busy) value = typed }, kind = FieldKind.SECRET) }
                 }
                 FormSection(
                     header = "Variable",
                     footer = if (!envOk) "Capitals, ending in ${SecretPuts.ENV_ENDINGS.joinToString(", ")}." else null,
                 ) {
-                    row { FieldRow(it, "GITHUB_TOKEN", env, { typed -> env = typed.trim().uppercase() }) }
+                    row { FieldRow(it, "GITHUB_TOKEN", env, { typed -> if (!busy) env = typed.trim().uppercase() }) }
                 }
             }
         }
     }
 }
+
+/** What the sheet says once the machine has it: where it went, and the session told. */
+internal fun sentWords(node: String, tab: String?, told: Boolean): String = when {
+    told && tab != null -> "Sent to $node, and $tab was told."
+    told -> "Sent to $node, and the session was told."
+    else -> "Sent to $node."
+}
+
+/** A refusal as the sheet says it: that it wasn't sent, then the check that failed and what to do. */
+internal fun notSent(why: String?): String {
+    val reason = why?.trim()?.trimEnd('.')?.takeIf { it.isNotEmpty() } ?: return "Not sent. Try again."
+    // "The sign-in service…" reads on as "the sign-in service…"; a name ("Face ID", a machine's) stays as it is.
+    val first = reason.substringBefore(' ')
+    val lower = first.length > 1 && first[0].isUpperCase() && first.drop(1).all { !it.isUpperCase() } && first !in KEEP_CASE
+    return "Not sent: ${if (lower) reason.replaceFirstChar { it.lowercaseChar() } else reason}."
+}
+
+private val KEEP_CASE = setOf("Face", "Touch", "Fleetlayer")
+

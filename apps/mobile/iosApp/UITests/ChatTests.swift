@@ -413,6 +413,7 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "value == 'GITHUB_TOKEN'")).firstMatch.exists, "the variable in capitals")
         shot("15-typed")
         send.tap()
+        shot("15-sending")
         XCTAssertTrue(element(app, containing: "Sent to server").waitForExistence(timeout: 10), "it says it went, and to where")
         shot("15-sent")
         app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Done'")).firstMatch.tap()
@@ -501,5 +502,25 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(element(app, containing: "message-").waitForExistence(timeout: 10), "the message as a file")
         XCTAssertTrue(element(app, containing: "Over the").waitForNonExistence(timeout: 5), "the box empty again")
         shot("19-file")
+    }
+
+    /// 20. A machine that refuses it: the sheet says it wasn't sent and why, as an error, and keeps the form to try
+    /// again (sc-10610). The made-up fleet refuses a name starting "refused".
+    func test20ARefusedSecretSaysWhy() {
+        let app = launch()
+        let more = app.descendants(matching: .any)["More"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5), "the session's menu")
+        more.tap()
+        element(app, containing: "Send a secret").tap()
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Name'")).firstMatch.tap()
+        let tip = app.buttons["Continue"]
+        if tip.waitForExistence(timeout: 2) { tip.tap() }
+        app.typeText("refused-token")
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Secret'")).firstMatch.tap()
+        app.typeText("made_up")
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Send'")).firstMatch.tap()
+        XCTAssertTrue(element(app, containing: "Not sent: server's keys at the sign-in service aren't signed by its key.").waitForExistence(timeout: 10), "the refusal")
+        shot("20-refused")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Send'")).firstMatch.isEnabled, "the form, to try again")
     }
 }

@@ -51,6 +51,10 @@ Most releases need only the installer or a node's own update. These need more, o
 ## Unreleased
 
 - **The AI auth hub's sign-in step has a copy button for the account's address** (Nathan, 7 Dec), for pasting into Claude's sign-in page, and no full stop after it.
+- **The phone's Send a secret shows how it went.** The screen no longer goes black while Face ID approves the
+  secret: the form stays with a "Sending to …" notice, then gives way to a success mark naming the machine and the
+  session told, and a refusal names the check that failed, in red, with the form kept to send again. The notices
+  use the web pages' four kinds and colours (success, info, warning, error). (sc-10610)
 - **The phone no longer calls a machine offline while the control plane restarts.** A deploy of the control plane
   answers every request with 503 for a few seconds, and the phone read any 503 as "its machine is offline", beside the
   machine's green dot. Only the control plane's own "node … is offline" (-32010) means that now; any other 503 is no

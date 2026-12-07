@@ -132,7 +132,10 @@ class SecureEnclaveKeys : ApproverHardware {
         HeldKey(name, public, inHardware = inEnclave, presenceEveryUse = refusesUnasked)
     }
 
-    override suspend fun sign(key: HeldKey, bytes: ByteArray, prompt: String?): HardwareSigned = withContext(Dispatchers.Default) {
+    override suspend fun sign(key: HeldKey, bytes: ByteArray, prompt: String?): HardwareSigned =
+        if (prompt != null) ai.fleetlayer.mobile.ui.OwnPrompt.during { signNow(key, bytes, prompt) } else signNow(key, bytes, null)
+
+    private suspend fun signNow(key: HeldKey, bytes: ByteArray, prompt: String?): HardwareSigned = withContext(Dispatchers.Default) {
         Cf.scoped { cf ->
             // A context of its own for this signature: an unlock a moment ago never counts (no reuse), and with
             // `prompt` the Secure Enclave asks for the face or finger it was made with before it signs.
