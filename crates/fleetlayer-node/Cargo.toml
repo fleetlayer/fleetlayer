@@ -32,6 +32,12 @@ clap.workspace = true
 async-trait = "0.1.92"
 yaml_serde = "0.10.7"
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+# The link's TLS roots (`tls.rs`): the built-in public ones and the machine's own store (SSL_CERT_FILE, SSL_CERT_DIR or
+# the system's). rustls and webpki-roots were already in the tree through tokio-tungstenite; rustls-native-certs
+# through reqwest's platform verifier. Apache-2.0/MIT/ISC, and webpki-roots CDLA-Permissive-2.0.
+rustls = "0.23"
+rustls-native-certs = "0.8"
+webpki-roots = "1"
 futures = "0.3.34"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "form"] }
 zeroize = "1"
@@ -56,7 +62,9 @@ ring = "0.17"
 # Cross-checking age's ML-KEM-768 against aws-lc-rs's (tests/pq_crypto.rs). Both MIT/Apache-2.0 (aws-lc-rs: ISC/Apache).
 ml-kem = { version = "=0.3.4", features = ["getrandom"] }
 aws-lc-rs = "1.19"
-rustls = "0.23"
+# A private CA and a wss:// server behind it, for the link's TLS roots test (`tls.rs`). MIT OR Apache-2.0.
+rcgen = "0.14"
+tokio-rustls = "0.26"
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3.27.0"
 axum = "0.8.9"

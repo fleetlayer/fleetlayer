@@ -70,6 +70,15 @@ control:
   token_file: ~/.config/fleetlayer/node-token
 ```
 
+For `wss://`, the node trusts the usual public certificate authorities, plus whatever the machine trusts. If your
+control plane's certificate comes from a private certificate authority (your company's, or a home lab's), add that
+CA to the machine's store (`/usr/local/share/ca-certificates/` and `update-ca-certificates` on Debian, the keychain on
+macOS), or point `SSL_CERT_FILE` at a PEM file of the certificates to trust, or `SSL_CERT_DIR` at a folder of them.
+Either variable replaces the system store, as it does in OpenSSL, and the public ones stay trusted. Set it in the
+environment the node runs in (its service unit), then restart the node: the node reads its roots once, at start. A
+CA the machine trusts can see the link, so a company proxy that inspects TLS reads its token and metadata (messages
+and secrets stay sealed), as it can read any other HTTPS the machine sends.
+
 Then `fleetlayer fleet` shows every machine and session, and `fleetlayer msg send --to planning@server "…"` reaches a
 session on another machine.
 

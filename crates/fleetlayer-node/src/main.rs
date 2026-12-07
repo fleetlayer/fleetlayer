@@ -78,6 +78,7 @@ mod sync;
 mod terminals;
 #[cfg(test)]
 mod test_watchdog;
+mod tls;
 mod tools;
 mod transcript_readers;
 mod transcripts;
