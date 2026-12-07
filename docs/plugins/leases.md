@@ -491,6 +491,18 @@ pools:
   up has refused for a minute and the oldest request has waited a minute. The minute keeps a machine flickering
   between strained and fine from waking a box. If any member that's up is full of holders, the wait stays
   `overflow_after`, and tiers still go one at a time.
+- A member whose machine nothing starts on `lease.queue` (an always-on server that a memory gate or a person marks
+  down, and only they mark up) takes `wakeable: false` on its kind. While it's down, the pool wakes past it: the next
+  tier's member that's down gets its `lease.queue` as though this one were up and full, and it gets no pool
+  `lease.queue` itself. Without it, a pool whose own machine was held down for hours never woke the paused box above
+  it, since only the lowest member that's down is woken.
+
+  ```yaml
+  kinds:
+    build-server:
+      slots: 1
+      wakeable: false   # only the memory gate that marks it down marks it up
+  ```
 - `--exclude <member>` (repeat for more) leaves members out of one request: `scripts/on-dev` does it for a member
   its `.dev-host` has no line for, and asks the pool again. A name that isn't a member is ignored, so one list serves
   a pool and its light twin. Leaving out every member is refused. A member left out never holds the request up:

@@ -160,6 +160,8 @@ tripped comes again every 15 minutes (`reminder: true`). A tripped one is marked
 nobody subscribed to its kind it goes to the fleet's trouble fallback, with its all-clear after it: whoever starts
 the box should still subscribe to the kind (`fleetlayer subscribe capacity --subject <kind>`). Adding a kind for a box that has no server yet, give it
 `start_down: "<reason>"` in leases.yaml, so it starts down instead of taking a build it can't run.
+A pool member that nothing you run starts again (an always-on server a gate takes out when it runs short) takes
+`wakeable: false`, so while it's down the pool wakes the next box above it instead of waiting for it.
 
 Of agents, only your own node may release your lease (people can, as above). If the authority can't be found automatically (several nodes share one),
 name it with `--at <node>` or `$FLEETLAYER_LEASES`.

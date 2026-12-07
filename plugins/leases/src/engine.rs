@@ -619,17 +619,20 @@ impl Engine {
 
     /// When a pool's member that's down gets its `lease.queue`: how long the pool's requests must have waited, and
     /// whether it may be woken at all now. Only the lowest-tier member that's down (a higher one once every lower
-    /// one is up), and only while every member that's up is unusable. Members full of holders free a slot soon, so the
+    /// one is up), and only while every member that's up is unusable. A member with `wakeable: false` is passed over:
+    /// waking can't bring it back (sc-10880: a memory gate held docspring-dev down for hours, and the paused box a
+    /// tier above it was never woken). Members full of holders free a slot soon, so the
     /// wait is `overflow_after`; when every member that's up has refused for room for ROOM_HOLD, nothing will free,
     /// so the wait is ROOM_HOLD. None: the kind isn't a down pool member.
     pub fn wake_rule(&self, settings: &Settings, kind: &str, now: Timestamp) -> Option<(SignedDuration, bool)> {
-        if !self.state.down.contains_key(kind) {
+        let wakeable = |k: &str| settings.kinds.get(k).is_none_or(|k| k.wakeable);
+        if !self.state.down.contains_key(kind) || !wakeable(kind) {
             return None;
         }
         let p = settings.pools.values().find(|p| p.members.iter().any(|m| m.kind == kind))?;
         let tier = settings.tier_in(&p.name, kind).unwrap_or(0);
         let down = |k: &str| self.state.down.contains_key(k);
-        let lower_down = p.members.iter().any(|m| m.tier < tier && down(&m.kind));
+        let lower_down = p.members.iter().any(|m| m.tier < tier && down(&m.kind) && wakeable(&m.kind));
         let up_full = p.members.iter().filter(|m| !down(&m.kind)).all(|m| !self.free(settings, &m.kind));
         let short = self.room_short_since.get(&p.name).is_some_and(|t| now.duration_since(*t) >= ROOM_HOLD);
         let after = if short { ROOM_HOLD.min(p.overflow_after) } else { p.overflow_after };
