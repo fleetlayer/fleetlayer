@@ -200,9 +200,9 @@ ID you give it (`--root`): do that from the command line.
   A device still pinned at an older version could be shown a fork the stolen key signed from there, by a control plane
   that's against you; run `show` on your devices after a recovery.
 - **Version 1 needs the setup code,** made with the control plane's admin token, used once, and gone once a root
-  exists. A plane made for someone else can instead have a standing code from the start (`setup_code_hash_file` in
-  control.yaml: a [hosted cell](cells.md)'s, shown once to whoever made it), which has no expiry but is gone the same
-  way once the root exists. On an honest plane, a root someone else made first fails your `init`, and `init` never makes a root for a
+  exists. A plane made for someone else can instead have a standing code (`setup_code_hash_file` in control.yaml,
+  shown once to whoever made it), which lasts until the expiry written after its hash, or with none written until the
+  root exists, and is gone once the root exists. A [hosted cell](cells.md)'s provisioner gives each code 15 minutes. On an honest plane, a root someone else made first fails your `init`, and `init` never makes a root for a
   plane whose root your device has pinned, even if the plane now says it has none.
 - **One kit for both recovery keys.** On a plane its owner's app set up, the plane's signer holds a recovery key
   derived from the root's kit (HKDF of the kit's seed, [Plane identity](plane-identity.md#a-plane-set-up-by-its-owners-app)).

@@ -21,7 +21,8 @@
 //! join_at_start:                         # optional: nodes added at start, if they don't exist yet, each with a
 //!   - { node: plane, token_hash_file: /secrets/plane-join }   # one-time join token (the file: its SHA-256, hex)
 //! setup_code_hash_file: /secrets/setup   # optional: a setup code that works until the root is made (the file: its
-//!                                        # SHA-256, hex), handed to the plane's owner by whoever made the plane
+//!                                        # SHA-256, hex, then optionally when it expires, unix seconds), handed to
+//!                                        # the plane's owner by whoever made the plane
 //! dashboard: https://fleet.example.com   # optional: the dashboard's address, which shared browsers refuse
 //! dashboard_file: /secrets/dashboard-url # optional, in place of dashboard: a file holding it, read at start
 //! view_token_at_start: { name: dashboard, token_hash_file: /secrets/view-token }   # optional: a view token added
@@ -207,7 +208,7 @@ pub struct Settings {
     /// new control plane (a hosted cell's signer) can join with no command run here.
     pub join_at_start: Vec<(String, PathBuf)>,
     /// `setup_code_hash_file`: a setup code made with the plane (a hosted cell's, by its provisioner), which works
-    /// until the root is made, beside the 30-minute ones the admin token asks for (`crate::plane_root`).
+    /// until the root is made or the expiry written after its hash, beside the 30-minute ones the admin token asks for (`crate::plane_root`).
     pub setup_code_hash_file: Option<PathBuf>,
     /// `dashboard_file`: a file holding the dashboard's address, read at start in place of `dashboard` (a hosted
     /// cell's, which its provisioner writes; the settings file is the same for every cell).

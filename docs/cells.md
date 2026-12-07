@@ -44,9 +44,11 @@ control plane never does. The two meet without anyone enrolling a node by hand:
   what a plane someone else runs could abuse ([What an untrusted control plane can't make a node
   do](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)).
 
-The signer starts with no keys. `create` (or the provisioner) makes the plane's **setup code** and shows it once:
-only its hash is kept, in a Secret of its own (`cell-setup`), which the provisioner replaces when asked for a new
-code. The cell's owner gives it to the phone app at their first sign-in (or to `fleetlayer plane root init`),
+The signer starts with no keys. The plane's **setup code** is shown once, and only its hash is kept, in a Secret of its
+own (`cell-setup`). `create` makes one with the cell, which works until the plane is set up. The provisioner makes
+none with the cell: the account service asks for one when the owner is ready, and it works for 15 minutes, its expiry
+written beside the hash, which the control plane checks. The cell's owner gives it to the phone or Mac app at their
+first sign-in (or to `fleetlayer plane root init`),
 and the app derives the plane's recovery key from the root's recovery kit and sends only its public half with the code
 (`POST /v1/plane/init`, [Plane identity](plane-identity.md#a-plane-set-up-by-its-owners-app)). The signer makes the
 plane's keys around it, and the app makes the root with the same code. So nobody hosting the cell ever holds the
@@ -364,9 +366,9 @@ for trying it out.
 
 | Request | Answer |
 | --- | --- |
-| `POST /v1/cells` with `{"name", "region", "plane"}` | 202 and the cell's state, plus `setup_code` in the answer that made the cell's Secrets: only its hash is kept, so keep it for the cell's owner. Asking again for the same name and plane gives the same answer without the code, and finishes a cell an earlier request started; another plane gives 409, another region 422. |
+| `POST /v1/cells` with `{"name", "region", "plane"}` | 202 and the cell's state. No setup code is made yet: ask for one (`setup-code`, below) when the owner is about to set the plane up. Asking again for the same name and plane gives the same answer, and finishes a cell an earlier request started; another plane gives 409, another region 422. |
 | `GET /v1/cells/<name>` | 200 with `name`, `state` (`creating`, `ready`, `suspended` or `failed`), `phase`, `message` (the manager's words on what went wrong, or null), `healthy`, `address` (the cell's Service, once ready), `hooks_address` (where the ingress sends the cell's webhooks, once ready), `dashboard_address` (its dashboard, once ready, when its release runs one), `hooks_url` and `dashboard_url` (the public addresses from `public` in the settings, with the same conditions; null when unset), `release`, `updated_at`, `plane_id` (once the owner's app set the plane up), `waiting_for` (`"owner"` while the plane's signer waits for it, else null), `plane_root` (the owner made the root), `suspended_reasons` (every reason it's suspended for; `operator` when the cluster's operator suspended it with `fleetlayer-cells suspend`), `suspended_at` (when the earliest of the account service's suspensions began, or null) and `purge_at` (when a deleted cell's data goes, or null), or 404. The plane's fields come from the manager's health checks, so they trail by up to one interval. |
-| `POST /v1/cells/<name>/setup-code` | 200 `{"setup_code"}`: a new setup code, replacing the one before (lost, or the first answer never arrived). The cell's control plane reads the new hash from its mounted Secret, which Kubernetes updates within about a minute: until then the old code still works and the new one doesn't. 409 once the plane is set up (its keys, or its root): its root takes only the code that made its keys. |
+| `POST /v1/cells/<name>/setup-code` | 200 `{"setup_code", "expires_at"}`: a setup code that works for 15 minutes (`expires_at`, RFC 3339), replacing any before it. The cell's control plane reads it from its mounted Secret, which Kubernetes updates within about a minute: until then the old code still works and the new one doesn't, so the owner has about 14 minutes. 409 once the plane is set up (its keys, or its root): its root takes only the code that made its keys. |
 | `POST /v1/cells/<name>/suspend` with `{"reason"}` | 200 with the cell's state. No pod runs (the control plane, its signer and its dashboard stop), and the volume, the replica and the signer's keys stay. `reason` is `unpaid`, `owner`, `support` or `deleted`: each is a suspension of its own. `state` turns `suspended` once the manager has acted, within one health interval. Asking again changes nothing and answers the same. Past `max_suspensions_per_hour` (5) in any hour it answers 429, logs the refusal and fails its heartbeat (`heartbeat.provisioner_url`) at once and for the next hour, since a burst means the account service's key is in the wrong hands. |
 | `POST /v1/cells/<name>/resume` with `{"reason"}` | 200 with the cell's state. It lifts that reason's suspension only: the cell starts again, on the same volume and generation, when no reason is left (`ready` once healthy). Lifting a reason the cell doesn't have changes nothing. |
 | `DELETE /v1/cells/<name>` | 403 for now. Deleting a cell will need its owner's device-signed statement. |
