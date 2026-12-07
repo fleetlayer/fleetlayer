@@ -21,7 +21,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50 # the job took 28 to 34 minutes on 7 Dec 2026 and 833323e7 was cut off at 30; speed it up before raising this again
+    timeout-minutes: 30 # about 16 minutes since fleetlayer-sync's tests moved to sync-tests (7 Dec 2026); speed it up before raising this
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
