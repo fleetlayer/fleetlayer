@@ -117,9 +117,26 @@ pub async fn serve(node: &Arc<Node>, req: SessionActServe) -> Result<Value, RpcE
             done.note = v["detail"].as_str().map(str::to_string);
             done
         }
+        // A say with an ID is written down before anything of it is typed, and how it ended once it has (sc-10593):
+        // the plane asks about one whose answer it never heard (`link/say_outcome`). A say whose task is dropped
+        // mid-way stays begun, which answers `unknown`.
+        action @ SessionAction::Say { id: Some(_), .. } => {
+            let SessionAction::Say { id: Some(id), .. } = &action else { unreachable!("matched above") };
+            let id = id.clone();
+            let _running = node.says.seen.begin(&id);
+            let r = here(node, &req.session, action, &req.caller).await;
+            node.says.seen.end(&id, &r);
+            r?
+        }
         action => here(node, &req.session, action, &req.caller).await?,
     };
     serde_json::to_value(done).map_err(|e| RpcError::internal(e.to_string()))
+}
+
+/// Control plane → node: what became of says it sent and heard no answer for (`link/say_outcome`).
+pub fn say_outcomes(node: &Node, ask: l::SayOutcomeAsk) -> Result<Value, RpcError> {
+    let says = node.says.seen.outcomes(&ask.says);
+    serde_json::to_value(l::SayOutcomes { says }).map_err(|e| RpcError::internal(e.to_string()))
 }
 
 pub(crate) async fn here(
@@ -5164,6 +5181,41 @@ pub(crate) mod live_tests {
         assert!(path.starts_with(node.home.join(".local/state/fleetlayer/inbox/s1")) && path.is_file(), "{path:?}");
         let turn = node.registry.get("s1").await.unwrap().meta.turn.unwrap();
         assert_eq!((turn.cause, turn.detail.as_deref()), (ext::TurnCause::Person, Some("typed")));
+    }
+
+    /// The plane's say with an ID is kept with how it ended, so the plane can ask about one whose answer it never
+    /// heard (sc-10593): typed, refused, or never here.
+    #[tokio::test]
+    async fn a_say_from_the_plane_is_kept_with_its_outcome_for_the_plane_to_ask() {
+        crate::test_watchdog::watch();
+        let (node, _fake) = pi_setup().await;
+        let say = |id: &str| SessionAction::Say {
+            text: "hi".into(),
+            id: Some(id.into()),
+            images: vec![],
+            files: vec![],
+            speaker: None,
+        };
+        let serve_say = |id: &str| SessionActServe { session: "s1".into(), action: say(id), caller: "person:p".into() };
+        serve(&node, serve_say("p/m-typed")).await.unwrap();
+        let blocked = SessionMeta { status: Some(Status::Blocked), ..Default::default() };
+        let u = SessionInfoUpdate {
+            session_update: SessionInfoTag::SessionInfoUpdate,
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(meta_key::SESSION, &blocked)),
+        };
+        node.registry.update("pi", "s1", &u).await;
+        assert_eq!(serve(&node, serve_say("p/m-refused")).await.unwrap_err().code, code::BUSY);
+        let later = (jiff::Timestamp::now() + jiff::SignedDuration::from_mins(10)).as_millisecond();
+        let asked =
+            ["p/m-typed", "p/m-refused", "p/m-never"].map(|id| l::SayAsked { id: id.into(), sent_at: later }).to_vec();
+        let told: l::SayOutcomes =
+            serde_json::from_value(say_outcomes(&node, l::SayOutcomeAsk { says: asked }).unwrap()).unwrap();
+        let states: Vec<&str> = told.says.iter().map(|o| o.state.as_str()).collect();
+        assert_eq!(states, ["done", "done", "none"]);
+        assert_eq!(told.says[0].acted.as_ref().map(|a| a.done.as_str()), Some("steered"));
+        assert_eq!(told.says[1].error.as_ref().map(|e| e.code), Some(code::BUSY));
     }
 
     #[tokio::test]

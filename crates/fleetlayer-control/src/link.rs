@@ -461,6 +461,8 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
     crate::plane::linked(&tenant, &name);
     // Its sessions paused for usage, which replace the set it kept while away.
     crate::pausing::send_set(&app, &tenant, &name).await;
+    // Says to it whose answer never came (a link that closed mid-say): it may know what became of them (sc-10593).
+    tokio::spawn(crate::say_outcomes::on_link(app.clone(), tenant.clone(), name.clone()));
 
     let pinger = tokio::spawn(watch_node(
         app.clone(),

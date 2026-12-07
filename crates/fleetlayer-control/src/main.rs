@@ -67,6 +67,7 @@ mod revocation;
 mod rolling;
 mod room;
 mod route;
+mod say_outcomes;
 mod secret_asks;
 mod secret_put;
 mod security;

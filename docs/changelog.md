@@ -61,6 +61,12 @@ Most releases need only the installer or a node's own update. These need more, o
   secret: the form stays with a "Sending to …" notice, then gives way to a success mark naming the machine and the
   session told, and a refusal names the check that failed, in red, with the form kept to send again. The notices
   use the web pages' four kinds and colours (success, info, warning, error). (sc-10610)
+- **A message cut off by a dropped connection is settled, not left "may or may not have been sent"** (sc-10593). When
+  a machine's link to the control plane closed while one of your messages was on its way, the control plane couldn't
+  tell whether it had been typed, and the phone said so for good, even for a message the machine never got. Machines
+  now keep each message they were given and how it went, and the control plane asks when you try the message again
+  and when the machine reconnects: one that never arrived is sent on the retry, one that was typed shows as sent.
+  Machines on an older release leave it unknown, as before.
 - **The phone no longer calls a machine offline while the control plane restarts.** A deploy of the control plane
   answers every request with 503 for a few seconds, and the phone read any 503 as "its machine is offline", beside the
   machine's green dot. Only the control plane's own "node … is offline" (-32010) means that now; any other 503 is no

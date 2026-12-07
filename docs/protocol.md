@@ -685,6 +685,16 @@ stops before Enter for any other reason takes its own text back out (one backspa
 `[Pasted text #1 +3 lines]` pill, only while the box holds exactly what the say put there and no prompt or menu
 shows), so it never leaves text that blocks the next say.
 
+**A say whose answer never came.** The node writes down every say the control plane gives it with an ID, before
+anything of it is typed, and how it ended: its answer or its refusal (`says-seen.json` in its state folder, mode
+0600, IDs and outcomes only, kept eight days). When a say's link closes before its answer comes back, the control
+plane asks the node with `link/say_outcome` ([The link](link.md)) on the next try of the same ID and when the node
+links again. The node answers `done` (the answer or refusal, which the control plane records as if it had heard it:
+a retry gets the answer with `repeat: true`, or goes again after a refusal that typed nothing), `none` (it never
+arrived, so the ID is freed and a retry types it), `pending` (it's being typed now) or `unknown` (it began and was
+cut off, or it was sent before the node started keeping says). A node on an older Fleetlayer, which doesn't agree
+`say-outcome`, leaves the outcome unknown as before.
+
 What a say can't take back (a prompt showed before Enter, the box read something else) the node remembers, per
 session, with the message's ID (the device's `messageId`, a page's own message ID), written down before the first key
 goes in, in its state folder (mode 0600, removed once resolved, never logged). A try of the same message within two
@@ -772,7 +782,10 @@ enrolled with its token) are removed with it, however it goes. With it:
   carry two more fields, for a phone on a bad connection:
   - `messageId` (8 to 64 letters, digits, `-` or `_`; the app makes one per message): the message is typed at most
     once. A repeat with the same ID gets the first answer again with `repeat: true`; if the first try's outcome
-    isn't known (no answer came back from the node), 409 `{"error": "outcome_unknown"}` and nothing is typed. A
+    isn't known (no answer came back from the node: its link closed mid-say), the control plane first asks the node
+    what became of it (below); if the node can't tell, 409 `{"error": "outcome_unknown", "askAgain"}` and nothing is
+    typed (`askAgain: true` when the node is offline or still typing it, so a later try of the same ID may find
+    out). A
     repeat that arrives while the first try is still on its way waits for its outcome (up to 40 s). A refusal that
     typed nothing or took its text back (`data.typed` `none` or `taken_back`) leaves the ID free to try again; one
     that left its text in the box (`left`) keeps it for the next try (Retry): with the whole message still in the box

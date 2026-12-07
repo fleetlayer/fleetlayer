@@ -2677,17 +2677,22 @@ pub(crate) async fn say_posted(app: Arc<App>, headers: HeaderMap, s: PostSay) ->
         if !crate::sends::valid_id(id) {
             return Err((StatusCode::BAD_REQUEST, "messageId is 8 to 64 letters, digits, - or _".into()));
         }
-        match crate::sends::begin(&app.db, &tenant, &person, id, &s.to).await.map_err(internal)? {
+        let mut begun = crate::sends::begin(&app.db, &tenant, &person, id, &s.to).await.map_err(internal)?;
+        // Its outcome unknown (an answer that never came back): its node may know (sc-10593).
+        let still = match begun {
+            Begin::Unknown => crate::say_outcomes::settle(&app, &tenant, &person, id, &s.to).await.err(),
+            _ => None,
+        };
+        if begun == Begin::Unknown && still.is_none() {
+            begun = crate::sends::begin(&app.db, &tenant, &person, id, &s.to).await.map_err(internal)?;
+        }
+        match begun {
             Begin::Send => {}
             Begin::Sent(mut done) => {
                 done["repeat"] = json!(true);
                 return Ok(Json(done));
             }
-            Begin::Unknown => {
-                let body = json!({"error": "outcome_unknown",
-                    "message": "this message was sent before and may have been typed: it isn't sent again"});
-                return Err((StatusCode::CONFLICT, body.to_string()));
-            }
+            Begin::Unknown => return Err((StatusCode::CONFLICT, crate::say_outcomes::unknown_body(still))),
             Begin::Other => {
                 return Err((StatusCode::BAD_REQUEST, "this messageId was used for another session".into()));
             }

@@ -150,7 +150,29 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+/// `bytes` written whole to a new file of mode 0600 beside `path`, synced, then renamed over it.
+pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o.open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)
+}
+
 pub struct Says {
+    /// Every say given with an ID and how it ended (`say_record.rs`), for the plane's `link/say_outcome`.
+    pub seen: crate::say_record::SayRecord,
     path: PathBuf,
     kept: Mutex<Kept>,
     outcomes: Mutex<HashMap<String, Outcomes>>,
@@ -188,7 +210,8 @@ impl Says {
         kept.left.retain(|_, l| now.duration_since(l.at) < FORGET_AFTER);
         kept.gone.retain(|_, at| now.duration_since(*at) < FORGET_AFTER);
         kept.resolved.retain(|r| now.duration_since(r.at) < RESOLVED_FOR);
-        Says { path, kept: Mutex::new(kept), outcomes: Mutex::default() }
+        let seen = crate::say_record::SayRecord::new(state_dir);
+        Says { seen, path, kept: Mutex::new(kept), outcomes: Mutex::default() }
     }
 
     /// What a say left in session `session_id`'s box, if anything.
@@ -368,24 +391,7 @@ impl Says {
                     _ => Ok(()),
                 };
             }
-            if let Some(d) = self.path.parent() {
-                std::fs::create_dir_all(d)?;
-            }
-            let tmp = self.path.with_extension("json.tmp");
-            {
-                use std::io::Write;
-                let mut o = std::fs::OpenOptions::new();
-                o.write(true).create(true).truncate(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    o.mode(0o600);
-                }
-                let mut f = o.open(&tmp)?;
-                f.write_all(&serde_json::to_vec(kept).unwrap_or_default())?;
-                f.sync_all()?;
-            }
-            std::fs::rename(&tmp, &self.path)
+            write_private(&self.path, &serde_json::to_vec(kept).unwrap_or_default())
         };
         if let Err(e) = write() {
             tracing::warn!("keeping what says left in input boxes ({}): {e}", self.path.display());

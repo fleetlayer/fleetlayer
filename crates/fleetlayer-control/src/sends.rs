@@ -345,6 +345,76 @@ pub async fn sent_from_box(db: &Db, tenant: &str, person: &str, id: &str) -> any
     Ok(())
 }
 
+/// When the try of message `id` was sent (milliseconds), if its outcome is unknown: `unknown`, or `sending` for longer
+/// than any try takes (the control plane restarted under it).
+pub async fn unknown_since(db: &Db, tenant: &str, person: &str, id: &str) -> anyhow::Result<Option<i64>> {
+    let row = sqlx::query(
+        "SELECT COALESCE(started_at, created_at) FROM device_sends WHERE tenant = ? AND person = ? AND message_id = ?
+         AND (state = 'unknown' OR (state IN ('sending', 'sending_left') AND COALESCE(started_at, created_at) < ?))",
+    )
+    .bind(tenant)
+    .bind(person)
+    .bind(id)
+    .bind(now_ms() - IN_FLIGHT_WAIT_MS)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|r| r.get(0)))
+}
+
+/// Every message to a session on `node` whose outcome is unknown, as (person, message ID, when its try was sent).
+pub async fn unknown_on(db: &Db, tenant: &str, node: &str) -> anyhow::Result<Vec<(String, String, i64)>> {
+    let at = format!("@{node}");
+    let rows = sqlx::query(
+        "SELECT person, message_id, COALESCE(started_at, created_at) FROM device_sends WHERE tenant = ?
+         AND length(target) > length(?) AND substr(target, length(target) - length(?) + 1) = ?
+         AND (state = 'unknown' OR (state IN ('sending', 'sending_left') AND COALESCE(started_at, created_at) < ?))",
+    )
+    .bind(tenant)
+    .bind(&at)
+    .bind(&at)
+    .bind(&at)
+    .bind(now_ms() - IN_FLIGHT_WAIT_MS)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect())
+}
+
+/// Settle a message whose outcome was unknown with what its node says became of it (sc-10593): `done` is recorded as
+/// the answer or refusal the say ended with ([`finish`]), `none` (the node never got it) frees the ID so it can go
+/// again. `pending` and `unknown` leave it. True when its state changed.
+pub async fn settle(
+    db: &Db,
+    tenant: &str,
+    person: &str,
+    id: &str,
+    told: &fleetlayer_protocol::link::SayOutcome,
+) -> anyhow::Result<bool> {
+    if unknown_since(db, tenant, person, id).await?.is_none() {
+        return Ok(false);
+    }
+    let outcome = match (told.state.as_str(), &told.acted, &told.error) {
+        ("none", _, _) => {
+            let freed = sqlx::query(
+                "DELETE FROM device_sends WHERE tenant = ? AND person = ? AND message_id = ?
+                 AND state IN ('unknown', 'sending', 'sending_left')",
+            )
+            .bind(tenant)
+            .bind(person)
+            .bind(id)
+            .execute(db)
+            .await?;
+            return Ok(freed.rows_affected() > 0);
+        }
+        ("done", Some(acted), _) => Ok(serde_json::to_value(acted)?),
+        ("done", None, Some(e)) => Err(e.clone()),
+        _ => return Ok(false),
+    };
+    // On its way again, as when the answer came: `finish` frees, settles or keeps it from there.
+    set_state_from(db, tenant, person, id, "unknown", "sending").await?;
+    finish(db, tenant, person, id, &outcome).await?;
+    Ok(unknown_since(db, tenant, person, id).await?.is_none())
+}
+
 async fn set_state(db: &Db, tenant: &str, person: &str, id: &str, state: &str) -> anyhow::Result<()> {
     sqlx::query("UPDATE device_sends SET state = ? WHERE tenant = ? AND person = ? AND message_id = ?")
         .bind(state)

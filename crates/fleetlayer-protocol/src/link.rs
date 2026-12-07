@@ -223,6 +223,9 @@ pub mod method {
     /// Node → control plane: part of a session's transcript on another node, after `read` on `<session>@<node>`.
     /// `TranscriptRead` → `TranscriptChunk`.
     pub const TRANSCRIPT_READ: &str = "link/transcript_read";
+    /// Control plane → node: what became of says the plane sent and heard no answer for (a link that closed mid-say,
+    /// sc-10593), by the IDs it gave them. `SayOutcomeAsk` → `SayOutcomes`. Only to a node that agreed `say-outcome`.
+    pub const SAY_OUTCOME: &str = "link/say_outcome";
     /// Control plane → node: part of one of its sessions' transcripts, for a caller. `TranscriptServe` →
     /// `TranscriptChunk`.
     pub const TRANSCRIPT_SERVE: &str = "link/transcript_serve";
@@ -2351,6 +2354,42 @@ pub struct SessionActed {
     /// A form's answer (`FormAnswer`): what its plugin decided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<crate::forms::FormAnswered>,
+}
+
+/// `link/say_outcome`: the says to ask about, each by the ID the plane gave it in its `say` (`<person>/<messageId>`)
+/// and when the plane sent it (milliseconds since the epoch, the plane's clock).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SayOutcomeAsk {
+    pub says: Vec<SayAsked>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SayAsked {
+    pub id: String,
+    pub sent_at: i64,
+}
+
+/// What the node knows of each say asked about, in the same order.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SayOutcomes {
+    pub says: Vec<SayOutcome>,
+}
+
+/// One say's outcome. `state`: `done` (the say ran to its end: `acted` is its answer, or `error` its refusal, as the
+/// plane would have heard them), `none` (the node never got it: nothing was typed, so it may be sent again),
+/// `pending` (it's being typed now) or `unknown` (it began and was cut off, or it's older than what the node keeps).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SayOutcome {
+    pub id: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acted: Option<SessionActed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<crate::rpc::RpcError>,
 }
 
 /// One of a person's messages handed back to them: the ID their device gave it, and its text.

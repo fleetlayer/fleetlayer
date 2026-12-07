@@ -54,6 +54,7 @@ mod projects;
 mod readings;
 mod restart;
 mod restart_needed;
+mod say_record;
 mod says;
 mod seal_devices;
 mod sealed;

@@ -39,6 +39,9 @@ capabilities = [
   # The node passes a signed-in person's call to one of its plugins (`link/plugin_call_serve`): the plane sends one only
   # to a node that agreed it.
   { name = "plugin-call", since = 1 },
+  # The node keeps the outcome of each say it was given, by its ID, and answers `link/say_outcome`: the plane asks it
+  # about a say whose answer never came (a retry, a relink) only when it agreed this (sc-10593).
+  { name = "say-outcome", since = 1 },
 ]
 
 [contract.plugin]
