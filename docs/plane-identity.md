@@ -99,7 +99,8 @@ join_at_start:
 On a hosted cell nobody runs `fleetlayer-plane-signer init`. The signer starts with no keys, set to wait for its
 owner (`config: { await_init: true }` on the plugin in its node.yaml), and the control plane has a standing setup code
 (`setup_code_hash_file`). Until the owner arrives, `/.well-known/fleetlayer-plane` answers 503 with
-`{"state": "waiting"}`. The owner's phone or Mac app then:
+`{"state": "waiting"}`. The owner's phone or Mac app, or `fleetlayer plane root init` on their computer
+([Make the root](plane-root.md#make-the-root)), then:
 
 1. Derives the plane's recovery key from the root's recovery kit (HKDF-SHA256 of the kit's 32-byte seed with no
    salt, info `fleetlayer-plane-signer-recovery/1`, 32 bytes out as the Ed25519 seed), so the one kit recovers both.
