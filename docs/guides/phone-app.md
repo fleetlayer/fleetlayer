@@ -221,6 +221,17 @@ unsent text in its input box, its harness doesn't offer that model); a control p
 can't change models yet. `core/Models.kt` (`SessionModel`, `Capabilities.Models`), `Chats.setModel`,
 `ui/SessionScreen.kt`. The made-up fleet's onboarding session offers four models and refuses one.
 
+## Running a session's slash commands
+
+A session's menu has **Commands** (sc-10689) when its node lists the slash commands that can be typed into it
+(`meta.capabilities.commandList`: Claude Code's `/compact` and `/clear`, the ones that run with no arguments and open
+nothing in its terminal). Choosing one sends `POST /v1/sessions/command` (`{to, command}`) as the person; a badge says
+"Sending …", then "Sent …". `/clear` asks first, since it drops the conversation from the session's context. The node
+types one only while the session is idle, so a refusal is an error notice in the fleet's words (it's working, waiting
+on a prompt, or someone is typing in it); a control plane without the route says the fleet can't run commands from
+here yet. `core/Models.kt` (`Capabilities.Command`), `Chats.runCommand`, `ui/SessionScreen.kt`. The made-up fleet's
+onboarding session offers both and refuses `/clear` while it waits on its prompt.
+
 ## Sending a secret to a machine
 
 A session's menu has **Send a secret** (sc-10401) on the person's own machines, once the phone's approver key counts:

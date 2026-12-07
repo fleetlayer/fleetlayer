@@ -485,6 +485,17 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                 rev += 1
                 200 to obj("done" to done, "model" to obj("name" to to.first, "id" to to.second, "value" to asked))
             }
+            "POST" to "/v1/sessions/command" -> {
+                when (body.str("command")) {
+                    "/compact" -> 200 to obj("done" to "typed")
+                    // A real node types one only into an idle session: onboarding waits on its prompt.
+                    "/clear" -> 409 to obj(
+                        "code" to -32012, "message" to "onboarding is waiting on a prompt: answer it first, so /clear wasn't typed",
+                        "data" to obj("reason" to "prompt"),
+                    )
+                    else -> 403 to obj("code" to -32010, "message" to "That isn't one of onboarding's commands.")
+                }
+            }
             "POST" to "/v1/sessions/send-now" -> lock.withLock {
                 if (docsQueue.isEmpty()) return@withLock 409 to obj("error" to "conflict", "message" to "Nothing is queued.")
                 for (line in docsQueue) {
@@ -875,6 +886,13 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                             "subagents" to true,
                             "transcript" to true,
                             "model" to obj("models" to JsonArray(DEMO_MODELS.map { (value, m) -> obj("value" to value, "name" to m.first) })),
+                            "commands" to true,
+                            "commandList" to JsonArray(
+                                listOf(
+                                    obj("command" to "/compact", "description" to "Summarise the conversation so far to free up context"),
+                                    obj("command" to "/clear", "description" to "Start a new conversation, dropping this one from its context"),
+                                ),
+                            ),
                             "prompts" to obj(
                                 "kinds" to JsonArray(listOf("question", "permission", "plan").map(::JsonPrimitive)),
                                 "answer" to obj(

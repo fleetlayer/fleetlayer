@@ -5,6 +5,7 @@ import ai.fleetlayer.mobile.app.Chats
 import ai.fleetlayer.mobile.app.Link
 import ai.fleetlayer.mobile.app.ModelSet
 import ai.fleetlayer.mobile.core.APIError
+import ai.fleetlayer.mobile.core.Capabilities
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.SessionWatch
 import ai.fleetlayer.mobile.core.Standing
@@ -154,6 +155,10 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
     var choosingModel by remember { mutableStateOf(false) }
     var modelChanging by remember(session.id) { mutableStateOf<String?>(null) }
     var modelSaid by remember(session.id) { mutableStateOf<ModelSet?>(null) }
+    // Its slash commands, open from the menu; the one waiting for a yes (/clear), and the one on its way (sc-10689).
+    var choosingCommand by remember { mutableStateOf(false) }
+    var confirming by remember(session.id) { mutableStateOf<Capabilities.Command?>(null) }
+    var commandSending by remember(session.id) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val startPage = LocalStartPage.current
     LaunchedEffect(sharing) {
@@ -227,6 +232,7 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
             }
             restartSaid?.let { ReconnectingBadge(it, Modifier.align(Alignment.TopEnd).padding(top = top - 2.dp, end = 16.dp), spinning = false) }
             modelChanging?.let { ReconnectingBadge("Switching to $it…", Modifier.align(Alignment.TopEnd).padding(top = top - 2.dp, end = 16.dp)) }
+            commandSending?.let { ReconnectingBadge("Sending $it…", Modifier.align(Alignment.TopEnd).padding(top = top - 2.dp, end = 16.dp)) }
             modelSaid?.let { said ->
                 if (said.changed) {
                     ReconnectingBadge(said.said, Modifier.align(Alignment.TopEnd).padding(top = top - 2.dp, end = 16.dp), spinning = false)
@@ -246,6 +252,9 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
                             if (secrets != null) add(MenuItem("Send a secret", Symbols.lockFill) { secretShown = true })
                             if (standing !is Standing.Ended && session.running && session.capabilities?.model != null) {
                                 add(MenuItem(session.model?.let { "Model: ${it.name}" } ?: "Model") { choosingModel = true })
+                            }
+                            if (standing !is Standing.Ended && session.running && session.capabilities?.commandList?.isNotEmpty() == true) {
+                                add(MenuItem("Commands") { choosingCommand = true })
                             }
                             if (standing !is Standing.Ended && session.running && session.harness in setOf("claude", "codex")) {
                                 add(MenuItem(if (session.restartNeeded.isEmpty()) "Restart" else "Restart (update waiting)", Symbols.arrowClockwise) {
@@ -294,6 +303,43 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
                         place = MenuPlace.BELOW_END,
                     )
                 }
+            }
+            fun run(command: Capabilities.Command) {
+                if (commandSending != null) return
+                scope.launch {
+                    modelSaid = null
+                    commandSending = command.command
+                    val said = try {
+                        chats.runCommand(session, command)
+                    } finally {
+                        commandSending = null
+                    }
+                    modelSaid = said
+                    delay(if (said.changed) 4.seconds else 8.seconds)
+                    if (modelSaid == said) modelSaid = null
+                }
+            }
+            val commands = session.capabilities?.commandList.orEmpty()
+            if (choosingCommand && commands.isNotEmpty()) {
+                Box(Modifier.align(Alignment.TopEnd).padding(top = top - 6.dp, end = 16.dp)) {
+                    Menu(
+                        commands.map { command ->
+                            // /clear throws the conversation away: it asks first.
+                            MenuItem(command.command) { if (command.command == "/clear") confirming = command else run(command) }
+                        },
+                        dismiss = { choosingCommand = false },
+                        place = MenuPlace.BELOW_END,
+                    )
+                }
+            }
+            confirming?.let { command ->
+                Confirm(
+                    title = "Clear ${session.name}'s conversation?",
+                    message = command.description,
+                    action = "Clear",
+                    act = { confirming = null; run(command) },
+                    dismiss = { confirming = null },
+                )
             }
         }
         // The bar over the keyboard: it rises with the keyboard, and the list above keeps its bottom in place.
