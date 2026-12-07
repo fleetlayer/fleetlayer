@@ -136,3 +136,9 @@ fn a_questions_web_address_is_a_link_and_the_rest_stays_escaped() {
     assert!(html.contains("&lt;b&gt;sign in&lt;/b&gt;."), "{html}");
     assert_eq!(linked("no address here"), "no address here");
 }
+
+#[test]
+fn an_answered_rows_session_reads_like_the_waiting_cards() {
+    assert_eq!(session_label("pr-review@reviewer", "reviewer"), "<b>pr-review</b> on reviewer");
+    assert_eq!(session_label("a<b@n", "n"), "<b>a&lt;b</b> on n");
+}

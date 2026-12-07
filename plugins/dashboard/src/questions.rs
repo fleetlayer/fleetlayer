@@ -98,6 +98,12 @@ fn iso_ms(s: &str) -> Option<i64> {
     s.parse::<jiff::Timestamp>().ok().map(|t| t.as_millisecond())
 }
 
+/// A session as "<b>tab</b> on node", as the waiting cards show it, from its address (`tab@node`).
+fn session_label(address: &str, node: &str) -> String {
+    let name = address.strip_suffix(&format!("@{node}")).unwrap_or(address);
+    format!("<b>{}</b> on {}", esc(name), esc(node))
+}
+
 /// One answer given on this dashboard, for "Answered recently".
 #[derive(Debug, Clone)]
 pub struct Answered {
@@ -329,7 +335,7 @@ pub fn page(waiting: &[Waiting<'_>], answered: &[Answered], csrf: &str, can: Res
                 views::tile("check", "accent"),
                 esc(&enc(&a.node)),
                 esc(&enc(&a.session_id)),
-                views::addr(&a.session),
+                session_label(&a.session, &a.node),
                 esc(&a.what),
                 esc(&a.lines.join(" · ")),
                 views::time_tag(a.at, now),
