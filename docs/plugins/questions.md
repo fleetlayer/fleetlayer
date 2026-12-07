@@ -78,7 +78,8 @@ the node's plugin named `questions`, about a session that node has, named as the
   session with the question's own delivery ID, which the node remembers for ten minutes: a restart in between neither
   loses it nor sends it twice. A session paused for usage gets it when it carries on. When the node can't say whether
   it arrived, it isn't sent again (`fleetlayer ask status` still shows the answer). An answer the node refused for now
-  is tried again every minute. A session that ended takes its open questions with it.
+  is tried again every minute. A session that ended takes its open questions with it, once the node has gone 30 minutes without it: a node that has
+  just restarted (a deploy) hasn't listed its sessions yet, and their questions wait.
 
 These rules are checked by a model (`fleetlayer-models`, `questions`: one answer, taken stays taken, the right
 version, delivered once). [Questions for a person](../protocol.md#questions-for-a-person-forms-on-a-session) in the
