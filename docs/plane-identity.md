@@ -110,7 +110,9 @@ owner (`config: { await_init: true }` on the plugin in its node.yaml), and the c
    around it and keeps no recovery key at all. The answer is `{"plane_id"}`, which the app shows to compare with the
    account page. The same code and key again answer the same plane (an app that died midway asks again); another key
    gets 409, a wrong code 401, and a signer that can't be reached or didn't answer in time 503 (try again).
-3. Makes the plane's [root](plane-root.md) with the same code, which uses it up. Once the plane has keys, its root
+3. Makes the plane's [root](plane-root.md) with the same code, which uses it up, and with the kit's seed as the root's
+   recovery key. Version 1 goes with a kit proof signed by both recovery keys, and the control plane refuses it
+   without one, or with a key from another kit ([How it stays safe](plane-root.md#how-it-stays-safe)). Once the plane has keys, its root
    takes only the code that made them, even if the standing code is replaced later. The control plane records the code
    before it asks the signer, so this holds when the app's connection drops midway too; asking again with another code
    moves it only once the signer accepts that request's recovery key.

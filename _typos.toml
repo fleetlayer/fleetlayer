@@ -17,6 +17,7 @@ extend-exclude = [
 [default]
 extend-ignore-re = [
   "age1[02-9ac-hj-np-z]{58}",  # age public keys (bech32)
+  "\"[A-Za-z0-9_-]{86}\"",     # Ed25519 signatures (base64url, 64 bytes) pinned as test vectors
 ]
 
 [default.extend-words]

@@ -365,7 +365,7 @@ pub fn open_device_key(sealed: &[u8], passphrase: &str) -> anyhow::Result<(Devic
 async fn publish_binding(client: &reqwest::Client, base: &str, root: &str, keys: &DeviceKeys) {
     let sent = match keys.binding(root, now()) {
         Ok(b) => {
-            post(client, &format!("{base}/v1/seal-keys"), None, serde_json::to_string(&b).unwrap_or_default()).await
+            post(client, &format!("{base}/v1/seal-keys"), None, None, serde_json::to_string(&b).unwrap_or_default()).await
         }
         Err(e) => Sent::Refused(e),
     };
@@ -472,10 +472,13 @@ enum Sent {
     Unknown(anyhow::Error),
 }
 
-async fn post(client: &reqwest::Client, url: &str, bearer: Option<&str>, body: String) -> Sent {
+async fn post(client: &reqwest::Client, url: &str, bearer: Option<&str>, proof: Option<&str>, body: String) -> Sent {
     let mut req = client.post(url).header("content-type", "application/json").body(body);
     if let Some(b) = bearer {
         req = req.bearer_auth(b);
+    }
+    if let Some(p) = proof {
+        req = req.header(fleetlayer_plane::kit::HTTP_HEADER, p);
     }
     let r = match req.send().await {
         Ok(r) => r,
@@ -495,10 +498,18 @@ async fn post(client: &reqwest::Client, url: &str, bearer: Option<&str>, body: S
     Sent::Taken(serde_json::from_str(&text).unwrap_or(Value::Null))
 }
 
-/// Send a version; when the answer is unknown, look whether the plane stored it after all. `Ok(true)` taken,
-/// `Ok(false)` refused, `Err` still unknown.
-async fn send_version(client: &reqwest::Client, base: &str, bearer: Option<&str>, v: &Version) -> anyhow::Result<bool> {
-    let lost = match post(client, &format!("{base}/v1/plane/root"), bearer, serde_json::to_string(v)?).await {
+/// Send a version (version 1 with its kit proof, `fleetlayer_plane::kit`); when the answer is unknown, look whether the
+/// plane stored it after all. `Ok(true)` taken, `Ok(false)` refused, `Err` still unknown.
+async fn send_version(
+    client: &reqwest::Client,
+    base: &str,
+    bearer: Option<&str>,
+    proof: Option<&fleetlayer_plane::kit::Proof>,
+    v: &Version,
+) -> anyhow::Result<bool> {
+    let proof = proof.map(fleetlayer_plane::kit::to_header);
+    let url = format!("{base}/v1/plane/root");
+    let lost = match post(client, &url, bearer, proof.as_deref(), serde_json::to_string(v)?).await {
         Sent::Taken(_) => return Ok(true),
         Sent::Refused(e) => {
             eprintln!("fleetlayer: {e}");
@@ -622,7 +633,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             let base = base_url(&url)?;
             let token =
                 std::fs::read_to_string(&admin_token_file).with_context(|| admin_token_file.display().to_string())?;
-            let v = match post(&client, &format!("{base}/v1/plane/root/setup"), Some(token.trim()), "{}".into()).await {
+            let v = match post(&client, &format!("{base}/v1/plane/root/setup"), Some(token.trim()), None, "{}".into()).await {
                 Sent::Taken(v) => v,
                 Sent::Refused(e) | Sent::Unknown(e) => return Err(e),
             };
@@ -682,7 +693,10 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 let _ = std::fs::remove_file(&kit_out);
                 return Err(e);
             }
-            match send_version(&client, &base, Some(code.as_str()), &v1).await {
+            // The proof ties the root's recovery key to the plane signer's, both from this kit: a plane its owner's app
+            // set up takes the root only with it, and others ignore it.
+            let proof = fleetlayer_plane::kit::prove(&v1, &recovery);
+            match send_version(&client, &base, Some(code.as_str()), Some(&proof), &v1).await {
                 Ok(true) => {}
                 Ok(false) => {
                     let _ = std::fs::remove_file(&kit_out);
@@ -753,7 +767,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 std::fs::rename(&staged, &path).with_context(|| format!("replacing {}", path.display()))?;
                 println!("Made this device a sealing key, kept with its admin key.");
             }
-            match post(&client, &format!("{base}/v1/seal-keys"), None, serde_json::to_string(&b)?).await {
+            match post(&client, &format!("{base}/v1/seal-keys"), None, None, serde_json::to_string(&b)?).await {
                 Sent::Taken(_) => println!("Published this device's sealing key ({}).", keys.seal.to_public()),
                 Sent::Refused(e) | Sent::Unknown(e) => return Err(e),
             }
@@ -784,7 +798,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 now(),
             )
             .map_err(|e| anyhow!(e))?;
-            match post(&client, &format!("{base}/v1/session-rules"), None, serde_json::to_string(&signed)?).await {
+            match post(&client, &format!("{base}/v1/session-rules"), None, None, serde_json::to_string(&signed)?).await {
                 Sent::Taken(_) if json_out => {
                     println!("{}", serde_json::json!({"tenant": tenant, "hash": signed.hash()}))
                 }
@@ -831,7 +845,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 let _ = std::fs::remove_file(&kit_out);
                 return Err(e);
             }
-            match send_version(&client, &base, None, &v).await {
+            match send_version(&client, &base, None, None, &v).await {
                 Ok(true) => {}
                 Ok(false) => {
                     let _ = std::fs::remove_file(&kit_out);
@@ -997,6 +1011,8 @@ mod tests {
         /// Store the next version, then answer 500 as if the reply were lost.
         fail_after_store: bool,
         bindings: Vec<Binding>,
+        /// The kit proof sent with version 1.
+        proof: Option<String>,
     }
 
     async fn serve(fake: std::sync::Arc<std::sync::Mutex<Fake>>) -> String {
@@ -1033,8 +1049,15 @@ mod tests {
                     let bearer = head.lines().find_map(|l| {
                         l.strip_prefix("authorization: Bearer ").or_else(|| l.strip_prefix("Authorization: Bearer "))
                     });
+                    let proof = head.lines().find_map(|l| {
+                        let (name, value) = l.split_once(':')?;
+                        name.eq_ignore_ascii_case(fleetlayer_plane::kit::HTTP_HEADER).then(|| value.trim().to_string())
+                    });
                     let (status, answer) = {
                         let mut f = fake.lock().unwrap();
+                        if first.starts_with("POST /v1/plane/root ") && f.versions.is_empty() {
+                            f.proof = proof;
+                        }
                         handle(&mut f, &first, bearer, &body)
                     };
                     let reply = format!(
@@ -1095,7 +1118,14 @@ mod tests {
     fn fake_plane() -> (String, std::sync::Arc<std::sync::Mutex<Fake>>) {
         let (id, card) = fake_card(1, 2);
         let fake =
-            Fake { card, versions: vec![], code: Some("frs_good".into()), fail_after_store: false, bindings: vec![] };
+            Fake {
+            card,
+            versions: vec![],
+            code: Some("frs_good".into()),
+            fail_after_store: false,
+            bindings: vec![],
+            proof: None,
+        };
         (id, std::sync::Arc::new(std::sync::Mutex::new(fake)))
     }
 
@@ -1150,6 +1180,15 @@ mod tests {
         run_in(&cfg, init(), false, inputs("frs_good")).await.unwrap();
         let pin = read_pins(&cfg).unwrap()[&id].clone();
         assert_eq!(pin.version, 1);
+        // Version 1 went with a kit proof that ties it to the plane signer's recovery key from the same kit.
+        let text = std::fs::read_to_string(&kit).unwrap();
+        let code = text.lines().find_map(|l| l.trim().strip_prefix("Recovery code:")).unwrap().trim();
+        let recovery = root::parse_recovery_code(code).unwrap();
+        let signer = root::signer_recovery_key(&recovery.seed());
+        let proof = fleetlayer_plane::kit::from_header(&fake.lock().unwrap().proof.clone().unwrap()).unwrap();
+        let v1 = fake.lock().unwrap().versions[0].clone();
+        use sha2::Digest;
+        fleetlayer_plane::kit::check(&proof, &v1, &sha2::Sha256::digest(signer.public())).unwrap();
         let sealed = std::fs::read(device_path(&cfg, &id)).unwrap();
         let (device, _) = open_device_key(&sealed, PASS).unwrap();
         assert_eq!(pin.device.as_deref(), Some(device.sign.kid().as_str()));

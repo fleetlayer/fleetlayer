@@ -15,6 +15,7 @@
 pub mod envelope;
 pub mod guest;
 pub mod join;
+pub mod kit;
 pub mod link;
 pub mod policy;
 pub mod root;

@@ -134,11 +134,48 @@ pub async fn new_setup_code(db: &Db, at: i64) -> Result<(String, i64), Refusal> 
 }
 
 /// Take a version: version 1 with a live setup code (used up as it's taken), any later version on its signature
-/// alone. `plane` is this plane's ID; without one there's nothing for a root to name.
+/// alone. `plane` is this plane's ID; without one there's nothing for a root to name. For a plane its owner's app set
+/// up, version 1 also needs its kit proof: use [`accept_proved`].
+#[cfg(test)]
 pub async fn accept(
     db: &Db,
     plane: Option<&str>,
     code: Option<&str>,
+    v: &Version,
+    at: i64,
+) -> Result<root::State, Refusal> {
+    accept_proved(db, plane, code, None, v, at).await
+}
+
+/// The signer's recovery key's hash (raw SHA-256) from the plane's kept card, for a plane set up by init.
+async fn kept_recovery_hash(tx: &mut sqlx::SqliteConnection, plane: &str) -> Result<Vec<u8>, Refusal> {
+    let row: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT plane_id, card FROM plane_identity WHERE tenant = ?")
+            .bind(DEFAULT_TENANT)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(internal)?;
+    let not_yet = || (StatusCode::CONFLICT, "this plane's card isn't kept yet: try again in a moment".to_string());
+    let (id, card) = row.ok_or_else(not_yet)?;
+    let card = card.ok_or_else(not_yet)?;
+    if id != plane {
+        return Err((StatusCode::CONFLICT, format!("this plane's kept card is for {id}")));
+    }
+    let signed: fleetlayer_plane::Signed = serde_json::from_str(&card).map_err(internal)?;
+    let hash = signed.payload["recovery_hash"].as_str().ok_or_else(|| internal("the kept card has no recovery hash"))?;
+    base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, hash).map_err(internal)
+}
+
+/// [`accept`], with the kit proof sent beside version 1 (`fleetlayer-kit-proof`, [`fleetlayer_plane::kit`]). On a
+/// plane its owner's app set up (`POST /v1/plane/init`), version 1 is taken only with a proof that its recovery key and
+/// the one the plane's signer was set up with come from one kit: otherwise the plane would have two recovery keys, and
+/// whoever held the other could replace its keys or its admins. Elsewhere (a signer set up by hand, with its own
+/// recovery file) the proof isn't needed and isn't checked.
+pub async fn accept_proved(
+    db: &Db,
+    plane: Option<&str>,
+    code: Option<&str>,
+    proof: Option<&fleetlayer_plane::kit::Proof>,
     v: &Version,
     at: i64,
 ) -> Result<root::State, Refusal> {
@@ -194,6 +231,18 @@ pub async fn accept(
         if used.rows_affected() != 1 && !standing_matches(code) && !bound_matches {
             return Err((StatusCode::FORBIDDEN, "that setup code is wrong, used or expired: ask for a new one".into()));
         }
+        if bound.is_some() {
+            let proof = proof.ok_or((
+                StatusCode::FORBIDDEN,
+                "this plane was set up with a recovery kit this device doesn't hold: its root can only be made \
+                 from that kit (no kit proof was sent)"
+                    .to_string(),
+            ))?;
+            let hash = kept_recovery_hash(&mut tx, plane).await?;
+            fleetlayer_plane::kit::check(proof, v, &hash).map_err(|e| {
+                (StatusCode::FORBIDDEN, format!("this plane was set up with a recovery kit this device doesn't hold ({e})"))
+            })?;
+        }
     }
     let state = root::check(before.as_ref(), v, at).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let body = serde_json::to_string(v).map_err(internal)?;
@@ -245,8 +294,9 @@ pub async fn post_setup(State(app): State<Arc<App>>, headers: HeaderMap) -> Resu
     Ok(Json(json!({"code": code, "expiresAt": expires})))
 }
 
-/// `POST /v1/plane/root`: one signed version. Version 1 takes the setup code as its bearer token; later versions need
-/// no token, since only their signature counts.
+/// `POST /v1/plane/root`: one signed version. Version 1 takes the setup code as its bearer token, and on a plane set up
+/// by its owner's app the kit proof in `fleetlayer-kit-proof`; later versions need no token, since only their signature
+/// counts.
 pub async fn post_version(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -262,7 +312,12 @@ pub async fn post_version(
         .and_then(|h| h.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer "))
         .filter(|c| c.starts_with("frs_"));
-    let s = accept(&app.db, crate::plane::own_id().as_deref(), code, &v, now()).await?;
+    let proof = match headers.get(fleetlayer_plane::kit::HTTP_HEADER).map(|h| h.to_str()) {
+        None => None,
+        Some(Ok(h)) => Some(fleetlayer_plane::kit::from_header(h).map_err(|e| (StatusCode::BAD_REQUEST, e))?),
+        Some(Err(_)) => return Err((StatusCode::BAD_REQUEST, "the kit proof isn't base64url".into())),
+    };
+    let s = accept_proved(&app.db, crate::plane::own_id().as_deref(), code, proof.as_ref(), &v, now()).await?;
     let by = match &v.draft.by {
         root::By::Admin { kid } => format!("device:{kid}"),
         root::By::Recovery { .. } => "recovery-key".to_string(),
@@ -427,12 +482,73 @@ mod tests {
                 .await
                 .unwrap();
         };
+        keep_card(&db, &kit()).await;
+        let proof = fleetlayer_plane::kit::prove(&first(), &kit());
+        let take = async |code: &str| accept_proved(&db, Some(PLANE), Some(code), Some(&proof), &first(), NOW).await;
         bind("frs_theotherone").await;
-        assert_eq!(accept(&db, Some(PLANE), Some(&code), &first(), NOW).await.unwrap_err().0, StatusCode::FORBIDDEN);
+        assert_eq!(take(&code).await.unwrap_err().0, StatusCode::FORBIDDEN);
         // The init's code works even once it's no longer a live code (a replacement was made after the init).
         bind("frs_usedbytheinit").await;
-        assert_eq!(accept(&db, Some(PLANE), Some("frs_usedbytheinit"), &first(), NOW).await.unwrap().version, 1);
+        assert_eq!(take("frs_usedbytheinit").await.unwrap().version, 1);
         assert!(setup_code_ok(&db, &code, NOW).await.is_ok_and(|ok| !ok), "the other code is done too");
+    }
+
+    /// The recovery kit [`first`] names: its seed is the root's recovery key's.
+    fn kit() -> Key {
+        Key::from_seed(&[9; 32])
+    }
+
+    /// Keep a card for [`PLANE`] whose recovery key is the signer's from `kit`, as init leaves it.
+    async fn keep_card(db: &Db, kit: &Key) {
+        use sha2::Digest;
+        let signer = root::signer_recovery_key(&kit.seed());
+        let hash = base64::Engine::encode(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+            sha2::Sha256::digest(signer.public()),
+        );
+        let card = Key::from_seed(&[3; 32]).sign(fleetlayer_plane::DOMAIN_CARD, &json!({"recovery_hash": hash}));
+        sqlx::query("INSERT INTO plane_identity (tenant, plane_id, history, updated_at, card) VALUES (?, ?, '[]', 0, ?)")
+            .bind(DEFAULT_TENANT)
+            .bind(PLANE)
+            .bind(serde_json::to_string(&card).unwrap())
+            .execute(db)
+            .await
+            .unwrap();
+    }
+
+    /// sc-10765: on a plane its owner's app set up, version 1 needs a kit proof tying its recovery key to the one the
+    /// signer was set up with. Without one, or with a recovery key from another kit (the CLI's old fresh key), the
+    /// root isn't made and the code isn't used up; elsewhere no proof is needed.
+    #[tokio::test]
+    async fn an_initialised_plane_takes_only_a_root_from_the_same_kit() {
+        let db = crate::db::open_memory().await.unwrap();
+        sqlx::query("INSERT INTO plane_init (tenant, code_hash, updated_at) VALUES (?, ?, 0)")
+            .bind(DEFAULT_TENANT)
+            .bind(crate::db::hash("frs_init"))
+            .execute(&db)
+            .await
+            .unwrap();
+        let try_with = async |proof: Option<&fleetlayer_plane::kit::Proof>, v: &Version| {
+            accept_proved(&db, Some(PLANE), Some("frs_init"), proof, v, NOW).await
+        };
+        // The card isn't kept yet: try again later.
+        let good = fleetlayer_plane::kit::prove(&first(), &kit());
+        assert_eq!(try_with(Some(&good), &first()).await.unwrap_err().0, StatusCode::CONFLICT);
+        keep_card(&db, &kit()).await;
+        let no_proof = try_with(None, &first()).await.unwrap_err();
+        assert_eq!(no_proof.0, StatusCode::FORBIDDEN);
+        assert!(no_proof.1.contains("kit proof"), "{}", no_proof.1);
+        // A fresh recovery key, proved with its own kit: not the one the signer was set up with.
+        let other = Key::from_seed(&[8; 32]);
+        let (k1, a1) = ed(1);
+        let theirs = root::first(PLANE, &a1, &other.public(), NOW).sign(&k1);
+        let refused = try_with(Some(&fleetlayer_plane::kit::prove(&theirs, &other)), &theirs).await.unwrap_err();
+        assert_eq!(refused.0, StatusCode::FORBIDDEN);
+        assert!(refused.1.contains("signer was set up with"), "{}", refused.1);
+        // Our kit's proof, for a version naming the other key.
+        assert_eq!(try_with(Some(&good), &theirs).await.unwrap_err().0, StatusCode::FORBIDDEN);
+        assert!(chain(&db).await.unwrap().is_empty());
+        assert_eq!(try_with(Some(&good), &first()).await.unwrap().version, 1);
     }
 
     #[tokio::test]
