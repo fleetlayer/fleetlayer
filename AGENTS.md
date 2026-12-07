@@ -115,7 +115,7 @@ pre-push hook runs it (all but the history-wide secret scan). The tools and why 
 - **actionlint** and **zizmor** (workflow mistakes and workflow security; every action is pinned to a commit SHA, and
   `pinact run` pins a new one). **typos** (spelling). **Betterleaks** (secrets, the whole history in CI; GitHub's
   push protection is on too). **ShellCheck** at warning level. **hadolint** (Dockerfiles; base images pinned by
-  digest). **oxlint** (the JavaScript and TypeScript: pages served to browsers, the site, scripts). **cargo-deny** (RustSec advisories, licences per the rules above, crate sources; it replaced cargo-audit).
+  digest). **oxlint** (the JavaScript and TypeScript: pages served to browsers, the site, scripts). **cargo-deny** (licences per the rules above, banned crates, crate sources, and RustSec advisories as a check of their own, `advisories`, in a CI job of its own; it replaced cargo-audit).
   **cargo-shear** (dependencies no code uses, both workspaces; one kept only for a feature is listed in its crate's
   `[package.metadata.cargo-shear] ignored`, with why). **File length**: no source file past 2,000 lines
   (`scripts/check-file-length`); the ones already longer are listed in `.file-lengths`, each with a cap. Past a cap,

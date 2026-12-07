@@ -1,5 +1,5 @@
 # cargo-deny (https://github.com/EmbarkStudios/cargo-deny): known vulnerabilities, licences and where crates come from,
-# for both workspaces (plugins/matrix is its own). CI's lint job runs `cargo deny check` on each; so does scripts/lint
+# for both workspaces (plugins/matrix is its own). CI's Lint workflow runs `cargo deny check` on each (advisories in a job of their own); so does scripts/lint
 # where cargo is installed. An exception names the crate, says why, and when to look at it again.
 [graph]
 all-features = true
