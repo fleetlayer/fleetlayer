@@ -266,6 +266,13 @@ class ShareIn(
     /** Where what was typed is left for the app's draft when it isn't sent, under one name for this sheet. */
     private val draftID = OutboxMessage.newID()
 
+    /**
+     * Whether the chosen session takes files, so a message past the limit can go as one (sc-10565). A session the fleet
+     * hasn't answered for yet is taken to: the fleet checks the file when it goes.
+     */
+    val takesFiles: Boolean
+        get() = chosen?.let { live[it] }?.let { AttachLimits.of(it, it.takesPictures != false).files > 0 } ?: true
+
     /** Sends `text` and what was shared to the chosen session. True once the fleet has it, or the app will send it. */
     suspend fun send(text: String, items: List<SharedItem>): Boolean {
         val shown = fleet ?: return false

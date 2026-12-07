@@ -407,7 +407,7 @@ internal fun lengthLine(text: String, problem: SayProblem?, asFile: Boolean): St
     }
 }
 
-private fun explain(problem: SayProblem): String = when (problem) {
+internal fun explain(problem: SayProblem): String = when (problem) {
     SayProblem.Empty -> ""
     SayProblem.TooLong, SayProblem.TooManyLines -> "Too long to send."
     SayProblem.UnsayableCharacter -> "It holds a character that can't be typed."
