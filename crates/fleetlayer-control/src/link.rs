@@ -806,7 +806,7 @@ async fn peek_approval(app: &App, tenant: &str, caller: &str, id: &str) -> Resul
     let (status, expires): (String, Option<i64>) = (row.get(0), row.get(1));
     let live = expires.is_some_and(|e| e > crate::db::now_ms());
     let (decision, reason) = match status.as_str() {
-        "pending" => ("pending", format!("waiting for the person to approve request {id}")),
+        "pending" => ("pending", crate::approvals::waiting(app, tenant, id).await),
         "approved" if live => ("ready", format!("request {id} is approved")),
         "denied" => ("denied", format!("the person refused request {id}")),
         _ => ("denied", format!("request {id} has lapsed: make the call again to ask again")),

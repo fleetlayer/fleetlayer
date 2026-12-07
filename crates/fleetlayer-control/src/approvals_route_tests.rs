@@ -173,3 +173,34 @@ async fn an_admin_hears_only_the_requests_that_go_to_admins() {
         .collect();
     assert_eq!(denied, ["api@laptop -> web@spare", "invoices@spare -> api@laptop"], "{v}");
 }
+
+/// What an agent is told while its request waits (sc-10762): who decides it, and whether they can yet.
+#[tokio::test]
+async fn a_waiting_request_says_who_decides_it_and_whether_they_can() {
+    let (app, sam, _, _, _) = household().await;
+    let all = crate::approvals::list(&app.db, DEFAULT_TENANT, true).await.unwrap();
+    let says = async |to: &str| {
+        let id = all.iter().find(|a| a["to"] == to).unwrap()["id"].as_str().unwrap().to_string();
+        let s = crate::approvals::waiting(&app, DEFAULT_TENANT, &id).await;
+        assert!(s.starts_with(&format!("waiting for the person to approve request {id} (")), "{s}");
+        s
+    };
+    let sams = says("tool:deploy@laptop").await;
+    assert!(sams.contains("it's for sam to decide, and nobody who decides it has a device"), "{sams}");
+    assert!(says("tool:audit@laptop").await.contains("it's for the fleet's admins to decide"));
+    assert!(says("tool:deploy@shared").await.contains("it's for team family to decide"));
+
+    // Once Sam has an approver key, the app's Approvals tab; no passkey page, as this plane has no sign-in service.
+    sqlx::query(
+        "INSERT INTO approver_keys (tenant, id, handle, person, name, node, sign_key, read_key, status, request, created_at)
+         VALUES (?, 'ak_sam', 'sam', ?, 'phone', 'phone', 'k', 'k', 'active', 'ap_x', 0)",
+    )
+    .bind(DEFAULT_TENANT)
+    .bind(&sam)
+    .execute(&app.db)
+    .await
+    .unwrap();
+    assert!(says("tool:deploy@laptop").await.ends_with("(it's for sam to decide, in the Fleetlayer app's Approvals tab)"));
+    // The admins still have none.
+    assert!(says("tool:audit@laptop").await.contains("nobody who decides it has a device"));
+}

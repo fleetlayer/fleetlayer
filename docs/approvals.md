@@ -17,6 +17,10 @@ You answer in whichever place you see it first:
 
 The first answer wins, and the others close. Every request and every answer goes into the audit log.
 
+While a request waits, the agent that asked is told its ID, who decides it, and where they can: the app's Approvals
+tab, and the passkey page on a plane with a sign-in service. When nobody who decides it has a device that can approve
+yet, it's told that too, and passes it on.
+
 A request goes to whoever owns what it's about: the person or team that owns its target, or the fleet's admins for
 the fleet's own things and for what nobody owns ([Who decides a request](access-control.md#who-decides-a-request)).
 Only they decide it. Others see what concerns them read-only, in the app and the dashboard ("Someone else decides"):

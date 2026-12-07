@@ -938,7 +938,7 @@ async fn peek(
         }
         Dry::Ask { pending: Some(id), .. } => fleetlayer_protocol::link::AccessDecision {
             pending: Some(id.clone()),
-            ..no(format!("waiting for the person to approve request {id}"))
+            ..no(crate::approvals::waiting(app, tenant, &id).await)
         },
         Dry::Ask { pending: None, .. } => fleetlayer_protocol::link::AccessDecision {
             not_asked: true,
@@ -1137,7 +1137,8 @@ async fn decide_in(
                 crate::approvals::Status::Approved => {}
                 crate::approvals::Status::Pending(id) => {
                     pending.get_or_insert(id.clone());
-                    waiting.push((s.tenant.clone(), format!("waiting for the person to approve request {id}")))
+                    let says = crate::approvals::waiting(app, &s.tenant, &id).await;
+                    waiting.push((s.tenant.clone(), says))
                 }
                 crate::approvals::Status::Denied(id) => {
                     waiting.push((s.tenant.clone(), format!("the person refused request {id}")))

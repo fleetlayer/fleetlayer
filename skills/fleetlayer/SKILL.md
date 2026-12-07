@@ -569,8 +569,10 @@ your person asks you to, or agrees once you've told them what it says.
 
 The control plane checks every message, tool use, start and sync against the person's access policy. Its answers:
 
-- **"… needs its person's approval to <verb> <target>: waiting for the person to approve request <id>. Try again
-  once they've approved it"**: tell your person the request ID and what you were trying to do, then wait. Once they
+- **"… needs its person's approval to <verb> <target>: waiting for the person to approve request <id> (it's for <who>
+  to decide, in the Fleetlayer app's Approvals tab …). Try again once they've approved it"**: tell your person the
+  request ID, what you were trying to do, who decides it and where (the brackets say; when they say nobody who decides
+  it has a device that can approve yet, pass on how to add one), then wait. Once they
   approve, run the same command again; it passes without asking for a while (30 days for a tool, renewed while you
   use it; 10 minutes for start and attach). Don't retry in a loop.
 - **"… the person refused request <id>"**: they said no. It stands for an hour. Don't ask again in other words.
