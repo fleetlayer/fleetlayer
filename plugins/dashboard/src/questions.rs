@@ -310,8 +310,9 @@ pub fn page(waiting: &[Waiting<'_>], answered: &[Answered], csrf: &str, can: Res
         };
         let _ = write!(
             o,
-            r#"<article class="q-item"{keep}><div class="q-meta"><a class="q-session" href="{href}">{}</a><span class="row-meta">{what} {}</span><a class="btn btn-sm btn-ghost q-open" href="{href}">Open session{}</a></div>{card}</article>"#,
-            format!(r#"<b>{}</b> on {}"#, esc(&x.name()), esc(&x.node)),
+            r#"<article class="q-item"{keep}><div class="q-meta"><a class="q-session" href="{href}"><b>{}</b> on {}</a><span class="row-meta">{what} {}</span><a class="btn btn-sm btn-ghost q-open" href="{href}">Open session{}</a></div>{card}</article>"#,
+            esc(&x.name()),
+            esc(&x.node),
             views::time_tag(w.at, now),
             crate::icons::icon("chevron-right"),
         );
