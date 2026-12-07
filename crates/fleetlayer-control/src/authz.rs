@@ -81,6 +81,8 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::SECRET_PUT, Some("put_secret")),
     // Decided in `provision`: only a node the policy's `provisioners:` names, with no sessions or harness, citing an
     // allowed call on its own tool for each node or join token, and only for nodes it provisioned.
+    // A node's own card under a chain invite: only its own age key, decided in `chain_cards::card`.
+    (m::CHAIN_CARD, None),
     (m::NODE_PROVISION, None),
     (m::NODE_SUSPEND, None),
     (m::NODE_DEPROVISION, None),

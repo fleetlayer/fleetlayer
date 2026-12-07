@@ -16,8 +16,9 @@ mod audit;
 mod authz;
 mod browser_keys;
 mod browser_login;
-mod chains;
 mod browser_view;
+mod chain_cards;
+mod chains;
 mod commit_summary;
 mod db;
 mod devices;
@@ -2834,6 +2835,8 @@ async fn serve(
         .route("/v1/chains", get(chains::get_by_owner).post(chains::post).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
         .route("/v1/chains/challenge", axum::routing::post(chains::post_challenge).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
         .route("/v1/chains/verify", axum::routing::post(chains::post_verify).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
+        .route("/v1/chains/cards/{invite}", get(chain_cards::get))
+        .route("/v1/chains/pending", axum::routing::post(chain_cards::post).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
         .route("/v1/chains/{id}", get(chains::get))
         .route("/v1/peer", get(peers::upgrade))
         .route("/v1/peers/join", axum::routing::post(peers::post_join))

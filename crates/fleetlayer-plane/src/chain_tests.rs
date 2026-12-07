@@ -118,16 +118,26 @@ fn admin_by(s: &Signer, version: u64) -> By {
 /// Lee's chain: the phone admin puts its own key on it (no separate proof), then adds Lee's Mac with the Mac's proof.
 fn lee(p: &Plane) -> (Vec<Link>, State, Signer) {
     let l1 = sign(
-        draft(p, person(), None, Op::Add { device: device(&p.phone, Kind::Phone, "Lee’s iPhone") }, admin_by(&p.phone, 2)),
+        draft(
+            p,
+            person(),
+            None,
+            Op::Add { device: device(&p.phone, Kind::Phone, "Lee’s iPhone") },
+            admin_by(&p.phone, 2),
+        ),
         &p.phone,
         None,
     );
     let s1 = check(None, &l1, &p.roots, NOW).unwrap();
     let mac = Signer::p256();
     let l2 = sign(
-        draft(p, person(), Some(&s1), Op::Add { device: device(&mac, Kind::Mac, "Mac mini") }, By::Device {
-            kid: p.phone.kid(),
-        }),
+        draft(
+            p,
+            person(),
+            Some(&s1),
+            Op::Add { device: device(&mac, Kind::Mac, "Mac mini") },
+            By::Device { kid: p.phone.kid() },
+        ),
         &p.phone,
         Some(&mac),
     );
@@ -187,9 +197,13 @@ fn the_first_link_must_be_a_root_admins_and_add_a_device_that_signs() {
     let p = plane();
     let cli2 = Signer::ed(2);
     // Signed by a device, not an admin.
-    let d = draft(&p, person(), None, Op::Add { device: device(&cli2, Kind::Cli, "laptop") }, By::Device {
-        kid: cli2.kid(),
-    });
+    let d = draft(
+        &p,
+        person(),
+        None,
+        Op::Add { device: device(&cli2, Kind::Cli, "laptop") },
+        By::Device { kid: cli2.kid() },
+    );
     assert_eq!(check(None, &sign(d, &cli2, None), &p.roots, NOW).unwrap_err().kind, ErrorKind::Signer);
     // A browser can't start a chain.
     let b = Signer::p256();
@@ -246,9 +260,13 @@ fn links_follow_in_order_and_never_fork() {
     let (links, s, mac) = lee(&p);
     let c = Signer::ed(4);
     let next = |f: &dyn Fn(&mut Draft)| {
-        let mut d = draft(&p, person(), Some(&s), Op::Add { device: device(&c, Kind::Cli, "cli") }, By::Device {
-            kid: mac.kid(),
-        });
+        let mut d = draft(
+            &p,
+            person(),
+            Some(&s),
+            Op::Add { device: device(&c, Kind::Cli, "cli") },
+            By::Device { kid: mac.kid() },
+        );
         f(&mut d);
         check(Some(&s), &sign(d, &mac, Some(&c)), &p.roots, NOW).map(|_| ()).map_err(|e| e.kind)
     };
@@ -267,9 +285,13 @@ fn links_follow_in_order_and_never_fork() {
     assert_eq!(check_pin(pin, &links[..1], &s1).unwrap_err().kind, ErrorKind::Pin);
     let other = Signer::p256();
     let fork = sign(
-        draft(&p, person(), Some(&s1), Op::Add { device: device(&other, Kind::Mac, "Mac mini") }, By::Device {
-            kid: p.phone.kid(),
-        }),
+        draft(
+            &p,
+            person(),
+            Some(&s1),
+            Op::Add { device: device(&other, Kind::Mac, "Mac mini") },
+            By::Device { kid: p.phone.kid() },
+        ),
         &p.phone,
         Some(&other),
     );
@@ -292,14 +314,17 @@ fn a_revoked_device_signs_nothing_and_never_comes_back() {
     assert!(s3.device(&p.phone.kid()).is_none());
     // The phone can't sign after it.
     let c = Signer::ed(5);
-    let d = draft(&p, person(), Some(&s3), Op::Add { device: device(&c, Kind::Cli, "cli") }, By::Device {
-        kid: p.phone.kid(),
-    });
+    let d = draft(
+        &p,
+        person(),
+        Some(&s3),
+        Op::Add { device: device(&c, Kind::Cli, "cli") },
+        By::Device { kid: p.phone.kid() },
+    );
     assert_eq!(check(Some(&s3), &sign(d, &p.phone, Some(&c)), &p.roots, NOW).unwrap_err().kind, ErrorKind::Signer);
     // Nor be added again, even by an admin.
-    let d = draft(&p, person(), Some(&s3), Op::Add { device: device(&p.phone, Kind::Phone, "back") }, admin_by(
-        &p.cli, 2,
-    ));
+    let d =
+        draft(&p, person(), Some(&s3), Op::Add { device: device(&p.phone, Kind::Phone, "back") }, admin_by(&p.cli, 2));
     assert_eq!(
         check(Some(&s3), &sign(d, &p.cli, Some(&p.phone)), &p.roots, NOW).unwrap_err().kind,
         ErrorKind::Duplicate
@@ -328,17 +353,20 @@ fn browsers_and_nodes_never_sign_links() {
     let (_, s, mac) = lee(&p);
     let b = Signer::p256();
     let l = sign(
-        draft(&p, person(), Some(&s), Op::Add { device: device(&b, Kind::Browser, "Chrome") }, By::Device {
-            kid: mac.kid(),
-        }),
+        draft(
+            &p,
+            person(),
+            Some(&s),
+            Op::Add { device: device(&b, Kind::Browser, "Chrome") },
+            By::Device { kid: mac.kid() },
+        ),
         &mac,
         Some(&b),
     );
     let s3 = check(Some(&s), &l, &p.roots, NOW).unwrap();
     let c = Signer::ed(7);
-    let d = draft(&p, person(), Some(&s3), Op::Add { device: device(&c, Kind::Cli, "cli") }, By::Device {
-        kid: b.kid(),
-    });
+    let d =
+        draft(&p, person(), Some(&s3), Op::Add { device: device(&c, Kind::Cli, "cli") }, By::Device { kid: b.kid() });
     assert_eq!(check(Some(&s3), &sign(d, &b, Some(&c)), &p.roots, NOW).unwrap_err().kind, ErrorKind::Signer);
     assert!(s3.login_key(&b.kid()).is_none());
 
@@ -346,9 +374,8 @@ fn browsers_and_nodes_never_sign_links() {
     let l = sign(draft(&p, person(), Some(&s3), Op::Node { node }, By::Device { kid: mac.kid() }), &mac, Some(&ns));
     let s4 = check(Some(&s3), &l, &p.roots, NOW).unwrap();
     assert!(s4.node(&ns.kid()).is_some());
-    let d = draft(&p, person(), Some(&s4), Op::Add { device: device(&c, Kind::Cli, "cli") }, By::Device {
-        kid: ns.kid(),
-    });
+    let d =
+        draft(&p, person(), Some(&s4), Op::Add { device: device(&c, Kind::Cli, "cli") }, By::Device { kid: ns.kid() });
     assert_eq!(check(Some(&s4), &sign(d, &ns, Some(&c)), &p.roots, NOW).unwrap_err().kind, ErrorKind::Signer);
     assert!(s4.login_key(&ns.kid()).is_none());
 }
@@ -366,10 +393,12 @@ fn nodes_need_their_own_proof_and_unique_names() {
     let d = draft(&p, person(), Some(&s3), Op::Node { node: node2 }, By::Device { kid: mac.kid() });
     assert_eq!(check(Some(&s3), &sign(d, &mac, Some(&ns2)), &p.roots, NOW).unwrap_err().kind, ErrorKind::Duplicate);
     // Dropped, its name is free again and its key gone for good.
-    let l = sign(draft(&p, person(), Some(&s3), Op::DropNode { kid: ns.kid() }, By::Device { kid: mac.kid() }), &mac, None);
+    let l =
+        sign(draft(&p, person(), Some(&s3), Op::DropNode { kid: ns.kid() }, By::Device { kid: mac.kid() }), &mac, None);
     let s4 = check(Some(&s3), &l, &p.roots, NOW).unwrap();
     let (ns2, node2) = node_keys(10, "build");
-    let l = sign(draft(&p, person(), Some(&s4), Op::Node { node: node2 }, By::Device { kid: mac.kid() }), &mac, Some(&ns2));
+    let l =
+        sign(draft(&p, person(), Some(&s4), Op::Node { node: node2 }, By::Device { kid: mac.kid() }), &mac, Some(&ns2));
     let s5 = check(Some(&s4), &l, &p.roots, NOW).unwrap();
     let (_, mut again) = node_keys(8, "other");
     again.sign = ns.admin();
@@ -384,7 +413,8 @@ fn the_plane_chain_holds_nodes_signed_by_root_admins_only() {
     let l1 = sign(draft(&p, Owner::Plane {}, None, Op::Node { node }, admin_by(&p.cli, 2)), &p.cli, Some(&ns));
     let s1 = check(None, &l1, &p.roots, NOW).unwrap();
     let c = Signer::ed(11);
-    let d = draft(&p, Owner::Plane {}, Some(&s1), Op::Add { device: device(&c, Kind::Cli, "cli") }, admin_by(&p.cli, 2));
+    let d =
+        draft(&p, Owner::Plane {}, Some(&s1), Op::Add { device: device(&c, Kind::Cli, "cli") }, admin_by(&p.cli, 2));
     assert_eq!(check(Some(&s1), &sign(d, &p.cli, Some(&c)), &p.roots, NOW).unwrap_err().kind, ErrorKind::Kind);
     let d = draft(&p, Owner::Plane {}, Some(&s1), Op::DropNode { kid: ns.kid() }, By::Device { kid: ns.kid() });
     assert_eq!(check(Some(&s1), &sign(d, &ns, None), &p.roots, NOW).unwrap_err().kind, ErrorKind::Signer);
@@ -400,18 +430,30 @@ fn a_device_rotates_only_its_own_key() {
     let (_, s, mac) = lee(&p);
     let new = Signer::p256();
     // The phone can't rotate the Mac's key.
-    let d = draft(&p, person(), Some(&s), Op::Rotate { old: mac.kid(), device: device(&new, Kind::Mac, "Mac mini") }, By::Device {
-        kid: p.phone.kid(),
-    });
+    let d = draft(
+        &p,
+        person(),
+        Some(&s),
+        Op::Rotate { old: mac.kid(), device: device(&new, Kind::Mac, "Mac mini") },
+        By::Device { kid: p.phone.kid() },
+    );
     assert_eq!(check(Some(&s), &sign(d, &p.phone, Some(&new)), &p.roots, NOW).unwrap_err().kind, ErrorKind::Signer);
     // Nor change its kind.
-    let d = draft(&p, person(), Some(&s), Op::Rotate { old: mac.kid(), device: device(&new, Kind::Phone, "Mac mini") }, By::Device {
-        kid: mac.kid(),
-    });
+    let d = draft(
+        &p,
+        person(),
+        Some(&s),
+        Op::Rotate { old: mac.kid(), device: device(&new, Kind::Phone, "Mac mini") },
+        By::Device { kid: mac.kid() },
+    );
     assert_eq!(check(Some(&s), &sign(d, &mac, Some(&new)), &p.roots, NOW).unwrap_err().kind, ErrorKind::Kind);
-    let d = draft(&p, person(), Some(&s), Op::Rotate { old: mac.kid(), device: device(&new, Kind::Mac, "Mac mini") }, By::Device {
-        kid: mac.kid(),
-    });
+    let d = draft(
+        &p,
+        person(),
+        Some(&s),
+        Op::Rotate { old: mac.kid(), device: device(&new, Kind::Mac, "Mac mini") },
+        By::Device { kid: mac.kid() },
+    );
     let s3 = check(Some(&s), &sign(d, &mac, Some(&new)), &p.roots, NOW).unwrap();
     assert!(s3.device(&mac.kid()).is_none() && s3.device(&new.kid()).is_some());
     assert!(s3.gone.contains(&mac.kid()));
@@ -428,7 +470,10 @@ fn a_device_signs_in_with_its_signing_or_login_key() {
     dev.login = Some(login.admin());
     let d = draft(&p, person(), Some(&s), Op::Add { device: dev.clone() }, By::Device { kid: mac.kid() });
     // Without the login key's own proof, refused: nobody names someone else's key as their login key.
-    assert_eq!(check(Some(&s), &sign(d.clone(), &mac, Some(&phone2)), &p.roots, NOW).unwrap_err().kind, ErrorKind::Proof);
+    assert_eq!(
+        check(Some(&s), &sign(d.clone(), &mac, Some(&phone2)), &p.roots, NOW).unwrap_err().kind,
+        ErrorKind::Proof
+    );
     let bytes = d.bytes();
     let l = d.signed_with_login(&mac.sign(&bytes), Some(&phone2.sign(&bytes)), &login.sign(&bytes));
     let s3 = check(Some(&s), &l, &p.roots, NOW).unwrap();
@@ -444,12 +489,20 @@ fn a_device_signs_in_with_its_signing_or_login_key() {
     }
     // A login key can't sign links.
     let c = Signer::ed(13);
-    let d = draft(&p, person(), Some(&s3), Op::Add { device: device(&c, Kind::Cli, "cli") }, By::Device {
-        kid: login.kid(),
-    });
+    let d = draft(
+        &p,
+        person(),
+        Some(&s3),
+        Op::Add { device: device(&c, Kind::Cli, "cli") },
+        By::Device { kid: login.kid() },
+    );
     assert_eq!(check(Some(&s3), &sign(d, &login, Some(&c)), &p.roots, NOW).unwrap_err().kind, ErrorKind::Signer);
     // Revoking the device ends its login key too, for good.
-    let l = sign(draft(&p, person(), Some(&s3), Op::Revoke { kid: phone2.kid() }, By::Device { kid: mac.kid() }), &mac, None);
+    let l = sign(
+        draft(&p, person(), Some(&s3), Op::Revoke { kid: phone2.kid() }, By::Device { kid: mac.kid() }),
+        &mac,
+        None,
+    );
     let s4 = check(Some(&s3), &l, &p.roots, NOW).unwrap();
     assert!(s4.login_key(&login.kid()).is_none());
     assert!(s4.gone.contains(&login.kid()));
@@ -467,14 +520,21 @@ fn limits_hold() {
     while s.devices.len() < MAX_DEVICES {
         let c = Signer::ed(u8::try_from(100 + s.devices.len()).unwrap());
         let l = sign(
-            draft(&p, person(), Some(&s), Op::Add { device: device(&c, Kind::Cli, "cli") }, By::Device { kid: mac.kid() }),
+            draft(
+                &p,
+                person(),
+                Some(&s),
+                Op::Add { device: device(&c, Kind::Cli, "cli") },
+                By::Device { kid: mac.kid() },
+            ),
             &mac,
             Some(&c),
         );
         s = check(Some(&s), &l, &p.roots, NOW).unwrap();
     }
     let c = Signer::ed(200);
-    let d = draft(&p, person(), Some(&s), Op::Add { device: device(&c, Kind::Cli, "cli") }, By::Device { kid: mac.kid() });
+    let d =
+        draft(&p, person(), Some(&s), Op::Add { device: device(&c, Kind::Cli, "cli") }, By::Device { kid: mac.kid() });
     assert_eq!(check(Some(&s), &sign(d, &mac, Some(&c)), &p.roots, NOW).unwrap_err().kind, ErrorKind::Limit);
 }
 
@@ -525,7 +585,13 @@ fn fixture_for_the_phone() {
     refuse("bad seq", [links.clone(), vec![sign(bad_seq, &mac, Some(&c))]].concat(), ErrorKind::NotNext);
     let b = Signer::p256();
     let with_browser = sign(
-        draft(&p, person(), Some(&s), Op::Add { device: device(&b, Kind::Browser, "Chrome") }, By::Device { kid: mac.kid() }),
+        draft(
+            &p,
+            person(),
+            Some(&s),
+            Op::Add { device: device(&b, Kind::Browser, "Chrome") },
+            By::Device { kid: mac.kid() },
+        ),
         &mac,
         Some(&b),
     );
@@ -535,7 +601,11 @@ fn fixture_for_the_phone() {
         [links.clone(), vec![with_browser.clone(), sign(add_cli(&sb, &b), &b, Some(&c))]].concat(),
         ErrorKind::Signer,
     );
-    let revoke = sign(draft(&p, person(), Some(&s), Op::Revoke { kid: mac.kid() }, By::Device { kid: p.phone.kid() }), &p.phone, None);
+    let revoke = sign(
+        draft(&p, person(), Some(&s), Op::Revoke { kid: mac.kid() }, By::Device { kid: p.phone.kid() }),
+        &p.phone,
+        None,
+    );
     let sr = check(Some(&s), &revoke, &p.roots, NOW).unwrap();
     refuse(
         "revoked signer",
@@ -553,7 +623,13 @@ fn fixture_for_the_phone() {
     while sl.devices.len() < MAX_DEVICES {
         let k = Signer::ed(u8::try_from(100 + sl.devices.len()).unwrap());
         let l = sign(
-            draft(&p, person(), Some(&sl), Op::Add { device: device(&k, Kind::Cli, "cli") }, By::Device { kid: mac.kid() }),
+            draft(
+                &p,
+                person(),
+                Some(&sl),
+                Op::Add { device: device(&k, Kind::Cli, "cli") },
+                By::Device { kid: mac.kid() },
+            ),
             &mac,
             Some(&k),
         );
@@ -567,7 +643,13 @@ fn fixture_for_the_phone() {
     let s1 = replay(&links[..1], &p.roots, None, NOW).unwrap();
     let other = Signer::p256();
     let fork = sign(
-        draft(&p, person(), Some(&s1), Op::Add { device: device(&other, Kind::Mac, "Mac mini") }, By::Device { kid: p.phone.kid() }),
+        draft(
+            &p,
+            person(),
+            Some(&s1),
+            Op::Add { device: device(&other, Kind::Mac, "Mac mini") },
+            By::Device { kid: p.phone.kid() },
+        ),
         &p.phone,
         Some(&other),
     );
@@ -578,7 +660,8 @@ fn fixture_for_the_phone() {
     ]);
 
     let (ns, node) = node_keys(21, "build");
-    let with_node = sign(draft(&p, person(), Some(&sr), Op::Node { node }, By::Device { kid: p.phone.kid() }), &p.phone, Some(&ns));
+    let with_node =
+        sign(draft(&p, person(), Some(&sr), Op::Node { node }, By::Device { kid: p.phone.kid() }), &p.phone, Some(&ns));
     let full = [links.clone(), vec![revoke, with_node]].concat();
     let sf = replay(&full, &p.roots, None, NOW).unwrap();
     let ch = CHALLENGE;
@@ -614,14 +697,17 @@ fn fixture_for_the_phone() {
     });
     // Printed rather than written, since the tests run on a build server: copy what's between the markers into
     // crates/fleetlayer-plane/tests/fixtures/device-chain-vectors.json and the app's test resources.
-    println!("BEGIN device-chain-vectors.json\n{}\nEND device-chain-vectors.json", serde_json::to_string_pretty(&out).unwrap());
+    println!(
+        "BEGIN device-chain-vectors.json\n{}\nEND device-chain-vectors.json",
+        serde_json::to_string_pretty(&out).unwrap()
+    );
 }
 
 /// The vectors kept for the phone app still check here, so the two sides can't drift.
 #[test]
 fn the_vectors_for_the_phone_still_check() {
-    let v: Value =
-        serde_json::from_str(include_str!("../tests/fixtures/device-chain-vectors.json")).expect("the vectors are JSON");
+    let v: Value = serde_json::from_str(include_str!("../tests/fixtures/device-chain-vectors.json"))
+        .expect("the vectors are JSON");
     let now = v["now"].as_i64().unwrap();
     let versions: Vec<root::Version> = serde_json::from_value(v["rootVersions"].clone()).unwrap();
     let roots = root_states(&versions, None, now).unwrap();
@@ -652,7 +738,11 @@ fn the_vectors_for_the_phone_still_check() {
         assert_eq!(got.unwrap_err().kind, ErrorKind::Pin, "{}", c["name"]);
     }
     let labels = &v["labels"];
-    assert_eq!(serde_json::to_value(HIDDEN).unwrap(), labels["hidden"], "the hidden ranges are frozen: a change is a new format");
+    assert_eq!(
+        serde_json::to_value(HIDDEN).unwrap(),
+        labels["hidden"],
+        "the hidden ranges are frozen: a change is a new format"
+    );
     for l in labels["refused"].as_array().unwrap() {
         assert!(!shown_safely(l.as_str().unwrap()), "{l}");
     }
@@ -674,12 +764,20 @@ fn an_admins_later_device_stays_marked_through_what_it_adds() {
     let (_, s, _) = lee(&p);
     // A root admin adds X after the first link: marked.
     let x = Signer::ed(30);
-    let l = sign(draft(&p, person(), Some(&s), Op::Add { device: device(&x, Kind::Cli, "x") }, admin_by(&p.cli, 2)), &p.cli, Some(&x));
+    let l = sign(
+        draft(&p, person(), Some(&s), Op::Add { device: device(&x, Kind::Cli, "x") }, admin_by(&p.cli, 2)),
+        &p.cli,
+        Some(&x),
+    );
     let s3 = check(Some(&s), &l, &p.roots, NOW).unwrap();
     assert!(s3.device(&x.kid()).unwrap().by_admin);
     // X adds Y, then revokes itself: Y keeps the mark.
     let y = Signer::ed(31);
-    let l = sign(draft(&p, person(), Some(&s3), Op::Add { device: device(&y, Kind::Cli, "y") }, By::Device { kid: x.kid() }), &x, Some(&y));
+    let l = sign(
+        draft(&p, person(), Some(&s3), Op::Add { device: device(&y, Kind::Cli, "y") }, By::Device { kid: x.kid() }),
+        &x,
+        Some(&y),
+    );
     let s4 = check(Some(&s3), &l, &p.roots, NOW).unwrap();
     let l = sign(draft(&p, person(), Some(&s4), Op::Revoke { kid: x.kid() }, By::Device { kid: x.kid() }), &x, None);
     let s5 = check(Some(&s4), &l, &p.roots, NOW).unwrap();
@@ -689,7 +787,13 @@ fn an_admins_later_device_stays_marked_through_what_it_adds() {
     // Rotating keeps it too.
     let y2 = Signer::ed(32);
     let l = sign(
-        draft(&p, person(), Some(&s5), Op::Rotate { old: y.kid(), device: device(&y2, Kind::Cli, "y") }, By::Device { kid: y.kid() }),
+        draft(
+            &p,
+            person(),
+            Some(&s5),
+            Op::Rotate { old: y.kid(), device: device(&y2, Kind::Cli, "y") },
+            By::Device { kid: y.kid() },
+        ),
         &y,
         Some(&y2),
     );
@@ -722,9 +826,13 @@ fn a_rotate_never_brings_an_old_key_back() {
     let p = plane();
     let (_, s, mac) = lee(&p);
     // To the same key.
-    let d = draft(&p, person(), Some(&s), Op::Rotate { old: mac.kid(), device: device(&mac, Kind::Mac, "Mac mini") }, By::Device {
-        kid: mac.kid(),
-    });
+    let d = draft(
+        &p,
+        person(),
+        Some(&s),
+        Op::Rotate { old: mac.kid(), device: device(&mac, Kind::Mac, "Mac mini") },
+        By::Device { kid: mac.kid() },
+    );
     assert_eq!(check(Some(&s), &sign(d, &mac, Some(&mac)), &p.roots, NOW).unwrap_err().kind, ErrorKind::Duplicate);
     // With the old key as the new login key.
     let new = Signer::p256();
@@ -735,14 +843,21 @@ fn a_rotate_never_brings_an_old_key_back() {
     let l = d.signed_with_login(&mac.sign(&bytes), Some(&new.sign(&bytes)), &mac.sign(&bytes));
     assert_eq!(check(Some(&s), &l, &p.roots, NOW).unwrap_err().kind, ErrorKind::Duplicate);
     // An admin can't rotate a device's key: only the device itself.
-    let d = draft(&p, person(), Some(&s), Op::Rotate { old: mac.kid(), device: device(&new, Kind::Mac, "Mac mini") }, admin_by(&p.cli, 2));
+    let d = draft(
+        &p,
+        person(),
+        Some(&s),
+        Op::Rotate { old: mac.kid(), device: device(&new, Kind::Mac, "Mac mini") },
+        admin_by(&p.cli, 2),
+    );
     assert_eq!(check(Some(&s), &sign(d, &p.cli, Some(&new)), &p.roots, NOW).unwrap_err().kind, ErrorKind::Signer);
 }
 
 #[test]
 fn a_key_signing_its_own_link_carries_no_proof_and_links_stay_on_their_plane() {
     let p = plane();
-    let d = draft(&p, person(), None, Op::Add { device: device(&p.phone, Kind::Phone, "phone") }, admin_by(&p.phone, 2));
+    let d =
+        draft(&p, person(), None, Op::Add { device: device(&p.phone, Kind::Phone, "phone") }, admin_by(&p.phone, 2));
     assert_eq!(check(None, &sign(d, &p.phone, Some(&p.phone)), &p.roots, NOW).unwrap_err().kind, ErrorKind::Proof);
     let c = Signer::ed(34);
     let mut d = draft(&p, person(), None, Op::Add { device: device(&c, Kind::Cli, "cli") }, admin_by(&p.cli, 2));
@@ -770,7 +885,11 @@ fn a_nodes_fields_are_refused_unknown_or_spelt_another_way() {
     let p = plane();
     let (_, s, mac) = lee(&p);
     let (ns, node) = node_keys(35, "build");
-    let l = sign(draft(&p, person(), Some(&s), Op::Node { node: node.clone() }, By::Device { kid: mac.kid() }), &mac, Some(&ns));
+    let l = sign(
+        draft(&p, person(), Some(&s), Op::Node { node: node.clone() }, By::Device { kid: mac.kid() }),
+        &mac,
+        Some(&ns),
+    );
     let mut v = serde_json::to_value(&l).unwrap();
     v["link"]["op"]["node"]["extra"] = json!(1);
     assert!(serde_json::from_value::<Link>(v).is_err());
@@ -792,8 +911,21 @@ fn labels_hide_no_line_breaks_or_blanks() {
     // characters (Cf) the old list missed: Khmer's invisible vowels, Mongolian selectors, shorthand and musical
     // format controls, bidi isolates, the zero-width joiner.
     for bad in [
-        "a\u{2028}b", "a\u{2029}b", "a\u{3164}b", "a\u{fe0f}b", "a\u{e0041}b", "a\u{034f}b", "\u{2800}",
-        "a\u{17b4}b", "a\u{17b5}b", "a\u{180b}b", "a\u{180f}b", "a\u{1bca0}b", "a\u{1d173}b", "a\u{2066}b", "a\u{200d}b",
+        "a\u{2028}b",
+        "a\u{2029}b",
+        "a\u{3164}b",
+        "a\u{fe0f}b",
+        "a\u{e0041}b",
+        "a\u{034f}b",
+        "\u{2800}",
+        "a\u{17b4}b",
+        "a\u{17b5}b",
+        "a\u{180b}b",
+        "a\u{180f}b",
+        "a\u{1bca0}b",
+        "a\u{1d173}b",
+        "a\u{2066}b",
+        "a\u{200d}b",
     ] {
         assert!(!shown_safely(bad), "{bad:?}");
     }
@@ -804,8 +936,13 @@ fn labels_hide_no_line_breaks_or_blanks() {
 fn a_chain_holds_at_most_its_nodes() {
     let p = plane();
     let (ns, node) = node_keys(36, "n0");
-    let mut s = check(None, &sign(draft(&p, Owner::Plane {}, None, Op::Node { node }, admin_by(&p.cli, 2)), &p.cli, Some(&ns)), &p.roots, NOW)
-        .unwrap();
+    let mut s = check(
+        None,
+        &sign(draft(&p, Owner::Plane {}, None, Op::Node { node }, admin_by(&p.cli, 2)), &p.cli, Some(&ns)),
+        &p.roots,
+        NOW,
+    )
+    .unwrap();
     let mut i: u32 = 1;
     while s.nodes.len() < MAX_NODES {
         let k = Signer::Ed(Key::from_seed(&{
@@ -830,7 +967,8 @@ fn nodes_carry_the_admin_mark_as_devices_do() {
     let (_, s, mac) = lee(&p);
     // Added by Lee's own Mac: unmarked.
     let (n1, node1) = node_keys(40, "home");
-    let l = sign(draft(&p, person(), Some(&s), Op::Node { node: node1 }, By::Device { kid: mac.kid() }), &mac, Some(&n1));
+    let l =
+        sign(draft(&p, person(), Some(&s), Op::Node { node: node1 }, By::Device { kid: mac.kid() }), &mac, Some(&n1));
     let s3 = check(Some(&s), &l, &p.roots, NOW).unwrap();
     let live = s3.node(&n1.kid()).unwrap();
     assert!(!live.by_admin);
@@ -842,7 +980,11 @@ fn nodes_carry_the_admin_mark_as_devices_do() {
     assert!(s4.node(&n2.kid()).unwrap().by_admin);
     // Added by a marked device, which then revokes itself: still marked.
     let x = Signer::ed(42);
-    let l = sign(draft(&p, person(), Some(&s4), Op::Add { device: device(&x, Kind::Cli, "x") }, admin_by(&p.cli, 2)), &p.cli, Some(&x));
+    let l = sign(
+        draft(&p, person(), Some(&s4), Op::Add { device: device(&x, Kind::Cli, "x") }, admin_by(&p.cli, 2)),
+        &p.cli,
+        Some(&x),
+    );
     let s5 = check(Some(&s4), &l, &p.roots, NOW).unwrap();
     let (n3, node3) = node_keys(43, "through-x");
     let l = sign(draft(&p, person(), Some(&s5), Op::Node { node: node3 }, By::Device { kid: x.kid() }), &x, Some(&n3));
@@ -852,8 +994,13 @@ fn nodes_carry_the_admin_mark_as_devices_do() {
     assert!(s7.node(&n3.kid()).unwrap().by_admin);
     // The plane's chain, which only admins sign, marks none of its nodes.
     let (a, na) = node_keys(44, "ci");
-    let p1 = check(None, &sign(draft(&p, Owner::Plane {}, None, Op::Node { node: na }, admin_by(&p.cli, 2)), &p.cli, Some(&a)), &p.roots, NOW)
-        .unwrap();
+    let p1 = check(
+        None,
+        &sign(draft(&p, Owner::Plane {}, None, Op::Node { node: na }, admin_by(&p.cli, 2)), &p.cli, Some(&a)),
+        &p.roots,
+        NOW,
+    )
+    .unwrap();
     let (b, nb) = node_keys(45, "ci2");
     let l = sign(draft(&p, Owner::Plane {}, Some(&p1), Op::Node { node: nb }, admin_by(&p.cli, 2)), &p.cli, Some(&b));
     let p2 = check(Some(&p1), &l, &p.roots, NOW).unwrap();
@@ -870,13 +1017,24 @@ fn a_rotate_that_keeps_its_login_key_needs_no_login_proof() {
     dev.login = Some(login.admin());
     let d = draft(&p, person(), Some(&s), Op::Add { device: dev.clone() }, By::Device { kid: mac.kid() });
     let bytes = d.bytes();
-    let s3 = check(Some(&s), &d.signed_with_login(&mac.sign(&bytes), Some(&phone2.sign(&bytes)), &login.sign(&bytes)), &p.roots, NOW)
-        .unwrap();
+    let s3 = check(
+        Some(&s),
+        &d.signed_with_login(&mac.sign(&bytes), Some(&phone2.sign(&bytes)), &login.sign(&bytes)),
+        &p.roots,
+        NOW,
+    )
+    .unwrap();
     // The phone's signing key changes, its login key stays: no login proof, and none allowed.
     let phone3 = Signer::p256();
     let mut dev3 = device(&phone3, Kind::Phone, "Pixel");
     dev3.login = Some(login.admin());
-    let d = draft(&p, person(), Some(&s3), Op::Rotate { old: phone2.kid(), device: dev3 }, By::Device { kid: phone2.kid() });
+    let d = draft(
+        &p,
+        person(),
+        Some(&s3),
+        Op::Rotate { old: phone2.kid(), device: dev3 },
+        By::Device { kid: phone2.kid() },
+    );
     let s4 = check(Some(&s3), &sign(d.clone(), &phone2, Some(&phone3)), &p.roots, NOW).unwrap();
     assert_eq!(s4.login_key(&login.kid()).map(|(_, d)| d.device.key.kid.clone()), Some(phone3.kid()));
     let bytes = d.bytes();

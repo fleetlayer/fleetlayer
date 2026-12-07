@@ -374,7 +374,8 @@ pub fn open_device_key(sealed: &[u8], passphrase: &str) -> anyhow::Result<(Devic
 async fn publish_binding(client: &reqwest::Client, base: &str, root: &str, keys: &DeviceKeys) {
     let sent = match keys.binding(root, now()) {
         Ok(b) => {
-            post(client, &format!("{base}/v1/seal-keys"), None, None, serde_json::to_string(&b).unwrap_or_default()).await
+            post(client, &format!("{base}/v1/seal-keys"), None, None, serde_json::to_string(&b).unwrap_or_default())
+                .await
         }
         Err(e) => Sent::Refused(e),
     };
@@ -481,7 +482,13 @@ pub(crate) enum Sent {
     Unknown(anyhow::Error),
 }
 
-pub(crate) async fn post(client: &reqwest::Client, url: &str, bearer: Option<&str>, proof: Option<&str>, body: String) -> Sent {
+pub(crate) async fn post(
+    client: &reqwest::Client,
+    url: &str,
+    bearer: Option<&str>,
+    proof: Option<&str>,
+    body: String,
+) -> Sent {
     let mut req = client.post(url).header("content-type", "application/json").body(body);
     if let Some(b) = bearer {
         req = req.bearer_auth(b);
@@ -642,7 +649,9 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             let base = base_url(&url)?;
             let token =
                 std::fs::read_to_string(&admin_token_file).with_context(|| admin_token_file.display().to_string())?;
-            let v = match post(&client, &format!("{base}/v1/plane/root/setup"), Some(token.trim()), None, "{}".into()).await {
+            let v = match post(&client, &format!("{base}/v1/plane/root/setup"), Some(token.trim()), None, "{}".into())
+                .await
+            {
                 Sent::Taken(v) => v,
                 Sent::Refused(e) | Sent::Unknown(e) => return Err(e),
             };
@@ -1110,6 +1119,8 @@ mod tests {
         lose_init_answer: bool,
         /// One device chain's links (`plane_chain`), taken with the chain's own checks.
         chain: Vec<fleetlayer_plane::chain::Link>,
+        /// Nodes' cards under chain invites, by the invite's ID; the node proves with the seed-5 key.
+        cards: std::collections::BTreeMap<String, Value>,
     }
 
     async fn serve(fake: std::sync::Arc<std::sync::Mutex<Fake>>) -> String {
@@ -1246,11 +1257,19 @@ mod tests {
     }
 
     /// The device-chain routes, as `fleetlayer-control`'s `chains.rs` answers them, for one chain.
-    fn chain_route(f: &mut Fake, method: &str, path: &str, bearer: Option<&str>, body: &[u8], at: i64) -> (u16, String) {
+    fn chain_route(
+        f: &mut Fake,
+        method: &str,
+        path: &str,
+        bearer: Option<&str>,
+        body: &[u8],
+        at: i64,
+    ) -> (u16, String) {
         use fleetlayer_plane::chain;
         const CHALLENGE: &str = "Y2hhbGxlbmdlLWNoYWxsZW5nZS1jaGFsbGVuZ2UtMzI";
         let roots = chain::root_states(&f.versions, None, at).unwrap();
-        let state = |links: &[chain::Link]| (!links.is_empty()).then(|| chain::replay(links, &roots, None, at).unwrap());
+        let state =
+            |links: &[chain::Link]| (!links.is_empty()).then(|| chain::replay(links, &roots, None, at).unwrap());
         match (method, path) {
             ("POST", "/v1/chains") => {
                 let v: Value = serde_json::from_slice(body).unwrap();
@@ -1278,6 +1297,31 @@ mod tests {
                 let chain::Owner::Person { id } = &s.owner else { return (403, "\"no\"".into()) };
                 (200, json!({"token": "chain-token", "person": id}).to_string())
             }
+            ("GET", p) if p.starts_with("/v1/chains/cards/") => match f.cards.get(&p["/v1/chains/cards/".len()..]) {
+                Some(c) => (200, c.to_string()),
+                None => (404, "\"no card\"".into()),
+            },
+            ("POST", "/v1/chains/pending") => {
+                // The node's part, here: prove the link with its key (the node checks it first: its own tests).
+                let v: Value = serde_json::from_slice(body).unwrap();
+                if !f.cards.contains_key(v["invite"].as_str().unwrap_or_default()) {
+                    return (404, "\"no card under that invite\"".into());
+                }
+                let mut l: chain::Link = serde_json::from_value(v["link"].clone()).unwrap();
+                let proof = Key::from_seed(&[5; 32]).sign_raw(&l.link.bytes());
+                l.proof = Some({
+                    use base64::Engine;
+                    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(proof)
+                });
+                match chain::check(state(&f.chain).as_ref(), &l, &roots, at) {
+                    Ok(s) => {
+                        f.chain.push(l);
+                        f.cards.clear();
+                        (200, json!({"chain": s.chain, "seq": s.seq}).to_string())
+                    }
+                    Err(e) => (403, json!(e.message).to_string()),
+                }
+            }
             ("GET", _) if bearer != Some("chain-token") => (401, "\"a token\"".into()),
             ("GET", _) => (200, json!({"links": f.chain}).to_string()),
             _ => (404, "\"no\"".into()),
@@ -1286,8 +1330,7 @@ mod tests {
 
     fn fake_plane() -> (String, std::sync::Arc<std::sync::Mutex<Fake>>) {
         let (id, card) = fake_card(1, 2);
-        let fake =
-            Fake {
+        let fake = Fake {
             card,
             versions: vec![],
             code: Some("frs_good".into()),
@@ -1298,6 +1341,7 @@ mod tests {
             init_recovery: None,
             lose_init_answer: false,
             chain: vec![],
+            cards: Default::default(),
         };
         (id, std::sync::Arc::new(std::sync::Mutex::new(fake)))
     }
@@ -1531,6 +1575,82 @@ mod tests {
         fake.lock().unwrap().chain = vec![link];
         let err = chain(&cfg, show(), false, Some(PASS)).await.unwrap_err().to_string();
         assert!(err.contains("changed a chain") || err.contains("verify"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_root_admin_invites_a_node_and_adds_it_to_its_own_chain() {
+        use crate::plane_chain::{ChainCommand, run_in as chain};
+        use fleetlayer_plane::chain_invite as ci;
+        let (id, fake) = fake_plane();
+        let url = serve(fake.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (cfg, kit) = (dir.path().join("cfg"), dir.path().join("kit.txt"));
+        let inputs = Inputs { passphrase: Some(PASS.into()), setup_code: Some("frs_good".into()), repin: None };
+        run_in(
+            &cfg,
+            RootCommand::Init { url: url.clone(), plane: Some(id.clone()), kit_out: kit, repin: false },
+            false,
+            inputs,
+        )
+        .await
+        .unwrap();
+        let start = ChainCommand::Start {
+            url: url.clone(),
+            person: None,
+            handle: Some("lee".into()),
+            name: None,
+            label: "laptop".into(),
+        };
+        chain(&cfg, start, false, Some(PASS)).await.unwrap();
+        let token = dir.path().join("join");
+        std::fs::write(&token, "not-a-join-token\n").unwrap();
+        let invite = || ChainCommand::InviteNode { url: url.clone(), token_file: Some(token.clone()) };
+        assert!(chain(&cfg, invite(), false, None).await.is_err());
+        std::fs::write(&token, "flj_secret\n").unwrap();
+        chain(&cfg, invite(), true, None).await.unwrap();
+        let pins: Value =
+            serde_json::from_str(&std::fs::read_to_string(cfg.join("device-chains.json")).unwrap()).unwrap();
+        let (invite_id, held) =
+            pins[&id]["invites"].as_object().unwrap().iter().next().map(|(k, v)| (k.clone(), v.clone())).unwrap();
+        let key: [u8; 32] = {
+            use base64::Engine;
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(held["key"].as_str().unwrap())
+                .unwrap()
+                .try_into()
+                .unwrap()
+        };
+        assert_eq!(ci::invite_id(&key), invite_id);
+
+        // The node's card, tagged by the node: a plane that swaps keys in can't tag it.
+        #[allow(deprecated, reason = "a node still has a classic age key beside its post-quantum one")]
+        let card = fleetlayer_plane::chain::Node {
+            name: "home".into(),
+            sign: Admin::new(Alg::EdDSA, &Key::from_seed(&[5; 32]).public()).unwrap(),
+            x25519: age::x25519::Identity::generate().to_public().to_string(),
+            pq: age::pq::Identity::generate().to_public().to_string(),
+            rented: false,
+        };
+        let add = || ChainCommand::AddNode { url: url.clone(), invite: Some(invite_id.clone()), yes: true };
+        let mut swapped = card.clone();
+        swapped.pq = age::pq::Identity::generate().to_public().to_string();
+        fake.lock()
+            .unwrap()
+            .cards
+            .insert(invite_id.clone(), json!({"card": swapped, "tag": ci::card_tag(&key, &card)}));
+        let err = chain(&cfg, add(), false, Some(PASS)).await.unwrap_err().to_string();
+        assert!(err.contains("wasn't tagged by the node you invited"), "{err}");
+        assert_eq!(fake.lock().unwrap().chain.len(), 1);
+        fake.lock().unwrap().cards.insert(invite_id.clone(), json!({"card": card, "tag": ci::card_tag(&key, &card)}));
+        chain(&cfg, add(), false, Some(PASS)).await.unwrap();
+        let f = fake.lock().unwrap();
+        assert_eq!(f.chain.len(), 2);
+        assert!(matches!(&f.chain[1].link.op, fleetlayer_plane::chain::Op::Node { node } if *node == card));
+        drop(f);
+        // The invite is used.
+        let pins: Value =
+            serde_json::from_str(&std::fs::read_to_string(cfg.join("device-chains.json")).unwrap()).unwrap();
+        assert!(pins[&id].get("invites").is_none(), "{pins}");
     }
 
     #[tokio::test]

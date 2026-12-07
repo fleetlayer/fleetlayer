@@ -187,12 +187,23 @@ pub struct Node {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Op {
-    Add { device: Device },
-    Revoke { kid: String },
-    Node { node: Node },
-    DropNode { kid: String },
+    Add {
+        device: Device,
+    },
+    Revoke {
+        kid: String,
+    },
+    Node {
+        node: Node,
+    },
+    DropNode {
+        kid: String,
+    },
     /// A device replaces its own key: `old` is the signer, `device` the same kind with a new key.
-    Rotate { old: String, device: Device },
+    Rotate {
+        old: String,
+        device: Device,
+    },
 }
 
 impl Op {
@@ -283,7 +294,7 @@ impl Link {
 
 use crate::envelope::line;
 
-fn key_line(a: &Admin) -> String {
+pub(crate) fn key_line(a: &Admin) -> String {
     format!("{} {} {}", a.kid, a.alg.name(), a.key)
 }
 
@@ -461,7 +472,10 @@ impl Draft {
                 if node.sign.alg != Alg::EdDSA {
                     return fail(ErrorKind::Kind, "a node signs with Ed25519");
                 }
-                #[allow(deprecated, reason = "a node's classic age key is checked, never sealed to here: secrets still name it")]
+                #[allow(
+                    deprecated,
+                    reason = "a node's classic age key is checked, never sealed to here: secrets still name it"
+                )]
                 let classic = node.x25519.parse::<age::x25519::Recipient>();
                 if classic.map(|r| r.to_string()).as_deref() != Ok(node.x25519.as_str()) {
                     return fail(ErrorKind::Malformed, "a node's x25519 key is an age recipient (age1…)");
@@ -619,7 +633,9 @@ impl State {
     fn kids(&self) -> impl Iterator<Item = &str> {
         self.devices
             .iter()
-            .flat_map(|d| std::iter::once(d.device.key.kid.as_str()).chain(d.device.login.iter().map(|l| l.kid.as_str())))
+            .flat_map(|d| {
+                std::iter::once(d.device.key.kid.as_str()).chain(d.device.login.iter().map(|l| l.kid.as_str()))
+            })
             .chain(self.nodes.iter().map(|n| n.node.sign.kid.as_str()))
     }
 
@@ -689,7 +705,10 @@ pub fn check(before: Option<&State>, l: &Link, roots: Roots, now: i64) -> Result
                 || d.plane != s.plane
                 || d.root != s.root
             {
-                return fail(ErrorKind::NotNext, format!("link {} doesn't follow link {} of {}", d.seq, s.seq, s.chain));
+                return fail(
+                    ErrorKind::NotNext,
+                    format!("link {} doesn't follow link {} of {}", d.seq, s.seq, s.chain),
+                );
             }
             if d.at < s.at {
                 return fail(ErrorKind::NotNext, format!("link {} is dated before the link it follows", d.seq));
@@ -740,7 +759,10 @@ pub fn check(before: Option<&State>, l: &Link, roots: Roots, now: i64) -> Result
             {
                 return fail(
                     ErrorKind::Signer,
-                    format!("link {} names root version {root_version}, which version {} had replaced by then", d.seq, next.version),
+                    format!(
+                        "link {} names root version {root_version}, which version {} had replaced by then",
+                        d.seq, next.version
+                    ),
                 );
             }
             s.admin_root_version = *root_version;
@@ -771,7 +793,9 @@ pub fn check(before: Option<&State>, l: &Link, roots: Roots, now: i64) -> Result
         match (&l.proof, own) {
             (None, true) => {}
             (Some(_), true) => return fail(ErrorKind::Proof, "a key signing its own link carries no separate proof"),
-            (None, false) => return fail(ErrorKind::Proof, "a link that brings in a key carries that key's own signature"),
+            (None, false) => {
+                return fail(ErrorKind::Proof, "a link that brings in a key carries that key's own signature");
+            }
             (Some(p), false) => {
                 let p = unb64(p).map_err(malformed)?;
                 new.verifies(&bytes, &p).map_err(|e| ChainError { kind: ErrorKind::Proof, message: e })?;
@@ -790,8 +814,12 @@ pub fn check(before: Option<&State>, l: &Link, roots: Roots, now: i64) -> Result
             let p = unb64(p).map_err(malformed)?;
             k.verifies(&bytes, &p).map_err(|e| ChainError { kind: ErrorKind::Proof, message: e })?;
         }
-        (Some(_), None) => return fail(ErrorKind::Proof, "a link that brings in a login key carries its own signature"),
-        (None, Some(_)) => return fail(ErrorKind::Proof, "only a link that brings in a login key carries a login proof"),
+        (Some(_), None) => {
+            return fail(ErrorKind::Proof, "a link that brings in a login key carries its own signature");
+        }
+        (None, Some(_)) => {
+            return fail(ErrorKind::Proof, "only a link that brings in a login key carries a login proof");
+        }
         (None, None) => {}
     }
 
@@ -851,9 +879,8 @@ pub fn check(before: Option<&State>, l: &Link, roots: Roots, now: i64) -> Result
             if !keeps_login {
                 s.gone.extend(was.device.login.as_ref().map(|l| l.kid.clone()));
             }
-            let new_keys: Vec<&Admin> = std::iter::once(&device.key)
-                .chain(device.login.iter().filter(|_| !keeps_login))
-                .collect();
+            let new_keys: Vec<&Admin> =
+                std::iter::once(&device.key).chain(device.login.iter().filter(|_| !keeps_login)).collect();
             for k in new_keys {
                 if s.in_use(&k.kid) {
                     return fail(ErrorKind::Duplicate, format!("key {} is or was on this chain already", k.kid));
@@ -903,7 +930,8 @@ pub fn replay(links: &[Link], roots: Roots, pinned: Option<&str>, now: i64) -> R
     for l in links {
         state = Some(check(state.as_ref(), l, roots, now)?);
     }
-    let state = state.ok_or_else(|| ChainError { kind: ErrorKind::Malformed, message: "a chain has no links".into() })?;
+    let state =
+        state.ok_or_else(|| ChainError { kind: ErrorKind::Malformed, message: "a chain has no links".into() })?;
     if let Some(p) = pinned
         && p != state.chain
     {
@@ -932,7 +960,9 @@ pub fn replay_for(
 /// Check a replayed chain against a verifier's pin (the chain, the latest link it had seen and that link's hash): the
 /// same chain, no fewer links, and the link seen before still in it, unchanged.
 pub fn check_pin((chain, seq, hash_seen): (&str, u64, &str), links: &[Link], s: &State) -> Result<(), ChainError> {
-    if u64::try_from(links.len()).ok() != Some(s.seq) || links.last().map(Link::hash).as_deref() != Some(s.hash.as_str()) {
+    if u64::try_from(links.len()).ok() != Some(s.seq)
+        || links.last().map(Link::hash).as_deref() != Some(s.hash.as_str())
+    {
         return fail(ErrorKind::Pin, "the links and the state checked aren't the same chain: replay the links first");
     }
     if chain != s.chain {

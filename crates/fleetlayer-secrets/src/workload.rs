@@ -190,6 +190,12 @@ impl NodeKey {
         msg.starts_with(b"fleetlayer envelope v1\n").then(|| self.0.sign(msg).to_bytes())
     }
 
+    /// Prove a device-chain link that adds this node (`fleetlayer_plane::chain_invite::proof_for`, docs/device-chains.md):
+    /// only bytes under the device chain's own header, so this key's other signatures can't be made with it.
+    pub fn sign_chain_link(&self, draft: &[u8]) -> Option<[u8; 64]> {
+        draft.starts_with(b"fleetlayer device chain v1\n").then(|| self.0.sign(draft).to_bytes())
+    }
+
     /// The node's proof of a browser view's handshake (sc-9817): `fleetlayer_plane::view::proof_message` as the node,
     /// built here from the transcript, so this key signs nothing else through it (no other signature of its own, and
     /// never the phone's side of a view).

@@ -1293,6 +1293,7 @@ impl Handler for FromNode {
                 let c: l::ToolCall = params(p)?;
                 answer(&tool_call(app, tenant, &self.node, c).await?)
             }
+            l::method::CHAIN_CARD => answer(&crate::chain_cards::card(app, tenant, &self.node, params(p)?).await?),
             l::method::NODE_PROVISION => {
                 let r: l::NodeProvision = params(p)?;
                 answer(&crate::provision::provision(app, tenant, &self.node, r).await?)

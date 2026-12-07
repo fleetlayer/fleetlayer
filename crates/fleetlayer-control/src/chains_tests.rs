@@ -86,11 +86,8 @@ async fn device_of(app: &App, token: &str) -> Result<Option<crate::devices::Devi
 async fn a_root_admins_own_first_link_makes_them_an_admin_member() {
     let (app, _, s) = started().await;
     assert_eq!(s.seq, 1);
-    let role: String = sqlx::query_scalar("SELECT role FROM members WHERE person = ?")
-        .bind(PERSON)
-        .fetch_one(&app.db)
-        .await
-        .unwrap();
+    let role: String =
+        sqlx::query_scalar("SELECT role FROM members WHERE person = ?").bind(PERSON).fetch_one(&app.db).await.unwrap();
     assert_eq!(role, "admin");
     assert_eq!(chain_of(&app.db, &format!("person:{PERSON}")).await.unwrap(), Some(s.chain.clone()));
     assert_eq!(state(&app.db, &s.chain).await.unwrap(), Some(s));
@@ -107,8 +104,7 @@ async fn one_chain_per_owner_and_new_people_only_by_name() {
     );
     assert_eq!(take(&app, &post(again, None), at()).await.unwrap_err().0, StatusCode::CONFLICT);
     // Someone the plane doesn't have, without newPerson.
-    let mut d =
-        draft(&root, None, Op::Add { device: cli(3, "x") }, By::Admin { kid: ed(1).1.kid, root_version: 1 });
+    let mut d = draft(&root, None, Op::Add { device: cli(3, "x") }, By::Admin { kid: ed(1).1.kid, root_version: 1 });
     d.owner = Owner::Person { id: "p_nobody00000000000000".into() };
     assert_eq!(take(&app, &post(signed(d, 1, Some(3)), None), at()).await.unwrap_err().0, StatusCode::NOT_FOUND);
 }
@@ -201,14 +197,11 @@ async fn a_challenge_works_once_for_its_key_and_its_label() {
 async fn nodes_and_browsers_never_sign_in() {
     let (app, root, s) = started().await;
     let rng = ring::rand::SystemRandom::new();
-    let doc = ring::signature::EcdsaKeyPair::generate_pkcs8(&ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
-        .unwrap();
-    let pair = ring::signature::EcdsaKeyPair::from_pkcs8(
-        &ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING,
-        doc.as_ref(),
-        &rng,
-    )
-    .unwrap();
+    let doc =
+        ring::signature::EcdsaKeyPair::generate_pkcs8(&ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+    let pair =
+        ring::signature::EcdsaKeyPair::from_pkcs8(&ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING, doc.as_ref(), &rng)
+            .unwrap();
     let key = Admin::new(Alg::ES256, ring::signature::KeyPair::public_key(&pair).as_ref()).unwrap();
     let browser = Device { key: key.clone(), kind: Kind::Browser, label: "Chrome".into(), login: None };
     let d = draft(&root, Some(&s), Op::Add { device: browser }, By::Device { kid: ed(1).1.kid });
@@ -264,7 +257,13 @@ async fn a_challenge_is_only_ever_one_this_plane_made_for_that_key() {
     assert!(challenge_ok(&s2.chain, &k1, &crate::browser_keys::b64(&bytes), now).is_none());
     // Signed by key 2 over key 1's challenge: refused.
     let sig = ed(2).0.sign_raw(&chain::login_bytes(PLANE, &s2.root, &s2.chain, &k2, &ch, "desktop"));
-    let r = VerifyRequest { chain: s2.chain.clone(), kid: k2, challenge: ch, label: "desktop".into(), sig: crate::browser_keys::b64(&sig) };
+    let r = VerifyRequest {
+        chain: s2.chain.clone(),
+        kid: k2,
+        challenge: ch,
+        label: "desktop".into(),
+        sig: crate::browser_keys::b64(&sig),
+    };
     assert_eq!(verify(&app.db, &r).await.unwrap_err().0, StatusCode::FORBIDDEN);
 }
 
@@ -278,7 +277,8 @@ async fn a_new_root_version_is_dated_after_every_admin_link() {
         .fetch_one(&app.db)
         .await
         .unwrap();
-    let v = |t: i64| fleetlayer_plane::root::next_by_admin(latest, &ed(1).1.kid, vec![ed(1).1, ed(3).1], t).sign(&ed(1).0);
+    let v =
+        |t: i64| fleetlayer_plane::root::next_by_admin(latest, &ed(1).1.kid, vec![ed(1).1, ed(3).1], t).sign(&ed(1).0);
     let early = crate::plane_root::accept(&app.db, Some(PLANE), None, &v(first_at), now_ms() / 1000).await;
     assert_eq!(early.unwrap_err().0, StatusCode::CONFLICT);
     crate::plane_root::accept(&app.db, Some(PLANE), None, &v(first_at + 1), now_ms() / 1000).await.unwrap();

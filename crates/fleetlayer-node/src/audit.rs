@@ -278,6 +278,16 @@ impl NodeAudit {
         self.key.as_ref().map(|k| k.sign_hello(challenge, public_key, pq_public_key))
     }
 
+    /// The sign key's proof of a device-chain link that adds this node (only device-chain bytes); None without a key.
+    pub fn sign_chain_link(&self, draft: &[u8]) -> Option<[u8; 64]> {
+        self.key.as_ref().and_then(|k| k.sign_chain_link(draft))
+    }
+
+    /// The sign key's public half, raw.
+    pub fn sign_key_bytes(&self) -> Option<[u8; 32]> {
+        self.key.as_ref().map(NodeKey::public_bytes)
+    }
+
     pub fn problems(&self) -> Vec<String> {
         let get = |m: &std::sync::Mutex<Option<String>>| m.lock().unwrap_or_else(|e| e.into_inner()).clone();
         get(&self.evidence)
