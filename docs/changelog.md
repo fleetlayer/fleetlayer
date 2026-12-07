@@ -65,6 +65,10 @@ Most releases need only the installer or a node's own update. These need more, o
   every request to paste a secret.
 - **The dashboard's Questions page is shorter and quicker to answer** (Nathan, 7 Dec): no "It has a question for you" heading, web addresses in a question are links, Send shows a spinner and the card goes the moment it's sent (the nav count drops with it), and a failed send says why and turns the button into "Send again". The sign-in service's links page has buttons for "Your passkeys" and back to the account.
 - **The AI auth hub's sign-in step has a copy button for the account's address** (Nathan, 7 Dec), for pasting into Claude's sign-in page, and no full stop after it.
+- **The phone finds out whether a message went** (sc-10645). A message whose link dropped mid-say no longer stops at
+  "it may or may not have been sent": the phone tries the same ID again, and the control plane asks its machine how
+  the first try ended, so it's shown as sent or typed now, once. While the machine is offline it says "Checking
+  whether it went" and asks again once it's back. Only a message the machine can't account for still asks you.
 - **The phone's Send a secret shows how it went.** The screen no longer goes black while Face ID approves the
   secret: the form stays with a "Sending to …" notice and closes once the machine has it (the chat shows it arrived),
   and a refusal names the check that failed, in red, with the form kept to send again. The notices

@@ -4,6 +4,7 @@ import ai.fleetlayer.mobile.app.HandoffSession
 import ai.fleetlayer.mobile.app.ShareIn
 import ai.fleetlayer.mobile.app.ShareState
 import ai.fleetlayer.mobile.app.SharedItem
+import ai.fleetlayer.mobile.core.SendOutcome
 import ai.fleetlayer.mobile.core.StatusMark
 import ai.fleetlayer.mobile.core.ViewSettings
 import ai.fleetlayer.mobile.core.sayFileName
@@ -113,6 +114,8 @@ fun ShareInScreen(share: ShareIn, items: List<SharedItem>, words: String = "", l
             )
             // Under the bar, where it's seen however far the list is scrolled.
             val notice = when {
+                // Its machine may have it already (sc-10645): asked again under the same ID, never typed twice.
+                queued?.why == SendOutcome.CHECKING -> "It may have gone already. Fleetlayer checks with its machine when you next open it."
                 queued != null -> (queued.why?.let { "Not delivered yet: ${it.trimEnd('.')}. " } ?: "Not delivered yet. ") + "Fleetlayer sends it when you next open it."
                 held != null -> "It's in the session's input box, not sent: ${held.why.trimEnd('.')}. Send Anyway sends what the box holds."
                 failed != null -> failed.why

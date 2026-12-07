@@ -234,10 +234,12 @@ sealed interface SendOutcome {
 
     /**
      * Whether it was typed isn't known: the session's machine took it and didn't answer in time, or its link dropped
-     * mid-say, or an earlier try went that way (409 `outcome_unknown`). The control plane never types this ID again:
-     * the person decides. With why, in words, when this try is the one that went unanswered.
+     * mid-say, or an earlier try went that way (409 `outcome_unknown`). The control plane never types this ID twice.
+     * `askAgain`: a later try of the same ID may find out (sc-10645: the control plane asks the node, which says whether
+     * it was typed; the machine was offline or still typing it), so it goes again quietly. Otherwise the person decides.
+     * With why, in words, when this try is the one that went unanswered.
      */
-    data class OutcomeUnknown(val why: String? = null) : SendOutcome
+    data class OutcomeUnknown(val why: String? = null, val askAgain: Boolean = false) : SendOutcome
 
     /**
      * Nothing was typed and trying again later is right: the session is working, the node is offline, too many
@@ -282,7 +284,7 @@ sealed interface SendOutcome {
                 in 200 until 300 -> Sent(lenient { readJson(body.decodeToString()) { SayDone.fromJson(it) } }?.sentFirst ?: emptyList())
                 409 -> when {
                     parsed?.error == "moved_on" -> MovedOn
-                    parsed?.error == "outcome_unknown" -> OutcomeUnknown()
+                    parsed?.error == "outcome_unknown" -> OutcomeUnknown(askAgain = parsed.askAgain == true)
                     parsed?.error == "left_gone" -> LeftGone(text.prefixCharacters(300))
                     // Its text is in the session's input box (beside someone's typing, under a prompt, after the screen
                     // changed, as a pasted block the node can't check): held for the person, whatever the reason, which
@@ -309,14 +311,18 @@ sealed interface SendOutcome {
                     parsed?.typed == "none" || parsed?.typed == "taken_back" -> Refused(text)
                     // The node answered with an error that isn't a refusal (a say that timed out on its link, a link
                     // that closed mid-say, a step that failed after typing began): the control plane records its
-                    // outcome as unknown (`sends::finish`), and so does the phone, rather than calling it refused.
-                    parsed?.typed != null || (parsed?.code != null && parsed.code !in NOTHING_TYPED) -> OutcomeUnknown(unanswered(text))
+                    // outcome as unknown (`sends::finish`), and so does the phone, rather than calling it refused. The
+                    // next try of the same ID has the control plane ask the node how it went.
+                    parsed?.typed != null || (parsed?.code != null && parsed.code !in NOTHING_TYPED) -> OutcomeUnknown(unanswered(text), askAgain = true)
                     else -> Refused(text)
                 }
             }
         }
 
         const val OFFLINE = "its machine is offline"
+
+        /** A message whose outcome the control plane can still find out: it goes again under its ID to ask. */
+        const val CHECKING = "checking whether it went"
 
         /** The node's refusals that typed nothing (`sends::nothing_typed`): the control plane frees the ID. */
         private val NOTHING_TYPED = setOf(-32602L, -32011L, -32012L, -32014L, -32016L, -32010L, -32002L, -32013L, -32601L)
@@ -343,7 +349,14 @@ private class SayDone(val sentFirst: List<String>?) {
 }
 
 /** What a refused say says: its code, its message, and what was typed. */
-private class SayRefusal(val error: String?, val message: String?, val typed: String?, val reason: String?, val code: Long?) {
+private class SayRefusal(
+    val error: String?,
+    val message: String?,
+    val typed: String?,
+    val reason: String?,
+    val code: Long?,
+    val askAgain: Boolean? = null,
+) {
     companion object {
         fun fromJson(json: JsonElement): SayRefusal {
             val o = json.asObject()
@@ -354,6 +367,7 @@ private class SayRefusal(val error: String?, val message: String?, val typed: St
                 typed = data?.optional("typed") { it.asString() },
                 reason = data?.optional("reason") { it.asString() },
                 code = lenient { o.optional("code") { it.asLong() } },
+                askAgain = lenient { o.optional("askAgain") { it.asBoolean() } },
             )
         }
     }
@@ -418,8 +432,12 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
                 messages = messages.filter { it.id != id && it.id !in outcome.first && !(it.to == to && it.isLeftGone) }
             }
             SendOutcome.MovedOn -> update(id) { it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.MOVED_ON)) }
-            is SendOutcome.OutcomeUnknown -> update(id) {
-                it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.OUTCOME_UNKNOWN), waiting = outcome.why, left = false)
+            // The control plane can still find out (sc-10645): it goes again under the same ID, never typed twice,
+            // and its words stay as they were sent.
+            is SendOutcome.OutcomeUnknown -> if (outcome.askAgain) {
+                update(id) { it.copy(state = OutboxMessage.State.Queued, unanswered = true, waiting = SendOutcome.CHECKING, left = false) }
+            } else {
+                update(id) { it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.OUTCOME_UNKNOWN), waiting = outcome.why, left = false) }
             }
             is SendOutcome.TryLater -> update(id) {
                 it.copy(

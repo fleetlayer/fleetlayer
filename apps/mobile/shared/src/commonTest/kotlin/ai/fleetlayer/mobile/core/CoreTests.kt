@@ -1037,6 +1037,11 @@ class OutboxesTest {
         assertEquals(SendOutcome.Sent(), SendOutcome.from(200, json("""{"done":"typed"}""")))
         assertEquals(SendOutcome.MovedOn, SendOutcome.from(409, json("""{"error":"moved_on","statusChangedAt":null}""")))
         assertEquals(SendOutcome.OutcomeUnknown(), SendOutcome.from(409, json("""{"error":"outcome_unknown"}""")))
+        // The node is offline or still typing it: a later try of the same ID may find out (sc-10645).
+        val later = """{"error":"outcome_unknown","message":"this message is being typed now","askAgain":true}"""
+        assertEquals(SendOutcome.OutcomeUnknown(askAgain = true), SendOutcome.from(409, json(later)))
+        val never = """{"error":"outcome_unknown","message":"this message was sent before and may have been typed","askAgain":false}"""
+        assertEquals(SendOutcome.OutcomeUnknown(), SendOutcome.from(409, json(never)))
         assertEquals(SendOutcome.TryLater("working"), SendOutcome.from(409, json("""{"code":-32012,"message":"working"}""")))
         assertEquals(SendOutcome.TryLater("its machine is offline"), SendOutcome.from(503, json("node laptop is offline")))
         assertEquals(SendOutcome.TryLater("its machine is offline"), SendOutcome.from(503, json("""{"code":-32010,"message":"node laptop is offline"}""")))
@@ -1151,9 +1156,10 @@ class DeliveryContractTest {
         // The node took it and didn't answer in time (sc-10512): the control plane records its outcome as unknown and
         // answers 400 with the node's error, so the phone calls it unknown too, never refused.
         val timedOut = """{"code":-32603,"message":"link/session_act_serve didn't answer within 35s"}"""
-        assertEquals(SendOutcome.OutcomeUnknown("Its machine didn't answer in time"), SendOutcome.from(400, json(timedOut)))
+        // The next try of the same ID has the control plane ask the node how it went (sc-10645).
+        assertEquals(SendOutcome.OutcomeUnknown("Its machine didn't answer in time", askAgain = true), SendOutcome.from(400, json(timedOut)))
         val dropped = """{"code":-32099,"message":"the link closed"}"""
-        assertEquals(SendOutcome.OutcomeUnknown("The link to its machine dropped"), SendOutcome.from(400, json(dropped)))
+        assertEquals(SendOutcome.OutcomeUnknown("The link to its machine dropped", askAgain = true), SendOutcome.from(400, json(dropped)))
         // A refusal that typed nothing is refused, whether it says so or its code does.
         val refused = """{"code":-32011,"message":"not allowed"}"""
         assertEquals(SendOutcome.Refused("not allowed"), SendOutcome.from(403, json(refused)))
@@ -1298,6 +1304,38 @@ class DeliveryContractTest {
         box.sending("m2")
         box.record("m2", SendOutcome.Sent())
         assertTrue(box.messages.isEmpty())
+    }
+
+    @Test
+    fun aMessageTheControlPlaneCanStillCheckGoesAgainUnderItsID() {
+        // sc-10645: the link dropped mid-say, so the next try of the same ID has the control plane ask the node.
+        val box = Outbox()
+        box.enqueue(message("m1"))
+        box.enqueue(message("m2"))
+        box.sending("m1")
+        box.record("m1", SendOutcome.OutcomeUnknown("The link to its machine dropped", askAgain = true))
+        val m1 = box.messages.first()
+        assertEquals(OutboxMessage.State.Queued, m1.state)
+        assertEquals(SendOutcome.CHECKING, m1.waiting)
+        assertTrue(m1.unanswered, "its words stay as they went")
+        assertEquals("m1", box.next("api@laptop")?.id, "the same ID, never a new one, and the later ones wait for it")
+        // Still can't tell (the node is offline): asked again later.
+        box.sending("m1")
+        box.record("m1", SendOutcome.OutcomeUnknown(askAgain = true))
+        assertEquals("m1", box.next("api@laptop")?.id)
+        // The node can't tell: the person decides, and the rest go.
+        box.sending("m1")
+        box.record("m1", SendOutcome.OutcomeUnknown())
+        assertEquals(OutboxMessage.State.Held(OutboxMessage.Held.OUTCOME_UNKNOWN), box.messages.first().state)
+        assertEquals("m2", box.next("api@laptop")?.id)
+        // It went after all (the plane answers the first try's success, with repeat): it's sent.
+        val again = Outbox()
+        again.enqueue(message("m1"))
+        again.sending("m1")
+        again.record("m1", SendOutcome.OutcomeUnknown(askAgain = true))
+        again.sending("m1")
+        again.record("m1", SendOutcome.from(200, """{"done":"typed","repeat":true}""".encodeToByteArray()))
+        assertTrue(again.messages.isEmpty())
     }
 
     @Test

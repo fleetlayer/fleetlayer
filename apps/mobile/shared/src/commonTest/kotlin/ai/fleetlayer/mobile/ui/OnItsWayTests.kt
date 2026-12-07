@@ -46,4 +46,16 @@ class OnItsWayTests {
             onItsWay(laptop, sending = false, why = SendOutcome.OFFLINE, waited = 10.seconds, now = now),
         )
     }
+
+    @Test
+    fun aMessageBeingCheckedSaysSo() {
+        // sc-10645: it may have gone, and the control plane asks its machine.
+        val laptop = Node("laptop", online = true)
+        assertEquals("Checking whether it went", onItsWay(laptop, sending = true, why = SendOutcome.CHECKING, waited = 10.seconds, now = now))
+        val away = Node("laptop", online = false, lastSeenAt = now - 4.minutes)
+        assertEquals(
+            "laptop has been offline for 4 min. Whether it went is checked once it's back.",
+            onItsWay(away, sending = false, why = SendOutcome.CHECKING, waited = 10.seconds, now = now),
+        )
+    }
 }

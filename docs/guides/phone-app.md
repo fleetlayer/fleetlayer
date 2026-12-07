@@ -395,7 +395,7 @@ wait behind it (`earlier_left`) until one is done. `Chats.heldElsewhere`, `Chats
 
 ## A message that hasn't gone yet
 
-Each message waiting in the phone's outbox says why, in one of three ways (sc-10512):
+Each message waiting in the phone's outbox says why, in one of four ways (sc-10512):
 - **Its machine is offline:** said with how long (the node's `lastSeenAt` in the fleet), and that it goes once the
   machine is back. Offline means away a while (`Node.awayAt`, sc-10532): a deploy of the control plane unlinks every
   node for a few seconds, which reads as reconnecting until 30 seconds after its link ended (`lastSeenAt`, written when
@@ -403,13 +403,19 @@ Each message waiting in the phone's outbox says why, in one of three ways (sc-10
 - **Not delivered yet:** the fleet gave a reason (the session is waiting on a prompt, someone is typing in it), shown
   after the few seconds a message normally takes. A try still out after that says it's waiting for the machine to
   answer.
-- **It may or may not have been sent:** the node took the message and didn't answer in time, or its link dropped
-  mid-say. The control plane records that outcome as unknown and never types the ID again, but answers it as a 400
-  carrying the node's error (`link/… didn't answer within 35s`): the app reads any node error that isn't a refusal
-  which typed nothing (`sends::nothing_typed`) as unknown, never as refused, and offers Send again (a new ID) and
-  Delete.
+- **Checking whether it went** (sc-10645): the node took the message and didn't answer in time, or its link dropped
+  mid-say. The control plane records that outcome as unknown and answers it as a 400 carrying the node's error
+  (`link/… didn't answer within 35s`): the app reads any node error that isn't a refusal which typed nothing
+  (`sends::nothing_typed`) as unknown, never as refused. It then tries the same ID again, with its words fixed, and
+  the control plane asks the node how the first try ended (`link/say_outcome`, [the protocol](../protocol.md)): typed
+  is answered as sent, never arrived is typed now, once. While the node is offline or still typing it (409
+  `outcome_unknown` with `askAgain: true`), the phone keeps asking on its usual waits, and says so, with how long the
+  machine has been offline; the messages after it wait, so they stay in order.
+- **It may or may not have been sent:** the node can't tell (it was cut off mid-typing, or runs an older Fleetlayer:
+  409 `outcome_unknown` with `askAgain: false`). The ID is never typed again: the app offers Send again (a new ID) and
+  Delete. The share sheet does the same, handing a message it can still check to the app's outbox.
 
-A stopped message (refused, or its outcome unknown) no longer holds back the ones after it: they go, and it stays for
+A stopped message (refused, or its outcome unknown for good) no longer holds back the ones after it: they go, and it stays for
 the person. Only a message held in the session's input box keeps the rest waiting, since the node takes nothing past
 it, and the node never types a message beside text already in the box. `core/Outbox.kt` (`next`, `SendOutcome.from`),
 `ui/ChatList.kt` (`onItsWay`).

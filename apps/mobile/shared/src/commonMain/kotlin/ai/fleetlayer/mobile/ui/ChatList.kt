@@ -823,6 +823,9 @@ internal fun QuestionText(text: String) {
  * answered. Only an offline machine is said at once; the rest after the few seconds a message normally takes.
  */
 internal fun onItsWay(node: Node?, sending: Boolean, why: String?, waited: Duration, now: Instant): String? = when {
+    // It may have gone: the control plane asks its machine (sc-10645).
+    why == SendOutcome.CHECKING && node?.away(now) == true -> "${offline(node, now)}. Whether it went is checked once it's back."
+    why == SendOutcome.CHECKING -> "Checking whether it went"
     node?.away(now) == true -> "${offline(node, now)}. It goes once it's back."
     waited < 8.seconds -> null
     // Unlinked for a moment (a deploy of the plane, sc-10532): not offline yet.

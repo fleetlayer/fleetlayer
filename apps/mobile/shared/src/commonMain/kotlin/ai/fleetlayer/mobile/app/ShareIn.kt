@@ -282,9 +282,14 @@ class ShareIn(
             // The same ID goes again, so a try the control plane already holds isn't typed twice.
             SendOutcome.NoAnswer -> queue(attempt, "Couldn't reach ${shown.account.host}", unanswered = true)
                 ?: failed("Couldn't reach ${shown.account.host}. Try again.", text, keep = true)
-            // The control plane doesn't know whether an earlier try went: the app's outbox asks the person.
-            is SendOutcome.OutcomeUnknown -> queue(attempt, outcome.why?.let { "$it: it may have gone already" } ?: "It may have gone already", unanswered = true)
-                ?: failed("It may have gone already: look in the session before sending it again.", text, keep = true)
+            // The control plane can still find out whether it went: the app asks again under the same ID (sc-10645).
+            is SendOutcome.OutcomeUnknown -> if (outcome.askAgain) {
+                queue(attempt, SendOutcome.CHECKING, unanswered = true)
+                    ?: failed("It may have gone already: look in the session before sending it again.", text, keep = true)
+            } else {
+                queue(attempt, outcome.why?.let { "$it: it may have gone already" } ?: "It may have gone already", unanswered = true)
+                    ?: failed("It may have gone already: look in the session before sending it again.", text, keep = true)
+            }
             is SendOutcome.TryLater -> queue(attempt, outcome.why, left = outcome.left)
                 ?: failed(outcome.why ?: "The session can't take it now. Try again.", text, keep = true)
             // Its words are in the session's input box, not entered: Send anyway enters them.
