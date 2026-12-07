@@ -495,6 +495,7 @@ pub async fn create_cell(
         let mut data = json!({
             "admin-token": random(48),
             "audit-key": random(48),
+            render::KEY_LOG_KEY: random(48),
             render::SIGNER_JOIN_HASH_KEY: hex::encode(Sha256::digest(join.as_bytes())),
             render::VIEW_TOKEN_HASH_KEY: hex::encode(Sha256::digest(view_token.as_bytes())),
         });
