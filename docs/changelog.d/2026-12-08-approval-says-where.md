@@ -1,0 +1,1 @@
+- **A request waiting for approval says who decides it and where.** The refusal an agent gets now names who decides the request and where they can approve it: the Fleetlayer app's Approvals tab, plus the sign-in service's passkey page on a plane that has one. When nobody who decides has a device that can approve yet, it says so and how to add one.

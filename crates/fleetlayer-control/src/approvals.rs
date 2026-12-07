@@ -502,11 +502,73 @@ pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<serde_
         .collect())
 }
 
+/// What a caller is told while request `id` waits (sc-10762): who decides it and where they can, on this plane. It
+/// starts "waiting for the person to approve request <id>", which callers match on, and adds the rest in brackets.
+///
+/// Approver devices answer everywhere (the phone app's Approvals tab). The passkey page is named only when the plane
+/// has a sign-in service, which serves it; a hosted cell has none. When nobody who decides has an active approver key,
+/// it says so, and how to add one.
+pub async fn waiting(app: &App, tenant: &str, id: &str) -> String {
+    let head = format!("waiting for the person to approve request {id}");
+    let Ok(route) = crate::stepup::route_of_request(&app.db, tenant, id).await else { return head };
+    let Ok(fleet) = app.authz.fleet(&app.db).await else { return head };
+    let Some(t) = fleet.tenant(tenant) else { return head };
+    let named = |o: &str| {
+        o.strip_prefix("person:")
+            .map(str::to_string)
+            .or_else(|| o.strip_prefix("team:").map(|tm| format!("team {tm}")))
+    };
+    let mut who: Vec<String> = route.goes_to.iter().chain(route.owner.iter()).filter_map(|o| named(o)).collect();
+    who.dedup();
+    if route.goes_to.is_none() {
+        who.push("the fleet's admins".into());
+    }
+    let deciders = t.people.iter().filter(|(h, p)| route.decided_by(p.role == "admin", |o| crate::stepup::owns(t, h, o)));
+    let mut devices = 0i64;
+    for (handle, _) in deciders {
+        devices += sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM approver_keys WHERE tenant = ? AND handle = ? AND status = 'active'",
+        )
+        .bind(tenant)
+        .bind(handle)
+        .fetch_one(&app.db)
+        .await
+        .unwrap_or(0);
+    }
+    let decides = if who.is_empty() { "nobody here decides it".to_string() } else { format!("it's for {} to decide", who.join(" or ")) };
+    let passkey = crate::api::signin_issuer().map(|s| format!("{s}/stepup?tenant={tenant}&approval={id}"));
+    format!("{head} ({decides}, {})", where_to(devices > 0, passkey.as_deref()))
+}
+
+/// Where a request can be approved: an approver device if anyone who decides it has one, and the sign-in service's
+/// passkey page when there's one (`passkey`, its link).
+fn where_to(devices: bool, passkey: Option<&str>) -> String {
+    match (devices, passkey) {
+        (true, None) => "in the Fleetlayer app's Approvals tab".to_string(),
+        (true, Some(p)) => format!("in the Fleetlayer app's Approvals tab, or with a passkey at {p}"),
+        (false, p) => {
+            let add = "and nobody who decides it has a device that can approve yet: add one in the Fleetlayer app, \
+                       under Settings, Approve from this phone";
+            p.map_or_else(|| add.to_string(), |p| format!("{add}; or approve with a passkey at {p}"))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const DAY: i64 = 86_400_000;
+
+    #[test]
+    fn a_waiting_request_names_the_places_this_plane_has() {
+        let page = "https://signin.example/stepup?tenant=t&approval=ap_1";
+        assert_eq!(where_to(true, None), "in the Fleetlayer app's Approvals tab", "a hosted cell: the phone alone");
+        assert!(where_to(true, Some(page)).ends_with(&format!("or with a passkey at {page}")));
+        let none = where_to(false, None);
+        assert!(none.contains("has a device that can approve yet") && none.contains("Approve from this phone"), "{none}");
+        assert!(where_to(false, Some(page)).ends_with(page), "a passkey needs no device");
+    }
 
     #[test]
     fn sync_and_tool_approvals_renew_while_used_and_others_dont() {
