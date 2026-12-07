@@ -265,7 +265,15 @@ pub async fn store(db: &Db, tenant: &str, text: &str) -> anyhow::Result<()> {
         anyhow::bail!("{}", crate::signed_policy::how_to_sign(tenant));
     }
     sealing_allows(db, tenant, text).await?;
-    let mut tx = db.begin().await?;
+    // Checked again in the transaction that writes: a version signed meanwhile wins, and nothing unsigned follows it.
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    let signed: Option<i64> = sqlx::query_scalar("SELECT 1 FROM signed_policies WHERE tenant = ? LIMIT 1")
+        .bind(tenant)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if signed.is_some() {
+        anyhow::bail!("{}", crate::signed_policy::how_to_sign(tenant));
+    }
     write_policy(&mut tx, tenant, text).await?;
     tx.commit().await?;
     crate::session_rules::now_in_force(db, tenant, &Compiled::parse(text)?).await

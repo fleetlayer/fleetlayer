@@ -13,12 +13,23 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 
-/// The head a device last signed for a tenant on one plane root.
+/// The head a device last checked for a tenant on one plane root: one it signed and the plane took, or one confirmed
+/// with `--on` (version 0 and no hash: none yet), and the version it last wrote to a file (`--out`), until the plane
+/// shows it took it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Kept {
     pub root: String,
     pub tenant: String,
+    pub version: u64,
+    pub hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<Pending>,
+}
+
+/// A version signed into a file, not yet seen at the plane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pending {
     pub version: u64,
     pub hash: String,
 }
@@ -65,7 +76,18 @@ pub struct PlaneHead {
 
 /// What the next version builds on: its number and the hash it names as `prev` (none for version 1), given the head
 /// this device kept, the plane's, and the hash the person confirmed with `--on`.
+///
+/// A version this device signed into a file counts once the plane shows it as its head; until then the head checked
+/// before it does, so a file that was never applied, or another admin's version that landed first, doesn't leave the
+/// device stuck.
 pub fn base(tenant: &str, kept: Option<&Kept>, plane: &PlaneHead, on: Option<&str>) -> anyhow::Result<(u64, Option<String>)> {
+    if let (Some(p), Some(h)) = (kept.and_then(|k| k.pending.as_ref()), plane.hash.as_deref())
+        && plane.version == p.version
+        && h == p.hash
+    {
+        return Ok((plane.version + 1, Some(p.hash.clone())));
+    }
+    let kept = kept.filter(|k| k.version > 0);
     let Some(hash) = plane.hash.as_deref().filter(|_| plane.version > 0) else {
         if let Some(k) = kept {
             bail!(
@@ -119,7 +141,7 @@ mod tests {
 
     #[test]
     fn a_device_builds_only_on_a_head_it_signed_or_one_confirmed_by_hash() {
-        let k = Kept { root: "fr_x".into(), tenant: "t".into(), version: 2, hash: h('a') };
+        let k = Kept { root: "fr_x".into(), tenant: "t".into(), version: 2, hash: h('a'), pending: None };
         // Nothing anywhere: version 1.
         assert_eq!(base("t", None, &plane(0, None), None).unwrap(), (1, None));
         // The plane lost what this device signed.
@@ -142,11 +164,34 @@ mod tests {
     }
 
     #[test]
+    fn a_version_signed_into_a_file_counts_once_the_plane_took_it_and_never_leaves_the_device_stuck() {
+        let k = Kept {
+            root: "fr_x".into(),
+            tenant: "t".into(),
+            version: 2,
+            hash: h('a'),
+            pending: Some(Pending { version: 3, hash: h('p') }),
+        };
+        // The plane took it.
+        assert_eq!(base("t", Some(&k), &plane(3, Some(h('p'))), None).unwrap(), (4, Some(h('p'))));
+        // Not applied yet: build on the head checked before it, replacing the file's version.
+        assert_eq!(base("t", Some(&k), &plane(2, Some(h('a'))), None).unwrap(), (3, Some(h('a'))));
+        // Another admin's version 3 landed first: --on, as for any version this device didn't sign.
+        let other = plane(3, Some(h('o')));
+        assert!(base("t", Some(&k), &other, None).unwrap_err().to_string().contains("--on"));
+        assert_eq!(base("t", Some(&k), &other, Some(&h('o'))).unwrap(), (4, Some(h('o'))));
+        // A first version written to a file, with nothing confirmed before it.
+        let first = Kept { version: 0, hash: String::new(), pending: Some(Pending { version: 1, hash: h('p') }), ..k };
+        assert_eq!(base("t", Some(&first), &plane(0, None), None).unwrap(), (1, None));
+        assert_eq!(base("t", Some(&first), &plane(1, Some(h('p'))), None).unwrap(), (2, Some(h('p'))));
+    }
+
+    #[test]
     fn heads_are_kept_per_root_and_tenant() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(kept(dir.path(), "fr_x", "t").unwrap(), None);
-        let a = Kept { root: "fr_x".into(), tenant: "t".into(), version: 1, hash: h('a') };
-        let b = Kept { root: "fr_y".into(), tenant: "t".into(), version: 3, hash: h('b') };
+        let a = Kept { root: "fr_x".into(), tenant: "t".into(), version: 1, hash: h('a'), pending: None };
+        let b = Kept { root: "fr_y".into(), tenant: "t".into(), version: 3, hash: h('b'), pending: None };
         keep(dir.path(), a.clone()).unwrap();
         keep(dir.path(), b.clone()).unwrap();
         assert_eq!(kept(dir.path(), "fr_x", "t").unwrap(), Some(a));

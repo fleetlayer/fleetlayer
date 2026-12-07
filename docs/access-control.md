@@ -1265,8 +1265,9 @@ fleetlayer plane root sign-policy --url https://fleet.example.com --policy polic
   built-in default until an admin signs version 1.
 - **The device builds on a version it checked.** `sign-policy` signs on top of the version this device signed last
   for that tenant, kept beside its root pins. If another admin has signed since, or this device never has, it asks
-  for `--on <hash>`, naming the plane's newest version (from `GET /v1/policy/head?tenant=<id>`, which shows the
-  number and hash, never the policy) once you've checked it with whoever signed it. A plane that shows fewer
+  for `--on <hash>`, naming the plane's newest version (from `GET /v1/policy/head?tenant=<id>`, which needs no token
+  and shows anyone who knows the tenant's ID how many versions it has, the newest one's hash and when it was signed,
+  never the policy) once you've checked it with whoever signed it. A plane that shows fewer
   versions than this device signed, or another one at the same number, is refused outright: its history was rolled
   back or forked.
 - `GET /v1/policy` and the dashboard's Access rules page show the version in force, who signed it (their device's key ID) and when.
@@ -1274,7 +1275,9 @@ fleetlayer plane root sign-policy --url https://fleet.example.com --policy polic
   instead of sending it. Put that file where the plane reads its policy file (`--policy-file`, a folder's
   `<tenant>.json`), and the plane checks and takes it as it would from `sign-policy` itself, within 10 seconds. An
   older version, one that doesn't follow, or a plain YAML file for a signed tenant is refused, and the newest signed
-  version keeps deciding. A plane that reads YAML and has never had a signed version works as it always has.
+  version keeps deciding. A plane that reads YAML and has never had a signed version works as it always has. A signed
+  file is a change anyone holding it can apply for as long as the version it follows is the newest, so treat one that
+  isn't applied yet like the change itself: commit it when you mean it to apply.
 - After an admin is removed from the root, the policy they signed keeps deciding, but the next version must come from
   a current admin.
 

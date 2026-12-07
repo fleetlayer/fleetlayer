@@ -859,7 +859,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             }
         }
         RootCommand::SignPolicy { url, policy, tenant, on, out } => {
-            use crate::plane_policy::{Kept, PlaneHead, base, keep, kept};
+            use crate::plane_policy::{Kept, Pending, PlaneHead, base, keep, kept};
             let base_url = base_url(&url)?;
             let pins = read_pins(&dir)?;
             let (id, versions, s, _) = fetch_for(&client, &base_url, &pins, None, false, None).await?;
@@ -876,6 +876,10 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 version: head["version"].as_u64().ok_or_else(|| anyhow!("{head_url}: no version in {head}"))?,
                 hash: head["hash"].as_str().map(str::to_string),
             };
+            let plane_at = head["at"].as_i64().unwrap_or(0);
+            if plane_at > now() + fleetlayer_plane::policy::SKEW_S {
+                bail!("the plane says its newest version was signed in the future ({plane_at}): not signing on top of it");
+            }
             let mine = kept(&dir, &s.root, &tenant)?;
             let (version, prev) = base(&tenant, mine.as_ref(), &plane, on.as_deref())?;
             let sealed = std::fs::read(device_path(&dir, &id))
@@ -890,7 +894,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 bail!("this device ({}) isn't one of the root's admins any more", admin.kid);
             }
             let signer = Borrowed { key: &keys.sign, admin };
-            let at = now().max(head["at"].as_i64().unwrap_or(0));
+            let at = now().max(plane_at);
             let draft = fleetlayer_plane::policy::Draft {
                 root: &s.root,
                 tenant: &tenant,
@@ -904,7 +908,15 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             if let Some(out) = &out {
                 std::fs::write(out, serde_json::to_string_pretty(&signed)? + "\n")
                     .with_context(|| out.display().to_string())?;
-                keep(&dir, Kept { root: s.root.clone(), tenant: tenant.clone(), version, hash: signed.hash() })?;
+                // The head checked now stays the base until the plane shows it took the file's version.
+                let checked = Kept {
+                    root: s.root.clone(),
+                    tenant: tenant.clone(),
+                    version: version - 1,
+                    hash: prev.clone().unwrap_or_default(),
+                    pending: Some(Pending { version, hash: signed.hash() }),
+                };
+                keep(&dir, checked)?;
                 if json_out {
                     println!("{}", serde_json::json!({"tenant": tenant, "version": version, "hash": signed.hash(), "out": out}));
                 } else {
@@ -920,7 +932,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             }
             match post(&client, &format!("{base_url}/v1/policy"), None, serde_json::to_string(&signed)?).await {
                 Sent::Taken(_) => {
-                    keep(&dir, Kept { root: s.root.clone(), tenant: tenant.clone(), version, hash: signed.hash() })?;
+                    keep(&dir, Kept { root: s.root.clone(), tenant: tenant.clone(), version, hash: signed.hash(), pending: None })?;
                     if json_out {
                         println!("{}", serde_json::json!({"tenant": tenant, "version": version, "hash": signed.hash()}));
                     } else {
