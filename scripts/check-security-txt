@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# site/public/.well-known/security.txt (RFC 9116) has an Expires date, after which readers ignore it. This fails 60 days
+# before then, so the daily Lint gives time to set a new date (keep it under a year ahead), and also checks Canonical.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+file=site/public/.well-known/security.txt
+expires=$(sed -n 's/^Expires: *//p' "$file")
+[ -n "$expires" ] || { echo "security.txt: no Expires line in $file" >&2; exit 1; }
+grep -qx 'Canonical: https://fleetlayer.ai/.well-known/security.txt' "$file" ||
+  { echo "security.txt: Canonical must be https://fleetlayer.ai/.well-known/security.txt" >&2; exit 1; }
+left=$((($(date -u -d "$expires" +%s) - $(date -u +%s)) / 86400))
+if [ "$left" -lt 60 ]; then
+  echo "security.txt: Expires ($expires) is $left days away; set it to under a year from today in $file" >&2
+  exit 1
+fi

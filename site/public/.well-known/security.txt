@@ -1,0 +1,6 @@
+Contact: https://github.com/fleetlayer/fleetlayer/security/advisories/new
+Contact: mailto:security@fleetlayer.ai
+Expires: 2027-12-01T00:00:00Z
+Preferred-Languages: en
+Canonical: https://fleetlayer.ai/.well-known/security.txt
+Policy: https://github.com/fleetlayer/fleetlayer/security/policy
