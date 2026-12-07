@@ -703,6 +703,15 @@ document.addEventListener("submit", (e) => {
   };
   document.addEventListener("input", touched);
   document.addEventListener("change", touched);
+  // Cmd+Enter (Ctrl+Enter off a Mac) sends the answer being typed (Nathan, 7 Dec); plain Enter stays a new line.
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.isComposing) return;
+    const f = e.target.closest?.("form.q-answer, .q-item .chat-prompt form");
+    if (!f) return;
+    e.preventDefault();
+    const send = f.querySelector('button[type="submit"]:not([disabled])');
+    if (send) f.requestSubmit(send);
+  });
 
   document.addEventListener("submit", async (e) => {
     const f = e.target;

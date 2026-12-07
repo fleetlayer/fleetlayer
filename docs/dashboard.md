@@ -73,7 +73,7 @@ admin (People, Teams, Rules, Access, Guests).
   asked without stopping (`fleetlayer ask`, [fleetlayer-questions](plugins/questions.md)) and sessions stopped on a
   harness question or permission prompt. High priority and stopped sessions come first, then the oldest; each shows
   its session (linked to its page), when it was asked, the question and its options. Answer in place (pick an
-  option, write your own words) or open the session. Only questions for you are listed (one `--to` someone else
+  option, write your own words; Cmd+Enter, or Ctrl+Enter, sends) or open the session. Only questions for you are listed (one `--to` someone else
   isn't), and the answer goes as you, checked by the control plane and the asking node like the phone's. Answered
   ones leave the list; what you answered here in the last day is under Answered recently. A session's page shows its
   questions above the message box too, and Sessions marks a session that has one.

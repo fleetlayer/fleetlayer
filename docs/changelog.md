@@ -50,6 +50,7 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Cmd+Enter (Ctrl+Enter) sends the answer you're typing on the dashboard's Questions page** (Nathan, 7 Dec).
 - **Questions in Claude Code's terminal** (sc-10596). A Claude Code plugin, installed with the skills, shows the
   question this session asked as a card above the prompt (options on number keys, your own words), with a line under
   it, "N questions waiting in other sessions", that opens them by session to answer in place. It updates live: the new
