@@ -114,6 +114,7 @@ mod tests {
     /// built-in public roots stay in either way.
     #[tokio::test]
     async fn a_private_ca_the_machine_trusts_is_trusted_for_the_link() {
+        crate::test_watchdog::watch();
         let (ca, server) = private_ca();
         let url = serve(server).await;
         let (public_only, none) = roots(vec![]);
