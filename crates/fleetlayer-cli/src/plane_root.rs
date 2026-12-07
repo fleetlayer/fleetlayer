@@ -930,7 +930,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 }
                 return Ok(());
             }
-            match post(&client, &format!("{base_url}/v1/policy"), None, serde_json::to_string(&signed)?).await {
+            match post(&client, &format!("{base_url}/v1/policy"), None, None, serde_json::to_string(&signed)?).await {
                 Sent::Taken(_) => {
                     keep(&dir, Kept { root: s.root.clone(), tenant: tenant.clone(), version, hash: signed.hash(), pending: None })?;
                     if json_out {
