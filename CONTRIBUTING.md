@@ -16,7 +16,8 @@ both.
   tests it on top of the changes ahead of it and squashes it into one commit, titled with the pull request's title.
   A changelog entry goes in a file of its own in `docs/changelog.d/` (its README says how).
 - **Docs in the same change.** `docs/` is the website (fleetlayer.ai). A new doc starts with a `# Title` line and gets
-  an entry in `site/site.config.mjs`. A setup step or footgun others will hit goes into `docs/guides-to-write.md`.
+  an entry in `site/site.config.mjs`. A setup step or footgun others will hit goes into a file of its own in
+  `docs/guides-to-write.d/` (its README says how).
 - **Public-safe.** No hostnames, tokens, private repository names, customer data or anything from private notes.
 - **No GPL or AGPL code,** not even a snippet. Apache 2.0 and MIT code can be borrowed with its notice kept and an
   entry in [NOTICE](NOTICE).

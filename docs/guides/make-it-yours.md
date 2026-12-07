@@ -114,7 +114,7 @@ open a pull request. A good one:
 
 - **Does one thing,** and says what problem it solves and how it was tested.
 - **Updates the docs in the same change.** The docs in `docs/` are the website. A setup step or footgun others will
-  hit goes into `docs/guides-to-write.md`.
+  hit goes into a file of its own in `docs/guides-to-write.d/`.
 - **Keeps the repository public-safe:** no hostnames, tokens, private repository names or anything from your own
   notes. Fleetlayer is built in public.
 - **Takes no GPL or AGPL code,** not even a snippet. Apache 2.0 and MIT code can be borrowed with its notice kept and

@@ -19,7 +19,7 @@ export const site = {
   // /llms/<group>.txt, listed at the top of llms-full.txt and in llms.txt.
   llmsFull: ["Start here", "Works with", "Set up", "Day to day", "Comparisons"],
   // Working files that stay in the repo only.
-  unpublished: ["guides-to-write", "problems"],
+  unpublished: ["problems"],
 };
 
 // file: path under docs/ without .md. group: the sidebar group. label: a shorter sidebar name (the page keeps its

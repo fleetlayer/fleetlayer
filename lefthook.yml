@@ -25,4 +25,4 @@ pre-push:
     # file cap or the copied-code baseline that another session moved on main is what a check run before the rebase
     # misses (three red mains on 6 Dec).
     lint:
-      run: LINT_SECRETS_RANGE=origin/main..HEAD scripts/lint actions zizmor typos secrets shell docker js deny length dup changelog
+      run: LINT_SECRETS_RANGE=origin/main..HEAD scripts/lint actions zizmor typos secrets shell docker js deny length dup changelog guides
