@@ -110,6 +110,15 @@ Most releases need only the installer or a node's own update. These need more, o
   answers every request with 503 for a few seconds, and the phone read any 503 as "its machine is offline", beside the
   machine's green dot. Only the control plane's own "node … is offline" (-32010) means that now; any other 503 is no
   answer yet, and the message is tried again.
+- **Message rules for single sessions work with names sealed** (sc-10590). A `deny`, `only` or `allow` rule for
+  `message` that names tabs (`worker@build`) no longer stops names being sealed: the control plane checks the nodes it
+  names, and the node each message goes to, which reads both tabs from the sealed address, checks the rest before
+  delivering. An admin signs the rules on an admin device of the plane root (`fleetlayer plane root sign-rules --url …
+  --policy policy.yaml`) before `acl apply`; nodes check the signature against the root their user pinned and keep the
+  newest rules they've seen, so the plane can't change, drop or roll them back. Where a node can't check (an older
+  node, no root pinned, a connected fleet) the plane refuses whatever the rule might refuse. A reply window now opens
+  only once the receiving node takes the message. Checked by a test over every small policy and a new model on the
+  [internals](internals.md#rules-for-single-sessions-the-node-checks-what-the-plane-cant-read) page.
 - **Answer agents' questions on the dashboard** (sc-10503). A Questions page, under Sessions with the number waiting,
   lists every question for you: those agents asked with `fleetlayer ask`, and sessions stopped on a prompt. Answer in
   place, as on the phone (the recommended option chosen to start with, your own words, Send), or open the session;

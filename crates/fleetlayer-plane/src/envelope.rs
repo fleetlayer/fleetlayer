@@ -35,7 +35,7 @@ pub const MAX_READERS: usize = 64;
 /// The largest body an envelope carries.
 pub const MAX_BODY: usize = 4 * 1024 * 1024;
 
-fn line(out: &mut String, name: &str, value: &str) {
+pub(crate) fn line(out: &mut String, name: &str, value: &str) {
     out.push_str(&format!("{name} {}:{value}\n", value.len()));
 }
 
@@ -44,7 +44,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// A field that goes on one line: no line breaks or other control characters.
-fn plain(name: &str, v: &str) -> Result<(), String> {
+pub(crate) fn plain(name: &str, v: &str) -> Result<(), String> {
     if v.is_empty() || v.len() > 512 || v.chars().any(char::is_control) {
         return Err(format!("{name} must be 1 to 512 characters with no line breaks"));
     }

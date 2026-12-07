@@ -17,6 +17,7 @@ pub mod guest;
 pub mod join;
 pub mod link;
 pub mod root;
+pub mod session_rules;
 pub mod storage;
 pub mod view;
 

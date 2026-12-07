@@ -564,6 +564,14 @@ The control plane checks every message, tool use, start and sync against the per
 - **"… may not <verb> <target> (access control: <rule>). If this stops you doing your job, report it to your
   person"**: a rule forbids it. Tell your person which rule stopped which task. Never work around it (another route,
   another session, another tool): the rule is theirs to change, not yours.
+- **"<you> may message no session by that name on <node>"**: there's no such session there, the name fits several, or
+  a rule for single sessions stops you (with names sealed, the receiving node checks those, and answers each case the
+  same way on purpose). Check the name with `fleetlayer sessions --all`; if it's right, tell your person which task it
+  stopped. Don't try other names to find out which it was.
+- **"… may not message <target>: its rules for single sessions aren't signed by an admin …"** or **"… the target's
+  node doesn't check rules for single sessions …"**: the plane decided strictly because no node could check the tabs.
+  Tell your person: the rules need `fleetlayer plane root sign-rules`, or that node needs upgrading or the plane root
+  pinned for its user (`fleetlayer plane root show --root fr_…`).
 - **"… only with a reason"**: add `--why "<one line: what you're doing and why>"` (16 to 1000 characters), or set
   `FLEETLAYER_WHY` for an MCP server. It goes in the audit log, so make it true and specific.
 - **"This <piece> speaks <contract> 3; the <other> speaks 1–2. Upgrade the <other> …"**: two builds of different
@@ -605,7 +613,10 @@ person, never ask for or read their recovery kit or code, and never store one: t
 terminal, and keep the kit where no agent can read it. You may run `fleetlayer plane root show --url <plane>` to see the
 admins; if it says the root changed, was rolled back, or that the address now shows another plane, stop and tell the
 person. Never run it with `--repin`: re-pinning is the person's call, made at their terminal. `fleetlayer plane root seal-key` asks
-for the device's passphrase too: it's the person's to run, like `init`.
+for the device's passphrase too: it's the person's to run, like `init`, and so is `fleetlayer plane root sign-rules`,
+which signs the policy's rules for single sessions when names are sealed. If `fleetlayer-control acl apply` says the policy's
+rules for single sessions aren't signed, give the person the `sign-rules` command it names and apply again once they've
+run it.
 
 ## Readings
 

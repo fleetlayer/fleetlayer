@@ -606,6 +606,7 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
         sign_key: node.audit.sign_key(),
         sign_key_proof,
         sealed_names: crate::sealed_names::on(node),
+        checks_session_rules: crate::seal_devices::pinned(node),
         sealed_transcripts: crate::sealed_transcripts::on(),
         contract: Some(fleetlayer_protocol::contract::get("link").offer()),
     };
@@ -862,6 +863,7 @@ impl Handler for FromControl {
             l::method::DELIVER => {
                 let mut r: DeliverRequest = params(p)?;
                 let sealed = r.address.is_some();
+                let wire_name = r.from.name.clone();
                 // A message by sealed address: only if the address was sealed for this very message (sc-9581).
                 if let Some(raw) = r.address.take()
                     && let Some((name, label)) = {
@@ -881,6 +883,10 @@ impl Handler for FromControl {
                 // the control plane says how long it still waits: nothing here outlasts it (sc-9944)
                 let deadline = r.deadline_ms.map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
                 let session = crate::deliver::resolve_within(&self.node, &r.name, deadline).await?;
+                // Rules for single sessions the plane left to this node (sc-10590).
+                if r.kind == ext::DeliveryKind::Message {
+                    crate::session_rules::check(&self.node, &r, wire_name.as_deref(), &session).await?;
+                }
                 // This node builds the texts for its routes: the line naming a message's sender is added here.
                 let w = ext::Warnings { outside_data: r.outside_data, untrusted_sender: r.untrusted_sender };
                 let mut text = r.text.clone();

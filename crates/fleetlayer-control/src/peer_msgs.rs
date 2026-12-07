@@ -1297,6 +1297,7 @@ fn peer_delivery(
         address: None,
         usage_notice: false,
         child_last: None,
+        session_rules: None,
     }
 }
 

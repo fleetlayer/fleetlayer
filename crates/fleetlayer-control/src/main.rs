@@ -75,6 +75,7 @@ mod security;
 mod send_anyway;
 mod sends;
 mod sensitive;
+mod session_rules;
 mod settings;
 mod shares;
 mod signin;
@@ -2817,6 +2818,7 @@ async fn serve(
         .route("/v1/plane/root/setup", axum::routing::post(plane_root::post_setup))
         .route("/v1/plane/init", axum::routing::post(plane::post_init))
         .route("/v1/seal-keys", get(plane_root::get_seal_keys).post(plane_root::post_seal_key))
+        .route("/v1/session-rules", axum::routing::post(session_rules::post))
         .route("/v1/peer", get(peers::upgrade))
         .route("/v1/peers/join", axum::routing::post(peers::post_join))
         .route("/v1/peer/guest", get(guests::upgrade))

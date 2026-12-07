@@ -1710,6 +1710,8 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
     }
     // `<tab>@<node>@<peer>`: an agent of a connected fleet (sc-8088). It never touches the local message log.
     if let Some((peer, remote)) = crate::peer_msgs::peer_target(app, tenant, &s.to).await {
+        // No node of this fleet checks what leaves it: a rule for single sessions is decided here, strictly (sc-10590).
+        crate::session_rules::decided_here(app, tenant, &from, &s.to).await?;
         return crate::peer_msgs::send(app, tenant, from_node, &from, s, peer, remote, deadline).await;
     }
     if !s.to.contains('@') {
@@ -1725,11 +1727,12 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
         }
         return Err(e);
     }
+    // Rules for single sessions the plane read by their nodes go with it, for the target's node to check (sc-10590).
+    let rules = crate::session_rules::for_message(app, tenant, &from, &s.to).await?;
     // A node hosting an agent that talks to other fleets writes only to sessions an admin paired it with, and what it
     // writes is outside data: it may be passing on another fleet's words.
     let from_opened = crate::peer_msgs::contained_local(&app.db, tenant, &from, &s.to).await?;
     crate::authz::within_limits(app, tenant, &from, &s.to).await?;
-    let _ = crate::acl::log_message(&app.db, tenant, &from, &s.to).await;
     // A message from an agent that reads untrusted input is itself outside data, and so is one typed into a session on
     // the tenant's own node by an agent that isn't the tenant's (it would steer a session that reaches everything).
     let by_policy = crate::authz::untrusted(app, tenant, &from).await;
@@ -1770,8 +1773,9 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
         address: s.address,
         usage_notice: false,
         child_last: None,
+        session_rules: None,
     };
-    deliver(app, tenant, &s.to, d).await
+    crate::session_rules::deliver(app, tenant, &from, &s.to, d, rules).await
 }
 
 /// Delivered, or the node said it may have been (`data.mayHaveArrived`). An answer that didn't come (a timeout, a
@@ -1806,8 +1810,8 @@ pub async fn send_as_service(
         return Err(RpcError::invalid_params(format!("{to} isn't <tab>@<node>")));
     }
     crate::authz::check_why(app, tenant, &from, "message", to, None).await?;
+    let rules = crate::session_rules::for_message(app, tenant, &from, to).await?;
     crate::authz::within_limits(app, tenant, &from, to).await?;
-    let _ = crate::acl::log_message(&app.db, tenant, &from, to).await;
     let by_policy = crate::authz::untrusted(app, tenant, &from).await;
     let untrusted = by_policy || crate::authz::outside_to_tenant(app, tenant, &from, to).await;
     let label = label.map(|l| l.trim().chars().take(60).collect::<String>()).filter(|l| !l.is_empty());
@@ -1835,8 +1839,9 @@ pub async fn send_as_service(
         address: None,
         usage_notice: false,
         child_last: None,
+        session_rules: None,
     };
-    deliver(app, tenant, to, d).await
+    crate::session_rules::deliver(app, tenant, &from, to, d, rules).await
 }
 
 /// Record a refusal as an `access.denied` event on the `access` channel: kept with the other events (`GET

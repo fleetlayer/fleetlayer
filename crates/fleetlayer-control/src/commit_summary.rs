@@ -141,6 +141,7 @@ pub async fn tell(app: &App, tenant: &str, channel: &str, subject: &str, target:
         address: None,
         usage_notice: false,
         child_last: None,
+        session_rules: None,
     };
     match crate::route::deliver(app, tenant, target, d).await {
         Ok(_) => true,

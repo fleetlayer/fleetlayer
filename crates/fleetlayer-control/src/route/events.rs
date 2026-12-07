@@ -366,6 +366,7 @@ pub async fn deliver_event_with(
         address: None,
         usage_notice: false,
         child_last: None,
+        session_rules: None,
         outside_data: false,
         untrusted_sender: false,
         queue: line.is_some(),

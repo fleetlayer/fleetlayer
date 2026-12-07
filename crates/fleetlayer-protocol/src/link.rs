@@ -471,6 +471,9 @@ pub struct Hello {
     /// others.
     #[serde(rename = "sealedNames", default, skip_serializing_if = "std::ops::Not::not")]
     pub sealed_names: bool,
+    /// It checks rules for single sessions before delivering (sc-10590): its user pinned this plane's root.
+    #[serde(rename = "checksSessionRules", default, skip_serializing_if = "std::ops::Not::not")]
+    pub checks_session_rules: bool,
     /// The node seals its transcripts (`transcripts: {sealed: true}`, sc-10323): the control plane keeps none of what
     /// people say to its sessions (named_says), since the node names speakers itself (sc-10391). Only ever used to
     /// keep less.
@@ -786,6 +789,9 @@ pub struct DeliverRequest {
     /// parent, and add it to the notice (sc-10441). Only the control plane sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_last: Option<String>,
+    /// The signed rules for single sessions that decide a message, for the receiving node to check (sc-10590).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_rules: Option<crate::session_rules::Carried>,
 }
 
 /// A session paused for usage (`link/usage_paused`).

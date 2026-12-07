@@ -27,6 +27,7 @@ pub mod seal_key;
 pub mod secret_put;
 pub mod session_action;
 pub mod session_list;
+pub mod session_rules;
 pub mod summary;
 pub mod yaml_text;
 

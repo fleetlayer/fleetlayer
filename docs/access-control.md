@@ -1240,6 +1240,23 @@ the log and under `warnings` on `/healthz`; it grants that only with `confirm_se
 `acl apply <file> --check` and `acl test`. Several tenants, and the move from an init container, are in
 [the deploy notes](https://github.com/fleetlayer/fleetlayer/blob/main/deploy/README.md#the-access-policy).
 
+## Rules for single sessions when names are sealed
+
+With [sealed names](envelopes.md#sealed-session-names) the control plane never reads a session's tab, so it can't
+check a rule such as `only: [{who: "worker@build", can: message, to: ["review@home"]}]` by itself. Message rules like
+that one still hold: the plane checks the nodes they name, and the node a message goes to checks both sessions' tabs
+before delivering, against the same rules signed by one of the plane's admins (`fleetlayer plane root sign-rules`).
+How it's split, what each side trusts and what the plane can still learn: [Rules for single
+sessions](envelopes.md#rules-for-single-sessions).
+
+It changes nothing about who's trusted. A node already says what its own sessions are called, and the receiving node
+checks the rules that protect its own sessions, so a rule for one session is as strong as it was with clear names:
+reliable between nodes, a convenience inside one. Pin the plane root on every node (`fleetlayer plane root show --root
+fr_…`) so it can check the signature: where a node can't, or is older, and for messages to and from a connected
+fleet, the plane decides strictly, refusing whatever such a rule might refuse. Anything else that names single sessions (`read`, `start`,
+`untrusted`, `limits`, a rule that also names people) still needs the agents in question on a node of their own
+before names can be sealed.
+
 ## How it's built
 
 The decision engine is [Cedar](https://www.cedarpolicy.com) (Apache-2.0, from AWS, with a formally verified core):

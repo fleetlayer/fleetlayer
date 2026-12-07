@@ -2028,7 +2028,10 @@ Not part of the plugin protocol, summarised here for context; [link.md](link.md)
   the oldest makes way for a new one. A join or `node add` forgets that the node proved its key (sc-10343).
 - Up: session snapshots and changes, events, readings, sealed bundles and their status, summaries.
 - Down: messages to deliver, sealed bundles, readings it subscribed to, requests to start, close, answer or type into
-  a session.
+  a session. With names sealed, a message comes with `sessionRules` (`{tenants: [{rules, needsAllow}], reply}`): each
+  deciding tenant's rules for single sessions, signed by a plane root admin, which the node checks before delivering
+  and keeps. A node says it does with `checksSessionRules: true` in its hello; the plane decides strictly for one that
+  doesn't ([Rules for single sessions](envelopes.md#rules-for-single-sessions)).
 - Streams the control plane pairs between two nodes: a shared tool (`link/tool_open`, `link/tool_serve`, and
   `link/tool_call` for the MCP gate), a terminal, and a shared command (`link/command_open`, `link/command_serve`, and
   `link/command_call` for each run, decided as `run` on `command:<name>@<node>`, with a detail for the person that

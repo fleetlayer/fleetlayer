@@ -494,7 +494,16 @@ pub async fn resolve(node: &Node, r: fleetlayer_protocol::link::ResolveRequest) 
     if a.purpose.is_some() {
         return Err(RpcError::refused("a sealed address for a start names no session to resolve"));
     }
-    let s = crate::deliver::resolve(node, &a.to).await.map_err(|e| nameless(&node.name, &e))?;
+    // A sender the rules for single sessions limit here gets one refusal for any name it can't reach (sc-10590).
+    let limited = a.from_session.as_deref().filter(|_| a.delivery.is_some()).filter(|id| {
+        let names: Vec<String> =
+            a.from_name.iter().chain(std::iter::once(&id.to_string())).map(|n| format!("{n}@{from}")).collect();
+        crate::session_rules::limited(node, &names)
+    });
+    let s = crate::deliver::resolve(node, &a.to).await.map_err(|e| match limited {
+        Some(id) => crate::session_rules::masked(id, &from, &node.name),
+        None => nameless(&node.name, &e),
+    })?;
     tracing::info!(%from, session = %s.session_id, "resolved a sealed session address");
     Ok(json!({"sessionId": s.session_id}))
 }

@@ -222,14 +222,15 @@ sender's name and label to what the plane holds a clear one to, and keeps only t
   (`summaries: {sealed: true}`): a summary's text can name sessions.
 - **Transcript searches** answer with session IDs, not tabs, from a node that seals names: the answer goes back
   through the plane.
-- **A policy that names agents' sessions one by one can't be sealed.** With names sealed the plane never reads a tab,
-  so it couldn't hold a rule that names some sessions of a node and not others, on either side (`review@home`,
-  `who: worker-*@build`, a group or `untrusted` entry holding one). `children` is fine: the plane decides it by
-  session ID, so with names sealed a session's children rights stay its own. The control plane doesn't start with
-  `sealed_names: true` while a tenant's policy has such a rule, `acl apply` and policy files refuse one while names
-  are sealed, and a policy stored some other way decides nothing. The refusal lists the rules and how to write them
-  instead: by node (`*@home`, `*@build-*`), giving agents that need rules of their own a node (their own Unix user)
-  of their own. Tools (`tool:…@node`), shared commands, endpoints, plugins and people aren't sessions and are fine.
+- **A policy that names agents' sessions one by one** keeps its message rules for single sessions: the plane checks
+  each rule's node part and the receiving node its tab part ([Rules for single sessions](#rules-for-single-sessions)).
+  Any other rule that names some sessions of a node and not others, on either side (`read` or `start` on
+  `review@home`, an `untrusted` or `limits` entry holding one, a rule that also names people), still can't be held:
+  the control plane doesn't start with `sealed_names: true` while a tenant's policy has one, `acl apply` and policy
+  files refuse one while names are sealed, and a policy stored some other way decides nothing. The refusal lists the
+  rules and how to write them instead: by node (`*@home`, `*@build-*`), giving agents that need rules of their own a
+  node (their own Unix user) of their own. `children` is fine: the plane decides it by session ID. Tools
+  (`tool:…@node`), shared commands, endpoints, plugins and people aren't sessions and are fine too.
 
 Session actions (close, answer, command, interrupt, send now), tier changes, transcript reads, terminals and watches on
 a session's status (`fleetlayer watch --session <tab>@<node>`) name a session on another node the same way, with
@@ -248,7 +249,9 @@ work is still known by its session ID.
 
 - **Rules that name some sessions of a node and not others** (`review@home`, `worker-*@home`, a group holding one)
   can't be checked against a tab the plane can't read, so a sealed start onto that node is refused while
-  the policy has one (a policy can't have one at all once names are sealed: see above). Rules on `*@<node>` treat its sessions alike and keep working.
+  the policy has one (a policy can't have one at all once names are sealed: see above). Rules on `*@<node>` treat its
+  sessions alike and keep working, and so do [rules for single sessions](#rules-for-single-sessions), which are about
+  messages only.
 - **An approval of a sealed start** shows "its tab sealed to that node" and is bound to that one sealed tab (and the
   first prompt sealed in it).
 - **The node checks the tab** as the plane does a clear one (at most 128 characters, no `@`, `:`, control or hidden
@@ -295,6 +298,128 @@ the node it names and never an older one after a newer (remembered until that no
   folders from the sessions there that the person may read, as its own node opens their entries.
 - **What doesn't work yet with names sealed:** an interviewer whose harness never reports its session ID isn't
   recognised.
+
+### Rules for single sessions
+
+A policy keeps its rules for single sessions with names sealed, for messages (sc-10590). The control plane checks the
+part of each rule it can read, its nodes, and the node a message goes to checks the part only it can read, both
+sessions' tabs, against rules an admin signed. So `only: [{who: "worker@build", can: message, to: ["review@home"]}]`
+means what it says, though the plane never learns which session is `worker` or `review`.
+
+**Which rules.** A `deny`, `only` or `allow` rule whose `can` is `message` alone, whose `who`, `except` and `to` name
+agents only (`<tab>@<node>` with globs on either side, a session's ID, `*@<node>`, `-@<node>`, `*`, or a group holding
+only those), with any `until:` and `why:`. Everything else that names single sessions still stops names being sealed
+(above), and the refusal says which: a rule that also names people, teams, owners, `children`, `outside` or anything
+that isn't an agent, a rule with other verbs (split it in two: the message part, and the rest by node), `untrusted:`,
+`limits:`, `ask:`, `audit:` and roles.
+
+**How a message is decided.**
+
+1. **The plane, by node.** It decides as always, by session ID, except where such a rule names a tab on a node whose
+   names are sealed. There it reads each pattern by its node part, whichever way lets more through where the pattern
+   sits: `review@home` in an `allow` rule's `who` or `to`, an `only` rule's `to`, or a `deny` rule's `except` counts as
+   every session on home; `worker@build` in a `deny` rule's `who` or `to`, an `only` rule's `who`, or an `allow` rule's
+   `except` counts as no session at all. So the plane refuses only what the policy refuses whatever the tabs turn out
+   to be.
+2. **Whether an allow rule is needed.** For each tenant whose policy decides the message, the plane decides again with
+   every pattern of an `allow` rule read the other way. If that refuses, only a rule for single sessions lets the
+   message through, and it tells the receiving node so (`needsAllow`, per tenant), with whether the message is a reply
+   within the reply window (`reply`), which lets it past an `only` list.
+3. **The receiving node, by tab.** It opens the sealed address, which gives it the target's tab (its own session) and
+   the sender's (sealed and signed by the sender's node, which it trusts through its anchor). It refuses the message if
+   a `deny` rule names both, or an `only` rule names the sender and not the target (unless it's a reply), and, where
+   the plane says one is needed, unless an `allow` rule names both. A pattern matches a session by its tab or its
+   session ID, each as `<name>@<node>`.
+
+Together they give exactly the policy's answer with both tabs in view: the plane refuses nothing the policy allows,
+and the node refuses whatever else the policy refuses. This is checked for every policy of up to two such rules
+(each kind, with and without `to` and `except`, by tab, by node, by tab on every node and `*`) under both defaults,
+over two nodes and their tabs, every message between them, reply or not, with the real code on both sides.
+
+**Where no node of ours checks, the plane decides strictly.** The plane reads each pattern the other way (whichever
+way lets less through) and refuses unless the policy allows the message whatever the tabs turn out to be. It does
+this for a message to or from a [connected fleet](connected-fleets.md)'s session, for a target node that doesn't say
+in its hello that it checks these rules (`checksSessionRules`: an older node, or one whose Unix user pinned no
+plane root), and for rules no admin signed. So a mixed fleet errs towards refusing, never towards letting through.
+
+**The rules reach nodes signed.** An admin signs them on an admin device of the [plane root](plane-root.md), the
+command line's for now:
+
+```sh
+fleetlayer plane root sign-rules --url https://fleet.example.com --policy policy.yaml   # --tenant <id> on a plane with several
+```
+
+It reads the policy file, takes out its rules for single sessions (groups written out in full), shows them and signs
+them with the time, for the plane root and the tenant. The plane takes a signature only from one of the root's admins,
+for a tenant it has, of rules written exactly as the policy writes them, and newer than the one it has for the same
+rules (403, 400 or 409 otherwise). While names are sealed it won't apply a policy whose rules for single sessions no
+admin signed (`acl apply` says to sign them first; an admin can sign before applying), nor put back rules signed
+before the ones in force: going back to older rules means signing them again. A policy with no such rules, after one
+that had some, needs its empty rules signed too, since nodes keep the last ones they saw. The plane passes the signed
+rules on with every message their tenant decides, empty ones included; rules signed for a policy that was never
+applied aren't passed on.
+
+A node checks the signature against the plane root its Unix user pinned (`fleetlayer plane root show --root fr_…`, as
+for [sealed summaries](plugins/summaries.md#sealed-summaries)), keeps the newest rules it has seen for each tenant in
+`session-rules.json` in its state folder, refuses rules older than those, and checks one message at a time. It checks
+every message from another node's session against the rules of every tenant it keeps, whatever the plane sends with
+it. So a plane can't change, drop or roll back a `deny` or `only` rule once a node has seen it. A model checks this
+with a plane that attaches any rules it holds or none, two messages at once and a restart
+([internals](internals.md#rules-for-single-sessions-the-node-checks-what-the-plane-cant-read)).
+
+The plane opens a reply window for a message only once the receiving node has taken it, so a message the node refuses
+doesn't let its target answer past its own `only` list.
+
+**Refusals.** The receiving node refuses in the plane's own words, "<sender> may message no session by that name on
+<node>", for a tab that's refused, missing, ambiguous or stopped alike, as soon as the rules it keeps limit that sender
+there: at the plane's question which session the address names as well as at delivery. So a sender learns no more by
+asking than by sending. The plane records the refusal in the audit log and as an `access.denied` event, as refused by
+that node's rules for single sessions.
+
+**What the plane takes on trust, and what it learns.**
+
+- The node takes two facts from the plane: `needsAllow` (that the rest of the policy doesn't already allow the message)
+  and `reply`. So against a plane that lies, an `allow` rule's tab part holds only as far as the plane's own decisions
+  do, and an `only` rule's holds except for a message the plane calls a reply. A `deny` rule's holds against any plane
+  once the node has seen the rules.
+- A node learns new rules only from the plane, with a message. Until a node has seen a newer rule, a plane that
+  withholds it can still deliver what only that rule refuses.
+- A plane that doesn't follow the rules can still deliver its own notices and services' messages, which come from no
+  session, and see from which messages are refused which session IDs have the tabs the rules name, and nothing about
+  any other session. It still reads the policy, the tabs in it included, as it always has. [Blind tags](#blind-tags-next)
+  are what will keep those names from it too.
+- The plane's own steps come before the node's: a message the node then refuses may already have asked the person for
+  approval, needed a `why`, or counted against a rate limit.
+- A rule is checked against a session's tab now and its ID: a tab it had before isn't known to the receiving node, so
+  a `deny` written for an old name doesn't follow a renamed session the way it does with clear names.
+- Every root admin signs for every tenant of the plane, and a node keeps a tenant's rules after it leaves that
+  tenant. `until:` is judged on the receiving node's clock.
+- Every node is still the trust boundary for its own sessions: the sender's node says what its session is called, as
+  it always has ([who's calling](access-control.md#who-and-what)), and the receiving node enforces rules that protect
+  its own sessions.
+
+**Not yet.** Signing from the phone and Mac apps (their Secure Enclave keys are root admins already), the reply window
+kept by the nodes themselves, and rules for single sessions on anything but messages.
+
+### Blind tags (next)
+
+Step two (sc-10590), so the plane can decide and log these rules exactly without reading a name:
+
+- **A name key per node**, 32 random bytes the node makes and seals to the admins' devices, signed by the node,
+  versioned by its hash. The plane passes it on and never holds it. One key per node means a node removed from the
+  fleet never knew the others' keys, and a tag says nothing outside its node.
+- **Tags in the policy:** `tag:<hex>@<node>` where the tab was, the hex being HMAC-SHA-256(that node's key, tab),
+  written by a command on the admin's device. Only exact tabs can be tagged; a glob keeps its tab part in the signed
+  rules above.
+- **Each sealed address** carries the sender's tag, signed inside the address by the sender's node, and the target's
+  tag beside it. The plane matches rules by tag and decides exactly, so `needsAllow` isn't needed for tagged rules.
+  The receiving node refuses a message whose tags aren't HMAC of the tabs it opened, and still checks the signed
+  rules, so a plane that ignores the tags gains nothing.
+- **Rotation:** a node makes a new key when it's moved or its tabs' tags should change, and the admin's device tags the
+  policy again under it. Addresses carry the version; a node accepts the newest version and the one before it for ten
+  minutes, the life of an address.
+- **What the plane learns:** which messages go to or come from the same tagged tab, over time, never the tab. It can't
+  guess and check short tab names without the key.
 
 ## The API
 

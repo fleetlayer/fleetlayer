@@ -78,6 +78,7 @@ impl FromNode {
         crate::authz::record_node_sealing(&app.db, tenant, &self.node, h.sealed_names)
             .await
             .map_err(RpcError::internal)?;
+        crate::session_rules::note_checking(tenant, &self.node, h.checks_session_rules);
         if h.sealed_names {
             let policy = app.authz.policy(&app.db, tenant).await.map_err(RpcError::internal)?;
             if let Some(why) = policy.blocks_sealing_on(&self.node) {

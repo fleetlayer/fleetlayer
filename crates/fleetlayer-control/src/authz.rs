@@ -175,12 +175,17 @@ pub async fn sealing_allows(db: &Db, tenant: &str, text: &str) -> anyhow::Result
     {
         anyhow::bail!("{why}");
     }
-    for node in sealing_nodes(db, tenant).await? {
-        if let Some(why) = compiled.blocks_sealing_on(&node) {
+    let nodes = sealing_nodes(db, tenant).await?;
+    for node in &nodes {
+        if let Some(why) = compiled.blocks_sealing_on(node) {
             anyhow::bail!("{why}");
         }
     }
-    Ok(())
+    let sealed = crate::route::names_sealed() || recorded_sealing(db).await? || !nodes.is_empty();
+    match crate::session_rules::unsigned(db, tenant, &compiled).await? {
+        Some(why) if sealed => anyhow::bail!("{why}"),
+        _ => Ok(()),
+    }
 }
 
 fn node_flag(tenant: &str, node: &str) -> String {
@@ -191,6 +196,7 @@ fn node_flag(tenant: &str, node: &str) -> String {
 /// one-way, so this changes back only when a person turns it off on the node, or removes the node
 /// ([`forget_node_sealing`]).
 pub async fn record_node_sealing(db: &Db, tenant: &str, node: &str, on: bool) -> anyhow::Result<()> {
+    crate::session_rules::note_sealing(tenant, node, on);
     sqlx::query(
         "INSERT INTO plane_flags (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value",
     )
@@ -203,6 +209,7 @@ pub async fn record_node_sealing(db: &Db, tenant: &str, node: &str, on: bool) ->
 
 /// A removed node's record goes with it.
 pub async fn forget_node_sealing(db: &Db, tenant: &str, node: &str) -> anyhow::Result<()> {
+    crate::session_rules::note_sealing(tenant, node, false);
     sqlx::query("DELETE FROM plane_flags WHERE name = ?").bind(node_flag(tenant, node)).execute(db).await?;
     Ok(())
 }
@@ -221,8 +228,10 @@ pub async fn sealing_nodes(db: &Db, tenant: &str) -> anyhow::Result<Vec<String>>
     Ok(names.into_iter().filter_map(|n| n.strip_prefix(&prefix).map(str::to_string)).collect())
 }
 
-/// Record whether this control plane seals names, at each start, for its other commands ([`sealing_allows`]).
+/// Record whether this control plane seals names, at each start, for its other commands ([`sealing_allows`]), and
+/// learn which nodes seal their own.
 pub async fn record_sealing(db: &Db, on: bool) -> anyhow::Result<()> {
+    crate::session_rules::load_sealing(db).await?;
     sqlx::query(
         "INSERT INTO plane_flags (name, value) VALUES ('sealed_names', ?)
          ON CONFLICT (name) DO UPDATE SET value = excluded.value",
@@ -250,7 +259,7 @@ pub async fn store(db: &Db, tenant: &str, text: &str) -> anyhow::Result<()> {
     .bind(now_ms())
     .execute(db)
     .await?;
-    Ok(())
+    crate::session_rules::now_in_force(db, tenant, &Compiled::parse(text)?).await
 }
 
 pub async fn remove(db: &Db, tenant: &str) -> anyhow::Result<bool> {
@@ -446,7 +455,7 @@ pub async fn check_names(
 
 /// The tenants that decide `who` doing something to a session that goes by `names`: those of its canonical name, then
 /// those of its other names (membership is recorded under a session's tab name).
-fn name_deciders(fleet: &Fleet, home: &str, who: &str, names: &[String]) -> Vec<String> {
+pub(crate) fn name_deciders(fleet: &Fleet, home: &str, who: &str, names: &[String]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for n in names {
         for t in fleet.deciders_from(Some(home), who, n) {
@@ -1254,7 +1263,13 @@ pub async fn child_fact(app: &App, home: &str, who: &str, names: &[String]) -> b
 }
 
 /// [`child_fact`], worked out only when one of `tenants`' policies has a rule about `children`.
-async fn child_if_used(app: &App, tenants: &[String], home: Option<&str>, who: &str, names: &[String]) -> bool {
+pub(crate) async fn child_if_used(
+    app: &App,
+    tenants: &[String],
+    home: Option<&str>,
+    who: &str,
+    names: &[String],
+) -> bool {
     let Some(home) = home else { return false };
     let mut used = false;
     for t in tenants {
@@ -2055,7 +2070,7 @@ mod tests {
     #[tokio::test]
     async fn a_node_that_seals_its_own_names_refuses_a_policy_naming_its_sessions() {
         let db = crate::db::open_memory().await.unwrap();
-        let by_tab = "version: 2\ndefault: deny\nallow:\n  - { who: \"review@home\", can: message, to: \"*@build\" }\n";
+        let by_tab = "version: 2\ndefault: deny\nallow:\n  - { who: \"review@home\", can: read, to: \"*@build\" }\n";
         store(&db, "default", by_tab).await.unwrap();
         record_node_sealing(&db, "default", "build", true).await.unwrap();
         record_node_sealing(&db, "other", "home", true).await.unwrap();

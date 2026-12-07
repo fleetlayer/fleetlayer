@@ -31,6 +31,7 @@ flowchart LR
     node -- "Held messages" --- session["Paused session"]
     node -- "Switching agents" --- plane
     node -- "Sealed names" --- plane
+    node -- "Rules for single sessions" --- plane
     dashboard["View-only dashboard"] -- "Browser keys" --- plane
 ```
 <!-- end generated -->
@@ -911,6 +912,89 @@ delivered twice.
 Re-keying (a node's sealing key replaced, and a sender refusing an older binding) and sealed starts aren't modelled.
 Nor is what the plane can learn from what it still sees in the clear: session IDs, timing, and a start's folder
 (sc-10058).
+
+## Rules for single sessions: the node checks what the plane can't read
+
+**How it works.** With names sealed, a rule such as `only: [{who: worker@build, can: message, to: [review@home]}]` is
+split ([Envelopes](envelopes.md#rules-for-single-sessions)): the control plane checks its nodes, and the node a message
+goes to, which opens both sessions' tabs from the sealed address, checks the rest against rules an admin signed. That
+the two halves add up to the policy's own answer is a property of the rules, not of timing, so a test checks it every
+way for small policies, with the real code on both sides (`crates/fleetlayer-control/src/session_rules_tests.rs`).
+What can go wrong with timing is which rules the node checks against: the plane passes the signed rules on with each
+message, and a plane that doesn't follow the rules can attach an older signature it kept, or none.
+
+So the node keeps the newest rules it has seen, on disk, refuses older ones, decides a message that comes with none by
+the rules it keeps, and checks one message at a time. The model (`crates/fleetlayer-models/src/session_rules.rs`) has a
+session A on one node and B on the target node. Version 1 of the rules, kept by the node from the start, lets B message
+nobody but to reply, and an admin may sign version 2, which also refuses A messaging B. The plane sends A's message or
+B's, with either version it holds or none, up to three messages and two at once, and the node may restart once. The
+rules: **a node never delivers a message the newest rules it has seen refuse**, and **a session answers past its `only`
+list only a message it took**. Each check is needed: without any one of them, the model finds a run that breaks a rule.
+
+<!-- generated: session-rules-states -->
+```mermaid
+stateDiagram-v2
+    state "version 1" as First
+    state "version 2, which refuses A's message" as Second
+    First --> Second: a message comes with newer rules, signed by an admin
+    [*] --> First
+```
+<!-- end generated -->
+
+Without refusing older rules, a plane holding both versions sends one message with each, and the node goes back to the
+first:
+
+<!-- generated: session-rules-older -->
+```mermaid
+sequenceDiagram
+    participant D as Admin
+    participant P as Control plane
+    participant N as B's node
+    D ->> P: version 2, signed: A may not message B
+    P ->> N: A's message to B, with version 1
+    P ->> N: A's message to B, with version 2
+    Note over N: A's message to B: refused, keeps version 2
+    Note over N: A's message to B: delivered, keeps version 1
+```
+<!-- end generated -->
+
+Without the node taking one message at a time, two messages read the rules it keeps before either writes, and the one
+that came with none is decided by rules already replaced:
+
+<!-- generated: session-rules-race -->
+```mermaid
+sequenceDiagram
+    participant D as Admin
+    participant P as Control plane
+    participant N as B's node
+    D ->> P: version 2, signed: A may not message B
+    P ->> N: A's message to B, with no rules
+    P ->> N: A's message to B, with version 2
+    Note over N: reads the rules it keeps (version 1) for A's message to B
+    Note over N: reads the rules it keeps (version 1) for A's message to B
+    Note over N: A's message to B: refused, keeps version 2
+    Note over N: A's message to B: delivered
+```
+<!-- end generated -->
+
+And with the plane opening a reply window when it sends a message rather than when the node takes it, a message the
+node hasn't taken (or then refuses) lets its target answer past its `only` list:
+
+<!-- generated: session-rules-window -->
+```mermaid
+sequenceDiagram
+    participant D as Admin
+    participant P as Control plane
+    participant N as B's node
+    P ->> N: A's message to B, with no rules (opens B's reply window)
+    P ->> N: B's message to A, with version 1, a reply
+    Note over N: B's message to A: delivered
+```
+<!-- end generated -->
+
+**What it leaves out.** A plane that lies about `reply` or `needsAllow`, which the node takes on trust (the envelopes
+page says what that means), and a plane that never passes newer rules on to a node that hasn't seen them. Two tenants,
+the signature itself (checked by tests), and `until:`.
 
 ## Browser keys: a key that can't sign in shows nothing more
 

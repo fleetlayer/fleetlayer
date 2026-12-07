@@ -102,6 +102,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [End-to-end encryption to each reader's own post-quantum key, so a plane stores what it can't read](envelopes.md)
 - [Summaries encrypted end to end to your nodes, so the control plane neither reads nor forges them](plugins/summaries.md#sealed-summaries)
 - [Session names encrypted end to end, so the control plane routes messages without reading who they're for](envelopes.md#sealed-session-names)
+- [Message rules for single sessions keep working with names encrypted: the machine each message goes to checks them, signed by an admin](envelopes.md#rules-for-single-sessions)
 - [Transcripts encrypted end to end to the one reader who asked: a machine of yours, or your phone, which adds itself as a reader of your own machines](envelopes.md#sealed-transcripts)
 - [On a fleet shared by several people, each person's machines encrypt their summaries, names and transcripts only to that person's own machines and devices, starting by themselves when a second person joins](plugins/summaries.md#sealed-summaries)
 - [One passkey sign-in for your services, with single sign-on and teams](guides/sign-in.md)

@@ -71,6 +71,18 @@ pub enum RootCommand {
         #[arg(long)]
         url: String,
     },
+    /// Sign the access policy's rules for single sessions (`--policy`, the file you apply), so the nodes check their
+    /// tab parts while session names are sealed (docs/envelopes.md, "Rules for single sessions"). Shows them first and
+    /// asks for the device's passphrase. A policy with none signs that, so nodes drop rules they kept.
+    SignRules {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        policy: std::path::PathBuf,
+        /// The tenant whose policy it is, by its ID (`fleetlayer-control tenant list`).
+        #[arg(long, default_value = "default")]
+        tenant: String,
+    },
     /// Every admin device lost, or one stolen: use the recovery kit to make this device the only admin. Writes a new
     /// kit to `--kit-out`; the old one stops working.
     Recover {
@@ -275,6 +287,25 @@ impl DeviceKeys {
         let signer = Borrowed { key: &self.sign, admin };
         Binding::make(root, &signer, &self.seal.to_public().to_string(), at).map_err(|e| anyhow!(e))
     }
+}
+
+/// The rules for single sessions in the policy file `path`, shown before they're signed.
+fn rules_in(path: &Path) -> anyhow::Result<fleetlayer_protocol::session_rules::Rules> {
+    let text = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
+    let v: serde_json::Value =
+        yaml_serde::from_str(&text).with_context(|| format!("{} isn't a policy file", path.display()))?;
+    let rules = fleetlayer_protocol::session_rules::extract(&v).map_err(|e| anyhow!("{}: {e}", path.display()))?;
+    if rules.is_empty() {
+        println!("{} has no rules for single sessions: signing that, so nodes drop any they kept.", path.display());
+    } else {
+        println!("The rules for single sessions in {}, which nodes will check:", path.display());
+        for r in rules.deny.iter().chain(&rules.only).chain(&rules.allow) {
+            let to = r.to.as_ref().map_or_else(|| "anyone".to_string(), |t| t.join(", "));
+            let except = if r.except.is_empty() { String::new() } else { format!(" except {}", r.except.join(", ")) };
+            println!("  {}: {}{except} -> {to}", r.at, r.who.join(", "));
+        }
+    }
+    Ok(rules)
 }
 
 /// The admin key as a signer, borrowed so its seed isn't copied.
@@ -724,6 +755,43 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             }
             match post(&client, &format!("{base}/v1/seal-keys"), None, serde_json::to_string(&b)?).await {
                 Sent::Taken(_) => println!("Published this device's sealing key ({}).", keys.seal.to_public()),
+                Sent::Refused(e) | Sent::Unknown(e) => return Err(e),
+            }
+        }
+        RootCommand::SignRules { url, policy, tenant } => {
+            let base = base_url(&url)?;
+            let pins = read_pins(&dir)?;
+            let (id, versions, s, _) = fetch_for(&client, &base, &pins, None, false, None).await?;
+            check_pin(pins.get(&id), &versions, &s)?;
+            let rules = rules_in(&policy)?;
+            let sealed = std::fs::read(device_path(&dir, &id))
+                .with_context(|| format!("this device has no key for plane {id}"))?;
+            let passphrase = match &inputs.passphrase {
+                Some(p) => Secret::new(p.clone()),
+                None => Secret::new(ask("This device's passphrase: ", true)?),
+            };
+            let (keys, _) = open_device_key(&sealed, &passphrase)?;
+            let admin = Admin::new(Alg::EdDSA, &keys.sign.public()).map_err(|e| anyhow!(e))?;
+            if !s.admins.contains(&admin) {
+                bail!("this device ({}) isn't one of the root's admins any more", admin.kid);
+            }
+            let signer = Borrowed { key: &keys.sign, admin };
+            let signed = fleetlayer_plane::session_rules::SignedRules::make(
+                &s.root,
+                &tenant,
+                &rules.canonical(),
+                &signer,
+                now(),
+            )
+            .map_err(|e| anyhow!(e))?;
+            match post(&client, &format!("{base}/v1/session-rules"), None, serde_json::to_string(&signed)?).await {
+                Sent::Taken(_) if json_out => {
+                    println!("{}", serde_json::json!({"tenant": tenant, "hash": signed.hash()}))
+                }
+                Sent::Taken(_) => println!(
+                    "Signed them for tenant {tenant}. Apply {} as usual: the plane passes them on with every message they decide.",
+                    policy.display()
+                ),
                 Sent::Refused(e) | Sent::Unknown(e) => return Err(e),
             }
         }

@@ -92,7 +92,9 @@ pub(crate) async fn readers(node: &Node) -> Vec<Reader> {
         Err(Failed { why, chain }) => {
             if l.told.as_deref() != Some(why.as_str()) {
                 if chain {
-                    tracing::warn!("the plane's root doesn't check out, so summaries aren't sealed to its devices: {why}");
+                    tracing::warn!(
+                        "the plane's root doesn't check out, so summaries aren't sealed to its devices: {why}"
+                    );
                 } else {
                     tracing::info!("summaries are sealed to nodes only, not the plane's admin devices: {why}");
                 }
@@ -126,6 +128,34 @@ fn bad_root(why: String) -> Failed {
 }
 
 async fn learn(node: &Node, places: &[PathBuf]) -> Result<Vec<Reader>, Failed> {
+    let (s, client, base) = checked_root(node, places).await?;
+    let state = crate::sync::state_dir(node);
+    let keys = get(&client, &format!("{base}/v1/seal-keys")).await?;
+    let bindings: Vec<Binding> =
+        serde_json::from_value(keys["bindings"].clone()).map_err(|e| format!("the plane's sealing keys: {e}"))?;
+    let newest_path = state.join("seal-key-newest.json");
+    let mut newest: BTreeMap<String, i64> = read_json(&newest_path)?.unwrap_or_default();
+    let before = newest.clone();
+    let readers = admit(&s, &bindings, &mut newest);
+    if newest != before {
+        write_json(&newest_path, &newest)?;
+    }
+    Ok(readers)
+}
+
+/// The plane root this node's user pinned for its plane, checked from version 1 against that pin and against how far
+/// this node has checked it before (rules for single sessions are checked against it too, `crate::session_rules`).
+pub(crate) async fn root_state(node: &Node) -> Result<State, String> {
+    checked_root(node, &pin_places(&node.home)).await.map(|(s, ..)| s).map_err(|f| f.why)
+}
+
+/// Whether this node's user pinned a root for the plane node.yaml names: it can check what the plane's admins sign.
+pub(crate) fn pinned(node: &Node) -> bool {
+    let Some(first) = node.control.as_ref().and_then(|c| base_of(&c.url)) else { return false };
+    read_pins(&pin_places(&node.home)).is_ok_and(|(_, pins)| pin_at(&pins, &first).is_some())
+}
+
+async fn checked_root(node: &Node, places: &[PathBuf]) -> Result<(State, reqwest::Client, String), Failed> {
     let link = match node.link.url().await {
         Some(u) => u,
         None => node.control.as_ref().map(|c| c.url.clone()).ok_or("this node has no control plane")?,
@@ -176,17 +206,7 @@ async fn learn(node: &Node, places: &[PathBuf]) -> Result<Vec<Reader>, Failed> {
     if seen.as_ref() != Some(&mark) {
         write_json(&seen_path, &mark)?;
     }
-    let keys = get(&client, &format!("{base}/v1/seal-keys")).await?;
-    let bindings: Vec<Binding> =
-        serde_json::from_value(keys["bindings"].clone()).map_err(|e| format!("the plane's sealing keys: {e}"))?;
-    let newest_path = state.join("seal-key-newest.json");
-    let mut newest: BTreeMap<String, i64> = read_json(&newest_path)?.unwrap_or_default();
-    let before = newest.clone();
-    let readers = admit(&s, &bindings, &mut newest);
-    if newest != before {
-        write_json(&newest_path, &newest)?;
-    }
-    Ok(readers)
+    Ok((s, client, base))
 }
 
 /// One reader per admin of the root: its binding with the latest `at` among those that check out, never older than
@@ -197,9 +217,8 @@ fn admit(s: &State, bindings: &[Binding], newest: &mut BTreeMap<String, i64>) ->
         let Some(admin) = s.admins.iter().find(|a| a.kid == b.signer.kid) else { continue };
         match b.check_newer(&s.root, admin, newest.get(&admin.kid).copied()) {
             Ok(r) => {
-                let later = best
-                    .get(&admin.kid)
-                    .is_none_or(|(at, key, _)| b.at > *at || (b.at == *at && b.recipient < *key));
+                let later =
+                    best.get(&admin.kid).is_none_or(|(at, key, _)| b.at > *at || (b.at == *at && b.recipient < *key));
                 if later {
                     best.insert(admin.kid.clone(), (b.at, b.recipient.clone(), r));
                 }

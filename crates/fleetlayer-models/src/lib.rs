@@ -12,6 +12,7 @@ pub mod questions;
 pub mod sealed_address;
 pub mod sealed_directory;
 pub mod sealed_wire;
+pub mod session_rules;
 pub mod states;
 pub mod sync_folder;
 

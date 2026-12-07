@@ -3927,3 +3927,23 @@ docs. Rough edges still open are stories on the Fleetlayer board.
   running for a few seconds a build; an app with a lot of Swift is where it pays.
 - **Where it lives now:** `apps/mobile/iosApp/project.yml`; why CI keeps no cache for it, in `.github/workflows/mobile.yml`.
   The guide: build caches for a fleet of agents (Gradle, kache for Rust, Xcode), measured before and after.
+
+## Access rules that name single agents, when the coordinator can't read agents' names
+
+- **What it is:** once session names are encrypted end to end, the control plane can't read which session is
+  `worker` or `review`, so per-agent message rules (`only: worker@build → review@home`) used to block sealing. Anyone
+  building a zero-knowledge router with name-based rules meets the same split: who decides what the router can't read,
+  and what keeps the router from feeding that decider stale rules.
+- **How it was solved** (sc-10590): the plane reads each pattern by its node part, the permissive way for where it
+  sits (allow and only's `to` as every session on the node, deny and only's `who` as none), so it refuses only what the
+  policy refuses whatever the tabs are; the receiving node, which opens both tabs from the sealed address, checks the
+  rest against rules a plane root admin signed (`fleetlayer plane root sign-rules`), keeping the newest it has seen on
+  disk. Where no node checks (older nodes, no pinned root, connected fleets) the plane reads the patterns the other way
+  and refuses whatever might be refused. Footguns found on the way: a reply window opened before the node's verdict
+  let a refused message's target answer past its `only` list; `except` and groups flip direction by position, so the
+  reading has to be per occurrence; whether an allow rule is needed is per tenant; a node that keeps rules has to
+  check one message at a time, or two messages carrying different rules race an older set over a newer one; going back
+  to fewer rules needs signed empty rules. An exhaustive test over every two-rule policy checks plane + node equals the
+  clear decision, and a stateright model the rollback, omission, race and restart cases.
+- **Where it lives now:** `docs/envelopes.md` (Rules for single sessions), `docs/internals.md`, `docs/plane-root.md`.
+  The guide: per-agent rules on a fleet with sealed names, from signing the rules to pinning the root on every node.

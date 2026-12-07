@@ -108,6 +108,20 @@ fn the_internals_page_shows_the_models() {
     let address = SealedAddress { names_the_target: true, sealed_for_the_message: true, id_kept_while_fresh: true };
     let replayed = SealedAddress { id_kept_while_fresh: false, ..address };
     let replayed = fleetlayer_models::shortest(&replayed, sealed_address::ONCE).expect("twice");
+    use fleetlayer_models::session_rules::{self, SessionRules};
+    let rules = SessionRules {
+        check_kept: true,
+        keep_newest: true,
+        one_at_a_time: true,
+        kept_on_disk: true,
+        window_after_taken: true,
+    };
+    let older = SessionRules { keep_newest: false, ..rules };
+    let older = fleetlayer_models::shortest(&older, session_rules::REFUSED_STAYS_REFUSED).expect("older rules");
+    let raced = SessionRules { one_at_a_time: false, ..rules };
+    let raced = fleetlayer_models::shortest(&raced, session_rules::REFUSED_STAYS_REFUSED).expect("a race");
+    let early = SessionRules { window_after_taken: false, ..rules };
+    let early = fleetlayer_models::shortest(&early, session_rules::REPLY_AFTER_DELIVERY).expect("an early window");
 
     // the map of which section covers which part: each edge names a section, which must be on the page
     let sections = [
@@ -169,6 +183,14 @@ fn the_internals_page_shows_the_models() {
             "Sealed names: the control plane never reads a session's name",
         ),
         (
+            "node",
+            "Target's node",
+            "plane",
+            "Control plane",
+            "Rules for single sessions",
+            "Rules for single sessions: the node checks what the plane can't read",
+        ),
+        (
             "dashboard",
             "View-only dashboard",
             "plane",
@@ -198,6 +220,10 @@ fn the_internals_page_shows_the_models() {
         ("sealed-directory-restart", sealed_directory::sequence_diagram(restarted)),
         ("sealed-address-states", sealed_address::state_diagram()),
         ("sealed-address-replay", sealed_address::sequence_diagram(replayed)),
+        ("session-rules-states", session_rules::state_diagram()),
+        ("session-rules-older", session_rules::sequence_diagram(older)),
+        ("session-rules-race", session_rules::sequence_diagram(raced)),
+        ("session-rules-window", session_rules::sequence_diagram(early)),
         ("browser-keys-swept", browser_keys::sequence_diagram(swept)),
         ("browser-keys-stale", browser_keys::sequence_diagram(old_yes)),
         ("leases-states", leases::state_diagram()),

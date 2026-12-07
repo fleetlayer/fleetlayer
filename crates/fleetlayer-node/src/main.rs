@@ -4,8 +4,8 @@
 
 mod accounts;
 mod acp_host;
-mod anchoring;
 mod act;
+mod anchoring;
 mod audit;
 mod browser_bridge;
 mod browser_guard;
@@ -64,6 +64,7 @@ mod sealed_transcripts;
 mod secret_put;
 mod secrets;
 mod service;
+mod session_rules;
 mod sessions;
 mod skills;
 mod socket;

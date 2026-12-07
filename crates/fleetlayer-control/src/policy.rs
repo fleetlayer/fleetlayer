@@ -501,6 +501,8 @@ pub struct Compiled {
     audit: PolicySet,
     notes: HashMap<String, String>,
     uses_children: bool,
+    /// Its rules for single sessions (`crate::session_rules`): what an admin signs for nodes while names are sealed.
+    pub sessions: fleetlayer_protocol::session_rules::Rules,
 }
 
 /// The patterns under any of `keys` (a string or a list of them), anywhere in a policy as JSON.
@@ -524,50 +526,10 @@ fn collect_names(v: &serde_json::Value, keys: &[&str], out: &mut Vec<String>) {
     }
 }
 
-/// Whether `pattern` names some sessions of a node matching `node` and not others: `children`, or `<name>@<nodes>`
-/// with a name other than `*` (a tab, or a glob on tabs). `*@<node>`, `*`, people, plugins and a node's shell (`-`)
-/// don't; as a target (`side` [`Side::To`]), neither do tools, shared commands, endpoints, sync bundles, pages, apps,
-/// channels, services and hosts. As a subject those prefixes aren't reserved, so a tab could be one: it counts.
-/// `children` isn't one: the control plane decides it by session ID, which it reads whether names are sealed or not.
+/// [`fleetlayer_protocol::session_rules::names_some_sessions`], on `side`. `children` isn't one: the control plane
+/// decides it by session ID, which it reads whether names are sealed or not.
 fn names_some_sessions(pattern: &str, node: Option<&str>, side: Side) -> bool {
-    match pattern.rsplit_once('@') {
-        Some((name, n)) => {
-            name != "*"
-                && name != "-"
-                && !fleetlayer_protocol::ext::reserved_tab(name)
-                && !(side == Side::To && names_a_thing(name))
-                && node.is_none_or(|node| glob_matches(n, node))
-        }
-        None => false,
-    }
-}
-
-/// Whether a target's `<name>` (of `<name>@<node>`) is how the policy names something other than a session.
-fn names_a_thing(name: &str) -> bool {
-    const THINGS: [&str; 9] =
-        ["tool:", "command:", "endpoint:", "sync:", "page:", "app:", "channel:", "service:", "host:"];
-    let n = name.to_ascii_lowercase();
-    THINGS.iter().any(|k| n.starts_with(k))
-}
-
-/// Whether `pattern` (with `*` matching any run of characters) matches all of `s`.
-fn glob_matches(pattern: &str, s: &str) -> bool {
-    let parts: Vec<&str> = pattern.split('*').collect();
-    if parts.len() == 1 {
-        return pattern == s;
-    }
-    let (first, last) = (parts[0], parts[parts.len() - 1]);
-    if !s.starts_with(first) || s.len() < first.len() + last.len() || !s.ends_with(last) {
-        return false;
-    }
-    let mut rest = &s[first.len()..s.len() - last.len()];
-    for part in &parts[1..parts.len() - 1] {
-        match rest.find(part) {
-            Some(i) => rest = &rest[i + part.len()..],
-            None => return false,
-        }
-    }
-    true
+    fleetlayer_protocol::session_rules::names_some_sessions(pattern, node, side == Side::To)
 }
 
 /// Whether a JSON value holds the string `term` anywhere (a policy file's rules, for a term like `children`).
@@ -603,16 +565,41 @@ pub struct Scope<'a> {
     /// The request gives a sensitive tool to someone else's agent (`sensitive::hit`): only `allow` rules with
     /// `confirm_sensitive: true` allow it (sc-9039).
     pub sensitive: bool,
+    /// Whose names are sealed, so that rules for single sessions are read by their node parts (`session_rules`).
+    pub sealed: crate::session_rules::Sealed<'a>,
+    /// Read `allow` rules for single sessions as matching no session whose tab the plane can't read: whether one is
+    /// needed (`session_rules`, `needsAllow`).
+    pub strict: bool,
+    /// Read every rule for single sessions the way that lets least through: where no node will check the rest.
+    pub hard: bool,
 }
 
 impl<'a> Scope<'a> {
     pub fn new(fleet: &'a Fleet, tenant: &'a crate::directory::Tenant) -> Scope<'a> {
-        Scope { fleet, tenant, child: false, home: None, sensitive: false }
+        Scope {
+            fleet,
+            tenant,
+            child: false,
+            home: None,
+            sensitive: false,
+            sealed: Default::default(),
+            strict: false,
+            hard: false,
+        }
     }
 
     /// [`Scope::new`] for a request made with `home`'s credentials.
     pub fn from_home(fleet: &'a Fleet, tenant: &'a crate::directory::Tenant, home: Option<&'a str>) -> Scope<'a> {
-        Scope { fleet, tenant, child: false, home, sensitive: false }
+        Scope {
+            fleet,
+            tenant,
+            child: false,
+            home,
+            sensitive: false,
+            sealed: Default::default(),
+            strict: false,
+            hard: false,
+        }
     }
 
     /// Whether `name` is a member of this scope's tenant: [`crate::directory::Tenant::is_member`], except that a
@@ -759,8 +746,14 @@ fn forbids(
     deny: &[Rule],
     only: &[Rule],
     groups: &BTreeMap<String, Vec<String>>,
+    sessions: &fleetlayer_protocol::session_rules::Rules,
 ) -> anyhow::Result<()> {
     for (i, r) in deny.iter().enumerate() {
+        let id = format!("{prefix}deny[{i}]");
+        if let Some(sr) = crate::session_rules::at(sessions, &id) {
+            add(set, notes, id, r.why.as_deref(), crate::session_rules::deny_src(sr))?;
+            continue;
+        }
         let who = subject(r, groups)?;
         let to = match &r.to {
             Some(t) => any("resource", &t.items(), groups)?,
@@ -774,6 +767,10 @@ fn forbids(
         add(set, notes, format!("{prefix}deny[{i}]"), r.why.as_deref(), src)?;
     }
     for (i, r) in only.iter().enumerate() {
+        if let Some(sr) = crate::session_rules::at(sessions, &format!("{prefix}only[{i}]")) {
+            add(set, notes, format!("{prefix}only[{i}]"), r.why.as_deref(), crate::session_rules::only_src(sr))?;
+            continue;
+        }
         let who = subject(r, groups)?;
         let to = match &r.to {
             Some(t) => any("resource", &t.items(), groups)?,
@@ -808,7 +805,15 @@ impl Compiled {
     /// The patterns under `keys`, then `more` (pattern, where it's from), a group's members in a group's place, each
     /// with where it came from.
     fn naming(&self, keys: &[&str], more: Vec<(String, Option<String>)>) -> Vec<(String, Option<String>)> {
-        let Ok(file) = serde_json::to_value(&self.file) else { return vec![] };
+        let Ok(mut file) = serde_json::to_value(&self.file) else { return vec![] };
+        // Rules for single sessions are split between the plane and the receiving node (`session_rules`), not held here.
+        for at in self.sessions.places() {
+            if let Some((kind, i)) = at.strip_suffix(']').and_then(|a| a.split_once('['))
+                && let Some(r) = i.parse::<usize>().ok().and_then(|i| file.get_mut(kind)?.get_mut(i))
+            {
+                *r = serde_json::Value::Null;
+            }
+        }
         let mut patterns = vec![];
         collect_names(&file, keys, &mut patterns);
         let mut out = vec![];
@@ -980,7 +985,9 @@ impl Compiled {
         let g = &file.groups;
         let mut enforced = PolicySet::new();
         let mut notes = HashMap::new();
-        forbids(&mut enforced, &mut notes, "", &file.deny, &file.only, g)?;
+        let as_json = serde_json::to_value(&file)?;
+        let sessions = fleetlayer_protocol::session_rules::extract(&as_json).map_err(|e| anyhow::anyhow!("{e}"))?;
+        forbids(&mut enforced, &mut notes, "", &file.deny, &file.only, g, &sessions)?;
         // A session that reads untrusted input never makes, resumes, wakes, pauses, extends or destroys a machine
         // (sc-9206): a crafted email mustn't be able to rent a box, take one away from the agent using it, or keep one
         // running past its lifetime.
@@ -1017,6 +1024,16 @@ impl Compiled {
             )?;
         }
         for (i, r) in file.allow.iter().enumerate() {
+            if let Some(sr) = crate::session_rules::at(&sessions, &format!("allow[{i}]")) {
+                add(
+                    &mut enforced,
+                    &mut notes,
+                    format!("allow[{i}]"),
+                    r.why.as_deref(),
+                    crate::session_rules::allow_src(sr),
+                )?;
+                continue;
+            }
             let who = subject(r, g)?;
             let to = match &r.to {
                 Some(t) => any("resource", &t.items(), g)?,
@@ -1154,10 +1171,10 @@ impl Compiled {
         }
         // Audit rules: decided against everything allowed, so a forbid there means "would have refused".
         let mut audit = PolicySet::new();
-        forbids(&mut audit, &mut notes, "audit.", &file.audit.deny, &file.audit.only, g)?;
+        forbids(&mut audit, &mut notes, "audit.", &file.audit.deny, &file.audit.only, g, &Default::default())?;
         add(&mut audit, &mut notes, "audit.base".into(), None, "permit(principal, action, resource);".into())?;
         let uses_children = serde_json::to_value(&file).is_ok_and(|v| mentions(&v, "children"));
-        Ok(Compiled { file, enforced, audit, notes, uses_children })
+        Ok(Compiled { file, enforced, audit, notes, uses_children, sessions })
     }
 
     /// Rules that do what they say but probably not what was meant, for `acl apply` to print.
@@ -1804,6 +1821,8 @@ impl Compiled {
                 ),
                 ("owner".to_string(), RestrictedExpression::new_string(owner.to_string())),
                 ("outside".to_string(), RestrictedExpression::new_bool(Compiled::outside(scope, n))),
+                ("sealed".to_string(), RestrictedExpression::new_bool(crate::session_rules::sealed(scope, n))),
+                ("node".to_string(), RestrictedExpression::new_string(n.rsplit_once('@').map_or("", |x| x.1).into())),
             ])
         };
         let parents = |n: &str| -> HashSet<EntityUid> {
@@ -1852,6 +1871,8 @@ impl Compiled {
             // On a plane of one person, unconfirmed rules keep sensitive tools too: nothing changes there.
             ("sensitive".to_string(), RestrictedExpression::new_bool(sensitive)),
             ("default_leaves_out".to_string(), RestrictedExpression::new_bool(sensitive)),
+            ("strict".to_string(), RestrictedExpression::new_bool(scope.is_some_and(|s| s.strict || s.hard))),
+            ("hard".to_string(), RestrictedExpression::new_bool(scope.is_some_and(|s| s.hard))),
         ])?;
         let request = Request::new(principal, uid("Action", verb), resource, context, None)?;
         let authorizer = Authorizer::new();
@@ -1963,11 +1984,17 @@ mod tests {
         assert_eq!(c("").blocks_sealing(), None);
         let by_node = "allow:\n  - { who: \"*@home\", can: message, to: \"*@build-*\" }\n  - { who: person:sam, can: read, to: \"*\" }\n  - { who: \"plugin:runner@*\", can: use_tool, to: [\"tool:browser@laptop\", \"command:deploy@build\"] }\n";
         assert_eq!(c(by_node).blocks_sealing(), None, "by node, by person and everything are fine");
-        let to_tab = "deny:\n  - { who: \"*\", can: message, to: secret@home }\n";
+        let to_tab = "deny:\n  - { who: \"*\", can: read, to: secret@home }\n";
         let m = c(to_tab).blocks_sealing().unwrap();
         assert!(m.contains("secret@home") && m.contains("`*@home`"), "{m}");
-        let who_tab = "allow:\n  - { who: \"worker-*@build\", can: message, to: \"*@home\" }\n";
+        let who_tab = "allow:\n  - { who: \"worker-*@build\", can: read, to: \"*@home\" }\n";
         assert!(c(who_tab).blocks_sealing().unwrap().contains("worker-*@build"));
+        let message_tab = "deny:\n  - { who: \"*\", can: message, to: secret@home }\n";
+        assert_eq!(
+            c(message_tab).blocks_sealing(),
+            None,
+            "a rule for single sessions is the receiving node's to check"
+        );
         let group = "groups:\n  reviewers: [review@home, person:sam]\nallow:\n  - { who: group:reviewers, can: read, to: \"*\" }\n";
         let m = c(group).blocks_sealing().unwrap();
         assert!(m.contains("review@home (in group reviewers)") && !m.contains("person:sam"), "{m}");
@@ -1990,11 +2017,11 @@ mod tests {
     #[test]
     fn a_node_that_seals_its_own_names_is_blocked_only_by_rules_naming_its_sessions() {
         let c = |rules: &str| Compiled::parse(&format!("version: 2\ndefault: deny\n{rules}")).unwrap();
-        let tab_on_home = "allow:\n  - { who: \"review@home\", can: message, to: \"*@build\" }\n";
+        let tab_on_home = "allow:\n  - { who: \"review@home\", can: read, to: \"*@build\" }\n";
         let m = c(tab_on_home).blocks_sealing_on("home").unwrap();
         assert!(m.starts_with("home's session names can't be sealed") && m.contains("review@home"), "{m}");
         assert_eq!(c(tab_on_home).blocks_sealing_on("build"), None, "a tab on another node doesn't stop build");
-        let glob = "deny:\n  - { who: \"*\", can: message, to: \"secret@*\" }\n";
+        let glob = "deny:\n  - { who: \"*\", can: read, to: \"secret@*\" }\n";
         assert!(c(glob).blocks_sealing_on("laptop").is_some(), "a tab on every node names laptop's too");
         let by_node = "allow:\n  - { who: \"*@home\", can: message, to: \"*@build\" }\n";
         assert_eq!(c(by_node).blocks_sealing_on("home"), None);
@@ -2013,7 +2040,8 @@ mod tests {
         assert_eq!(c(glob).names_sessions_on("home").as_deref(), Some("worker-*@h*"));
         let group = "groups:\n  reviewers: [\"review@home\"]\ndeny:\n  - { who: \"x@y\", can: read, to: \"group:reviewers\" }\n";
         assert_eq!(c(group).names_sessions_on("home").as_deref(), Some("review@home"));
-        assert!(glob_matches("a*b*c", "aXbYc") && !glob_matches("a*b", "ab-c") && glob_matches("*", ""));
+        use fleetlayer_protocol::session_rules::glob as g;
+        assert!(g("a*b*c", "aXbYc") && !g("a*b", "ab-c") && g("*", ""));
     }
 
     use super::*;
