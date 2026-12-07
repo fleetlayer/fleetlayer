@@ -23,97 +23,37 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use fleetlayer_tlog::cosign::{self, Cosigner};
 use fleetlayer_tlog::note::NoteSignature;
-use fleetlayer_tlog::tiles::{self, Tile};
+use fleetlayer_tlog::tiles;
 use fleetlayer_tlog::tree::{self, Hash};
-use fleetlayer_tlog::{Actor, AuditEntry, Checkpoint, Frontier, Note, NoteSigner, NoteVerifier};
+use fleetlayer_tlog::{Actor, AuditEntry, Checkpoint, Frontier, NoteSigner, NoteVerifier};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use tokio::sync::Mutex;
 
 use crate::db::{Db, now_ms};
+pub use crate::tlog::{CHECKPOINT_FILE, HISTORY_DIR, Witness, witness_client};
+use crate::tlog::{Log, PAGE, leaves_for};
 
 const REPEAT_WINDOW_MS: i64 = 60_000;
 /// Tries of a write that finds the database busy, and the pause before each retry.
 const WRITE_TRIES: u32 = 3;
 const RETRY_AFTER: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(1)];
-/// How long `/healthz` reports degraded after a write failed.
-pub const DEGRADED_FOR: Duration = Duration::from_secs(300);
 /// How often the latest checkpoint is published while the log grows.
 const PUBLISH_EVERY: Duration = Duration::from_secs(60);
-/// How often a checkpoint is added to the published history.
-const HISTORY_EVERY: Duration = Duration::from_secs(3600);
-/// Rows read at a time when the whole log is walked.
-const PAGE: i64 = 2000;
 /// Problems listed before `verify` only counts them.
 const MAX_LISTED: usize = 20;
 /// What the log key is derived from when no key file is given: public, so anyone could sign such checkpoints.
 const UNKEYED: &[u8] = b"fleetlayer-audit-unkeyed";
-/// The published checkpoint's file in the anchor folder (C2SP tlog-tiles).
-pub const CHECKPOINT_FILE: &str = "checkpoint";
-/// The anchor folder's history of checkpoints, one file per size, never overwritten.
-pub const HISTORY_DIR: &str = "checkpoints";
+/// What the log key's seed starts with, before the key file's secret.
+const KEY_DOMAIN: &[u8] = b"fleetlayer-audit-log-key/1\0";
+/// What the log key's name (the checkpoints' origin) starts with.
+const ORIGIN_PREFIX: &str = "fleetlayer-audit/";
 /// What the old HMAC chain's first row names as the hash before it.
 const LEGACY_GENESIS: &str = "genesis";
 /// The decision of the entry the control plane writes when the stored tree no longer matches what it signed.
 pub const MISMATCH: &str = "mismatch";
-/// How long a witness may stay behind the log before the control plane reports itself degraded.
-pub const WITNESS_LAG: Duration = Duration::from_secs(900);
-/// How long a witness has to answer.
-const WITNESS_TIMEOUT: Duration = Duration::from_secs(20);
-/// The most of a witness's answer the control plane reads: cosignature lines are short.
-const WITNESS_ANSWER_MAX: usize = 16 * 1024;
-
-/// The client for witnesses: a timeout, and no redirects (a witness mustn't send the plane elsewhere).
-pub fn witness_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .timeout(WITNESS_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap_or_default()
-}
-
-/// Read at most [`WITNESS_ANSWER_MAX`] bytes of `r`.
-async fn read_capped(mut r: reqwest::Response) -> anyhow::Result<String> {
-    let mut body = Vec::new();
-    while let Some(chunk) = r.chunk().await? {
-        anyhow::ensure!(
-            body.len() + chunk.len() <= WITNESS_ANSWER_MAX,
-            "its answer is larger than {WITNESS_ANSWER_MAX} bytes"
-        );
-        body.extend_from_slice(&chunk);
-    }
-    Ok(String::from_utf8_lossy(&body).into_owned())
-}
-
-/// A witness that cosigns the log's checkpoints (`audit_witnesses`): its submission prefix (`<url>/add-checkpoint`)
-/// and its cosignature key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Witness {
-    pub url: String,
-    pub key: Cosigner,
-}
-
-impl Witness {
-    /// Its name and key ID: two keys of one witness (a rotation) are tracked apart.
-    fn state_key(&self) -> String {
-        format!("{}+{:08x}", self.key.name, self.key.id)
-    }
-}
-
-/// How a witness is doing, while the control plane runs.
-#[derive(Debug, Default)]
-struct WitnessState {
-    /// The size the witness said it last cosigned (a 409), when this log has no cosignature of its own for it. Used only
-    /// to say where to prove from, never to count the witness as caught up.
-    told: Option<u64>,
-    /// Since when it has been behind the log, while it is.
-    behind_since: Option<std::time::Instant>,
-    /// Why the last submission failed.
-    error: Option<String>,
-}
 
 /// Run `op`, again after a pause while it fails with SQLite's busy or locked, up to [`WRITE_TRIES`] times in all.
 async fn retry_busy<F, Fut, T>(mut op: F) -> anyhow::Result<T>
@@ -172,26 +112,15 @@ async fn by_session_id(db: &Db, tenant: &str, mut e: Entry) -> (Entry, Labels) {
 /// The log's signing key, from the audit key file's secret (or [`UNKEYED`]). Its name, the checkpoints' origin, comes
 /// from its public key, so two logs never share one.
 pub fn log_signer(key: Option<&[u8]>) -> NoteSigner {
-    let mut h = Sha256::new();
-    h.update(b"fleetlayer-audit-log-key/1\0");
-    h.update(key.unwrap_or(UNKEYED));
-    let seed: [u8; 32] = h.finalize().into();
-    let public = fleetlayer_tlog::note::ed25519_public(&seed);
-    let name = format!("fleetlayer-audit/{}", &hex::encode(Sha256::digest(public))[..16]);
-    NoteSigner::from_seed(&name, &seed).expect("a valid key name")
+    crate::tlog::log_signer(KEY_DOMAIN, ORIGIN_PREFIX, UNKEYED, key)
 }
 
 pub struct Audit {
-    signer: NoteSigner,
+    /// The tree, its key, where it's published (`--audit-anchor-dir`) and its witnesses.
+    pub log: Log,
     /// The audit key file's secret, for the HMAC chain of rows from before the tree.
     key: Option<Vec<u8>>,
-    /// Where checkpoints and tiles are published (`--audit-anchor-dir`), for `GET /v1/audit/verify`.
-    anchors: Option<PathBuf>,
-    witnesses: Vec<Witness>,
-    witness_state: std::sync::Mutex<HashMap<String, WitnessState>>,
     write: Mutex<()>,
-    /// The last time a row couldn't be written, and why: `/healthz` reports degraded for a while after.
-    failed: std::sync::Mutex<Option<(std::time::Instant, String)>>,
     /// Denials seen again within the window: key → (first seen, repeats since, entry).
     repeats: Mutex<HashMap<String, Repeat>>,
     /// Since when `/healthz` has found the database busy (no connection free), while it is.
@@ -226,51 +155,6 @@ fn row_entry(r: &sqlx::sqlite::SqliteRow) -> Result<AuditEntry, String> {
     })
 }
 
-fn to_hash(b: Vec<u8>) -> anyhow::Result<Hash> {
-    Hash::try_from(b).map_err(|_| anyhow::anyhow!("a stored audit hash isn't 32 bytes"))
-}
-
-/// The stored hashes at `indexes`.
-async fn fetch_hashes<'c, E>(ex: E, indexes: &[u64]) -> anyhow::Result<HashMap<u64, Hash>>
-where
-    E: sqlx::Executor<'c, Database = sqlx::Sqlite>,
-{
-    if indexes.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let list = indexes.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT idx, hash FROM audit_hashes WHERE idx IN ({list})")))
-        .fetch_all(ex)
-        .await?;
-    rows.into_iter().map(|r| Ok((r.get::<i64, _>(0) as u64, to_hash(r.get(1))?))).collect()
-}
-
-/// The root of the stored tree's first `size` leaves.
-async fn stored_root(conn: &mut sqlx::SqliteConnection, size: u64) -> anyhow::Result<Hash> {
-    let need = tree::needed(|get| tree::tree_hash(size, get));
-    let have = fetch_hashes(&mut *conn, &need).await?;
-    Ok(tree::tree_hash(size, |i| have.get(&i).copied())?)
-}
-
-/// How many leaves the stored hashes cover: the n with `stored_count(n)` hashes.
-fn leaves_for(hashes: u64) -> Option<u64> {
-    // stored_count grows by at least one a leaf, so n ≤ hashes.
-    let (mut lo, mut hi) = (0u64, hashes);
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        if tree::stored_count(mid) <= hashes { lo = mid } else { hi = mid - 1 }
-    }
-    (tree::stored_count(lo) == hashes).then_some(lo)
-}
-
-async fn hash_count<'c, E>(ex: E) -> anyhow::Result<u64>
-where
-    E: sqlx::Executor<'c, Database = sqlx::Sqlite>,
-{
-    let n: Option<i64> = sqlx::query_scalar("SELECT MAX(idx) + 1 FROM audit_hashes").fetch_one(ex).await?;
-    Ok(n.unwrap_or(0) as u64)
-}
-
 fn lp(out: &mut Vec<u8>, v: &str) {
     out.extend_from_slice(&(v.len() as u64).to_be_bytes());
     out.extend_from_slice(v.as_bytes());
@@ -293,49 +177,40 @@ fn empty_entry() -> AuditEntry {
 impl Audit {
     pub fn new(key: Option<Vec<u8>>) -> Audit {
         Audit {
-            signer: log_signer(key.as_deref()),
+            log: Log::new("audit", crate::tlog::AUDIT, log_signer(key.as_deref())),
             key,
-            anchors: None,
-            witnesses: vec![],
-            witness_state: Default::default(),
             write: Mutex::new(()),
-            failed: Default::default(),
             repeats: Mutex::default(),
             db_busy_since: Default::default(),
         }
     }
 
     pub fn with_anchors(mut self, dir: Option<PathBuf>) -> Audit {
-        self.anchors = dir;
+        self.log = self.log.with_anchors(dir);
         self
     }
 
     pub fn with_witnesses(mut self, witnesses: Vec<Witness>) -> Audit {
-        self.witnesses = witnesses;
+        self.log = self.log.with_witnesses(witnesses);
         self
     }
 
-    pub fn witnesses(&self) -> &[Witness] {
-        &self.witnesses
-    }
-
     pub fn anchors(&self) -> Option<&Path> {
-        self.anchors.as_deref()
+        self.log.anchors()
     }
 
     /// The key that checks this log's checkpoints, written `<name>+<id>+<key>`.
     pub fn verifier(&self) -> NoteVerifier {
-        self.signer.verifier()
+        self.log.verifier()
     }
 
-    /// Why the audit log is failing, if a write failed within the last [`DEGRADED_FOR`].
+    /// Why the audit log is failing, if a write failed within the last [`crate::tlog::DEGRADED_FOR`].
     pub fn degraded(&self) -> Option<String> {
-        let failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
-        failed.as_ref().filter(|(at, _)| at.elapsed() < DEGRADED_FOR).map(|(_, why)| why.clone())
+        self.log.degraded()
     }
 
     fn failed(&self, why: String) {
-        *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), why));
+        self.log.failed(why)
     }
 
     pub fn keyed(&self) -> bool {
@@ -362,9 +237,9 @@ impl Audit {
         }
     }
 
-    /// The checkpoint of a tree of `size` leaves and `root`, by this log.
-    fn checkpoint_of(&self, size: u64, root: Hash) -> Checkpoint {
-        Checkpoint { origin: self.signer.name.clone(), size, root, extensions: vec![] }
+    /// Give the first `rows` rows their hashes in the tree, where they have none yet (rows from before the tree).
+    async fn catch_up(&self, conn: &mut sqlx::SqliteConnection, rows: u64) -> anyhow::Result<()> {
+        self.log.catch_up(conn, rows, ROW_COLUMNS, |r| row_entry(r).map(|e| e.leaf())).await
     }
 
     /// Append one row. When the database is busy or locked (another process holds its write lock), it's tried again
@@ -425,24 +300,8 @@ impl Audit {
         statement: Option<(&str, u64)>,
     ) -> anyhow::Result<(u64, Option<u64>)> {
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-        let last =
-            sqlx::query("SELECT seq, sig FROM audit_log ORDER BY seq DESC LIMIT 1").fetch_optional(&mut *tx).await?;
-        let index = last.as_ref().map_or(0, |r| r.get::<i64, _>(0) as u64);
-        catch_up(&mut tx, index).await?;
-        // The stored tree must still be the one the last row signed. If it isn't, someone changed the database: say so
-        // (degraded, and `audit verify` names the rows) but keep writing, since refusing every request would only help
-        // whoever did it, and the rows they changed stay caught by the signatures after them.
-        let mut mismatch = None;
-        if let Some(sig) = last.as_ref().and_then(|r| r.get::<Option<Vec<u8>>, _>(1)) {
-            let root = stored_root(&mut tx, index).await?;
-            if !self.checkpoint_of(index, root).note(&self.verifier(), &sig).verified_by(&self.verifier()) {
-                tracing::error!("audit: the stored tree doesn't match what row {index} signed");
-                self.failed(format!(
-                    "the audit log's stored tree doesn't match what row {index} signed: it was changed; run `audit verify`"
-                ));
-                mismatch = Some(index);
-            }
-        }
+        let rows = self.log.rows(&mut *tx).await?;
+        self.catch_up(&mut tx, rows).await?;
         let mut entry = AuditEntry {
             tenant: tenant.into(),
             at: now_ms(),
@@ -455,16 +314,10 @@ impl Audit {
             actor,
         };
         entry.fit().map_err(|why| anyhow::anyhow!("an audit entry: {why}"))?;
-        let leaf = entry.leaf();
-        let need = tree::needed(|get| tree::append_hashes(index, leaf, get));
-        let have = fetch_hashes(&mut *tx, &need).await?;
-        let new = tree::append_hashes(index, leaf, |i| have.get(&i).copied())?;
-        insert_hashes(&mut tx, tree::stored_count(index), &new).await?;
-        let root = stored_root(&mut tx, index + 1).await?;
-        let sig = self
-            .checkpoint_of(index + 1, root)
-            .signature(&self.signer)
-            .map_err(|e| anyhow::anyhow!("signing the audit checkpoint: {e}"))?;
+        // The tree's hashes and the row's signature; a stored tree that no longer matches what the last row signed is
+        // reported (degraded, and `audit verify` names the rows) but written past.
+        let appended = self.log.append_leaf(&mut tx, entry.leaf()).await?;
+        let index = appended.index;
         let (alg, kid, signed) = match &entry.actor {
             Some(a) => (Some(a.alg.clone()), Some(a.kid.clone()), Some(a.signed.clone())),
             None => (None, None, None),
@@ -484,7 +337,7 @@ impl Audit {
         .bind(alg)
         .bind(kid)
         .bind(signed)
-        .bind(sig)
+        .bind(appended.sig)
         .execute(&mut *tx)
         .await?;
         if let (Some((node, seq)), Some(a)) = (statement, &entry.actor) {
@@ -498,7 +351,7 @@ impl Audit {
                 .await?;
         }
         tx.commit().await?;
-        Ok((index, mismatch))
+        Ok((index, appended.mismatch))
     }
 
     /// Build the tree's hashes for rows that have none (rows from before the tree), and sign the tree with a row of
@@ -511,7 +364,7 @@ impl Audit {
                 .fetch_optional(&mut *tx)
                 .await?;
             let rows = last.as_ref().map_or(0, |r| r.get::<i64, _>(0) as u64);
-            catch_up(&mut tx, rows).await?;
+            self.catch_up(&mut tx, rows).await?;
             tx.commit().await?;
             last.is_some_and(|r| r.get::<bool, _>(1))
         };
@@ -584,21 +437,6 @@ impl Audit {
         Ok(())
     }
 
-    /// The signed checkpoint of the tree as row `size` left it, checked against this log's key: None when that row
-    /// isn't there or isn't signed (it's from before the tree).
-    pub async fn checkpoint(&self, db: &Db, size: u64) -> anyhow::Result<Option<String>> {
-        let mut conn = db.acquire().await?;
-        let sig: Option<Option<Vec<u8>>> = sqlx::query_scalar("SELECT sig FROM audit_log WHERE seq = ?")
-            .bind(size as i64)
-            .fetch_optional(&mut *conn)
-            .await?;
-        let Some(Some(sig)) = sig else { return Ok(None) };
-        let root = stored_root(&mut conn, size).await?;
-        let note = self.checkpoint_of(size, root).note(&self.verifier(), &sig);
-        anyhow::ensure!(note.verified_by(&self.verifier()), "the stored tree doesn't match what row {size} signed");
-        Ok(Some(note.to_string()))
-    }
-
     /// The entry at leaf `index`, encoded as its leaf was (`AuditEntry::encode`).
     pub async fn entry(&self, db: &Db, index: u64) -> anyhow::Result<Option<Vec<u8>>> {
         let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {ROW_COLUMNS} FROM audit_log WHERE seq = ?")))
@@ -609,20 +447,8 @@ impl Audit {
             .transpose()
     }
 
-    /// The latest signed checkpoint, if any.
-    pub async fn latest_checkpoint(&self, db: &Db) -> anyhow::Result<Option<String>> {
-        let size: Option<i64> =
-            sqlx::query_scalar("SELECT MAX(seq) FROM audit_log WHERE sig IS NOT NULL").fetch_one(db).await?;
-        match size {
-            Some(s) => self.checkpoint(db, s as u64).await,
-            None => Ok(None),
-        }
-    }
-
-    /// Publish the latest checkpoint and the tiles it covers to `dir`, unless the checkpoint there is already it.
-    /// The checkpoint there is replaced only by one whose tree contains it unchanged, never by a smaller or different
-    /// tree: it's the evidence. One checkpoint an hour also goes into the history, never overwritten. Returns the size
-    /// published.
+    /// [`Log::publish`], unless the log holds a row that says its stored tree was changed: then nothing is published
+    /// until someone has looked (`audit verify`).
     pub async fn publish(&self, db: &Db, dir: &Path) -> anyhow::Result<Option<u64>> {
         let mismatch: Option<i64> =
             sqlx::query_scalar("SELECT seq FROM audit_log WHERE verb = 'audit' AND decision = ? ORDER BY seq LIMIT 1")
@@ -634,317 +460,8 @@ impl Audit {
                 "row {seq} says the stored tree was changed: not publishing until it's looked into (`audit verify`)"
             );
         }
-        let Some(note) = self.latest_checkpoint(db).await? else { return Ok(None) };
-        let (cp, _) = Checkpoint::open(&note, &self.verifier()).map_err(|e| anyhow::anyhow!("{e}"))?;
-        // With the witnesses' cosignatures of it, when they've given them.
-        let note = self.cosigned_note(db, cp.size).await?.unwrap_or(note);
-        std::fs::create_dir_all(dir.join(HISTORY_DIR))?;
-        let file = dir.join(CHECKPOINT_FILE);
-        let published = match std::fs::read_to_string(&file) {
-            Ok(text) => Some(Checkpoint::open(&text, &self.verifier()).map(|(c, _)| c).map_err(|e| {
-                anyhow::anyhow!("{} isn't a checkpoint of this log ({e}): not overwriting it", file.display())
-            })?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
-        };
-        if let Some(p) = &published {
-            if p.size == cp.size && p.root == cp.root {
-                // The same checkpoint: written again only to add cosignatures that came since.
-                let had =
-                    std::fs::read_to_string(&file).ok().and_then(|t| Note::parse(&t).ok()).map_or(0, |n| n.sigs.len());
-                let has = Note::parse(&note).map_or(0, |n| n.sigs.len());
-                if has > had {
-                    write_atomic(&file, note.as_bytes())?;
-                }
-                return Ok(None);
-            }
-            anyhow::ensure!(
-                p.size < cp.size,
-                "{} holds a checkpoint of {} rows and the log has {}: not overwriting it",
-                file.display(),
-                p.size,
-                cp.size
-            );
-            let mut conn = db.acquire().await?;
-            let root = stored_root(&mut conn, p.size).await?;
-            anyhow::ensure!(
-                root == p.root,
-                "the log no longer holds the {} rows of the published checkpoint unchanged: not overwriting it; run `audit verify`",
-                p.size
-            );
-        }
-        // Tiles first, so a published checkpoint's tiles are always there.
-        let changed = tiles::changed_tiles(published.as_ref().map_or(0, |p| p.size), cp.size);
-        for tile in &changed {
-            let path = dir.join(tile.path());
-            if !path.exists() {
-                let data = tile_data(db, tile).await?;
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                write_atomic(&path, &data)?;
-            }
-        }
-        let history = dir.join(HISTORY_DIR);
-        let newest = std::fs::read_dir(&history)?.filter_map(|e| e.ok()?.metadata().ok()?.modified().ok()).max();
-        if newest.is_none_or(|t| t.elapsed().unwrap_or_default() >= HISTORY_EVERY) {
-            write_new(&history.join(cp.size.to_string()), note.as_bytes())?;
-        }
-        write_atomic(&file, note.as_bytes())?;
-        // Only now: until the new checkpoint is written, the old one needs its own partial tiles.
-        for tile in &changed {
-            remove_older_partials(dir, tile);
-        }
-        Ok(Some(cp.size))
+        self.log.publish(db, dir).await
     }
-
-    /// The signed checkpoint at `size` with every cosignature stored for it: None when that row isn't signed.
-    pub async fn cosigned_note(&self, db: &Db, size: u64) -> anyhow::Result<Option<String>> {
-        let Some(note) = self.checkpoint(db, size).await? else { return Ok(None) };
-        let mut note = Note::parse(&note).map_err(|e| anyhow::anyhow!("{e}"))?;
-        let rows = sqlx::query("SELECT cosigner, key_id, sig FROM audit_cosignatures WHERE size = ? ORDER BY cosigner")
-            .bind(size as i64)
-            .fetch_all(db)
-            .await?;
-        for r in rows {
-            note.sigs.push(NoteSignature { name: r.get(0), id: r.get::<i64, _>(1) as u32, sig: r.get(2) });
-        }
-        Ok(Some(note.to_string()))
-    }
-
-    /// The largest tree of at most `within` rows that at least `cosigned` of the configured witnesses cosigned: (size,
-    /// its note with every cosignature stored for it). Cosignatures from witnesses no longer configured don't count.
-    pub async fn latest_witnessed(&self, db: &Db, cosigned: u64, within: u64) -> anyhow::Result<Option<(u64, String)>> {
-        if self.witnesses.is_empty() {
-            return Ok(None);
-        }
-        let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT size FROM audit_cosignatures WHERE size <= ");
-        q.push_bind(within.min(i64::MAX as u64) as i64).push(" AND (");
-        for (i, w) in self.witnesses.iter().enumerate() {
-            q.push(if i == 0 { "(cosigner = " } else { " OR (cosigner = " });
-            q.push_bind(w.key.name.clone()).push(" AND key_id = ").push_bind(w.key.id as i64).push(")");
-        }
-        q.push(") GROUP BY size HAVING COUNT(*) >= ").push_bind(cosigned.clamp(1, 64) as i64);
-        q.push(" ORDER BY size DESC LIMIT 1");
-        let size: Option<i64> = q.build_query_scalar().fetch_optional(db).await?;
-        match size {
-            Some(s) => Ok(self.cosigned_note(db, s as u64).await?.map(|n| (s as u64, n))),
-            None => Ok(None),
-        }
-    }
-
-    /// The largest size this log holds a cosignature by `w` for.
-    async fn cosigned_size(&self, db: &Db, w: &Witness) -> anyhow::Result<u64> {
-        let stored: Option<i64> =
-            sqlx::query_scalar("SELECT MAX(size) FROM audit_cosignatures WHERE cosigner = ? AND key_id = ?")
-                .bind(&w.key.name)
-                .bind(w.key.id as i64)
-                .fetch_one(db)
-                .await?;
-        Ok(stored.map_or(0, |s| s as u64))
-    }
-
-    /// The last size `w` cosigned for this log, as far as this log knows: its own cosignatures, or what the witness said.
-    async fn witnessed_size(&self, db: &Db, w: &Witness) -> anyhow::Result<u64> {
-        let told =
-            self.witness_state.lock().unwrap_or_else(|e| e.into_inner()).get(&w.state_key()).and_then(|s| s.told);
-        Ok(self.cosigned_size(db, w).await?.max(told.unwrap_or(0)))
-    }
-
-    /// Give `w` the latest checkpoint, with a consistency proof from the last one it cosigned, and keep its
-    /// cosignature. A witness that cosigned a different size than this log knows (a 409) is asked again from there.
-    async fn witness_one(&self, db: &Db, client: &reqwest::Client, w: &Witness, latest: u64) -> anyhow::Result<()> {
-        for _ in 0..2 {
-            let old = self.witnessed_size(db, w).await?;
-            if old >= latest {
-                anyhow::ensure!(
-                    self.cosigned_size(db, w).await? >= latest,
-                    "it says it has cosigned the tree of {old} rows, but this log holds no cosignature of it for that"
-                );
-                return Ok(());
-            }
-            let note =
-                self.checkpoint(db, latest).await?.ok_or_else(|| anyhow::anyhow!("row {latest} isn't signed"))?;
-            let note = Note::parse(&note).map_err(|e| anyhow::anyhow!("{e}"))?;
-            let proof = if old > 0 { self.consistency_proof(db, old, latest).await? } else { vec![] };
-            let body = cosign::add_checkpoint_body(old, &proof, &note).map_err(|e| anyhow::anyhow!("{e}"))?;
-            let url = format!("{}/add-checkpoint", w.url.trim_end_matches('/'));
-            let r = client.post(&url).body(body).send().await?;
-            let status = r.status();
-            let text = read_capped(r).await?;
-            // The answer's text never goes into an error: errors reach the logs and /healthz.
-            match status.as_u16() {
-                200 => {
-                    let sigs = cosign::read_cosignatures(&text)
-                        .map_err(|_| anyhow::anyhow!("its answer isn't cosignature lines"))?;
-                    let Some(sig) = sigs.iter().find(|s| w.key.check(&note.text, s).is_some()) else {
-                        anyhow::bail!("its answer has no cosignature that verifies with its key");
-                    };
-                    sqlx::query(
-                        "INSERT OR IGNORE INTO audit_cosignatures (size, cosigner, key_id, sig, at) VALUES (?, ?, ?, ?, ?)",
-                    )
-                    .bind(latest as i64)
-                    .bind(&sig.name)
-                    .bind(sig.id as i64)
-                    .bind(&sig.sig)
-                    .bind(now_ms())
-                    .execute(db)
-                    .await?;
-                    return Ok(());
-                }
-                409 => {
-                    let size = text
-                        .strip_suffix('\n')
-                        .filter(|t| {
-                            !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) && (t == &"0" || !t.starts_with('0'))
-                        })
-                        .and_then(|t| t.parse::<u64>().ok())
-                        .ok_or_else(|| anyhow::anyhow!("a 409 without its size"))?;
-                    anyhow::ensure!(
-                        size <= latest,
-                        "it has cosigned a tree of {size} for this log, larger than the log's {latest}: the log lost rows, or another copy of it is running"
-                    );
-                    let mut st = self.witness_state.lock().unwrap_or_else(|e| e.into_inner());
-                    st.entry(w.state_key()).or_default().told = Some(size);
-                }
-                code => anyhow::bail!("it answered {code}"),
-            }
-        }
-        anyhow::bail!("it kept answering 409")
-    }
-
-    /// Submit the latest checkpoint to every witness; a witness behind the log for longer than [`WITNESS_LAG`] makes
-    /// the control plane degraded.
-    pub async fn witness(&self, db: &Db, client: &reqwest::Client) {
-        if self.witnesses.is_empty() {
-            return;
-        }
-        let latest: Option<i64> =
-            match sqlx::query_scalar("SELECT MAX(seq) FROM audit_log WHERE sig IS NOT NULL").fetch_one(db).await {
-                Ok(l) => l,
-                Err(e) => return tracing::error!("audit: reading the log's size for the witnesses: {e}"),
-            };
-        let Some(latest) = latest.map(|l| l as u64) else { return };
-        let tried =
-            futures::future::join_all(self.witnesses.iter().map(|w| self.witness_one(db, client, w, latest))).await;
-        for (w, r) in self.witnesses.iter().zip(tried) {
-            // Behind until this log holds its cosignature: what a witness says about itself doesn't count.
-            let behind = match self.cosigned_size(db, w).await {
-                Ok(size) => size < latest,
-                Err(_) => true,
-            };
-            let mut st = self.witness_state.lock().unwrap_or_else(|e| e.into_inner());
-            let s = st.entry(w.state_key()).or_default();
-            s.error = r.err().map(|e| {
-                tracing::warn!(witness = %w.key.name, "audit: the witness didn't cosign: {e}");
-                e.to_string()
-            });
-            s.behind_since = if behind { Some(s.behind_since.unwrap_or_else(std::time::Instant::now)) } else { None };
-            if let Some(since) = s.behind_since
-                && since.elapsed() >= WITNESS_LAG
-            {
-                let why = s.error.clone().unwrap_or_else(|| "no answer yet".into());
-                drop(st);
-                self.failed(format!(
-                    "the audit log's witness {} hasn't cosigned its latest checkpoint for {} minutes ({why})",
-                    w.key.name,
-                    WITNESS_LAG.as_secs() / 60
-                ));
-            }
-        }
-    }
-
-    /// The proof that leaf `index` is in the tree of `size` leaves.
-    pub async fn inclusion_proof(&self, db: &Db, index: u64, size: u64) -> anyhow::Result<Vec<Hash>> {
-        let need = tree::needed(|get| tree::inclusion_proof(index, size, get));
-        let have = fetch_hashes(db, &need).await?;
-        Ok(tree::inclusion_proof(index, size, |i| have.get(&i).copied())?)
-    }
-
-    /// The proof that the tree of `old` leaves is a prefix of the tree of `new`.
-    pub async fn consistency_proof(&self, db: &Db, old: u64, new: u64) -> anyhow::Result<Vec<Hash>> {
-        let need = tree::needed(|get| tree::consistency_proof(old, new, get));
-        let have = fetch_hashes(db, &need).await?;
-        Ok(tree::consistency_proof(old, new, |i| have.get(&i).copied())?)
-    }
-}
-
-async fn tile_data(db: &Db, tile: &Tile) -> anyhow::Result<Vec<u8>> {
-    let have = fetch_hashes(db, &tile.hash_indexes()).await?;
-    tile.data(|i| have.get(&i).copied()).ok_or_else(|| anyhow::anyhow!("tile {} has hashes missing", tile.path()))
-}
-
-/// Remove the partial copies of `tile` narrower than it: the spec allows it, and their hashes are all in it.
-fn remove_older_partials(dir: &Path, tile: &Tile) {
-    let base = Tile { width: tiles::WIDTH, ..*tile }.path();
-    let Ok(rd) = std::fs::read_dir(dir.join(format!("{base}.p"))) else { return };
-    for e in rd.flatten() {
-        if e.file_name().to_str().and_then(|w| w.parse::<u64>().ok()).is_some_and(|w| w < tile.width) {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
-}
-
-fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(data)?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, path)
-}
-
-/// Write a file that mustn't exist yet.
-fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
-    f.write_all(data)?;
-    f.sync_all()
-}
-
-async fn insert_hashes(conn: &mut sqlx::SqliteConnection, first: u64, hashes: &[Hash]) -> anyhow::Result<()> {
-    for (k, h) in hashes.iter().enumerate() {
-        sqlx::query("INSERT INTO audit_hashes (idx, hash) VALUES (?, ?)")
-            .bind((first + k as u64) as i64)
-            .bind(h.as_slice())
-            .execute(&mut *conn)
-            .await?;
-    }
-    Ok(())
-}
-
-/// Give the first `rows` rows their hashes in the tree, where they have none yet (rows from before the tree).
-async fn catch_up(conn: &mut sqlx::SqliteConnection, rows: u64) -> anyhow::Result<()> {
-    let count = hash_count(&mut *conn).await?;
-    if count == tree::stored_count(rows) {
-        return Ok(());
-    }
-    let Some(done) = leaves_for(count).filter(|&n| n < rows) else {
-        anyhow::bail!("the audit log's tree has {count} hashes, which doesn't fit its {rows} rows: run `audit verify`");
-    };
-    let need = tree::needed(|get| tree::tree_hash(done, get));
-    let have = fetch_hashes(&mut *conn, &need).await?;
-    let mut frontier = Frontier::resume(done, |i| have.get(&i).copied())?;
-    tracing::info!(from = done, to = rows, "audit: building the tree's hashes for rows that have none");
-    while frontier.size() < rows {
-        let page = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT {ROW_COLUMNS} FROM audit_log WHERE seq > ? ORDER BY seq LIMIT ?"
-        )))
-        .bind(frontier.size() as i64)
-        .bind(PAGE)
-        .fetch_all(&mut *conn)
-        .await?;
-        anyhow::ensure!(!page.is_empty(), "the audit log has fewer rows than its highest position");
-        for r in &page {
-            let seq: i64 = r.get("seq");
-            anyhow::ensure!(seq as u64 == frontier.size() + 1, "audit row {} is missing", frontier.size() + 1);
-            let entry = row_entry(r).map_err(|e| anyhow::anyhow!("audit row {seq}: {e}"))?;
-            let first = tree::stored_count(frontier.size());
-            let new = frontier.push(entry.leaf());
-            insert_hashes(conn, first, &new).await?;
-        }
-    }
-    Ok(())
 }
 
 /// Whether a line of [`verify`]'s report is a problem found, not one of its summary lines.
@@ -1064,7 +581,7 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
 
     // Rows from before the tree have no hashes until the control plane has sealed the log once: their chain covers
     // them until then.
-    let built = leaves_for(hash_count(db).await?).unwrap_or(0);
+    let built = leaves_for(audit.log.hash_count(db).await?).unwrap_or(0);
     let mut frontier = Frontier::new();
     let (mut legacy_rows, mut legacy_prev, mut in_legacy) = (0u64, LEGACY_GENESIS.to_string(), true);
     let mut signed = 0u64;
@@ -1149,7 +666,7 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
             match r.get::<Option<Vec<u8>>, _>("sig") {
                 Some(sig) => {
                     signed += 1;
-                    if !audit.checkpoint_of(frontier.size(), root).note(&log, &sig).verified_by(&log) {
+                    if !audit.log.checkpoint_of(frontier.size(), root).note(&log, &sig).verified_by(&log) {
                         problems.add(format!(
                             "row {seq}: its signature doesn't match the log up to it (a row up to here changed, or another key)"
                         ));
@@ -1169,7 +686,7 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
     if all as u64 > rows {
         problems.add(format!("{} rows are outside the log's positions 1..{rows}", all as u64 - rows));
     }
-    let extra = hash_count(db).await?.saturating_sub(tree::stored_count(rows));
+    let extra = audit.log.hash_count(db).await?.saturating_sub(tree::stored_count(rows));
     if extra > 0 {
         problems.add(format!("the tree has {extra} hashes past the last row: rows were removed from the end"));
     }
@@ -1198,8 +715,8 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
                 .add(format!("{}'s cosignature covers {size} rows but there are {rows}: rows were removed", sig.name));
             continue;
         };
-        let text = audit.checkpoint_of(*size, *root).text();
-        match audit.witnesses.iter().find(|w| w.key.name == sig.name && w.key.id == sig.id) {
+        let text = audit.log.checkpoint_of(*size, *root).text();
+        match audit.log.witnesses().iter().find(|w| w.key.name == sig.name && w.key.id == sig.id) {
             Some(w) if w.key.check(&text, sig).is_none() => problems.add(format!(
                 "{}'s cosignature of {size} rows doesn't match the log (the rows it covers changed)",
                 sig.name
@@ -1208,7 +725,7 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
             None => unknown += 1,
         }
     }
-    for w in &audit.witnesses {
+    for w in audit.log.witnesses() {
         let last = cosigs.iter().filter(|(_, s)| s.name == w.key.name && s.id == w.key.id).map(|(n, _)| *n).max();
         report.push(match last {
             Some(n) if n >= rows => format!("Witness {}: cosigned the whole log", w.key.name),
@@ -1251,7 +768,7 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
                         continue;
                     };
                     tiles_checked += 1;
-                    if tile_data(db, &tile).await.ok().as_deref() != Some(data.as_slice()) {
+                    if audit.log.tile_data(db, &tile).await.ok().as_deref() != Some(data.as_slice()) {
                         problems.add(format!("{}: doesn't match the tree", path.display()));
                     }
                 }
@@ -1334,18 +851,12 @@ pub async fn run(app: std::sync::Arc<crate::App>, anchors: Option<PathBuf>) {
             continue;
         }
         last_publish = std::time::Instant::now();
-        // The witnesses first, so the checkpoint published next carries their cosignatures.
-        app.audit.witness(&app.db, &witness_client).await;
-        if let Some(dir) = &anchors {
-            match app.audit.publish(&app.db, dir).await {
-                Ok(Some(size)) => tracing::info!(size, dir = %dir.display(), "audit checkpoint published"),
-                Ok(None) => {}
-                Err(e) => {
-                    tracing::error!("audit: publishing the checkpoint: {e}");
-                    app.audit.failed(format!("the audit checkpoint couldn't be published: {e}"));
-                }
-            }
-        }
+        app.audit
+            .log
+            .witness_and_publish(&app.db, &witness_client, anchors.as_deref(), async |dir| {
+                app.audit.publish(&app.db, dir).await
+            })
+            .await;
     }
 }
 
@@ -1394,6 +905,9 @@ mod tests {
     }
 
     use super::*;
+    use crate::tlog::{WITNESS_ANSWER_MAX, WITNESS_LAG};
+    use fleetlayer_tlog::Note;
+    use fleetlayer_tlog::cosign;
 
     fn e(decision: &str, target: &str) -> Entry {
         Entry {
@@ -1566,16 +1080,16 @@ mod tests {
         for _ in 0..3 {
             audit.write(&db, "default", &entry(), 1).await.unwrap();
         }
-        audit.witness(&db, &client).await;
-        let (size, note) = audit.latest_witnessed(&db, 1, 100).await.unwrap().unwrap();
+        audit.log.witness(&db, &client).await;
+        let (size, note) = audit.log.latest_witnessed(&db, 1, 100).await.unwrap().unwrap();
         assert_eq!(size, 3);
         assert_eq!(cosigner.cosigned(&Note::parse(&note).unwrap()), Some(1_765_000_000));
         // More rows: cosigned again, from the size it cosigned, with a consistency proof it checks.
         for _ in 0..4 {
             audit.write(&db, "default", &entry(), 1).await.unwrap();
         }
-        audit.witness(&db, &client).await;
-        assert_eq!(audit.latest_witnessed(&db, 1, 100).await.unwrap().unwrap().0, 7);
+        audit.log.witness(&db, &client).await;
+        assert_eq!(audit.log.latest_witnessed(&db, 1, 100).await.unwrap().unwrap().0, 7);
         assert_eq!(last.lock().unwrap().0, 7);
         // A node that needs two cosignatures gets the largest tree two configured witnesses cosigned, not the largest.
         let w2 = fleetlayer_tlog::CosignerKey::from_seed("witness.example/w2", &[7; 32]).unwrap().cosigner();
@@ -1589,22 +1103,22 @@ mod tests {
             Witness { url: url.clone(), key: cosigner.clone() },
             Witness { url: url.clone(), key: w2 },
         ]);
-        assert_eq!(two.latest_witnessed(&db, 2, 100).await.unwrap().unwrap().0, 3);
-        assert!(two.latest_witnessed(&db, 3, 100).await.unwrap().is_none());
+        assert_eq!(two.log.latest_witnessed(&db, 2, 100).await.unwrap().unwrap().0, 3);
+        assert!(two.log.latest_witnessed(&db, 3, 100).await.unwrap().is_none());
         // A witness that isn't configured doesn't count, and nothing past `within` is offered.
-        assert!(audit.latest_witnessed(&db, 2, 100).await.unwrap().is_none());
-        assert_eq!(audit.latest_witnessed(&db, 1, 6).await.unwrap().unwrap().0, 3);
+        assert!(audit.log.latest_witnessed(&db, 2, 100).await.unwrap().is_none());
+        assert_eq!(audit.log.latest_witnessed(&db, 1, 6).await.unwrap().unwrap().0, 3);
         // A witness that cosigned a size this log has no cosignature for (a restored database) answers 409 with it,
         // and is asked again from there.
         audit.write(&db, "default", &entry(), 1).await.unwrap();
         let mut conn = db.acquire().await.unwrap();
-        let root5 = stored_root(&mut conn, 5).await.unwrap();
+        let root5 = audit.log.stored_root(&mut conn, 5).await.unwrap();
         drop(conn);
         *last.lock().unwrap() = (5, root5);
         sqlx::query("DROP TRIGGER audit_cosignatures_no_delete").execute(&db).await.unwrap();
         sqlx::query("DELETE FROM audit_cosignatures WHERE size = 7").execute(&db).await.unwrap();
-        audit.witness(&db, &client).await;
-        assert_eq!(audit.latest_witnessed(&db, 1, 100).await.unwrap().unwrap().0, 8);
+        audit.log.witness(&db, &client).await;
+        assert_eq!(audit.log.latest_witnessed(&db, 1, 100).await.unwrap().unwrap().0, 8);
 
         // Published with its cosignature.
         let dir = tempfile::tempdir().unwrap();
@@ -1665,8 +1179,8 @@ mod tests {
             .collect();
         let audit = Audit::new(Some(b"k".to_vec())).with_witnesses(ws);
         audit.write(&db, "default", &entry(), 1).await.unwrap();
-        audit.witness(&db, &witness_client()).await;
-        let st = audit.witness_state.lock().unwrap();
+        audit.log.witness(&db, &witness_client()).await;
+        let st = audit.log.witness_state.lock().unwrap();
         for (k, s) in st.iter() {
             assert!(s.behind_since.is_some(), "{k} counts as behind");
             let e = s.error.clone().unwrap_or_default();
@@ -1688,11 +1202,11 @@ mod tests {
         let audit = Audit::new(None).with_witnesses(vec![Witness { url: "http://127.0.0.1:9".into(), key }]);
         audit.write(&db, "default", &entry(), 1).await.unwrap();
         let client = reqwest::Client::builder().timeout(Duration::from_secs(2)).build().unwrap();
-        audit.witness(&db, &client).await;
+        audit.log.witness(&db, &client).await;
         assert!(audit.degraded().is_none(), "not yet: it has a while to catch up");
-        audit.witness_state.lock().unwrap().values_mut().next().unwrap().behind_since =
+        audit.log.witness_state.lock().unwrap().values_mut().next().unwrap().behind_since =
             Some(std::time::Instant::now() - WITNESS_LAG);
-        audit.witness(&db, &client).await;
+        audit.log.witness(&db, &client).await;
         assert!(audit.degraded().unwrap().contains("witness w hasn't cosigned"), "{:?}", audit.degraded());
     }
 
@@ -1712,17 +1226,17 @@ mod tests {
             reference.push(&row_entry(r).unwrap().encode());
         }
         for size in 1..=5u64 {
-            let note = a.checkpoint(&db, size).await.unwrap().expect("every row signs a checkpoint");
+            let note = a.log.checkpoint(&db, size).await.unwrap().expect("every row signs a checkpoint");
             let (cp, _) = Checkpoint::open(&note, &a.verifier()).unwrap();
             assert_eq!((cp.size, cp.root), (size, reference.root(size).unwrap()));
         }
-        let latest = a.latest_checkpoint(&db).await.unwrap().unwrap();
+        let latest = a.log.latest_checkpoint(&db).await.unwrap().unwrap();
         let (cp, _) = Checkpoint::open(&latest, &a.verifier()).unwrap();
         assert_eq!(cp.size, 5);
-        let proof = a.inclusion_proof(&db, 2, 5).await.unwrap();
+        let proof = a.log.inclusion_proof(&db, 2, 5).await.unwrap();
         tree::verify_inclusion(2, 5, &row_entry(&rows[2]).unwrap().leaf(), &proof, &cp.root).unwrap();
-        let old = Checkpoint::open(&a.checkpoint(&db, 3).await.unwrap().unwrap(), &a.verifier()).unwrap().0;
-        let c = a.consistency_proof(&db, 3, 5).await.unwrap();
+        let old = Checkpoint::open(&a.log.checkpoint(&db, 3).await.unwrap().unwrap(), &a.verifier()).unwrap().0;
+        let c = a.log.consistency_proof(&db, 3, 5).await.unwrap();
         tree::verify_consistency(3, 5, &old.root, &cp.root, &c).unwrap();
 
         let (report, ok) = verify(&a, &db, None).await.unwrap();

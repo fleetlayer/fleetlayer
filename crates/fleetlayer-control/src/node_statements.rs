@@ -150,13 +150,14 @@ async fn receipt(db: &Db, audit: &Audit, index: u64, since: Option<u64>) -> Resu
     let entry =
         audit.entry(db, index).await.map_err(internal)?.ok_or_else(|| RpcError::internal("no such audit row"))?;
     let checkpoint = audit
+        .log
         .checkpoint(db, size)
         .await
         .map_err(internal)?
         .ok_or_else(|| RpcError::internal("an unsigned audit row"))?;
-    let proof = audit.inclusion_proof(db, index, size).await.map_err(internal)?;
+    let proof = audit.log.inclusion_proof(db, index, size).await.map_err(internal)?;
     let consistency = match since {
-        Some(old) if old > 0 && old < size => audit.consistency_proof(db, old, size).await.map_err(internal)?,
+        Some(old) if old > 0 && old < size => audit.log.consistency_proof(db, old, size).await.map_err(internal)?,
         Some(old) if old > size => {
             return Err(RpcError::invalid_params(format!("since {old} is past this entry's tree of {size}")));
         }
@@ -175,15 +176,12 @@ async fn receipt(db: &Db, audit: &Audit, index: u64, since: Option<u64>) -> Resu
 /// `link/audit_checkpoint`: the latest checkpoint, with a consistency proof from `since`.
 pub async fn checkpoint(db: &Db, audit: &Audit, req: l::AuditCheckpoint) -> Result<l::AuditCheckpointReply, RpcError> {
     let internal = |e: anyhow::Error| RpcError::internal(format!("the audit log: {e}"));
-    let size: Option<i64> = sqlx::query_scalar("SELECT MAX(seq) FROM audit_log WHERE sig IS NOT NULL")
-        .fetch_one(db)
-        .await
-        .map_err(RpcError::internal)?;
-    let size = size.map_or(0, |s| s as u64);
+    let size = audit.log.signed_size(db).await.map_err(RpcError::internal)?.unwrap_or(0);
     let checkpoint = match size {
         0 => None,
         _ => Some(
             audit
+                .log
                 .checkpoint(db, size)
                 .await
                 .map_err(internal)?
@@ -196,14 +194,14 @@ pub async fn checkpoint(db: &Db, audit: &Audit, req: l::AuditCheckpoint) -> Resu
                 "the audit log's tree has {size} entries, fewer than the {old} you saw"
             )));
         }
-        Some(old) if old > 0 && old < size => audit.consistency_proof(db, old, size).await.map_err(internal)?,
+        Some(old) if old > 0 && old < size => audit.log.consistency_proof(db, old, size).await.map_err(internal)?,
         _ => vec![],
     };
     let (witnessed, witnessed_proof) =
-        match audit.latest_witnessed(db, req.cosigned.unwrap_or(1), size).await.map_err(internal)? {
+        match audit.log.latest_witnessed(db, req.cosigned.unwrap_or(1), size).await.map_err(internal)? {
             Some((w, note)) if w <= size => {
                 let proof =
-                    if w < size { audit.consistency_proof(db, w, size).await.map_err(internal)? } else { vec![] };
+                    if w < size { audit.log.consistency_proof(db, w, size).await.map_err(internal)? } else { vec![] };
                 (Some(note), proof)
             }
             _ => (None, vec![]),
@@ -294,7 +292,7 @@ mod tests {
         // The same bytes again: the same entry, now with a consistency proof from the node's last checkpoint.
         let again = append(&db, &audit, t, "build", req(&key, &s, Some(1))).await.unwrap();
         assert_eq!(again.index, 1);
-        let first = Checkpoint::open(&audit.checkpoint(&db, 1).await.unwrap().unwrap(), &log).unwrap().0;
+        let first = Checkpoint::open(&audit.log.checkpoint(&db, 1).await.unwrap().unwrap(), &log).unwrap().0;
         tree::verify_consistency(1, 2, &first.root, &cp.root, &hashes(&again.consistency)).unwrap();
 
         // A later statement, and the latest checkpoint consistent with the receipt's.
