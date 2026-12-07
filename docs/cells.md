@@ -100,9 +100,10 @@ which makes healthy nodes look lost, from moving everything:
 - **More than `failover.max_lost_nodes` (1) nodes lost at once:** nothing is failed over by itself. The manager can't
   tell a partition from an outage, so a person decides, with `fleetlayer-cells failover`.
 - **At most `failover.max_cells_per_hour` (50)** cells are failed over by the watcher in any hour, and each cell at
-  most once an hour: a cell still on the lost node within the hour after its failover (one that failed) waits for a
-  person. The watcher writes each failover on the Cell (`fleetlayer.dev/auto-failover-at`), so both limits hold across
-  a restart of the manager.
+  most once an hour from the same node: a cell still on the node it left within the hour after its failover (one that
+  failed) waits for a person. A cell that reached another node, and lost that one too, moves again. The watcher writes
+  each failover on the Cell (`fleetlayer.dev/auto-failover-at`, and the node it left in
+  `fleetlayer.dev/auto-failover-from`), so both limits hold across a restart of the manager.
 
 Only nodes with running cells on them count: a suspended cell isn't failed over (it runs nowhere), and an empty node
 that has been down for weeks is yours to remove, not a lost node. A suspended cell failed over by hand only moves: its

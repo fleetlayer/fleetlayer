@@ -76,6 +76,8 @@ pub struct NodeSeen {
 
 /// The annotation on a Cell saying when the watcher last failed it over (RFC 3339).
 pub const AUTO_FAILOVER_AT: &str = "fleetlayer.dev/auto-failover-at";
+/// The annotation on a Cell naming the node the watcher last failed it over from.
+pub const AUTO_FAILOVER_FROM: &str = "fleetlayer.dev/auto-failover-from";
 
 /// A cell as the watcher sees it.
 #[derive(Debug, Clone, PartialEq)]
@@ -91,6 +93,8 @@ pub struct CellSeen {
     pub failover: u64,
     /// When the watcher last failed it over (its `AUTO_FAILOVER_AT`).
     pub auto_failover_at: Option<Timestamp>,
+    /// The node it was failed over from then (its `AUTO_FAILOVER_FROM`).
+    pub auto_failover_from: Option<String>,
 }
 
 impl CellSeen {
@@ -176,9 +180,11 @@ pub fn decide(settings: &Failover, nodes: &[NodeSeen], cells: &[CellSeen], wall:
     let mut again = 0;
     for node in &lost {
         for cell in cells.iter().filter(|c| c.waits_on(node)) {
-            // Failed over by the watcher within the hour and still on the lost node (its failover failed): a person
-            // looks, rather than a loop.
-            if within_hour(&cell.auto_failover_at) {
+            // Failed over by the watcher within the hour and still on the node it left (its failover failed): a
+            // person looks, rather than a loop. One that reached another node, now lost too, moves again (under the
+            // hourly cap). An annotation from before the node was written counts as the same node.
+            let left_this = cell.auto_failover_from.as_deref().is_none_or(|from| from == node);
+            if within_hour(&cell.auto_failover_at) && left_this {
                 again += 1;
                 continue;
             }
@@ -218,6 +224,7 @@ mod tests {
             failing_over: false,
             failover: 2,
             auto_failover_at: None,
+            auto_failover_from: None,
         }
     }
 
@@ -247,6 +254,22 @@ mod tests {
         assert!(d.problems.last().unwrap().contains("still on a lost node"), "{d:?}");
         let d = decide(&s, &[node("n1", 600)], &[a], t(3600));
         assert_eq!(d.fail_over.len(), 1, "an hour on");
+    }
+
+    #[test]
+    fn a_cell_failed_over_onto_a_node_that_is_lost_too_moves_again() {
+        let s = Failover::default();
+        let mut moved = cell("a", "n2");
+        moved.auto_failover_at = Some(t(0));
+        moved.auto_failover_from = Some("n1".into());
+        let d = decide(&s, &[node("n1", 900), node("n2", 600)], std::slice::from_ref(&moved), t(600));
+        assert_eq!(d.lost, ["n2"], "n1 is empty now: it doesn't count");
+        assert_eq!(d.fail_over, [("a".to_string(), 3)]);
+        // Still on the node it left: its failover failed, a person looks.
+        moved.node = Some("n1".into());
+        let d = decide(&s, &[node("n1", 900)], &[moved], t(600));
+        assert!(d.fail_over.is_empty());
+        assert!(d.problems.last().unwrap().contains("still on a lost node"), "{d:?}");
     }
 
     #[test]
