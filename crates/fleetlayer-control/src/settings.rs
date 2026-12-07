@@ -14,6 +14,7 @@
 //! key_log_key_file: ~/.local/state/fleetlayer/control/key-log-key   # the key transparency log's, likewise
 //! key_log_anchor_dir: ~/key-log-anchors  # optional
 //! key_log_witnesses: []                  # optional: witnesses that cosign the key log's checkpoints
+//! key_log_required: true                 # optional: refuse to start without key_log_key_file (hosted cells)
 //! policy_files: [~/fleet/policy.yaml]    # optional, as --policy-file
 //! handoff_days: 30                       # optional: how long handoffs and their notes are kept
 //! event_days: 30                         # optional: how long events are kept (session.status: 7 at most)
@@ -70,6 +71,8 @@ struct File {
     key_log_anchor_dir: Option<String>,
     #[serde(default)]
     key_log_witnesses: Vec<WitnessFile>,
+    #[serde(default)]
+    key_log_required: bool,
     #[serde(default)]
     policy_files: Vec<String>,
     handoff_days: Option<u32>,
@@ -181,6 +184,9 @@ pub struct Settings {
     pub key_log_key_file: Option<PathBuf>,
     pub key_log_anchor_dir: Option<PathBuf>,
     pub key_log_witnesses: Vec<crate::audit::Witness>,
+    /// `key_log_required`: the plane refuses to start without `key_log_key_file`, where an unkeyed key log would
+    /// only warn. A hosted cell's control.yaml sets it, so a cell can never run a key log anyone could sign for.
+    pub key_log_required: bool,
     pub policy_files: Vec<policy_files::Source>,
     /// How long handoffs and their notes are kept, in days (30 when absent).
     pub handoff_days: Option<u32>,
@@ -310,6 +316,7 @@ impl Settings {
             key_log_witnesses: witnesses("key_log_witnesses", &f.key_log_witnesses)?,
             key_log_key_file: f.key_log_key_file.as_deref().map(expand),
             key_log_anchor_dir: f.key_log_anchor_dir.as_deref().map(expand),
+            key_log_required: f.key_log_required,
             policy_files: policy,
             handoff_days: f.handoff_days,
             event_days: f.event_days,

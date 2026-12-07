@@ -1098,7 +1098,9 @@ the log.
 
   Its key comes from a different derivation than the audit log's, so even one secret in both files gives two keys,
   and its checkpoints' origin starts `fleetlayer-keys/`: neither log's checkpoint can pass for the other's. Witnesses
-  need `key_log_key_file`, as they need `audit_key_file`.
+  need `key_log_key_file`, as they need `audit_key_file`. Without a key file the plane starts with a warning,
+  since its checkpoints are then signed with a key anyone could derive; `key_log_required: true` makes it refuse to
+  start instead, and every [hosted cell](cells.md) sets it.
 - **It stops rather than writes past tampering.** The audit log reports a stored tree that no longer matches what it
   signed and keeps recording decisions. The key log refuses: while its tree doesn't match, it takes no record (no
   new root version), and `/healthz` reports it degraded.

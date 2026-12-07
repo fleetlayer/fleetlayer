@@ -18,7 +18,7 @@
 //!   with its node.yaml), and control never sees its key.
 //!
 //! Its namespace, the RoleBinding that lets the manager into it, and its secrets (`cell-secrets`: the admin token and
-//! audit key; `cell-replica`: where its database streams to, the bucket's keys and the replica's encryption key) are
+//! audit and key log keys; `cell-replica`: where its database streams to, the bucket's keys and the replica's encryption key) are
 //! made by `fleetlayer-cells create` with the administrator's credentials, never by the manager, which can't read or
 //! change them. So the manager decides when and on which node a cell runs and which approved release, never where its
 //! database goes: the restore step writes Litestream's settings from `cell-replica` and a fixed template.
@@ -428,8 +428,12 @@ pub fn signer_node_config() -> String {
     )
 }
 
+/// The key transparency log's key, in `cell-secrets`.
+pub const KEY_LOG_KEY: &str = "key-log-key";
+
 /// The cell's control.yaml, built into the tools image so the release pins it: the plane signer, pinned from its
-/// first card, added at start with the join token whose hash is in `cell-secrets`; summaries and session names sealed.
+/// first card, added at start with the join token whose hash is in `cell-secrets`; summaries and session names sealed;
+/// the key log keyed from `cell-secrets`, and the plane refusing to start without that key.
 pub fn control_config() -> String {
     format!(
         "plane_signer: {{ node: {SIGNER}, plugin: plane-signer, id: first }}\n\
@@ -438,7 +442,9 @@ pub fn control_config() -> String {
          dashboard_file: {CELL_SECRETS_DIR}/{DASHBOARD_URL_KEY}\n\
          view_token_at_start: {{ name: {DASHBOARD}, token_hash_file: {CELL_SECRETS_DIR}/{VIEW_TOKEN_HASH_KEY} }}\n\
          sealed_summaries: true\n\
-         sealed_names: true\n"
+         sealed_names: true\n\
+         key_log_key_file: {CELL_SECRETS_DIR}/{KEY_LOG_KEY}\n\
+         key_log_required: true\n"
     )
 }
 
@@ -892,6 +898,7 @@ mod tests {
         assert!(control_config().contains("setup_code_hash_file: /secrets/setup/setup-code-hash"));
         assert!(control_config().contains("dashboard_file: /secrets/cell/dashboard-url"));
         assert!(control_config().contains("sealed_summaries: true\nsealed_names: true"));
+        assert!(control_config().contains("key_log_key_file: /secrets/cell/key-log-key\nkey_log_required: true"));
         assert!(control_config().contains("token_hash_file: /secrets/cell/view-token-hash"));
     }
 

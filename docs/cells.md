@@ -16,7 +16,8 @@ Each cell is a namespace `cell-<name>` holding one pod with three containers, al
   the cell has just moved or failed over, or keeps the volume's copy when it hasn't. From the second start on it refuses
   to start with an empty database, so a replica it can't read stops the cell instead of starting a blank one.
 - **litestream**: streams every write to the cell's bucket (a sidecar that starts before the server and stops after it).
-- **control**: `fleetlayer-control`, with its admin token and audit key from the cell's own Secret.
+- **control**: `fleetlayer-control`, with its admin token, audit key and key log key from the cell's own Secret. Its
+  settings require the key log's key, so a cell never starts with a key log anyone could sign for.
 
 When the release has a node image, the cell also runs its **plane signer**: a second pod (the Deployment `signer`)
 running `fleetlayer-node` with the [plane signer](plane-identity.md) as its only plugin, under its own service account,
@@ -233,7 +234,7 @@ fleetlayer-cells show acme
 ```
 
 `create` makes the namespace, the manager's and the provisioner's access to it, the cell's Secrets (a new admin token
-and audit key, the control plane's settings, the replica's settings and credentials, and the signer's settings and
+audit key and key log key, the control plane's settings, the replica's settings and credentials, and the signer's settings and
 join token) and the Cell. With `encryption: sse-c` the replica is
 encrypted with a key of the cell's own: `--sse-key-file` reads it, or makes one and writes it there. Keep that file
 outside the cluster: deleting the cell deletes the cluster's copy, and without it the replica can't be read. S3 servers
