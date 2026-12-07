@@ -34,6 +34,7 @@ udid = "udid"                # an Apple device identifier (simctl, Xcode)
 ba = "ba"                    # paired short names (ba, bb) and glob test strings
 pn = "pn"                    # a pattern's node name
 fo = "fo"                    # base64 test vector
+wou = "wou"                  # inside the kit proof's base64 signature vector (kit.rs, PlaneRootTests)
 abd = "abd"                  # "abc" with one letter changed, in tests
 hande = "hande"              # a deliberately misspelt flag, in tests of the flag check
 stauts = "stauts"            # a deliberately misspelt subcommand, in tests of the command check

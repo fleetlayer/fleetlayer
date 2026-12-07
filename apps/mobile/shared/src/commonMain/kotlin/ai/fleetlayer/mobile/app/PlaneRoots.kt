@@ -262,9 +262,14 @@ class PlaneRoots(
         if (card.id != plane) throw PlaneRootProblem("This address is now plane ${card.id}, not $plane: nothing was made.")
         val standing = standingOf(plane)
         if (standing is RootStanding.Made) throw PlaneRootProblem("Plane $plane has a root already (${standing.state.root}).")
-        // A plane set up here: the kit's seed is the one its recovery key came from, so the one kit recovers both.
-        val seed = keptSeed()?.takeIf { card.recoveryHash.contentEquals(sha256(crypto.ed25519Public(PlaneRoot.signerRecoverySeed(it)))) }
-            ?: crypto.random32()
+        // A plane set up here: the kit's seed is the one its recovery key came from, so the one kit recovers both, and
+        // version 1 carries the kit's proof (the plane refuses it without). A kept seed that doesn't match is another
+        // setup's: a fresh kit would be refused, so nothing is made.
+        val kept = keptSeed()
+        if (kept != null && !card.recoveryHash.contentEquals(sha256(crypto.ed25519Public(PlaneRoot.signerRecoverySeed(kept))))) {
+            throw PlaneRootProblem("This phone doesn't hold the kit plane $plane was set up with: nothing was made.")
+        }
+        val seed = kept ?: crypto.random32()
         val name = keyName(plane, 1)
         val held = newKey(name)
         val draft = PlaneRoot.first(plane, PlaneRootAdmin.of(PlaneRootAlg.ES256, held.publicKey), crypto.ed25519Public(seed), now)
@@ -274,7 +279,8 @@ class PlaneRoots(
             RecoveryKit(PlaneRoot.recoveryCode(seed), PlaneRoot.kitText(plane, state.root, address, seed, today()), uncertain, why)
         }
         val pending = KeptRoot(null, null, sentHash = state.hash, sentKey = name, sentVersion = 1)
-        return when (val sent = send(plane, pending, v, code)) {
+        val proof = kept?.let { PlaneRoot.kitProof(plane, draft, it, crypto) }
+        return when (val sent = send(plane, pending, v, code, proof)) {
             Sent.Taken -> {
                 keep(plane, KeptRoot(PlaneRootPin.of(state, PlaneRoot.kid(held.publicKey)), name))
                 kit(null, false)
@@ -331,10 +337,13 @@ class PlaneRoots(
      * with the screen: once signed bytes have gone, the outcome is settled by what the plane serves ([standing]),
      * never by its answer alone, and the new key is never removed on a refusal.
      */
-    private suspend fun send(plane: String, pending: KeptRoot, v: PlaneRootVersion, setupCode: String?): Sent =
+    private suspend fun send(plane: String, pending: KeptRoot, v: PlaneRootVersion, setupCode: String?, kitProof: String? = null): Sent =
         withContext(NonCancellable) {
             keep(plane, pending)
-            val headers = setupCode?.let { mapOf("Authorization" to "Bearer $it") } ?: emptyMap()
+            val headers = buildMap {
+                setupCode?.let { put("Authorization", "Bearer $it") }
+                kitProof?.let { put(PlaneRoot.KIT_PROOF_HEADER, it) }
+            }
             try {
                 client.raw(APIRequest(method = "POST", path = "v1/plane/root", body = requestBody(v.toJson()), headers = headers))
                 Sent.Taken

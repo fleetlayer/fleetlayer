@@ -472,6 +472,33 @@ object PlaneRoot {
         return hmacSha256(prk, SIGNER_RECOVERY_INFO.encodeToByteArray() + byteArrayOf(1))
     }
 
+    /** The header a root's version 1 carries on a plane set up by its owner's app ([kitProof]). */
+    const val KIT_PROOF_HEADER = "fleetlayer-kit-proof"
+
+    /**
+     * Proof that whoever sends version 1 of a plane set up through `v1/plane/init` holds its kit (`fleetlayer_plane::kit`):
+     * the kit's root recovery key and the plane signer's recovery key derived from it ([signerRecoverySeed]) each sign
+     * the plane, version 1's hash and both keys, so a setup code alone can't make the root. Sent as
+     * [KIT_PROOF_HEADER]: base64url of the JSON `{root_recovery, plane_recovery, root_sig, plane_sig}`.
+     */
+    fun kitProof(plane: String, version1: PlaneRootDraft, kitSeed: ByteArray, crypto: PlaneRootCrypto): String {
+        val rootRecovery = base64url(crypto.ed25519Public(kitSeed))
+        val signerSeed = signerRecoverySeed(kitSeed)
+        val planeRecovery = base64url(crypto.ed25519Public(signerSeed))
+        val lines = listOf("plane" to plane, "version" to hash(version1.bytes), "root_recovery" to rootRecovery, "plane_recovery" to planeRecovery)
+        val signed = (KIT_PROOF_SIGNED + lines.joinToString("") { (name, value) -> "$name ${value.encodeToByteArray().size}:$value\n" })
+            .encodeToByteArray()
+        val proof = jsonObjectOf(
+            "root_recovery" to rootRecovery.json,
+            "plane_recovery" to planeRecovery.json,
+            "root_sig" to base64url(crypto.ed25519Sign(kitSeed, signed)).json,
+            "plane_sig" to base64url(crypto.ed25519Sign(signerSeed, signed)).json,
+        )
+        return base64url(proof.toString().encodeToByteArray())
+    }
+
+    private const val KIT_PROOF_SIGNED = "fleetlayer plane root kit v1\n"
+
     /** HMAC-SHA256 (RFC 2104). */
     internal fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray {
         val k = (if (key.size > 64) sha256(key) else key).copyOf(64)
