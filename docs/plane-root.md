@@ -192,6 +192,15 @@ ID you give it (`--root`): do that from the command line.
   control.yaml: a [hosted cell](cells.md)'s, shown once to whoever made it), which has no expiry but is gone the same
   way once the root exists. On an honest plane, a root someone else made first fails your `init`, and `init` never makes a root for a
   plane whose root your device has pinned, even if the plane now says it has none.
+- **One kit for both recovery keys.** On a plane its owner's app set up, the plane's signer holds a recovery key
+  derived from the root's kit (HKDF of the kit's seed, [Plane identity](plane-identity.md#a-plane-set-up-by-its-owners-app)).
+  Version 1 there is taken only with a *kit proof* beside it: one statement naming the plane, version 1's hash and
+  both recovery keys' public halves, signed by both keys. The control plane checks that the signer's key is the one on
+  the plane's card and the root's is the one version 1 names, so nobody can make the root around a recovery key from
+  another kit, and the plane never ends up with two recovery keys that recover different things. (The proof shows one
+  holder has both keys, not how one was derived from the other: that would take the seed. The apps and the command
+  line always derive both from one seed.) A plane whose signer was set up by hand, with its own recovery file, needs
+  no proof.
 - **What a device pins** (the root's ID, the latest version it has seen and that version's hash) catches a control
   plane that swaps the root, rolls it back or forks it from before what the device saw, and the address it was made at
   catches one that puts another plane in its place. Only a re-pin, typed at a terminal, moves that address. Showing different chains to
@@ -214,7 +223,12 @@ ID you give it (`--root`): do that from the command line.
 - `POST /v1/plane/root/setup` (admin token): `{code, expiresAt}`. 409 once a root exists.
 - `POST /v1/plane/root`: one signed version as JSON; answers where the root stands (`root`, `plane`, `version`,
   `admins`, `recovered`). Version 1 takes the setup code as its bearer token; later
-  versions need none. 400 for a version that doesn't extend the chain, 403 for a wrong, used or expired code.
+  versions need none. On a plane set up by its owner's app, version 1 also takes its kit proof in the
+  `fleetlayer-kit-proof` header: base64url (no padding) of `{root_recovery, plane_recovery, root_sig, plane_sig}`, the
+  keys base64url and the Ed25519 signatures over the lines `plane`, `version` (version 1's hash, hex),
+  `root_recovery` and `plane_recovery` under the header `fleetlayer plane root kit v1` (`fleetlayer_plane::kit`, whose
+  test pins a vector). 400 for a version that doesn't extend the chain, 403 for a wrong, used or expired code or a
+  missing or wrong kit proof, 409 while the plane's card isn't kept yet.
 
 - `POST /v1/session-rules`: a tenant's rules for single sessions, signed (`root`, `tenant`, `rules`, `at`, `signer`,
   `sig`); needs no token, only an admin's signature. 403 for a signer who isn't an admin, 400 for rules that aren't
