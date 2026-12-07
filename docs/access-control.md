@@ -97,7 +97,9 @@ why?}` (`prompt` and `answers` for an answer, `command` for a command), decided 
 `service:<name>` and answering the node's `{node, sessionId, tab, done}`. `action: "restart"` (`reason?`, `now?`)
 restarts it (`fleetlayer session restart`), decided as `close`: whoever may close a session may restart it.
 `action: "set_model"` (`model`) moves it to another model for that session only (`fleetlayer session model`), also
-decided as `close`. A signed-in person's own model change, from the phone or the dashboard, is their `attach`.
+decided as `close`. `action: "interrupt"` and `"send_now"` press its Esc or send now, decided as `interrupt`, asked
+for each press by default (below). A signed-in person's own model change, from the phone or the dashboard, is their
+`attach`.
 
 Saying something in a session as the person (`POST /v1/sessions/say` `{to, text}`) is different: an agent
 takes it as the person's own words, approvals included. So it takes a delegate token acting for a signed-in person
@@ -116,7 +118,7 @@ person it names (`POST /v1/sessions/resume`
 `{node, sessionId}`): checked as their `start` on `<sessionId>@<node>`, rate-limited the same
 way, and audited as them. They stop a session's turn (`POST /v1/sessions/interrupt` `{to}`, the person's Esc) and have
 it read its queued messages now (`POST /v1/sessions/send-now`), empty its input line (`POST
-/v1/sessions/clear-input`), send a message of theirs held there as it stands (`POST /v1/sessions/send-anyway`), run one of its slash commands (`POST /v1/sessions/command`) and move it to another model (`POST /v1/sessions/model`), checked as that person's `attach`: what they could do at its terminal. A model change is a person's alone: no agent, node, plugin or service can ask for one, whatever the rules allow, so an agent can't spend its person's limits on another model or move itself off the one they chose. An agent or a service does the same with `interrupt` on the session, asked for each press by
+/v1/sessions/clear-input`), send a message of theirs held there as it stands (`POST /v1/sessions/send-anyway`), run one of its slash commands (`POST /v1/sessions/command`) and move it to another model (`POST /v1/sessions/model`), checked as that person's `attach`: what they could do at its terminal. An agent or a service moves a session to another model as its `close` (above), and stops its turn or presses send now with `interrupt` on the session, asked for each press by
 default (the person sees `press Esc in review@home to stop its turn`), and the node presses nothing while a prompt
 or menu shows, or (in Claude Code) someone is typing.
 
@@ -662,7 +664,7 @@ Ending the `read` share ends it too.
 **Letting the person change the page.** The Share pane's "Can change the page themselves", or `fleetlayer pages
 share … --edit`, adds a `write` share of that one page beside the `read` one, so they can [edit](plugins/pages.md#editing)
 it from the browser. It holds only while the sharer may change the page themselves, and sharing again without it
-takes it away.
+takes it away. Ending the `read` share ends it too.
 
 ## Agents setting people's notifications
 

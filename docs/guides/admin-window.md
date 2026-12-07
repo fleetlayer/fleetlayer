@@ -94,6 +94,11 @@ windows:
 
 The admin node also closes its sessions and removes what was delivered to it at the end without any configuration.
 
+Run this on a control plane you run yourself. A node whose control plane is marked untrusted (`untrusted: true` in
+its `control:` block, the default under `fleetlayer.cloud`) never opens a window, so its `on_start` hook never runs;
+it still takes a close ([What an untrusted control plane can't make a node
+do](../access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)).
+
 ## 4. The policy
 
 ```yaml

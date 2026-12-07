@@ -209,7 +209,9 @@ fleetlayer ask "Which region first?" --option eu --option us --recommend 1
 ```
 
 The question shows on its session in the dashboard and the phone app (Sessions has a Questions row while any are
-waiting), and your phone is notified with the session's name, never the words. The first answer from any device is
+waiting), and above the prompt of your Claude Code sessions, where you can answer it
+([Questions in Claude Code's terminal](../plugins/claude-code-terminal.md)). Your phone is notified with the session's
+name, never the words. The first answer from any device is
 taken and comes back to the session as a message. Claude Code's own question tool, by contrast, stops the session until
 you answer, and meanwhile it hears no messages or CI results. The [questions plugin](../plugins/questions.md) has to
 run on the agent's node; with `ask: true` in the Claude Code plugin, Claude Code's own questions are turned into
@@ -224,8 +226,8 @@ transcript. Put it on the session's machine instead:
 fleetlayer secrets put stripe-test --node laptop --env STRIPE_API_KEY --session shop
 ```
 
-You type the value (it isn't shown), your machine seals it to the laptop's keys, and the session is told a secret named
-`stripe-test` is there. It runs `fleetlayer secrets run -- npm test` with `$STRIPE_API_KEY` set, and the value is
+You type the value (it isn't shown), your machine encrypts it to the laptop's keys, and the session is told a secret
+named `stripe-test` is there. It runs `fleetlayer secrets run -- npm test` with `$STRIPE_API_KEY` set, and the value is
 redacted from everything it sends. The laptop has to be online. [Handing a secret to a session](../credentials.md#handing-a-secret-to-a-session) has the details.
 
 ## 4. Start or resume a session anywhere

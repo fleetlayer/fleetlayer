@@ -550,7 +550,7 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
   page showed is recorded, only for a key still pinned without one, and only while the node's enrolment is the one its
   key was confirmed under: a node enrolled again since is listed under "Not here", to confirm on its own. Each is in
   the audit log (`workload_owner_recorded`). At most 500 at once.
-- **A person's devices** (sc-10321), readers of the summaries her own machines seal for her
+- **A person's devices** (sc-10321), readers of the summaries her own machines encrypt for her
   ([summaries](summaries.md)). The phone signs its post-quantum age recipient (`age1pq1…`), with this service's issuer,
   the tenant, her ID and the time, using its approver key (the one she confirmed here, `/stepup`), and opens
   `/account/devices/add` with it. She confirms it there with this service's passkey within ten minutes of the phone
@@ -568,10 +568,10 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
   `workload/devices.json`.
 - **The put form** (sc-10117), `/account/secrets` (the dashboard's Machines page links to it): a person puts a
   secret on one of her machines from a browser, signed in with this service's passkey. It lists the machines she owns
-  (or the one `?node=` names) whose sealing-key binding is kept here, seals the put in the browser to those keys with
+  (or the one `?node=` names) whose sealing-key binding is kept here, encrypts the put in the browser to those keys with
   typage (`/account/secrets/age.js`, built from `plugins/signin/age/` and pinned in the page by its hash; the page's
   scripts and requests stay on this site), and asks her passkey to sign it through WebAuthn.
-  `POST /account/secrets/put` relays the sealed copy, from this site's page only, to the control plane's
+  `POST /account/secrets/put` relays the encrypted copy, from this site's page only, to the control plane's
   `/v1/signin/secrets/put` with this service's token. Nodes check the assertion with
   `GET /workload/passkeys/<tenant>/<id>`: a passkey's public key (`{passkey, tenant, person, rpId, alg, key, e}`,
   ES256, EdDSA or RS256), served only for a passkey that counts here (its person's alone, not held) of a member of
@@ -639,7 +639,7 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
 - `POST /workload/owner`: a form signed by a confirmed key (purpose `owner`, `aud` the node asked about), fresh and
   never reused: `{node, pinned, owner, ownerAt}`, that node's owner as an admin confirmed it here, for nodes of the
   asker's own tenant only (another tenant's node reads `pinned: false`). Nodes take a node's owner only from here,
-  never from the control plane: it decides whose machines may read a person's sealed summaries and who may put a
+  never from the control plane: it decides whose machines may read a person's encrypted summaries and who may put a
   secret onto a machine.
 - `POST /workload/node_keys`: a node's binding of its sealing keys (form `binding`, `signature`): its tenant, name and
   age X25519 and post-quantum public keys, signed with its confirmed workload key, for the tenant and node that key is

@@ -70,31 +70,31 @@ handing over a machine you've used, clean up that home (or give them a Unix user
 with `fleetlayer-control --tenant home node rotate-token <machine>`. And invite yourself first: until an admin has
 signed up, whoever redeems the first admin invite owns every machine without an owner, which `invite add` warns about.
 
-**Their summaries are theirs** once summaries are sealed ([summaries](../plugins/summaries.md#sealed-summaries)).
-Confirm each machine's key at the sign-in service after its owner is set (`fleetlayer identity enrol` on it, then
-`/workload/confirm`): that's where nodes learn whose machine it is, never from the control plane. A machine confirmed
-from now on records its owner then; one confirmed before owners were recorded needs confirming again. Confirm every
-machine's owner before their machines join. Once the sign-in service shows machines of two people (or a person and a
-team), each machine seals its summaries and session names only to machines with the same owner, by itself. Give your own
-machines, a home server you use included, to you rather than leaving them nobody's: a machine nobody owns is the
-admins', another owner than yours, so once it starts it seals only to other machines nobody owns (and the admins'
-phones), and your laptop stops reading its summaries. Give it an owner, you or a team, rather than turning the rule off.
-Your phone keeps reading your machines' summaries and session names. Theirs reads their own once they record it at the
-sign-in service (the app opens `/account/devices/add` for them once it can approve); until then their phone shows
-their summaries as sealed and their sessions by their IDs.
+**Their summaries are theirs** once summaries are encrypted end to end
+([summaries](../plugins/summaries.md#sealed-summaries)). Confirm each machine's key at the sign-in service after its
+owner is set (`fleetlayer identity enrol` on it, then `/workload/confirm`): that's where nodes learn whose machine it
+is, never from the control plane. A machine confirmed from now on records its owner then; one confirmed before owners
+were recorded needs confirming again. Confirm every machine's owner before their machines join. Once the sign-in service
+shows machines of two people (or a person and a team), each machine encrypts its summaries and session names only to
+machines with the same owner, by itself. Give your own machines, a home server you use included, to you rather than
+leaving them nobody's: a machine nobody owns is the admins', another owner than yours, so once it starts it encrypts
+only to other machines nobody owns (and the admins' phones), and your laptop stops reading its summaries. Give it an
+owner, you or a team, rather than turning the rule off. Your phone keeps reading your machines' summaries and session
+names. Theirs reads their own once they record it at the sign-in service (the app opens `/account/devices/add` for them
+once it can approve); until then their phone shows their summaries as encrypted and their sessions by their IDs.
 
-**Their transcripts are theirs** too, once same-owner sealing is on, which happens by itself as above. A machine owned
-by a person shows its sessions' transcripts, and transcript searches over them, only to that person's own machines and
-to her through the app and the dashboard. As an admin, you don't read a member's transcripts, not even from the
+**Their transcripts are theirs** too, once same-owner encryption is on, which happens by itself as above. A machine
+owned by a person shows its sessions' transcripts, and transcript searches over them, only to that person's own machines
+and to her through the app and the dashboard. As an admin, you don't read a member's transcripts, not even from the
 dashboard, though you can still change the policy: privacy between people is by who owns the machine. A dashboard's
 token can name any person, so keep the dashboard on a machine only you run. The control plane checks its policy as well,
-but on its own the machine takes the control plane's word for who is asking, and transcripts cross it unsealed. Add
-`transcripts: {sealed: true}` to a machine's node.yaml to seal each page and search hit to the one reader that asked: her
-own machines, or her devices recorded at the sign-in service. The control plane then carries only ciphertext. Turn it
-on once her phone is a reader (Settings, Approve from this phone, Read sealed sessions here): until then the app shows
-that machine's conversations as sealed to her devices. The dashboard shows them as sealed too, unless its own node has
-the same owner as the machine and the policy names its plugin in `act_for_people`
-([sealed transcripts](../envelopes.md#sealed-transcripts)).
+but on its own the machine takes the control plane's word for who is asking, and transcripts cross it unencrypted. Add
+`transcripts: {sealed: true}` to a machine's node.yaml to encrypt each page and search hit to the one reader that asked:
+her own machines, or her devices recorded at the sign-in service. The control plane then carries only ciphertext. Turn
+it on once her phone is a reader (Settings, Approve from this phone, Read sealed sessions here): until then the app
+shows that machine's conversations as encrypted to her devices. The dashboard shows them as encrypted too, unless its
+own node has the same owner as the machine and the policy names its plugin in `act_for_people` ([encrypted
+transcripts](../envelopes.md#sealed-transcripts)).
 
 A machine of theirs can also be their own Unix user on a shared computer: its own node, with its own token, and the
 agent's harness installed and signed in for that user (a new user's login shell must find `claude`). Its sessions are

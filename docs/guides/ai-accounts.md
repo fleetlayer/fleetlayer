@@ -59,9 +59,9 @@ the fleet that has outgrown that.
 - **The hub** is Fleetlayer's ai-auth plugin with `role: hub`, on an always-on machine under a Unix user of
   its own. It holds each account's normal sign-in, which it uses only to read usage and identity, and each account's
   setup token. It serves a small web page where you do every sign-in from your own browser.
-- **Every machine's node** gets the setup tokens in a sealed bundle. The hub's node seals the bundle to each target
-  node's key, and the control plane relays it without being able to read it. Each node writes the tokens into Claude
-  Code's account slots and checks that each one works.
+- **Every machine's node** gets the setup tokens in a bundle encrypted end to end: the hub's node encrypts it to each
+  target node's key, and the control plane relays it without being able to read it. Each node writes the tokens into
+  Claude Code's account slots and checks that each one works.
 - **Usage is shared as readings.** Sessions report the five-hour and seven-day figures from response headers as they
   work, and the hub polls each account every five minutes. Every node sees the newest figures for every account.
 - **The account rotator** reads those figures through the coordinator the plugin serves on each node, and moves a
@@ -286,8 +286,8 @@ Four tools solve parts of this, and the right one depends on how many sessions a
   coordinator process per user that reads every account's sign-in and polls usage for all sessions, built for 40 to
   60 sessions on one machine.
 - **Fleetlayer's ai-auth:** the sign-ins live on one always-on hub, every machine gets year-long setup
-  tokens sealed to its key, and usage is shared across the fleet. It runs the fork's coordinator on each node and needs
-  the fork for switching.
+  tokens encrypted to its key, and usage is shared across the fleet. It runs the fork's coordinator on each node and
+  needs the fork for switching.
 
 One machine and a few sessions: claude-swap or the original rotator. Many sessions on one machine: the fork. Many
 machines: ai-auth with the fork. The design notes are in
@@ -344,7 +344,7 @@ sync:ai-auth/tokens@laptop` shows the decision.
 - **Everyone is locked out of the page after one person's typos:** `trusted_proxies` isn't set, so every visitor
   shares the proxy's address.
 - **Nothing reaches a node:** look in the hub's node log for a refused sync (your policy) or a target whose key
-  changed. The hub's node pins each target's key the first time it seals to it, in
+  changed. The hub's node pins each target's key the first time it encrypts to it, in
   `~/.local/state/fleetlayer/known-keys.json`, and refuses a changed key until you remove the old pin.
 - **`secrets.pin_mismatch` on the `secrets` channel:** a node trusts a key the hub doesn't sign with (it was set up
   before machines took the key only from their config, or by mistake). Set that node's `key:` to the key the hub

@@ -14,7 +14,7 @@ chains to decide whose keys messages are sealed to come next. This page will say
 - **Devices,** each with a signing key, a kind and a label:
   - `phone` and `mac`: the Fleetlayer apps. Their key is P-256 (ES256), made in the Secure Enclave or StrongBox. Each
     may also name a second P-256 key that only signs in, so signing in doesn't need Face ID.
-  - `cli`: the `fleetlayer` command line. Its key is Ed25519, in a file sealed with a passphrase, as for the plane
+  - `cli`: the `fleetlayer` command line. Its key is Ed25519, in a file encrypted with a passphrase, as for the plane
     root.
   - `browser`: a WebCrypto P-256 key. It can read and view, but it never signs links or approvals.
 - **Nodes:** a machine's node sign key (Ed25519) and its two sealing keys (age's X25519 and post-quantum recipients).

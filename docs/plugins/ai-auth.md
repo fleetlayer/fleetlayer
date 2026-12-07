@@ -1,8 +1,9 @@
 # The ai-auth plugin
 
 `ai-auth` lets every agent you run, on every machine, use your own Claude accounts, and shows each
-account's usage everywhere, while the sign-ins stay on a machine you control. The control plane never holds them; it
-only relays them sealed to each node's key ([protocol section 8](../protocol.md#8-sync-and-sealed-secrets)).
+account's usage everywhere, while the sign-ins stay on a machine you control. The control plane never holds them;
+it only relays them encrypted end to end to each node's key
+([protocol section 8](../protocol.md#8-sync-and-sealed-secrets)).
 
 ## Two halves, one binary
 
@@ -266,9 +267,9 @@ The settings refuse unknown keys. Besides the ones above:
 
 ## Codex sign-ins
 
-The hub keeps Codex sign-ins beside the Claude accounts, numbered on their own, and sends them sealed the same way, in a
-second signed bundle, `ai-auth/codex`: one per target, holding only the account that machine uses, and
-nothing for a machine that didn't opt in, so no machine holds another's credential. The hub decides which accounts
+The hub keeps Codex sign-ins beside the Claude accounts, numbered on their own, and sends them encrypted end to end
+the same way, in a second signed bundle, `ai-auth/codex`: one per target, holding only the account that machine uses,
+and nothing for a machine that didn't opt in, so no machine holds another's credential. The hub decides which accounts
 each target may have (`codex_accounts:` in its config, by node: `server: [1, 2]`); a target not named there gets no
 Codex sign-in at all, so a machine that's a target only for Claude tokens can't take one by opting in. A machine asking
 for an account it isn't allowed gets none, and the page lists it as "opted in, but the hub doesn't allow it". A target

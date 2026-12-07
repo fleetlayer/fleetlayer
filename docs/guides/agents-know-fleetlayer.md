@@ -76,6 +76,7 @@ machine](agent-instructions.md)), this block goes in the shared one: it's true e
 | `fleetlayer-signin` | `plugins/signin/skill/` | Running the sign-in service: putting a service behind it, inviting people and taking their access away, adding Google Workspace or another OpenID Connect provider, rotating keys |
 | `fleetlayer-leases` | `plugins/leases/skill/` | `fleetlayer lease`: a slot on a shared build server before a heavy build or test run, or a claim you approve once, such as a mail filter while an agent watches CI |
 | `fleetlayer-questions` | `plugins/questions/skill/` | `fleetlayer ask`: asking you something without stopping, and reading your answer when it arrives as a message |
+| `fleetlayer-terminal` | `plugins/claude-code/terminal-skill/` | What Fleetlayer shows above Claude Code's prompt: your questions waiting in this session and the others, answered there |
 | `fleetlayer-presence` | `plugins/presence/skill/` | `fleetlayer presence`: whether you're at your desk, away or asleep before background work nobody may read, and recording it when you say you're going out |
 | `fleetlayer-machines` | `plugins/machines/skill/` | `fleetlayer machines`: renting a bigger or a clean machine from a profile you set up, and pausing it when the work is done |
 | `fleetlayer-scheduler` | `plugins/scheduler/skill/` | Messages to a session on a schedule (every few hours, a cron expression) or once at a set time, and checking the entries |

@@ -160,9 +160,9 @@ a message nobody waits for the answer to. Each plane answers at most eight at on
   about which planes are peers.
 - **Encrypted, post-quantum.** The key exchange is hybrid, X25519 and ML-KEM-768 (FIPS 203) together
   (`fleetlayer-peer-link/2`), so a recorded link can't be read later by breaking X25519 alone; there's no classical
-  fallback. Every frame after the handshake is sealed with ChaCha20-Poly1305, one key each way, and a frame that's
+  fallback. Every frame after the handshake is encrypted with ChaCha20-Poly1305, one key each way, and a frame that's
   replayed, reordered or forged closes the link. This is on top of TLS, so a proxy or tunnel in between sees only
-  sealed frames.
+  encrypted frames.
 - **Versioned.** Before dialling, the joining plane reads the other plane's public `GET /v1/contracts`. When it lists the
   peer link, the hello carries the versions this plane speaks and the answer the one they'll use, and both are bound
   into the handshake's transcript, so a change to either on the way makes the proofs fail. A plane with no version in

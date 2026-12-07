@@ -6,9 +6,9 @@ it a readable notification:
 
 - **A phone registers its push token with the relay** and gets back a handle. The phone gives the handle only to its
   own control plane, together with a key the phone made.
-- **The control plane seals each notification to the phone's key** and sends the sealed push to the handle. The
-  relay, Apple and Google see only that something arrived for that phone.
-- **The handle is the permission.** There are no sender accounts. Whoever holds a handle can send sealed pushes to
+- **The control plane encrypts each notification end to end to the phone's key** and sends the encrypted push to the
+  handle. The relay, Apple and Google see only that something arrived for that phone.
+- **The handle is the permission.** There are no sender accounts. Whoever holds a handle can send encrypted pushes to
   that one phone and do nothing else. The relay keeps only the handle's hash.
 
 The phone apps use the public relay at push.fleetlayer.ai. You only run your own if you build and sign the apps

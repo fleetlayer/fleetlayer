@@ -47,8 +47,9 @@ every agent follows it without being reminded.
 The node judges its own health: every enabled plugin running, the link to the control plane up when one is configured,
 and the gateway's `/healthz` answering when node.yaml names the gateway. It also fails on a sync waiting over an hour
 for a person, a delivered secret redacted from outgoing data in the last day, a role window that didn't close cleanly,
-a shared remote MCP server failing its check, and a shared command whose program is missing
-([Node services](node-services.md#6-monitor-it) lists them). In `~/.config/fleetlayer/node.yaml`:
+a shared remote MCP server failing its check, a shared command whose program is missing, and anything it refused
+from a control plane marked `untrusted` in the past day ([Node services](node-services.md#6-monitor-it) lists them).
+In `~/.config/fleetlayer/node.yaml`:
 
 ```yaml
 heartbeat:

@@ -37,7 +37,7 @@ fleetlayer move pages server
    already there with other content, no node there for a plugin) stops it here too, before anything changes.
 2. **Stops it here.** A plugin's block in `node.yaml` is commented out, with a line saying where it went, and the node
    restarts without it. The control plane tells every linked node its new address as it stops (below).
-3. **Copies its files**, sealed to a key the other machine makes for this move only, and sent over SSH. The other
+3. **Copies its files**, encrypted to a key the other machine makes for this move only, and sent over SSH. The other
    machine checks each file's SHA-256 against the list before it moves any of them into place, and never writes over a
    file that's different. Paths in its settings are rewritten for the other machine's home folder
    (`/Users/me/…` becomes `/home/me/…`).
@@ -74,7 +74,7 @@ slept, the connection dropped), a new move of the same piece waits, and:
 | Piece | What moves | Afterwards |
 |---|---|---|
 | `control` | `control.yaml` and its folder (the database, the admin token, the audit key) | Nodes switch to the new address by themselves (below) |
-| `node` | `node.yaml`, the node's keys (age, post-quantum and sign key) and token, its audit receipts, and the files its plugins use | Same name and key, so the control plane accepts it and secrets sealed to it still open |
+| `node` | `node.yaml`, the node's keys (age, post-quantum and sign key) and token, its audit receipts, and the files its plugins use | Same name and key, so the control plane accepts it and secrets encrypted to it still open |
 | `gateway` | `gateway.yaml` and its folder | This machine's node checks it at its new address |
 | `hub` | The hub's folder (sign-ins, setup tokens) and its login key | The gateway here routes `ai-auth-hub` to it |
 | `pages` (or `apps`) | Its login key, and the space folders unless they're already there | The gateway here routes `pages` and the apps' names to it |
@@ -131,8 +131,8 @@ folders with the new machine (and the move leaves them alone, since they're alre
 
 ## Secrets
 
-Keys and tokens never travel in the clear and never pass through the control plane: the whole copy is sealed to a key
-made for this move on the other machine, and it's sent over SSH as well. That key is deleted when the move ends. The
+Keys and tokens never travel in the clear and never pass through the control plane: the whole copy is encrypted to a
+key made for this move on the other machine, and it's sent over SSH as well. That key is deleted when the move ends. The
 piece's own state here is deleted once it's healthy there, unless you pass `--keep-old`; delete a kept copy once
 you're happy, since it still holds the secrets. A signing key (the AI auth hub's) is never kept in the old copy, so
 only the moved piece can sign.

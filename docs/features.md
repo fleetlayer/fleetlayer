@@ -12,7 +12,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Stop an agent, see what's queued for it, and have it read your message now, from anywhere](harnesses.md#typing-ahead-stop-and-send-now)
 - [Sessions know who started them, and tell them when they're done](guides/day-to-day.md)
 - [Restart a session so it picks up a new MCP server or an upgrade, or roll a restart through a machine or the whole fleet, from the CLI, the dashboard or your phone](usage.md#restarting-sessions); sessions that need one say so ("Restart needed", with why), and `fleetlayer session restart --needed` restarts just those
-- [Move a running session to another model from your phone or the dashboard, when one model's limits run low](harnesses.md#changing-a-running-sessions-model)
+- [Move a running session to another model from your phone or the dashboard, when one model's limits run low, or have an agent do it with `fleetlayer session model`](harnesses.md#changing-a-running-sessions-model)
 - [Run a session's slash commands (`/compact`, `/clear`) from its menu on your phone](guides/phone-app.md#running-a-sessions-slash-commands)
 - [See how many sessions are on each model beside each account's limits for it, and move several or all of them at once](dashboard.md#the-pages)
 - [Text you typed and didn't send shows on each session, and a close never throws it away unasked](guides/day-to-day.md#unsent-text-in-a-sessions-input-line)
@@ -122,6 +122,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Claude Code, Codex, pi, OpenCode, Gemini CLI and Cursor's CLI as agents](harnesses.md)
 - [Everything on one laptop with fleetlayer up](guides/laptop.md)
 - [Any piece moved to another machine with one command](guides/moving.md)
+- [A control plane behind your own certificate authority (your company's or a home lab's)](getting-started.md#a-control-plane-for-several-machines)
 - [Machines recreated from cloud-init, joined with a one-time token](guides/recreated-machines.md)
 - [Machines agents rent from your own Hetzner account when they need them, paused to a snapshot when they're done](plugins/machines.md)
 - [Signed releases that update every node themselves](releasing.md)

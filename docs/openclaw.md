@@ -37,7 +37,7 @@ v2026.11.10 release ([Releases](https://docs.openclaw.ai/releases)). Fleetlayer'
 | Sandboxing | Optional tool sandboxes: Docker, Podman, SSH and remote backends, off by default ([Sandboxing](https://docs.openclaw.ai/gateway/sandboxing)) | A separate Unix user and node per role; Fleetlayer doesn't sandbox the harness itself ([An agent that reads strangers' text](guides/untrusted-input.md)) |
 | Approvals | Command approvals with allowlists, in the Control UI, the macOS app or some chats ([Exec approvals](https://docs.openclaw.ai/tools/exec-approvals)) | Anything the policy marks sensitive waits for a person, on by default, from the command line, the dashboard, the phone app with Face ID or a Mac with Touch ID ([Approvals](access-control.md#asking-the-person-approval-and-justification)) |
 | Audit log | A metadata ledger of agent runs and tool actions, `openclaw audit` ([Audit](https://docs.openclaw.ai/gateway/audit)) | Every decision recorded before it takes effect, in a log you can check hasn't been altered ([The audit log](access-control.md#the-audit-log)) |
-| Secrets | SecretRefs from env, files, a store or a command (1Password and others), opt-in per credential; sentinels swapped for real values at egress ([Secrets](https://docs.openclaw.ai/gateway/secrets)) | Sealed to each machine's key, granted per role, 1Password items without an agent holding a token, `fleetlayer secrets run`, scrubbing of what leaves a machine ([Credentials](credentials.md)) |
+| Secrets | SecretRefs from env, files, a store or a command (1Password and others), opt-in per credential; sentinels swapped for real values at egress ([Secrets](https://docs.openclaw.ai/gateway/secrets)) | Encrypted end to end to each machine's key, granted per role, 1Password items without an agent holding a token, `fleetlayer secrets run`, scrubbing of what leaves a machine ([Credentials](credentials.md)) |
 | Network egress control | An optional egress proxy for the Gateway's own exec commands, with a host allowlist; it terminates TLS to swap in secrets ([Secret store and egress](https://docs.openclaw.ai/gateway/secrets/secret-store-and-egress)) | A host list per role, through a proxy that reads host names and never decrypts, log mode first, new hosts approved by a person; Linux only for now ([Network access per role](egress.md)) |
 | Sign-in and SSO | Token or password, Tailscale identity, or a trusted reverse proxy that does the sign-in ([Trusted proxy auth](https://docs.openclaw.ai/gateway/trusted-proxy-auth)) | One sign-in for every service the fleet runs: passkeys, Google Workspace or another OpenID Connect provider ([Sign-in](plugins/signin.md)) |
 | Web dashboard | The Control UI: chat, sessions, automations, settings and approvals ([Control UI](https://docs.openclaw.ai/web/control-ui)) | Machines, sessions, events and approvals across the fleet ([The dashboard](dashboard.md)) |
@@ -73,8 +73,9 @@ separate piece you choose, and each one can run on a different machine. Here's h
 - **A browser and other tools.** Your signed-in Chrome on your laptop, used by an agent on your server
   ([Share your browser](guides/browser.md)), and an MCP gateway such as Executor for Gmail, Calendar and the rest, with
   its token on a node no agent can read ([Executor behind Fleetlayer](guides/executor.md)).
-- **Secrets per role.** Claude setup tokens, browser cookies and 1Password items delivered sealed to the roles you
-  grant them to, and used by reference so the value stays out of the agent's context ([Credentials](credentials.md)).
+- **Secrets per role.** Claude setup tokens, browser cookies and 1Password items delivered encrypted end to end to the
+  roles you grant them to, and used by reference so the value stays out of the agent's context
+  ([Credentials](credentials.md)).
 - **Where it may connect.** A host list per role, built from a week of logged traffic, with new hosts approved by you
   ([Network access per role](egress.md)).
 - **Approvals and a record.** The access policy decides whom each agent may message and what it may use, sensitive

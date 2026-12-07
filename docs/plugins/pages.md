@@ -258,7 +258,9 @@ From a page: [personal/2026-11-29-signing-qa, index.md line 13, under "Desktop",
 
 To turn it on, give the pages service a `speak` token and the `event.subscribe` grant (it follows `session.status`,
 subscribing as soon as its node links to the control plane, even when that's after it starts; without the grant it
-reads the fleet every few seconds instead):
+reads the fleet every 10 seconds instead). The statuses only tell it when to deliver, so the plugin says events merely
+inform it (`events_informational`), and a node whose control plane is
+[untrusted](../access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do) still passes them on:
 
 ```sh
 fleetlayer-control token add pages-chat --scope speak     # on the control plane; shown once

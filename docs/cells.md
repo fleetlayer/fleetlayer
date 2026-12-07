@@ -39,11 +39,14 @@ control plane never does. The two meet without anyone enrolling a node by hand:
   The plane's operator chooses those settings; a customer who doesn't want to rely on them sets
   `summaries: {sealed: true}` and `names: {sealed: true}` in every one of their nodes' node.yaml, so their nodes seal
   whatever the plane says (a node seals names only to nodes that do too), and, on a
-  plane with several people, only machines with the same owner read them.
+  plane with several people, only machines with the same owner read them. Their nodes can also mark the plane
+  untrusted (`untrusted: true` under `control:`, the default for addresses under `fleetlayer.cloud`), and then refuse
+  what a plane someone else runs could abuse ([What an untrusted control plane can't make a node
+  do](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)).
 
 The signer starts with no keys. `create` (or the provisioner) makes the plane's **setup code** and shows it once:
 only its hash is kept, in a Secret of its own (`cell-setup`), which the provisioner replaces when asked for a new
-code. The cell's owner gives it to the phone or Mac app at their first sign-in,
+code. The cell's owner gives it to the phone app at their first sign-in (or to `fleetlayer plane root init`),
 and the app derives the plane's recovery key from the root's recovery kit and sends only its public half with the code
 (`POST /v1/plane/init`, [Plane identity](plane-identity.md#a-plane-set-up-by-its-owners-app)). The signer makes the
 plane's keys around it, and the app makes the root with the same code. So nobody hosting the cell ever holds the

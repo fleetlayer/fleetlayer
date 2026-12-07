@@ -97,8 +97,8 @@ bundled with every release) does that:
 
 - **The source node watches a folder** and publishes a new version when its contents change (checked every
   `every_minutes`, 5 by default).
-- **Each version is sealed** to each target node's own key before it leaves the source, so the control plane relays
-  it without being able to read it, and doesn't store it.
+- **Each version is encrypted end to end** to each target node's own key before it leaves the source, so the control
+  plane relays it without being able to read it, and doesn't store it.
 - **Each target makes its folder match**: every file written, and files the plugin wrote for an earlier version
   removed. A file it didn't write is never touched. It keeps its record of what it wrote in
   `.fleetlayer-file-sync.json` in that folder.
@@ -291,7 +291,7 @@ over an hour, so an alert reaches you without a check of your own.
   whose name starts with `.` is left out. A symlink that points inside the folder arrives as the same symlink; one that
   points outside it, to nothing, or to a hidden file is skipped. So a skills folder made of links into a repository
   publishes nothing: publish the folder the links point to. The `file-sync.set` reading lists what was skipped and why.
-- **A target waits while its source is offline.** Bundles are sealed to each target and never stored, so a target
+- **A target waits while its source is offline.** Bundles are encrypted to each target and never stored, so a target
   that comes back gets the latest version only once the source is linked too (the control plane asks the source to resend whenever
   either side links). Keep the source on an always-on machine.
 - **Something that watches a synced folder misses changes.** Filesystem events (inotify) see only writes made through

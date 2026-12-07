@@ -152,9 +152,9 @@ original: a change written there reaches the others through the sync, and two ma
 conflicts. Agents on the machine itself run as you and can edit the file directly anyway; this is for agents
 elsewhere.
 
-**With file sync instead.** If you'd rather keep the shared instructions in a folder you edit by hand, sealed so the
-control plane can't read them, publish them with file sync ([Keep notes, skills and instructions the same on every
-machine](sync.md#2-skills-and-instructions-one-way-from-one-source)) and import them yourself, as section 1 shows.
+**With file sync instead.** If you'd rather keep the shared instructions in a folder you edit by hand, encrypted end to
+end so the control plane can't read them, publish them with file sync ([Keep notes, skills and instructions the same on
+every machine](sync.md#2-skills-and-instructions-one-way-from-one-source)) and import them yourself, as section 1 shows.
 Use one or the other for a given text, so agents don't read it twice.
 
 ## 1. A shared global file and a per-machine file

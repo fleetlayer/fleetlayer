@@ -116,11 +116,11 @@ Without `trouble_fallback`, `fleetlayer-control fallback --trouble lead@laptop` 
   the last one went, framed as outside data (their senders chose the subjects). A session, and a person on the
   dashboard's Architecture page, sees those on channels they may subscribe to. A subscription that covers a subject
   takes it off the list. Sessions' statuses, and the webhook events no fallback takes (green runs, pushes), never count.
-- **With session names sealed** ([`sealed_names`](envelopes.md#sealed-session-names)), a fallback or a subscription
-  an admin set by `<tab>@<node>` still delivers: the control plane hands the event to that node by the tab it was
-  given, and the node finds the session in its own list. The plane keeps that tab in the clear, since an admin told it
-  the tab. To keep it out, name the session by its ID (`<session id>@<node>`), as a session's own subscriptions do.
-  A subscription that starts its session (`--start`) still starts it once a delivery fails, though the plane can no
+- **With session names encrypted end to end** ([`sealed_names`](envelopes.md#sealed-session-names)), a fallback or a
+  subscription an admin set by `<tab>@<node>` still delivers: the control plane hands the event to that node by the tab
+  it was given, and the node finds the session in its own list. The plane keeps that tab in the clear, since an admin
+  told it the tab. To keep it out, name the session by its ID (`<session id>@<node>`), as a session's own subscriptions
+  do. A subscription that starts its session (`--start`) still starts it once a delivery fails, though the plane can no
   longer see whether a session with that tab runs (the node refuses a second session in the same tab).
 
 ## Watches: tell me once
@@ -285,7 +285,7 @@ address, `null` without one), besides what's listed:
 
 `ip` is the address the browser came from, as the sign-in service's trusted proxy saw it, and `device` a short label
 from its User-Agent ("Safari on macOS"), never the whole string. Each event is also in the audit log. `security` is the
-control plane's own, and its subscribers are held to the rule of `people` below: the plugin needs the grant
+control plane's own, and its subscribers are held to the rule of `people` above: the plugin needs the grant
 `event.subscribe.security` on its node, and the policy a rule naming it exactly (`allow: [{who: plugin:mail@<node>, can:
 subscribe, to: channel:security}]`). An agent asking is refused, and a person's read token sees its events only with a
 rule naming them (an admin's sees all).

@@ -50,8 +50,8 @@ Three pieces, each solving its own set of problems:
 9. **A tool that lives on one machine is stuck there** (your signed-in browser on a laptop, a database on a server).
    Shared tools: an agent anywhere uses an MCP server running on another machine, limited to the networks, callers and
    functions you allow, cleaned up when it disconnects.
-10. **Copying skills, settings and secrets to every machine by hand.** Sync bundles, sealed to each machine's own key;
-    the control plane relays them and can't read them.
+10. **Copying skills, settings and secrets to every machine by hand.** Sync bundles, encrypted end to end to
+    each machine's own key; the control plane relays them and can't read them.
 
 ### Claude accounts
 
@@ -60,7 +60,7 @@ Three pieces, each solving its own set of problems:
     out.
 12. **Claude sign-ins break when shared across machines and sessions** (a refresh token used twice signs everyone
     out; each machine needs its own sign-in per account, every month). Year-long setup tokens made once per account
-    and sent to every machine sealed; the sign-ins live only on a machine you control.
+    and sent to every machine encrypted end to end; the sign-ins live only on a machine you control.
 13. **Signing in to many accounts on a server with no browser.** A sign-in page you open from your own browser: you
     sign in and paste the code; the server does the rest, warns before anything expires and checks every token works.
 14. **A sign-in hub on your laptop stops everything when you close the lid.** It runs on an always-on machine.

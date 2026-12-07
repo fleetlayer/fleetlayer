@@ -98,7 +98,7 @@ never from the control plane:
 4. On their phone: they record it as theirs at the sign-in service's **/account/devices/add** (below), so it reads
    their machines' summaries and session names.
 
-From then on, with machines of two people confirmed, each machine seals its summaries and session names only to
+From then on, with machines of two people confirmed, each machine encrypts its summaries and session names only to
 machines with the same owner, and their sessions' transcripts are shown only to their own machines and devices. Both
 start by themselves ([Households and companies](household-and-company.md)).
 
@@ -120,7 +120,7 @@ first; a team's machine is marked as shared and names the team, since everyone i
 Its sessions are theirs: you can start one there only before you hand the machine over.
 
 If their agent needs a sign-in of theirs (their email, a calendar), the secret goes from their phone, or from any
-browser where they sign with their passkey, to their machine sealed, never through the chat
+browser where they sign with their passkey, to their machine encrypted end to end, never through the chat
 ([Credentials](../credentials.md)).
 
 ## 5. A project you build together

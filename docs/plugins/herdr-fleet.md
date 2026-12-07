@@ -40,9 +40,9 @@ out as Claude Code lays out its own, so pointing the client at `<state_dir>/clau
 status, one read per session every five seconds at most. Each read is checked as `read` on the session; the machine
 the transcript is on redacts every secret delivered to it from the text before it leaves (as everything a node sends
 the control plane is scrubbed, [credentials](../credentials.md#scrubbing-what-leaves-a-node)), and the control plane
-passes the bytes on without keeping them. A machine whose transcripts are sealed seals each page to this plugin's node,
-which opens it, or refuses when it can't ([sealed transcripts](../envelopes.md#sealed-transcripts)). Without the grant
-nothing is copied.
+passes the bytes on without keeping them. A machine whose transcripts are encrypted end to end encrypts each page to
+this plugin's node, which opens it, or refuses when it can't
+([encrypted transcripts](../envelopes.md#sealed-transcripts)). Without the grant nothing is copied.
 
 What's copied stays bounded, and goes when it should:
 

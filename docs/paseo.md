@@ -51,8 +51,8 @@ Everything this page says about Paseo comes from its public documentation, linke
 - **Some agents read untrusted text.** An agent that reads strangers' email runs as its own Unix user with its own
   node, and what it sends arrives marked as outside data ([An agent that reads strangers'
   text](guides/untrusted-input.md)).
-- **You want secrets per role.** 1Password items, setup tokens and cookies are delivered sealed to the roles you grant
-  them to, and scrubbed from what leaves a machine ([Credentials](credentials.md)).
+- **You want secrets per role.** 1Password items, setup tokens and cookies are delivered encrypted end to end to the
+  roles you grant them to, and scrubbed from what leaves a machine ([Credentials](credentials.md)).
 - **You use several Claude accounts.** Setup tokens on every machine, each account's usage visible across the fleet
   ([AI accounts](guides/ai-accounts.md)).
 - **You want tools shared across machines.** Your signed-in Chrome on your laptop used by an agent on a server, your
@@ -99,7 +99,7 @@ To hear when any other session finishes, use `fleetlayer watch`.
 | Access control | Per-daemon permission grants for each paired device or service, allows only, daemon-wide ([Daemon permissions](https://github.com/getpaseo/paseo/blob/main/docs/permissions.md)) | One policy across the fleet for messages, starts, takeovers, tools and secrets, with approvals ([Access control](access-control.md)) |
 | Audit log | Hub shows each run's activity ([Activity](https://paseo.sh/docs/hub/activity)) | Every decision recorded before it takes effect, in a log you can check hasn't been altered ([The audit log](access-control.md#the-audit-log)) |
 | Isolation | Agents run as the daemon's user; the Docker image runs them as a non-root user ([Security](https://paseo.sh/docs/security)) | A Unix user and node per role you trust differently ([Untrusted text](guides/untrusted-input.md)) |
-| Secrets | Agents use the credentials on their host ([Docs](https://paseo.sh/docs)); Hub keeps Slack and Discord tokens off your daemon ([Hub security](https://paseo.sh/docs/hub/security)) | Sealed to each node's key, granted per role, scrubbed; the control plane holds no credentials ([Credentials](credentials.md)) |
+| Secrets | Agents use the credentials on their host ([Docs](https://paseo.sh/docs)); Hub keeps Slack and Discord tokens off your daemon ([Hub security](https://paseo.sh/docs/hub/security)) | Encrypted end to end to each node's key, granted per role, scrubbed; the control plane holds no credentials ([Credentials](credentials.md)) |
 | Network egress | Not covered in its docs | A host list per role through a proxy, Linux only for now ([Network access per role](egress.md)) |
 | Claude accounts | Your own `claude` login on each host | Several accounts, setup tokens on every machine, usage across the fleet ([AI accounts](guides/ai-accounts.md)) |
 | Self-hosting | The app runs locally; the relay and Hub can be self-hosted ([Hub self-hosting](https://paseo.sh/docs/hub/self-hosting)) | Every piece self-hosted, and each can move to another machine ([Move a piece](guides/moving.md)) |
