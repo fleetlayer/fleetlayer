@@ -3,6 +3,7 @@
 mod config;
 mod crd;
 mod creds;
+mod failover;
 mod init;
 mod plan;
 mod policy;
@@ -395,6 +396,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             tracing::error!("health server stopped: {e}");
         }
     });
+    tokio::spawn(reconcile::watch_nodes(ctx.clone(), health.clone()));
     tokio::spawn(reconcile::watch_health(ctx.clone(), health));
     reconcile::run(ctx).await
 }

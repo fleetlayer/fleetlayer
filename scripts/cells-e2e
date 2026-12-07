@@ -162,6 +162,8 @@ health:
   interval_secs: 5
   soak_secs: 10
   timeout_secs: 90
+failover:
+  after_secs: 20
 provisioner:
   region: test
   release: "1.0.0"
@@ -410,10 +412,14 @@ has_nodes e2e-1 e2e-2
 add_node e2e-3
 settle
 
-step "failover from a stopped agt to srv"
+step "failover by itself from a stopped agt"
 docker stop "$agt" >/dev/null
-"$cells" failover acme --to srv
-wait_for "running on srv after the failover" 240 phase=Running healthy=true node=srv generation=6
+# Nobody runs `fleetlayer-cells failover`: the manager's node watcher sees agt NotReady (about 40s), waits
+# failover.after_secs, and fails acme over to the one node left.
+wait_for "running on srv after the failover" 300 phase=Running healthy=true node=srv generation=6
+[ "$(k get cell acme -o jsonpath='{.spec.failover}')" = 1 ] || { echo "acme wasn't failed over exactly once"; exit 1; }
+k logs -n fleetlayer-cells deploy/manager | grep -q "failing over from a lost node" ||
+  { echo "the manager didn't log the failover"; exit 1; }
 has_nodes e2e-1 e2e-2 e2e-3
 
 step "the manager's health"

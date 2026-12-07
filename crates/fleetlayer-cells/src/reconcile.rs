@@ -431,12 +431,20 @@ pub async fn watch_health(ctx: Arc<Ctx>, health: Arc<Mutex<ManagerHealth>>) {
                 }
             }
         };
-        {
+        // The node watcher must be running too: failover from a lost node depends on it.
+        let (ok, problem) = {
             let mut h = health.lock().expect("health lock");
+            let watching = h.nodes_at.is_some_and(|t| t.elapsed() <= interval * 3);
+            let (ok, problem) = if ok && !watching {
+                (false, format!("the node watcher hasn't finished a pass within {}s", (interval * 3).as_secs()))
+            } else {
+                (ok, problem)
+            };
             h.ok = ok;
             h.problem = problem.clone();
             h.at = Some(Instant::now());
-        }
+            (ok, problem)
+        };
         if let Some(url) = ctx.config.heartbeat.as_ref().and_then(|h| h.manager_url.clone()) {
             push(&ctx, &url, ok, &problem).await;
         }
@@ -448,6 +456,84 @@ pub struct ManagerHealth {
     pub ok: bool,
     pub problem: String,
     pub at: Option<Instant>,
+    /// When the node watcher last finished a pass: the manager's health fails when it stops.
+    pub nodes_at: Option<Instant>,
+}
+
+/// The node watcher: every health interval, which nodes are lost, and fail their cells over (`failover::decide`).
+pub async fn watch_nodes(ctx: Arc<Ctx>, health: Arc<Mutex<ManagerHealth>>) {
+    let interval = ctx.config.health.interval();
+    let nodes: Api<k8s_openapi::api::core::v1::Node> = Api::all(ctx.client.clone());
+    let cells: Api<Cell> = Api::all(ctx.client.clone());
+    let mut memory = crate::failover::Memory::default();
+    loop {
+        let result: anyhow::Result<crate::failover::Decision> = async {
+            let now = Instant::now();
+            let wall = Timestamp::now();
+            let listed: Vec<crate::failover::NodeSeen> = nodes
+                .list(&ListParams::default())
+                .await?
+                .items
+                .iter()
+                .map(|n| {
+                    let ready = n.status.as_ref().and_then(|s| s.conditions.as_ref()).and_then(|cs| {
+                        cs.iter().find(|c| c.type_ == "Ready")
+                    });
+                    let is_ready = ready.is_some_and(|c| c.status == "True");
+                    let down_for = match ready.and_then(|c| c.last_transition_time.as_ref()) {
+                        _ if is_ready => Duration::ZERO,
+                        // k8s-openapi's own jiff: compare by unix seconds.
+                        Some(t) => Duration::from_secs(wall.as_second().saturating_sub(t.0.as_second()).max(0) as u64),
+                        // No Ready condition at all: a node that never came up, not one that went down.
+                        None => Duration::ZERO,
+                    };
+                    crate::failover::NodeSeen { name: n.name_any(), ready: is_ready, down_for }
+                })
+                .collect();
+            let seen: Vec<crate::failover::CellSeen> = cells
+                .list(&ListParams::default())
+                .await?
+                .items
+                .iter()
+                .filter(|c| c.meta().deletion_timestamp.is_none())
+                .map(|c| {
+                    let s = c.status.clone().unwrap_or_default();
+                    crate::failover::CellSeen {
+                        name: c.name_any(),
+                        node: s.node.clone(),
+                        failing_over: c.spec.failover > s.failover_seen
+                            || s.op.as_ref().is_some_and(|o| o.kind == crate::crd::OpKind::Failover),
+                        failover: c.spec.failover,
+                    }
+                })
+                .collect();
+            let mut all = listed.clone();
+            all.extend(memory.missing_nodes(&listed, &seen, now));
+            let d = crate::failover::decide(&ctx.config.failover, &all, &seen, &mut memory, now);
+            for (cell, failover) in &d.fail_over {
+                tracing::warn!(cell = %cell, "failing over from a lost node");
+                // As `fleetlayer-cells failover` does: a new volume wherever the scheduler puts it.
+                let patch = serde_json::json!({ "spec": { "failover": failover, "node": null } });
+                cells.patch(cell, &PatchParams::default(), &Patch::Merge(&patch)).await?;
+            }
+            Ok(d)
+        }
+        .await;
+        let (ok, problem) = match &result {
+            Ok(d) => (d.problems.is_empty(), d.problems.join("; ")),
+            Err(e) => (false, format!("the node watcher: {e:#}")),
+        };
+        if !ok {
+            tracing::warn!("{problem}");
+        }
+        if result.is_ok() {
+            health.lock().expect("health lock").nodes_at = Some(Instant::now());
+        }
+        if let Some(url) = ctx.config.heartbeat.as_ref().and_then(|h| h.nodes_url.clone()) {
+            push(&ctx, &url, ok, &problem).await;
+        }
+        tokio::time::sleep(interval).await;
+    }
 }
 
 #[cfg(test)]

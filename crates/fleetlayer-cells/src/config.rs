@@ -36,6 +36,9 @@ pub struct Config {
     pub health: Health,
     #[serde(default)]
     pub heartbeat: Option<Heartbeat>,
+    /// Failing cells over from a lost node by themselves (`failover.rs`).
+    #[serde(default)]
+    pub failover: crate::failover::Failover,
     /// The provisioner, which makes cells on signed requests (`fleetlayer-cells provision`). Optional.
     #[serde(default)]
     pub provisioner: Option<crate::provision::Settings>,
@@ -230,6 +233,10 @@ pub struct Heartbeat {
     /// when it refused suspensions past `provisioner.max_suspensions_per_hour` in the last hour.
     #[serde(default)]
     pub provisioner_url: Option<String>,
+    /// The node watcher's, with `{success}` and `{error}`: after each pass, failing while a node is lost or a failover
+    /// guard holds, so a missing heartbeat means the watcher stopped.
+    #[serde(default)]
+    pub nodes_url: Option<String>,
     /// A file holding the bearer token the heartbeat endpoint takes.
     pub token_file: Option<String>,
 }
