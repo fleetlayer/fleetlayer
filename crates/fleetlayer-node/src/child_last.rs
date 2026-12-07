@@ -3,7 +3,8 @@
 //! can't, and names the child in the delivery's `child_last` instead (it alone sets that). This node, the parent's,
 //! reads the last message itself, as the parent, through the control plane: the child's node decides it as it decides
 //! any read by the parent, seals it to this node, and it's opened here. The quote goes into the notice framed as
-//! outside data, as the control plane would have framed it.
+//! outside data, as the control plane would have framed it. A node that doesn't trust its plane reads none: the plane
+//! names the child, so it could have any session's last words read into the notice (sc-10787).
 
 use std::time::Duration;
 

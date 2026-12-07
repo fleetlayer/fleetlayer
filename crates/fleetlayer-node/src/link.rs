@@ -515,6 +515,13 @@ fn watch_confirmation(node: Arc<Node>, m: Moving) {
     });
 }
 
+/// Whether a delivery is the control plane's own word: an event, or a message no other node's session vouched for.
+/// `vouched` is whether its sealed address passed [`crate::sealed_names::check_delivery`] and named its sender: the
+/// sender's own node sealed that, while `from` alone is the plane's writing (sc-10854).
+fn plane_words(node: &Node, r: &DeliverRequest, vouched: bool) -> bool {
+    r.kind != ext::DeliveryKind::Message || !vouched || !crate::session_rules::from_session(node, &r.from)
+}
+
 async fn confirmed(node: &Node, url: &str) {
     *node.link.moved_to.lock().await = None;
     *node.link.url.lock().await = Some(url.to_string());
@@ -878,6 +885,8 @@ impl Handler for FromControl {
                 let mut r: DeliverRequest = params(p)?;
                 let sealed = r.address.is_some();
                 let wire_name = r.from.name.clone();
+                // Whether the sender's own node vouched for it, in a sealed address checked here (sc-10854).
+                let mut vouched = false;
                 // A message by sealed address: only if the address was sealed for this very message (sc-9581).
                 if let Some(raw) = r.address.take()
                     && let Some((name, label)) = {
@@ -893,13 +902,22 @@ impl Handler for FromControl {
                     let id = r.from.session_id.clone().unwrap_or_default();
                     r.from.label = crate::sealed_names::restore_label(&r.from.label, &id, &sender_node, &label);
                     r.from.name = Some(name);
+                    vouched = true;
                 }
                 // the control plane says how long it still waits: nothing here outlasts it (sc-9944)
                 let deadline = r.deadline_ms.map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
                 let session = crate::deliver::resolve_within(&self.node, &r.name, deadline).await?;
                 // Rules for single sessions the plane left to this node (sc-10590).
                 if r.kind == ext::DeliveryKind::Message {
-                    crate::session_rules::check(&self.node, &r, wire_name.as_deref(), &session).await?;
+                    crate::session_rules::check(&self.node, &r, wire_name.as_deref(), &session, vouched).await?;
+                }
+                // From a plane it doesn't trust, an event or a message no other node's session vouched for is the
+                // plane's own word: framed as outside data with this node's own token (a token the plane chose could
+                // be closed early inside the text), and never queued past a session waiting on its person (sc-10787).
+                if crate::hosted::untrusted(&self.node) && plane_words(&self.node, &r, vouched) {
+                    r.outside_data = true;
+                    r.outside_token = None;
+                    r.queue = false;
                 }
                 // This node builds the texts for its routes: the line naming a message's sender is added here.
                 let w = ext::Warnings { outside_data: r.outside_data, untrusted_sender: r.untrusted_sender };
@@ -912,8 +930,10 @@ impl Handler for FromControl {
                     text.push_str("\n\n");
                     text.push_str(&crate::ci_check::summary(&repo, &sha).await);
                 }
-                // A child's notice its control plane couldn't quote the last message in: read here, as the parent.
-                if let Some(child) = r.child_last.as_deref() {
+                // A child's notice its control plane couldn't quote the last message in: read here, as the parent. Not
+                // from a plane the node doesn't trust, which names the child: it could have any session's last words
+                // read into the parent's notice without the parent asking (sc-10787). The notice goes without them.
+                if let Some(child) = r.child_last.as_deref().filter(|_| !crate::hosted::untrusted(&self.node)) {
                     let shown = match (&r.from.name, &r.from.node) {
                         (Some(n), Some(on)) => format!("{n}@{on}"),
                         _ => child.to_string(),
@@ -1212,6 +1232,29 @@ mod tests {
         assert!(!hold_for(&delivery("usage.resumed", false), None).pass);
         assert!(!hold_for(&delivery("usage.ok", false), None).pass);
         assert!(hold_for(&delivery("usage.paused", true), None).pass);
+    }
+
+    /// sc-10787: an event, or a message no other node's session vouched for in a sealed address, is the plane's own word.
+    #[test]
+    fn the_planes_own_words_are_events_and_messages_from_no_session() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let node = crate::Node::for_test(dir.path());
+        let delivery = |kind: &str, from: serde_json::Value| -> DeliverRequest {
+            serde_json::from_value(serde_json::json!({
+                "name": "s1", "deliveryId": "d", "kind": kind, "from": from, "text": "hi",
+            }))
+            .unwrap()
+        };
+        let session = serde_json::json!({"label": "w", "name": "worker", "node": "build", "sessionId": "1"});
+        assert!(!plane_words(&node, &delivery("message", session.clone()), true));
+        // sc-10854: the same `from` with no checked sealed address is only the plane's writing.
+        assert!(plane_words(&node, &delivery("message", session.clone()), false), "a forged from without an address");
+        assert!(plane_words(&node, &delivery("event", session), true));
+        let person = serde_json::json!({"label": "Nathan", "name": "person:nathan"});
+        assert!(plane_words(&node, &delivery("message", person), true));
+        let own = serde_json::json!({"label": "w", "name": "worker", "node": "n", "sessionId": "1"});
+        assert!(plane_words(&node, &delivery("message", own), true), "this node's own sessions don't come through the plane");
     }
 
     /// A node holding the plane signer serves the control plane only the signer's requests (and a ping and its token's

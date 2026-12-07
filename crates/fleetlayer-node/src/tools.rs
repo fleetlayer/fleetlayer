@@ -402,7 +402,9 @@ async fn release(
     };
     let answer: Value = serde_json::from_str(&result).map_err(|_| format!("{via} answered: {result}"))?;
     let sealed = answer["sealed"].as_str().ok_or_else(|| format!("{via} answered: {result}"))?;
-    let items = crate::sync::open(node, sealed).map_err(|e| format!("{via}'s answer couldn't be opened: {e}"))?;
+    let source = via.rsplit_once('@').map(|(_, n)| n);
+    let items =
+        crate::sync::open_reveal(node, sealed, source, "1password").await.map_err(|e| format!("{via}'s answer couldn't be opened: {e}"))?;
     let content = zeroize::Zeroizing::new(items.into_iter().next().map(|i| i.content).unwrap_or_default());
     let mut body: Value = serde_json::from_str(&content).map_err(|e| format!("{via}'s answer: {e}"))?;
     // What the source sealed must be what was asked: for this node, this agent and this page.

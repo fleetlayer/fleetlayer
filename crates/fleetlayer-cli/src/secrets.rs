@@ -566,6 +566,7 @@ pub async fn reveal_once(
     cwd: Option<String>,
 ) -> anyhow::Result<Revealed> {
     use serde_json::{Value, json};
+    let asked_at = jiff::Timestamp::now();
     let tools = socket.with_extension("tools.sock");
     let target = format!("1password@{source}");
     let args = json!({"refs": refs, "set": reference_set(refs), "why": why, "command": command, "cwd": cwd});
@@ -588,9 +589,13 @@ pub async fn reveal_once(
     }
     let answer: Value = serde_json::from_str(&text).map_err(|_| anyhow::anyhow!("{target} answered: {text}"))?;
     let sealed = answer["sealed"].as_str().ok_or_else(|| anyhow::anyhow!("{target} answered: {text}"))?;
-    let opened: Value = peer.request("node/secrets_open", &json!({"sealed": sealed})).await?;
+    let opened: Value =
+        peer.request("node/secrets_open", &json!({"sealed": sealed, "source": source, "plugin": "1password"})).await?;
     let content = opened["items"][0]["content"].as_str().unwrap_or_default();
     let body: Value = serde_json::from_str(content).map_err(|e| anyhow::anyhow!("{target}'s answer: {e}"))?;
+    if opened["untrusted"] == true {
+        fresh(&body, asked_at).map_err(|why| anyhow::anyhow!("{target}'s answer: {why}"))?;
+    }
     let mut out = BTreeMap::new();
     for s in body["secrets"].as_array().into_iter().flatten() {
         if let (Some(r), Some(v)) = (s["ref"].as_str(), s["value"].as_str())
@@ -604,6 +609,27 @@ pub async fn reveal_once(
         anyhow::bail!("{target} didn't send {}", missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
     }
     Ok(Revealed::Values(out))
+}
+
+/// How far a source's clock may run behind this machine's for [`fresh`].
+const CLOCK_SKEW: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
+
+/// Whether a source's answer was read for this ask (`asked_at`, when this call began), on a node that doesn't trust
+/// its control plane: the plane can't forge an answer there, but it could hand back an older genuine one, such as a
+/// value from before a rotation (sc-10854). The source reads the values only in the call that answers, so a fresh
+/// answer's signed `readAt` is never before that call began, give or take the clocks.
+fn fresh(body: &serde_json::Value, asked_at: jiff::Timestamp) -> Result<(), String> {
+    let read_at: jiff::Timestamp = body["readAt"]
+        .as_str()
+        .and_then(|t| t.parse().ok())
+        .ok_or("it doesn't say when it was read, so it could be an older answer replayed by the control plane")?;
+    if read_at < asked_at - CLOCK_SKEW {
+        return Err(format!(
+            "it was read at {read_at}, before this ask began ({asked_at}): an older answer, refused because this node \
+             doesn't trust its control plane"
+        ));
+    }
+    Ok(())
 }
 
 /// Have the node redact values it got for one run (asked each time, so not in the registry) from everything it sends
@@ -1066,6 +1092,17 @@ fn reqwest_url(s: &str) -> anyhow::Result<(String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// sc-10854: on a node that doesn't trust its plane, an answer read before the ask began (a replay) is refused.
+    #[test]
+    fn an_older_answer_is_refused() {
+        let asked: jiff::Timestamp = "2026-12-08T10:00:00Z".parse().unwrap();
+        let at = |t: &str| serde_json::json!({"readAt": t, "secrets": []});
+        assert!(fresh(&at("2026-12-08T10:00:03Z"), asked).is_ok());
+        assert!(fresh(&at("2026-12-08T09:57:00Z"), asked).is_ok(), "a source's clock a little behind");
+        assert!(fresh(&at("2026-12-08T09:40:00Z"), asked).unwrap_err().contains("older answer"));
+        assert!(fresh(&serde_json::json!({"secrets": []}), asked).unwrap_err().contains("doesn't say when"));
+    }
 
     #[test]
     fn env_files_parse_and_references_resolve() {

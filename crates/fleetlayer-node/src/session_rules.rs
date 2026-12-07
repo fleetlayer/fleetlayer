@@ -104,16 +104,26 @@ fn rules_of(s: &SignedRules) -> Result<Rules, RpcError> {
 /// Check a message `r` (its sender already restored from a sealed address; `wire_name` what the plane named it by)
 /// for `session` against the rules for single sessions: those that came with it, after checking and keeping them,
 /// and every other tenant's this node keeps. A message from this node's own sessions, or one no rules came with from
-/// something that isn't another node's session (the plane's own notices), isn't checked.
+/// something that isn't another node's session (the plane's own notices), isn't checked, except on a node that doesn't
+/// trust its plane: there a message no other node's session vouched for (`vouched`: its sealed address was checked and
+/// named its sender) is the plane's own word, checked as from anyone (`rules::decide_unvouched`, sc-10787). Its `from`
+/// alone is the plane's writing, so it vouches for nothing there (sc-10854).
 pub async fn check(
     node: &Node,
     r: &DeliverRequest,
     wire_name: Option<&str>,
     session: &Session,
+    vouched: bool,
 ) -> Result<(), RpcError> {
     let to = target(node, session);
     let root = || crate::seal_devices::root_state(node);
-    decide_with(node, (&r.from, wire_name), r.session_rules.as_ref(), &to, root).await
+    let unvouched = crate::hosted::untrusted(node) && !(vouched && from_session(node, &r.from));
+    decide_with(node, (&r.from, wire_name), r.session_rules.as_ref(), &to, unvouched, root).await
+}
+
+/// Whether a sender is another node's session (as its node or a sealed address names it), rather than the plane.
+pub fn from_session(node: &Node, from: &From) -> bool {
+    from.node.as_deref().is_some_and(|n| n != node.name) && from.session_id.is_some()
 }
 
 /// [`check`], for a sender (and the name the plane gave it) messaging the session that goes by `to`, with the plane
@@ -123,14 +133,14 @@ async fn decide_with<F, Fut>(
     (sent_by, wire_name): (&From, Option<&str>),
     carried: Option<&Carried>,
     to: &[String],
+    unvouched: bool,
     root: F,
 ) -> Result<(), RpcError>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<State, String>>,
 {
-    let from_session = sent_by.node.as_deref().is_some_and(|n| n != node.name) && sent_by.session_id.is_some();
-    if carried.is_none() && !from_session {
+    if carried.is_none() && !from_session(node, sent_by) && !unvouched {
         return Ok(());
     }
     let _one = LOCK.lock().await;
@@ -180,7 +190,12 @@ where
         }
     }
     for (_, rules, needs_allow) in &deciding {
-        if let Err(rule) = rules::decide(rules, &from, to, Facts { reply, needs_allow: *needs_allow }, now) {
+        let decided = if unvouched {
+            rules::decide_unvouched(rules, to, *needs_allow, now)
+        } else {
+            rules::decide(rules, &from, to, Facts { reply, needs_allow: *needs_allow }, now)
+        };
+        if let Err(rule) = decided {
             tracing::info!(%rule, from = %shown, session = ?to.last(), "refused by a rule for single sessions");
             return Err(not_yours(&shown, &node.name, Some(&rule)));
         }
@@ -232,7 +247,7 @@ mod tests {
     }
 
     async fn run(node: &Node, from: &From, c: Option<Carried>, to: &[String], st: &State) -> Result<(), RpcError> {
-        decide_with(node, (from, Some("1")), c.as_ref(), to, || async { Ok(st.clone()) }).await
+        decide_with(node, (from, Some("1")), c.as_ref(), to, false, || async { Ok(st.clone()) }).await
     }
 
     #[tokio::test]
@@ -290,5 +305,39 @@ mod tests {
         let deny_now = signed(deny, now + 1);
         run(&node, &worker, carry(&deny_now, false), &review, &st).await.unwrap();
         run(&node, &own, None, &secret, &st).await.unwrap();
+    }
+
+    /// sc-10787: on a node that doesn't trust its plane, a message with no other node's session behind it is checked
+    /// against the rules it holds as from anyone; elsewhere such a notice isn't checked, as before.
+    #[tokio::test]
+    async fn the_planes_own_words_meet_every_rule_on_an_untrusted_node() {
+        use fleetlayer_plane::Key;
+        use fleetlayer_plane::envelope::EdSigner;
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node::for_test(dir.path());
+        let st = root_of(&Key::from_seed(&[1; 32]));
+        let admin = EdSigner::new(Key::from_seed(&[1; 32]));
+        let deny = r#"{"deny":[{"at":"deny[0]","who":["worker@build"],"to":["secret@n"]}]}"#;
+        let signed = SignedRules::make(&st.root, "default", deny, &admin, now_ms() / 1000 - 10).unwrap();
+        let carried =
+            Some(Carried { tenants: vec![TenantRules { rules: serde_json::to_value(&signed).unwrap(), needs_allow: false }], reply: false });
+        let worker = From { label: "w".into(), name: Some("worker".into()), node: Some("build".into()), session_id: Some("1".into()) };
+        let secret = ["secret@n".to_string(), "9@n".to_string()];
+        let review = ["review@n".to_string(), "8@n".to_string()];
+        // Held from a message that came with them.
+        run(&node, &worker, carried, &review, &st).await.unwrap();
+        // The plane writing as a person, or as nobody: as from anyone where it doesn't trust its plane.
+        let plane = From { label: "Nathan".into(), name: Some("person:nathan".into()), ..Default::default() };
+        let e = decide_with(&node, (&plane, None), None, &secret, true, || async { Ok(st.clone()) }).await.unwrap_err();
+        assert_eq!(e.data.unwrap()["sessionRule"], "deny[0]");
+        decide_with(&node, (&plane, None), None, &review, true, || async { Ok(st.clone()) }).await.unwrap();
+        // Trusted: not checked, as before.
+        decide_with(&node, (&plane, None), None, &secret, false, || async { Ok(st.clone()) }).await.unwrap();
+        // A session's name the plane wrote with no sealed address behind it (sc-10854): as from anyone, so the deny for
+        // worker@build refuses it too, where read as other@build it would pass.
+        let forged = From { label: "o".into(), name: Some("other".into()), node: Some("build".into()), session_id: Some("2".into()) };
+        decide_with(&node, (&forged, None), None, &secret, false, || async { Ok(st.clone()) }).await.unwrap();
+        let e = decide_with(&node, (&forged, None), None, &secret, true, || async { Ok(st.clone()) }).await.unwrap_err();
+        assert_eq!(e.data.unwrap()["sessionRule"], "deny[0]");
     }
 }

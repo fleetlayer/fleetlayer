@@ -294,6 +294,7 @@ pub(crate) async fn here(
             if let Some(s) = &speaker {
                 crate::named_says::record(node, s, &text).await;
             }
+            let text = crate::hosted::unsigned_say(node, text);
             let harness = session.meta.harness.as_deref().unwrap_or("unknown");
             if !plugin.roles().await.session_manager.is_some_and(|r| r.keys) {
                 return Err(RpcError::refused(format!("{manager} can't type into its sessions")));
