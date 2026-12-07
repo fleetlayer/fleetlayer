@@ -177,6 +177,39 @@ static HELD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// Since when the control plane hasn't named its build, while it hasn't.
 static PLANE_MISSING_SINCE: std::sync::Mutex<Option<i64>> = std::sync::Mutex::new(None);
 
+/// Where [`PLANE_MISSING_SINCE`] is kept across restarts, so a plane can't restart the three days by making the node
+/// restart (sc-10787).
+fn missing_since_path(home: &Path) -> PathBuf {
+    home.join(".local/state/fleetlayer/plane-build-missing-since")
+}
+
+/// Since when the plane hasn't named its build: kept from before, else now (and kept from now on).
+fn plane_missing_since(home: &Path, now: i64) -> i64 {
+    let mut kept = PLANE_MISSING_SINCE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(since) = *kept {
+        return since;
+    }
+    let path = missing_since_path(home);
+    let since = std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse().ok()).filter(|s| *s <= now);
+    let since = since.unwrap_or_else(|| {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(&path, now.to_string()) {
+            tracing::warn!("keeping since when the plane hasn't named its build: {e}");
+        }
+        now
+    });
+    *kept = Some(since);
+    since
+}
+
+/// The plane named its build again.
+fn plane_named(home: &Path) {
+    *PLANE_MISSING_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let _ = std::fs::remove_file(missing_since_path(home));
+}
+
 /// How long the main channel waits on the control plane before the node says so.
 const HOLD_AFTER_SECS: i64 = 24 * 3600;
 
@@ -654,7 +687,7 @@ async fn check_main(
     // An untrusted plane that hasn't named its build for too long has no more say on when (sc-10787): the builds
     // below are then chosen as with no plane.
     if has_control && plane.is_none() {
-        let since = *PLANE_MISSING_SINCE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(now.as_second());
+        let since = plane_missing_since(home, now.as_second());
         if let Some(node) = untrusted.filter(|_| overrules(true, since, now.as_second())) {
             crate::hosted::refuse_notice(
                 node,
@@ -667,7 +700,7 @@ async fn check_main(
             return Ok(None);
         }
     } else {
-        *PLANE_MISSING_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        plane_named(home);
     }
     let list: Vec<Release> = client
         .get(format!("https://api.github.com/repos/{REPO}/releases?per_page=60"))
@@ -1266,6 +1299,17 @@ mod tests {
         let run = signer_run("main-0123456789ab");
         assert_eq!(run[1].1, "workflow_run");
         assert_eq!(run[2].1, "refs/heads/main");
+    }
+
+    #[test]
+    fn since_when_the_plane_hasnt_named_its_build_outlives_a_restart() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(plane_missing_since(home.path(), 100), 100);
+        *PLANE_MISSING_SINCE.lock().unwrap() = None; // a restart
+        assert_eq!(plane_missing_since(home.path(), 500), 100, "kept on disk");
+        plane_named(home.path());
+        assert_eq!(plane_missing_since(home.path(), 900), 900, "named, then missing again: from then");
+        plane_named(home.path());
     }
 
     #[test]

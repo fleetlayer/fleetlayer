@@ -211,9 +211,7 @@ impl Handler for Shim {
                     }
                     *started = true;
                 }
-                // Its `people` events post to the person's team as the bot.
-                let roles =
-                    Roles { event_source: Some(json!({"source": "slack"})), acts_on_events: true, ..Default::default() };
+                let roles = Roles { event_source: Some(json!({"source": "slack"})), ..Default::default() };
                 let meta = PluginMeta::new(roles);
                 answer(&InitializeResponse {
                     protocol_version: fleetlayer_protocol::ACP_PROTOCOL,

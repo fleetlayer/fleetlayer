@@ -623,7 +623,7 @@ inbox](https://fleetlayer.ai/docs/access-control/#approving-from-a-deck-or-an-in
 A node whose node.yaml says `untrusted: true` in its `control:` block (the default for a hosted plane under
 fleetlayer.cloud) refuses some things its plane asks, whatever the plane says: fleet instructions aren't written, a role
 window's opening doesn't run its hook, a move lasts only until the node restarts, catch-ups are limited per hour, and
-the machines and Slack plugins get no events from it. A refusal saying **"<node> doesn't
+only plugins that just show its events (pages, approve-mac) get them. A refusal saying **"<node> doesn't
 take <what> from its control plane, which its node.yaml marks as one it doesn't trust (control.untrusted)"**, or
 `fleetlayer status` listing what it refused in the past day, means that. It's on purpose: tell your person what it
 stopped, and never edit `untrusted:` in node.yaml, which is theirs alone. Nothing your node refuses changes your own

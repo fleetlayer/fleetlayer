@@ -190,7 +190,11 @@ impl Handler for Plugin {
                 answer(&InitializeResponse {
                     protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
                     agent_capabilities: Capabilities {
-                        meta: Some(ext::meta_with(meta_key::PLUGIN, &PluginMeta::new(Roles::default()))),
+                        meta: Some(ext::meta_with(meta_key::PLUGIN, &PluginMeta::new(Roles {
+                            // Its events only show or close an approval window; the person's signature decides.
+                            events_informational: true,
+                            ..Roles::default()
+                        }))),
                         ..Default::default()
                     },
                     agent_info: Some(Implementation {

@@ -548,11 +548,14 @@ const EVENT_DELIVER_TIMEOUT: Duration = Duration::from_secs(5);
 pub async fn deliver_event(node: &Node, plugin: &str, d: &ext::EventDelivery) -> Result<(), RpcError> {
     let p = node.plugin(plugin).ok_or_else(|| RpcError::not_here(format!("plugin {plugin} isn't configured")))?;
     // Events come only from the control plane, unsigned: one the node doesn't trust could forge them (sc-10787).
-    if p.roles().await.acts_on_events && crate::hosted::untrusted(node) {
+    // Only to a plugin that says they merely inform it (`events_informational`): any other may act on them.
+    if !p.roles().await.events_informational && crate::hosted::untrusted(node) {
         return Err(crate::hosted::refuse(
             node,
-            "events for a plugin that spends money or acts for the person",
-            &format!("{plugin} acts on the events it's handed, and events from the control plane aren't signed yet"),
+            "events for a plugin that may act on them",
+            &format!(
+                "{plugin} doesn't say its events only inform it, and events from the control plane aren't signed yet"
+            ),
         ));
     }
     if !p.config.granted("event.subscribe") {
@@ -1044,7 +1047,7 @@ async fn fleet_hosts(node: &Node) -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    /// A node whose plane it doesn't trust hands no plane event to a plugin that acts on them; others still get theirs.
+    /// A node whose plane it doesn't trust hands plane events only to plugins they merely inform.
     #[tokio::test]
     async fn an_untrusted_planes_events_never_reach_a_plugin_that_acts() {
         crate::test_watchdog::watch();
@@ -1064,12 +1067,12 @@ mod tests {
             std::mem::forget(plugin_side);
             to_plugin
         };
-        let acts = Roles { acts_on_events: true, ..Roles::default() };
+        let informed = Roles { events_informational: true, ..Roles::default() };
         let mut node = crate::Node::for_test_with(
             d.path(),
             vec![
-                super::PluginHandle::running_for_test("machines", acts, peer()),
-                super::PluginHandle::running_for_test("pages", Roles::default(), peer()),
+                super::PluginHandle::running_for_test("machines", Roles::default(), peer()),
+                super::PluginHandle::running_for_test("pages", informed, peer()),
             ],
         );
         std::sync::Arc::get_mut(&mut node).unwrap().control = Some(crate::config::ControlConfig {
@@ -1086,7 +1089,7 @@ mod tests {
         }))
         .unwrap();
         let e = super::deliver_event(&node, "machines", &delivery).await.unwrap_err();
-        assert!(e.message.contains("machines acts on the events it's handed"), "{}", e.message);
+        assert!(e.message.contains("machines doesn't say its events only inform it"), "{}", e.message);
         let e = super::deliver_event(&node, "pages", &delivery).await.unwrap_err();
         assert!(e.message.contains("event.subscribe isn't granted"), "past the check, to the grant: {}", e.message);
     }

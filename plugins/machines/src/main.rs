@@ -352,8 +352,7 @@ impl Handler for Shared {
                     let _ = self.0.authority.set(authority.clone());
                     start(authority, listener, peer.clone());
                 }
-                // Its events wake and pause rented boxes: money.
-                let meta = PluginMeta::new(Roles { acts_on_events: true, ..Roles::default() });
+                let meta = PluginMeta::new(Roles::default());
                 answer(&InitializeResponse {
                     protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
                     agent_capabilities: Capabilities {
