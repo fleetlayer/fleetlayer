@@ -35,6 +35,9 @@ mod circleci;
 const MAX_BODY: usize = 256 * 1024;
 /// Events from one endpoint in a minute before the rest are dropped (a sender in a loop).
 const PER_MINUTE: usize = 120;
+/// The same for an endpoint whose deliveries are signed, which only its sender can make: one GitHub organisation's
+/// webhook sent 314 in a minute on 7 Dec 2026 (sc-10651), and the 120 dropped a CI run's `requested`.
+const SIGNED_PER_MINUTE: usize = 2000;
 /// Parsers running at once on one node, and the deliveries one endpoint keeps waiting; past that the
 /// generic reader stands in, so a burst can't start dozens of processes on a small node. Each endpoint's deliveries are
 /// parsed one at a time, in the order they came: an alert and its recovery mustn't swap.
@@ -101,12 +104,12 @@ impl Limits {
 }
 
 impl Limits {
-    async fn allow(&self, id: &str) -> bool {
+    async fn allow(&self, id: &str, per_minute: usize) -> bool {
         let mut recent = self.recent.lock().await;
         let hits = recent.entry(id.to_string()).or_default();
         let now = Instant::now();
         hits.retain(|t| now.duration_since(*t).as_secs() < 60);
-        if hits.len() >= PER_MINUTE {
+        if hits.len() >= per_minute {
             return false;
         }
         hits.push(now);
@@ -150,8 +153,14 @@ async fn receive(
         );
         return StatusCode::UNAUTHORIZED;
     }
-    if !app.hook_limits.allow(&id).await {
-        tracing::warn!(endpoint = %endpoint.label, "more than {PER_MINUTE} events in a minute; dropping");
+    // A signed delivery comes from its sender. A CI run's own event from one is never dropped: a commit's
+    // subscriptions count its runs from them, and a lost `requested` ends one early (sc-10651).
+    let signed = endpoint.signing_secret.is_some();
+    let run_event = header(&headers, "x-github-event") == Some("workflow_run")
+        || header(&headers, "circleci-event-type") == Some("workflow-completed");
+    let limit = if signed { SIGNED_PER_MINUTE } else { PER_MINUTE };
+    if !(signed && run_event) && !app.hook_limits.allow(&id, limit).await {
+        tracing::warn!(endpoint = %endpoint.label, "more than {limit} events in a minute; dropping");
         return StatusCode::OK;
     }
     let _ = db::endpoint_hit(&app.db, &id).await;
@@ -2844,3 +2853,7 @@ mod commit_summary_tests;
 #[cfg(test)]
 #[path = "hooks_circleci_tests.rs"]
 mod circleci_tests;
+
+#[cfg(test)]
+#[path = "hooks_limit_tests.rs"]
+mod limit_tests;

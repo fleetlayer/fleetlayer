@@ -216,6 +216,11 @@ GitHub (`X-Hub-Signature-256`), Sentry (`Sentry-Hook-Signature`, the integration
 Alertmanager, Gatus and most monitors don't sign, so their endpoints rely on the secret in the URL. The secret is read
 from a file, never a command line, and never shown again ([Credentials](credentials.md)).
 
+**A sender in a loop.** An endpoint takes 120 deliveries a minute and drops the rest; one with a signing secret takes
+2,000 (one organisation's GitHub webhook sends a few hundred in a busy minute), and never drops a CI run's own event
+(GitHub's `workflow_run`, CircleCI's `workflow-completed`) from its sender, since a commit's subscriptions count the
+commit's runs from them. Give a GitHub organisation's endpoint its secret.
+
 ## People: mentions and shares
 
 The control plane tells people of what concerns them on the `people` channel, for notifiers to deliver:

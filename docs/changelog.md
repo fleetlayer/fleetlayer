@@ -50,6 +50,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A commit's summary no longer ends while another of its runs is queued** (sc-10651). An endpoint dropped deliveries
+  past 120 a minute, and one GitHub organisation's webhook sent 314 in a busy minute, so a CI run's `requested` was
+  lost and the summary said "passed: Audit" with CI still queued. An endpoint with a signing secret now takes 2,000 a
+  minute, and never drops a CI run's own event from its sender.
 - **`fleetlayer subscribe ci --commit` follows a CircleCI pipeline past its setup workflow** (sc-10612). With dynamic
   config, the subscription settled on the setup workflow's result and sent its summary 15 minutes later, before the
   workflows it continued into had finished, so sessions went back to polling CircleCI. A setup workflow that succeeds
