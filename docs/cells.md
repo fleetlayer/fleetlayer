@@ -89,6 +89,34 @@ anything changed the Cell meanwhile) before it changes anything in the cell, and
 `Recreate` strategy, so two pods never write to the same path. A failover deletes the old pod at once, without waiting
 for its node: if that node comes back, its pod writes only to the old generation's path, which nothing reads any more.
 
+### Failover from a lost node
+
+The manager watches the cluster's nodes every `health.interval_secs`. A node that has been NotReady, or gone from the
+cluster, for `failover.after_secs` (120 by default; Kubernetes marks a node NotReady about 40 seconds after it stops
+answering) is lost, and the manager fails over every cell whose pod ran there, as `fleetlayer-cells failover` would:
+each is restored from its replica on a new volume on a node that's still up. Two guards keep a network partition,
+which makes healthy nodes look lost, from moving everything:
+
+- **More than `failover.max_lost_nodes` (1) nodes lost at once:** nothing is failed over by itself. The manager can't
+  tell a partition from an outage, so a person decides, with `fleetlayer-cells failover`.
+- **At most `failover.max_cells_per_hour` (50)** cells are failed over by the watcher in any hour, and each cell at
+  most once an hour: a cell still on the lost node within the hour after its failover (one that failed) waits for a
+  person. The watcher writes each failover on the Cell (`fleetlayer.dev/auto-failover-at`), so both limits hold across
+  a restart of the manager.
+
+Only nodes with running cells on them count: a suspended cell isn't failed over (it runs nowhere), and an empty node
+that has been down for weeks is yours to remove, not a lost node. A suspended cell failed over by hand only moves: its
+new volume is restored from the replica when it's resumed, and nothing runs before then.
+
+A failover loses the writes the replica hadn't received yet, and a pod still running on a node that's only cut off
+from the cluster (not stopped) keeps answering anyone who can still reach it, writing into a generation nothing reads.
+So route clients to cells only through endpoints the cluster manages (an ingress whose backends follow the Service's
+ready endpoints, a load balancer that health-checks the node), never to a node directly.
+
+Every lost node, and every time a guard holds, fails the watcher's heartbeat (`heartbeat.nodes_url`), whose message
+names the nodes and how many cells are still on them; a watcher that stops failing over shows as a missing heartbeat,
+and fails the manager's `/healthz`. `failover.automatic: false` keeps only the alerts.
+
 The volume of an earlier placement is kept for `storage.keep_old_volumes_hours` (24 by default) after the cell is
 healthy on its new one, in case the replica missed the last writes.
 
@@ -157,10 +185,15 @@ health:
   interval_secs: 30
   soak_secs: 120                 # healthy this long before an upgrade counts
   timeout_secs: 300              # or it's rolled back
+failover:                        # optional: from a lost node, by itself (below)
+  after_secs: 120
+  max_lost_nodes: 1
+  max_cells_per_hour: 50
 heartbeat:                       # optional, Gatus external-endpoint style
   cell_url: https://status.example.com/api/v1/endpoints/cells_{cell}/external?success={success}&error={error}
   manager_url: https://status.example.com/api/v1/endpoints/cells_manager/external?success={success}&error={error}
   provisioner_url: https://status.example.com/api/v1/endpoints/cells_provisioner/external?success={success}&error={error}
+  nodes_url: https://status.example.com/api/v1/endpoints/cells_nodes/external?success={success}&error={error}
   token_file: /secrets/heartbeat/token
 ```
 
@@ -237,7 +270,7 @@ Secret each time it's asked. The SDK runs that command through `sh -c`, and the 
 | Command | What it does |
 | --- | --- |
 | `move <cell> --to <node>` | Stops the cell and starts it on the node, restored from its replica. |
-| `failover <cell> [--to <node>]` | The same, without waiting for the old pod to stop: for a lost node. |
+| `failover <cell> [--to <node>]` | The same, without waiting for the old pod to stop: for a lost node (the manager does this by itself, [above](#failover-from-a-lost-node), unless a guard holds). |
 | `rollback <cell> --yes` | Back to the release before the last upgrade, with the database as it was just before it. It says how old that is first: writes since are lost. |
 | `suspend <cell>`, `resume <cell>` | Stops the pod and starts it again, keeping the volume and replica. |
 | `delete <cell> --yes` | Deletes the namespace, volume and Secrets, then the Cell. The replica stays in the bucket, under the cell's prefix. |
