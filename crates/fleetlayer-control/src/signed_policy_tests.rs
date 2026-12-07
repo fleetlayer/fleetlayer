@@ -1,0 +1,146 @@
+use axum::http::StatusCode;
+use fleetlayer_plane::envelope::EdSigner;
+use fleetlayer_plane::policy::{Draft, SignedPolicy};
+
+use super::{accept, newest, required, signer_of};
+use crate::authz::{effective, remove, store};
+use crate::browser_keys::tests::{ed, now, planted};
+
+const A: &str = "version: 2\ndefault: allow\n";
+const B: &str = "version: 2\ndefault: deny\n";
+
+fn sign(root: &str, signer: &EdSigner, version: u64, prev: Option<&str>, text: &str, at: i64) -> SignedPolicy {
+    let d = Draft { root, tenant: "default", version, prev, at, root_version: 1, policy: text };
+    SignedPolicy::make(&d, signer).unwrap()
+}
+
+#[tokio::test]
+async fn a_signed_policy_is_taken_only_from_an_admin_as_the_next_version_and_then_decides() {
+    let (app, root) = planted().await;
+    let db = &app.db;
+    let admin = EdSigner::new(ed(1).0);
+    store(db, "default", A).await.expect("not signed yet: an unsigned policy is fine");
+    assert!(!required(db, "default").await.unwrap());
+
+    let stranger = sign(&root, &EdSigner::new(ed(2).0), 1, None, B, now());
+    assert_eq!(accept(db, &stranger, now()).await.unwrap_err().0, StatusCode::FORBIDDEN);
+    let elsewhere = sign("fr_other", &admin, 1, None, B, now());
+    assert_eq!(accept(db, &elsewhere, now()).await.unwrap_err().0, StatusCode::BAD_REQUEST, "another root");
+    let nobody = SignedPolicy::make(
+        &Draft { root: &root, tenant: "nobody", version: 1, prev: None, at: now(), root_version: 1, policy: B },
+        &admin,
+    )
+    .unwrap();
+    assert_eq!(accept(db, &nobody, now()).await.unwrap_err().0, StatusCode::BAD_REQUEST, "no such tenant");
+    let broken = sign(&root, &admin, 1, None, "version: 2\ndefault: sideways\n", now());
+    assert_eq!(accept(db, &broken, now()).await.unwrap_err().0, StatusCode::BAD_REQUEST, "doesn't compile");
+    let h = "a".repeat(64);
+    let not_first = sign(&root, &admin, 2, Some(&h), B, now());
+    let (code, why) = accept(db, &not_first, now()).await.unwrap_err();
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert!(why.contains("sign version 1"), "{why}");
+
+    let v1 = sign(&root, &admin, 1, None, B, now() - 20);
+    accept(db, &v1, now()).await.unwrap();
+    assert_eq!(effective(db, "default").await.unwrap(), (B.to_string(), false), "the signed policy decides");
+    assert!(required(db, "default").await.unwrap());
+    assert_eq!(app.authz.policy(db, "default").await.unwrap().file.default, "deny");
+
+    // One way: unsigned changes are refused from now on.
+    let e = store(db, "default", A).await.unwrap_err().to_string();
+    assert!(e.contains("sign-policy"), "{e}");
+    assert!(remove(db, "default").await.unwrap_err().to_string().contains("sign-policy"));
+    assert_eq!(effective(db, "default").await.unwrap().0, B);
+
+    // Again, older, forked: refused, naming the newest.
+    let (code, why) = accept(db, &v1, now()).await.unwrap_err();
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert!(why.contains("the newest is version 1"), "{why}");
+    let fork = sign(&root, &admin, 1, None, A, now() - 20);
+    assert_eq!(accept(db, &fork, now()).await.unwrap_err().0, StatusCode::CONFLICT);
+    let wrong_prev = sign(&root, &admin, 2, Some(&h), A, now() - 10);
+    assert!(accept(db, &wrong_prev, now()).await.unwrap_err().1.contains("forked"));
+
+    let v2 = sign(&root, &admin, 2, Some(&v1.hash()), A, now() - 10);
+    accept(db, &v2, now()).await.unwrap();
+    assert_eq!(effective(db, "default").await.unwrap().0, A);
+    assert_eq!(newest(db, "default").await.unwrap(), Some(v2.clone()));
+    drop(v1);
+
+    let s = signer_of(db, "default").await.unwrap();
+    assert_eq!(s["version"], 2);
+    assert_eq!(s["hash"], v2.hash());
+    assert_eq!(s["by"]["kid"], admin_kid(&admin));
+    assert!(signer_of(db, "other").await.unwrap().is_null());
+}
+
+fn admin_kid(s: &EdSigner) -> String {
+    use fleetlayer_plane::envelope::Signer;
+    s.admin().kid.clone()
+}
+
+#[tokio::test]
+async fn an_unsigned_row_written_after_signing_doesnt_decide() {
+    let (app, root) = planted().await;
+    let db = &app.db;
+    let admin = EdSigner::new(ed(1).0);
+    accept(db, &sign(&root, &admin, 1, None, B, now()), now()).await.unwrap();
+    // Written straight into the table, as an older control plane or a hand edit would.
+    sqlx::query("UPDATE policy_files SET text = ? WHERE tenant = 'default'").bind(A).execute(db).await.unwrap();
+    assert_eq!(effective(db, "default").await.unwrap().0, B);
+}
+
+#[tokio::test]
+async fn the_post_route_takes_a_signed_policy_and_audits_it() {
+    use axum::extract::State;
+
+    let (app, root) = planted().await;
+    let admin = EdSigner::new(ed(1).0);
+    let v1 = sign(&root, &admin, 1, None, B, now());
+    let body = axum::body::Bytes::from(serde_json::to_vec(&v1).unwrap());
+    let out = super::post(State(app.clone()), body).await.unwrap().0;
+    assert_eq!(out["version"], 1);
+    assert_eq!(out["hash"], v1.hash());
+    let audited: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE verb = 'acl.policy'")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(audited, 1);
+    let junk = axum::body::Bytes::from_static(b"{\"version\": 1}");
+    assert_eq!(super::post(State(app.clone()), junk).await.unwrap_err().0, StatusCode::BAD_REQUEST);
+    let huge = axum::body::Bytes::from(vec![b' '; fleetlayer_plane::policy::MAX_POLICY + 9000]);
+    assert_eq!(super::post(State(app), huge).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn a_signed_version_kept_in_git_applies_from_its_file() {
+    use crate::policy_files::{Source, apply_all};
+
+    let (app, root) = planted().await;
+    let db = &app.db;
+    let admin = EdSigner::new(ed(1).0);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("policy.json");
+    let sources = vec![Source { tenant: None, path: file.clone() }];
+    let v1 = sign(&root, &admin, 1, None, B, now() - 20);
+    std::fs::write(&file, serde_json::to_string_pretty(&v1).unwrap()).unwrap();
+    apply_all(&app, &sources).await;
+    assert!(app.authz.file_errors.lock().unwrap().is_empty());
+    assert_eq!(effective(db, "default").await.unwrap().0, B);
+    apply_all(&app, &sources).await;
+    assert!(app.authz.file_errors.lock().unwrap().is_empty(), "the same version again is nothing to do");
+
+    let v2 = sign(&root, &admin, 2, Some(&v1.hash()), A, now() - 10);
+    std::fs::write(&file, serde_json::to_string(&v2).unwrap()).unwrap();
+    apply_all(&app, &sources).await;
+    assert_eq!(effective(db, "default").await.unwrap().0, A);
+
+    // Put back the older version, or an unsigned file: refused, and the newest keeps deciding.
+    for bad in [serde_json::to_string(&v1).unwrap(), B.to_string()] {
+        std::fs::write(&file, bad).unwrap();
+        apply_all(&app, &sources).await;
+        let errors = app.authz.file_errors.lock().unwrap().clone();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(effective(db, "default").await.unwrap().0, A);
+    }
+}

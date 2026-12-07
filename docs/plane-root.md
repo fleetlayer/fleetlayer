@@ -129,6 +129,21 @@ for when that policy is applied. Sign again after changing those rules, before `
 going back to rules signed before: nodes keep the newest they've seen and refuse older ones. Nodes check the signature
 against the root their Unix user pinned, so pin it on every node (`fleetlayer plane root show --root fr_…`).
 
+## Sign the access policy
+
+Signing the whole policy, version by version, means the plane can't change it ([signed
+policy](access-control.md#signed-policy)):
+
+```sh
+fleetlayer plane root sign-policy --url https://fleet.example.com --policy policy.yaml   # --tenant <id> on a plane with several
+```
+
+It signs the file as the tenant's next version on top of the version this device signed last there. When another admin
+signed since, or this device never has, it stops and names the plane's newest version: check it with whoever signed it
+and run the command again with `--on <hash>`. From the first signed version on, `fleetlayer-control acl apply` is refused for
+that tenant. For a plane that reads its policy from a file kept in git, add `--out policy.json` and commit that file
+in place of the YAML. With names sealed, sign its rules for single sessions with `sign-rules` first, as before.
+
 ## Recover
 
 Every admin device lost, or one of them stolen:

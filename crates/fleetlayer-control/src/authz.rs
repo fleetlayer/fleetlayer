@@ -160,8 +160,17 @@ pub struct Authz {
 }
 
 pub async fn stored(db: &Db, tenant: &str) -> anyhow::Result<Option<String>> {
+    // A signed tenant's policy is its newest signed version, whatever else was written (`crate::signed_policy`).
+    if let Some(p) = crate::signed_policy::newest(db, tenant).await? {
+        return Ok(Some(p.policy));
+    }
     let row = sqlx::query("SELECT text FROM policy_files WHERE tenant = ?").bind(tenant).fetch_optional(db).await?;
-    Ok(row.map(|r| r.get(0)))
+    let text: Option<String> = row.map(|r| r.get(0));
+    if text.is_some() && crate::signed_policy::required_everywhere() {
+        tracing::error!(tenant, "an unsigned access policy is stored, and this plane decides only with signed ones");
+        return Ok(None);
+    }
+    Ok(text)
 }
 
 /// Refused while session names are sealed (`sealed_names`, sc-9581) if `text` names agents' sessions one by one: the
@@ -250,8 +259,20 @@ async fn recorded_sealing(db: &Db) -> anyhow::Result<bool> {
     Ok(v == Some(1))
 }
 
+/// Store `text` as `tenant`'s policy, unsigned: refused once the tenant's policy is signed (`crate::signed_policy`).
 pub async fn store(db: &Db, tenant: &str, text: &str) -> anyhow::Result<()> {
+    if crate::signed_policy::required(db, tenant).await? {
+        anyhow::bail!("{}", crate::signed_policy::how_to_sign(tenant));
+    }
     sealing_allows(db, tenant, text).await?;
+    let mut tx = db.begin().await?;
+    write_policy(&mut tx, tenant, text).await?;
+    tx.commit().await?;
+    crate::session_rules::now_in_force(db, tenant, &Compiled::parse(text)?).await
+}
+
+/// Write `text` as `tenant`'s policy, checked already.
+pub async fn write_policy(tx: &mut sqlx::SqliteConnection, tenant: &str, text: &str) -> anyhow::Result<()> {
     sqlx::query(
         "INSERT INTO policy_files (tenant, text, applied_at) VALUES (?, ?, ?)
          ON CONFLICT (tenant) DO UPDATE SET text = excluded.text, applied_at = excluded.applied_at",
@@ -259,12 +280,16 @@ pub async fn store(db: &Db, tenant: &str, text: &str) -> anyhow::Result<()> {
     .bind(tenant)
     .bind(text)
     .bind(now_ms())
-    .execute(db)
+    .execute(&mut *tx)
     .await?;
-    crate::session_rules::now_in_force(db, tenant, &Compiled::parse(text)?).await
+    Ok(())
 }
 
+/// Remove `tenant`'s unsigned policy, so the built-in default decides: refused once its policy is signed.
 pub async fn remove(db: &Db, tenant: &str) -> anyhow::Result<bool> {
+    if crate::signed_policy::required(db, tenant).await? {
+        anyhow::bail!("{}", crate::signed_policy::how_to_sign(tenant));
+    }
     let r = sqlx::query("DELETE FROM policy_files WHERE tenant = ?").bind(tenant).execute(db).await?;
     Ok(r.rows_affected() > 0)
 }

@@ -49,7 +49,8 @@ pub fn files(sources: &[Source]) -> Vec<(Option<String>, PathBuf)> {
                 .unwrap_or_default();
             found.sort();
             for p in found {
-                let yaml = p.extension().is_some_and(|e| e == "yaml" || e == "yml");
+                // A signed version is JSON (`sign-policy --out`).
+                let yaml = p.extension().is_some_and(|e| e == "yaml" || e == "yml" || e == "json");
                 // A ConfigMap's folder also holds its own `..data` links: only regular-looking names count.
                 let name = p.file_stem().and_then(|n| n.to_str()).filter(|n| !n.starts_with('.'));
                 if let (true, Some(n)) = (yaml, name) {
@@ -83,8 +84,15 @@ pub async fn apply_text(db: &Db, tenant: &str, text: &str, check: bool) -> anyho
 
 /// Apply one file: Ok(true) when the stored policy changed, with its rules that would give a sensitive tool to someone
 /// else's agents: a rule with `confirm_sensitive: true` gives it, any other leaves those requests out (sc-9039).
+///
+/// A file holding a signed version (`fleetlayer plane root sign-policy --out`, JSON) is taken as `POST /v1/policy` takes
+/// one ([`crate::signed_policy::accept`]): unchanged while it's the newest version, refused when it's older or doesn't
+/// follow, so a policy kept in git can be signed too.
 async fn apply_file(db: &Db, tenant: Option<&str>, path: &Path) -> anyhow::Result<(bool, Vec<String>)> {
     let text = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("reading it: {e}"))?;
+    if text.trim_start().starts_with('{') {
+        return apply_signed(db, tenant, path, &text).await;
+    }
     let v: serde_json::Value = yaml_serde::from_str(&text).map_err(|e| anyhow::anyhow!("not YAML: {e}"))?;
     anyhow::ensure!(v["version"].as_i64() == Some(2), "not a version 2 policy: it needs version: 2");
     let t = crate::people::tenant_or_first(db, tenant).await?;
@@ -96,6 +104,24 @@ async fn apply_file(db: &Db, tenant: Option<&str>, path: &Path) -> anyhow::Resul
         }
     };
     let grants = crate::sensitive::grants_in_text(db, &t.id, &text).await?;
+    Ok((changed, grants.iter().map(|g| g.to_string()).collect()))
+}
+
+async fn apply_signed(db: &Db, tenant: Option<&str>, path: &Path, text: &str) -> anyhow::Result<(bool, Vec<String>)> {
+    let p: fleetlayer_plane::policy::SignedPolicy =
+        serde_json::from_str(text).map_err(|e| anyhow::anyhow!("not a signed policy: {e}"))?;
+    let t = crate::people::tenant_or_first(db, tenant).await?;
+    anyhow::ensure!(p.tenant == t.id, "it's signed for tenant {}, and this file is tenant {}'s", p.tenant, t.id);
+    let changed = if crate::signed_policy::newest(db, &t.id).await?.is_some_and(|n| n.hash() == p.hash()) {
+        false
+    } else {
+        crate::signed_policy::accept(db, &p, jiff::Timestamp::now().as_second())
+            .await
+            .map_err(|(_, why)| anyhow::anyhow!("{why}"))?;
+        tracing::info!(file = %path.display(), tenant = %t.slug, version = p.version, "signed access policy applied from its file");
+        true
+    };
+    let grants = crate::sensitive::grants_in_text(db, &t.id, &p.policy).await?;
     Ok((changed, grants.iter().map(|g| g.to_string()).collect()))
 }
 

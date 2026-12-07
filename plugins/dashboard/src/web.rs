@@ -1945,7 +1945,10 @@ fn demo_people() -> Value {
 }
 
 fn demo_policy() -> Value {
-    serde_json::json!({"text": "version: 2\ndefault: deny\n", "builtin": false, "policy": {"default": "deny",
+    let signed_at = crate::views::now_ms() / 1000 - 3 * 86_400;
+    serde_json::json!({"text": "version: 2\ndefault: deny\n", "builtin": false,
+        "signed": {"version": 4, "hash": "5f0c", "at": signed_at, "by": {"kid": "k7m2q9xw4hdn3rtp", "alg": "ES256"}},
+        "policy": {"default": "deny",
         "deny": [{"who": "*@reviewer", "can": ["message"], "to": ["*@workers"], "why": "it reads strangers' text"}],
         "allow": [{"who": ["*@workers"], "can": ["message", "use_tool"], "to": ["*@workers", "tool:browser@laptop"]},
                   {"who": ["team:platform"], "can": ["admin"], "to": ["service:dashboard"]}],

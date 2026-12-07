@@ -1229,6 +1229,8 @@ The bounds that aren't measured are the code's own (the intervals above), each c
 | `acl apply <file> [--check]` | Make the stored policy match the file; `--check` prints the difference without applying. A rule that gives a [sensitive tool](#sensitive-tools) to someone else's agents needs `confirm_sensitive: true` in the file |
 | `acl show` | The policy that decides: the applied one, or the built-in default |
 | `acl unapply` | Remove the applied policy, so the built-in default decides again |
+
+On a tenant whose policy is [signed](#signed-policy), `acl apply` and `acl unapply` are refused: an admin signs the next version with `fleetlayer plane root sign-policy` instead.
 | `acl explain --from <who> --can <verb> --to <what>` | The decision in a tenant (`--tenant`), and the rules that made it |
 | `acl test <tests.yaml> --policy <file> [--offline]` | Check expected decisions (`{from, can, to, expect: allow\|deny}`, with `role` and `teams` for a person, and `owner` (`person:<handle>`, `team:<name>` or `tenant`) for the nodes a case names) against a policy file; exits non-zero on a mismatch. Decided in the control plane's tenant (`--tenant`, with its people, teams and nodes' owners) when its database is there (`--db`, or the default one; a `--db` that doesn't exist yet decides offline), with each case's `owner` (of its `from`'s node), `role` and `teams` laid over it. Otherwise, or with `--offline` (CI in a clean checkout), in a tenant made up from each case that gives an `owner`, `role`, `teams` or `startedBy` (every node it names is that `owner`'s), so what an agent reaches is modelled; a case about an agent that gives none of them is decided outside any tenant, as before, so to test reach offline give each case its `owner` |
 | `acl suggest [--days 7]` | The smallest `only` rules that allow what each agent actually did, from the message log |
@@ -1244,6 +1246,41 @@ it's fixed. A rule that would give a [sensitive tool](#sensitive-tools) to someo
 the log and under `warnings` on `/healthz`; it grants that only with `confirm_sensitive: true`. Keep the file in git, where the agents it limits can't change it, and check each change in CI with
 `acl apply <file> --check` and `acl test`. Several tenants, and the move from an init container, are in
 [the deploy notes](https://github.com/fleetlayer/fleetlayer/blob/main/deploy/README.md#the-access-policy).
+
+## Signed policy
+
+A tenant's policy can be signed by an admin of the [plane root](plane-root.md) on their own device, version by
+version, so the control plane stores and serves it but can't write, change or roll it back:
+
+```sh
+fleetlayer plane root sign-policy --url https://fleet.example.com --policy policy.yaml   # --tenant <id> on a plane with several
+```
+
+- **Each version names the one before it** by hash (`fleetlayer policy v1`, the same signed-line format as the plane
+  root). The plane takes a version only if it's the next one after the newest it has, signed by one of the root's
+  admins now, and refuses anything else, naming the newest version. Every version is kept.
+- **It's one way.** From a tenant's first signed version on, its newest signed version is the policy that decides,
+  and `acl apply`, `acl unapply` and policy files are refused for it: changes go through `sign-policy`. With
+  `signed_policy: true` in `control.yaml` (hosted planes) every tenant is like that from the start, deciding with the
+  built-in default until an admin signs version 1.
+- **The device builds on a version it checked.** `sign-policy` signs on top of the version this device signed last
+  for that tenant, kept beside its root pins. If another admin has signed since, or this device never has, it asks
+  for `--on <hash>`, naming the plane's newest version (from `GET /v1/policy/head?tenant=<id>`, which shows the
+  number and hash, never the policy) once you've checked it with whoever signed it. A plane that shows fewer
+  versions than this device signed, or another one at the same number, is refused outright: its history was rolled
+  back or forked.
+- `GET /v1/policy` and the dashboard's Access rules page show the version in force, who signed it (their device's key ID) and when.
+- **A policy kept in git can be signed too.** `sign-policy --out policy.json` writes the signed version to a file
+  instead of sending it. Put that file where the plane reads its policy file (`--policy-file`, a folder's
+  `<tenant>.json`), and the plane checks and takes it as it would from `sign-policy` itself, within 10 seconds. An
+  older version, one that doesn't follow, or a plain YAML file for a signed tenant is refused, and the newest signed
+  version keeps deciding. A plane that reads YAML and has never had a signed version works as it always has.
+- After an admin is removed from the root, the policy they signed keeps deciding, but the next version must come from
+  a current admin.
+
+Nodes don't check signed policies yet: they get them, keep the newest per tenant and take rules for single sessions
+from them next. Until then a plane run by someone else could still decide against the policy it holds, and a plane
+can always hold back a newer version; the transparency log's witnessed checkpoints catch that.
 
 ## Rules for single sessions when names are sealed
 
