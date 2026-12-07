@@ -24,6 +24,7 @@ mod mcp_bridge;
 mod mcp_tools;
 mod op_link;
 mod pages;
+mod plane_chain;
 mod plane_init;
 mod plane_policy;
 mod plane_root;
@@ -385,6 +386,12 @@ enum PlaneCommand {
     Root {
         #[command(subcommand)]
         command: plane_root::RootCommand,
+    },
+    /// Device chains (docs/device-chains.md): start your own with this device's root admin key, show one checked
+    /// from its first link, revoke a device.
+    Chain {
+        #[command(subcommand)]
+        command: plane_chain::ChainCommand,
     },
 }
 
@@ -2317,8 +2324,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Down => return up::down(),
         Command::Contracts => return contracts(cli.json),
         Command::Plane { .. } => {
-            let Command::Plane { command: PlaneCommand::Root { command } } = cli.command else { unreachable!() };
-            return plane_root::run(command, cli.json).await;
+            let Command::Plane { command } = cli.command else { unreachable!() };
+            return match command {
+                PlaneCommand::Root { command } => plane_root::run(command, cli.json).await,
+                PlaneCommand::Chain { command } => plane_chain::run(command, cli.json).await,
+            };
         }
         Command::Services { rest } => return up::services(rest),
         Command::MoveReceive { step, args } => return relocate::receive(step, args).await,

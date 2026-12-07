@@ -16,6 +16,7 @@ mod audit;
 mod authz;
 mod browser_keys;
 mod browser_login;
+mod chains;
 mod browser_view;
 mod commit_summary;
 mod db;
@@ -1073,6 +1074,7 @@ async fn main() -> anyhow::Result<()> {
     summaries::seal(settings.sealed_summaries);
     route::seal_names(settings.sealed_names);
     signed_policy::require_everywhere(settings.signed_policy);
+    chains::configure(settings.device_chains);
     peers::configure(settings.peer_address.clone(), settings.peer_private_addresses);
     node_tokens::trust_proxies(settings.trusted_proxies.clone());
     unheard::configure(settings.trouble_fallback.clone());
@@ -2828,6 +2830,10 @@ async fn serve(
         .route("/v1/plane/init", axum::routing::post(plane::post_init))
         .route("/v1/seal-keys", get(plane_root::get_seal_keys).post(plane_root::post_seal_key))
         .route("/v1/session-rules", axum::routing::post(session_rules::post))
+        .route("/v1/chains", get(chains::get_by_owner).post(chains::post).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
+        .route("/v1/chains/challenge", axum::routing::post(chains::post_challenge).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
+        .route("/v1/chains/verify", axum::routing::post(chains::post_verify).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
+        .route("/v1/chains/{id}", get(chains::get))
         .route("/v1/peer", get(peers::upgrade))
         .route("/v1/peers/join", axum::routing::post(peers::post_join))
         .route("/v1/peer/guest", get(guests::upgrade))

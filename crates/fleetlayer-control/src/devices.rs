@@ -76,6 +76,30 @@ pub async fn add(
     sid: Option<&str>,
     by: &str,
 ) -> anyhow::Result<(String, String)> {
+    insert(db, tenant, person, label, sid, by, None).await
+}
+
+/// Add a device that signed in with a key on its person's device chain (`crate::chains`): its token works only while
+/// that key is live on the chain ([`of`] checks it at every use). Returns its ID and its token, shown once.
+pub async fn add_chained(
+    db: &Db,
+    tenant: &str,
+    person: &str,
+    label: &str,
+    (chain, kid): (&str, &str),
+) -> anyhow::Result<(String, String)> {
+    insert(db, tenant, person, label, None, &format!("chain:{chain}"), Some((chain, kid))).await
+}
+
+async fn insert(
+    db: &Db,
+    tenant: &str,
+    person: &str,
+    label: &str,
+    sid: Option<&str>,
+    by: &str,
+    chain: Option<(&str, &str)>,
+) -> anyhow::Result<(String, String)> {
     anyhow::ensure!(valid_label(label), "a device's label is one line of 1 to 60 characters");
     let id = format!("dev_{}", db::new_id());
     let token = format!("{PREFIX}{}", db::new_secret());
@@ -83,8 +107,8 @@ pub async fn add(
     // The limit in the same statement as the insert, so two at once can't both pass it. Expired devices (the sweep
     // removes them, [`run`]) don't count.
     let added = sqlx::query(
-        "INSERT INTO devices (id, tenant, person, label, token_hash, created_at, added_by, sid)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?9
+        "INSERT INTO devices (id, tenant, person, label, token_hash, created_at, added_by, sid, chain, chain_kid)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?9, ?11, ?12
          WHERE (SELECT COUNT(*) FROM devices WHERE tenant = ?2 AND person = ?3
                 AND COALESCE(last_used_at, created_at) >= ?10) < ?8",
     )
@@ -98,6 +122,8 @@ pub async fn add(
     .bind(MAX_DEVICES)
     .bind(sid)
     .bind(live_since(now))
+    .bind(chain.map(|c| c.0))
+    .bind(chain.map(|c| c.1))
     .execute(db)
     .await?
     .rows_affected();
@@ -156,11 +182,21 @@ pub static GONE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 /// Remove these devices, and the approver keys each enrolled (a lost device must stop reading and deciding requests
 /// too), in one transaction. Every removal of a device goes through here. Answers how many devices went.
 pub async fn delete(db: &Db, tenant: &str, ids: &[String]) -> anyhow::Result<u64> {
+    let mut tx = db.begin().await?;
+    let gone = delete_in(&mut tx, tenant, ids).await?;
+    tx.commit().await?;
+    if gone > 0 {
+        GONE.notify_one();
+    }
+    Ok(gone)
+}
+
+/// [`delete`], inside a transaction of the caller's, which notifies [`GONE`] after committing.
+pub async fn delete_in(tx: &mut sqlx::SqliteConnection, tenant: &str, ids: &[String]) -> anyhow::Result<u64> {
     if ids.is_empty() {
         return Ok(0);
     }
     let ids = serde_json::to_string(ids)?;
-    let mut tx = db.begin().await?;
     // A key enrolled before keys recorded their device (migration 0096) is matched as its enrolment named it: by the
     // device's label (`device <label>`), for the same person.
     sqlx::query(
@@ -181,10 +217,6 @@ pub async fn delete(db: &Db, tenant: &str, ids: &[String]) -> anyhow::Result<u64
         .execute(&mut *tx)
         .await?
         .rows_affected();
-    tx.commit().await?;
-    if gone > 0 {
-        GONE.notify_one();
-    }
     Ok(gone)
 }
 
@@ -331,7 +363,11 @@ pub async fn of(app: &App, headers: &HeaderMap) -> Result<Option<Device>, (Statu
     }
     let gone = || (StatusCode::UNAUTHORIZED, "this device isn't signed in any more: sign in again".to_string());
     let row = sqlx::query(
-        "SELECT id, tenant, person, label, last_used_at, sid, created_at FROM devices WHERE token_hash = ?",
+        // A device that signed in with a chain key works only while that key is live on its chain: revoking or
+        // rotating it ends the token in the same transaction (`crate::chains`), even before the row is deleted.
+        "SELECT d.id, d.tenant, d.person, d.label, d.last_used_at, d.sid, d.created_at FROM devices d
+         WHERE d.token_hash = ? AND (d.chain IS NULL OR EXISTS (SELECT 1 FROM chain_keys k
+           WHERE k.chain = d.chain AND k.kid = d.chain_kid AND k.login = 1))",
     )
     .bind(db::hash(token))
     .fetch_optional(&app.db)

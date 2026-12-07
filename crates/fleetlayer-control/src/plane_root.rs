@@ -111,7 +111,7 @@ fn now() -> i64 {
 }
 
 /// Every stored version, in order.
-pub async fn chain(db: &Db) -> Result<Vec<Version>, String> {
+pub async fn chain<'e, E: sqlx::SqliteExecutor<'e>>(db: E) -> Result<Vec<Version>, String> {
     let rows = sqlx::query("SELECT body FROM plane_root WHERE tenant = ? ORDER BY version")
         .bind(DEFAULT_TENANT)
         .fetch_all(db)
@@ -271,6 +271,16 @@ pub async fn accept_proved(
         }
     }
     let state = root::check(before.as_ref(), v, at).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    // A device-chain link an admin signed must be dated before the root's next version, or the chain stops checking
+    // (docs/device-chains.md): a new version is dated after every one stored.
+    let latest_admin_link: Option<i64> =
+        sqlx::query_scalar("SELECT MAX(admin_at) FROM device_chains").fetch_one(&mut *tx).await.map_err(internal)?;
+    if let Some(t) = latest_admin_link.filter(|t| v.draft.at <= *t) {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("a device-chain link an admin signed is dated {t}: date this version after it, and sign it again"),
+        ));
+    }
     let body = serde_json::to_string(v).map_err(internal)?;
     let inserted = sqlx::query(
         "INSERT INTO plane_root (tenant, version, body, accepted_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",

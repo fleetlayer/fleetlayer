@@ -5,10 +5,11 @@ a device the person already holds. The plane stores the chain and serves it, but
 holds even on a plane someone else runs for you. Chains are rooted in the [plane root](plane-root.md): an admin of the
 root vouches for a chain's first link, and from then on the person's own devices sign the rest.
 
-**What's built so far:** the format and its checks (`fleetlayer_plane::chain`), and the same checks in the phone app
-(`DeviceChain`), which passes the same vectors.
-The control plane doesn't store chains yet. Signing in with a chain key, adding a device with a typed code, and using
-chains to decide whose keys messages are sealed to come next. This page will say when each one ships.
+**What's built so far:** the format and its checks (`fleetlayer_plane::chain`), with the same checks in the phone app
+(`DeviceChain`), which passes the same vectors; a control plane that stores chains and signs devices in with their
+chain keys, turned on with `device_chains: true` in control.yaml ([below](#on-the-control-plane)); and `fleetlayer
+plane chain` for a root admin's own chain ([from the command line](#from-the-command-line)). Next come the apps' side,
+adding a device with a typed code, and using chains to decide whose keys messages are sealed to. This page will say when each one ships.
 
 ## What a chain holds
 
@@ -70,6 +71,58 @@ any language, but no control or format characters (Unicode's Cc and Cf), no line
 else that shows as a blank, and no spaces at either end. The refused characters are a fixed list of ranges
 (`chain::HIDDEN`, frozen at Unicode 15.1), not each platform's idea of Cf, so the apps and the command line agree on
 every label whatever Unicode version their own tables have.
+
+## On the control plane
+
+With `device_chains: true` in control.yaml, the control plane stores every chain and serves it. It's off by default
+while the command line's and the apps' side are built.
+
+- **`POST /v1/chains`** takes one signed link, `{"link": {…}, "newPerson": {"handle", "name"}}`. It needs no token:
+  the signatures decide. The plane takes a link only when it follows the chain it holds and passes every rule above,
+  so the most it can do is refuse a link or withhold a chain. It answers with where the chain now stands.
+  - It keeps one chain per person and one for the plane.
+  - An admin's link must name the root's latest version. The format accepts older ones, because a verifier can't
+    know which version was latest when the link was signed. The plane can.
+  - A first link for someone the plane doesn't know yet carries `newPerson`. If a root admin is putting their own
+    key on their own chain, that person becomes an admin, otherwise a member. A person removed from the plane
+    can't come back under their old ID.
+- **`GET /v1/chains?person=<ID>`**, **`?owner=plane`** or **`/v1/chains/<id>`**, with any token, answer
+  `{chain, owner, links}`. Check them yourself, as [above](#checking-a-chain).
+- **Signing in with a chain key** works like [browser keys](browser-keys.md).
+  1. `POST /v1/chains/challenge` `{chain, kid}` gives a single-use challenge for that key, good for a minute. The
+     plane stores nothing when it makes one (the challenge carries its own expiry and a MAC), so nobody can push
+     out someone else's challenges by asking for many.
+  2. The device signs `fleetlayer device login v1` lines naming the plane, the root, the chain, the key, the
+     challenge and its label.
+  3. `POST /v1/chains/verify` `{chain, kid, challenge, label, sig}` answers with a device token for the chain's person.
+
+  A phone or Mac can sign in with its login key, and a command line with its signing key. Browsers' and nodes' keys
+  never sign in. The token works only while its key is on the chain, checked every time it's used, so revoking or
+  rotating the key ends the token at once. The same link that removes the key also removes the devices it signed in
+  and the approver keys they enrolled.
+
+A root admin can start a chain for any member who has none, and so sign in as them: admins are trusted
+([Plane root](plane-root.md)), and the person sees that chain's first device as soon as they look. A new root version
+must be dated after every chain link an admin signed, so no stored chain stops checking.
+
+## From the command line
+
+A device that made the plane's root (`fleetlayer plane root init`) holds a root admin key, sealed with its passphrase.
+`fleetlayer plane chain` uses that key:
+
+- `fleetlayer plane chain start --url <plane> --handle <you>` starts your own chain, with this device as its first
+  device (a command line). If the plane already has you, give `--person <your ID>` instead of `--handle`.
+- `fleetlayer plane chain show --url <plane>` shows your chain, `--person <ID>` someone else's and `--plane` the
+  plane's own. Each lists its devices and nodes and marks the ones an admin added.
+- `fleetlayer plane chain revoke --url <plane> <key ID>` removes a device from your chain. Its sign-ins end at once,
+  and the command checks the chain shows it gone. Revoking this device's own key needs `--self`.
+
+Reading a chain needs a token, so the command signs in with this device's chain key each time and keeps the token
+only while it runs. Every chain it reads is checked from its first link against the root pinned on this device, then
+pinned itself in `device-chains.json` beside the root's pins. A plane that serves a chain rolled back, or someone
+else's chain, is refused: your own chain and person are the ones this device recorded at `start`, never what the plane
+says. The commands ask for the device's passphrase. `FLEETLAYER_DEVICE_PASSPHRASE` is for scripts and tests only, as
+for `fleetlayer plane root`: every program the shell starts can read it.
 
 ## Why this format and not COSE
 
