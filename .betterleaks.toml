@@ -11,3 +11,13 @@ useDefault = true
 description = "shared test vectors: public keys, signatures and hashes"
 targetRules = ["generic-api-key"]
 paths = ['''^crates/[^/]+/tests/fixtures/[^/]+-vectors\.json$''']
+
+# Fleetlayer's own tokens (node, join, invite, device, sign-in, dashboard: fln_, flj_, fli_, fld_, fls_, flt_ and any
+# fl?_ prefix to come). No default rule knows them, generic-api-key was the only one that would catch one, and the
+# allowlist above waives it in test vectors: this rule fails one everywhere. The same shape as the node's own redactor
+# ("Fleetlayer token" in crates/fleetlayer-secrets/src/shapes.rs): change both together.
+[[rules]]
+id = "fleetlayer-token"
+description = "A Fleetlayer token"
+regex = '''\bfl[a-z]_[A-Za-z0-9_-]{20,}'''
+keywords = ["fl"]
