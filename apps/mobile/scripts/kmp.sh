@@ -11,7 +11,10 @@ set -euo pipefail
 # and so does the debug signing key, or each build is signed by a new one and won't install over the last.
 export GRADLE_USER_HOME=$PWD/.gradle-home
 export ANDROID_USER_HOME=$PWD/.gradle-home/android
-gradle() { ./gradlew --console=plain --no-daemon "$@"; }
+# The Kotlin compiler's daemon is a second JVM, which by default takes Gradle's own heap again (-Xmx4g in
+# gradle.properties): two of those don't fit the container's memory (scripts/on-dev, --memory 8g), and the kernel
+# kills Gradle with signal 9 ("Gradle build daemon disappeared unexpectedly"). So the compiler gets 2g here.
+gradle() { ./gradlew --console=plain --no-daemon -Pkotlin.daemon.jvmargs=-Xmx2g "$@"; }
 case "${1:-test}" in
   test) shift || true; gradle :shared:jvmTest :shared:testAndroidHostTest "$@" ;;
   android) shift

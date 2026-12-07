@@ -3965,3 +3965,16 @@ docs. Rough edges still open are stories on the Fleetlayer board.
 - **Where it lives now:** `plugins/dashboard/src/live.rs`, `plugins/dashboard/web/dashboard.js` (the live view),
   docs/dashboard.md#live-updates (sc-10659). The guide: live pages for a fleet without polling, and what to check in
   the proxy in front.
+
+## A Gradle build in a memory-capped container dies with signal 9
+
+- **What it is:** a Kotlin Multiplatform build run in `docker run --memory 6g` was killed in most runs ("Gradle build
+  daemon disappeared unexpectedly", exit 137), with no compile error. Gradle's heap (`org.gradle.jvmargs=-Xmx4g`) is
+  one JVM; the Kotlin compiler's daemon is a second, and by default takes the same heap again, so the two together
+  pass the container's cap and the kernel kills one. A bigger build slot doesn't help: the cap is the container's.
+- **How it was solved:** the compiler's daemon is capped where the container runs
+  (`-Pkotlin.daemon.jvmargs=-Xmx2g`), and the container gets 8g: both heaps plus the JVMs' own memory. Three full
+  runs with `--rerun-tasks` passed where seven of nine had been killed.
+- **Where it lives now:** `apps/mobile/scripts/kmp.sh`, `scripts/on-dev` (the `kmp` command) (sc-10685). The guide:
+  sizing a JVM build's container, counting every JVM it starts.
+
