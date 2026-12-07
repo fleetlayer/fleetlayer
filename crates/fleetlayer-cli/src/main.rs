@@ -2874,6 +2874,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     None => s["channel"].as_str().unwrap_or("?").to_string(),
                 };
                 println!("{on:<40} {}", s["target"].as_str().unwrap_or("?"));
+                if s["target"].as_str().is_some_and(|t| t.starts_with("plugin:pr-check@")) {
+                    println!(
+                        "    the node's own, while its sessions follow a branch or pull request here: on each push to \
+                         the default branch it asks GitHub once which of theirs can't merge"
+                    );
+                }
                 let kinds: Vec<&str> = s["kinds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
                 if !kinds.is_empty() {
                     println!("    only {}", kinds.join(", "));

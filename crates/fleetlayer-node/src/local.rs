@@ -345,6 +345,10 @@ impl Local {
                 };
                 // Each is safe to ask twice: a read, or a subscription kept once per channel, subject and target.
                 let mut v: Value = node.link.ask_again(&node.name, m, &p).await?;
+                if m == l::method::SUBSCRIBE || m == l::method::UNSUBSCRIBE {
+                    // The node's own subscription for its pull request check follows its sessions' (`pr_check.rs`).
+                    crate::pr_check::changed(self.node.clone());
+                }
                 if m == l::method::FLEET {
                     // The directory first: it takes its envelopes out, so the summaries' quick check still works.
                     crate::sealed_directory::open_in(node, &mut v).await;

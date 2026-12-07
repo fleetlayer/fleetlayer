@@ -8,7 +8,9 @@
   request, into `github.pull_request.blocked`, which every subscriber to the branch hears.
 - **Footguns:** the queue's bot does the dropping, so a "skip bots" filter would hide it; the two deliveries arrive a
   second apart and are folded into one. A pull request that falls into a conflict with main while waiting outside the
-  queue, or sits green with auto-merge on but unqueued, gets no webhook at all: those need a GraphQL query
-  (`mergeable`, `autoMergeRequest`, `isInMergeQueue`), still to come.
-- **Where it lives now:** `crates/fleetlayer-control/src/hooks_blocked.rs`, `docs/events.md`. The guide: CI results
+  queue, or sits green with auto-merge on but unqueued, gets no webhook at all: the node asks with one GraphQL query
+  per push to the default branch (`mergeable`, `autoMergeRequest`, `isInMergeQueue`, `statusCheckRollup`), using the
+  machine's `gh`. `mergeable` is UNKNOWN right after a push while GitHub works it out, so one look five minutes later
+  settles it. GraphQL needs a token even for a public repository.
+- **Where it lives now:** `crates/fleetlayer-control/src/hooks_blocked.rs`, `crates/fleetlayer-node/src/pr_check.rs`, `docs/events.md`. The guide: CI results
   and merge queues.
