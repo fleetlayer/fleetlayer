@@ -38,6 +38,9 @@ jobs:
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           cache: false
+      - name: Trial, fails only in a merge group
+        if: github.event_name == 'merge_group'
+        run: exit 1
       # All but the advisories, which have the job below.
       - run: scripts/lint --except advisories
         env:
