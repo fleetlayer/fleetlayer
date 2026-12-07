@@ -78,6 +78,9 @@ pub struct NodeSeen {
 pub const AUTO_FAILOVER_AT: &str = "fleetlayer.dev/auto-failover-at";
 /// The annotation on a Cell naming the node the watcher last failed it over from.
 pub const AUTO_FAILOVER_FROM: &str = "fleetlayer.dev/auto-failover-from";
+/// The annotation on a Cell listing every failover the watcher made of it in the last hour (RFC 3339 times, space
+/// separated): the hourly cap counts moves, so a cell moved twice counts twice.
+pub const AUTO_FAILOVERS: &str = "fleetlayer.dev/auto-failovers";
 
 /// A cell as the watcher sees it.
 #[derive(Debug, Clone, PartialEq)]
@@ -95,6 +98,44 @@ pub struct CellSeen {
     pub auto_failover_at: Option<Timestamp>,
     /// The node it was failed over from then (its `AUTO_FAILOVER_FROM`).
     pub auto_failover_from: Option<String>,
+    /// Every failover the watcher made of it lately (its `AUTO_FAILOVERS`).
+    pub auto_failovers: Vec<Timestamp>,
+}
+
+impl CellSeen {
+    /// The watcher's failovers of this cell in the hour before `wall`: its list, and its latest (which a Cell written
+    /// before the list was kept has alone).
+    pub fn moves_within_hour(&self, wall: Timestamp) -> Vec<Timestamp> {
+        let mut moves: Vec<Timestamp> = self
+            .auto_failovers
+            .iter()
+            .copied()
+            .chain(self.auto_failover_at)
+            .filter(|t| within_hour(*t, wall))
+            .collect();
+        moves.sort();
+        moves.dedup();
+        moves
+    }
+
+    /// The `AUTO_FAILOVERS` to write with a failover at `wall`.
+    pub fn failovers_with(&self, wall: Timestamp) -> String {
+        let mut moves = self.moves_within_hour(wall);
+        moves.push(wall);
+        moves.dedup();
+        moves.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// Reads an `AUTO_FAILOVERS` value; a time it can't read is left out.
+pub fn parse_failovers(text: &str) -> Vec<Timestamp> {
+    text.split_whitespace().filter_map(|t| t.parse().ok()).collect()
+}
+
+/// Whether `t` is within the hour before `wall`. A time after `wall` (written by a manager whose clock ran ahead of this
+/// one's) counts as recent, so the cap never finds room by a clock going back.
+fn within_hour(t: Timestamp, wall: Timestamp) -> bool {
+    t > wall || wall.duration_since(t).unsigned_abs() < HOUR
 }
 
 impl CellSeen {
@@ -173,9 +214,9 @@ pub fn decide(settings: &Failover, nodes: &[NodeSeen], cells: &[CellSeen], wall:
         ));
         return d;
     }
-    let within_hour =
-        |t: &Option<Timestamp>| t.is_some_and(|t| wall.duration_since(t).unsigned_abs() < HOUR && t <= wall);
-    let mut made = cells.iter().filter(|c| within_hour(&c.auto_failover_at)).count();
+    let latest_within_hour = |t: &Option<Timestamp>| t.is_some_and(|t| within_hour(t, wall));
+    // Moves, not cells: a cell failed over twice in the hour counts twice.
+    let mut made: usize = cells.iter().map(|c| c.moves_within_hour(wall).len()).sum();
     let mut held = 0;
     let mut again = 0;
     for node in &lost {
@@ -184,7 +225,7 @@ pub fn decide(settings: &Failover, nodes: &[NodeSeen], cells: &[CellSeen], wall:
             // person looks, rather than a loop. One that reached another node, now lost too, moves again (under the
             // hourly cap). An annotation from before the node was written counts as the same node.
             let left_this = cell.auto_failover_from.as_deref().is_none_or(|from| from == node);
-            if within_hour(&cell.auto_failover_at) && left_this {
+            if latest_within_hour(&cell.auto_failover_at) && left_this {
                 again += 1;
                 continue;
             }
@@ -225,6 +266,7 @@ mod tests {
             failover: 2,
             auto_failover_at: None,
             auto_failover_from: None,
+            auto_failovers: vec![],
         }
     }
 
@@ -313,6 +355,31 @@ mod tests {
         assert!(d.problems.last().unwrap().contains("1 cells not failed over"), "{d:?}");
         let d = decide(&s, &[node("n1", 600), node("n9", 0)], &cells, t(1800));
         assert_eq!(d.fail_over.len(), 2, "an hour after x's");
+    }
+
+    #[test]
+    fn the_hourly_cap_counts_moves_so_a_cell_moved_twice_counts_twice() {
+        let s = Failover { max_cells_per_hour: 3, ..Default::default() };
+        // y was failed over twice in the hour (n9, then n8), its latest from n8: two of the three moves are gone.
+        let mut y = cell("y", "n2");
+        y.auto_failovers = vec![t(-1800), t(-600)];
+        y.auto_failover_at = Some(t(-600));
+        y.auto_failover_from = Some("n8".into());
+        let cells = [y.clone(), cell("a", "n1"), cell("b", "n1")];
+        let d = decide(&s, &[node("n1", 600), node("n2", 0)], &cells, t(0));
+        assert_eq!(d.fail_over, [("a".to_string(), 3)]);
+        assert!(d.problems.last().unwrap().contains("1 cells not failed over"), "{d:?}");
+        // Its list for a third move keeps the two within the hour and adds this one; older ones drop off.
+        y.auto_failovers.insert(0, t(-7200));
+        assert_eq!(y.failovers_with(t(0)), [t(-1800), t(-600), t(0)].map(|t| t.to_string()).join(" "));
+        assert_eq!(parse_failovers(&y.failovers_with(t(0))), [t(-1800), t(-600), t(0)]);
+        // A Cell written before the list was kept counts its latest failover.
+        let mut old = cell("z", "n3");
+        old.auto_failover_at = Some(t(-60));
+        assert_eq!(old.moves_within_hour(t(0)), [t(-60)]);
+        // A move written by a clock ahead of this one still counts.
+        old.auto_failover_at = Some(t(120));
+        assert_eq!(old.moves_within_hour(t(0)), [t(120)]);
     }
 
     #[test]
