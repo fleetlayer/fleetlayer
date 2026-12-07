@@ -349,9 +349,12 @@ pub fn check_cell_name(name: &str) -> anyhow::Result<()> {
             && name.len() <= 63 - NAMESPACE_PREFIX.len()
             && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
             && !name.starts_with('-')
-            && !name.ends_with('-'),
-        "a cell's name is lowercase letters, digits and dashes, at most {} characters, not starting or ending with a \
-         dash: {name:?}",
+            && !name.ends_with('-')
+            // Never two dashes together: no `xn--` label, which a browser would show as a lookalike in another
+            // script. The cell's name becomes its public host name (docs/tls.md).
+            && !name.contains("--"),
+        "a cell's name is lowercase letters, digits and single dashes, at most {} characters, not starting or ending \
+         with a dash: {name:?}",
         63 - NAMESPACE_PREFIX.len()
     );
     Ok(())
@@ -423,7 +426,7 @@ network:
     #[test]
     fn cell_names() {
         check_cell_name("acme-1").unwrap();
-        for bad in ["", "Acme", "-a", "a-", "a_b", &"a".repeat(59)] {
+        for bad in ["", "Acme", "-a", "a-", "a_b", "xn--80ak6aa92e", "a--b", &"a".repeat(59)] {
             assert!(check_cell_name(bad).is_err(), "{bad}");
         }
         check_cell_name(&"a".repeat(58)).unwrap();

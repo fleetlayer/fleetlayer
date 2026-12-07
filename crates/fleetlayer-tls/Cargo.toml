@@ -1,0 +1,32 @@
+[package]
+name = "fleetlayer-tls"
+description = "HTTPS for a Fleetlayer service that holds its own certificate: ACME (TLS-ALPN-01, ARI renewals), served with rustls behind a passthrough ingress"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-trait = "0.1.92"
+axum = "0.8.9"
+instant-acme = { version = "0.8.6", features = ["time", "x509-parser"] }
+rand = "0.10"
+rcgen = { version = "0.14.11", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = "0.23.46"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+hex = "0.4"
+time = "0.3.55"
+tokio.workspace = true
+tokio-rustls = "0.26.6"
+tracing.workspace = true
+x509-parser = "0.18.1"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

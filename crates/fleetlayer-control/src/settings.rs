@@ -31,6 +31,7 @@
 //! sealed_summaries: true                 # optional: summaries arrive sealed to the nodes (docs/envelopes.md)
 //! sealed_names: true                     # optional: nodes name sessions on other nodes by sealed addresses
 //! trouble_fallback: lead@laptop          # optional: where trouble nobody subscribes to goes (docs/events.md)
+//! tls: { names: [fleet.example.com], listen: 0.0.0.0:7443 }   # optional: serve HTTPS itself (`crate::tls`)
 //! ```
 
 use std::net::SocketAddr;
@@ -87,6 +88,7 @@ struct File {
     setup_code_hash_file: Option<String>,
     dashboard_file: Option<String>,
     view_token_at_start: Option<ViewTokenFile>,
+    tls: Option<crate::tls::TlsFile>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -213,6 +215,8 @@ pub struct Settings {
     /// `view_token_at_start`: `(name, file holding the SHA-256 of a view token)`, added or updated at start
     /// (`crate::db::view_token_at_start`), for a view-only dashboard started beside the control plane.
     pub view_token_at_start: Option<(String, PathBuf)>,
+    /// `tls`: HTTPS served by the control plane itself, with a certificate of its own (`crate::tls`).
+    pub tls: Option<crate::tls::TlsSettings>,
 }
 
 impl Settings {
@@ -328,6 +332,7 @@ impl Settings {
                 })
                 .collect::<anyhow::Result<_>>()?,
             pausing,
+            tls: f.tls.map(|t| t.resolve(expand)).transpose()?,
             plane_signer: f
                 .plane_signer
                 .map(|p| {
