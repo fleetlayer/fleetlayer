@@ -378,6 +378,7 @@ pub fn provisioner_policy(config: &Config) -> Value {
               && (!has(object.immutable) || !object.immutable)) \
          : request.resource.resource == 'cells' \
            ? ((request.operation == 'CREATE' && !has(object.spec.node) && !has(object.spec.storage) \
+               && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers) \
                && (!has(object.spec.suspended) || !object.spec.suspended) \
                && (!has(object.spec.suspensions) || size(object.spec.suspensions) == 0) \
                && (!has(object.spec.failover) || object.spec.failover == 0) \
@@ -417,6 +418,7 @@ pub fn provisioner_policy(config: &Config) -> Value {
 /// operator's own `suspended`, failover and rollback counters, labels, annotations (the plane it was made for) and
 /// finalizers stay as they were.
 fn same_but_suspended() -> String {
+    const MAX_SUSPENSIONS: usize = 8;
     let same = |path: &str| {
         format!(
             "(has(object.{path}) == has(oldObject.{path}) && (!has(object.{path}) || object.{path} == oldObject.{path}))"
@@ -432,6 +434,14 @@ fn same_but_suspended() -> String {
         same("metadata.labels"),
         same("metadata.annotations"),
         same("metadata.finalizers"),
+        // An owner reference (to anything, with a made-up uid) would have the garbage collector delete the Cell.
+        same("metadata.ownerReferences"),
+        // Only the reasons the account service has, and a few of them.
+        format!(
+            "(!has(object.spec.suspensions) || (size(object.spec.suspensions) <= {MAX_SUSPENSIONS} \
+             && object.spec.suspensions.all(r, r in [{reasons}])))",
+            reasons = crate::crd::SUSPEND_REASONS.iter().map(|r| format!("'{r}'")).collect::<Vec<_>>().join(", ")
+        ),
     ]
     .join(" && ")
 }
@@ -495,12 +505,15 @@ fn provisioner_objects(config: &Config, image: &str) -> Vec<Value> {
                                 { "name": "config", "mountPath": "/etc/fleetlayer-cells", "readOnly": true },
                                 { "name": "key", "mountPath": p.key_dir, "readOnly": true },
                                 { "name": "log", "mountPath": log_dir },
+                                { "name": "heartbeat", "mountPath": HEARTBEAT_DIR, "readOnly": true },
                             ]
                         }],
                         "volumes": [
                             { "name": "config", "configMap": { "name": "fleetlayer-cells-config" } },
                             { "name": "key", "secret": { "secretName": PROVISIONER_KEY_SECRET } },
                             { "name": "log", "persistentVolumeClaim": { "claimName": "provisioner-log" } },
+                            // The same heartbeat token as the manager's, for heartbeat.provisioner_url.
+                            { "name": "heartbeat", "secret": { "secretName": HEARTBEAT_SECRET, "optional": true } },
                         ]
                     }
                 }
@@ -676,11 +689,24 @@ mod tests {
     #[test]
     fn the_provisioner_may_change_only_a_cells_suspended_switch() {
         let rule = same_but_suspended();
-        for kept in ["spec.release", "spec.node", "spec.storage", "spec.suspended", "spec.failover", "spec.rollback", "metadata.labels",
-                     "metadata.annotations", "metadata.finalizers"] {
+        for kept in [
+            "spec.release",
+            "spec.node",
+            "spec.storage",
+            "spec.suspended",
+            "spec.failover",
+            "spec.rollback",
+            "metadata.labels",
+            "metadata.annotations",
+            "metadata.finalizers",
+            "metadata.ownerReferences",
+        ] {
             assert!(rule.contains(&format!("object.{kept} == oldObject.{kept}")), "{kept} isn't kept in {rule}");
         }
-        assert!(!rule.contains("suspensions"));
+        assert!(
+            rule.contains("object.spec.suspensions.all(r, r in ['unpaid', 'owner', 'support', 'deleted'])"),
+            "{rule}"
+        );
         let policy = provisioner_policy(&sample()).to_string();
         assert!(policy.contains("request.operation == 'UPDATE' && object.spec.release == oldObject.spec.release"));
         let rights = provisioner_cluster_role()["rules"].to_string();

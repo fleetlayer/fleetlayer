@@ -58,7 +58,12 @@ cleanup() {
     echo "left running (KEEP): KUBECONFIG=$KUBECONFIG"
     return
   fi
-  docker rm -f "$srv" "$agt" "$s3" >/dev/null 2>&1 || true
+  # k3s and the S3 server keep their data in anonymous volumes, which `rm -v` doesn't always take with it: note them
+  # first, and remove whatever is left.
+  vols=$(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' "$srv" "$agt" "$s3" 2>/dev/null || true)
+  docker rm -f -v "$srv" "$agt" "$s3" >/dev/null 2>&1 || true
+  # shellcheck disable=SC2086 # one name per word
+  [ -z "${vols// /}" ] || docker volume rm $vols >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
   rm -rf "$work"
 }

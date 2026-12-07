@@ -14,7 +14,14 @@ bin=$(realpath "${1:-target/debug/fleetlayer-cells}")
 image=${K3S_IMAGE:-rancher/k3s:v1.33.6-k3s1@sha256:d7119ab9e0054692a86a8eda454f2d3370dafc1c3a96b3ace5c5599f0c1e9f15}
 name=fleetlayer-cells-policy-$$
 work=$(mktemp -d)
-cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$work"; }
+cleanup() {
+  # k3s keeps its data in anonymous volumes: note them, then remove what `rm -v` leaves.
+  vols=$(docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' "$name" 2>/dev/null || true)
+  docker rm -f -v "$name" >/dev/null 2>&1 || true
+  # shellcheck disable=SC2086 # one name per word
+  [ -z "${vols// /}" ] || docker volume rm $vols >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
 trap cleanup EXIT
 
 docker run -d --name "$name" --privileged --tmpfs /run --tmpfs /var/run "$image" server \
@@ -319,6 +326,8 @@ try allowed "a Cell with a release" create -f - <"$work/cell.yaml"
 try denied "a Cell pinned to a node" create -f - <"$work/cell-node.yaml"
 sed 's|  release: "1.0.0"|  release: "1.0.0"\n  suspensions: {unpaid: now}|; s|name: newcell|name: newcell2|' "$work/cell.yaml" >"$work/cell-suspended.yaml"
 try denied "a Cell made suspended" create -f - <"$work/cell-suspended.yaml"
+sed 's|name: newcell|name: newcell3\n  ownerReferences: [{apiVersion: v1, kind: Namespace, name: default, uid: 00000000-0000-0000-0000-000000000000}]|' "$work/cell.yaml" >"$work/cell-owned.yaml"
+try denied "a Cell made with an owner reference" create -f - <"$work/cell-owned.yaml"
 try allowed "suspending a Cell for a reason" patch cell newcell --type=merge -p '{"spec":{"suspensions":{"unpaid":"2026-12-07T10:00:00Z"}}}'
 try allowed "lifting that reason" patch cell newcell --type=merge -p '{"spec":{"suspensions":{"unpaid":null}}}'
 try denied "the operator's own suspend switch" patch cell newcell --type=merge -p '{"spec":{"suspended":true}}'
@@ -328,6 +337,10 @@ try denied "failing a Cell over" patch cell newcell --type=merge -p '{"spec":{"f
 try denied "rolling a Cell back" patch cell newcell --type=merge -p '{"spec":{"rollback":1}}'
 try denied "changing a Cell's plane" patch cell newcell --type=merge \
   -p '{"metadata":{"annotations":{"fleetlayer.dev/plane":"mine"}},"spec":{"suspensions":{"x":"y"}}}'
+try denied "an owner reference on a Cell (the garbage collector would delete it)" patch cell newcell --type=merge \
+  -p '{"metadata":{"ownerReferences":[{"apiVersion":"v1","kind":"Namespace","name":"default","uid":"00000000-0000-0000-0000-000000000000"}]},"spec":{"suspensions":{"unpaid":"now"}}}'
+try denied "a finalizer on a Cell" patch cell newcell --type=merge -p '{"metadata":{"finalizers":["x/y"]}}'
+try denied "a reason the account service doesn't have" patch cell newcell --type=merge -p '{"spec":{"suspensions":{"mine":"now"}}}'
 try denied "a Cell's status" patch cell newcell --subresource=status --type=merge -p '{"status":{"generation":9}}'
 k create secret generic signer -n cell-acme --from-literal=join-token=flj_x >/dev/null
 k create secret generic cell-secrets -n cell-acme --from-literal=admin-token=x >/dev/null

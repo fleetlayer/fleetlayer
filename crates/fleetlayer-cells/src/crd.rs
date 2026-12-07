@@ -50,6 +50,10 @@ pub struct CellSpec {
     pub rollback: u64,
 }
 
+/// The reasons the account service may suspend a cell for: unpaid, its owner asked, support (abuse, an incident), and
+/// deleted (waiting for its purge).
+pub const SUSPEND_REASONS: [&str; 4] = ["unpaid", "owner", "support", "deleted"];
+
 impl CellSpec {
     /// Whether the cell should be stopped: by its operator or for any of the account service's reasons.
     pub fn stopped(&self) -> bool {

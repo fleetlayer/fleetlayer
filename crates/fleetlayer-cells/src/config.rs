@@ -226,6 +226,10 @@ pub struct Heartbeat {
     pub cell_url: Option<String>,
     /// With `{success}` and `{error}`.
     pub manager_url: Option<String>,
+    /// The provisioner's, with `{success}` and `{error}`: after each renewal pass, failing when renewal failed or
+    /// when it refused suspensions past `provisioner.max_suspensions_per_hour` in the last hour.
+    #[serde(default)]
+    pub provisioner_url: Option<String>,
     /// A file holding the bearer token the heartbeat endpoint takes.
     pub token_file: Option<String>,
 }

@@ -381,9 +381,14 @@ async fn heartbeat_cell(ctx: &Ctx, cell: &str, status: &CellStatus) {
 }
 
 pub async fn push(ctx: &Ctx, template: &str, ok: bool, error: &str) {
+    push_with(&ctx.http, ctx.heartbeat_token.as_deref(), template, ok, error).await
+}
+
+/// Pushes one heartbeat to a Gatus-style URL with `{success}` and `{error}`.
+pub async fn push_with(http: &reqwest::Client, token: Option<&str>, template: &str, ok: bool, error: &str) {
     let url = template.replace("{success}", if ok { "true" } else { "false" }).replace("{error}", &encode(error));
-    let mut req = ctx.http.post(&url).timeout(Duration::from_secs(10));
-    if let Some(t) = &ctx.heartbeat_token {
+    let mut req = http.post(&url).timeout(Duration::from_secs(10));
+    if let Some(t) = token {
         req = req.bearer_auth(t);
     }
     if let Err(e) = req.send().await.and_then(|r| r.error_for_status()) {

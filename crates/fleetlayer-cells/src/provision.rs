@@ -77,6 +77,43 @@ pub struct Settings {
     /// The public addresses your ingress gives each cell, for the account service to show its owner.
     #[serde(default)]
     pub public: PublicUrls,
+    /// How many suspensions it accepts in any hour. Unpaid planes trickle in: a burst means the account service's key
+    /// is in the wrong hands or its clock went wrong, so past this it refuses them and its heartbeat fails.
+    #[serde(default = "default_max_suspensions")]
+    pub max_suspensions_per_hour: usize,
+}
+
+fn default_max_suspensions() -> usize {
+    5
+}
+
+/// Suspensions accepted in the last hour, and when one was last refused for being past the limit.
+#[derive(Default)]
+pub struct Burst {
+    accepted: std::collections::VecDeque<std::time::Instant>,
+    refused: Option<std::time::Instant>,
+}
+
+const HOUR: Duration = Duration::from_secs(3600);
+
+impl Burst {
+    /// Counts one more suspension at `now`, or refuses it when `max` were accepted in the hour before.
+    fn take(&mut self, max: usize, now: std::time::Instant) -> bool {
+        while self.accepted.front().is_some_and(|t| now.duration_since(*t) >= HOUR) {
+            self.accepted.pop_front();
+        }
+        if self.accepted.len() >= max {
+            self.refused = Some(now);
+            return false;
+        }
+        self.accepted.push_back(now);
+        true
+    }
+
+    /// Whether one was refused within the last hour.
+    fn tripped(&self, now: std::time::Instant) -> bool {
+        self.refused.is_some_and(|t| now.duration_since(t) < HOUR)
+    }
 }
 
 /// URL patterns with `{cell}` for the cell's name (`https://hooks-{cell}.example.com`): the manager assumes no
@@ -586,7 +623,7 @@ struct SuspendRequest {
 const OPERATOR_REASON: &str = "operator";
 
 fn reason_ok(r: &str) -> bool {
-    (1..=32).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') && r != OPERATOR_REASON
+    crate::crd::SUSPEND_REASONS.contains(&r)
 }
 
 /// Suspends a cell for a reason (no pod runs; its volume, replica and the signer's keys stay), or lifts that reason's
@@ -600,7 +637,7 @@ async fn suspend(server: &Server, keyid: &str, name: &str, on: bool, body: &[u8]
     if !reason_ok(&req.reason) {
         return answer(
             StatusCode::UNPROCESSABLE_ENTITY,
-            json!({ "error": "reason is a short word in lowercase letters and dashes" }),
+            json!({ "error": format!("reason is one of {}", crate::crd::SUSPEND_REASONS.join(", ")) }),
         );
     }
     if config::check_cell_name(name).is_err() {
@@ -619,6 +656,18 @@ async fn suspend(server: &Server, keyid: &str, name: &str, on: bool, body: &[u8]
     let cell = if cell.spec.suspensions.contains_key(&req.reason) == on {
         cell
     } else {
+        let max = server.settings.max_suspensions_per_hour;
+        if on && !server.burst.lock().expect("burst lock").take(max, std::time::Instant::now()) {
+            tracing::error!("refused suspending {name}: more than {max} suspensions in an hour");
+            let _ = server.log.append(json!({
+                "event": "refused", "request": "suspend", "cell": name, "key": keyid, "reason": req.reason,
+                "why": "burst"
+            }));
+            return answer(
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({ "error": format!("more than {max} cells were suspended in the last hour: ask again later") }),
+            );
+        }
         let at = jiff::Timestamp::now().to_string();
         // Logged before it acts, like every change.
         if let Err(e) =
@@ -628,12 +677,15 @@ async fn suspend(server: &Server, keyid: &str, name: &str, on: bool, body: &[u8]
             return answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the provisioner can't write its log" }));
         }
         // A merge patch sets the reason's entry, or removes it with null, leaving the other reasons as they are.
-        let patch = json!({ "spec": { "suspensions": { req.reason.as_str(): if on { json!(at) } else { Value::Null } } } });
+        let patch =
+            json!({ "spec": { "suspensions": { req.reason.as_str(): if on { json!(at) } else { Value::Null } } } });
         match cells.patch(name, &PatchParams::default(), &Patch::Merge(&patch)).await {
             Ok(c) => c,
             Err(e) => {
                 tracing::error!("{event} {name}: {e}");
-                let _ = server.log.append(json!({ "event": "failed", "cell": name, "request": event, "error": e.to_string() }));
+                let _ = server
+                    .log
+                    .append(json!({ "event": "failed", "cell": name, "request": event, "error": e.to_string() }));
                 return answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the cluster didn't answer" }));
             }
         }
@@ -774,6 +826,8 @@ pub fn state(cell: &Cell, config: &Config, public: &PublicUrls) -> Value {
         "name": cell.name_any(),
         "state": state,
         "phase": format!("{:?}", s.phase),
+        // The manager's own words on what went wrong (never the cell's text): for staff, beside the runbook.
+        "message": s.message,
         "healthy": s.healthy,
         "address": address,
         "hooks_address": hooks_address,
@@ -802,6 +856,7 @@ pub struct Server {
     pub seen: Seen,
     /// When the last renewal pass finished without a failure.
     pub renewed: Mutex<Option<std::time::Instant>>,
+    pub burst: Mutex<Burst>,
 }
 
 #[derive(Deserialize)]
@@ -962,7 +1017,16 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
         log,
         seen: Seen::new(jiff::Timestamp::now().as_second()),
         renewed: Mutex::new(None),
+        burst: Mutex::new(Burst::default()),
     });
+    let heartbeat = server.config.heartbeat.as_ref().and_then(|h| h.provisioner_url.clone());
+    let heartbeat_token = match server.config.heartbeat.as_ref().and_then(|h| h.token_file.as_ref()) {
+        Some(f) if heartbeat.is_some() => {
+            Some(std::fs::read_to_string(f).with_context(|| format!("reading {f}"))?.trim().to_string())
+        }
+        _ => None,
+    };
+    let http = reqwest::Client::builder().build()?;
     let started = std::time::Instant::now();
     let s = server.clone();
     let health = move || {
@@ -994,14 +1058,31 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
     let s = server.clone();
     tokio::spawn(async move {
         loop {
-            match renew(&s.client, &s.config, &s.key, Some(&s.log)).await {
+            let renewal_error = match renew(&s.client, &s.config, &s.key, Some(&s.log)).await {
                 Ok(n) => {
                     if n > 0 {
                         tracing::info!("renewed {n} cells' credentials");
                     }
                     *s.renewed.lock().expect("renewed lock") = Some(std::time::Instant::now());
+                    None
                 }
-                Err(e) => tracing::error!("{e:#}"),
+                Err(e) => {
+                    tracing::error!("{e:#}");
+                    Some(format!("{e:#}"))
+                }
+            };
+            if let Some(url) = &heartbeat {
+                let tripped = s.burst.lock().expect("burst lock").tripped(std::time::Instant::now());
+                let problem = match (&renewal_error, tripped) {
+                    (Some(e), _) => e.clone(),
+                    (None, true) => format!(
+                        "suspensions past {} in an hour were refused: check the provisioner's log for ones the \
+                         account service didn't ask for",
+                        s.settings.max_suspensions_per_hour
+                    ),
+                    (None, false) => String::new(),
+                };
+                crate::reconcile::push_with(&http, heartbeat_token.as_deref(), url, problem.is_empty(), &problem).await;
             }
             tokio::time::sleep(interval).await;
         }
@@ -1059,12 +1140,149 @@ pub fn new_key() -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    /// The answers in `contract/provisioner/`, which the account service's fakes load, are what the provisioner answers:
+    /// each state built from the Cell it describes, each error from the handler's own text.
     #[test]
-    fn a_suspend_reason_is_a_short_lowercase_word() {
-        for ok in ["unpaid", "owner", "support", "owner-asked"] {
+    fn the_contract_examples_are_what_the_provisioner_answers() {
+        let mut config = crate::config::tests::sample();
+        config.releases[0].dashboard = Some("registry.example/fleetlayer/node@sha256:x".into());
+        let public = PublicUrls {
+            hooks_url: Some("https://hooks-{cell}.example.com".into()),
+            dashboard_url: Some("https://{cell}.dash.example.com".into()),
+        };
+        let at = "2026-12-08T09:00:00Z";
+        let running = |plane: bool| {
+            let mut cell = Cell::new("acme", CellSpec { release: "0.5.0".into(), ..Default::default() });
+            cell.status = Some(crate::crd::CellStatus {
+                phase: Phase::Running,
+                healthy: true,
+                last_good: 1,
+                release: "0.5.0".into(),
+                last_check: Some(at.into()),
+                plane_id: plane.then(|| "plane-7f3a".into()),
+                plane_root: plane,
+                plane_waiting: !plane,
+                ..Default::default()
+            });
+            cell
+        };
+        let stopped = |cell: &mut Cell| {
+            let st = cell.status.as_mut().unwrap();
+            st.phase = Phase::Suspended;
+            st.healthy = false;
+        };
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("contract/provisioner");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let name = path.file_stem().unwrap().to_str().unwrap().to_string();
+            let example: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let body = &example["body"];
+            let expected: Value = match name.as_str() {
+                "create" => {
+                    let mut cell = Cell::new("acme", CellSpec { release: "0.5.0".into(), ..Default::default() });
+                    cell.metadata.creation_timestamp =
+                        Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(at.parse().unwrap()));
+                    state(&cell, &config, &public)
+                }
+                "get-waiting-for-owner" => state(&running(false), &config, &public),
+                "get-ready" => state(&running(true), &config, &public),
+                "suspend-accepted" => {
+                    let mut cell = running(true);
+                    cell.spec.suspensions.insert("unpaid".into(), at.into());
+                    state(&cell, &config, &public)
+                }
+                "get-suspended" => {
+                    let mut cell = running(true);
+                    cell.spec.suspensions.insert("unpaid".into(), at.into());
+                    stopped(&mut cell);
+                    state(&cell, &config, &public)
+                }
+                "resume-another-reason-left" => {
+                    let mut cell = running(true);
+                    cell.spec.suspensions.insert("support".into(), "2026-12-07T16:30:00Z".into());
+                    stopped(&mut cell);
+                    state(&cell, &config, &public)
+                }
+                "get-failed" => {
+                    let mut cell = running(false);
+                    let st = cell.status.as_mut().unwrap();
+                    st.phase = Phase::Failed;
+                    st.healthy = false;
+                    st.last_good = 0;
+                    st.plane_waiting = false;
+                    st.message = Some(
+                        "not healthy within 300s: restore: CrashLoopBackOff (back-off 5m0s restarting failed \
+                         container restore)"
+                            .into(),
+                    );
+                    state(&cell, &config, &public)
+                }
+                "resume-last-reason" => {
+                    let mut cell = running(true);
+                    stopped(&mut cell);
+                    state(&cell, &config, &public)
+                }
+                "error-not-found" => json!({ "error": "no such cell" }),
+                "error-create-name-taken" => json!({ "error": "that name is taken" }),
+                "error-create-bad-name" => {
+                    json!({ "error": config::check_cell_name("Acme_1").unwrap_err().to_string() })
+                }
+                "error-bad-reason" => {
+                    json!({ "error": format!("reason is one of {}", crate::crd::SUSPEND_REASONS.join(", ")) })
+                }
+                "error-burst" => json!({ "error": format!(
+                    "more than {} cells were suspended in the last hour: ask again later",
+                    default_max_suspensions()
+                ) }),
+                "error-unsigned" => json!({ "error": "the request isn't signed" }),
+                other => panic!("contract/provisioner/{other}.json has no test: add it here"),
+            };
+            assert_eq!(body, &expected, "contract/provisioner/{name}.json");
+            assert!(example["status"].is_u64() && example["request"]["path"].is_string(), "{name}");
+            seen += 1;
+        }
+        assert_eq!(seen, 14);
+        // Every error text above is the handler's own.
+        let src = include_str!("provision.rs");
+        for text in [
+            "\"no such cell\"",
+            "\"the request isn't signed\"",
+            "reason is one of {}",
+            "\"that name is taken\"",
+            "cells were suspended in the last hour: ask again later",
+        ] {
+            assert!(src.matches(text).count() >= 2, "{text} isn't in the handler");
+        }
+    }
+
+    #[test]
+    fn suspensions_past_the_hourly_limit_are_refused_and_trip_the_heartbeat() {
+        let mut b = Burst::default();
+        let t0 = std::time::Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        for i in 0..5 {
+            assert!(b.take(5, at(i)), "suspension {i}");
+        }
+        assert!(!b.tripped(at(5)));
+        assert!(!b.take(5, at(10)), "the sixth in the hour");
+        assert!(b.tripped(at(10)));
+        assert!(b.tripped(at(10 + 3599)));
+        assert!(b.take(5, at(3600)), "the first one left the hour");
+        assert!(!b.take(5, at(3600)), "and only the first");
+        assert!(b.tripped(at(3600 + 3599)));
+        assert!(!b.tripped(at(3600 + 3600)), "an hour after the last refusal");
+    }
+
+    #[test]
+    fn a_suspend_reason_is_one_the_account_service_has() {
+        for ok in ["unpaid", "owner", "support", "deleted"] {
             assert!(reason_ok(ok), "{ok}");
         }
-        for bad in ["", "Unpaid", "unpaid\nforged", "a b", "operator", &"x".repeat(33)] {
+        for bad in ["", "Unpaid", "unpaid\nforged", "a b", "operator", "owner-asked"] {
             assert!(!reason_ok(bad), "{bad:?}");
         }
     }

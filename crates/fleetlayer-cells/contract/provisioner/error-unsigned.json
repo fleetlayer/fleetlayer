@@ -1,0 +1,11 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/cells/acme",
+    "unsigned": true
+  },
+  "status": 401,
+  "body": {
+    "error": "the request isn't signed"
+  }
+}

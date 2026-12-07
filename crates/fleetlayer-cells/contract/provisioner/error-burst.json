@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/cells/acme/suspend",
+    "body": {
+      "reason": "unpaid"
+    }
+  },
+  "status": 429,
+  "body": {
+    "error": "more than 5 cells were suspended in the last hour: ask again later"
+  }
+}
