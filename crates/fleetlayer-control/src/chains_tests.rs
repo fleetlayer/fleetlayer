@@ -96,6 +96,21 @@ async fn a_root_admins_own_first_link_makes_them_an_admin_member() {
     assert_eq!(state(&app.db, &s.chain).await.unwrap(), Some(s));
 }
 
+/// sc-9497: each link taken is logged in the key transparency log with it, by its chain, number and hash.
+#[tokio::test]
+async fn every_link_taken_is_in_the_key_log() {
+    let (app, root, s) = started().await;
+    let d = draft(&root, Some(&s), Op::Add { device: cli(2, "desktop") }, By::Device { kid: ed(1).1.kid });
+    let second = signed(d, 1, Some(2));
+    let s2 = take(&app, &post(second, None), at()).await.unwrap();
+    let rows: Vec<(String, i64, String)> =
+        sqlx::query_as("SELECT subject, record_seq, hash FROM key_log WHERE kind = 'chain-link' ORDER BY record_seq")
+            .fetch_all(&app.db)
+            .await
+            .unwrap();
+    assert_eq!(rows, vec![(s.chain.clone(), 1, s.hash.clone()), (s.chain.clone(), 2, s2.hash.clone())]);
+}
+
 #[tokio::test]
 async fn one_chain_per_owner_and_new_people_only_by_name() {
     let (app, root, _) = started().await;

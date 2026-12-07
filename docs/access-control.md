@@ -1076,8 +1076,8 @@ node trusts the witness keys in its own node.yaml, never ones the plane sends.
 ## The key transparency log
 
 The records that say who may speak for whom are logged as well, in a second log beside the audit log: each version of
-the [plane root](plane-root.md), and (as they land) each version of a tenant's signed policy and each link of a
-person's device chain. A plane that showed two people two different versions of one record would have to log both
+the [plane root](plane-root.md), each link of a person's [device chain](device-chains.md), and (next) each version
+of a tenant's signed policy. A plane that showed two people two different versions of one record would have to log both
 under one tree, and witnesses cosign only one history, so a client that checks a record against a witnessed
 checkpoint sees the record everyone else sees. Clients checking it come next; for now the plane keeps and publishes
 the log.

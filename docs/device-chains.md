@@ -47,8 +47,9 @@ whole organisation owns, and only the plane root's admins sign it.
   of the root, if there is one. Along a chain those versions never go down. So an admin removed from the root can't
   sign a link dated after their removal. They could still sign one dated before it: on a chain whose last link is
   older, or as the first link of a new chain, for any person or a second one for the plane. That new chain's first
-  device isn't marked. The key transparency log, which records every link in order and so every chain's first link, is
-  what catches both. Until it ships, a verifier that hasn't pinned a person's chain trusts that the plane serves the
+  device isn't marked. The [key transparency log](access-control.md#the-key-transparency-log), which records every
+  link in order (in the transaction that takes it) and so every chain's first link, is what catches both. Until
+  clients check links against its witnessed checkpoints, a verifier that hasn't pinned a person's chain trusts that the plane serves the
   one chain it holds for them, and the risk is the same as for a forked root
   ([Plane root](plane-root.md#how-it-stays-safe)). The date rule is also only as good as the root versions a
   verifier is shown: a plane that withholds the version removing an admin can still have that admin's later links
