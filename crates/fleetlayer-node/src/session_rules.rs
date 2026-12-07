@@ -346,8 +346,17 @@ mod tests {
         let node = Node::for_test(dir.path());
         let st = root_of(&Key::from_seed(&[1; 32]));
         let admin = EdSigner::new(Key::from_seed(&[1; 32]));
-        let deny = r#"{"deny":[{"at":"deny[0]","who":["worker@build"],"to":["secret@n"]}]}"#;
-        let signed = SignedRules::make(&st.root, "default", deny, &admin, now_ms() / 1000 - 10).unwrap();
+        let deny = "version: 2\ndefault: allow\ndeny:\n  - { who: worker@build, can: message, to: secret@n }\n";
+        let d = fleetlayer_plane::policy::Draft {
+            root: &st.root,
+            tenant: "default",
+            version: 1,
+            prev: None,
+            at: now_ms() / 1000 - 10,
+            root_version: st.version,
+            policy: deny,
+        };
+        let signed = SignedPolicy::make(&d, &admin).unwrap();
         let carried =
             Some(Carried { tenants: vec![TenantRules { rules: serde_json::to_value(&signed).unwrap(), needs_allow: false }], reply: false });
         let worker = From { label: "w".into(), name: Some("worker".into()), node: Some("build".into()), session_id: Some("1".into()) };
