@@ -106,15 +106,29 @@ const setCounts = (() => {
   // A page without the live view (a session's) hears the live stream for the counts alone, where the page names one
   // (not in a frozen demo, whose open stream would keep its screenshots from ever going quiet).
   const main = document.getElementById("main");
+  // A stream the browser gave up on is opened again after a few seconds, and at once when the page is looked at again.
   if (window.EventSource && main && main.dataset.stream && !main.dataset.refresh) {
-    new EventSource(main.dataset.stream).addEventListener("live", (e) => {
-      try {
-        const d = JSON.parse(e.data);
-        if (d.up) setCounts({ questions: d.questions, approvals: d.approvals });
-      } catch {
-        // Not a count: nothing to show.
-      }
-    });
+    let counts = null;
+    const listen = () => {
+      if (counts && counts.readyState !== EventSource.CLOSED) return;
+      counts = new EventSource(main.dataset.stream);
+      counts.addEventListener("live", (e) => {
+        try {
+          const d = JSON.parse(e.data);
+          if (d.up) setCounts({ questions: d.questions, approvals: d.approvals });
+        } catch {
+          // Not a count: nothing to show.
+        }
+      });
+      counts.addEventListener("error", function () {
+        if (this.readyState === EventSource.CLOSED) setTimeout(listen, 5000);
+      });
+    };
+    listen();
+    const again = () => { if (!document.hidden) listen(); };
+    document.addEventListener("visibilitychange", again);
+    window.addEventListener("focus", again);
+    window.addEventListener("online", again);
   }
 })();
 
@@ -240,12 +254,33 @@ const setCounts = (() => {
 
   // Hidden, the view isn't fetched (tick returns), but the stream stays open: its counts keep the tab's icon current,
   // which is when that matters (a pinned tab in the background), at the cost of one idle connection.
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) { clearTimeout(timer); timer = null; return; }
+  // Coming back (the tab shown again, the window focused, the page restored from the back-forward cache, the network
+  // back) always looks at once, even with focus left in an answer box (its card is kept). After a while away the
+  // stream is opened afresh: a laptop's sleep can leave it looking open while nothing arrives (Nathan, 8 Dec 2026: "I
+  // came back to the page and it was stale").
+  let away = 0;
+  const AWHILE = 30000;
+  const wake = () => {
+    if (document.hidden) return;
+    if (source && (source.readyState === EventSource.CLOSED || (away && Date.now() - away > AWHILE))) {
+      source.close();
+      source = null;
+      streaming = false;
+      catchUp = true;
+    }
+    away = 0;
     open();
-    tick(false);
+    tick(true);
     schedule();
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { clearTimeout(timer); timer = null; away = Date.now(); return; }
+    wake();
   });
+  window.addEventListener("blur", () => { if (!away) away = Date.now(); });
+  window.addEventListener("focus", wake);
+  window.addEventListener("online", wake);
+  window.addEventListener("pageshow", (e) => { if (e.persisted) { away = 1; wake(); } });
   open();
   schedule();
 })();
