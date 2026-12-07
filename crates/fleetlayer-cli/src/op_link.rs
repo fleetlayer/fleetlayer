@@ -268,22 +268,24 @@ mod tests {
     #[test]
     fn the_link_is_built_from_ids() {
         assert_eq!(
-            private_link("L4V4JQK4ZNBC3OPDYECLQJJD7E", "https://docspring.1password.com/", "fejn", "bn43"),
-            "https://start.1password.com/open/i?a=L4V4JQK4ZNBC3OPDYECLQJJD7E&v=fejn&i=bn43&h=docspring.1password.com"
+            private_link("ACCT", "https://team.1password.com/", "fejn", "bn43"),
+            "https://start.1password.com/open/i?a=ACCT&v=fejn&i=bn43&h=team.1password.com"
         );
     }
 
     /// A fake `op`: answers whoami, an item get from `$FAKE_ITEM` (or "isn't an item"), and create/edit from
     /// `$FAKE_MADE`, and logs every call's arguments to `$FAKE_LOG`.
     fn fake_op(dir: &std::path::Path, item: Option<&str>, made: &str) -> String {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("op");
         let get = match item {
             Some(i) => format!("echo '{i}'"),
             None => r#"echo '[ERROR] 2026/12/07 14:24:14 "x" isn'"'"'t an item in the "v" vault.' >&2; exit 1"#.into(),
         };
+        // Installed by a child process, never written by this one: a test thread forking while this process held the
+        // file open for writing would leave that descriptor in its child, and running it fails with ETXTBSY.
+        let src = dir.join("op.src");
         std::fs::write(
-            &path,
+            &src,
             format!(
                 "#!/bin/sh\necho \"$@\" >> {log}\ncase \"$1 $2\" in\n  'whoami --format') echo \
                  '{{\"url\":\"https://team.1password.com/\",\"account_uuid\":\"ACCT\"}}';;\n  'item get') {get};;\n  \
@@ -292,7 +294,7 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(std::process::Command::new("install").args(["-m", "755"]).arg(&src).arg(&path).status().unwrap().success());
         path.display().to_string()
     }
 
