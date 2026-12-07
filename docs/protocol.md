@@ -576,11 +576,13 @@ A signed-in person runs one with `POST /v1/sessions/command` `{to, command}` (th
 share doesn't open it, and a page's chat can't.
 
 **Changing its model.** `POST /v1/sessions/model` `{to, model}` moves a running session to another model, for that
-session only; `model` is a `value` from its `capabilities.model.models`. Only a signed-in person: checked as their
+session only; `model` is a `value` from its `capabilities.model.models`. A signed-in person's is checked as their
 `attach` (a session share doesn't open it), rate-limited and audited as them (`typing: open its model menu and choose
-fable for this session`). There's no CLI command, node method or plugin method for it, and `/v1/sessions/act` and
-every `link/session_*` method refuse the action: an agent could otherwise spend its person's limits on another
-model, or move itself off the one they chose. It answers `SessionActed` with `done` `model_set` or `unchanged` (it
+fable for this session`). An agent moves one with `fleetlayer session model <to> <model>` (the node's local
+`node/session_model`, a `SessionAct` with `model`): a session on its own node directly, as for a close, and one on
+another node through `link/session_model`, checked as `close` on the session, like a restart, since it changes how
+the session runs without saying anything in it. So a session's starter (`children`) and whoever may close it may move
+its model, and the default policy asks first. It answers `SessionActed` with `done` `model_set` or `unchanged` (it
 was on that model) and `model`, the one it uses now. The plane sends it only to a node that agreed the link's
 `set-model`.
 

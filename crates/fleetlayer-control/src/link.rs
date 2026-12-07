@@ -1361,7 +1361,8 @@ impl Handler for FromNode {
             | l::method::SESSION_COMMAND
             | l::method::SESSION_INTERRUPT
             | l::method::SESSION_SEND_NOW
-            | l::method::SESSION_RESTART => {
+            | l::method::SESSION_RESTART
+            | l::method::SESSION_MODEL => {
                 let r: l::SessionActRequest = params(p)?;
                 if !carries(method, &r.action) {
                     return Err(RpcError::invalid_params(format!("{method} can't carry action {}", r.action.verb())));
@@ -1817,6 +1818,7 @@ fn carries(method: &str, action: &l::SessionAction) -> bool {
             | (l::method::SESSION_INTERRUPT, A::Interrupt)
             | (l::method::SESSION_SEND_NOW, A::SendNow)
             | (l::method::SESSION_RESTART, A::Restart { .. })
+            | (l::method::SESSION_MODEL, A::SetModel { .. })
     )
 }
 

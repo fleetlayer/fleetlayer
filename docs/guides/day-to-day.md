@@ -17,7 +17,8 @@ the same from any machine in the fleet:
   session resume`** brings a stored one back. An agent hands a side job to a fresh session this way.
 - **`fleetlayer session answer`** answers the prompt a session is blocked on without attaching to it. **`fleetlayer
   session close`** closes a session's tab, **`fleetlayer session command`** types an allowed slash command
-  (`/compact`, `/clear`) into an idle session, and **`fleetlayer session handoff`** moves a session's work to a new
+  (`/compact`, `/clear`) into an idle session, **`fleetlayer session model`** moves a running Claude Code session to
+  another model for that session only, and **`fleetlayer session handoff`** moves a session's work to a new
   session, usually on another machine, with a note on where things stand. **`fleetlayer session restart`** closes a
   session and resumes it in place, so it picks up an upgrade or a new MCP server.
 - **`fleetlayer ask`** lets an agent ask you something and carry on working. The question waits on its session in the

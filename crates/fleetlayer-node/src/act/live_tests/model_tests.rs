@@ -1,4 +1,4 @@
-//! A person's model change (`act/model.rs`), against screens as Claude Code 2.1.337 drew them on a scratch session
+//! A model change (`act/model.rs`), against screens as Claude Code 2.1.337 drew them on a scratch session
 //! (7 Dec 2026).
 
 use super::*;
@@ -41,7 +41,9 @@ fn confirm(name: &str) -> String {
 /// Back at the prompt, with what `/model` printed above it.
 fn switched(name: &str) -> String {
     let rule = "─".repeat(60);
-    format!("❯ /model\n  ⎿  Set model to {name} for this session only\n{rule} review ─\n❯ \n{rule}\n  ⏵⏵ bypass permissions on\n")
+    format!(
+        "❯ /model\n  ⎿  Set model to {name} for this session only\n{rule} review ─\n❯ \n{rule}\n  ⏵⏵ bypass permissions on\n"
+    )
 }
 fn idle(input: &str) -> String {
     screen_with(input, "")
@@ -104,7 +106,11 @@ async fn the_model_its_already_on_changes_nothing() {
     crate::test_watchdog::watch();
     let screens = [idle("❯ "), idle("❯ /model"), menu(2, 2), menu(2, 2), idle("❯ ")];
     let (node, fake, peer, _) = setup(Status::Idle, Some(vec![]), &screens).await;
-    let on = ext::SessionModel { name: "Fable 5.2".into(), id: Some("claude-fable-5-2".into()), value: Some("fable".into()) };
+    let on = ext::SessionModel {
+        name: "Fable 5.2".into(),
+        id: Some("claude-fable-5-2".into()),
+        value: Some("fable".into()),
+    };
     set(&node, SessionMeta { model: Some(on.clone()), ..Default::default() }).await;
     let s = node.registry.get("s1").await.unwrap();
     let (changed, model) = set_model(&node, &peer, &roles(), &s, "fable", soon()).await.unwrap();
@@ -133,7 +139,11 @@ async fn a_menu_it_cant_use_safely_is_closed_with_the_model_left_as_it_is() {
     let (node, fake, peer, s) = setup(Status::Idle, Some(vec![]), &screens).await;
     let e = set_model(&node, &peer, &roles(), &s, "fable", soon()).await.unwrap_err();
     assert_eq!(e.code, code::REFUSED);
-    assert!(e.message.contains("doesn't offer Fable: it offers Default (recommended), Opus, Sonnet, Haiku"), "{}", e.message);
+    assert!(
+        e.message.contains("doesn't offer Fable: it offers Default (recommended), Opus, Sonnet, Haiku"),
+        "{}",
+        e.message
+    );
     assert_eq!(keys(&fake), ["text:/model", "key:enter", "key:esc"]);
 }
 
@@ -151,7 +161,11 @@ async fn another_question_before_the_switch_is_left_for_the_person() {
     let e = set_model(&node, &peer, &roles(), &s, "fable", soon()).await.unwrap_err();
     assert_eq!(e.code, code::REFUSED);
     assert!(e.message.contains("asked something before switching to Fable 5.2"), "{}", e.message);
-    assert!(e.message.contains("Fable 5.2 draws on usage credits / Your plan's Fable limit is used up."), "{}", e.message);
+    assert!(
+        e.message.contains("Fable 5.2 draws on usage credits / Your plan's Fable limit is used up."),
+        "{}",
+        e.message
+    );
     assert_eq!(keys(&fake), ["text:/model", "key:enter", "key:down", "text:s"], "nothing answered it");
 }
 
@@ -163,7 +177,11 @@ async fn a_model_change_that_cant_start_types_nothing() {
     let (node, fake, peer, s) = setup(Status::Idle, Some(vec![]), &[idle("❯ ")]).await;
     let e = set_model(&node, &peer, &roles(), &s, "gpt-6", soon()).await.unwrap_err();
     assert_eq!(e.code, code::REFUSED);
-    assert!(e.message.contains("gpt-6 isn't a model review can be moved to: opus, fable, sonnet, haiku"), "{}", e.message);
+    assert!(
+        e.message.contains("gpt-6 isn't a model review can be moved to: opus, fable, sonnet, haiku"),
+        "{}",
+        e.message
+    );
     assert!(keys(&fake).is_empty());
 
     let (node, fake, peer, s) = setup_as("codex", None, Status::Idle, None, &[idle("❯ ")]).await;
@@ -182,16 +200,18 @@ async fn a_model_change_that_cant_start_types_nothing() {
     assert!(keys(&fake).is_empty());
 }
 
-/// Nothing on the node changes a session's model: not the CLI, a plugin or another session, here or on another node.
+/// Another session on its node moves it through the same menu (the steps are `set_model`'s, above): it goes to the
+/// session's manager, never refused as someone else's to do. One on another node needs a link.
 #[tokio::test]
-async fn nothing_on_a_node_changes_a_sessions_model() {
+async fn a_session_on_its_node_may_move_its_model() {
     crate::test_watchdog::watch();
-    let (node, fake, _peer, _) = setup(Status::Idle, Some(vec![]), &[idle("❯ ")]).await;
-    for to in ["review", "review@elsewhere"] {
-        let action = SessionAction::SetModel { model: "opus".into() };
-        let e = act(&node, to, action, None, "planning".into(), None).await.unwrap_err();
-        assert_eq!(e.code, code::REFUSED);
-        assert!(e.message.contains("only a signed-in person can change a session's model"), "{}", e.message);
-    }
-    assert!(keys(&fake).is_empty());
+    let (node, _fake, _peer, _) = setup(Status::Idle, Some(vec![]), &[idle("❯ ")]).await;
+    let action = SessionAction::SetModel { model: "opus".into() };
+    // The test's herdr answers through its fake peer only, so reaching it is as far as this goes.
+    let e = act(&node, "review", action, None, "planning".into(), None).await.unwrap_err();
+    assert_eq!(e.message, "plugin herdr isn't configured");
+
+    let action = SessionAction::SetModel { model: "opus".into() };
+    let e = act(&node, "review@elsewhere", action, None, "planning".into(), None).await.unwrap_err();
+    assert!(e.message.contains("isn't linked to a control plane"), "{}", e.message);
 }

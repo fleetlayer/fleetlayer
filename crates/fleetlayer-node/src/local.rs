@@ -95,6 +95,9 @@ struct SessionAct {
     answers: Vec<ext::PromptAnswer>,
     #[serde(default)]
     command: Option<String>,
+    /// The model to move it to (`fleetlayer session model`), as its harness names it.
+    #[serde(default)]
+    model: Option<String>,
     /// A close that goes ahead over a draft in the session's input line (`--discard-draft`).
     #[serde(default, rename = "discardDraft")]
     discard_draft: bool,
@@ -349,7 +352,8 @@ impl Local {
             // An answer typed in this session's terminal (Claude Code's Fleetlayer plugin, sc-10596): to the control
             // plane as from this session, which decides it as a message to the asking session.
             "node/form_answer" => {
-                let c = self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
+                let c =
+                    self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
                 let caller = crate::sessions::Session::wire_name(node, c.as_ref()).await?;
                 let mut a = p.clone();
                 a["caller"] = json!(caller);
@@ -689,6 +693,7 @@ impl Local {
             "node/session_close"
             | "node/session_answer"
             | "node/session_command"
+            | "node/session_model"
             | "node/session_interrupt"
             | "node/session_send_now" => {
                 let a: SessionAct = params(p)?;
@@ -701,6 +706,9 @@ impl Local {
                     "node/session_send_now" => l::SessionAction::SendNow,
                     "node/session_command" => l::SessionAction::Command {
                         command: a.command.ok_or_else(|| RpcError::invalid_params("say which command"))?,
+                    },
+                    "node/session_model" => l::SessionAction::SetModel {
+                        model: a.model.ok_or_else(|| RpcError::invalid_params("say which model"))?,
                     },
                     _ => {
                         let prompt =

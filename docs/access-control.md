@@ -96,6 +96,8 @@ an allowlisted slash command into it with `POST /v1/sessions/act` `{to, action: 
 why?}` (`prompt` and `answers` for an answer, `command` for a command), decided as `close`, `answer` or `command` for
 `service:<name>` and answering the node's `{node, sessionId, tab, done}`. `action: "restart"` (`reason?`, `now?`)
 restarts it (`fleetlayer session restart`), decided as `close`: whoever may close a session may restart it.
+`action: "set_model"` (`model`) moves it to another model for that session only (`fleetlayer session model`), also
+decided as `close`. A signed-in person's own model change, from the phone or the dashboard, is their `attach`.
 
 Saying something in a session as the person (`POST /v1/sessions/say` `{to, text}`) is different: an agent
 takes it as the person's own words, approvals included. So it takes a delegate token acting for a signed-in person
