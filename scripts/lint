@@ -3,7 +3,7 @@
 #
 #   scripts/lint          all of them
 #   scripts/lint <name>…  only those: actions, zizmor, typos, secrets, shell, docker, js, deny, advisories, shear,
-#                         length, dup, changelog
+#                         length, dup, changelog, securitytxt
 #   scripts/lint --except <name> […]   all but those
 #   scripts/lint dup --update   add the copies there are now to .jscpd-baseline.json
 #
@@ -101,7 +101,10 @@ PY
 # docs/changelog.md, where every pull request in the merge queue would conflict with the one before it.
 run_changelog() { scripts/changelog check; }
 
-all=(actions zizmor typos secrets shell docker js deny advisories shear length dup changelog)
+# The site's security.txt hasn't expired and won't within 60 days (scripts/check-security-txt).
+run_securitytxt() { scripts/check-security-txt; }
+
+all=(actions zizmor typos secrets shell docker js deny advisories shear length dup changelog securitytxt)
 if [ "${1:-}" = --except ]; then
   shift
   keep=()
