@@ -13,14 +13,27 @@ TLS for it (Caddy, Traefik, a Cloudflare tunnel), you don't need this.
 - It renews when the CA's renewal information (ARI, RFC 9773) says to, so renewals don't count against Let's
   Encrypt's limits. With a CA that gives no renewal information, it renews two thirds of the way through the
   certificate's life.
-- Its **private key stays on the machine**, in `tls.dir`. It never goes into the database, so a database copy,
-  backup or replica can't serve your names. The ACME account and the certificate chain are kept in the database and
-  move with it. A copy that moved (the database without the key) makes a new key and orders a certificate that
-  replaces the old one, which the CA counts as a renewal.
+- Its **private key and its ACME account stay on the machine**, in `tls.dir`, readable only by the control plane's
+  user. They never go into the database, so a database copy, backup or replica can't serve your names or order a
+  certificate for them (a CA trusts an account's recent checks for up to 30 days). Only the certificate chain, which
+  is public, is kept in the database. A copy that moved without `tls.dir` makes a new account and key, passes the
+  check again, and orders a certificate that replaces the old one, which the CA counts as a renewal. To move a
+  control plane and keep its account, move `tls.dir` the way you'd move any secret: sealed, never in the clear.
 - It answers only for its own names, compared whole and case-insensitively. A connection for any other name, or with
   no name at all, gets no certificate and fails.
 - When the CA refuses or can't be reached, it retries after 1, 2, 4… minutes, up to six hours apart. Until the first
   certificate arrives, HTTPS handshakes fail and the plain listeners keep working.
+- Proxy headers (`X-Forwarded-For`, `X-Real-IP`, `Forwarded`) are dropped on the HTTPS listeners: nothing can proxy
+  inside a passthrough connection, so `trusted_proxies` never applies there.
+- A client gets five seconds to finish its handshake, and at most 4,096 handshakes run at once. Beyond that, new
+  connections are closed straight away, so a flood of half-open connections can't stop the CA's check or renewals.
+
+## Watching it
+
+`/healthz` shows the certificate's state under `tls` (`waiting`, or `ready` with when it ends and the last error). It
+reports the control plane degraded when the certificate ends within a week (renewal starts about a month before) or an
+HTTPS listener stopped, and warns when a renewal failed or the first certificate has taken over a day. Waiting for
+the first certificate is never degraded, so a new plane whose DNS is slow doesn't fail its rollout.
 
 ## Set it up
 
@@ -40,7 +53,8 @@ tls:
 - One certificate covers `names` and `hooks_names`. The ingress sends each name to its listener.
 - `names_file`, `hooks_names_file` and `acme_directory_file` read the same values from files at start, one per line,
   for settings shared by many control planes (a hosted cell reads its names from its Secret). When `names_file`
-  isn't there, the control plane starts without its HTTPS listeners and says so in its log.
+  isn't there, the control plane starts without its HTTPS listeners and says so in its log; a missing
+  `hooks_names_file` or `acme_directory_file` counts as empty.
 - The plain listeners (`listen`, `hooks_listen` at the top level) keep working beside the TLS ones. Keep them for the
   machine or the cluster's own traffic (health checks, a plane signer in the same cell), and don't route outside
   traffic to them.

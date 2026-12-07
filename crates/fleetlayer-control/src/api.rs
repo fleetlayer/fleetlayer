@@ -2346,7 +2346,8 @@ pub async fn well_known() -> impl axum::response::IntoResponse {
 /// start its session within the hour, its memory passed 80% of its cgroup's limit, or a linked node runs a version
 /// older than [`crate::node_floor::NODE_FLOOR`], which this control plane no longer fully supports). `warnings` also
 /// lists linked nodes older than the control plane itself, and nodes refused at their hello (sc-10344); a node whose
-/// token opens links that don't prove its keys is degraded. `?strict` answers 503 then, for an uptime check that only reads the status. A database busy for over a
+/// token opens links that don't prove its keys is degraded. With `tls`: `tls` is the certificate's state, degraded
+/// within a week of its end or when an HTTPS listener stopped, a warning while the first certificate takes over a day. `?strict` answers 503 then, for an uptime check that only reads the status. A database busy for over a
 /// minute is an outage: 503 for every check.
 pub async fn healthz(
     State(app): State<Arc<App>>,
@@ -2406,6 +2407,8 @@ pub async fn healthz(
     degraded.extend(crate::room::problem(&app, jiff::Timestamp::now().as_millisecond()));
     let (memory, near_limit) = crate::memory::now();
     degraded.extend(near_limit);
+    let (tls_degraded, tls_warnings, tls) = crate::tls::health();
+    degraded.extend(tls_degraded);
     let status_waiting = crate::status::waiting(&app);
     if status_waiting > crate::status::WAITING_WARN {
         degraded.push(format!(
@@ -2427,6 +2430,7 @@ pub async fn healthz(
         app.authz.file_warnings.lock().unwrap_or_else(|e| e.into_inner()).values().flatten().cloned().collect();
     // Linked nodes older than this control plane but still supported: worth knowing, not a problem.
     warnings.extend(older);
+    warnings.extend(tls_warnings);
     if db_free {
         warnings.extend(crate::link_alerts::refused_warnings(&app).await);
     }
@@ -2438,7 +2442,7 @@ pub async fn healthz(
         status,
         Json(
             json!({"ok": ok, "linkedNodes": linked, "degraded": degraded, "warnings": warnings, "memory": memory, "statusWaiting": status_waiting,
-            "revocation": crate::revocation::summary(&app),
+            "revocation": crate::revocation::summary(&app), "tls": tls,
             "version": fleetlayer_protocol::build::VERSION, "commit": fleetlayer_protocol::build::commit(),
             "plane": crate::plane::own_id(), "planeWaiting": crate::plane::waiting_for_owner(), "planeRoot": plane_root}),
         ),

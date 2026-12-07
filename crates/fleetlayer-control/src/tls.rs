@@ -69,12 +69,16 @@ impl Names {
         }
     }
 
+    /// The values. A file that isn't there is empty: a hosted cell's Secret holds only the keys it has.
     fn read(&self, field: &str) -> anyhow::Result<Vec<String>> {
         match self {
             Names::Given(v) => Ok(v.clone()),
             Names::File(f) => {
-                let text = std::fs::read_to_string(f)
-                    .map_err(|e| anyhow::anyhow!("tls: {field}_file: reading {}: {e}", f.display()))?;
+                let text = match std::fs::read_to_string(f) {
+                    Ok(t) => t,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+                    Err(e) => anyhow::bail!("tls: {field}_file: reading {}: {e}", f.display()),
+                };
                 Ok(text
                     .lines()
                     .map(str::trim)
@@ -108,7 +112,8 @@ impl TlsFile {
     }
 }
 
-/// The ACME account and certificate chain, in the database (`tls_store`).
+/// The certificate chain, in the database (`tls_store`): public, so it may be replicated and backed up. The keys stay in
+/// `tls.dir`.
 struct DbStore(Db);
 
 #[async_trait]
@@ -145,7 +150,57 @@ pub async fn start(settings: Option<&TlsSettings>, db: &Db, db_path: Option<&Pat
         tracing::warn!(file = %f.display(), "tls: names_file isn't there, so no HTTPS listeners");
         return Ok(None);
     }
-    Ok(Some(start_one(s, db, db_path).await?))
+    let started = start_one(s, db, db_path).await?;
+    let _ = RUNNING.set(started.tls.clone());
+    Ok(Some(started))
+}
+
+/// The certificate's state and the listeners that stopped, for `/healthz`.
+static RUNNING: std::sync::OnceLock<Arc<fleetlayer_tls::Tls>> = std::sync::OnceLock::new();
+static STOPPED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// How long before the certificate ends `/healthz` reports it degraded: renewal starts about a month before, so this is
+/// weeks of failed renewals, still days before browsers and nodes refuse the plane.
+const EXPIRY_DEGRADED: u64 = 7 * 86_400;
+/// How long the first certificate may take before `/healthz` warns: a new cell's DNS can take a while to reach the
+/// CA, and a degraded rollout would roll back for that.
+const FIRST_WARN: u64 = 86_400;
+
+/// `/healthz`'s view of HTTPS: (degraded, warnings, the certificate's state), all empty without `tls`.
+pub fn health() -> (Vec<String>, Vec<String>, Option<fleetlayer_tls::Status>) {
+    let Some(tls) = RUNNING.get() else { return (vec![], vec![], None) };
+    let stopped = STOPPED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let status = tls.status();
+    let (degraded, warnings) = judge(&status, &stopped, jiff::Timestamp::now().as_second().max(0) as u64);
+    (degraded, warnings, Some(status))
+}
+
+fn judge(status: &fleetlayer_tls::Status, stopped: &[&str], now: u64) -> (Vec<String>, Vec<String>) {
+    use fleetlayer_tls::Status;
+    let mut degraded: Vec<String> =
+        stopped.iter().map(|l| format!("tls: the {l}'s HTTPS listener stopped: restart the control plane")).collect();
+    let mut warnings = vec![];
+    let why = |e: &Option<String>| e.as_deref().map(|e| format!(" (last error: {e})")).unwrap_or_default();
+    match status {
+        Status::Ready { not_after, last_error } if *not_after <= now + EXPIRY_DEGRADED => degraded.push(format!(
+            "tls: the certificate ends in {} hours and hasn't been renewed{}",
+            not_after.saturating_sub(now) / 3600,
+            why(last_error)
+        )),
+        Status::Ready { last_error: Some(e), .. } => warnings.push(format!("tls: the last renewal attempt failed: {e}")),
+        Status::Ready { .. } => {}
+        Status::Waiting { since, last_error, .. } if now.saturating_sub(*since) >= FIRST_WARN => warnings.push(format!(
+            "tls: no certificate for {} hours, so HTTPS refuses every handshake{}",
+            now.saturating_sub(*since) / 3600,
+            why(last_error)
+        )),
+        Status::Waiting { .. } => {}
+    }
+    (degraded, warnings)
+}
+
+fn stopped(listener: &'static str) {
+    STOPPED.lock().unwrap_or_else(|e| e.into_inner()).push(listener);
 }
 
 /// Serves the same routers as the plain listeners on the TLS ones, when `tls` is set, until the server shuts down.
@@ -210,14 +265,17 @@ impl Started {
             async move {
                 if let Err(e) = axum::serve(api_listener, api).with_graceful_shutdown(stop(app)).await {
                     tracing::error!(error = %e, "tls: the API's HTTPS listener stopped");
+                    stopped("API");
                 }
             }
         });
         if let Some(tcp) = self.hooks {
             let listener = fleetlayer_tls::TlsListener::new(tcp, config)?;
+            let hooks = hooks.layer(axum::middleware::from_fn(fleetlayer_tls::plain_connect_info));
             tokio::spawn(async move {
                 if let Err(e) = axum::serve(listener, hooks).with_graceful_shutdown(stop(app)).await {
                     tracing::error!(error = %e, "tls: the webhooks' HTTPS listener stopped");
+                    stopped("webhooks");
                 }
             });
         }
@@ -256,6 +314,27 @@ mod tests {
         assert_eq!(s.names.read("names").unwrap(), ["acme.example.com", "hooks.acme.example.com"]);
     }
 
+    #[test]
+    fn health_degrades_only_near_expiry_or_with_a_stopped_listener() {
+        use fleetlayer_tls::Status;
+        let now = 1_000_000_000;
+        let ready = |days: u64, e: Option<&str>| Status::Ready {
+            not_after: now + days * 86_400,
+            last_error: e.map(str::to_owned),
+        };
+        assert_eq!(judge(&ready(60, None), &[], now), (vec![], vec![]));
+        let (d, w) = judge(&ready(30, Some("rate limited")), &[], now);
+        assert!(d.is_empty() && w.len() == 1, "a failed renewal with weeks left: a warning");
+        let (d, _) = judge(&ready(6, Some("rate limited")), &[], now);
+        assert!(d[0].contains("144 hours") && d[0].contains("rate limited"), "{d:?}");
+        let waiting = |hours: u64| Status::Waiting { since: now - hours * 3600, last_error: None, next_try: None };
+        assert_eq!(judge(&waiting(2), &[], now), (vec![], vec![]), "a new cell waiting for DNS: nothing yet");
+        let (d, w) = judge(&waiting(30), &[], now);
+        assert!(d.is_empty() && w[0].contains("30 hours"), "never degraded, so a rollout doesn't roll back");
+        let (d, _) = judge(&ready(60, None), &["webhooks"], now);
+        assert!(d[0].contains("webhooks"));
+    }
+
     #[tokio::test]
     async fn starts_with_a_file_of_names_and_refuses_bad_ones() {
         let db = crate::db::open_memory().await.unwrap();
@@ -272,6 +351,14 @@ mod tests {
         assert!(matches!(started.tls.status(), fleetlayer_tls::Status::Waiting { .. }));
         let bad = parse("names: ['*.example.com']\nlisten: 127.0.0.1:0\ndir: /tmp/x\n").unwrap();
         assert!(start_one(&bad, &db, None).await.is_err());
+        let no_hooks_file = parse(&format!(
+            "names: [acme.example.com]\nhooks_names_file: {}/missing\nlisten: 127.0.0.1:0\ndir: {}\n",
+            tmp.path().display(),
+            dir.display()
+        ))
+        .unwrap();
+        let started = start_one(&no_hooks_file, &db, None).await.unwrap();
+        assert_eq!(started.tls.names(), ["acme.example.com"], "a missing hooks names file is empty");
         let missing = parse("names_file: /nonexistent/tls-names\nlisten: 127.0.0.1:0\n").unwrap();
         assert!(start(Some(&missing), &db, None).await.unwrap().is_none(), "no names file: plain HTTP only");
         let no_dir = parse("names: [a.example.com]\nlisten: 127.0.0.1:0\n").unwrap();

@@ -4086,24 +4086,3 @@ docs. Rough edges still open are stories on the Fleetlayer board.
   needs the flag: the setting counts, never the address. Refusals show in `fleetlayer status` for a day.
 - **Where it lives now:** docs/access-control.md (What an untrusted control plane can't make a node do). The guide:
   joining a hosted plane, and what changes on your machines when you do.
-
-## Giving each of many hosted control planes its own certificate, with nothing in front able to read it
-
-A control plane behind an ingress that ends TLS lets the ingress read node tokens and every link. Wanted: each plane
-holds its own key, and the ingress only routes by name (SNI passthrough). Solved (sc-10767): `fleetlayer-control` gets
-its certificate itself with TLS-ALPN-01 (`tls:` in control.yaml, `crates/fleetlayer-tls`). Where it lives:
-`docs/tls.md`. Footguns found choosing it, each handled there:
-- DNS-01 needs a DNS token, and Cloudflare's can't be narrowed below a zone: every plane holding one could rewrite
-  every record. HTTP-01 needs port 80 routed too. TLS-ALPN-01 rides the same passthrough route as the traffic.
-- Let's Encrypt allows 50 new certificates per registered domain per week; ARI renewals are exempt from every limit,
-  so renew through ARI, and a moved plane that lost its key orders with `replaces` (counted as a renewal).
-- Let's Encrypt allows 10 new accounts per IPv4 address per 3 hours with no overrides: one account per plane, all
-  leaving through a few node addresses, stalls a burst of sign-ups. A shared account key would let any plane revoke
-  every other plane's certificate, so it's one account each, with IPv6 egress (500 per /48) or accounts made ahead.
-- rustls-acme (0.15) has neither ARI nor external account binding (needed for a second CA such as Google Trust
-  Services or ZeroSSL), so it's instant-acme plus a small resolver of our own.
-- Keep the private key out of anything replicated: a database replica or backup holding it could serve the names
-  without a trace in certificate transparency.
-- The resolver must answer only the plane's own names, compared whole: no default certificate for an unknown or
-  missing SNI, and a connection that negotiated `acme-tls/1` is closed after the handshake.
-To write: running Fleetlayer's control plane behind Traefik's TCP passthrough on k3s.

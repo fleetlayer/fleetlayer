@@ -16,10 +16,12 @@ use tokio_rustls::server::TlsStream;
 
 use crate::resolver::ACME_TLS_ALPN;
 
-/// How long a client has to finish its handshake.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Handshakes in progress at once: more wait for a slot (the kernel's backlog holds them).
-const HANDSHAKES: usize = 256;
+/// How long a client has to finish its handshake: long enough for a slow phone link, short enough that holding
+/// connections open without finishing costs an attacker a steady stream of new ones.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Handshakes in progress at once. A connection arriving when they're all taken is closed straight away rather than
+/// left waiting: accepting never stops, so the CA's check and real clients keep getting through between the floods.
+const HANDSHAKES: usize = 4096;
 
 pub struct TlsListener {
     ready: mpsc::Receiver<(TlsStream<TcpStream>, SocketAddr)>,
@@ -34,13 +36,16 @@ pub struct TlsAddr(pub SocketAddr);
 impl TlsListener {
     /// Starts accepting on `tcp` with `config` (from [`crate::Tls::server_config`]).
     pub fn new(tcp: TcpListener, config: Arc<rustls::ServerConfig>) -> std::io::Result<Self> {
+        Self::with_slots(tcp, config, HANDSHAKES)
+    }
+
+    fn with_slots(tcp: TcpListener, config: Arc<rustls::ServerConfig>, handshakes: usize) -> std::io::Result<Self> {
         let local = tcp.local_addr()?;
         let (tx, ready) = mpsc::channel(64);
         let acceptor = TlsAcceptor::from(config);
-        let slots = Arc::new(Semaphore::new(HANDSHAKES));
+        let slots = Arc::new(Semaphore::new(handshakes));
         tokio::spawn(async move {
             loop {
-                let Ok(permit) = slots.clone().acquire_owned().await else { return };
                 let (tcp, peer) = match tcp.accept().await {
                     Ok(c) => c,
                     Err(e) => {
@@ -53,6 +58,11 @@ impl TlsListener {
                 if tx.is_closed() {
                     return;
                 }
+                let Ok(permit) = slots.clone().try_acquire_owned() else {
+                    tracing::debug!(%peer, "tls: too many handshakes in progress; connection closed");
+                    drop(tcp);
+                    continue;
+                };
                 let (acceptor, tx) = (acceptor.clone(), tx.clone());
                 tokio::spawn(async move {
                     let _permit = permit;
@@ -104,12 +114,20 @@ impl Connected<IncomingStream<'_, TlsListener>> for TlsAddr {
     }
 }
 
-/// Middleware for a router served with `into_make_service_with_connect_info::<TlsAddr>()`: adds the
-/// `ConnectInfo<SocketAddr>` handlers read on a plain listener.
+/// Headers a proxy sets to say who its client was. Nothing proxies a TLS listener (it ends TLS itself, and a
+/// passthrough ingress can't add headers inside it), so whatever these say came from the client.
+const FORWARDED: [&str; 3] = ["x-forwarded-for", "x-real-ip", "forwarded"];
+
+/// Middleware for a router served on a [`TlsListener`]: adds the `ConnectInfo<SocketAddr>` handlers read on a plain
+/// listener (when served with `into_make_service_with_connect_info::<TlsAddr>()`), and drops the proxy headers a
+/// client may have made up, so settings that trust a proxy in front of the plain listener never trust them here.
 pub async fn plain_connect_info(
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
+    for name in FORWARDED {
+        req.headers_mut().remove(name);
+    }
     if let Some(ConnectInfo(TlsAddr(addr))) = req.extensions().get::<ConnectInfo<TlsAddr>>().copied() {
         req.extensions_mut().insert(ConnectInfo(addr));
     }
@@ -210,7 +228,10 @@ mod tests {
         let router = axum::Router::new()
             .route(
                 "/",
-                axum::routing::get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move { peer.ip().to_string() }),
+                axum::routing::get(|ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: axum::http::HeaderMap| async move {
+                    let forwarded = FORWARDED.iter().any(|h| headers.contains_key(*h));
+                    format!("{forwarded} {}", peer.ip())
+                }),
             )
             .layer(axum::middleware::from_fn(plain_connect_info));
         tokio::spawn(async move {
@@ -220,11 +241,16 @@ mod tests {
         // An ordinary client: the service's certificate, and its request reaches the router with its address.
         let mut tls = served(addr, "acme.example.com", &[b"http/1.1"]).await.unwrap();
         assert_eq!(tls.get_ref().1.peer_certificates().unwrap()[0], cert.cert[0]);
-        tls.write_all(b"GET / HTTP/1.1\r\nhost: acme.example.com\r\nconnection: close\r\n\r\n").await.unwrap();
+        tls.write_all(
+            b"GET / HTTP/1.1\r\nhost: acme.example.com\r\nx-forwarded-for: 10.9.9.9\r\nx-real-ip: 10.9.9.9\r\n\
+              forwarded: for=10.9.9.9\r\nconnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
         let mut body = String::new();
         tls.read_to_string(&mut body).await.unwrap();
         assert!(body.starts_with("HTTP/1.1 200"), "{body}");
-        assert!(body.ends_with("127.0.0.1"), "{body}");
+        assert!(body.ends_with("false 127.0.0.1"), "a made-up proxy header reached the router: {body}");
 
         // Another name, or none we know: no certificate, so no handshake.
         assert!(served(addr, "other.example.com", &[b"http/1.1"]).await.is_err());
@@ -246,5 +272,29 @@ mod tests {
         // A client offering both still negotiates acme-tls/1 and gets nothing but the handshake.
         let tls = served(addr, "acme.example.com", &[b"http/1.1", ACME_TLS_ALPN]).await.unwrap();
         assert_eq!(tls.get_ref().1.alpn_protocol(), Some(ACME_TLS_ALPN));
+    }
+
+    #[tokio::test]
+    async fn a_client_that_never_finishes_its_handshake_holds_a_slot_without_stopping_accept() {
+        let resolver = Arc::new(Resolver::new(vec!["acme.example.com".into()]));
+        resolver.install(self_signed("acme.example.com"));
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut listener = TlsListener::with_slots(tcp, server_config(resolver), 1).unwrap();
+        let addr = listener.local_addr().unwrap().0;
+        tokio::spawn(async move {
+            loop {
+                let (mut io, _) = listener.accept().await;
+                let _ = io.shutdown().await;
+            }
+        });
+        // One silent connection takes the only slot: the next is closed at once (not left waiting in the backlog).
+        let silent = TcpStream::connect(addr).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let refused = tokio::time::timeout(Duration::from_secs(2), served(addr, "acme.example.com", &[b"http/1.1"]));
+        assert!(refused.await.expect("closed promptly, not queued").is_err());
+        // Once it goes, the slot is free again.
+        drop(silent);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        served(addr, "acme.example.com", &[b"http/1.1"]).await.unwrap();
     }
 }

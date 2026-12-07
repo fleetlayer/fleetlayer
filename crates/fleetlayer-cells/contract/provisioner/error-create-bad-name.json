@@ -10,6 +10,6 @@
   },
   "status": 422,
   "body": {
-    "error": "a cell's name is lowercase letters, digits and dashes, at most 58 characters, not starting or ending with a dash: \"Acme_1\""
+    "error": "a cell's name is lowercase letters, digits and single dashes, at most 58 characters, not starting or ending with a dash: \"Acme_1\""
   }
 }

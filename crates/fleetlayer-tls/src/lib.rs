@@ -9,8 +9,9 @@
 //!   replicated or backed up (a hosted cell's SQLite) never holds what could serve the service's names. A copy that
 //!   finds the store's certificate but not its key (it moved) makes a new key and orders a replacement for the
 //!   certificate it found, which the CA treats as a renewal.
-//! - The ACME account and the certificate chain (both fine to copy: the account can only order certificates for names
-//!   whose route reaches this service, and revoke its own) live in the [`Store`].
+//! - The ACME account's key stays there too: the CA reuses an account's validations for up to 30 days, so a copy of
+//!   the account could order certificates for the service's names without reaching it. A copy without it makes a new
+//!   account and passes the check again. Only the certificate chain, which is public, lives in the [`Store`].
 //! - A handshake is answered only for the service's own names, compared whole after normalising (lowercase, no
 //!   trailing dot). An unknown name, or no name at all, gets no certificate.
 

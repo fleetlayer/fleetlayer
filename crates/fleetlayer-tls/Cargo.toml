@@ -19,7 +19,6 @@ serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
 hex = "0.4"
-time = "0.3.55"
 tokio.workspace = true
 tokio-rustls = "0.26.6"
 tracing.workspace = true

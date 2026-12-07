@@ -8,16 +8,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, anyhow, bail, ensure};
 use instant_acme::{
     Account, AccountCredentials, AuthorizationStatus, CertificateIdentifier, ChallengeType, ExternalAccountKey,
-    Identifier, NewAccount, NewOrder, OrderStatus, RetryPolicy,
+    Identifier, Key, NewAccount, NewOrder, OrderStatus, RetryPolicy,
 };
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::sign::CertifiedKey;
 use serde::Serialize;
 use tokio::sync::watch;
 
 use crate::resolver::{ACME_TLS_ALPN, Resolver};
-use crate::store::{Store, write_private};
+use crate::store::{Store, read_private, write_private};
 
 /// Never sleep longer than this without looking again (the CA may move the renewal window, say after an incident).
 const MAX_SLEEP: Duration = Duration::from_secs(6 * 3600);
@@ -165,8 +165,12 @@ impl Tls {
         Ok(Duration::ZERO)
     }
 
-    fn account_key(&self) -> String {
-        format!("account {}", self.directory)
+    /// The ACME account's key and its credentials, per CA, beside the certificate's key: never in the store, since a
+    /// copy of the account could order certificates for our names on the strength of its recent validations.
+    fn account_paths(&self) -> (PathBuf, PathBuf) {
+        use sha2::Digest;
+        let id = hex::encode(sha2::Sha256::digest(self.directory.as_bytes()));
+        (self.dir.join(format!("account-{}.key", &id[..16])), self.dir.join(format!("account-{}.json", &id[..16])))
     }
 
     fn chain_key(&self) -> String {
@@ -179,27 +183,39 @@ impl Tls {
         self.dir.join(format!("key-{}.pem", &id[..16]))
     }
 
+    /// What the store and the key directory hold. A chain or key that can't be read counts as missing, so a damaged
+    /// one is replaced rather than stopping renewals for good.
     async fn load(&self) -> anyhow::Result<Option<Found>> {
         let Some(pem) = self.store.get(&self.chain_key()).await? else { return Ok(None) };
-        let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(pem.as_bytes())
-            .collect::<Result<_, _>>()
-            .context("tls: the stored certificate chain isn't PEM")?;
-        let Some(leaf) = chain.first() else { return Ok(None) };
-        let (not_before, not_after, sans) = leaf_info(leaf)?;
+        let parsed = CertificateDer::pem_slice_iter(pem.as_bytes())
+            .collect::<Result<Vec<CertificateDer<'static>>, _>>()
+            .map_err(|e| anyhow!("{e}"))
+            .and_then(|chain| {
+                let leaf = chain.first().ok_or_else(|| anyhow!("empty"))?;
+                let info = leaf_info(leaf)?;
+                Ok((chain, info))
+            });
+        let (chain, (not_before, not_after, sans)) = match parsed {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(error = %e, "tls: the stored certificate chain can't be read; ordering a new one");
+                return Ok(None);
+            }
+        };
         let mut ours = self.names.clone();
         ours.sort();
         let same_names = sans == ours;
-        let key = match tokio::fs::read(self.key_path()).await {
-            Ok(bytes) => Some(PrivateKeyDer::from_pem_slice(&bytes).context("tls: the key file isn't a PEM key")?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e).context("tls: reading the key file"),
+        let key = match read_private(&self.key_path()).await? {
+            Some(bytes) => PrivateKeyDer::from_pem_slice(&bytes)
+                .inspect_err(|e| tracing::warn!(error = %e, "tls: the key file can't be read; ordering a new certificate"))
+                .ok(),
+            None => None,
         };
         let usable = match key {
-            Some(key) if same_names && not_after > now() => {
-                let certified = certified(chain.clone(), key)?;
+            Some(key) if same_names && not_after > now() => certified(chain.clone(), key)
+                .ok()
                 // A key from another certificate (a crash between writing the two): order a new one.
-                certified.keys_match().is_ok().then_some(certified)
-            }
+                .filter(|c| c.keys_match().is_ok()),
             _ => None,
         };
         if usable.is_none() {
@@ -213,21 +229,44 @@ impl Tls {
             Some(root) => Account::builder_with_root(root)?,
             None => Account::builder()?,
         };
-        if let Some(json) = self.store.get(&self.account_key()).await? {
-            let creds: AccountCredentials = serde_json::from_str(&json).context("tls: the stored ACME account")?;
+        let (key_file, creds_file) = self.account_paths();
+        if let Some(json) = read_private(&creds_file).await?
+            && let Ok(creds) = serde_json::from_slice::<AccountCredentials>(&json)
+        {
             return Ok(builder.from_credentials(creds).await?);
         }
-        let eab = self.eab.as_ref().map(|(id, key)| ExternalAccountKey::new(id.clone(), key));
-        let (account, creds) = builder
-            .create(
-                &NewAccount { contact: &[], terms_of_service_agreed: true, only_return_existing: false },
-                self.directory.clone(),
-                eab.as_ref(),
-            )
-            .await
-            .context("tls: creating the ACME account")?;
-        self.store.put(&self.account_key(), &serde_json::to_string(&creds)?).await?;
-        tracing::info!(directory = %self.directory, "tls: ACME account created");
+        let (account, creds) = match &self.eab {
+            // A CA that binds accounts to one of its own (Google Trust Services, ZeroSSL): no limit on new accounts
+            // per address to save, and instant-acme binds only on a plain create.
+            Some((id, key)) => {
+                let eab = ExternalAccountKey::new(id.clone(), key);
+                builder
+                    .create(
+                        &NewAccount { contact: &[], terms_of_service_agreed: true, only_return_existing: false },
+                        self.directory.clone(),
+                        Some(&eab),
+                    )
+                    .await
+            }
+            // The key first, kept before the CA hears of it: a retry after a failure (or a crash) presents the same
+            // key, which finds the account made the first time instead of using up another of the 10 new accounts an
+            // address may make in 3 hours.
+            None => {
+                let der = match read_private(&key_file).await? {
+                    Some(bytes) => PrivatePkcs8KeyDer::from(bytes),
+                    None => {
+                        let (_, der) = Key::generate_pkcs8()?;
+                        write_private(&key_file, der.secret_pkcs8_der()).await?;
+                        der
+                    }
+                };
+                let key = Key::from_pkcs8_der(der.clone_key())?;
+                builder.create_from_key((key, PrivateKeyDer::Pkcs8(der)), self.directory.clone()).await
+            }
+        }
+        .context("tls: creating the ACME account")?;
+        write_private(&creds_file, serde_json::to_string(&creds)?.as_bytes()).await?;
+        tracing::info!(directory = %self.directory, "tls: ACME account ready");
         Ok(account)
     }
 
@@ -238,8 +277,9 @@ impl Tls {
         let Ok(id) = CertificateIdentifier::try_from(&found.chain[0]) else { return fallback };
         match account.renewal_info(&id).await {
             Ok((info, _)) => {
-                let start = info.suggested_window.start.unix_timestamp().max(0) as u64;
-                let end = (info.suggested_window.end.unix_timestamp().max(0) as u64).max(start);
+                // Never past the certificate's own end, whatever the CA says.
+                let end = (info.suggested_window.end.unix_timestamp().max(0) as u64).min(found.not_after);
+                let start = (info.suggested_window.start.unix_timestamp().max(0) as u64).min(end);
                 pick_in_window(start, end, now())
             }
             Err(e) => {
