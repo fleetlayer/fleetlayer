@@ -108,25 +108,19 @@ jobs:
       - name: Start a VisualCI build
         if: env.VISUALCI_TOKEN != ''
         run: echo "VISUALCI_BUILD_ID=$(visualci build create --name ios)" >> "$GITHUB_ENV"
-      # The Swift packages' checkouts, keyed on the versions project.yml pins, and Xcode's compilation cache (sc-10536),
-      # keyed on the app's Swift and taken from the last one when it changes.
+      # The Swift packages' checkouts, keyed on the versions project.yml pins (sc-10536). Xcode's compilation cache isn't
+      # kept here: restoring and saving it cost what it saved.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ runner.temp }}/build/SourcePackages
             ~/Library/Caches/org.swift.swiftpm
           key: ios-old-spm-${{ hashFiles('apps/mobile/ios/project.yml') }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/Library/Developer/Xcode/CompilationCache.noindex
-          key: ios-old-xcode-cas-${{ hashFiles('apps/mobile/ios/project.yml', 'apps/mobile/ios/**/*.swift', 'apps/mobile/core/**/*.swift') }}
-          restore-keys: ios-old-xcode-cas-
       - name: Take the pictures
         working-directory: apps/mobile/ios
         run: |
           TEST_RUNNER_SHOTS="$GITHUB_WORKSPACE/screenshots/ios" xcodebuild test -project Fleetlayer.xcodeproj \
             -scheme Fleetlayer -destination "id=$SIM" -derivedDataPath "$RUNNER_TEMP/build" \
-            COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$HOME/Library/Developer/Xcode/CompilationCache.noindex" \
             -only-testing:FleetlayerUITests/ChatTests/testTakesPicturesOfTheApp
           ls "$GITHUB_WORKSPACE/screenshots/ios"
       - name: Send them to VisualCI

@@ -3890,8 +3890,10 @@ docs. Rough edges still open are stories on the Fleetlayer board.
   cloning sentry-cocoa.
 - **How it was solved:** `COMPILATION_CACHE_ENABLE_CACHING: YES` with `COMPILATION_CACHE_CAS_PATH` set to one folder
   in the home directory (project.yml), so every worktree and DerivedData folder on a machine shares it (about 270 MB
-  for this app). In CI, `actions/cache` keeps the Swift packages' checkouts (keyed on the pinned versions) and that
-  folder (keyed on the Swift, restored from the last one). The settings work from project.yml or from the
+  for this app). In CI, `actions/cache` keeps the Swift packages' checkouts (keyed on the pinned versions). Keeping the
+  compilation cache in CI too didn't pay: the build step went from 210 to 360 s (GitHub's macOS runners vary that much
+  from run to run) to 200 s warm, while restoring and saving the cache took about 25 s, and the Swift packages' restore
+  another 56 s. The settings work from project.yml or from the
   `xcodebuild` command line alike (12 s and 267 MB, against 11 s and 296 MB). A remote cache (Xcode's
   `COMPILATION_CACHE_REMOTE_SERVICE_PATH` talks gRPC over a Unix socket to a service such as Tuist's) wasn't worth
   running for a few seconds a build; an app with a lot of Swift is where it pays.
