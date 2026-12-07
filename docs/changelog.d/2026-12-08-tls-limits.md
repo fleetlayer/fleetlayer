@@ -1,0 +1,1 @@
+- **HTTPS from the control plane: an alert for a missing certificate.** `/healthz` reports the control plane degraded when it has waited three days for its first certificate (a warning from one day), so one that never gets a certificate alerts. See [HTTPS from the control plane itself](../tls.md).

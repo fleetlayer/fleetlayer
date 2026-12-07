@@ -2347,7 +2347,7 @@ pub async fn well_known() -> impl axum::response::IntoResponse {
 /// older than [`crate::node_floor::NODE_FLOOR`], which this control plane no longer fully supports). `warnings` also
 /// lists linked nodes older than the control plane itself, and nodes refused at their hello (sc-10344); a node whose
 /// token opens links that don't prove its keys is degraded. With `tls`: `tls` is the certificate's state, degraded
-/// within a week of its end or when an HTTPS listener stopped, a warning while the first certificate takes over a day. `?strict` answers 503 then, for an uptime check that only reads the status. A database busy for over a
+/// within a week of its end or when an HTTPS listener stopped, a warning while the first certificate takes over a day, degraded after three. `?strict` answers 503 then, for an uptime check that only reads the status. A database busy for over a
 /// minute is an outage: 503 for every check.
 pub async fn healthz(
     State(app): State<Arc<App>>,
