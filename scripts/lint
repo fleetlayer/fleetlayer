@@ -2,7 +2,8 @@
 # Every lint CI's Lint workflow runs, in one command: the same tools at the same versions (mise.toml).
 #
 #   scripts/lint          all of them
-#   scripts/lint <name>…  only those: actions, zizmor, typos, secrets, shell, docker, js, deny, shear, length, dup
+#   scripts/lint <name>…  only those: actions, zizmor, typos, secrets, shell, docker, js, deny, shear, length, dup,
+#                         changelog
 #   scripts/lint dup --update   add the copies there are now to .jscpd-baseline.json
 #
 # Formatting is not a lint: the git hook formats staged files (lefthook.yml), and nothing fails on it.
@@ -81,7 +82,11 @@ PY
   rm -rf "${out:?}"
 }
 
-all=(actions zizmor typos secrets shell docker js deny shear length dup)
+# The changelog's fragments (docs/changelog.d/) are well formed, and nothing was written straight under Unreleased in
+# docs/changelog.md, where every pull request in the merge queue would conflict with the one before it.
+run_changelog() { scripts/changelog check; }
+
+all=(actions zizmor typos secrets shell docker js deny shear length dup changelog)
 [ $# -gt 0 ] || set -- "${all[@]}"
 failed=()
 if [ "${1:-}" = dup ] && [ "${2:-}" = --update ]; then

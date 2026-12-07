@@ -5,6 +5,7 @@
 //                                     rewritten to site URLs
 //   src/content/docs/docs/index.md    /docs/: every page, by sidebar group
 //   public/docs/<slug>.md             the page as Markdown, links pointing at the other .md copies
+//                                     (the changelog's Unreleased section comes from docs/changelog.d/: changelog.mjs)
 //   public/llms.txt                   an index of every page (llmstxt.org), at the site's root by convention
 //   public/llms-full.txt              every page in one file
 //   public/blog/<slug>/               a blog post's folder (its images); the posts' pages, Markdown copies and feed
@@ -20,6 +21,7 @@ import { directoryPages } from "./directory-pages.mjs";
 import { loadPosts, blogDir, postMarkdown } from "./blog.mjs";
 import { renderMermaidSVG } from "beautiful-mermaid";
 import { hasTabs, tabsForSite, tabsForMarkdown } from "./tabs.mjs";
+import { stitchedChangelog } from "./changelog.mjs";
 
 const siteDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoDir = resolve(siteDir, "..");
@@ -47,7 +49,8 @@ async function walk(dir) {
   const out = [];
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...(await walk(path)));
+    // docs/changelog.d/ holds the changelog's unreleased entries, stitched into its page below: never pages themselves.
+    if (entry.isDirectory()) out.push(...(entry.name === "changelog.d" ? [] : await walk(path)));
     else if (entry.name.endsWith(".md")) out.push(path);
   }
   return out;
@@ -165,7 +168,7 @@ async function main() {
     const slug = slugOf(file);
     const page = published.get(slug);
     if (!page) continue;
-    const source = await readFile(file, "utf8");
+    const source = slug === "changelog" ? await stitchedChangelog() : await readFile(file, "utf8");
     const { title, body } = splitTitle(source, relative(repoDir, file));
     const description = page.description ?? describe(body);
 

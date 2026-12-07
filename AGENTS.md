@@ -122,6 +122,8 @@ pre-push hook runs it (all but the history-wide secret scan). The tools and why 
   split the file, or raise its cap in the same commit. **jscpd** (copied code: a block of 100 tokens and 15 lines or more that's
   also elsewhere; the copies already on main are in `.jscpd-baseline.json`, so only a new one fails). Share the code;
   where a copy is meant, `scripts/lint dup --update` adds it to the baseline in the same commit.
+  **changelog** (`scripts/changelog check`: the fragments in `docs/changelog.d/` are well formed, and nothing sits
+  under Unreleased in `docs/changelog.md`).
   **Trivy** scans every image before it's signed (`scripts/scan-image`). Dependabot proposes updates after a 7-day
   cooldown, and a tool in `mise.toml` is bumped by hand only to a release at least 7 days old.
 - Each has a config at the root (`_typos.toml`, `.betterleaksignore`, `deny.toml`, `.hadolint.yaml`, `.oxlintrc.json`,
@@ -168,8 +170,12 @@ When a feature ships, everything people and agents read about it is updated in t
   while building it.
 - **The Features page** (`docs/features.md`), and the homepage (`site/src/pages/index.astro` and its twin
   `site/src/homepage.md`) only when the change alters a claim it makes. The homepage sells: it isn't a feature list.
-- **`docs/changelog.md`** (Unreleased), the plugin directory entry (`plugins-directory/`) and `site/site.config.mjs`
-  for a new page.
+- **The changelog**, as a file of its own in `docs/changelog.d/` named `<YYYY-MM-DD>-<slug>.md` (today's date, a few
+  words), holding the entries as they'll read: `- **What changed.** …`. Never write under Unreleased in
+  `docs/changelog.md`: every change did, so any two conflicted. The site stitches the files into Unreleased, and
+  `scripts/lint` (`changelog`) fails on an entry in the wrong place. An upgrade step still goes straight into the
+  changelog's "Upgrading from an older release" section.
+- The plugin directory entry (`plugins-directory/`) and `site/site.config.mjs` for a new page.
 - **The skills** (below), for anything an agent does differently.
 
 A feature isn't done until a reader of fleetlayer.ai would find it, and find it described correctly.
@@ -191,7 +197,8 @@ Deployers get one release per set of features: a version tag (`v0.2.0`) with rel
 tarball is checked before it's attested (`scripts/release/check-tarball`: every binary in release.yml's `BINARIES`, built
 for its target, the licence files and the skills, nothing else), so a new binary goes in that list. Each
 release can mean a backup and a rollout for them. A tag outside that rhythm only for an urgent security fix or a bug
-that breaks someone's work, and say which it is. In the release's commit, take new contract snapshots
+that breaks someone's work, and say which it is. In the release's commit, fold the changelog's fragments into the
+release's section (`scripts/changelog release v0.2.0` writes the heading and deletes the files), take new contract snapshots
 (`scripts/check-contracts snapshot v0.2.0`), name the release in `released` for any contract version it first speaks
 (`contracts.toml`), and list the contract changes since the last one in its notes (docs/compatibility.md).
 

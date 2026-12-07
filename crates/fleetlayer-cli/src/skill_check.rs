@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 /// The files agents and people read: every skill in the repo, the basics every session starts with, and every page of
-/// the docs (fleetlayer.ai/docs/). The changelog is left out, since it names commands as they were, and so is the list
-/// of guides to write, which quotes what went wrong.
+/// the docs (fleetlayer.ai/docs/). The changelog and its unreleased entries (`docs/changelog.d/`) are left out, since
+/// they name commands as they were, and so is the list of guides to write, which quotes what went wrong.
 pub fn agent_docs(root: &Path) -> Vec<PathBuf> {
     let mut out = vec![];
     walk(root, &mut |p| {
@@ -15,7 +15,8 @@ pub fn agent_docs(root: &Path) -> Vec<PathBuf> {
     });
     walk(&root.join("docs"), &mut |p| {
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name.ends_with(".md") && name != "changelog.md" && name != "guides-to-write.md" {
+        let fragment = p.parent().is_some_and(|d| d.ends_with("changelog.d"));
+        if name.ends_with(".md") && name != "changelog.md" && name != "guides-to-write.md" && !fragment {
             out.push(p.to_path_buf());
         }
     });

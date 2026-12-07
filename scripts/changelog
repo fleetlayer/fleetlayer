@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# The changelog's fragments (docs/changelog.d/, one small file per change): check them, show the changelog as the site
+# stitches it, or fold them into a release's section. The rules are in site/scripts/changelog.mjs.
+#
+#   scripts/changelog check | show | release <tag>
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+exec node site/scripts/changelog.mjs "$@"
