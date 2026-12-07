@@ -129,6 +129,7 @@ struct RawKind {
     signals: Option<String>,
     start_down: Option<String>,
     up_when_node_back: Option<String>,
+    wakeable: Option<bool>,
     #[serde(default)]
     applier: Vec<String>,
 }
@@ -223,6 +224,10 @@ pub struct Kind {
     /// The Fleetlayer node on the kind's machine: while the kind is marked down, its node going quiet and then
     /// reporting again (a fresh `capacity.host` reading) marks it up, whoever started the box.
     pub up_when_node_back: Option<String>,
+    /// false: nothing starts this kind's machine on `lease.queue` (an always-on server that a memory gate or a person
+    /// marks down and only they mark up). While it's down, a pool wakes past it to the next tier instead of waiting for
+    /// it, and it gets no pool `lease.queue` of its own. Default true.
+    pub wakeable: bool,
     /// Who applies its leases (`<tab>@<node>` patterns): the service that acts on them (a mail filter's runner). Only
     /// it may say which payload values it takes and report whether a lease was applied.
     pub applier: Vec<String>,
@@ -513,6 +518,7 @@ fn kind(name: &str, raw: RawKind) -> Result<Kind, String> {
             .up_when_node_back
             .map(|n| crate::admit::node_name(&n, "up_when_node_back"))
             .transpose()?,
+        wakeable: raw.wakeable.unwrap_or(true),
         applier: raw.applier,
     })
 }

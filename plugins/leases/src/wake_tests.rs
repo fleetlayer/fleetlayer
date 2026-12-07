@@ -1,6 +1,7 @@
 //! When a pool's member that's down is woken (`Engine::wake_rule`): members full of holders keep `overflow_after`,
 //! members that all refuse for room (a strained laptop) cost only ROOM_HOLD. And `up_when_node_back`: a down kind whose
-//! box someone started again is marked up when its node comes back online.
+//! box someone started again is marked up when its node comes back online. A member with `wakeable: false` is passed
+//! over.
 
 use super::*;
 
@@ -72,6 +73,33 @@ fn members_full_of_holders_keep_the_overflow_wait() {
     e.note_room(&s, t0() + secs(662));
     assert_eq!(e.wake_rule(&s, "own", t0() + secs(662)), Some((ROOM_HOLD, true)));
     assert_eq!(e.wake_rule(&s, "box1", t0() + secs(662)).map(|w| w.1), Some(false));
+}
+
+/// sc-10880: a memory gate held the own machines (tier 0) down for hours, and the paused box at tier 1 was never
+/// woken because a lower member was down. A member with `wakeable: false` is passed over, and gets no pool wake.
+#[test]
+fn a_member_waking_cannot_bring_back_is_passed_over() {
+    let gated = ROOMY.replace("  own:\n    slots: 1\n", "  own:\n    slots: 1\n    wakeable: false\n").replace(
+        "      - {kind: laptop, tier: 1}\n",
+        "      - {kind: own, tier: 0}\n      - {kind: laptop, tier: 1}\n",
+    );
+    let s = settings::parse(&gated).unwrap();
+    let mut e = Engine::new(State::default(), t0());
+    for k in ["own", "box1", "box2"] {
+        down(&mut e, k);
+    }
+    laptop_room(&mut e, Some("laptop is strained"));
+    e.note_room(&s, t0());
+    e.note_room(&s, t0() + secs(61));
+    assert_eq!(e.wake_rule(&s, "own", t0() + secs(61)), None, "nothing wakes the gated machine");
+    assert_eq!(e.wake_rule(&s, "box1", t0() + secs(61)), Some((ROOM_HOLD, true)));
+    // Tiers above still go one at a time: box2 waits for box1.
+    assert_eq!(e.wake_rule(&s, "box2", t0() + secs(61)).map(|w| w.1), Some(false));
+
+    // Without the setting the old order holds: box1 waits for `own`.
+    let s = settings::parse(&gated.replace("    wakeable: false\n", "")).unwrap();
+    assert_eq!(e.wake_rule(&s, "box1", t0() + secs(61)).map(|w| w.1), Some(false));
+    assert!(settings::parse(&gated.replace("wakeable: false", "wakeable: maybe")).is_err());
 }
 
 #[test]
