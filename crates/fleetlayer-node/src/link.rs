@@ -557,7 +557,10 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
                     .await
                     .map_err(anyhow::Error::from)
             }
-            None => tokio_tungstenite::connect_async(req).await.map_err(anyhow::Error::from),
+            // wss:// trusts the built-in roots and the machine's own store (`tls.rs`), so a private CA works.
+            None => tokio_tungstenite::connect_async_tls_with_config(req, None, false, Some(crate::tls::connector()))
+                .await
+                .map_err(anyhow::Error::from),
         }
     };
     let (ws, _) = tokio::time::timeout(Duration::from_secs(15), connect)

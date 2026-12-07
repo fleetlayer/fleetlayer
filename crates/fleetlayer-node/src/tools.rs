@@ -1664,7 +1664,12 @@ pub(crate) async fn connect_stream(
     loop {
         let mut req = stream_url(&url, id, side).into_client_request()?;
         req.headers_mut().insert("authorization", format!("Bearer {}", token.trim()).parse()?);
-        let e = match tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(req)).await {
+        let e = match tokio::time::timeout(
+            Duration::from_secs(15),
+            tokio_tungstenite::connect_async_tls_with_config(req, None, false, Some(crate::tls::connector())),
+        )
+        .await
+        {
             Err(_) => return Err(anyhow::anyhow!("the control plane didn't answer within 15s")),
             Ok(Ok((ws, _))) => return Ok(ws),
             Ok(Err(e)) => e,
