@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install crane (go-containerregistry), checksum verified
@@ -80,7 +80,7 @@ jobs:
           done < .github/mirror.txt
           while IFS=@ read -r image digest; do
             wanted[${image%%:*}]+=" $digest"
-          done < <(grep -rshoE "$repo_name/mirror/[a-z0-9._-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}" .github scripts docker |
+          done < <(grep -rshoE "$repo_name/mirror/[a-z0-9._-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}" .github scripts |
             sed "s|^$repo_name/mirror/||" | sort -u)
           for image in "${!wanted[@]}"; do
             package=$repo_name%2Fmirror%2F$image
