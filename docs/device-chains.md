@@ -5,7 +5,8 @@ a device the person already holds. The plane stores the chain and serves it, but
 holds even on a plane someone else runs for you. Chains are rooted in the [plane root](plane-root.md): an admin of the
 root vouches for a chain's first link, and from then on the person's own devices sign the rest.
 
-**What's built so far:** the format and its checks (`fleetlayer_plane::chain`), with vectors the phone app checks too.
+**What's built so far:** the format and its checks (`fleetlayer_plane::chain`), and the same checks in the phone app
+(`DeviceChain`), which passes the same vectors.
 The control plane doesn't store chains yet. Signing in with a chain key, adding a device with a typed code, and using
 chains to decide whose keys messages are sealed to come next. This page will say when each one ships.
 

@@ -330,11 +330,13 @@ case $cmd in
     # app carries it), only kept out of the repository.
     dsn_opt=()
     [ -n "${SENTRY_DSN:-}" ] && dsn_opt=(-e "SENTRY_DSN=$SENTRY_DSN")
-    # The Claude Code prompt fixtures too, which the shared tests answer (PromptFixtureTests).
+    # The Claude Code prompt fixtures too, which the shared tests answer (PromptFixtureTests), and the plane's vectors
+    # (DeviceChainTests).
     # 8g: Gradle's 4g heap, the Kotlin compiler's 2g (kmp.sh) and both JVMs' own memory. 6g killed it with signal 9.
     # No higher: it's a light command, which runs beside full heavy slots.
     run docker run --rm --memory 8g --cpus 8 $docker_opts "${dsn_opt[@]}" -v "$remote/apps/mobile:/w" \
-      -v "$remote/plugins/claude-code/fixtures/prompts:/prompt-fixtures:ro" -w /w fleetlayer-kmp scripts/kmp.sh "$@"
+      -v "$remote/plugins/claude-code/fixtures/prompts:/prompt-fixtures:ro" \
+      -v "$remote/crates/fleetlayer-plane/tests/fixtures:/plane-fixtures:ro" -w /w fleetlayer-kmp scripts/kmp.sh "$@"
     if [ "${1:-}" = android ]; then
       mkdir -p "$dir/apps/mobile/out" && rsync -a "$host:$remote/apps/mobile/out/fleetlayer-kmp-debug.apk" "$dir/apps/mobile/out/"
     fi
