@@ -5,6 +5,14 @@ solved, and where the knowledge lives now. These become Fleetlayer's guides. The
 fleet of agents, not only Fleetlayer itself: Claude Code's permissions and hooks, accounts and sign-ins, session
 managers, machines that sleep.
 
+- **An agent's parallel tool calls race in Playwright MCP.** Claude Code sends a turn's tool calls together, and
+  Playwright MCP runs them concurrently, so a call that depends on another's tab (show the tab, type into it) can run
+  before the navigation it was sent with has picked or opened its tab. Seen as `browser_focus` bringing an earlier
+  `about:blank` tab to the front while the page stayed behind it. Fix: whatever sits between the agent and Playwright
+  MCP makes calls that depend on the current tab wait until the caller's earlier calls have answered (with a time
+  limit), rather than telling agents to send them one per turn. Where it lives: `crates/fleetlayer-node/src/tools_calls.rs`;
+  written up in `docs/guides/browser.md` and the `fleetlayer-browser` skill.
+
 - **A new Claude Code session starts on its default sign-in, whatever the rotator would choose.** With several
   accounts and a rotator that moves sessions as accounts fill, a session started fresh or resumed still makes its first
   request on Claude Code's own sign-in (`~/.claude`), and when that account is spent the first turn stops on the
