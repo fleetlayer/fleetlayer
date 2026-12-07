@@ -38,7 +38,26 @@ jobs:
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           cache: false
-      - run: scripts/lint
+      # All but the advisories, which have the job below.
+      - run: scripts/lint --except advisories
         env:
           # zizmor's online audits (known-vulnerable actions, impostor commits) read GitHub's API.
           GH_TOKEN: ${{ github.token }}
+
+  # RustSec advisories, in a job main's merge queue doesn't require: a new advisory fails every branch at once,
+  # whatever its change, and as part of `lint` it would stop every merge until the fix landed. It still fails this
+  # workflow, on main and daily, so the advisory is seen and the crate bumped.
+  advisories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.99.1"
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          cache: false
+      - run: scripts/lint advisories
