@@ -106,15 +106,8 @@ jobs:
       - name: Shared tests (iOS simulator)
         working-directory: apps/mobile
         run: ./gradlew --console=plain :shared:iosSimulatorArm64Test
-      # The Swift packages' checkouts (cloning sentry-cocoa took 2 min 20 s of the host's build), keyed on the versions
-      # project.yml pins (sc-10536). Xcode's compilation cache (project.yml's COMPILATION_CACHE_CAS_PATH) isn't kept
-      # here: restoring and saving it cost what it saved. It pays on a Mac, where worktrees share it.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            apps/mobile/iosApp/build/SourcePackages
-            ~/Library/Caches/org.swift.swiftpm
-          key: ios-spm-${{ hashFiles('apps/mobile/iosApp/project.yml') }}
+      # No cache for the Swift packages or Xcode's compilation cache (sc-10536): restoring them took about as long as
+      # they saved (a 56 s restore against a build step that varies from 210 to 360 s from run to run anyway).
       - name: iOS host, for the simulator
         working-directory: apps/mobile/iosApp
         run: |

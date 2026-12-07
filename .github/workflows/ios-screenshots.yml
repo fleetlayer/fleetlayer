@@ -108,14 +108,6 @@ jobs:
       - name: Start a VisualCI build
         if: env.VISUALCI_TOKEN != ''
         run: echo "VISUALCI_BUILD_ID=$(visualci build create --name ios)" >> "$GITHUB_ENV"
-      # The Swift packages' checkouts, keyed on the versions project.yml pins (sc-10536). Xcode's compilation cache isn't
-      # kept here: restoring and saving it cost what it saved.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/build/SourcePackages
-            ~/Library/Caches/org.swift.swiftpm
-          key: ios-old-spm-${{ hashFiles('apps/mobile/ios/project.yml') }}
       - name: Take the pictures
         working-directory: apps/mobile/ios
         run: |
