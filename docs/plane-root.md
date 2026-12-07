@@ -57,7 +57,8 @@ signer's recovery key, derived from that seed. Then it checks the card's ID and 
 goes on as above with the same code and the same kit, so one kit recovers both. The seed is kept on this device
 (`pending-kits/` in Fleetlayer's config folder, readable by you alone) until the root is made. So a run that stops
 between the two steps (a lost answer, Ctrl-C) finishes with the same key when you run it again, which the plane
-requires. "Someone else may have set it up first" means just that: don't use that plane. If this plane was set up
+requires. If you give up between the two steps, delete that file yourself: it holds the kit's seed. "Someone else
+may have set it up first" means just that: don't use that plane. If this plane was set up
 from another device, make the root there: the kit is only on the device that set the plane up.
 
 **Note the root's ID** that `init` prints (`fr_…`). Your other devices and nodes should pin that ID, not whatever the

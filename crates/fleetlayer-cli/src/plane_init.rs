@@ -53,12 +53,21 @@ pub fn kept_seed_path(dir: &Path, base: &str) -> PathBuf {
 
 /// The kit seed kept for `base`, if there is one.
 pub fn kept_seed(dir: &Path, base: &str) -> anyhow::Result<Option<[u8; 32]>> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let path = kept_seed_path(dir, base);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
+    // Read as it was written: never through a link, and only a file no one else can read or change.
+    let mut f = match std::fs::OpenOptions::new().read(true).custom_flags(nix::libc::O_NOFOLLOW).open(&path) {
+        Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(anyhow!("{}: {e}", path.display())),
+        Err(e) => return Err(anyhow!("{}: {e} (a kept kit seed is a plain file, never a link)", path.display())),
     };
+    let meta = f.metadata()?;
+    if !meta.is_file() || meta.mode() & 0o077 != 0 {
+        bail!("{}: a kept kit seed must be a file only you can read (mode 600)", path.display());
+    }
+    let mut text = String::new();
+    f.read_to_string(&mut text)?;
     let bytes = hex::decode(text.trim()).map_err(|_| anyhow!("{} isn't a kit seed", path.display()))?;
     let seed: [u8; 32] = bytes.try_into().map_err(|_| anyhow!("{} isn't a kit seed", path.display()))?;
     Ok(Some(seed))
@@ -75,9 +84,18 @@ fn signer_hash(seed: &[u8; 32]) -> String {
     fleetlayer_plane::recovery_hash_b64(&root::signer_recovery_key(seed).public())
 }
 
-/// Forget the kept seed (the root is made: the kit file has it).
+/// Forget the kept seed (the root is made: the kit file has it). A copy that can't be deleted is named, never left
+/// behind silently: it recovers the plane as the kit does.
 pub fn forget_seed(dir: &Path, base: &str) {
-    let _ = std::fs::remove_file(kept_seed_path(dir, base));
+    let path = kept_seed_path(dir, base);
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!(
+            "fleetlayer: couldn't delete {} ({e}): it holds this plane's recovery kit seed, so delete it yourself",
+            path.display()
+        ),
+    }
 }
 
 /// Set the waiting plane at `base` up with `code`: answers its ID and the kit (the root's recovery key, whose seed the
@@ -152,8 +170,20 @@ mod tests {
         assert!(kept_seed(dir.path(), b).unwrap().is_none());
         let mode = std::fs::metadata(kept_seed_path(dir.path(), a)).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
-        std::fs::write(kept_seed_path(dir.path(), b), "not hex").unwrap();
+        crate::plane_root::create_private(&kept_seed_path(dir.path(), b), b"not hex").unwrap();
         assert!(kept_seed(dir.path(), b).is_err());
+        // Readable by others, or a link: refused, as it was never written that way.
+        let path = kept_seed_path(dir.path(), a);
+        std::fs::remove_file(&path).unwrap();
+        crate::plane_root::create_private(&path, hex::encode([7u8; 32]).as_bytes()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(kept_seed(dir.path(), a).unwrap_err().to_string().contains("only you can read"));
+        std::fs::remove_file(&path).unwrap();
+        let elsewhere = dir.path().join("elsewhere.seed");
+        crate::plane_root::create_private(&elsewhere, hex::encode([7u8; 32]).as_bytes()).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+        assert!(kept_seed(dir.path(), a).unwrap_err().to_string().contains("never a link"));
+        std::fs::remove_file(&path).unwrap();
         forget_seed(dir.path(), a);
         assert!(kept_seed(dir.path(), a).unwrap().is_none());
     }
