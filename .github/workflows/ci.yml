@@ -1,13 +1,16 @@
 name: CI
 
-# Docs, site, plugin directory and README changes don't run CI (the Site workflow checks them), so a docs push
-# doesn't cancel the run of the code commit before it. The one guide the skill check reads still does.
+# Docs, site, plugin directory and README changes don't run CI's jobs (the Site workflow checks them). The one guide
+# the skill check reads still does. On main that's a path filter, so a docs push doesn't cancel the run of the code
+# commit before it and starts no main build. A pull request and its merge group (main's merge queue) always run the
+# workflow, because main requires its `required` job and a required check that never reports blocks the merge for
+# good: there the `changes` job decides, and the jobs it skips count as passed.
 on:
   push:
     branches: [main]
     paths: ["**", "!docs/**", "!site/**", "!plugins-directory/**", "!README.md", "!CONTRIBUTING.md", "docs/guides/agents-know-fleetlayer.md"]
   pull_request:
-    paths: ["**", "!docs/**", "!site/**", "!plugins-directory/**", "!README.md", "!CONTRIBUTING.md", "docs/guides/agents-know-fleetlayer.md"]
+  merge_group:
 
 permissions:
   contents: read
@@ -19,7 +22,45 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  # Whether the change touches anything CI tests: the same paths as the push filter above (keep the two in step).
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none   # the names of changed files need commits and trees only
+          persist-credentials: false
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          case $EVENT in
+            # A pull request is checked out as GitHub's merge of it into main: its first parent is main.
+            pull_request) base=$(git rev-parse HEAD^1) ;;
+            merge_group) base=$GROUP_BASE ;;
+            # A push to main got past the path filter, so it has code.
+            *) echo "code=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
+          esac
+          code=false
+          while IFS= read -r file; do
+            case $file in
+              docs/guides/agents-know-fleetlayer.md) code=true ;;
+              docs/* | site/* | plugins-directory/* | README.md | CONTRIBUTING.md) ;;
+              *) code=true ;;
+            esac
+          done < <(git diff --name-only "$base" HEAD)
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "code changed: $code"
+
   check:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30 # about 16 minutes since fleetlayer-sync's tests moved to sync-tests (7 Dec 2026); speed it up before raising this
     steps:
@@ -65,6 +106,8 @@ jobs:
   # The sync engine's tests, beside check rather than inside it. On CI each property test runs until its budget
   # (crates/fleetlayer-sync-testutil/src/prop.rs, 120 s), so this package takes about 8 minutes however fast the rest is.
   sync-tests:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -82,6 +125,8 @@ jobs:
   # The control plane's migrations: each number once, no gaps, and a push's new ones after everything its base had
   # (parallel sessions collide on the next number; a lower one would run out of order on a deployed database).
   migrations:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -89,10 +134,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: scripts/check-migrations "${{ github.event.pull_request.base.sha || github.event.before }}"
+      - run: scripts/check-migrations "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}"
 
   # fleetlayer-matrix is a workspace of its own (matrix-sdk's SQLite links an older libsqlite3-sys than the main one).
   matrix:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -119,6 +166,8 @@ jobs:
 
   # The mobile app's core (apps/mobile/core): a plain Swift package with no Apple UI, so it builds and tests on Linux.
   mobile-core:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     container: swift:6.2
@@ -132,6 +181,8 @@ jobs:
   # The phone app's core behind its facade for Android: the facade's Swift tests, then the same facade loaded through
   # JNI by a Kotlin test on a JVM. The versions come from apps/mobile/android-core/versions.env, as scripts/on-dev's do.
   mobile-android-core:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -160,3 +211,18 @@ jobs:
           cache-to: type=gha,scope=android-core-jvm,mode=max
       - run: |
           docker run --rm -v "$PWD/apps/mobile:/w" -w /w/android-core android-core-jvm scripts/android-test.sh
+
+  # The one check main's ruleset requires from this workflow: every job above passed, or was skipped because the
+  # change has nothing for it to test. It's a job of its own because GitHub counts a skipped job as passed, also when
+  # it was skipped because `changes` failed, and so that a new job joins the gate here, with no change to the ruleset.
+  required:
+    if: always()
+    needs: [changes, check, sync-tests, migrations, matrix, mobile-core, mobile-android-core]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e '.changes.result == "success" and all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS" > /dev/null
