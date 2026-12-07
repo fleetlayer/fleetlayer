@@ -512,6 +512,11 @@ pub async fn watch_nodes(ctx: Arc<Ctx>, health: Arc<Mutex<ManagerHealth>>) {
                             .get(crate::failover::AUTO_FAILOVER_AT)
                             .and_then(|t| t.parse().ok()),
                         auto_failover_from: c.annotations().get(crate::failover::AUTO_FAILOVER_FROM).cloned(),
+                        auto_failovers: c
+                            .annotations()
+                            .get(crate::failover::AUTO_FAILOVERS)
+                            .map(|t| crate::failover::parse_failovers(t))
+                            .unwrap_or_default(),
                     }
                 })
                 .collect();
@@ -521,13 +526,16 @@ pub async fn watch_nodes(ctx: Arc<Ctx>, health: Arc<Mutex<ManagerHealth>>) {
             let mut failed = vec![];
             for (cell, failover) in &d.fail_over {
                 tracing::warn!(cell = %cell, "failing over from a lost node");
-                // As `fleetlayer-cells failover` does: a new volume wherever the scheduler puts it. The annotation in
-                // the same patch is what the hourly cap counts.
-                let from = seen.iter().find(|c| &c.name == cell).and_then(|c| c.node.clone());
+                // As `fleetlayer-cells failover` does: a new volume wherever the scheduler puts it. The annotations in
+                // the same patch are what the hourly cap counts.
+                let this = seen.iter().find(|c| &c.name == cell);
+                let from = this.and_then(|c| c.node.clone());
+                let moves = this.map(|c| c.failovers_with(wall)).unwrap_or_else(|| wall.to_string());
                 let patch = serde_json::json!({
                     "metadata": { "annotations": {
                         crate::failover::AUTO_FAILOVER_AT: wall.to_string(),
                         crate::failover::AUTO_FAILOVER_FROM: from,
+                        crate::failover::AUTO_FAILOVERS: moves,
                     } },
                     "spec": { "failover": failover, "node": null }
                 });
