@@ -79,6 +79,12 @@ Four things make the prompt trustworthy even with agents running as you on the s
   (the dashboard, the sign-in service, the control plane), so an agent driving your signed-in Chrome can't click
   Approve or confirm a step-up as you ([Share your signed-in browser](guides/browser.md#the-fleets-own-pages-are-off-limits)).
 
+The same rule holds everywhere you approve: the phone's Approvals tab, the Mac's window, the dashboard, the sign-in
+service's step-up page, and any place added later. Each one fetches the request by its ID and shows its own details
+next to Approve: the tool or action, its arguments or target, and the session that asked. None of them offers a bare
+yes. A link or ID can reach you through anyone (an agent's message, a chat, an email), and whatever text comes with
+it can't change what you approve: you approve what the screen shows.
+
 ### Where the boundary is
 
 These protections are against agents that aren't you: agents on other machines, and agents running as other Unix
