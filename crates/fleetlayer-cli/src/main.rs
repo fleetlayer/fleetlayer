@@ -628,10 +628,6 @@ enum SessionCommand {
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
-    /// Switch a session to another agent in its own tab and folder: `fleetlayer session switch --harness codex
-    /// --note-file note.md` switches the session you're in. Once it's idle (end your turn), its node closes it and
-    /// starts the new agent there with your note and how to read the old transcript; it keeps its usage tier and the
-    /// session that started it. If the new one doesn't start, the old one is resumed with a line saying why.
     /// Restart a session so it picks up what changed since it started (a harness upgrade, a new MCP server): its
     /// agent closed and resumed by its ID in the same tab, keeping its tier, project, shares, subscriptions, watches
     /// and parent. Waits until it's idle with nothing typed and no prompt (`--now` cuts a turn). It's told it was
@@ -639,6 +635,10 @@ enum SessionCommand {
     /// `--project` or `--tab` roll through this node's sessions one at a time (`--dry-run` lists them); `--on <node>`
     /// and `--fleet` through another node's or every node's, each decided as `close` where it runs.
     Restart(restart::RestartArgs),
+    /// Switch a session to another agent in its own tab and folder: `fleetlayer session switch --harness codex
+    /// --note-file note.md` switches the session you're in. Once it's idle (end your turn), its node closes it and
+    /// starts the new agent there with your note and how to read the old transcript; it keeps its usage tier and the
+    /// session that started it. If the new one doesn't start, the old one is resumed with a line saying why.
     Switch {
         /// A tab or session ID on this node; the session you're in when absent.
         session: Option<String>,
@@ -2009,6 +2009,12 @@ fn print_fleet_hits(v: &Value) {
 
 /// The session this command runs in, from the environment its harness and session manager set.
 /// ` (started by <parent>)` for a session with a recorded parent, else nothing.
+/// The width of a table's `<tab>@<node>` column: the longest address, at least 24, so a long tab name pushes the
+/// columns after it along instead of running into them.
+fn address_width(addresses: impl Iterator<Item = String>) -> usize {
+    addresses.map(|a| a.chars().count()).max().unwrap_or(0).max(24)
+}
+
 fn started_by(s: &Value) -> String {
     match (s["parent"]["subject"].as_str(), s["parent"]["via"].as_str()) {
         (Some(p), Some("resume")) => format!(" (resumed by {p})"),
@@ -2577,12 +2583,16 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             if list.print(&records, cli.json)? {
                 return Ok(());
             }
+            let address = |s: &Value| {
+                let name = s["meta"]["tab"].as_str().or(s["title"].as_str()).unwrap_or("-");
+                format!("{name}@{node}")
+            };
+            let width = address_width(sessions.iter().map(address));
             for s in &sessions {
                 let m = &s["meta"];
-                let name = m["tab"].as_str().or(s["title"].as_str()).unwrap_or("-");
                 println!(
-                    "{:<24} {:<8} {:<8} {:<10} {}{}",
-                    format!("{name}@{node}"),
+                    "{:<width$} {:<8} {:<8} {:<10} {}{}",
+                    address(s),
                     m["harness"].as_str().unwrap_or("?"),
                     m["status"].as_str().unwrap_or("unknown"),
                     if !s["ended"].is_null() {
@@ -2638,11 +2648,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 let online = if n["online"].as_bool() == Some(true) { "online" } else { "offline" };
                 println!("{name} ({}, {online})", n["machine"].as_str().unwrap_or("?"));
                 let mine = v["sessions"].as_array().into_iter().flatten().filter(|s| s["node"].as_str() == Some(name));
-                for s in mine.filter(|s| s["ended"].is_null()) {
+                let mine: Vec<&Value> = mine.filter(|s| s["ended"].is_null()).collect();
+                let address = |s: &Value| format!("{}@{name}", s["meta"]["tab"].as_str().unwrap_or("-"));
+                let width = address_width(mine.iter().map(|s| address(s)));
+                for s in mine {
                     let m = &s["meta"];
                     println!(
-                        "  {:<24} {:<8} {:<8} {}{}",
-                        format!("{}@{name}", m["tab"].as_str().unwrap_or("-")),
+                        "  {:<width$} {:<8} {:<8} {}{}",
+                        address(s),
                         m["harness"].as_str().unwrap_or("?"),
                         m["status"].as_str().unwrap_or("unknown"),
                         s["summary"]["sentence"].as_str().unwrap_or(""),
@@ -4052,5 +4065,16 @@ mod unheard_tests {
         assert!(text.contains("it's outside data"), "{text}");
         assert!(text.contains(&fleetlayer_protocol::ext::frame(&lines.join("\n"), "tok")), "{text}");
         assert_eq!(super::unheard_text(&json!({}), now, "tok"), "");
+    }
+}
+
+#[cfg(test)]
+mod table_tests {
+    #[test]
+    fn a_long_tab_name_widens_the_address_column() {
+        let short = ["a@laptop".to_string()];
+        assert_eq!(super::address_width(short.into_iter()), 24);
+        let long = ["fleetlayer polish defects@agents".to_string(), "b@x".to_string()];
+        assert_eq!(super::address_width(long.into_iter()), 32);
     }
 }

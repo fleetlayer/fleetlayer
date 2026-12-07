@@ -298,7 +298,7 @@ fun SessionsScreen(open: (String) -> Unit, questions: () -> Unit = {}, startSear
     model.viewProblem?.let { Alert("Not saved", it, dismiss = { model.viewProblem = null }) }
 }
 
-/** The search box and the view button, at the top of the screen, where other tabs have their title. */
+/** The tab's title over the search box and the view button; the title makes way while the person searches. */
 @Composable
 private fun Top(
     search: String,
@@ -312,59 +312,66 @@ private fun Top(
 ) {
     val model = LocalModel.current
     val requester = remember { FocusRequester() }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(colours.background)
-            .tapsToTop()
-            .statusBarsPadding()
-            .padding(start = 16.dp, end = 16.dp, top = Measure.titleTop, bottom = Measure.titleBottom),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (model.accounts.size > 1 && !searchOn && search.isEmpty()) Fleets()
+    Column(Modifier.fillMaxWidth().background(colours.background).tapsToTop().statusBarsPadding()) {
+        if (!searchOn && search.isEmpty()) {
+            Txt(
+                "Sessions",
+                Type.largeTitle,
+                modifier = Modifier.padding(start = Measure.side + 2.7.dp, end = Measure.side, top = Measure.titleTop),
+                maxLines = 1,
+            )
+        }
         Row(
             Modifier
-                .weight(1f)
-                .height(40.dp)
-                .background(colours.fillTertiary, RoundedCornerShape(12.dp))
-                .clickable(remember { MutableInteractionSource() }, indication = null) { requester.requestFocus() }
-                .padding(horizontal = 12.dp),
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = Measure.titleTop, bottom = Measure.titleBottom),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Symbol(Symbols.search, colours.secondary, 18.dp)
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                if (search.isEmpty()) Txt("Search", Type.body, colours.secondary, maxLines = 1)
-                BasicTextField(
-                    value = search,
-                    onValueChange = change,
-                    singleLine = true,
-                    textStyle = Type.body.copy(color = colours.label),
-                    cursorBrush = SolidColor(colours.accent),
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Search, platformImeOptions = nativeTextInput),
-                    keyboardActions = KeyboardActions(onSearch = { submit() }),
-                    modifier = Modifier.fillMaxWidth().focusRequester(requester).onFocusChanged { focused(it.isFocused) },
-                )
-            }
-            if (search.isNotEmpty()) {
-                Box(Modifier.clickable(remember { MutableInteractionSource() }, indication = null) { change("") }) {
-                    Symbol(Symbols.clear, colours.secondary, 20.dp)
+            if (model.accounts.size > 1 && !searchOn && search.isEmpty()) Fleets()
+            Row(
+                Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .background(colours.fillTertiary, RoundedCornerShape(12.dp))
+                    .clickable(remember { MutableInteractionSource() }, indication = null) { requester.requestFocus() }
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Symbol(Symbols.search, colours.secondary, 18.dp)
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (search.isEmpty()) Txt("Search", Type.body, colours.secondary, maxLines = 1)
+                    BasicTextField(
+                        value = search,
+                        onValueChange = change,
+                        singleLine = true,
+                        textStyle = Type.body.copy(color = colours.label),
+                        cursorBrush = SolidColor(colours.accent),
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Search, platformImeOptions = nativeTextInput),
+                        keyboardActions = KeyboardActions(onSearch = { submit() }),
+                        modifier = Modifier.fillMaxWidth().focusRequester(requester).onFocusChanged { focused(it.isFocused) },
+                    )
+                }
+                if (search.isNotEmpty()) {
+                    Box(Modifier.clickable(remember { MutableInteractionSource() }, indication = null) { change("") }) {
+                        Symbol(Symbols.clear, colours.secondary, 20.dp)
+                    }
                 }
             }
-        }
-        if (searchOn || search.isNotEmpty()) {
-            Txt("Cancel", Type.body, colours.accent, Modifier.clickable(remember { MutableInteractionSource() }, indication = null, onClick = cancel), maxLines = 1)
-        } else {
-            Box(
-                Modifier.size(40.dp).clickable(remember { MutableInteractionSource() }, indication = null, onClick = chooseView),
-                contentAlignment = Alignment.Center,
-            ) { Symbol(Symbols.filter, colours.accent, 24.dp) }
-            if (model.loaded && model.client != null) {
+            if (searchOn || search.isNotEmpty()) {
+                Txt("Cancel", Type.body, colours.accent, Modifier.clickable(remember { MutableInteractionSource() }, indication = null, onClick = cancel), maxLines = 1)
+            } else {
                 Box(
-                    Modifier.size(40.dp).clickable(remember { MutableInteractionSource() }, indication = null, onClick = newSession),
+                    Modifier.size(40.dp).clickable(remember { MutableInteractionSource() }, indication = null, onClick = chooseView),
                     contentAlignment = Alignment.Center,
-                ) { Symbol(Symbols.plus, colours.accent, 22.dp) }
+                ) { Symbol(Symbols.filter, colours.accent, 24.dp) }
+                if (model.loaded && model.client != null) {
+                    Box(
+                        Modifier.size(40.dp).clickable(remember { MutableInteractionSource() }, indication = null, onClick = newSession),
+                        contentAlignment = Alignment.Center,
+                    ) { Symbol(Symbols.plus, colours.accent, 22.dp) }
+                }
             }
         }
     }

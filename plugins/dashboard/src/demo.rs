@@ -594,8 +594,8 @@ impl Demo {
         }
 
         let approvals = json!({"approvals": [
-            {"id": "ap_7d21", "from": "billing-bugfix@workers", "verb": "use_tool", "to": "browser@laptop", "status": "pending",
-             "line": fleetlayer_protocol::plain::ask_line("billing-bugfix@workers", "use_tool", "browser@laptop"),
+            {"id": "ap_7d21", "from": "billing-bugfix@workers", "verb": "use_tool", "to": "tool:browser@laptop", "status": "pending",
+             "line": fleetlayer_protocol::plain::ask_line("billing-bugfix@workers", "use_tool", "tool:browser@laptop"),
              "createdAt": now - 5 * min, "expiresAt": now + 55 * min,
              "detail": "Open the staging admin page to check the fixed invoice totals", "once": false,
              "mayDecide": true},

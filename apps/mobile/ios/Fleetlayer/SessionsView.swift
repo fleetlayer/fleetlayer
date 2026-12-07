@@ -17,6 +17,23 @@ struct SessionsView: View {
     /// The search box and the view button, at the top of the screen. It's the screen's own, not the system's search
     /// bar: that one sits under a large title, and leaving it slides the whole page down and snaps it back.
     private var top: some View {
+        VStack(alignment: .leading, spacing: Measure.titleBottom) {
+            // The tab's title, as Machines, Usage and Settings have one; it makes way while the person searches.
+            if !searchOn && search.isEmpty {
+                Text("Sessions").font(.largeTitle.bold())
+                    // Lined up with the other tabs' titles, which sit at Measure.side.
+                    .padding(.horizontal, Measure.side - 16)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            searchRow
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, Measure.titleTop)
+        .padding(.bottom, Measure.titleBottom)
+        .background(Color(.systemGroupedBackground))
+    }
+
+    private var searchRow: some View {
         HStack(spacing: 10) {
             if model.accounts.count > 1, !searchOn, search.isEmpty { fleets }
             HStack(spacing: 7) {
@@ -56,10 +73,6 @@ struct SessionsView: View {
                 .accessibilityLabel("View")
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, Measure.titleTop)
-        .padding(.bottom, Measure.titleBottom)
-        .background(Color(.systemGroupedBackground))
     }
 
     /// Which fleet is shown, with the others a tap away: only when the phone is signed in to several.
