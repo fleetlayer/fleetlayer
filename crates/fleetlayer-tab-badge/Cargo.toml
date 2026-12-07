@@ -1,0 +1,11 @@
+[package]
+name = "fleetlayer-tab-badge"
+description = "A count on a browser tab's icon and in its title (Gmail's look), as a plain ES module a Rust web service serves as a static asset"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

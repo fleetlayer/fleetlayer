@@ -18,6 +18,7 @@ use crate::auth::{self, Access, Auth, Viewer};
 use crate::control::Failed;
 use crate::model::{Cache, Source};
 use crate::views::{self, Ctx, esc};
+use crate::waiting::{Counts, with_counts};
 
 mod act;
 mod public;
@@ -477,7 +478,7 @@ pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener) -> anyhow::
 /// paint's background, the sign-in hop), allowed by their hashes.
 static CSP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
-        "default-src 'none'; script-src 'self'; style-src 'self' {}; style-src-attr 'unsafe-inline'; img-src 'self' blob:; font-src 'self'; \
+        "default-src 'none'; script-src 'self'; style-src 'self' {}; style-src-attr 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; \
         connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         *fleetlayer_web::STYLE_SRC
     )
@@ -521,6 +522,8 @@ const ASSETS: &[(&str, &str, &str)] = &[
     ("browser-key.js", "text/javascript; charset=utf-8", include_str!("../web/browser-key.js")),
     ("icon.svg", "image/svg+xml", include_str!("../web/icon.svg")),
     ("mark.svg", "image/svg+xml", include_str!("../web/mark.svg")),
+    // The count on the tab's icon, shared with Quietdeck (crates/fleetlayer-tab-badge).
+    ("tab-badge.js", "text/javascript; charset=utf-8", fleetlayer_tab_badge::JS),
 ];
 
 async fn asset(UrlPath(name): UrlPath<String>) -> Response {
@@ -716,7 +719,7 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
 <link rel="stylesheet" href="/_/assets/dashboard.css">
 <script src="/_/assets/dashboard.js" defer></script>
 </head>
-<body class="app">
+<body class="app" data-waiting="0">
 <header class="mobilebar">{brand}<button class="btn btn-sm btn-ghost menu-btn" type="button" aria-controls="side" aria-expanded="false">{menu}<span>Menu</span></button></header>
 <aside class="side" id="side">
 <div class="side-top">{brand}</div>
@@ -741,21 +744,9 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
     )
 }
 
-/// The Questions item's count in the sidebar, filled in by [`with_questions`] where the page knows it and kept up by
+/// The Questions item's count in the sidebar, filled in by [`with_counts`] where the page knows it and kept up by
 /// the live view (each fragment's `x-fleetlayer-questions` header).
-const QUESTIONS_COUNT: &str = r#"<span class="nav-count" data-questions hidden></span>"#;
-
-/// A page with the number of questions waiting on the viewer in its sidebar.
-fn with_questions(page: String, n: usize) -> String {
-    if n == 0 {
-        return page;
-    }
-    page.replacen(
-        QUESTIONS_COUNT,
-        &format!(r#"<span class="nav-count" data-questions aria-label="{n} waiting">{n}</span>"#),
-        1,
-    )
-}
+pub(crate) const QUESTIONS_COUNT: &str = r#"<span class="nav-count" data-questions hidden></span>"#;
 
 /// Who "Answered recently" belongs to: the person, or for the login key this dashboard session.
 pub(crate) fn answered_by(v: &Viewer) -> &str {
@@ -1019,6 +1010,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     let stepup = |id: &str| if powers.windows { app.stepup_url(&v, id) } else { None };
     let c = Ctx { can_act: powers.act, csrf: &v.csrf, now: views::now_ms(), stepup: &stepup, here: path };
     let waiting = crate::questions::waiting(&snap, handle(&v), &answered, c.now);
+    let counts = Counts::of(waiting.len(), &snap, powers.act);
     let mut main = match which {
         Page::Overview => views::overview(&snap, &c),
         Page::Machines => views::machines_with(&snap, &c, app.put_secret_url(&v).as_deref()),
@@ -1080,10 +1072,10 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
             main.insert_str(0, DEMO_BANNER);
         }
         let mut r = Html(main).into_response();
-        r.headers_mut().insert("x-fleetlayer-questions", HeaderValue::from(waiting.len()));
+        counts.headers(&mut r);
         return r;
     }
-    Html(with_questions(shell(which, &v, &app, &refresh, &main), waiting.len())).into_response()
+    Html(with_counts(shell(which, &v, &app, &refresh, &main), counts)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -1354,7 +1346,7 @@ async fn page_session(
         _ => None,
     };
     let forms = crate::questions::forms_for(x, handle(&v), &answered);
-    let waiting = crate::questions::waiting(&snap, handle(&v), &answered, now).len();
+    let counts = Counts::of(crate::questions::waiting(&snap, handle(&v), &answered, now).len(), &snap, powers.act);
     let foot = format!(
         "{}{}{}{}",
         crate::questions::session_forms(x, &forms, &v.csrf, can, now),
@@ -1376,7 +1368,7 @@ async fn page_session(
         let at = main.find("</header>").map_or(0, |i| i + "</header>".len());
         main.insert_str(at, &crate::new_session::tier_notice(t));
     }
-    let mut r = Html(with_questions(shell(Page::Sessions, &v, &app, "", &main), waiting)).into_response();
+    let mut r = Html(with_counts(shell(Page::Sessions, &v, &app, "", &main), counts)).into_response();
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r
 }
@@ -3173,6 +3165,13 @@ mod tests {
             "the form and the prompt: {page}"
         );
         assert!(page.contains(r#"data-questions aria-label="2 waiting">2<"#), "the sidebar's count: {page}");
+        // The tab's count: those two, and the requests Sam may decide where the dashboard lets Sam act.
+        let (_, h, _) = get(&app, "/questions?fragment=1", Some(&sam)).await;
+        assert_eq!(h["x-fleetlayer-questions"], "2");
+        let waiting: usize = h["x-fleetlayer-waiting"].to_str().unwrap().parse().unwrap();
+        assert!(waiting >= 2, "{h:?}");
+        assert!(page.contains(&format!(r#"data-waiting="{waiting}""#)), "{page}");
+        assert!(page.contains(&format!("<title>({waiting}) Questions · Fleetlayer</title>")), "{page}");
         let before = seen.lock().unwrap().len();
         for bad in [
             format!("csrf={csrf}&version=1&q0=0"),
@@ -3567,7 +3566,9 @@ mod tests {
         for (_, path, title) in NAV {
             let (status, h, body) = get(&app, path, None).await;
             assert_eq!(status, StatusCode::OK, "{path}");
-            assert!(body.contains(&format!("<title>{title} · Fleetlayer</title>")), "{path}");
+            // The demo has questions and approvals waiting: their number comes first.
+            assert!(body.contains(&format!(") {title} · Fleetlayer</title>")), "{path}");
+            assert!(!body.contains(r#"data-waiting="0""#), "{path}: the tab's count");
             assert!(h["content-security-policy"].to_str().unwrap().contains("script-src 'self'"));
             let (status, _, frag) = get(&app, &format!("{path}?fragment=1"), None).await;
             assert_eq!(status, StatusCode::OK);

@@ -78,6 +78,13 @@ admin (People, Teams, Rules, Access, Guests).
   isn't), and the answer goes as you, checked by the control plane and the asking node like the phone's. Answered
   ones leave the list; what you answered here in the last day is under Answered recently. A session's page shows its
   questions above the message box too, and Sessions marks a session that has one.
+
+  Every page's tab shows how many things you can answer from the dashboard: these, and the requests waiting for your
+  approval. The number is in the title ("(3) Overview · Fleetlayer") and on the tab's icon, as Gmail shows unread mail,
+  and goes when nothing waits. It stays current while the tab is in the background (the live updates keep coming),
+  so a pinned dashboard tab tells you when an agent needs you. The badge is drawn by
+  [`@fleetlayer/tab-badge`](https://github.com/fleetlayer/fleetlayer/tree/main/crates/fleetlayer-tab-badge), a small
+  module with no dependencies that any web app can use.
 - **Sessions**: every running session, grouped by whether it's waiting on you, working, idle or done, with who
   started it and its latest one-line summary, its usage tier and whether it's paused for usage
   ([Pausing](usage.md#pausing-optional-sessions)); filter by node, or by session manager from the Managers page. On machines with `projects:` in their node.yaml,
@@ -164,7 +171,9 @@ Each open page holds a stream from the dashboard (`GET /_/live`, server-sent eve
 waiting on you is asked, answered or withdrawn (an agent's `fleetlayer ask`, or a session stopped on a permission
 prompt) and when a request for an approval is filed or decided; the page then fetches its view straight away. A card
 you're typing an answer in stays as it is, cursor and all, while new cards arrive around it. The sidebar's counts of
-questions and approvals come from the same stream.
+questions and approvals come from the same stream, and so does the count on the tab: the stream stays open while the
+tab is in the background (the page stops fetching its view until you come back), and a session's page, which has no
+live view, opens it for the counts alone.
 
 - The stream carries only the counts, never what was asked: the page reads that through its usual fetch, as you.
 - Behind it, one watcher per signed-in person, shared by all their open pages, waits on the control plane as them:

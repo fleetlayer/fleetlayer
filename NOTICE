@@ -3,6 +3,7 @@ Copyright 2026 Nathan Broadbent
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 Parts were first written for Quietdeck by the same author.
+crates/fleetlayer-tab-badge/ (the count on a tab's icon) was first written for Quietdeck (web/src/components/TabBadge.tsx).
 
 The Claude account coordinator in plugins/ai-auth/src/coordinator/ is a port of the coordinator in
 claude-account-rotator (https://github.com/ndbroadbent/claude-account-rotator), by way of Quietdeck, changed for

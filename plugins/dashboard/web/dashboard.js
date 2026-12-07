@@ -80,6 +80,44 @@ const setCounts = (() => {
   });
 })();
 
+// The tab's icon and title: how many things the person can answer here (questions, prompts, requests for their
+// approval), drawn by the tab badge Quietdeck shares (crates/fleetlayer-tab-badge). The page comes with the count
+// (data-waiting); every change after arrives as the `fleetlayer:counts` event (setCounts above), hidden tab or not:
+// the live stream stays open while the tab is hidden.
+(() => {
+  const body = document.body;
+  if (!body || body.dataset.waiting === undefined) return;
+  const title = document.title.replace(/^\(\d+\+?\) /, "");
+  const badge = import("/_/assets/tab-badge.js");
+  let shown = null;
+  const tab = (n) => {
+    if (n === shown) return;
+    shown = n;
+    body.dataset.waiting = String(n);
+    badge
+      .then((m) => m.setTabBadge(n, { icon: "/_/assets/icon.svg", title, font: '"Inter Variable", sans-serif' }))
+      .catch(() => undefined);
+  };
+  if (Number(body.dataset.waiting) > 0) tab(Number(body.dataset.waiting));
+  document.addEventListener("fleetlayer:counts", (e) => {
+    const d = e.detail || {};
+    if (Number.isInteger(d.questions) && Number.isInteger(d.approvals)) tab(d.questions + d.approvals);
+  });
+  // A page without the live view (a session's) hears the live stream for the counts alone, where the page names one
+  // (not in a frozen demo, whose open stream would keep its screenshots from ever going quiet).
+  const main = document.getElementById("main");
+  if (window.EventSource && main && main.dataset.stream && !main.dataset.refresh) {
+    new EventSource(main.dataset.stream).addEventListener("live", (e) => {
+      try {
+        const d = JSON.parse(e.data);
+        if (d.up) setCounts({ questions: d.questions, approvals: d.approvals });
+      } catch {
+        // Not a count: nothing to show.
+      }
+    });
+  }
+})();
+
 // The live view: fetch the page's <main> again and swap it in when it changed. The live stream (/_/live, server-sent
 // events) says at once when a question or a request is asked or answered; then the view is fetched straight away.
 // Everything else a page shows still comes every few seconds, and the Questions and Approvals pages, which the stream
@@ -128,7 +166,10 @@ const setCounts = (() => {
         return;
       }
       if (!res.ok) throw new Error(String(res.status));
-      setCounts({ questions: res.headers.get("x-fleetlayer-questions") });
+      // The questions, and the requests this person may decide: what the tab's count has besides them.
+      const q = res.headers.get("x-fleetlayer-questions");
+      const w = res.headers.get("x-fleetlayer-waiting");
+      setCounts(q !== null && w !== null ? { questions: q, approvals: Number(w) - Number(q) } : { questions: q });
       const html = await res.text();
       // The callout from an action belongs to the first view only.
       if (html !== last) {
@@ -196,10 +237,11 @@ const setCounts = (() => {
       schedule();
     });
   };
-  const close = () => { if (source) { source.close(); source = null; streaming = false; catchUp = true; } };
 
+  // Hidden, the view isn't fetched (tick returns), but the stream stays open: its counts keep the tab's icon current,
+  // which is when that matters (a pinned tab in the background), at the cost of one idle connection.
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) { clearTimeout(timer); timer = null; close(); return; }
+    if (document.hidden) { clearTimeout(timer); timer = null; return; }
     open();
     tick(false);
     schedule();

@@ -31,8 +31,9 @@ run_typos() { typos; }
 run_secrets() { betterleaks git --no-banner --redact .; }
 run_shell() { shell_scripts | tr '\n' '\0' | xargs -0 shellcheck --severity warning; }
 run_docker() { git ls-files -z '*Dockerfile*' | xargs -0 hadolint; }
-# The browser and Node scripts, the site and the harness shims (.oxlintrc.json leaves out the bundled editor).
-run_js() { oxlint --deny-warnings .; }
+# The browser and Node scripts, the site and the harness shims (.oxlintrc.json leaves out the bundled editor), then the
+# browser modules' own tests (the tab badge's), which need nothing but Node.
+run_js() { oxlint --deny-warnings . && node --test crates/*/*.test.mjs; }
 run_deny() {
   if ! command -v cargo > /dev/null; then
     echo "lint: no cargo here, so cargo-deny is skipped (CI runs it)" >&2

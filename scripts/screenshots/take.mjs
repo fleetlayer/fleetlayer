@@ -93,6 +93,40 @@ async function sessionWindow(page, theme, width) {
   await page.screenshot({ path: `${out}/session-end-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
 }
 
+// The tab's icon with what waits on the person (crates/fleetlayer-tab-badge): the demo's page must draw it, and
+// tab-badge.png shows the icon for a few counts, four times its size and at a tab's 16 pixels.
+async function tabBadges(browser) {
+  const context = await browser.newContext({ viewport: { width: 640, height: 360 }, deviceScaleFactor: 1 });
+  const page = await context.newPage();
+  await page.goto(base + "/", { waitUntil: "networkidle" });
+  const waiting = await page.evaluate(() => Number(document.body.dataset.waiting));
+  if (!(waiting > 0)) throw new Error(`the demo has nothing waiting (data-waiting ${waiting}): no badge to show`);
+  await page.waitForFunction(() => document.querySelector('link[rel="icon"]').href.startsWith("data:image/png"), null, {
+    timeout: 10000,
+  });
+  if (!(await page.title()).startsWith(`(${waiting}) `)) throw new Error(`no count in the title: ${await page.title()}`);
+  await page.evaluate(async () => {
+    const { badgedIcon, badgeLabel } = await import("/_/assets/tab-badge.js");
+    const strip = document.createElement("div");
+    strip.className = "badge-strip";
+    Object.assign(strip.style, { display: "flex", gap: "24px", alignItems: "end", padding: "24px", background: "#fff" });
+    for (const n of [0, 1, 7, 42, 120]) {
+      const src = n ? await badgedIcon("/_/assets/icon.svg", badgeLabel(n), '"Inter Variable", sans-serif') : "/_/assets/icon.svg";
+      for (const size of [64, 16]) {
+        const img = document.createElement("img");
+        img.src = src;
+        img.width = size;
+        img.height = size;
+        strip.append(img);
+      }
+    }
+    document.body.replaceChildren(strip);
+    await Promise.all([...strip.querySelectorAll("img")].map((i) => i.decode()));
+  });
+  await page.locator(".badge-strip").screenshot({ path: `${out}/tab-badge.png`, animations: "disabled" });
+  await context.close();
+}
+
 mkdirSync(out, { recursive: true });
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
 try {
@@ -128,6 +162,7 @@ try {
       if (!browserKeys) await sessionWindow(page, theme, width);
       await context.close();
     }
+    if (!browserKeys && theme === "light") await tabBadges(browser);
     if (browserKeys) continue;
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
     const page = await context.newPage();

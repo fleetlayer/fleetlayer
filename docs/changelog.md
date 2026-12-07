@@ -107,6 +107,10 @@ Most releases need only the installer or a node's own update. These need more, o
   now go on what the page showed, up to a minute old, while it still shows that question or prompt; the node checks
   the answer against the session anyway. The dashboard, the control plane, the node and the questions plugin log how
   long their part of an answer took (`check_ms`, `plane_ms`, `total_ms`, `plugin_ms`, `ms`).
+- **The dashboard's tab shows what waits for you** (Nathan, 7 Dec): the number of questions, prompts and approvals
+  you can answer there, on the tab's icon (a white badge, as Gmail shows unread mail) and in its title, on every page,
+  kept current in the background. The badge is a new open-source module, `@fleetlayer/tab-badge`
+  (`crates/fleetlayer-tab-badge`), moved from Quietdeck, which now uses it too.
 - **The AI auth hub's sign-in step has a copy button for the account's address** (Nathan, 7 Dec), for pasting into Claude's sign-in page, and no full stop after it.
 - **The phone changes a session's model** (sc-10673). A session's menu names the model it's on and lists the ones
   its machine offers; choosing one moves that session to it, as you, in a few seconds, also while it's working. A

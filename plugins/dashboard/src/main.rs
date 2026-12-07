@@ -47,6 +47,7 @@ mod trend;
 mod usage;
 mod view_only;
 mod views;
+mod waiting;
 mod web;
 
 use std::net::{IpAddr, SocketAddr};

@@ -3986,3 +3986,18 @@ docs. Rough edges still open are stories on the Fleetlayer board.
 - **Where it lives now:** `apps/mobile/scripts/kmp.sh`, `scripts/on-dev` (the `kmp` command) (sc-10685). The guide:
   sizing a JVM build's container, counting every JVM it starts.
 
+## A count on a web app's tab icon that stays current in the background
+
+- **What it is:** showing how many things wait for someone (questions, approvals, unread mail) on a browser tab's
+  icon, Gmail-style, so a pinned tab tells them when an agent needs them. Three footguns: a page's live view usually
+  pauses while the tab is hidden, which is exactly when the badge matters; a Content Security Policy without
+  `img-src data:` keeps a canvas-drawn favicon from showing in Firefox; and an SVG icon with only a `viewBox` has no
+  size to draw on a canvas in some browsers.
+- **How it was solved:** `@fleetlayer/tab-badge` (`crates/fleetlayer-tab-badge`, moved from Quietdeck) draws the
+  badge on a canvas, centred on the figures' ink, and sets the icon and title. The dashboard puts the count in the
+  served page (title and `data-waiting`) and updates it from the live stream's counts (server-sent events), which
+  stay open while the tab is hidden, where the view itself stops refreshing; pages without a live view open the
+  stream for the counts alone. The CSP gained `data:` for images; the icon got `width` and `height`.
+- **Where it lives now:** the crate's README, `plugins/dashboard/web/dashboard.js`, docs/dashboard.md (Questions).
+  The guide: a pinned tab as a notification channel for a fleet of agents, and sharing one small browser module
+  between Rust services and a Vite app without npm publishing (include_str! plus a pnpm git dependency with `path:`).

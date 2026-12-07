@@ -2173,6 +2173,7 @@ dependencies = [
  "fleetlayer-oidc",
  "fleetlayer-plugin",
  "fleetlayer-protocol",
+ "fleetlayer-tab-badge",
  "fleetlayer-web",
  "form_urlencoded",
  "futures-util",
@@ -2889,6 +2890,10 @@ dependencies = [
  "rand 0.10.4",
  "uuid",
 ]
+
+[[package]]
+name = "fleetlayer-tab-badge"
+version = "0.4.29"
 
 [[package]]
 name = "fleetlayer-timeline"

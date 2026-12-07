@@ -1,0 +1,11 @@
+{
+  "name": "@fleetlayer/tab-badge",
+  "version": "0.1.0",
+  "description": "A count on a browser tab's icon and in its title, drawn as Gmail draws its unread count. No framework, no dependencies.",
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "https://github.com/fleetlayer/fleetlayer", "directory": "crates/fleetlayer-tab-badge" },
+  "type": "module",
+  "exports": { ".": { "types": "./tab-badge.d.ts", "default": "./tab-badge.js" } },
+  "files": ["tab-badge.js", "tab-badge.d.ts", "README.md"],
+  "sideEffects": false
+}

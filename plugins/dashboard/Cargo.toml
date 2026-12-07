@@ -9,6 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 fleetlayer-web = { path = "../../crates/fleetlayer-web" }
+fleetlayer-tab-badge = { path = "../../crates/fleetlayer-tab-badge" }
 fleetlayer-protocol.workspace = true
 fleetlayer-plugin.workspace = true
 serde.workspace = true
