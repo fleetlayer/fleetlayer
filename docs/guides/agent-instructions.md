@@ -141,7 +141,8 @@ puts the newest kept copy back (`--from <copy>` for an older one).
 
 The control plane sees what's proposed: to build the request, it reads the file from that machine, and the request
 it keeps shows the diff and the new text in full. Grant a file only if the control plane may read it, as it reads the
-fleet's instructions; keep secrets out of it either way.
+fleet's instructions; keep secrets out of it either way. A machine whose control plane it doesn't trust
+(`control.untrusted`, the default under a hosted plane) never shows the file to it, so proposals for it are refused there.
 
 What's never changed this way, whatever node.yaml says: `CLAUDE.this-machine.md` (or any `*.this-machine.md`),
 Fleetlayer's own `fleetlayer.md`, any file but Claude Code's `CLAUDE.md` for now, anything outside the home folder, and

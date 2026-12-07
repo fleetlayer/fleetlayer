@@ -1307,12 +1307,25 @@ control:
     session waiting on its person, and meets every rule for single sessions as if it came from anyone. A person's words
     typed in from the dashboard or the phone start with "(via the control plane, not signed by the person)" until
     they come signed by the person's device. A child's notice comes without its last message.
+  - **Trusting a folder for a session it starts** (`link/session_serve`): the node never marks a folder trusted for
+    Claude Code (or another harness) on such a plane's word, since that would load the folder's hooks and MCP servers
+    in every later session there too. It starts only where the agent already trusts the folder; elsewhere it refuses
+    and says to start one session there on the machine itself first.
+  - **Going past the node's own `capacity:`**: a start the plane says has room is still refused when the node's own
+    cap says it's full.
+  - **Transcripts in the clear**: the node always seals its transcripts (as `transcripts: {sealed: true}` does,
+    whatever node.yaml says of them), so a page opens only for the reader the node seals it to, whoever the plane
+    says asked. ([Sealed transcripts](envelopes.md#sealed-transcripts))
+  - **Your own instructions file** (`link/own_file_read`, the `own_instructions:` grant): never read, so it can't be
+    proposed to from elsewhere.
+  - **Terminals on its sessions** (`link/terminal_serve`), watching or driving: a terminal's stream isn't sealed to
+    its reader, so the node can't hold it to the transcript's readers. Terminals on the machine itself work as before.
 - **Where you see it:** `fleetlayer status` says when a node doesn't trust its plane (and `--json` has
   `control.untrusted`), so you can tell which mode each machine is in. Each refusal is the caller's error, a line in the node's log and audit journal, and a problem in
   the node's health for a day (or until the node restarts), which `fleetlayer status` and the node's heartbeat show. The node reports that
   itself, so the plane can't hide it. Nothing it refuses changes a setting of yours: bypass mode and approvals stay as
   you set them.
-- **Still to come:** more refusals the node can make on its own (transcripts and terminals, starts' folder trust), then shared tools, commands, session starts and
+- **Still to come:** shared tools, commands, session starts and
   a person's words decided on the node from the signed policy and the person's signed requests. Until those land, a
   hosted plane is trusted for them.
 

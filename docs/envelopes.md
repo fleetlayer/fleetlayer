@@ -81,6 +81,10 @@ transcripts:
   sealed: true
 ```
 
+A node whose control plane is one it doesn't trust (`control.untrusted`, [What an untrusted control plane can't make
+a node do](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)) always seals its transcripts, as if
+this were set.
+
 - **Who reads it.** A node that asks (`fleetlayer transcript`, the MCP `transcript` tool, a search) gets it sealed to
   the key the serving node anchored for it at the sign-in service, or to its own key when it reads itself. A person
   reading through the control plane (the phone app) gets it sealed to her own devices, as she recorded them

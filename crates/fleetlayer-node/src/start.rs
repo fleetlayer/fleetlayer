@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use fleetlayer_protocol::ext::{self, From, HarnessPrepare, Located, OpenSession, OpenedSession};
+use fleetlayer_protocol::ext::{self, From, Located, OpenSession, OpenedSession};
 use fleetlayer_protocol::link::{self as l, SessionServe, SessionStart, SessionStarted, StartSpec};
 use fleetlayer_protocol::rpc::{RpcError, code};
 use serde_json::{Value, json};
@@ -70,7 +70,7 @@ pub async fn open(
         if !restart {
             room_here(node, &wire_caller).await?;
         }
-        let started = here(node, spec, from.as_deref()).await?;
+        let started = here(node, spec, from.as_deref(), false).await?;
         if restart {
             return Ok(started);
         }
@@ -124,11 +124,13 @@ pub async fn open(
 
 /// Before a start or resume on this node itself: refused when its `capacity:` limits say it's full. The control plane
 /// decides (it has the machine's capacity reading and the fleet's other nodes, to name those with room); without a
-/// link, only the session cap is checked, here.
+/// link, only the session cap is checked, here. A plane the node doesn't trust (`control.untrusted`) can refuse but
+/// never wave a start past the node's own cap.
 async fn room_here(node: &Arc<Node>, caller: &str) -> Result<(), RpcError> {
     // Asked even with no limits here: the control plane also knows whether the node is drained.
     if let Some(peer) = node.link.peer().await {
         match peer.request_within::<_, Value>(l::method::ROOM_CHECK, &json!({"caller": caller}), secs(10)).await {
+            Ok(_) if crate::hosted::untrusted(node) => {}
             Ok(_) => return Ok(()),
             Err(e) if e.code == code::REFUSED => return Err(e),
             // A control plane that didn't answer: the cap is still checked here.
@@ -139,6 +141,11 @@ async fn room_here(node: &Arc<Node>, caller: &str) -> Result<(), RpcError> {
             Err(e) => tracing::info!("checking this node's room with the control plane: {}", e.message),
         }
     }
+    room_local(node).await
+}
+
+/// The node's own session cap (`capacity:`), checked here: refused when it's full.
+async fn room_local(node: &Node) -> Result<(), RpcError> {
     if node.capacity.is_empty() {
         return Ok(());
     }
@@ -216,8 +223,18 @@ pub async fn serve(node: &Arc<Node>, mut req: SessionServe) -> Result<Value, Rpc
     if let (Some(s), Some(prompt)) = (req.spec.speaker.take(), &req.spec.prompt) {
         crate::named_says::record(node, &s, prompt).await;
     }
+    // The node's own `capacity:` holds for starts through the plane too, as the plane checks on its side. A restart's
+    // own resume takes back the room its close freed (a model move, a switch), and a resume of a session that's running
+    // adds none: `here` says it's running.
+    let adds = match req.spec.resume.as_deref() {
+        Some(id) => !crate::restart::resuming(id) && !node.registry.get(id).await.is_some_and(|s| s.running()),
+        None => true,
+    };
+    if adds {
+        room_local(node).await?;
+    }
     let from = Some(req.caller.as_str()).filter(|c| *c != "-");
-    let started = tokio::time::timeout(SERVE_TIMEOUT, here(node, req.spec, from))
+    let started = tokio::time::timeout(SERVE_TIMEOUT, here(node, req.spec, from, true))
         .await
         // Not a refusal: its tab may be open already, so the start still counts against the caller's limits.
         .map_err(|_| RpcError::internal("the session didn't start within two and a half minutes"))?;
@@ -320,10 +337,14 @@ fn claim_tab(tab: &str) -> Result<Starting, RpcError> {
     Ok(Starting(tab.to_string()))
 }
 
-/// Start or resume a session on this node.
-/// Start a session here. `from` is who asked (`<tab>@<node>`, `person:<handle>`), or none for a shell on this node:
-/// the first prompt's turn is theirs.
-pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Result<SessionStarted, RpcError> {
+/// Start or resume a session here. `from` is who asked (`<tab>@<node>`, `person:<handle>`), or none for a shell on
+/// this node: the first prompt's turn is theirs. `served`: the control plane asked for it (`link/session_serve`).
+pub async fn here(
+    node: &Arc<Node>,
+    spec: StartSpec,
+    from: Option<&str>,
+    served: bool,
+) -> Result<SessionStarted, RpcError> {
     let mut plan = plan(node, &spec).await?;
     // Held until the session is listed (or the start gives up): a second start of this tab is refused meanwhile.
     let _starting = claim_tab(&plan.tab)?;
@@ -338,8 +359,17 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
     let peer = manager.peer().await.ok_or_else(|| RpcError::refused(format!("{} isn't running", manager.name())))?;
     // Trusting the folder comes last before opening (the agent reads it as it starts), and is taken back if the
     // session doesn't open.
-    // Never for an interview: its folder stays untrusted, so nothing in it would load.
-    let trusted = if plan.interview { vec![] } else { prepare(node, &plan.harness, &plan.cwd).await? };
+    // Never for an interview: its folder stays untrusted, so nothing in it would load. Never for a start a plane the
+    // node doesn't trust asked for: trusting a folder it picked would load that folder's hooks and MCP servers, now
+    // and in every later session there, so it starts only where the harness already trusts the folder.
+    let trusted = if plan.interview {
+        vec![]
+    } else if served && crate::hosted::untrusted(node) {
+        crate::folder_trust::already_trusted(node, &plan.harness, &plan.cwd).await?;
+        vec![]
+    } else {
+        crate::folder_trust::prepare(node, &plan.harness, &plan.cwd).await?
+    };
     // A harness that made the thread itself (Codex's daemon) takes the first prompt through its own channel once the
     // session is listed: typed into the pane, it can land in a screen the agent shows first (Codex's hooks review on a
     // resume) and be lost (sc-8652).
@@ -367,7 +397,7 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
     let opened: OpenedSession = match peer.request_within(ext::method::SESSION_OPEN, &open, secs(140)).await {
         Ok(o) => o,
         Err(e) => {
-            unprepare(node, &trusted, &plan.harness, &plan.cwd).await;
+            crate::folder_trust::unprepare(node, &trusted, &plan.harness, &plan.cwd).await;
             return Err(if e.code == code::METHOD_NOT_FOUND {
                 RpcError::refused(format!("{} can't open sessions", manager.name()))
             } else {
@@ -1120,54 +1150,6 @@ fn model_args(harness: &str, model: Option<&str>, effort: Option<&str>) -> Resul
     Ok(a)
 }
 
-/// Ask the harness plugins for this harness to get the folder ready. The answer names the plugins that added
-/// something for it (`{"added": true}`), the only ones asked to take it back if the session doesn't open: a folder
-/// already trusted (a session running there, the person's own trust) is never taken back.
-async fn prepare(node: &Node, harness: &str, cwd: &str) -> Result<Vec<String>, RpcError> {
-    let mut added = vec![];
-    for p in &node.plugins {
-        let Some(role) = p.roles().await.harness else { continue };
-        if !role.prepare || !role.harnesses.iter().any(|h| h == harness) {
-            continue;
-        }
-        let failed = |why: String| RpcError::refused(format!("getting {cwd} ready for {harness}: {why}"));
-        let result = match p.peer().await {
-            None => Err(RpcError::refused(format!("{} isn't running, so the folder can't be got ready", p.name()))),
-            Some(peer) => {
-                let req = HarnessPrepare { harness: harness.into(), cwd: cwd.into(), undo: false };
-                peer.request_within::<_, Value>(ext::method::HARNESS_PREPARE, &req, secs(10))
-                    .await
-                    .map_err(|e| failed(e.message))
-            }
-        };
-        match result {
-            Ok(v) if v["added"] == true => added.push(p.name().to_string()),
-            Ok(_) => {}
-            Err(e) => {
-                unprepare(node, &added, harness, cwd).await;
-                return Err(e);
-            }
-        }
-    }
-    Ok(added)
-}
-
-/// Take back what `prepare` added for the folder, in the plugins that said they added something.
-async fn unprepare(node: &Node, plugins: &[String], harness: &str, cwd: &str) {
-    for name in plugins {
-        let Some(peer) = (match node.plugin(name) {
-            Some(p) => p.peer().await,
-            None => None,
-        }) else {
-            continue;
-        };
-        let req = HarnessPrepare { harness: harness.into(), cwd: cwd.into(), undo: true };
-        if let Err(e) = peer.request_within::<_, Value>(ext::method::HARNESS_PREPARE, &req, secs(10)).await {
-            tracing::warn!("{name} couldn't take back the trust of {cwd} after a failed start: {}", e.message);
-        }
-    }
-}
-
 /// The session manager that opens sessions here: the plugin named `wanted`, else the first that can open them.
 async fn manager(node: &Node, wanted: Option<&str>) -> Result<std::sync::Arc<crate::plugins::PluginHandle>, RpcError> {
     let mut can_open = vec![];
@@ -1458,6 +1440,79 @@ async fn turn_starts_within(node: &Node, id: &str, since: jiff::Timestamp, withi
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    /// A control plane that says every node has room.
+    struct Roomy;
+
+    #[async_trait::async_trait]
+    impl fleetlayer_plugin::Handler for Roomy {
+        async fn request(
+            &self,
+            _peer: &fleetlayer_plugin::Peer,
+            method: &str,
+            _p: serde_json::Value,
+        ) -> Result<serde_json::Value, fleetlayer_protocol::rpc::RpcError> {
+            assert_eq!(method, fleetlayer_protocol::link::method::ROOM_CHECK);
+            Ok(serde_json::json!({}))
+        }
+    }
+
+    /// The node's own `capacity:` holds for every start: one through the plane (`room_local`, which `serve` runs), and
+    /// one a plane it doesn't trust says has room.
+    #[tokio::test]
+    async fn the_nodes_own_cap_holds_whatever_an_untrusted_plane_says() {
+        crate::test_watchdog::watch();
+        let d = tempfile::tempdir().unwrap();
+        let mut node = crate::Node::for_test(d.path());
+        Arc::get_mut(&mut node).unwrap().capacity =
+            fleetlayer_protocol::room::Limits { max_sessions: Some(0), ..Default::default() };
+        let e = super::room_local(&node).await.unwrap_err();
+        assert!(e.message.contains("has no room for another session"), "{}", e.message);
+        let (a_tx, a_rx) = tokio::sync::mpsc::channel(16);
+        let (b_tx, b_rx) = tokio::sync::mpsc::channel(16);
+        let (to_plane, _) = fleetlayer_plugin::connect_frames(a_rx, b_tx, Arc::new(Roomy));
+        let (_plane_side, _) = fleetlayer_plugin::connect_frames(b_rx, a_tx, Arc::new(Roomy));
+        node.link.set_peer_for_test(Some(to_plane)).await;
+        super::room_here(&node, "x@n").await.expect("a plane it trusts decides");
+        Arc::get_mut(&mut node).unwrap().control = Some(crate::config::ControlConfig {
+            url: "ws://10.0.0.5:7600/v1/link".into(),
+            token_file: "/t".into(),
+            untrusted: Some(true),
+        });
+        let e = super::room_here(&node, "x@n").await.unwrap_err();
+        assert_eq!(e.message, super::room_local(&node).await.unwrap_err().message);
+    }
+
+    /// On a full node, a start or a resume through the plane is refused naming the node and its cap; a restart's own
+    /// resume (a model move, a switch) isn't, since its close freed the room.
+    #[tokio::test]
+    async fn a_full_node_refuses_new_sessions_through_the_plane_but_not_a_restarts_resume() {
+        use fleetlayer_protocol::link::{SessionServe, StartSpec};
+        crate::test_watchdog::watch();
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("app")).unwrap();
+        let mut node = crate::Node::for_test(d.path());
+        Arc::get_mut(&mut node).unwrap().capacity =
+            fleetlayer_protocol::room::Limits { max_sessions: Some(0), ..Default::default() };
+        let serve = |spec: StartSpec| SessionServe {
+            spec,
+            caller: "review@laptop".into(),
+            address: None,
+            untrusted: false,
+            team: false,
+        };
+        let cwd = Some(d.path().join("app").to_string_lossy().into_owned());
+        let new = StartSpec { tab: Some("w".into()), cwd: cwd.clone(), ..Default::default() };
+        let e = super::serve(&node, serve(new)).await.unwrap_err();
+        assert!(e.message.contains("n has no room for another session"), "{}", e.message);
+        assert!(e.message.contains("capacity.max_sessions"), "names the cap: {}", e.message);
+        let resume = || StartSpec { resume: Some("abc-123".into()), cwd: cwd.clone(), ..Default::default() };
+        let e = super::serve(&node, serve(resume())).await.unwrap_err();
+        assert!(e.message.contains("has no room"), "a resume adds a session: {}", e.message);
+        let _restart = crate::restart::resuming_for_test("abc-123");
+        let e = super::serve(&node, serve(resume())).await.unwrap_err();
+        assert!(!e.message.contains("has no room"), "a restart's resume gets past the cap: {}", e.message);
+    }
 
     /// A start on this node, an agent's own (`fleetlayer session start` with no --on, the MCP tool), never reaches the
     /// control plane: the node itself refuses a harness its plugins don't speak for (sc-9588).

@@ -73,8 +73,17 @@ fn read(path: &Path) -> Result<String, RpcError> {
     }
 }
 
-/// `link/own_file_read`
+/// `link/own_file_read`. Never for a control plane the node doesn't trust (`control.untrusted`): the grant lets the plane
+/// read the file whole, which the person allowed for a plane they run, and the approval that applies a change rests on
+/// a sign-in service a hosted plane's operator would run too (sc-10787).
 pub fn serve_read(node: &Node, r: l::OwnFileRead) -> Result<Value, RpcError> {
+    if crate::hosted::untrusted(node) {
+        return Err(crate::hosted::refuse(
+            node,
+            "a read of the person's own instructions file",
+            "it would read the file whole; propose changes to it on a machine whose control plane you run",
+        ));
+    }
     let (g, path) = grant(node, &r.name)?;
     let text = read(&path)?;
     if let Some(why) = of::unreadable(&text) {

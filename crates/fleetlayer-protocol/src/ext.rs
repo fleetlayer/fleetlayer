@@ -835,6 +835,10 @@ pub struct HarnessPrepare {
     /// what it added itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub undo: bool,
+    /// Only say whether the harness already trusts the folder (`{"trusted": true|false}`), writing nothing: a start
+    /// a control plane the node doesn't trust asked for never trusts a folder itself (`control.untrusted`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check: bool,
 }
 
 /// `_fleetlayer.dev/harness/locate`'s answer.

@@ -1178,7 +1178,8 @@ runs the session then:
    Rex opens in either, and a resume with another `manager` moves a session from one to the other (close its old tab
    first: two copies of one session must never run at once);
 5. asks the harness plugins for that harness to get the folder ready (`_fleetlayer.dev/harness/prepare`), and takes
-   that back (`undo`) if the open fails;
+   that back (`undo`) if the open fails; for a start a control plane the node doesn't trust asked for
+   (`control.untrusted`), it only asks whether the folder is trusted already (`check`) and refuses where it isn't;
    asks the plugin whose `accounts` role names the harness which account the session runs on
    (`_fleetlayer.dev/harness/account` `{harness, sessionId?, limited?}` → `{env?, account?, current?, same?, why?}`;
    ai-auth for Claude Code: the account with the most room by the newest `claude.usage` readings), and opens the
@@ -1671,8 +1672,9 @@ node's summaries at the session's transcript (`format`: `claude-jsonl`, `codex-j
 
 Two more help start sessions, each announced in the harness role (`"prepare": true`, `"locate": true`):
 
-- `_fleetlayer.dev/harness/prepare` `{harness, cwd, undo?}` → `{added?}`: get the folder ready before a session starts
-  there with nobody watching. The node asks right before opening the session; `added: true` says this call added
+- `_fleetlayer.dev/harness/prepare` `{harness, cwd, undo?, check?}` → `{added?}` (`{trusted}` for a check): get the
+  folder ready before a session starts there with nobody watching. With `check: true` the plugin writes nothing and
+  only says whether the harness already trusts that exact folder, as a start from an untrusted control plane needs. The node asks right before opening the session; `added: true` says this call added
   something, and only then does the node ask again with `undo: true` when the open fails, so the plugin takes back what
   it added (never trust that was there already: the person's own, or a running session's). Claude Code's plugin marks that exact folder trusted (`projects.<path>.hasTrustDialogAccepted` in
   `~/.claude.json`, replaced in one rename with every other key kept), since Claude Code asks about each folder, even

@@ -31,6 +31,17 @@ pub fn mark_trusted(path: &Path, dir: &str) -> Result<(), String> {
     write_atomic(path, &serde_json::to_vec_pretty(&root).map_err(|e| e.to_string())?)
 }
 
+/// Whether the Claude Code config at `path` already trusts `dir` itself (its own answer, not a parent's: Claude Code
+/// asks per folder). A missing file trusts nothing.
+pub fn is_trusted(path: &Path, dir: &str) -> Result<bool, String> {
+    let root: Value = match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{} isn't JSON: {e}", path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("reading {}: {e}", path.display())),
+    };
+    Ok(root["projects"][dir]["hasTrustDialogAccepted"] == Value::Bool(true))
+}
+
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -66,6 +77,20 @@ pub fn transcript_cwd(transcript: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_check_reads_the_folders_own_trust_and_writes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("claude.json");
+        assert!(!is_trusted(&p, "/srv/app").unwrap(), "no file trusts nothing");
+        assert!(!p.exists(), "and none is made");
+        mark_trusted(&p, "/srv/app").unwrap();
+        assert!(is_trusted(&p, "/srv/app").unwrap());
+        assert!(!is_trusted(&p, "/srv").unwrap(), "a parent isn't its child");
+        assert!(!is_trusted(&p, "/srv/app/sub").unwrap(), "nor a child its parent");
+        std::fs::write(&p, "nope").unwrap();
+        assert!(is_trusted(&p, "/srv/app").unwrap_err().contains("isn't JSON"));
+    }
 
     #[test]
     fn only_that_folder_is_marked_and_everything_else_is_kept() {

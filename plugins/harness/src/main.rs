@@ -678,6 +678,25 @@ impl Plugin {
     }
 
     /// The folders this plugin trusted (`trusted.json`).
+    /// Whether the harness already trusts `cwd`, as `prepare` would leave it, writing nothing.
+    fn trusts(&self, cwd: &str) -> Result<bool, String> {
+        let s = self.settings.get().ok_or("initialize first")?;
+        Ok(match self.kind {
+            Kind::Opencode => true, // OpenCode doesn't ask
+            Kind::Pi => json_key(&s.dir.join("trust.json"), cwd)? == Some(Value::Bool(true)),
+            Kind::Gemini => json_key(&s.dir.join("trustedFolders.json"), cwd)? == Some(json!("TRUST_FOLDER")),
+            Kind::Cursor => s.dir.join("projects").join(cursor_slug(cwd)).join(".workspace-trusted").exists(),
+            Kind::Codex => {
+                let file = s.dir.join("config.toml");
+                match std::fs::read_to_string(&file) {
+                    Ok(t) => codex_trust_level(&t, cwd)? == Some(Some("trusted".into())),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(e) => return Err(format!("reading {}: {e}", file.display())),
+                }
+            }
+        })
+    }
+
     fn trusted(&self) -> Vec<String> {
         let Some(s) = self.settings.get() else { return vec![] };
         std::fs::read(s.state.join("trusted.json"))
@@ -868,6 +887,18 @@ fn add_key(file: &Path, key: &str, value: Value) -> Result<bool, String> {
         Ok(())
     })?;
     Ok(added)
+}
+
+/// `key`'s value in a JSON object file; none when the file or the key is missing.
+fn json_key(file: &Path, key: &str) -> Result<Option<Value>, String> {
+    match std::fs::read(file) {
+        Ok(b) => {
+            let v: Value = serde_json::from_slice(&b).map_err(|e| format!("{} isn't JSON: {e}", file.display()))?;
+            Ok(v.get(key).cloned())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("reading {}: {e}", file.display())),
+    }
 }
 
 /// Remove `key` from a JSON object file if it still holds `value` (the person may have changed it since). A file left
@@ -1560,6 +1591,9 @@ impl Handler for Shared {
                 if r.harness != kind.name() {
                     return Ok(json!({}));
                 }
+                if r.check {
+                    return Ok(json!({"trusted": plugin.trusts(&r.cwd).map_err(RpcError::refused)?}));
+                }
                 let added = plugin.prepare(&r.cwd, r.undo).map_err(RpcError::refused)?;
                 let what = if r.undo { "took back the folder's trust" } else { "got the folder ready" };
                 tracing::info!(cwd = %r.cwd, "{what} for {}", kind.title());
@@ -1820,7 +1854,11 @@ mod tests {
         for broad in ["/", home.path().to_str().unwrap()] {
             assert!(codex.prepare(broad, false).is_err(), "{broad}");
         }
+        assert!(!codex.trusts(project).unwrap(), "a check before it");
+        assert!(codex.trusts("/srv/mine").unwrap(), "the person's own");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), mine, "a check writes nothing");
         assert!(codex.prepare(project, false).unwrap(), "added by this call");
+        assert!(codex.trusts(project).unwrap());
         let text = std::fs::read_to_string(&config).unwrap();
         assert!(text.starts_with(mine), "the person's file is kept as it was:\n{text}");
         let t: toml::Table = text.parse().unwrap();
@@ -1862,7 +1900,9 @@ mod tests {
             assert!(gem.prepare(broad, false).is_err(), "{broad}");
             assert!(plugin(Kind::Pi, home.path()).prepare(broad, false).is_err(), "{broad}");
         }
+        assert!(!gem.trusts(project).unwrap());
         gem.prepare(project, false).unwrap();
+        assert!(gem.trusts(project).unwrap());
         let v: Value =
             serde_json::from_slice(&std::fs::read(home.path().join(".gemini/trustedFolders.json")).unwrap()).unwrap();
         assert_eq!(v[project], "TRUST_FOLDER");
