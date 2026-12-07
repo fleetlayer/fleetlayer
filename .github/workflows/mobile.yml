@@ -20,6 +20,8 @@ on:
       - "apps/mobile/scripts/kmp.sh"
       # The prompt forms the app's answers are tested against (PromptFixtureTests).
       - "plugins/claude-code/fixtures/**"
+      # The plane's vectors the phone checks device chains against (DeviceChainTests).
+      - "crates/fleetlayer-plane/tests/fixtures/**"
       - ".github/workflows/mobile.yml"
   pull_request:
     paths: *paths
@@ -70,7 +72,7 @@ jobs:
       # naming what couldn't be fetched). That's how the 429s above were found.
       - name: Shared tests (JVM, Android host)
         run: |
-          kmp() { docker run --rm -v "$PWD/apps/mobile:/w" -v "$PWD/plugins/claude-code/fixtures/prompts:/prompt-fixtures:ro" -w /w fleetlayer-kmp scripts/kmp.sh "$@"; }
+          kmp() { docker run --rm -v "$PWD/apps/mobile:/w" -v "$PWD/plugins/claude-code/fixtures/prompts:/prompt-fixtures:ro" -v "$PWD/crates/fleetlayer-plane/tests/fixtures:/plane-fixtures:ro" -w /w fleetlayer-kmp scripts/kmp.sh "$@"; }
           kmp test || { echo "::warning::Gradle failed; trying once more with --refresh-dependencies --info"
             kmp test --refresh-dependencies --info > gradle-retry.log 2>&1 || { grep -iE "could not|refused|status code|timed out|unknown host|ssl" gradle-retry.log | head -40; tail -40 gradle-retry.log; exit 1; }
             grep -iE "could not|refused|status code|timed out|unknown host" gradle-retry.log | head -20 || true; }
