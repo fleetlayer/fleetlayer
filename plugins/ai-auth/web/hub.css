@@ -346,6 +346,9 @@ dialog[open]::backdrop { animation: fade-in var(--dur-med) var(--ease-out); }
 .step-content { display: none; margin-top: var(--space-2xs); }
 .step-content > * + * { margin-top: var(--space-xs); }
 .step .hint { font-size: var(--text-sm); color: var(--color-ink-2); }
+.copyable { display: inline-flex; align-items: center; gap: var(--space-3xs, 2px); color: var(--color-ink); font-weight: 550; }
+.copy-btn { width: 1.75em; height: 1.75em; margin-block: -0.4em; }
+.copy-btn .i { width: 1em; height: 1em; }
 .step.is-current h3 { color: var(--color-ink); }
 .step.is-current .step-mark { border-color: var(--color-accent); background: var(--color-accent); color: var(--color-accent-ink); }
 .step.is-current .step-content { display: block; }

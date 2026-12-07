@@ -15,6 +15,7 @@ const ICONS = {
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-12M9 7V4h6v3"/>',
   users: '<circle cx="9" cy="8.5" r="3.5"/><path d="M2.5 19.5c1-3 3.4-4.8 6.5-4.8s5.5 1.8 6.5 4.8M16 5.2a3.5 3.5 0 0 1 0 6.6M18.5 14.9c1.4.8 2.4 2.4 3 4.6"/>',
   play: '<path d="M8 5.5v13l10-6.5z"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="1.5"/><path d="M15 9V5.5A1.5 1.5 0 0 0 13.5 4h-8A1.5 1.5 0 0 0 4 5.5v8A1.5 1.5 0 0 0 5.5 15H9"/>',
 };
 const icon = (name) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
 
@@ -500,6 +501,14 @@ flowDlg.addEventListener('click', (e) => {
   if (!el) return;
   if (el.dataset.f === 'cancel') cancelFlow();
   if (el.dataset.f === 'retry') startPart();
+  if (el.dataset.f === 'copy') {
+    // The dialog sits in the top layer, above the page's toast: say so on the button itself.
+    navigator.clipboard.writeText(el.dataset.copy).then(() => {
+      el.innerHTML = icon('check');
+      el.title = 'Copied';
+      setTimeout(() => { el.innerHTML = icon('copy'); el.title = 'Copy'; }, 1500);
+    }, () => { el.title = "Couldn't copy: select the address instead"; });
+  }
 });
 
 const kind = () => run.parts[run.part];
@@ -510,7 +519,10 @@ function buildView() {
   const title = run.parts.length > 1
     ? `Set up account ${run.slot}`
     : k === 'sign_in' ? `Sign in · Account ${run.slot}` : `New setup token · Account ${run.slot}`;
-  const who = a.email ? `Sign in as ${esc(a.email)}.` : 'Sign in as the account you want here.';
+  // The address with a copy button, for pasting into Claude's sign-in page (Nathan, 7 Dec).
+  const who = a.email
+    ? `Sign in as <span class="copyable">${esc(a.email)}<button class="icon-btn copy-btn" type="button" data-f="copy" data-copy="${esc(a.email)}" aria-label="Copy ${esc(a.email)}" title="Copy">${icon('copy')}</button></span>`
+    : 'Sign in as the account you want here.';
   const hint = k === 'setup_token' && run.parts.length > 1
     ? 'Same account again: Claude asks once more, for the setup token.'
     : who;
