@@ -42,6 +42,20 @@ class PlaneRootTests {
         fun sign(bytes: ByteArray): ByteArray = Signature.getInstance("SHA256withECDSA").run { initSign(pair.private); update(bytes); sign() }
     }
 
+    /** `fleetlayer_plane::kit`'s `the_proof_for_the_vector_kit`: the same signatures from the same kit. */
+    @Test
+    fun theKitProofMatchesRust() {
+        val kit = ByteArray(32) { it.toByte() }
+        val v1 = PlaneRoot.first(plane, ed(1), crypto.ed25519Public(kit), now)
+        val proof = kotlinx.serialization.json.Json.parseToJsonElement(PlaneRoot.unbase64url(PlaneRoot.kitProof(plane, v1, kit, crypto))!!.decodeToString())
+            as kotlinx.serialization.json.JsonObject
+        fun field(name: String) = (proof[name] as kotlinx.serialization.json.JsonPrimitive).content
+        assertEquals("Uot2_uSzqYmfE3gBFnOtxKNLTG5G6lW5YRXueqdO0cYJACk7dQERSY_Qgcnbh4HORyWS0JnkDKqVCJmHJ3B9Bw", field("root_sig"))
+        assertEquals("hZEWM7YSCMV7td16n1qfyiF_0TuhI1WouFiLrKR_ulPZLI8GRaspzrMKdj5Tsbu-GzH8QtPmd_Qx23dTcKVfDQ", field("plane_sig"))
+        assertEquals(PlaneRoot.base64url(crypto.ed25519Public(kit)), field("root_recovery"))
+        assertEquals(PlaneRoot.base64url(crypto.ed25519Public(PlaneRoot.signerRecoverySeed(kit))), field("plane_recovery"))
+    }
+
     @Test
     fun theSharedVectorHolds() {
         val (chain, s) = started()

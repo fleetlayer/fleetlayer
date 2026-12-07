@@ -150,6 +150,9 @@ class PlaneRootsTests {
             if (v.draft.version == 1L && request.headers["Authorization"] != "Bearer frs_good") {
                 return TransportResponse(403, """{"error":"that setup code is wrong, used or expired"}""".encodeToByteArray())
             }
+            if (v.draft.version == 1L && initKey != null && !kitProven(v, request.headers[PlaneRoot.KIT_PROOF_HEADER])) {
+                return TransportResponse(403, """{"error":"version 1 of a plane set up by its owner needs its kit's proof"}""".encodeToByteArray())
+            }
             val next = try {
                 PlaneRoot.check(state, v, now, crypto)
             } catch (e: PlaneRootProblem) {
@@ -160,6 +163,21 @@ class PlaneRootsTests {
             if (loseAnswer) throw Exception("the connection dropped")
             answerAfter?.let { return TransportResponse(it, """{"error":"upstream reset"}""".encodeToByteArray()) }
             return ok("{}")
+        }
+
+        /** As `fleetlayer_plane::kit` checks it: both recovery keys the plane knows, each signing the plane and version 1. */
+        private fun kitProven(v: PlaneRootVersion, header: String?): Boolean {
+            val proof = header?.let { PlaneRoot.unbase64url(it) }?.let { readJson(it.decodeToString()) { j -> j as JsonObject } } ?: return false
+            fun bytes(name: String) = PlaneRoot.unbase64url((proof[name] as JsonPrimitive).content)!!
+            val root = bytes("root_recovery")
+            val plane = bytes("plane_recovery")
+            if (!plane.contentEquals(initKey) || PlaneRoot.recoveryHash(root) != v.draft.recovery) return false
+            val lines = listOf(
+                "plane" to v.draft.plane, "version" to PlaneRoot.hash(v.draft.bytes),
+                "root_recovery" to PlaneRoot.base64url(root), "plane_recovery" to PlaneRoot.base64url(plane),
+            )
+            val signed = ("fleetlayer plane root kit v1\n" + lines.joinToString("") { (n, x) -> "$n ${x.length}:$x\n" }).encodeToByteArray()
+            return crypto.ed25519Verify(root, signed, bytes("root_sig")) && crypto.ed25519Verify(plane, signed, bytes("plane_sig"))
         }
 
         private fun ok(text: String) = TransportResponse(200, text.encodeToByteArray())
@@ -365,6 +383,19 @@ class PlaneRootsTests {
                 if (request.path == "v1/plane/init") TransportResponse(200, """{"plane_id":"${server.id}"}""".encodeToByteArray()) else server.send(request)
         }
         assertTrue("someone else set it up first" in problem { roots(lying, SoftHardware()).setUp("frs_good") })
+    }
+
+    @Test
+    fun aPhoneWithAnotherSetupsKitMakesNoRoot() = runTest {
+        // Someone else set the plane up first: this phone's setup was refused, and the kit it made for it is still kept.
+        val server = FakePlane().apply { waiting = true; initKey = ByteArray(32) { 9 } }
+        val hardware = SoftHardware()
+        val roots = roots(server, hardware)
+        assertTrue("someone else may have set it up first" in problem { roots.setUp("frs_good") })
+        // A root with a fresh kit would be refused by the plane: nothing is made, no key, no prompt.
+        assertTrue("doesn't hold the kit" in problem { roots.make(server.id, "frs_good") })
+        assertNull(server.state)
+        assertTrue(hardware.keys.isEmpty(), "no admin key was made")
     }
 
     @Test
