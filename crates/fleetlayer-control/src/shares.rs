@@ -236,8 +236,11 @@ pub async fn opens(
         if verb == VERB {
             return Ok(Some(format!("shared with them by {sharer} (share {})", s.id)));
         }
-        // Changing it: only while the sharer may change it themselves, so nobody gives what they don't have.
-        if still_writes(app, &scope.tenant.id, &sharer, target).await {
+        // Changing it: only beside a live read share from the same sharer (sc-10890), and only while the sharer may
+        // change it themselves, so nobody gives what they don't have.
+        if reading(&app.db, &scope.tenant.id, &s).await?
+            && still_writes(app, &scope.tenant.id, &sharer, target).await
+        {
             return Ok(Some(format!("shared with them to change by {sharer} (share {})", s.id)));
         }
     }
@@ -276,6 +279,46 @@ fn still_writes<'a>(
     })
 }
 
+/// Whether the page share `s` (a `chat` or `write` one) stands beside a live `read` share of the same page, to the same
+/// person, from the same sharer: either opens only alongside it, so a row left behind when the read share ended opens
+/// nothing (sc-10890).
+async fn reading(db: &crate::db::Db, tenant: &str, s: &Share) -> sqlx::Result<bool> {
+    sqlx::query_scalar::<_, i64>(concat!(
+        "SELECT COUNT(*) FROM shares WHERE tenant = ? AND person = ? AND target = ? AND by = ? AND verb = 'read' AND ",
+        live!(),
+        ""
+    ))
+    .bind(tenant)
+    .bind(&s.person)
+    .bind(&s.target)
+    .bind(&s.by)
+    .bind(now_ms())
+    .fetch_one(db)
+    .await
+    .map(|n| n > 0)
+}
+
+/// End what a page's `read` share brings with it (its `chat` and `write` shares from the same sharer to the same
+/// person), as `who`: every way a read share ends goes through here (sc-10890). Nothing for any other share.
+async fn end_implied(db: &crate::db::Db, tenant: &str, s: &Share, who: &str) -> sqlx::Result<u64> {
+    if s.verb != VERB || !is_page(&s.target) {
+        return Ok(0);
+    }
+    sqlx::query(concat!(
+        "UPDATE shares SET ended_at = ?, ended_by = ? WHERE tenant = ? AND person = ? AND target = ? AND by = ? ",
+        "AND verb IN ('chat', 'write') AND ended_at IS NULL"
+    ))
+    .bind(now_ms())
+    .bind(who)
+    .bind(tenant)
+    .bind(&s.person)
+    .bind(&s.target)
+    .bind(&s.by)
+    .execute(db)
+    .await
+    .map(|r| r.rows_affected())
+}
+
 /// Whether a `chat` share lets `who` (`person:<handle>`) say something to `session` (`<tab>@<node>`) through the chat
 /// of `page` (`page:<space>/<folder>`, which the pages service says names that session): the reason to record when it
 /// does. The sharer must still be allowed to share the page and to attach to the session themselves, so nobody gives
@@ -312,6 +355,10 @@ pub async fn chat_opens(
         }
         let s = row(r);
         let Some(sharer) = sharer_name(t, &s.by) else { continue };
+        // Only beside a live read share from the same sharer (sc-10890).
+        if !reading(&app.db, &t.id, &s).await? {
+            continue;
+        }
         if still_shares(app, &t.id, &sharer, page).await
             && !matches!(crate::authz::dry(app, &t.id, &sharer, "attach", session).await, crate::authz::Dry::Denied)
         {
@@ -1274,21 +1321,7 @@ pub async fn end(app: &App, tenant: &str, actor: Ender<'_>, id: &str) -> Result<
         .await
         .map_err(RpcError::internal)?;
     // Without the page, no asking its agent or changing it either.
-    if s.verb == VERB && is_page(&s.target) {
-        sqlx::query(concat!(
-            "UPDATE shares SET ended_at = ?, ended_by = ? WHERE tenant = ? AND person = ? AND target = ? AND by = ? ",
-            "AND verb IN ('chat', 'write') AND ended_at IS NULL"
-        ))
-        .bind(now_ms())
-        .bind(&who)
-        .bind(&t.id)
-        .bind(&s.person)
-        .bind(&s.target)
-        .bind(&s.by)
-        .execute(&app.db)
-        .await
-        .map_err(RpcError::internal)?;
-    }
+    end_implied(&app.db, &t.id, &s, &who).await.map_err(RpcError::internal)?;
     let handle = grantee_name(t, &s);
     let entry = crate::audit::Entry {
         decision: "allowed".into(),
@@ -1313,7 +1346,18 @@ pub async fn end(app: &App, tenant: &str, actor: Ender<'_>, id: &str) -> Result<
 }
 
 /// An admin ends a share from the command line (`fleetlayer-control shares remove`), recorded through the audit outbox.
+/// A page's `read` share takes its `chat` and `write` shares with it, as [`end`] does (sc-10890).
 pub async fn remove(db: &crate::db::Db, tenant: &str, id: &str, actor: &str) -> anyhow::Result<bool> {
+    let Some(s) = sqlx::query("SELECT * FROM shares WHERE tenant = ? AND id = ? AND ended_at IS NULL")
+        .bind(tenant)
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .as_ref()
+        .map(row)
+    else {
+        return Ok(false);
+    };
     let r =
         sqlx::query("UPDATE shares SET ended_at = ?, ended_by = ? WHERE tenant = ? AND id = ? AND ended_at IS NULL")
             .bind(now_ms())
@@ -1325,9 +1369,26 @@ pub async fn remove(db: &crate::db::Db, tenant: &str, id: &str, actor: &str) -> 
     if r.rows_affected() == 0 {
         return Ok(false);
     }
-    let target: String = sqlx::query_scalar("SELECT target FROM shares WHERE id = ?").bind(id).fetch_one(db).await?;
-    crate::people::log(db, tenant, actor, "share", &target, &format!("share {id} ended by an admin")).await?;
+    let implied = end_implied(db, tenant, &s, actor).await?;
+    let also = if implied > 0 { format!(", with {implied} chat or edit share(s) beside it") } else { String::new() };
+    crate::people::log(db, tenant, actor, "share", &s.target, &format!("share {id} ended by an admin{also}")).await?;
     Ok(true)
+}
+
+/// A person removed from a tenant: every share to them and every share they made there ends, so inviting them again
+/// (which keeps their ID) brings none back (sc-10890). How many ended.
+pub async fn end_person(db: &crate::db::Db, tenant: &str, person: &str) -> sqlx::Result<u64> {
+    sqlx::query(
+        "UPDATE shares SET ended_at = ?, ended_by = 'member removed' WHERE tenant = ? AND (person = ? OR by = ?)
+         AND ended_at IS NULL",
+    )
+    .bind(now_ms())
+    .bind(tenant)
+    .bind(person)
+    .bind(person)
+    .execute(db)
+    .await
+    .map(|r| r.rows_affected())
 }
 
 /// A share for people and agents to read: who it's with by handle and name, who shared it, when, until when.
@@ -1977,6 +2038,75 @@ mod tests {
         // Ended: neither.
         end(&app, "default", Ender::Member(&nathan), &s.id).await.unwrap();
         assert!(!writes(PAGE).await && !reads(&app, "person:david", PAGE).await);
+    }
+
+    /// Nathan shares PAGE with David to change and to ask `review@laptop` (a session on Nathan's own laptop) about
+    /// (sc-10890).
+    async fn shared_to_edit_and_ask(app: &App, nathan: &str) -> Share {
+        crate::db::enrol(&app.db, "default", "laptop").await.unwrap();
+        let owner = people::Owner::Person(nathan.to_string());
+        people::node_owner(&app.db, "default", "laptop", Some(&owner), "admin", "default").await.unwrap();
+        let s = create_titled(app, "default", nathan, "david", PAGE, None, None, Some("review@laptop"), true, None);
+        let s = done(s.await.unwrap());
+        assert!(crate::authz::check(app, "default", "person:david", "write", PAGE).await.is_ok());
+        assert!(asks(app).await, "the chat share opens the page's agent");
+        s
+    }
+
+    async fn asks(app: &App) -> bool {
+        chat_opens(app, "default", "person:david", PAGE, "review@laptop").await.unwrap().is_some()
+    }
+
+    async fn live_verbs(app: &App) -> Vec<String> {
+        let mut v: Vec<String> = all_live(app).await.into_iter().map(|s| s.verb).collect();
+        v.sort();
+        v
+    }
+
+    /// An admin removing a read share from the command line (`fleetlayer-control shares remove`) ends the edit and
+    /// chat shares beside it, as ending it any other way does (sc-10890): before, David could still change the page.
+    #[tokio::test]
+    async fn removing_a_read_share_as_an_admin_ends_its_edit_and_chat_shares() {
+        let (app, nathan, _) = example().await;
+        let s = shared_to_edit_and_ask(&app, &nathan).await;
+        assert!(remove(&app.db, "default", &s.id, "admin").await.unwrap());
+        assert!(crate::authz::check(&app, "default", "person:david", "write", PAGE).await.is_err(), "no changing it");
+        assert!(!asks(&app).await && !reads(&app, "person:david", PAGE).await);
+        assert!(live_verbs(&app).await.is_empty(), "{:?}", live_verbs(&app).await);
+        assert!(!remove(&app.db, "default", &s.id, "admin").await.unwrap(), "already ended");
+    }
+
+    /// A chat or edit share left without its read share (as `shares remove` used to leave them, sc-10890) opens
+    /// nothing, and the migration that ends such rows leaves every other share alone.
+    #[tokio::test]
+    async fn an_edit_or_chat_share_without_its_read_share_opens_nothing() {
+        let (app, nathan, _) = example().await;
+        let s = shared_to_edit_and_ask(&app, &nathan).await;
+        done(create(&app, "default", &nathan, "david", "page:nathan/2026-12-02-other", None, None, None).await.unwrap());
+        sqlx::query("UPDATE shares SET ended_at = ? WHERE id = ?").bind(now_ms()).bind(&s.id).execute(&app.db).await.unwrap();
+        assert!(crate::authz::check(&app, "default", "person:david", "write", PAGE).await.is_err());
+        assert!(!asks(&app).await);
+        assert_eq!(live_verbs(&app).await, ["chat", "read", "write"], "the rows are still there");
+        sqlx::raw_sql(include_str!("../migrations/0122_end_orphan_shares.sql")).execute(&app.db).await.unwrap();
+        let live = all_live(&app).await;
+        assert_eq!(live.len(), 1, "{live:?}");
+        assert_eq!((live[0].verb.as_str(), live[0].target.as_str()), ("read", "page:nathan/2026-12-02-other"));
+    }
+
+    /// Removing a person ends every share to them and every share they made, so inviting them back (which keeps
+    /// their ID) brings none back (sc-10890).
+    #[tokio::test]
+    async fn a_removed_persons_shares_end_for_good() {
+        let (app, nathan, david_id) = example().await;
+        join(&app, "carol", "member").await;
+        shared_to_edit_and_ask(&app, &nathan).await;
+        let davids = "version: 2\ndefault: deny\nask: []\nowners:\n  \"page:nathan/*\": person:nathan\n  \"page:david/*\": person:david\n";
+        crate::authz::store(&app.db, "default", davids).await.unwrap();
+        done(create(&app, "default", &david_id, "carol", "page:david/notes", None, None, None).await.unwrap());
+        assert_eq!(live_verbs(&app).await, ["chat", "read", "read", "write"]);
+        people::member_remove(&app.db, "default", "david", "admin").await.unwrap();
+        assert!(live_verbs(&app).await.is_empty(), "{:?}", live_verbs(&app).await);
+        assert!(!reads(&app, "person:carol", "page:david/notes").await);
     }
 
     async fn example_tenant(app: &App) -> std::sync::Arc<crate::directory::Fleet> {
