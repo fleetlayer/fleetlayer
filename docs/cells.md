@@ -262,8 +262,8 @@ The manager can't make cells: creating a namespace and writing Secrets are right
 (`fleetlayer-cells provision`) does that on requests signed by an account service, so the account service never holds
 the cluster's credentials. It can make a cell's namespace, the cell's two role bindings (to exactly the manager and
 itself), its five Secrets and its Cell, and nothing else. It can't delete anything, can't read any Secret but those
-five in a cell's namespace, and once a cell is made can change only its storage credentials (when it renews them) and
-its setup code (when the account service asks for a new one). A policy of its own (`fleetlayer-cells-provisioner`) enforces that.
+five in a cell's namespace, and once a cell is made can change only its storage credentials (when it renews them),
+its setup code (when the account service asks for a new one) and whether it's suspended. A policy of its own (`fleetlayer-cells-provisioner`) enforces that.
 
 ```yaml
 provisioner:
@@ -320,8 +320,10 @@ for trying it out.
 | Request | Answer |
 | --- | --- |
 | `POST /v1/cells` with `{"name", "region", "plane"}` | 202 and the cell's state, plus `setup_code` in the answer that made the cell's Secrets: only its hash is kept, so keep it for the cell's owner. Asking again for the same name and plane gives the same answer without the code, and finishes a cell an earlier request started; another plane gives 409, another region 422. |
-| `GET /v1/cells/<name>` | 200 with `name`, `state` (`creating`, `ready`, `suspended` or `failed`), `phase`, `healthy`, `address` (the cell's Service, once ready), `hooks_address` (where the ingress sends the cell's webhooks, once ready), `dashboard_address` (its dashboard, once ready, when its release runs one), `hooks_url` and `dashboard_url` (the public addresses from `public` in the settings, with the same conditions; null when unset), `release`, `updated_at`, `plane_id` (once the owner's app set the plane up), `waiting_for` (`"owner"` while the plane's signer waits for it, else null) and `plane_root` (the owner made the root), or 404. The plane's fields come from the manager's health checks, so they trail by up to one interval. |
+| `GET /v1/cells/<name>` | 200 with `name`, `state` (`creating`, `ready`, `suspended` or `failed`), `phase`, `healthy`, `address` (the cell's Service, once ready), `hooks_address` (where the ingress sends the cell's webhooks, once ready), `dashboard_address` (its dashboard, once ready, when its release runs one), `hooks_url` and `dashboard_url` (the public addresses from `public` in the settings, with the same conditions; null when unset), `release`, `updated_at`, `plane_id` (once the owner's app set the plane up), `waiting_for` (`"owner"` while the plane's signer waits for it, else null), `plane_root` (the owner made the root), `suspended_reasons` (every reason it's suspended for; `operator` when the cluster's operator suspended it with `fleetlayer-cells suspend`), `suspended_at` (when the earliest of the account service's suspensions began, or null) and `purge_at` (when a deleted cell's data goes, or null), or 404. The plane's fields come from the manager's health checks, so they trail by up to one interval. |
 | `POST /v1/cells/<name>/setup-code` | 200 `{"setup_code"}`: a new setup code, replacing the one before (lost, or the first answer never arrived). The cell's control plane reads the new hash from its mounted Secret, which Kubernetes updates within about a minute: until then the old code still works and the new one doesn't. 409 once the plane is set up (its keys, or its root): its root takes only the code that made its keys. |
+| `POST /v1/cells/<name>/suspend` with `{"reason"}` | 200 with the cell's state. No pod runs (the control plane, its signer and its dashboard stop), and the volume, the replica and the signer's keys stay. `reason` is a short word in lowercase letters and dashes (`unpaid`, `owner`, `support`): each reason is a suspension of its own. `state` turns `suspended` once the manager has acted, within one health interval. Asking again changes nothing and answers the same. |
+| `POST /v1/cells/<name>/resume` with `{"reason"}` | 200 with the cell's state. It lifts that reason's suspension only: the cell starts again, on the same volume and generation, when no reason is left (`ready` once healthy). Lifting a reason the cell doesn't have changes nothing. |
 | `DELETE /v1/cells/<name>` | 403 for now. Deleting a cell will need its owner's device-signed statement. |
 
 ## Testing it

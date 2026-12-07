@@ -575,6 +575,82 @@ async fn new_code(server: &Server, keyid: &str, name: &str) -> Response {
     answer(StatusCode::OK, json!({ "setup_code": code }))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SuspendRequest {
+    /// Why: `unpaid`, `owner`, `support`. Each reason is a suspension of its own, and resume lifts only the one named.
+    reason: String,
+}
+
+/// The reason the cluster's operator's own switch (`spec.suspended`) shows as. The account service can't use it.
+const OPERATOR_REASON: &str = "operator";
+
+fn reason_ok(r: &str) -> bool {
+    (1..=32).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') && r != OPERATOR_REASON
+}
+
+/// Suspends a cell for a reason (no pod runs; its volume, replica and the signer's keys stay), or lifts that reason's
+/// suspension. The cell runs again only when no reason is left. Asking for what's already so changes nothing and
+/// answers the same, so the account service can retry.
+async fn suspend(server: &Server, keyid: &str, name: &str, on: bool, body: &[u8]) -> Response {
+    let req: SuspendRequest = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(e) => return answer(StatusCode::UNPROCESSABLE_ENTITY, json!({ "error": format!("the body: {e}") })),
+    };
+    if !reason_ok(&req.reason) {
+        return answer(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({ "error": "reason is a short word in lowercase letters and dashes" }),
+        );
+    }
+    if config::check_cell_name(name).is_err() {
+        return answer(StatusCode::NOT_FOUND, json!({ "error": "no such cell" }));
+    }
+    let cells: Api<Cell> = Api::all(server.client.clone());
+    let cell = match cells.get_opt(name).await {
+        Ok(Some(c)) => c,
+        Ok(None) => return answer(StatusCode::NOT_FOUND, json!({ "error": "no such cell" })),
+        Err(e) => {
+            tracing::error!("reading cell {name}: {e}");
+            return answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the cluster didn't answer" }));
+        }
+    };
+    let event = if on { "suspend" } else { "resume" };
+    let cell = if cell.spec.suspensions.contains_key(&req.reason) == on {
+        cell
+    } else {
+        let at = jiff::Timestamp::now().to_string();
+        // Logged before it acts, like every change.
+        if let Err(e) =
+            server.log.append(json!({ "event": event, "cell": name, "key": keyid, "reason": req.reason, "at": at }))
+        {
+            tracing::error!("writing the log: {e:#}");
+            return answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the provisioner can't write its log" }));
+        }
+        // A merge patch sets the reason's entry, or removes it with null, leaving the other reasons as they are.
+        let patch = json!({ "spec": { "suspensions": { req.reason.as_str(): if on { json!(at) } else { Value::Null } } } });
+        match cells.patch(name, &PatchParams::default(), &Patch::Merge(&patch)).await {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::error!("{event} {name}: {e}");
+                let _ = server.log.append(json!({ "event": "failed", "cell": name, "request": event, "error": e.to_string() }));
+                return answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the cluster didn't answer" }));
+            }
+        }
+    };
+    answer(StatusCode::OK, state(&cell, &server.config, &server.settings.public))
+}
+
+/// Why a cell is stopped, and since when: the account service's reasons, plus the operator's switch.
+fn suspended_reasons(spec: &crate::crd::CellSpec) -> (Vec<String>, Option<String>) {
+    let mut reasons: Vec<String> = spec.suspensions.keys().cloned().collect();
+    if spec.suspended {
+        reasons.push(OPERATOR_REASON.to_string());
+    }
+    let since = spec.suspensions.values().filter_map(|t| t.parse::<jiff::Timestamp>().ok()).min();
+    (reasons, since.map(|t| t.to_string()))
+}
+
 fn replica_secret(
     config: &Config,
     key: &Key,
@@ -692,6 +768,7 @@ pub fn state(cell: &Cell, config: &Config, public: &PublicUrls) -> Value {
     let dashboard = state == "ready" && config.release(&s.release).is_some_and(|r| r.dashboard.is_some());
     let dashboard_address = dashboard.then(|| format!("{}.{ns}.svc:{}", render::DASHBOARD, render::DASHBOARD_PORT));
     let fill = |pattern: &Option<String>| pattern.as_ref().map(|p| p.replace("{cell}", &cell.name_any()));
+    let (reasons, suspended_at) = suspended_reasons(&cell.spec);
     let updated = s.last_check.clone().or_else(|| cell.metadata.creation_timestamp.as_ref().map(|t| t.0.to_string()));
     json!({
         "name": cell.name_any(),
@@ -708,6 +785,9 @@ pub fn state(cell: &Cell, config: &Config, public: &PublicUrls) -> Value {
         "plane_id": s.plane_id,
         "waiting_for": s.plane_waiting.then_some("owner"),
         "plane_root": s.plane_root,
+        "suspended_reasons": reasons,
+        "suspended_at": suspended_at,
+        "purge_at": Value::Null,
     })
 }
 
@@ -781,6 +861,8 @@ pub async fn handle(server: Arc<Server>, method: Method, uri: Uri, headers: Head
             }
         }
         (Method::POST, ["v1", "cells", name, "setup-code"]) => new_code(&server, &keyid, name).await,
+        (Method::POST, ["v1", "cells", name, "suspend"]) => suspend(&server, &keyid, name, true, &body).await,
+        (Method::POST, ["v1", "cells", name, "resume"]) => suspend(&server, &keyid, name, false, &body).await,
         (Method::DELETE, ["v1", "cells", name]) => {
             let _ = server.log.append(json!({ "event": "refused", "request": "delete", "cell": name, "key": keyid }));
             answer(
@@ -977,6 +1059,16 @@ pub fn new_key() -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_suspend_reason_is_a_short_lowercase_word() {
+        for ok in ["unpaid", "owner", "support", "owner-asked"] {
+            assert!(reason_ok(ok), "{ok}");
+        }
+        for bad in ["", "Unpaid", "unpaid\nforged", "a b", "operator", &"x".repeat(33)] {
+            assert!(!reason_ok(bad), "{bad:?}");
+        }
+    }
+
     use super::*;
 
     fn keys() -> (SigningKey, Vec<RequestKey>) {
@@ -1143,6 +1235,22 @@ mod tests {
         assert_eq!(out, b"the key");
         assert!(recipient("not-a-key").is_err());
         let _ = age::x25519::Recipient::from_str(&id.to_public().to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_cells_suspensions_show_each_reason_and_the_earliest_time() {
+        let config = crate::config::tests::sample();
+        let mut cell = Cell::new("acme", CellSpec::default());
+        let st = state(&cell, &config, &PublicUrls::default());
+        assert_eq!(st["suspended_reasons"], json!([]));
+        assert_eq!(st["suspended_at"], Value::Null);
+        assert_eq!(st["purge_at"], Value::Null);
+        cell.spec.suspensions.insert("unpaid".into(), "2026-12-07T10:00:00Z".into());
+        cell.spec.suspensions.insert("support".into(), "2026-12-05T10:00:00Z".into());
+        cell.spec.suspended = true;
+        let st = state(&cell, &config, &PublicUrls::default());
+        assert_eq!(st["suspended_reasons"], json!(["support", "unpaid", "operator"]));
+        assert_eq!(st["suspended_at"], "2026-12-05T10:00:00Z");
     }
 
     #[test]
