@@ -1,0 +1,50 @@
+name: Prune caches
+
+# rust-cache saves one entry per Cargo.lock hash (its key's last part), and on main the superseded ones stayed until
+# GitHub's 10 GB limit evicted them by age, taking the Gradle cache with them: 3.3 GB of the repo's 10.1 GB were
+# such copies on 7 Dec 2026. Once a day this keeps only the newest of main's rust-cache entries for each key minus
+# that hash. The hash before it (toolchain and env) stays in the group, so jobs that share an id are kept apart;
+# a group left behind by a toolchain bump goes when GitHub drops caches unused for 7 days. It touches nothing on
+# other refs and nothing outside rust-cache's v0-rust- prefix. It's its own workflow, so a failed prune fails no build,
+# and it checks out nothing: actions: write here only lists and deletes caches.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: prune-caches
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Delete main's superseded rust-cache entries
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GH_REPO/actions/caches?ref=refs/heads/main&per_page=100" --jq '.actions_caches[]' |
+            jq -rs '
+              map(select(.ref == "refs/heads/main" and (.key | test("^v0-rust-.+-[0-9a-f]{8}$"))))
+              | group_by(.key | sub("-[0-9a-f]{8}$"; ""))
+              | map(sort_by(.created_at) | .[:-1][])
+              | .[] | "\(.id) \(.size_in_bytes) \(.key)"' > stale.txt
+          # One that's gone already (evicted meanwhile) is skipped, and the rest still go.
+          deleted=0 freed=0
+          while read -r id size key; do
+            if gh api -X DELETE "repos/$GH_REPO/actions/caches/$id" --silent; then
+              echo "deleted $key ($((size / 1048576)) MB)"
+              deleted=$((deleted + 1)) freed=$((freed + size))
+            else
+              echo "::warning::couldn't delete $key"
+            fi
+          done < stale.txt
+          echo "Deleted $deleted of $(wc -l < stale.txt) entries, $((freed / 1048576)) MB." | tee -a "$GITHUB_STEP_SUMMARY"
