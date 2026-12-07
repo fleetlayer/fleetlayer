@@ -4086,3 +4086,26 @@ docs. Rough edges still open are stories on the Fleetlayer board.
   needs the flag: the setting counts, never the address. Refusals show in `fleetlayer status` for a day.
 - **Where it lives now:** docs/access-control.md (What an untrusted control plane can't make a node do). The guide:
   joining a hosted plane, and what changes on your machines when you do.
+
+## An admission policy that allows "only this field" must also pin owner references
+
+- **What it is:** a ValidatingAdmissionPolicy that lets a narrow service account change one field of a custom resource
+  (a Cell's `spec.suspensions`), by comparing every other field with `oldObject`, still let it add an owner reference
+  to any object with a made-up uid. Kubernetes's garbage collector then deletes the resource, which is exactly the
+  delete the account was never given. Finalizers and labels need pinning for similar reasons.
+- **How it was solved:** the update rule compares `metadata.ownerReferences`, `finalizers`, `labels` and
+  `annotations` as well as the spec, and a create may carry no owner references or finalizers
+  (`crates/fleetlayer-cells/src/policy.rs`, `same_but_suspended`; denied cases in `scripts/cells-policy-test`). Found
+  in review (sc-10814).
+- **Where it lives now:** `docs/cells.md` ("What the manager can't do", the provisioner). The guide: giving a
+  controller narrow rights over a custom resource.
+
+## `docker rm -v` can leave k3s-in-Docker's anonymous volumes behind
+
+- **What it is:** test scripts that run k3s in Docker (and an S3 server) remove their containers with `docker rm -f`,
+  but k3s's image declares several volumes, and each run left about nine anonymous volumes on a shared build box. Even
+  `-v` didn't always take them.
+- **How it was solved:** the cleanup notes each container's volume mounts (`docker inspect -f '{{range .Mounts}}…'`)
+  before removing it with `rm -f -v`, then removes those volumes by name (`scripts/cells-e2e`,
+  `scripts/cells-policy-test`). Check with `docker volume ls -f dangling=true` after a run.
+- **Where it lives now:** those scripts. The guide: running throwaway Kubernetes clusters on a shared build machine.

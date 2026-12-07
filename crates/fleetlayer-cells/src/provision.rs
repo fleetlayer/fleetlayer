@@ -659,6 +659,10 @@ async fn suspend(server: &Server, keyid: &str, name: &str, on: bool, body: &[u8]
         let max = server.settings.max_suspensions_per_hour;
         if on && !server.burst.lock().expect("burst lock").take(max, std::time::Instant::now()) {
             tracing::error!("refused suspending {name}: more than {max} suspensions in an hour");
+            // At once, not at the next renewal pass, which could come after the hour has passed.
+            if let Some((url, token)) = &server.heartbeat {
+                crate::reconcile::push_with(&server.http, token.as_deref(), url, false, &burst_problem(max)).await;
+            }
             let _ = server.log.append(json!({
                 "event": "refused", "request": "suspend", "cell": name, "key": keyid, "reason": req.reason,
                 "why": "burst"
@@ -857,6 +861,17 @@ pub struct Server {
     /// When the last renewal pass finished without a failure.
     pub renewed: Mutex<Option<std::time::Instant>>,
     pub burst: Mutex<Burst>,
+    /// `heartbeat.provisioner_url` and its token, and a client to push it with.
+    pub heartbeat: Option<(String, Option<String>)>,
+    pub http: reqwest::Client,
+}
+
+/// The message its heartbeat fails with while suspensions past the limit were refused in the last hour.
+fn burst_problem(max: usize) -> String {
+    format!(
+        "suspensions past {max} in an hour were refused: check the provisioner's log for ones the account service \
+         didn't ask for"
+    )
 }
 
 #[derive(Deserialize)]
@@ -1009,6 +1024,21 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
     let log = Log::open(Path::new(&settings.log))?;
     let listen = settings.listen.clone();
     let interval = Duration::from_secs(settings.renew_interval_secs.max(60));
+    let heartbeat = match config.heartbeat.as_ref() {
+        Some(h) => match &h.provisioner_url {
+            Some(url) => {
+                let token = match &h.token_file {
+                    Some(f) => {
+                        Some(std::fs::read_to_string(f).with_context(|| format!("reading {f}"))?.trim().to_string())
+                    }
+                    None => None,
+                };
+                Some((url.clone(), token))
+            }
+            None => None,
+        },
+        None => None,
+    };
     let server = Arc::new(Server {
         client,
         config,
@@ -1018,15 +1048,9 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
         seen: Seen::new(jiff::Timestamp::now().as_second()),
         renewed: Mutex::new(None),
         burst: Mutex::new(Burst::default()),
+        heartbeat,
+        http: reqwest::Client::builder().build()?,
     });
-    let heartbeat = server.config.heartbeat.as_ref().and_then(|h| h.provisioner_url.clone());
-    let heartbeat_token = match server.config.heartbeat.as_ref().and_then(|h| h.token_file.as_ref()) {
-        Some(f) if heartbeat.is_some() => {
-            Some(std::fs::read_to_string(f).with_context(|| format!("reading {f}"))?.trim().to_string())
-        }
-        _ => None,
-    };
-    let http = reqwest::Client::builder().build()?;
     let started = std::time::Instant::now();
     let s = server.clone();
     let health = move || {
@@ -1071,18 +1095,14 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
                     Some(format!("{e:#}"))
                 }
             };
-            if let Some(url) = &heartbeat {
+            if let Some((url, token)) = &s.heartbeat {
                 let tripped = s.burst.lock().expect("burst lock").tripped(std::time::Instant::now());
                 let problem = match (&renewal_error, tripped) {
                     (Some(e), _) => e.clone(),
-                    (None, true) => format!(
-                        "suspensions past {} in an hour were refused: check the provisioner's log for ones the \
-                         account service didn't ask for",
-                        s.settings.max_suspensions_per_hour
-                    ),
+                    (None, true) => burst_problem(s.settings.max_suspensions_per_hour),
                     (None, false) => String::new(),
                 };
-                crate::reconcile::push_with(&http, heartbeat_token.as_deref(), url, problem.is_empty(), &problem).await;
+                crate::reconcile::push_with(&s.http, token.as_deref(), url, problem.is_empty(), &problem).await;
             }
             tokio::time::sleep(interval).await;
         }
