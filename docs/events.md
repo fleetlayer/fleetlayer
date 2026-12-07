@@ -159,7 +159,7 @@ events, recognised by its headers and shape:
 
 | Reader | Recognised by | Each event |
 |---|---|---|
-| `github` | `X-GitHub-Event` | `github.<event>`, subject `<owner/repo>@<branch>`; a pull request's or issue's events reach `<owner/repo>#<number>` too, and reviews, comments, merges and releases read as one line each ([CI results](guides/ci-results.md)); a pull request the merge queue drops (for anything but its merge), or whose auto-merge is switched off while it's open, is `github.pull_request.blocked`, with GitHub's `reason`, heard by every subscription to its branch or number whatever its `--failures`, `--actions` or `--skip-bots` (a `--kind github.pull_request` filter takes it too) |
+| `github` | `X-GitHub-Event` | `github.<event>`, subject `<owner/repo>@<branch>`; a pull request's or issue's events reach `<owner/repo>#<number>` too, and reviews, comments, merges and releases read as one line each ([CI results](guides/ci-results.md)); a pull request the merge queue drops (for anything but its merge), or whose auto-merge is switched off while it's open, is `github.pull_request.blocked`, with GitHub's `reason`, heard by every subscription to its branch or number whatever its `--failures`, `--actions` or `--skip-bots` (a `--kind github.pull_request` filter takes it too). GitHub sends nothing when a waiting pull request falls into a conflict with the default branch, or sits green with auto-merge on outside the queue: for those, a node whose sessions follow a branch or pull request asks GitHub once per push to the default branch, with the machine's `gh` sign-in, and tells them the same kind (reason `CONFLICTING`, or `NOT_QUEUED` after five minutes); see [Pull requests that can't merge](#pull-requests-that-cant-merge) |
 | `alertmanager` | its body (`version`, `groupKey`, `alerts[]`), or `?kind=alertmanager` | one per alert, `alertmanager.alert`, subject the alert's name |
 | `sentry` | `Sentry-Hook-Resource`, or the legacy webhook's body | `sentry.alert` (an issue alert), `sentry.issue` (an issue created, resolved, assigned…), `sentry.<resource>` for the rest; subject the project's slug |
 | `circleci` | `circleci-event-type`, or its body | `circleci.workflow-completed`, `circleci.job-completed`; subject `<owner/repo>@<branch>`, and the commit's subscribers (`--commit`) hear a failed workflow at once and the rest in one summary (after a setup workflow, once the workflows it continued into report: see the [CI results guide](guides/ci-results.md#circleci)); every workflow's result but only failed jobs by default |
@@ -338,6 +338,25 @@ can't see otherwise), and for `working` the turn:
 
 Programs that show the fleet live (a deck's overseer, a dashboard) read them from the feed below with
 `channel=session.status`, instead of reading `/v1/fleet` over and over.
+
+## Pull requests that can't merge
+
+A pull request waiting to merge can stop with no event at all: GitHub sends no webhook when one with auto-merge on, or
+in the merge queue, falls into a conflict with the default branch, and one whose checks are green with auto-merge on
+can sit outside the queue. The control plane holds no credentials, so each node asks for its own sessions:
+
+- While a session on the node holds a `--branch` or `--pr` subscription on a GitHub repository, the node holds one
+  subscription of its own to that repository's pushes (`plugin:pr-check@<node>`, `--kind github.push`), one per
+  channel and repository however many sessions follow it. `fleetlayer subscriptions` lists it as the node's own. It
+  ends with the last of those sessions' subscriptions.
+- On each push to the default branch, the node makes one GraphQL query with the machine's `gh` sign-in for the
+  repository's open pull requests, at most one every 30 seconds per repository, and one more five minutes later when
+  the first left something undecided (GitHub works out `mergeable` after the push). Nothing polls.
+- Each session following a pull request that can't merge hears `github.pull_request.blocked`, delivered by its node
+  as outside data: reason `CONFLICTING` (auto-merge on or queued, and conflicting) or `NOT_QUEUED` (green, auto-merge
+  on, outside the queue for five minutes), once per pull request, head commit and reason.
+- Without `gh` signed in, the check is off on that machine, and the node's health says so; a failing query (a rate
+  limit, a sign-in that expired) shows there for a day.
 
 ## Node tokens: `access`
 

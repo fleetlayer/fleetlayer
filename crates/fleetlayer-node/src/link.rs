@@ -957,6 +957,11 @@ impl Handler for FromControl {
             }
             l::method::EVENT_DELIVER => {
                 let r: l::EventDeliverRequest = params(p)?;
+                // The node's own subscription, for its pull request check: no plugin of that name runs.
+                if r.plugin == crate::pr_check::PLUGIN {
+                    crate::pr_check::on_event(self.node.clone(), &r.delivery).await;
+                    return Ok(serde_json::json!({}));
+                }
                 crate::plugins::deliver_event(&self.node, &r.plugin, &r.delivery).await?;
                 Ok(serde_json::json!({}))
             }

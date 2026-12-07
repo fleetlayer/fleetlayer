@@ -15,6 +15,7 @@ mod browser_view_live;
 mod capabilities;
 mod child_last;
 mod ci_check;
+mod pr_check;
 mod commands;
 mod config;
 mod deliver;
@@ -552,6 +553,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     match node.control.clone() {
         Some(control) => {
             tokio::spawn(link::run(node.clone(), control));
+            tokio::spawn(pr_check::run(node.clone()));
             tokio::spawn(heartbeat::report_status(node.clone()));
             tokio::spawn(audit::run(node.clone()));
             tokio::spawn(audit::flusher(node.clone()));

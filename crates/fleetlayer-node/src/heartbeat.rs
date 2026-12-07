@@ -69,6 +69,8 @@ pub async fn health(node: &Node, has_control: bool) -> Option<String> {
     problems.extend(node.audit.problems());
     // What it refused from a control plane it doesn't trust, in the past day (`hosted.rs`).
     problems.extend(crate::hosted::problems());
+    // The pull request check off (gh not signed in) or failing (rate limit, sign-in) (`pr_check.rs`).
+    problems.extend(crate::pr_check::problems());
     if has_control && node.link.peer().await.is_none() {
         problems.push("not linked to the control plane".into());
     }

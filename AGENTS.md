@@ -240,10 +240,12 @@ lands like this:
    squash, a branch that keeps going conflicts with its own merged commit. The commit on main is the one the queue
    tested (`gh pr view <n> --json mergeCommit`).
 
-A pull request that conflicts with main can't join the queue: rebase onto `origin/main` and push again. Two traps:
+A pull request that conflicts with main can't join the queue: rebase onto `origin/main` and push again (a
+`--branch` subscription hears `github.pull_request.blocked`, reason `CONFLICTING`, when main moves under it). Two traps:
 a pull request in the queue that conflicts with one merged ahead of it is dropped with no queue run and its auto-merge
 switched off, so it never comes back by itself: you hear `github.pull_request.blocked` (reason `MERGE_CONFLICT`, say);
-rebase, push and `gh pr merge --auto` again. And one whose checks are green with auto-merge on can still sit outside the queue: queue it by
+rebase, push and `gh pr merge --auto` again. And one whose checks are green with auto-merge on can still sit outside the queue: you hear
+`github.pull_request.blocked` (reason `NOT_QUEUED`) after five minutes; queue it by
 hand (`gh api graphql` with the `enqueuePullRequest` mutation), whose error says why when it can't (a pull request
 opened before the queue's `required` check existed needs a rebase so CI runs it). Tell another
 session before you change files it's working in; the queue catches what doesn't build together, never two sessions
