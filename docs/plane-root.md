@@ -62,6 +62,19 @@ requires. If you give up between the two steps, delete that file yourself: it ho
 may have set it up first" means just that: don't use that plane. If this plane was set up
 from another device, make the root there: the kit is only on the device that set the plane up.
 
+**Your account confirms the plane before the root is made.** The plane's page can't show the ID of a plane set up a
+moment ago, and the card's check proves only that whatever answers at the address agrees with itself: an impostor there
+takes any code and makes its own ID. So after the set-up, `init` asks the account service that gave the setup code
+which plane the code belongs to, by the code's SHA-256 (the code stays on your device), and waits up to 3 minutes for
+the plane's cell to report its ID there. Another ID stops it before anything is made or pinned: don't use that address.
+No answer in time stops it too; run it again (the set-up is kept), or pass `--plane` with the ID the page shows by
+then. The account service is Fleetlayer's hosted one (`https://api.fleetlayer.ai`) unless `--account-url` or
+`FLEETLAYER_ACCOUNT_URL` names another. For a plane you set up this way, nothing in `init` needs a terminal: with
+`FLEETLAYER_SETUP_CODE` and `FLEETLAYER_DEVICE_PASSPHRASE` set, it runs in a script. **A self-hosted plane that waits
+for its owner** has no account service behind its setup code: `--self-hosted` skips the check, for a plane you run at an
+address you typed yourself. A plane that was set up already still asks you to check its ID against its page, or takes
+`--plane`.
+
 **Note the root's ID** that `init` prints (`fr_…`). Your other devices and nodes should pin that ID, not whatever the
 plane serves them the first time: `fleetlayer plane root show --url … --root fr_…` on each.
 

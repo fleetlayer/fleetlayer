@@ -35,14 +35,23 @@ pub enum RootCommand {
     /// Make the plane's root on this device: this device becomes its first admin, and a recovery kit is written to
     /// `--kit-out`. Asks for the setup code from the plane's operator (or reads `FLEETLAYER_SETUP_CODE`), and for a
     /// passphrase to seal this device's key with. A plane that waits for its owner (a hosted cell) is set up first,
-    /// around the same kit, as the phone app does.
+    /// around the same kit, as the phone app does; then your account confirms the plane this setup code belongs to
+    /// before the root is made (it waits up to 3 minutes for the plane's cell to report its ID).
     Init {
         /// The control plane's address (https://…).
         #[arg(long)]
         url: String,
-        /// The plane's ID (`fp_…`) as its operator gave it. Without it you're asked to check the ID shown.
+        /// The plane's ID (`fp_…`) as its page or operator gives it. Without it: for a plane this device sets up, your
+        /// account confirms the ID; for one set up already, you're asked to check the ID shown.
         #[arg(long)]
         plane: Option<String>,
+        /// The account service that gave the setup code, when it isn't Fleetlayer's hosted one (a staging one).
+        #[arg(long, env = "FLEETLAYER_ACCOUNT_URL", default_value = crate::plane_account::HOSTED_ACCOUNT_URL)]
+        account_url: String,
+        /// A self-hosted plane that waits for its owner, with no account service behind its setup code: set it up
+        /// without checking its ID anywhere else. Use it only for a plane you run, at an address you typed yourself.
+        #[arg(long)]
+        self_hosted: bool,
         /// Where to write the recovery kit. Must not exist yet. Print it or move it into your own password manager,
         /// then delete the file.
         #[arg(long)]
@@ -444,6 +453,8 @@ struct Inputs {
     setup_code: Option<String>,
     /// The plane ID typed to confirm a re-pin.
     repin: Option<String>,
+    /// How long to wait for the account service to confirm a plane just set up (`plane_account::WAIT` when unset).
+    account_wait: Option<std::time::Duration>,
 }
 
 /// A control plane's address: https, or http only on this machine; a host, a port and a path, nothing else.
@@ -636,6 +647,7 @@ pub async fn run(command: RootCommand, json_out: bool) -> anyhow::Result<()> {
         passphrase: std::env::var("FLEETLAYER_DEVICE_PASSPHRASE").ok(),
         setup_code: std::env::var("FLEETLAYER_SETUP_CODE").ok(),
         repin: None,
+        account_wait: None,
     };
     run_in(&config_dir(), command, json_out, inputs).await
 }
@@ -662,7 +674,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 println!("{}\nWorks once, until {until}.", v["code"].as_str().unwrap_or(""));
             }
         }
-        RootCommand::Init { url, plane, kit_out, repin } => {
+        RootCommand::Init { url, plane, kit_out, repin, account_url, self_hosted } => {
             let base = base_url(&url)?;
             // A plane that waits for its owner (a hosted cell) is set up first, around this run's kit
             // (`plane_init.rs`), with the same setup code the root takes next.
@@ -693,9 +705,37 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 );
             }
             let repinned = check_address(&pins, &base, &id, repin, inputs.repin.as_deref())?;
+            // Set up by this device: now, or by an earlier run that stopped before the root (its seed is kept)
+            let kept = match &card {
+                Some(c) => crate::plane_init::kept_kit_for(&dir, &base, c)?,
+                None => None,
+            };
+            let set_up_here = set_up_kit.is_some() || kept.is_some();
             match plane {
                 Some(p) if p != id => bail!("{base} is plane {id}, not {p}: don't make a root there"),
                 Some(_) => {}
+                // sc-10896: the page can't show the ID of a plane set up just now, so the account checks it instead
+                None if set_up_here && self_hosted => {
+                    if !json_out {
+                        println!("{base} is plane {id} (self-hosted: not checked with an account service).");
+                    }
+                }
+                None if set_up_here => {
+                    let code = match (&early_code, &inputs.setup_code) {
+                        (Some(c), _) => c.clone(),
+                        (None, Some(c)) => Secret::new(c.clone()),
+                        (None, None) => {
+                            Secret::new(ask("The setup code from your plane's account page (frs_…): ", true)?)
+                        }
+                    };
+                    let account = base_url(&account_url)?;
+                    if !json_out {
+                        println!("{base} is plane {id}. Checking with your account ({account}) that it's yours…");
+                    }
+                    let wait = inputs.account_wait.unwrap_or(crate::plane_account::WAIT);
+                    crate::plane_account::confirm(&client, &account, code.as_str(), &id, wait).await?;
+                    early_code = Some(code);
+                }
                 None => {
                     let answer =
                         ask(&format!("{base} is plane {id}. Is that the ID your plane's page shows? [y/N] "), false)?;
@@ -719,10 +759,6 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             let keys = DeviceKeys::generate()?;
             // The kit the plane was set up with, by this run or an earlier one that stopped before the root (its seed is
             // kept), so one kit recovers both; else a new one.
-            let kept = match &card {
-                Some(c) => crate::plane_init::kept_kit_for(&dir, &base, c)?,
-                None => None,
-            };
             let recovery = match set_up_kit.or(kept) {
                 Some(k) => k,
                 None => Key::generate().map_err(|e| anyhow!(e))?,
@@ -1121,6 +1157,10 @@ mod tests {
         chain: Vec<fleetlayer_plane::chain::Link>,
         /// Nodes' cards under chain invites, by the invite's ID; the node proves with the seed-5 key.
         cards: std::collections::BTreeMap<String, Value>,
+        /// The account service's answer about a setup code (`plane_account.rs`): its status and body.
+        account: (u16, Value),
+        /// The setup code hashes the account service was asked about.
+        account_asked: Vec<String>,
     }
 
     async fn serve(fake: std::sync::Arc<std::sync::Mutex<Fake>>) -> String {
@@ -1186,6 +1226,10 @@ mod tests {
                 (503, json!({"state": "waiting", "message": "no keys yet"}).to_string())
             }
             ["GET", "/.well-known/fleetlayer-plane"] => (200, json!({"card": f.card}).to_string()),
+            ["GET", path] if path.starts_with("/api/v1/planes/by-setup-code/") => {
+                f.account_asked.push(path.rsplit('/').next().unwrap_or_default().to_string());
+                (f.account.0, f.account.1.to_string())
+            }
             ["POST", "/v1/plane/init"] => {
                 let ask: Value = serde_json::from_slice(body).unwrap();
                 if ask["setup_code"].as_str() != f.code.as_deref() {
@@ -1342,6 +1386,8 @@ mod tests {
             lose_init_answer: false,
             chain: vec![],
             cards: Default::default(),
+            account: (404, json!({})),
+            account_asked: vec![],
         };
         (id, std::sync::Arc::new(std::sync::Mutex::new(fake)))
     }
@@ -1376,6 +1422,9 @@ mod tests {
 
     const PASS: &str = "a passphrase long enough";
 
+    /// An account service nobody answers at, for runs that never ask one (`--plane` given).
+    const NO_ACCOUNT: &str = "http://127.0.0.1:9";
+
     /// sc-10763: a plane that waits for its owner is set up from the CLI as the phone does, around the kit the root is
     /// then made with; a lost answer is asked again with the same key; and a plane someone else set up refuses a root
     /// from another kit.
@@ -1386,8 +1435,20 @@ mod tests {
         let url = serve(fake.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let (cfg, kit) = (dir.path().join("cfg"), dir.path().join("kit.txt"));
-        let inputs = |code: &str| Inputs { passphrase: Some(PASS.into()), setup_code: Some(code.into()), repin: None };
-        let init = || RootCommand::Init { url: url.clone(), plane: None, kit_out: kit.clone(), repin: false };
+        let inputs = |code: &str| Inputs {
+            passphrase: Some(PASS.into()),
+            setup_code: Some(code.into()),
+            repin: None,
+            account_wait: None,
+        };
+        let init = || RootCommand::Init {
+            url: url.clone(),
+            plane: None,
+            kit_out: kit.clone(),
+            repin: false,
+            account_url: NO_ACCOUNT.into(),
+            self_hosted: false,
+        };
 
         let wrong = run_in(&cfg, init(), false, inputs("frs_bad")).await.unwrap_err().to_string();
         assert!(wrong.contains("wrong, used or expired"), "{wrong}");
@@ -1400,7 +1461,14 @@ mod tests {
         let seed = crate::plane_init::kept_seed(&cfg, &base).unwrap().expect("the seed is kept until the root");
         let id = fake.lock().unwrap().card["payload"]["id"].as_str().unwrap().to_string();
         // The plane ID it asks to confirm is the set-up plane's: `plane: Some(id)` stands in for the person's "yes".
-        let init = || RootCommand::Init { url: url.clone(), plane: Some(id.clone()), kit_out: kit.clone(), repin: false };
+        let init = || RootCommand::Init {
+            url: url.clone(),
+            plane: Some(id.clone()),
+            kit_out: kit.clone(),
+            repin: false,
+            account_url: NO_ACCOUNT.into(),
+            self_hosted: false,
+        };
         run_in(&cfg, init(), false, inputs("frs_good")).await.unwrap();
         assert_eq!(read_pins(&cfg).unwrap()[&id].version, 1);
         assert!(crate::plane_init::kept_seed(&cfg, &base).unwrap().is_none(), "the kit file holds it now");
@@ -1425,9 +1493,89 @@ mod tests {
         let url2 = serve(other.clone()).await;
         let other_id = other.lock().unwrap().card["payload"]["id"].as_str().unwrap().to_string();
         let (cfg2, kit2) = (dir.path().join("cfg2"), dir.path().join("kit2.txt"));
-        let init2 = RootCommand::Init { url: url2.clone(), plane: Some(other_id), kit_out: kit2.clone(), repin: false };
+        let init2 = RootCommand::Init {
+            url: url2.clone(),
+            plane: Some(other_id),
+            kit_out: kit2.clone(),
+            repin: false,
+            account_url: NO_ACCOUNT.into(),
+            self_hosted: false,
+        };
         assert!(run_in(&cfg2, init2, false, inputs("frs_good")).await.is_err());
         assert!(other.lock().unwrap().versions.is_empty() && !kit2.exists());
+    }
+
+    /// sc-10896: a plane this device sets up is confirmed by the account that gave the setup code, by the code's hash,
+    /// before anything is made or pinned: another plane's ID, a code it never gave and no answer in time each stop the
+    /// run, and a rerun (the plane set up, its seed kept) is checked the same way; `--self-hosted` checks nothing.
+    #[tokio::test]
+    async fn the_account_confirms_a_plane_just_set_up_before_its_root() {
+        let (_, fake) = fake_plane();
+        fake.lock().unwrap().waiting = Some(Key::from_seed(&[1; 32]));
+        let url = serve(fake.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (cfg, kit) = (dir.path().join("cfg"), dir.path().join("kit.txt"));
+        let inputs = || Inputs {
+            passphrase: Some(PASS.into()),
+            setup_code: Some("frs_good".into()),
+            repin: None,
+            account_wait: Some(std::time::Duration::ZERO),
+        };
+        // The fake plane answers as the account service too
+        let init = || RootCommand::Init {
+            url: url.clone(),
+            plane: None,
+            kit_out: kit.clone(),
+            repin: false,
+            account_url: url.clone(),
+            self_hosted: false,
+        };
+        let nothing_made = |cfg: &Path| {
+            assert!(fake.lock().unwrap().versions.is_empty() && !kit.exists());
+            assert!(read_pins(cfg).unwrap().is_empty());
+        };
+
+        // Another plane's ID: stopped loudly, after the set-up (kept) and before the root
+        fake.lock().unwrap().account = (200, json!({"plane_id": "fp_bbbbbbbbbbbbbbbbbbbbbbbbbb"}));
+        let err = run_in(&cfg, init(), false, inputs()).await.unwrap_err().to_string();
+        assert!(err.contains("STOPPED") && err.contains("fp_bbbbbbbbbbbbbbbbbbbbbbbbbb"), "{err}");
+        nothing_made(&cfg);
+        let base = base_url(&url).unwrap();
+        assert!(crate::plane_init::kept_seed(&cfg, &base).unwrap().is_some(), "the set-up is kept for a rerun");
+        use sha2::Digest;
+        let hash: String = sha2::Sha256::digest(b"frs_good").iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(fake.lock().unwrap().account_asked, vec![hash], "asked by the code's hash, never the code");
+
+        // A code the account never gave, and no answer in time: stopped, nothing made
+        fake.lock().unwrap().account = (404, json!({}));
+        let err = run_in(&cfg, init(), false, inputs()).await.unwrap_err().to_string();
+        assert!(err.contains("didn't give this setup code"), "{err}");
+        fake.lock().unwrap().account = (200, json!({"plane_id": null}));
+        let err = run_in(&cfg, init(), false, inputs()).await.unwrap_err().to_string();
+        assert!(err.contains("hasn't confirmed") && err.contains("--plane"), "{err}");
+        nothing_made(&cfg);
+
+        // The account confirms it: the rerun makes the root with the kit the plane was set up with
+        let id = fake.lock().unwrap().card["payload"]["id"].as_str().unwrap().to_string();
+        fake.lock().unwrap().account = (200, json!({"plane_id": id}));
+        run_in(&cfg, init(), false, inputs()).await.unwrap();
+        assert_eq!(read_pins(&cfg).unwrap()[&id].version, 1);
+
+        // A self-hosted waiting plane with no account: set up and rooted without asking one
+        let (_, own) = fake_plane();
+        own.lock().unwrap().waiting = Some(Key::from_seed(&[3; 32]));
+        let own_url = serve(own.clone()).await;
+        let (cfg2, kit2) = (dir.path().join("cfg2"), dir.path().join("kit2.txt"));
+        let init2 = RootCommand::Init {
+            url: own_url.clone(),
+            plane: None,
+            kit_out: kit2,
+            repin: false,
+            account_url: NO_ACCOUNT.into(),
+            self_hosted: true,
+        };
+        run_in(&cfg2, init2, false, inputs()).await.unwrap();
+        assert!(own.lock().unwrap().account_asked.is_empty() && own.lock().unwrap().versions.len() == 1);
     }
 
     #[tokio::test]
@@ -1436,11 +1584,22 @@ mod tests {
         let url = serve(fake.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let (cfg, kit, kit2) = (dir.path().join("cfg"), dir.path().join("kit.txt"), dir.path().join("kit2.txt"));
-        let inputs = |code: &str| Inputs { passphrase: Some(PASS.into()), setup_code: Some(code.into()), repin: None };
+        let inputs = |code: &str| Inputs {
+            passphrase: Some(PASS.into()),
+            setup_code: Some(code.into()),
+            repin: None,
+            account_wait: None,
+        };
 
         // A wrong setup code: refused, and nothing is left behind.
-        let init =
-            || RootCommand::Init { url: url.clone(), plane: Some(id.clone()), kit_out: kit.clone(), repin: false };
+        let init = || RootCommand::Init {
+            url: url.clone(),
+            plane: Some(id.clone()),
+            kit_out: kit.clone(),
+            repin: false,
+            account_url: NO_ACCOUNT.into(),
+            self_hosted: false,
+        };
         assert!(run_in(&cfg, init(), false, inputs("frs_bad")).await.is_err());
         assert!(!kit.exists() && !device_path(&cfg, &id).exists());
         // Another plane's ID: refused before anything is made.
@@ -1449,6 +1608,8 @@ mod tests {
             plane: Some("fp_bbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
             kit_out: kit.clone(),
             repin: false,
+            account_url: NO_ACCOUNT.into(),
+            self_hosted: false,
         };
         assert!(run_in(&cfg, wrong, false, inputs("frs_good")).await.unwrap_err().to_string().contains("not fp_b"));
 
@@ -1663,8 +1824,16 @@ mod tests {
             passphrase: Some(PASS.into()),
             setup_code: Some(code.into()),
             repin: repin.map(str::to_string),
+            account_wait: None,
         };
-        let init = RootCommand::Init { url: url.clone(), plane: Some(id.clone()), kit_out: kit.clone(), repin: false };
+        let init = RootCommand::Init {
+            url: url.clone(),
+            plane: Some(id.clone()),
+            kit_out: kit.clone(),
+            repin: false,
+            account_url: NO_ACCOUNT.into(),
+            self_hosted: false,
+        };
         run_in(&cfg, init, false, inputs("frs_good", None)).await.unwrap();
         let first = read_pins(&cfg).unwrap()[&id].clone();
 
@@ -1685,8 +1854,14 @@ mod tests {
         fake.lock().unwrap().code = Some("frs_again".into());
         std::fs::remove_file(device_path(&cfg, &id)).unwrap();
         let kit_again = dir.path().join("kit-again.txt");
-        let again =
-            RootCommand::Init { url: url.clone(), plane: Some(id.clone()), kit_out: kit_again.clone(), repin: true };
+        let again = RootCommand::Init {
+            url: url.clone(),
+            plane: Some(id.clone()),
+            kit_out: kit_again.clone(),
+            repin: true,
+            account_url: NO_ACCOUNT.into(),
+            self_hosted: false,
+        };
         let err = run_in(&cfg, again, false, inputs("frs_again", Some(&id))).await.unwrap_err().to_string();
         assert!(err.contains("don't make another"), "{err}");
         assert!(!kit_again.exists());
@@ -1764,6 +1939,8 @@ mod tests {
             plane: Some(third.clone()),
             kit_out: kit3.clone(),
             repin,
+            account_url: NO_ACCOUNT.into(),
+            self_hosted: false,
         };
         let err = run_in(&cfg, init3(false), false, inputs("frs_third", None)).await.unwrap_err().to_string();
         assert!(err.contains(&format!("a plane other than the {evil}")), "{err}");

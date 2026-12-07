@@ -24,6 +24,7 @@ mod mcp_bridge;
 mod mcp_tools;
 mod op_link;
 mod pages;
+mod plane_account;
 mod plane_chain;
 mod plane_init;
 mod plane_policy;
