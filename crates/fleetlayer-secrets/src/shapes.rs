@@ -77,6 +77,7 @@ const PATTERNS: &[(&str, &str, &str)] = &[
     ("Telegram bot token", r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}", ""),
     ("Discord token", r"\b[MNO][A-Za-z0-9_-]{23,25}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,38}", ""),
     ("1Password token", r"\bops_[A-Za-z0-9_-]{40,}", ""),
+    // The same shape as the fleetlayer-token rule in .betterleaks.toml (the repository's secret scan): change both together.
     ("Fleetlayer token", r"\bfl[a-z]_[A-Za-z0-9_-]{20,}", ""),
     ("JWT", r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", ""),
     // By where the value is (`context`), after the rules above, so a value they know keeps its own kind.
