@@ -121,7 +121,8 @@ jobs:
   mobile-core:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    container: swift:6.2
+    # The public copy in .github/mirror.txt, pinned to its linux/amd64 digest, so Docker Hub can't stop this job.
+    container: ghcr.io/fleetlayer/fleetlayer/mirror/swift:6.2@sha256:0d7fe11f21b21b0c5ee4100dea8b1c002ee80ef9768c8800a27ecb0fea6f7a95
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
