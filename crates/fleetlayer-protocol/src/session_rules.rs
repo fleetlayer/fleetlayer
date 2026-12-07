@@ -235,8 +235,8 @@ pub struct Carried {
     pub reply: bool,
 }
 
-/// One tenant's signed rules (`fleetlayer_plane::session_rules::SignedRules`), and whether one of its `allow` rules
-/// must let the message through.
+/// One tenant's newest signed policy (`fleetlayer_plane::policy::SignedPolicy`), whose rules for single sessions decide
+/// the message ([`extract`]), and whether one of its `allow` rules must let the message through.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TenantRules {

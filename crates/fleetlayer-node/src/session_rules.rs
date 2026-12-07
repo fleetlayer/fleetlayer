@@ -3,19 +3,20 @@
 //!
 //! With names sealed the control plane decides a message by the nodes its rules name and leaves the tabs to this node,
 //! which opens the sealed address and so knows both: the target's (its own session) and the sender's (sealed and
-//! signed by the sender's node). The rules come with the message, signed by one of the plane root's admins; this node
-//! checks the signature against the root its Unix user pinned (`crate::seal_devices::root_state`), keeps the newest
-//! rules it has seen for each tenant in `session-rules.json` in its state folder, refuses older ones, and checks every
-//! message from another node's session against what it keeps, whatever the plane sends with it. So a plane can't
-//! change, drop or roll back a `deny` or `only` rule once this node has seen it.
+//! signed by the sender's node). The rules come with the message, in the tenant's newest signed policy (sc-9495,
+//! [`fleetlayer_plane::policy`]); this node checks its signature against the root its Unix user pinned
+//! (`crate::seal_devices::root_state`), keeps the newest version it has seen for each tenant in `policy.json` in its
+//! state folder, refuses older and forked versions ([`fleetlayer_plane::policy::advance`]), and checks every message
+//! from another node's session against the rules for single sessions in what it keeps, whatever the plane sends with
+//! it. So a plane can't change, drop or roll back a `deny` or `only` rule once this node has seen it.
 //!
 //! A refusal says only what the plane says for a name its sender may not reach ("may message no session by that
 //! name"), with the rule in `data.sessionRule` for the plane's audit log.
 
 use std::collections::BTreeMap;
 
+use fleetlayer_plane::policy::{SignedPolicy, Step, advance};
 use fleetlayer_plane::root::State;
-use fleetlayer_plane::session_rules::SignedRules;
 use fleetlayer_protocol::ext::From;
 use fleetlayer_protocol::link::DeliverRequest;
 use fleetlayer_protocol::rpc::RpcError;
@@ -24,13 +25,13 @@ use fleetlayer_protocol::session_rules::{self as rules, Carried, Facts, Rules};
 use crate::Node;
 use crate::sessions::Session;
 
-/// The newest rules seen for each tenant.
-type Held = BTreeMap<String, SignedRules>;
+/// The newest signed policy seen for each tenant.
+type Held = BTreeMap<String, SignedPolicy>;
 
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn path(node: &Node) -> std::path::PathBuf {
-    crate::sync::state_dir(node).join("session-rules.json")
+    crate::sync::state_dir(node).join("policy.json")
 }
 
 fn load(node: &Node) -> Result<Held, RpcError> {
@@ -43,8 +44,8 @@ fn load(node: &Node) -> Result<Held, RpcError> {
 
 /// A node that can't read what it has seen takes no message from another node: it might have seen stricter rules.
 fn unreadable(e: &str) -> RpcError {
-    tracing::error!("session-rules.json can't be read, so no message from another node is taken: {e}");
-    RpcError::refused("this node can't read the rules for single sessions it keeps, so it takes no message now")
+    tracing::error!("policy.json can't be read, so no message from another node is taken: {e}");
+    RpcError::refused("this node can't read the signed policies it keeps, so it takes no message now")
 }
 
 fn save(node: &Node, held: &Held) -> Result<(), RpcError> {
@@ -55,10 +56,8 @@ fn save(node: &Node, held: &Held) -> Result<(), RpcError> {
         std::fs::rename(&tmp, &p)
     };
     write().map_err(|e| {
-        tracing::error!("session-rules.json can't be written: {e}");
-        RpcError::refused(
-            "this node can't keep the rules for single sessions it was sent, so it doesn't take the message",
-        )
+        tracing::error!("policy.json can't be written: {e}");
+        RpcError::refused("this node can't keep the signed policy it was sent, so it doesn't take the message")
     })
 }
 
@@ -97,8 +96,22 @@ fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 
-fn rules_of(s: &SignedRules) -> Result<Rules, RpcError> {
-    serde_json::from_str(&s.rules).map_err(|e| RpcError::refused(format!("signed rules that don't read as rules: {e}")))
+/// The rules for single sessions in a signed policy, read once per version.
+fn rules_of(s: &SignedPolicy) -> Result<Rules, RpcError> {
+    static READ: std::sync::Mutex<BTreeMap<String, Rules>> = std::sync::Mutex::new(BTreeMap::new());
+    let hash = s.hash();
+    let mut read = READ.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(r) = read.get(&hash) {
+        return Ok(r.clone());
+    }
+    let refused = |e: String| RpcError::refused(format!("a signed policy whose rules don't read: {e}"));
+    let v: serde_json::Value = yaml_serde::from_str(&s.policy).map_err(|e| refused(e.to_string()))?;
+    let rules = rules::extract(&v).map_err(refused)?;
+    if read.len() > 64 {
+        read.clear();
+    }
+    read.insert(hash, rules.clone());
+    Ok(rules)
 }
 
 /// Check a message `r` (its sender already restored from a sealed address; `wire_name` what the plane named it by)
@@ -159,22 +172,21 @@ where
         })?;
         let mut changed = false;
         for t in &c.tenants {
-            let signed: SignedRules = serde_json::from_value(t.rules.clone())
-                .map_err(|e| RpcError::refused(format!("rules for single sessions that aren't signed rules: {e}")))?;
-            signed
-                .check(&state, now / 1000)
-                .map_err(|e| RpcError::refused(format!("rules for single sessions: {e}")))?;
-            match held.get(&signed.tenant) {
-                Some(h) if h.at > signed.at || (h.at == signed.at && *h != signed) => {
-                    return Err(RpcError::refused(
-                        "the rules for single sessions that came with the message are older than ones this node has \
-                         seen: try again",
-                    ));
-                }
-                Some(h) if *h == signed => {}
-                _ => {
+            let signed: SignedPolicy = serde_json::from_value(t.rules.clone())
+                .map_err(|e| RpcError::refused(format!("a tenant's policy that isn't a signed policy: {e}")))?;
+            let kept = held.get(&signed.tenant).map(SignedPolicy::head);
+            match advance(&signed.tenant, kept.as_ref(), &signed, &state, now / 1000) {
+                Ok(Step::Same) => {}
+                Ok(Step::Newer) => {
+                    rules_of(&signed)?;
                     held.insert(signed.tenant.clone(), signed.clone());
                     changed = true;
+                }
+                Err(why) => {
+                    tracing::error!(tenant = %signed.tenant, version = signed.version, "a signed policy refused: {why}");
+                    return Err(RpcError::refused(format!(
+                        "the tenant's policy that came with the message can't be taken: {why}"
+                    )));
                 }
             }
             deciding.push((signed.tenant.clone(), rules_of(&signed)?, t.needs_allow));
@@ -251,17 +263,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_node_keeps_the_newest_signed_rules_and_checks_every_message_from_another_node_against_them() {
+    async fn a_node_keeps_the_newest_signed_policy_and_checks_every_message_from_another_node_against_its_rules() {
         use fleetlayer_plane::Key;
         use fleetlayer_plane::envelope::EdSigner;
+        use fleetlayer_plane::policy::Draft;
         let dir = tempfile::tempdir().unwrap();
         let node = Node::for_test(dir.path());
         let st = root_of(&Key::from_seed(&[1; 32]));
         let admin = EdSigner::new(Key::from_seed(&[1; 32]));
         let now = now_ms() / 1000;
-        let deny = r#"{"deny":[{"at":"deny[0]","who":["*"],"to":["secret@n"]}]}"#;
-        let signed = |rules: &str, at: i64| SignedRules::make(&st.root, "default", rules, &admin, at).unwrap();
-        let carry = |s: &SignedRules, needs_allow: bool| {
+        let deny = "version: 2\ndefault: allow\ndeny:\n  - { who: \"*\", can: message, to: secret@n }\n";
+        let allow = "version: 2\ndefault: deny\nallow:\n  - { who: worker@build, can: message, to: review@n }\n";
+        let sign = |by: &EdSigner, version: u64, prev: Option<&SignedPolicy>, policy: &str, at: i64| {
+            let prev = prev.map(SignedPolicy::hash);
+            let d = Draft {
+                root: &st.root,
+                tenant: "default",
+                version,
+                prev: prev.as_deref(),
+                at,
+                root_version: st.version,
+                policy,
+            };
+            SignedPolicy::make(&d, by).unwrap()
+        };
+        let carry = |s: &SignedPolicy, needs_allow: bool| {
             let rules = serde_json::to_value(s).unwrap();
             Some(Carried { tenants: vec![TenantRules { rules, needs_allow }], reply: false })
         };
@@ -275,35 +301,38 @@ mod tests {
         let secret = ["secret@n".to_string(), "9@n".to_string()];
         let review = ["review@n".to_string(), "8@n".to_string()];
 
-        let v1 = signed(deny, now - 10);
+        let v1 = sign(&admin, 1, None, deny, now - 10);
         let e = run(&node, &worker, carry(&v1, false), &secret, &st).await.unwrap_err();
         assert_eq!(e.message, "1@build may message no session by that name on n");
         assert_eq!(e.data.unwrap()["sessionRule"], "deny[0]");
         run(&node, &worker, carry(&v1, false), &review, &st).await.unwrap();
-        // Kept: a message that comes with no rules is still decided by them.
+        // Kept: a message that comes with no policy is still decided by it.
         assert!(run(&node, &worker, None, &secret, &st).await.is_err());
         assert!(limited(&node, &["1@build".to_string()]));
-        // Newer rules replace them; older ones are refused from then on.
-        let v2 = signed("{}", now - 5);
+        // A newer version replaces it; the older one is refused from then on.
+        let v2 = sign(&admin, 2, Some(&v1), "version: 2\ndefault: allow\n", now - 5);
         run(&node, &worker, carry(&v2, false), &secret, &st).await.unwrap();
         let e = run(&node, &worker, carry(&v1, false), &review, &st).await.unwrap_err();
-        assert!(e.message.contains("older than ones this node has seen"), "{}", e.message);
+        assert!(e.message.contains("older"), "{}", e.message);
         run(&node, &worker, None, &secret, &st).await.unwrap();
         assert!(!limited(&node, &["1@build".to_string()]));
-        // Signed by someone who isn't the root's admin: refused.
-        let stranger =
-            SignedRules::make(&st.root, "default", deny, &EdSigner::new(Key::from_seed(&[2; 32])), now).unwrap();
+        // Another version 2 (a fork), and one signed by someone who isn't the root's admin: refused.
+        let fork = sign(&admin, 2, Some(&v1), deny, now - 5);
+        assert!(run(&node, &worker, carry(&fork, false), &review, &st).await.unwrap_err().message.contains("forked"));
+        let stranger = sign(&EdSigner::new(Key::from_seed(&[2; 32])), 3, Some(&v2), deny, now);
         assert!(run(&node, &worker, carry(&stranger, false), &review, &st).await.is_err());
         // An allow rule the plane says is needed, matched by the sender's tab.
-        let allow = signed(r#"{"allow":[{"at":"allow[0]","who":["worker@build"],"to":["review@n"]}]}"#, now);
-        run(&node, &worker, carry(&allow, true), &review, &st).await.unwrap();
-        assert!(run(&node, &worker, carry(&allow, true), &secret, &st).await.is_err());
-        assert!(run(&node, &from, carry(&allow, true), &review, &st).await.is_err(), "its tab isn't worker");
-        run(&node, &from, carry(&allow, false), &review, &st).await.unwrap();
-        // A message from this node's own sessions with no rules isn't checked.
+        let v3 = sign(&admin, 3, Some(&v2), allow, now);
+        run(&node, &worker, carry(&v3, true), &review, &st).await.unwrap();
+        assert!(run(&node, &worker, carry(&v3, true), &secret, &st).await.is_err());
+        assert!(run(&node, &from, carry(&v3, true), &review, &st).await.is_err(), "its tab isn't worker");
+        run(&node, &from, carry(&v3, false), &review, &st).await.unwrap();
+        // A message from this node's own sessions with no policy isn't checked. Version 5 skips 4: taken.
         let own = From { node: Some("n".into()), ..worker.clone() };
-        let deny_now = signed(deny, now + 1);
-        run(&node, &worker, carry(&deny_now, false), &review, &st).await.unwrap();
+        let v4 = sign(&admin, 4, Some(&v3), allow, now);
+        let v5 = sign(&admin, 5, Some(&v4), deny, now + 1);
+        run(&node, &worker, carry(&v5, false), &review, &st).await.unwrap();
+        assert!(run(&node, &worker, None, &secret, &st).await.is_err(), "version 5 kept");
         run(&node, &own, None, &secret, &st).await.unwrap();
     }
 

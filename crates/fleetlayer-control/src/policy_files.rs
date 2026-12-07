@@ -68,7 +68,7 @@ pub fn files(sources: &[Source]) -> Vec<(Option<String>, PathBuf)> {
 /// matches. With `check`, nothing is stored.
 pub async fn apply_text(db: &Db, tenant: &str, text: &str, check: bool) -> anyhow::Result<Option<Vec<String>>> {
     crate::policy::Compiled::parse(text)?;
-    crate::authz::sealing_allows(db, tenant, text).await?;
+    crate::authz::sealing_allows(db, tenant, text, false).await?;
     let old = crate::authz::stored(db, tenant).await?.unwrap_or_default();
     if old == text {
         return Ok(None);

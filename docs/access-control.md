@@ -1313,16 +1313,18 @@ fleetlayer plane root sign-policy --url https://fleet.example.com --policy polic
 - After an admin is removed from the root, the policy they signed keeps deciding, but the next version must come from
   a current admin.
 
-Nodes don't check signed policies yet: they get them, keep the newest per tenant and take rules for single sessions
-from them next. Until then a plane run by someone else could still decide against the policy it holds, and a plane
-can always hold back a newer version; the transparency log's witnessed checkpoints catch that.
+Nodes get the newest version with each message their tenant decides, keep it per tenant and refuse older or forked
+versions, and with names sealed they check the policy's [rules for single
+sessions](#rules-for-single-sessions-when-names-are-sealed) against it. Everything else is still decided by the
+plane alone, so a plane run by someone else could decide against the policy it holds; and a plane can always hold back
+a newer version, which the transparency log's witnessed checkpoints are there to catch.
 
 ## Rules for single sessions when names are sealed
 
 With [sealed names](envelopes.md#sealed-session-names) the control plane never reads a session's tab, so it can't
 check a rule such as `only: [{who: "worker@build", can: message, to: ["review@home"]}]` by itself. Message rules like
 that one still hold: the plane checks the nodes they name, and the node a message goes to checks both sessions' tabs
-before delivering, against the same rules signed by one of the plane's admins (`fleetlayer plane root sign-rules`).
+before delivering, against the tenant's [signed policy](#signed-policy).
 How it's split, what each side trusts and what the plane can still learn: [Rules for single
 sessions](envelopes.md#rules-for-single-sessions).
 

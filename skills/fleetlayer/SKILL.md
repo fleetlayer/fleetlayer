@@ -583,9 +583,9 @@ The control plane checks every message, tool use, start and sync against the per
   a rule for single sessions stops you (with names sealed, the receiving node checks those, and answers each case the
   same way on purpose). Check the name with `fleetlayer sessions --all`; if it's right, tell your person which task it
   stopped. Don't try other names to find out which it was.
-- **"… may not message <target>: its rules for single sessions aren't signed by an admin …"** or **"… the target's
+- **"… may not message <target>: its policy isn't signed by an admin …"** or **"… the target's
   node doesn't check rules for single sessions …"**: the plane decided strictly because no node could check the tabs.
-  Tell your person: the rules need `fleetlayer plane root sign-rules`, or that node needs upgrading or the plane root
+  Tell your person: the policy needs `fleetlayer plane root sign-policy`, or that node needs upgrading or the plane root
   pinned for its user (`fleetlayer plane root show --root fr_…`).
 - **"… only with a reason"**: add `--why "<one line: what you're doing and why>"` (16 to 1000 characters), or set
   `FLEETLAYER_WHY` for an MCP server. It goes in the audit log, so make it true and specific.
@@ -647,13 +647,12 @@ person, never ask for or read their recovery kit or code, and never store one: t
 terminal, and keep the kit where no agent can read it. You may run `fleetlayer plane root show --url <plane>` to see the
 admins; if it says the root changed, was rolled back, or that the address now shows another plane, stop and tell the
 person. Never run it with `--repin`: re-pinning is the person's call, made at their terminal. `fleetlayer plane root seal-key` asks
-for the device's passphrase too: it's the person's to run, like `init`, and so is `fleetlayer plane root sign-rules`,
-which signs the policy's rules for single sessions when names are sealed. The same goes for `fleetlayer plane chain`
-(`start`, `show`, `revoke`: a person's [device chain](https://fleetlayer.ai/docs/device-chains/)), which opens that key
-with its passphrase: suggest the command, and let the person run it. If `fleetlayer-control acl apply` says the policy's
-rules for single sessions aren't signed, give the person the `sign-rules` command it names and apply again once they've
-run it. The same goes for `fleetlayer plane root sign-policy`: once a tenant's policy is signed, `acl apply` is refused
-for it, and a change is the person signing the new file on their device. Give them the command it names; if
+for the device's passphrase too: it's the person's to run, like `init`, and so is `fleetlayer plane root sign-policy`,
+which signs the access policy. The same goes for `fleetlayer plane chain` (`start`, `show`, `revoke`: a person's
+[device chain](https://fleetlayer.ai/docs/device-chains/)), which opens that key with its passphrase: suggest the
+command, and let the person run it. Once a tenant's policy is signed, `acl apply` is refused for it, and while names are
+sealed a policy with rules for single sessions has to be signed: a change is the person signing the new file on their
+device. Give them the command it names; if
 `sign-policy` says the plane's history was rolled back or forked, or asks for `--on <hash>`, don't pick a hash for
 them: tell them, since they check that version with the admin who signed it.
 

@@ -307,7 +307,7 @@ the node it names and never an older one after a newer (remembered until that no
 
 A policy keeps its rules for single sessions with names sealed, for messages (sc-10590). The control plane checks the
 part of each rule it can read, its nodes, and the node a message goes to checks the part only it can read, both
-sessions' tabs, against rules an admin signed. So `only: [{who: "worker@build", can: message, to: ["review@home"]}]`
+sessions' tabs, against the policy an admin signed. So `only: [{who: "worker@build", can: message, to: ["review@home"]}]`
 means what it says, though the plane never learns which session is `worker` or `review`.
 
 **Which rules.** A `deny`, `only` or `allow` rule whose `can` is `message` alone, whose `who`, `except` and `to` name
@@ -344,32 +344,36 @@ over two nodes and their tabs, every message between them, reply or not, with th
 way lets less through) and refuses unless the policy allows the message whatever the tabs turn out to be. It does
 this for a message to or from a [connected fleet](connected-fleets.md)'s session, for a target node that doesn't say
 in its hello that it checks these rules (`checksSessionRules`: an older node, or one whose Unix user pinned no
-plane root), and for rules no admin signed. So a mixed fleet errs towards refusing, never towards letting through.
+plane root), and for a tenant whose policy no admin signed. So a mixed fleet errs towards refusing, never towards letting through.
 
-**The rules reach nodes signed.** An admin signs them on an admin device of the [plane root](plane-root.md), the
-command line's for now:
+**The rules reach nodes in the signed policy.** While names are sealed, a tenant's policy holds rules for single
+sessions only once an admin has signed it on an admin device of the [plane root](plane-root.md) ([signed
+policy](access-control.md#signed-policy)):
 
 ```sh
-fleetlayer plane root sign-rules --url https://fleet.example.com --policy policy.yaml   # --tenant <id> on a plane with several
+fleetlayer plane root sign-policy --url https://fleet.example.com --policy policy.yaml   # --tenant <id> on a plane with several
 ```
 
-It reads the policy file, takes out its rules for single sessions (groups written out in full), shows them and signs
-them with the time, for the plane root and the tenant. The plane takes a signature only from one of the root's admins,
-for a tenant it has, of rules written exactly as the policy writes them, and newer than the one it has for the same
-rules (403, 400 or 409 otherwise). While names are sealed it won't apply a policy whose rules for single sessions no
-admin signed (`acl apply` says to sign them first; an admin can sign before applying), nor put back rules signed
-before the ones in force: going back to older rules means signing them again. A policy with no such rules, after one
-that had some, needs its empty rules signed too, since nodes keep the last ones they saw. The plane passes the signed
-rules on with every message their tenant decides, empty ones included; rules signed for a policy that was never
-applied aren't passed on.
+It shows the rules for single sessions it finds (groups written out in full) and signs the whole file as the tenant's
+next version. `acl apply` or a policy file with such rules is refused while names are sealed, and the policy before
+it keeps deciding. A tenant that has such rules unsigned anyway (names sealed after it was applied, or an upgrade from
+when they were signed on their own) keeps working, but those rules grant nothing and refuse whatever they might, and
+`/healthz` names the tenant and the command to run until an admin signs its policy. The plane passes the tenant's newest signed version on with every message the tenant
+decides.
 
 A node checks the signature against the plane root its Unix user pinned (`fleetlayer plane root show --root fr_…`, as
-for [sealed summaries](plugins/summaries.md#sealed-summaries)), keeps the newest rules it has seen for each tenant in
-`session-rules.json` in its state folder, refuses rules older than those, and checks one message at a time. It checks
-every message from another node's session against the rules of every tenant it keeps, whatever the plane sends with
-it. So a plane can't change, drop or roll back a `deny` or `only` rule once a node has seen it. A model checks this
+for [sealed summaries](plugins/summaries.md#sealed-summaries)), keeps the newest version it has seen for each tenant
+in `policy.json` in its state folder, refuses older versions and another version with a number it has (a fork), takes
+the rules for single sessions from the policy text, and checks one message at a time. It checks every message from
+another node's session against the rules of every tenant it keeps, whatever the plane sends with it. So a plane can't change, drop or roll back a `deny` or `only` rule once a node has seen it. A model checks this
 with a plane that attaches any rules it holds or none, two messages at once and a restart
 ([internals](internals.md#rules-for-single-sessions-the-node-checks-what-the-plane-cant-read)).
+
+What a node can't tell yet is whether the version it holds is the newest: a plane can keep a newer, stricter version
+from a node that hasn't seen it, and send it the older one. A node also takes a version across a gap (version 5 after
+version 3) without seeing the ones between. The key transparency log will settle both: every version is logged, and a
+node checks what it's given against a checkpoint witnesses have signed. A version signed by an admin the root has since
+dropped is refused by every node, and `/healthz` says so until an admin signs the policy again.
 
 The plane opens a reply window for a message only once the receiving node has taken it, so a message the node refuses
 doesn't let its target answer past its own `only` list.

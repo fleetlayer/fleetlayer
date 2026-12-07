@@ -7,7 +7,7 @@
 
 use fleetlayer_protocol::session_rules::{Facts, decide};
 
-use super::{Sealed, accept, signed_for};
+use super::Sealed;
 use crate::directory::{Fleet, Tenant};
 use crate::policy::{Compiled, Scope};
 
@@ -139,54 +139,26 @@ fn rules_for_single_sessions_are_read_by_where_each_pattern_sits() {
 }
 
 #[tokio::test]
-async fn with_names_sealed_a_policy_holds_rules_for_single_sessions_only_as_an_admin_signed_them_and_never_older() {
-    use axum::http::StatusCode;
+async fn with_names_sealed_a_policy_holds_rules_for_single_sessions_only_once_an_admin_signed_it() {
     use fleetlayer_plane::envelope::EdSigner;
-    use fleetlayer_plane::session_rules::SignedRules;
+    use fleetlayer_plane::policy::{Draft, SignedPolicy};
 
     use crate::authz::{record_node_sealing, store};
     use crate::browser_keys::tests::{ed, now, planted};
 
     let (app, root) = planted().await;
-    // One clock reading for every signature: two readings a second apart would make the same rules "newer".
-    let t = now();
     let db = &app.db;
     let admin = EdSigner::new(ed(1).0);
-    let sign = |text: &str, at: i64| {
-        let rules = Compiled::parse(text).unwrap().sessions.canonical();
-        SignedRules::make(&root, "default", &rules, &admin, at).unwrap()
-    };
     let a = "version: 2\ndefault: allow\ndeny:\n  - { who: \"*\", can: message, to: secret@home }\n";
-    let b = "version: 2\ndefault: allow\ndeny:\n  - { who: \"*\", can: message, to: \"secret-*@home\" }\n";
-    let none = "version: 2\ndefault: allow\n";
     store(db, "default", a).await.expect("names aren't sealed yet: the plane reads the tabs itself");
     record_node_sealing(db, "default", "home", true).await.unwrap();
     let e = store(db, "default", a).await.unwrap_err().to_string();
-    assert!(e.contains("no admin signed") && e.contains("deny[0]") && e.contains("sign-rules"), "{e}");
+    assert!(e.contains("deny[0]") && e.contains("sign-policy"), "{e}");
+    assert!(crate::signed_policy::newest(db, "default").await.unwrap().is_none());
 
-    let stranger = SignedRules::make(&root, "default", &sign(a, t).rules, &EdSigner::new(ed(2).0), now()).unwrap();
-    assert_eq!(accept(db, &stranger, now()).await.unwrap_err().0, StatusCode::FORBIDDEN);
-    let reworded = SignedRules::make(&root, "default", r#"{"deny": []}"#, &admin, now()).unwrap();
-    assert_eq!(accept(db, &reworded, now()).await.unwrap_err().0, StatusCode::BAD_REQUEST, "not canonical");
-    let elsewhere = SignedRules::make(&root, "nobody", &sign(a, t).rules, &admin, now()).unwrap();
-    assert_eq!(accept(db, &elsewhere, now()).await.unwrap_err().0, StatusCode::BAD_REQUEST, "no such tenant");
-
-    accept(db, &sign(a, t - 20), now()).await.unwrap();
-    assert_eq!(accept(db, &sign(a, t - 20), now()).await.unwrap_err().0, StatusCode::CONFLICT, "kept already");
-    store(db, "default", a).await.unwrap();
-
-    // Newer rules go in force; the older ones, signed before them, can't come back until signed again.
-    accept(db, &sign(b, t - 10), now()).await.unwrap();
-    store(db, "default", b).await.unwrap();
-    let e = store(db, "default", a).await.unwrap_err().to_string();
-    assert!(e.contains("signed before the ones in force"), "{e}");
-    accept(db, &sign(a, t), now()).await.unwrap();
-    store(db, "default", a).await.unwrap();
-
-    // Nodes keep the rules they've seen: going without takes signed empty rules.
-    let e = store(db, "default", none).await.unwrap_err().to_string();
-    assert!(e.contains("no rules for single sessions, where nodes have some"), "{e}");
-    accept(db, &sign(none, t), now()).await.unwrap();
-    store(db, "default", none).await.unwrap();
-    assert_eq!(signed_for(db, "default", &Default::default()).await.unwrap().unwrap().rules, "{}");
+    let d = Draft { root: &root, tenant: "default", version: 1, prev: None, at: now(), root_version: 1, policy: a };
+    let v1 = SignedPolicy::make(&d, &admin).unwrap();
+    crate::signed_policy::accept(db, &v1, now()).await.expect("signed, the plane holds it while names are sealed");
+    assert_eq!(crate::signed_policy::newest(db, "default").await.unwrap(), Some(v1));
+    assert!(!Compiled::parse(&crate::authz::effective(db, "default").await.unwrap().0).unwrap().sessions.is_empty());
 }

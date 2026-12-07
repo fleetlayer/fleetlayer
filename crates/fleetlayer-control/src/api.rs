@@ -2398,6 +2398,7 @@ pub async fn healthz(
         degraded.extend(crate::starts::problems(&app.db).await);
         degraded.extend(crate::pausing::problems(&app.db).await);
         degraded.extend(crate::approvers::problems(&app.db).await);
+        degraded.extend(crate::session_rules::problems(&app).await);
         degraded.extend(crate::devices::problems(&app.db).await);
         degraded.extend(crate::instructions::problems(&app).await);
         degraded.extend(crate::peer_link::problems(&app).await);

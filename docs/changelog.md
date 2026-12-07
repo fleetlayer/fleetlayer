@@ -8,6 +8,10 @@ latest release.
 
 Most releases need only the installer or a node's own update. These need more, once:
 
+- **Unreleased, on a plane whose policy has rules for single sessions with names sealed:** those rules now come only
+  from a signed policy. Until an admin signs it with `fleetlayer plane root sign-policy`, they grant nothing and refuse
+  whatever they might, and `/healthz` reports the tenant as degraded. Nodes start a new `policy.json` and forget their
+  `session-rules.json`. A plane whose policy has no such rules needn't do anything.
 - **Unreleased, on a plane with several people:** a member's agents stop hearing channels nobody owns (`ci`,
   Matrix rooms) at their next event. Give each channel an owner with `owners:` (a team for shared
   repositories) or a rule, before upgrading if members' agents rely on one.

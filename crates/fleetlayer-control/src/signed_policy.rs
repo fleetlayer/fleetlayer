@@ -91,7 +91,7 @@ pub async fn accept(db: &Db, p: &SignedPolicy, now: i64) -> Result<(), Refusal> 
     let head = newest(db, &p.tenant).await.map_err(internal)?.map(|n| n.head());
     follows(p, head.as_ref())?;
     crate::policy::Compiled::parse(&p.policy).map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))?;
-    crate::authz::sealing_allows(db, &p.tenant, &p.policy).await.map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    crate::authz::sealing_allows(db, &p.tenant, &p.policy, true).await.map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))?;
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await.map_err(internal)?;
     // Another version may have been taken since `head` was read: the primary key and the check below catch it.
     let now_newest: Option<i64> = sqlx::query_scalar("SELECT MAX(version) FROM signed_policies WHERE tenant = ?")
@@ -113,8 +113,6 @@ pub async fn accept(db: &Db, p: &SignedPolicy, now: i64) -> Result<(), Refusal> 
         .map_err(internal)?;
     crate::authz::write_policy(&mut tx, &p.tenant, &p.policy).await.map_err(internal)?;
     tx.commit().await.map_err(internal)?;
-    let compiled = crate::policy::Compiled::parse(&p.policy).map_err(internal)?;
-    crate::session_rules::now_in_force(db, &p.tenant, &compiled).await.map_err(internal)?;
     Ok(())
 }
 

@@ -144,3 +144,22 @@ async fn a_signed_version_kept_in_git_applies_from_its_file() {
         assert_eq!(effective(db, "default").await.unwrap().0, A);
     }
 }
+
+#[tokio::test]
+async fn health_names_a_policy_signed_by_an_admin_the_root_has_dropped() {
+    use fleetlayer_plane::root;
+
+    let (app, root_id) = planted().await;
+    let (k1, a1) = ed(1);
+    accept(&app.db, &sign(&root_id, &EdSigner::new(ed(1).0), 1, None, B, now()), now()).await.unwrap();
+    assert!(crate::session_rules::problems(&app).await.is_empty());
+
+    let (_, a2) = ed(2);
+    let s = crate::plane_root::state(&app.db).await.unwrap().unwrap();
+    let v2 = root::next_by_admin(&s, &a1.kid, vec![a2], now()).sign(&k1);
+    let plane = crate::browser_keys::tests::PLANE;
+    crate::plane_root::accept(&app.db, Some(plane), None, &v2, now()).await.unwrap();
+    let p = crate::session_rules::problems(&app).await;
+    assert_eq!(p.len(), 1, "{p:?}");
+    assert!(p[0].contains("no longer an admin") && p[0].contains(&a1.kid), "{}", p[0]);
+}

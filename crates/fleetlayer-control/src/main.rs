@@ -1215,7 +1215,9 @@ async fn main() -> anyhow::Result<()> {
             if settings.sealed_names {
                 for t in people::tenants(&app.db).await? {
                     if let Some(text) = authz::stored(&app.db, &t.id).await? {
-                        authz::sealing_allows(&app.db, &t.id, &text)
+                        // Unsigned rules for single sessions don't stop the plane: they grant nothing, and /healthz
+                        // says so (`session_rules::problems`).
+                        authz::sealing_allows(&app.db, &t.id, &text, true)
                             .await
                             .map_err(|e| anyhow::anyhow!("tenant {}: {e}", t.id))?;
                     }
@@ -2829,7 +2831,6 @@ async fn serve(
         .route("/v1/plane/root/setup", axum::routing::post(plane_root::post_setup))
         .route("/v1/plane/init", axum::routing::post(plane::post_init))
         .route("/v1/seal-keys", get(plane_root::get_seal_keys).post(plane_root::post_seal_key))
-        .route("/v1/session-rules", axum::routing::post(session_rules::post))
         .route("/v1/chains", get(chains::get_by_owner).post(chains::post).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
         .route("/v1/chains/challenge", axum::routing::post(chains::post_challenge).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
         .route("/v1/chains/verify", axum::routing::post(chains::post_verify).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))

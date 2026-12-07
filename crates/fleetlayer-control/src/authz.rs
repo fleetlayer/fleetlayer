@@ -179,7 +179,10 @@ pub async fn stored(db: &Db, tenant: &str) -> anyhow::Result<Option<String>> {
 ///
 /// The same goes, node by node, for each of `tenant`'s nodes that seals its own names (`names: {sealed: true}` in its
 /// node.yaml, sc-10086): no rule may name some of that node's sessions and not others.
-pub async fn sealing_allows(db: &Db, tenant: &str, text: &str) -> anyhow::Result<()> {
+///
+/// Rules for single sessions are held then only from a signed policy (`signed`: the text is, or is about to be, the
+/// tenant's newest signed version), which nodes check them against (`crate::session_rules`).
+pub async fn sealing_allows(db: &Db, tenant: &str, text: &str, signed: bool) -> anyhow::Result<()> {
     let compiled = Compiled::parse(text)?;
     if (crate::route::names_sealed() || recorded_sealing(db).await?)
         && let Some(why) = compiled.blocks_sealing()
@@ -193,10 +196,15 @@ pub async fn sealing_allows(db: &Db, tenant: &str, text: &str) -> anyhow::Result
         }
     }
     let sealed = crate::route::names_sealed() || recorded_sealing(db).await? || !nodes.is_empty();
-    match crate::session_rules::unsigned(db, tenant, &compiled).await? {
-        Some(why) if sealed => anyhow::bail!("{why}"),
-        _ => Ok(()),
+    if sealed && !signed && !compiled.sessions.is_empty() {
+        anyhow::bail!(
+            "this policy has rules for single sessions ({}), which nodes check only in a policy an admin signed while \
+             names are sealed: sign it on an admin device of the plane root: fleetlayer plane root sign-policy --url \
+             <this plane> --policy <the policy file>",
+            compiled.sessions.places().collect::<Vec<_>>().join(", ")
+        );
     }
+    Ok(())
 }
 
 fn node_flag(tenant: &str, node: &str) -> String {
@@ -264,7 +272,7 @@ pub async fn store(db: &Db, tenant: &str, text: &str) -> anyhow::Result<()> {
     if crate::signed_policy::required(db, tenant).await? {
         anyhow::bail!("{}", crate::signed_policy::how_to_sign(tenant));
     }
-    sealing_allows(db, tenant, text).await?;
+    sealing_allows(db, tenant, text, false).await?;
     // Checked again in the transaction that writes: a version signed meanwhile wins, and nothing unsigned follows it.
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let signed: Option<i64> = sqlx::query_scalar("SELECT 1 FROM signed_policies WHERE tenant = ? LIMIT 1")
@@ -276,7 +284,7 @@ pub async fn store(db: &Db, tenant: &str, text: &str) -> anyhow::Result<()> {
     }
     write_policy(&mut tx, tenant, text).await?;
     tx.commit().await?;
-    crate::session_rules::now_in_force(db, tenant, &Compiled::parse(text)?).await
+    Ok(())
 }
 
 /// Write `text` as `tenant`'s policy, checked already.

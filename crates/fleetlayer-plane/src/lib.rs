@@ -20,7 +20,6 @@ pub mod kit;
 pub mod link;
 pub mod policy;
 pub mod root;
-pub mod session_rules;
 pub mod storage;
 pub mod view;
 

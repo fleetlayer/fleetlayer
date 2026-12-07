@@ -261,6 +261,39 @@ pub fn replay(
     Ok(last.head())
 }
 
+/// What a checker that keeps one version per tenant does with a version it's sent ([`advance`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// The version it keeps already.
+    Same,
+    /// A newer version, to keep in place of the one it has.
+    Newer,
+}
+
+/// Whether a checker that keeps `held` (`tenant`'s newest version it has taken, if any) takes `p`, sent by a plane
+/// that may be lying: `p` must pass [`SignedPolicy::check`]; an older version is refused, and so is another version
+/// with the same number or one that skips no version yet names another before it (a fork). A version further ahead
+/// is taken without the ones between, since a current admin signed it: rollback is still caught by its number, and a
+/// fork across the gap by the key transparency log, where every version is recorded.
+pub fn advance(tenant: &str, held: Option<&Head>, p: &SignedPolicy, s: &State, now: i64) -> Result<Step, String> {
+    p.check(tenant, s, now)?;
+    let Some(h) = held else { return Ok(Step::Newer) };
+    if h.tenant != tenant {
+        return Err(format!("the version kept is tenant {}'s, not {tenant}'s", h.tenant));
+    }
+    if p.version == h.version && p.hash() == h.hash {
+        return Ok(Step::Same);
+    }
+    if p.version > h.version + 1 {
+        return if p.at < h.at {
+            Err(format!("version {} is dated before version {}, kept already", p.version, h.version))
+        } else {
+            Ok(Step::Newer)
+        };
+    }
+    p.follows(Some(h)).map(|()| Step::Newer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,6 +444,29 @@ mod tests {
         let mut moved = all;
         moved[1].root = "fr_y".into();
         assert!(replay("t_1", None, &moved, &s2, NOW + 30).is_err());
+    }
+
+    #[test]
+    fn a_keeper_takes_the_same_or_a_newer_version_and_refuses_older_and_forked_ones() {
+        let a = signer(1);
+        let s = state(vec![a.admin().clone()]);
+        let c = chain(&a);
+        let at = NOW + 20;
+        assert_eq!(advance("t_1", None, &c[1], &s, at), Ok(Step::Newer), "nothing kept yet");
+        assert_eq!(advance("t_1", Some(&c[1].head()), &c[1], &s, at), Ok(Step::Same));
+        assert_eq!(advance("t_1", Some(&c[0].head()), &c[1], &s, at), Ok(Step::Newer));
+        assert_eq!(advance("t_1", Some(&c[0].head()), &c[2], &s, at), Ok(Step::Newer), "a gap is fine");
+        assert!(advance("t_1", Some(&c[2].head()), &c[0], &s, at).unwrap_err().contains("older"));
+        let fork = SignedPolicy::make(&draft(2, Some(&c[0].hash()), "x", NOW + 10), &a).unwrap();
+        assert!(advance("t_1", Some(&c[1].head()), &fork, &s, at).unwrap_err().contains("forked"));
+        let fork3 = SignedPolicy::make(&draft(3, Some(&fork.hash()), "x", NOW + 20), &a).unwrap();
+        assert!(advance("t_1", Some(&c[1].head()), &fork3, &s, at).unwrap_err().contains("forked"));
+        let back = SignedPolicy::make(&draft(5, Some(&c[2].hash()), "x", NOW - 100), &a).unwrap();
+        assert!(advance("t_1", Some(&c[2].head()), &back, &s, at).unwrap_err().contains("dated before"));
+        assert!(advance("t_2", None, &c[1], &s, at).is_err(), "another tenant's");
+        assert!(advance("t_2", Some(&c[0].head()), &c[1], &s, at).is_err());
+        let stranger = SignedPolicy::make(&draft(4, Some(&c[2].hash()), "x", at), &signer(2)).unwrap();
+        assert!(advance("t_1", Some(&c[2].head()), &stranger, &s, at).unwrap_err().contains("admins"));
     }
 
     #[test]

@@ -917,11 +917,11 @@ Nor is what the plane can learn from what it still sees in the clear: session ID
 
 **How it works.** With names sealed, a rule such as `only: [{who: worker@build, can: message, to: [review@home]}]` is
 split ([Envelopes](envelopes.md#rules-for-single-sessions)): the control plane checks its nodes, and the node a message
-goes to, which opens both sessions' tabs from the sealed address, checks the rest against rules an admin signed. That
+goes to, which opens both sessions' tabs from the sealed address, checks the rest against the policy an admin signed. That
 the two halves add up to the policy's own answer is a property of the rules, not of timing, so a test checks it every
 way for small policies, with the real code on both sides (`crates/fleetlayer-control/src/session_rules_tests.rs`).
-What can go wrong with timing is which rules the node checks against: the plane passes the signed rules on with each
-message, and a plane that doesn't follow the rules can attach an older signature it kept, or none.
+What can go wrong with timing is which rules the node checks against: the plane passes the tenant's signed policy on
+with each message, and a plane that doesn't follow the rules can attach an older version it kept, or none.
 
 So the node keeps the newest rules it has seen, on disk, refuses older ones, decides a message that comes with none by
 the rules it keeps, and checks one message at a time. The model (`crates/fleetlayer-models/src/session_rules.rs`) has a
