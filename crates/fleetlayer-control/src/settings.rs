@@ -31,6 +31,7 @@
 //! push_relays: [https://push.fleetlayer.ai]   # optional: the push relays phones may use ([] turns push off)
 //! sealed_summaries: true                 # optional: summaries arrive sealed to the nodes (docs/envelopes.md)
 //! sealed_names: true                     # optional: nodes name sessions on other nodes by sealed addresses
+//! signed_policy: true                    # optional: tenants decide only with a policy a root admin signed
 //! trouble_fallback: lead@laptop          # optional: where trouble nobody subscribes to goes (docs/events.md)
 //! tls: { names: [fleet.example.com], listen: 0.0.0.0:7443 }   # optional: serve HTTPS itself (`crate::tls`)
 //! ```
@@ -82,6 +83,8 @@ struct File {
     sealed_summaries: bool,
     #[serde(default)]
     sealed_names: bool,
+    #[serde(default)]
+    signed_policy: bool,
     push_relays: Option<Vec<String>>,
     trouble_fallback: Option<String>,
     #[serde(default)]
@@ -200,6 +203,9 @@ pub struct Settings {
     /// `sealed_names`: nodes name a session on another node by a sealed address, which only that node opens, and the
     /// control plane asks it which session it names (`crate::route::resolve_sealed`, sc-9581).
     pub sealed_names: bool,
+    /// `signed_policy`: every tenant decides only with an access policy an admin of the plane root signed
+    /// (`crate::signed_policy`); one with none decides with the built-in default. On in hosted cells.
+    pub signed_policy: bool,
     /// `trouble_fallback`: the session (`<tab>@<node>`) that gets trouble nobody subscribes to, on channels without a
     /// fallback of their own (`crate::unheard`). It wins over `fleetlayer-control fallback --trouble`.
     pub trouble_fallback: Option<String>,
@@ -288,6 +294,7 @@ impl Settings {
             audit_anchor_dir: f.audit_anchor_dir.as_deref().map(expand),
             sealed_summaries: f.sealed_summaries,
             sealed_names: f.sealed_names,
+            signed_policy: f.signed_policy,
             audit_witnesses: f
                 .audit_witnesses
                 .iter()

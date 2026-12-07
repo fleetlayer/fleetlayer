@@ -495,10 +495,26 @@ fn rule_rows(rules: &[Value], kind: &str) -> String {
 
 /// `/rules`: the access policy in force, read-only: who may do what, the roles, and the file itself.
 pub fn rules(v: &Value) -> String {
+    let signed = v["signed"].as_object();
     let mut o = page_head(
         "Access rules",
-        "Who may do what. Read here; changed in the policy file, kept in git where the agents it limits can't change it, and applied with <code>fleetlayer-control acl apply</code>.",
+        if signed.is_some() {
+            "Who may do what. Read here; changed in the policy file, kept in git where the agents it limits can't change it, and signed as a new version on an admin's device with <code>fleetlayer plane root sign-policy</code>."
+        } else {
+            "Who may do what. Read here; changed in the policy file, kept in git where the agents it limits can't change it, and applied with <code>fleetlayer-control acl apply</code>."
+        },
     );
+    if let Some(sig) = signed {
+        let at = sig.get("at").and_then(Value::as_i64).unwrap_or(0) * 1000;
+        let _ = write!(
+            o,
+            r#"<div class="notice is-info">{}<p class="notice-text">Version {} of this policy, signed by an admin's device (key <code>{}</code>) {}. The control plane can't change it.</p></div>"#,
+            icon("shield-check"),
+            sig.get("version").and_then(Value::as_u64).unwrap_or(0),
+            esc(sig.get("by").and_then(|b| b["kid"].as_str()).unwrap_or("")),
+            crate::views::ago(at, crate::views::now_ms()),
+        );
+    }
     let Some(p) = v["policy"].as_object() else {
         let _ = write!(
             o,
@@ -613,5 +629,12 @@ mod tests {
         assert!(o.contains("team:design") && o.contains("service:dashboard"));
         assert!(o.contains(">window<") && o.contains("version: 2"));
         assert!(rules(&json!({"text": null, "policy": null})).contains("No policy to show"));
+        assert!(!o.contains("signed by"));
+        let mut signed = v.clone();
+        let at = crate::views::now_ms() / 1000 - 7200;
+        signed["signed"] = json!({"version": 3, "hash": "ab", "at": at, "by": {"kid": "gr2q7gf5lh6pzfdn", "alg": "EdDSA"}});
+        let o = rules(&signed);
+        assert!(o.contains("Version 3 of this policy") && o.contains("gr2q7gf5lh6pzfdn") && o.contains("2 h ago"), "{o}");
+        assert!(o.contains("sign-policy") && !o.contains("acl apply"), "{o}");
     }
 }

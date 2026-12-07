@@ -84,6 +84,26 @@ pub enum RootCommand {
         #[arg(long, default_value = "default")]
         tenant: String,
     },
+    /// Sign the access policy (`--policy`, the whole file) as the tenant's next version, on top of the version this
+    /// device signed last there, or the one `--on` names by hash after you've checked it with the admin who signed it
+    /// (docs/access-control.md, "Signed policy"). From the first signed version on, the policy changes only this way.
+    /// Asks for the device's passphrase.
+    SignPolicy {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        policy: std::path::PathBuf,
+        /// The tenant whose policy it is, by its ID (`fleetlayer-control tenant list`).
+        #[arg(long, default_value = "default")]
+        tenant: String,
+        /// The hash of the plane's newest version, to sign on top of when this device didn't sign it.
+        #[arg(long)]
+        on: Option<String>,
+        /// Write the signed version to this file (JSON) instead of sending it, for a plane that reads its policy from
+        /// a file kept in git (`--policy-file`): commit it there, and the plane checks and takes it.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Every admin device lost, or one stolen: use the recovery kit to make this device the only admin. Writes a new
     /// kit to `--kit-out`; the old one stops working.
     Recover {
@@ -835,6 +855,94 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                     "Signed them for tenant {tenant}. Apply {} as usual: the plane passes them on with every message they decide.",
                     policy.display()
                 ),
+                Sent::Refused(e) | Sent::Unknown(e) => return Err(e),
+            }
+        }
+        RootCommand::SignPolicy { url, policy, tenant, on, out } => {
+            use crate::plane_policy::{Kept, Pending, PlaneHead, base, keep, kept};
+            let base_url = base_url(&url)?;
+            let pins = read_pins(&dir)?;
+            let (id, versions, s, _) = fetch_for(&client, &base_url, &pins, None, false, None).await?;
+            check_pin(pins.get(&id), &versions, &s)?;
+            let text = std::fs::read_to_string(&policy).with_context(|| policy.display().to_string())?;
+            let mut head_url = reqwest::Url::parse(&format!("{base_url}/v1/policy/head"))?;
+            head_url.query_pairs_mut().append_pair("tenant", &tenant);
+            let head_url = head_url.to_string();
+            let (status, head) = get(&client, &head_url).await?;
+            if status != 200 {
+                bail!("{head_url}: {status} {head}");
+            }
+            let plane = PlaneHead {
+                version: head["version"].as_u64().ok_or_else(|| anyhow!("{head_url}: no version in {head}"))?,
+                hash: head["hash"].as_str().map(str::to_string),
+            };
+            let plane_at = head["at"].as_i64().unwrap_or(0);
+            if plane_at > now() + fleetlayer_plane::policy::SKEW_S {
+                bail!("the plane says its newest version was signed in the future ({plane_at}): not signing on top of it");
+            }
+            let mine = kept(&dir, &s.root, &tenant)?;
+            let (version, prev) = base(&tenant, mine.as_ref(), &plane, on.as_deref())?;
+            let sealed = std::fs::read(device_path(&dir, &id))
+                .with_context(|| format!("this device has no key for plane {id}"))?;
+            let passphrase = match &inputs.passphrase {
+                Some(p) => Secret::new(p.clone()),
+                None => Secret::new(ask("This device's passphrase: ", true)?),
+            };
+            let (keys, _) = open_device_key(&sealed, &passphrase)?;
+            let admin = Admin::new(Alg::EdDSA, &keys.sign.public()).map_err(|e| anyhow!(e))?;
+            if !s.admins.contains(&admin) {
+                bail!("this device ({}) isn't one of the root's admins any more", admin.kid);
+            }
+            let signer = Borrowed { key: &keys.sign, admin };
+            let at = now().max(plane_at);
+            let draft = fleetlayer_plane::policy::Draft {
+                root: &s.root,
+                tenant: &tenant,
+                version,
+                prev: prev.as_deref(),
+                at,
+                root_version: s.version,
+                policy: &text,
+            };
+            let signed = fleetlayer_plane::policy::SignedPolicy::make(&draft, &signer).map_err(|e| anyhow!(e))?;
+            if let Some(out) = &out {
+                std::fs::write(out, serde_json::to_string_pretty(&signed)? + "\n")
+                    .with_context(|| out.display().to_string())?;
+                // The head checked now stays the base until the plane shows it took the file's version.
+                let checked = Kept {
+                    root: s.root.clone(),
+                    tenant: tenant.clone(),
+                    version: version - 1,
+                    hash: prev.clone().unwrap_or_default(),
+                    pending: Some(Pending { version, hash: signed.hash() }),
+                };
+                keep(&dir, checked)?;
+                if json_out {
+                    println!("{}", serde_json::json!({"tenant": tenant, "version": version, "hash": signed.hash(), "out": out}));
+                } else {
+                    println!(
+                        "Signed {} as version {version} of tenant {tenant}'s access policy ({}) into {}. Put that file \
+                         where the plane reads its policy file; it decides once the plane takes it.",
+                        policy.display(),
+                        signed.hash(),
+                        out.display()
+                    );
+                }
+                return Ok(());
+            }
+            match post(&client, &format!("{base_url}/v1/policy"), None, None, serde_json::to_string(&signed)?).await {
+                Sent::Taken(_) => {
+                    keep(&dir, Kept { root: s.root.clone(), tenant: tenant.clone(), version, hash: signed.hash(), pending: None })?;
+                    if json_out {
+                        println!("{}", serde_json::json!({"tenant": tenant, "version": version, "hash": signed.hash()}));
+                    } else {
+                        println!(
+                            "Signed {} as version {version} of tenant {tenant}'s access policy ({}). It decides now.",
+                            policy.display(),
+                            signed.hash()
+                        );
+                    }
+                }
                 Sent::Refused(e) | Sent::Unknown(e) => return Err(e),
             }
         }

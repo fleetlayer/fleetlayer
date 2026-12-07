@@ -77,6 +77,7 @@ mod send_anyway;
 mod sends;
 mod sensitive;
 mod session_rules;
+mod signed_policy;
 mod settings;
 mod shares;
 mod signin;
@@ -1070,6 +1071,7 @@ async fn main() -> anyhow::Result<()> {
     push::configure(settings.push_relays.clone());
     summaries::seal(settings.sealed_summaries);
     route::seal_names(settings.sealed_names);
+    signed_policy::require_everywhere(settings.signed_policy);
     peers::configure(settings.peer_address.clone(), settings.peer_private_addresses);
     node_tokens::trust_proxies(settings.trusted_proxies.clone());
     unheard::configure(settings.trouble_fallback.clone());
@@ -2884,7 +2886,8 @@ async fn serve(
         .route("/v1/guests", get(api::get_guests))
         .route("/v1/guests/{name}/decline", axum::routing::post(api::post_guest_decline))
         .route("/v1/guests/{name}/promote", axum::routing::post(api::post_guest_promote))
-        .route("/v1/policy", get(api::get_policy))
+        .route("/v1/policy", get(api::get_policy).post(signed_policy::post))
+        .route("/v1/policy/head", get(signed_policy::get_head))
         .route("/v1/access", get(api::get_access))
         .route("/v1/links", get(api::get_links).post(api::post_link))
         .route("/v1/nodes/ownerless", get(api::get_ownerless))

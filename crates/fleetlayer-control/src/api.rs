@@ -2235,7 +2235,8 @@ pub async fn get_policy(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiR
     let (text, builtin) = crate::authz::effective(&app.db, DEFAULT_TENANT).await.map_err(internal)?;
     let parsed = app.authz.policy(&app.db, DEFAULT_TENANT).await.map_err(internal)?;
     let policy = serde_json::to_value(&parsed.file).unwrap_or_default();
-    Ok(Json(json!({"text": text, "builtin": builtin, "policy": policy})))
+    let signed = crate::signed_policy::signer_of(&app.db, DEFAULT_TENANT).await.map_err(internal)?;
+    Ok(Json(json!({"text": text, "builtin": builtin, "policy": policy, "signed": signed})))
 }
 
 /// `GET /v1/access` (admin token, or a delegate token for one of the tenant's admins): the access map, each node's
