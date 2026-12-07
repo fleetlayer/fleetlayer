@@ -117,6 +117,7 @@ async fn a_granted_file_is_read_and_nothing_else() {
 /// A control plane the node doesn't trust never reads the granted file (sc-10787).
 #[tokio::test]
 async fn an_untrusted_plane_never_reads_the_file() {
+    crate::test_watchdog::watch();
     let mut s = setup().await;
     Arc::get_mut(&mut s.node).unwrap().control = Some(crate::config::ControlConfig {
         url: "wss://acme.fleetlayer.cloud/v1/link".into(),

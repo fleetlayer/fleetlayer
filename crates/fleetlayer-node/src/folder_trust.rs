@@ -219,8 +219,11 @@ mod tests {
         let app = folder(home, "app/src", 0o755);
         std::fs::set_permissions(home.join("app"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         assert!(safe_folder(std::path::Path::new(&app), home, uid).is_ok());
-        let e = safe_folder(std::path::Path::new(&app), home, uid + 1).unwrap_err();
-        assert!(e.contains("belongs to another user"), "{e}");
+        // Run as root (the build servers' containers), every folder is root's, which counts as safe.
+        if uid != 0 {
+            let e = safe_folder(std::path::Path::new(&app), home, uid + 1).unwrap_err();
+            assert!(e.contains("belongs to another user"), "{e}");
+        }
         std::fs::set_permissions(home.join("app"), std::os::unix::fs::PermissionsExt::from_mode(0o775)).unwrap();
         let e = safe_folder(std::path::Path::new(&app), home, uid).unwrap_err();
         assert!(e.contains("app can be written by other users"), "a parent group-writable: {e}");
