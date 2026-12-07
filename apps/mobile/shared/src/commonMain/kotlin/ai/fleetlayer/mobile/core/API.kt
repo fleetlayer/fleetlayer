@@ -275,6 +275,19 @@ sealed class APIError(message: String) : Exception(message) {
         }
 
     companion object {
+        /**
+         * Whether a 503 is the control plane saying the node isn't linked (its `NOT_HERE` error, -32010, or its
+         * "node … is offline"), not a proxy's 503 while the control plane itself restarts for a deploy: that one says
+         * nothing about the machine, which the phone showed as offline beside a green dot (7 Dec 2026).
+         */
+        fun saysNodeOffline(body: ByteArray): Boolean {
+            val text = body.decodeToString()
+            val code = lenient { readJson(text) { json -> json.asObject().optional("code") { it.asLong() } } }
+            return code == -32010L || NODE_OFFLINE.containsMatchIn(text)
+        }
+
+        private val NODE_OFFLINE = Regex("""^node \S.* is offline$""")
+
         /** The error an answer says, or null when it's a success (2xx). */
         fun from(status: Int, body: ByteArray): APIError? {
             val parsed = lenient {
@@ -298,7 +311,7 @@ sealed class APIError(message: String) : Exception(message) {
                 404 -> NotFound
                 409 -> Conflict(text)
                 429 -> TooManyRequests
-                503 -> NodeOffline
+                503 -> if (saysNodeOffline(body)) NodeOffline else Server(status)
                 in 500 until 600 -> Server(status)
                 else -> Refused(text)
             }

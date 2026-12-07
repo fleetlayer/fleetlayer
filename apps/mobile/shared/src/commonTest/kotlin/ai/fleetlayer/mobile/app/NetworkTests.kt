@@ -75,7 +75,7 @@ class NetworkTests {
     fun everyStatusIsAnAnswerTheCoreReads() = runTest {
         for ((status, error) in listOf(
             401 to APIError.SignedOut, 404 to APIError.NotFound, 429 to APIError.TooManyRequests,
-            503 to APIError.NodeOffline, 500 to APIError.Server(500), 409 to APIError.Conflict("busy"),
+            503 to APIError.Server(503), 500 to APIError.Server(500), 409 to APIError.Conflict("busy"),
         )) {
             val mock = Mock(json("""{"error":"busy"}""", HttpStatusCode.fromValue(status)))
             val thrown = assertFailsWith<APIError> { Client(HttpTransport(mock.http, endpoint)).me() }

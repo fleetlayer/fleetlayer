@@ -1039,6 +1039,11 @@ class OutboxesTest {
         assertEquals(SendOutcome.OutcomeUnknown(), SendOutcome.from(409, json("""{"error":"outcome_unknown"}""")))
         assertEquals(SendOutcome.TryLater("working"), SendOutcome.from(409, json("""{"code":-32012,"message":"working"}""")))
         assertEquals(SendOutcome.TryLater("its machine is offline"), SendOutcome.from(503, json("node laptop is offline")))
+        assertEquals(SendOutcome.TryLater("its machine is offline"), SendOutcome.from(503, json("""{"code":-32010,"message":"node laptop is offline"}""")))
+        // A proxy's 503 while the control plane restarts says nothing about the machine.
+        assertEquals(SendOutcome.NoAnswer, SendOutcome.from(503, json("")))
+        assertEquals(SendOutcome.NoAnswer, SendOutcome.from(503, json("<html><body>503 Service Unavailable</body></html>")))
+        assertEquals(SendOutcome.NoAnswer, SendOutcome.from(503, json("no available server")))
         assertEquals(SendOutcome.TryLater(null), SendOutcome.from(429, json("")))
         assertEquals(SendOutcome.NoAnswer, SendOutcome.from(500, json("")))
         assertEquals(SendOutcome.NoAnswer, SendOutcome.from(504, json("")))

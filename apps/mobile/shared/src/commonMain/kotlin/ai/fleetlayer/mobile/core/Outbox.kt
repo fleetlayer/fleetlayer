@@ -298,7 +298,8 @@ sealed interface SendOutcome {
                         inputLine = parsed?.reason == "typing" && parsed.typed != "left",
                     )
                 }
-                503 -> TryLater(OFFLINE)
+                // The node isn't linked; any other 503 is the control plane restarting (a deploy): no answer yet.
+                503 -> if (APIError.saysNodeOffline(body)) TryLater(OFFLINE) else NoAnswer
                 429 -> TryLater(null)
                 in 500 until 600 -> NoAnswer
                 // Typed into the input line, then refused because the line read something else: the text is there and
