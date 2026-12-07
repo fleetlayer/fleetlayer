@@ -11,6 +11,9 @@
 //! audit_witnesses:                        # optional: witnesses that cosign the audit log's checkpoints
 //!   - url: https://witness.example/       # its submission prefix (…/add-checkpoint)
 //!     key: witness.example/w1+1234abcd+BO…  # its cosignature key
+//! key_log_key_file: ~/.local/state/fleetlayer/control/key-log-key   # the key transparency log's, likewise
+//! key_log_anchor_dir: ~/key-log-anchors  # optional
+//! key_log_witnesses: []                  # optional: witnesses that cosign the key log's checkpoints
 //! policy_files: [~/fleet/policy.yaml]    # optional, as --policy-file
 //! handoff_days: 30                       # optional: how long handoffs and their notes are kept
 //! event_days: 30                         # optional: how long events are kept (session.status: 7 at most)
@@ -63,6 +66,10 @@ struct File {
     audit_anchor_dir: Option<String>,
     #[serde(default)]
     audit_witnesses: Vec<WitnessFile>,
+    key_log_key_file: Option<String>,
+    key_log_anchor_dir: Option<String>,
+    #[serde(default)]
+    key_log_witnesses: Vec<WitnessFile>,
     #[serde(default)]
     policy_files: Vec<String>,
     handoff_days: Option<u32>,
@@ -170,6 +177,10 @@ pub struct Settings {
     pub audit_anchor_dir: Option<PathBuf>,
     /// The witnesses that cosign the audit log's checkpoints (`audit::Witness`).
     pub audit_witnesses: Vec<crate::audit::Witness>,
+    /// The key transparency log's key file, anchor folder and witnesses (`crate::key_log`), like the audit log's.
+    pub key_log_key_file: Option<PathBuf>,
+    pub key_log_anchor_dir: Option<PathBuf>,
+    pub key_log_witnesses: Vec<crate::audit::Witness>,
     pub policy_files: Vec<policy_files::Source>,
     /// How long handoffs and their notes are kept, in days (30 when absent).
     pub handoff_days: Option<u32>,
@@ -295,32 +306,10 @@ impl Settings {
             sealed_summaries: f.sealed_summaries,
             sealed_names: f.sealed_names,
             signed_policy: f.signed_policy,
-            audit_witnesses: f
-                .audit_witnesses
-                .iter()
-                .map(|w| {
-                    let key = fleetlayer_tlog::Cosigner::parse(&w.key)
-                        .map_err(|e| anyhow::anyhow!("audit_witnesses: the key of {}: {e}", w.url))?;
-                    anyhow::ensure!(
-                        w.url.starts_with("https://") || w.url.starts_with("http://"),
-                        "audit_witnesses: {} isn't an http(s) address",
-                        w.url
-                    );
-                    Ok(crate::audit::Witness { url: w.url.clone(), key })
-                })
-                .collect::<anyhow::Result<Vec<crate::audit::Witness>>>()
-                .and_then(|ws| {
-                    for (i, w) in ws.iter().enumerate() {
-                        anyhow::ensure!(
-                            !ws[..i]
-                                .iter()
-                                .any(|o| o.key.key == w.key.key || (o.key.name == w.key.name && o.key.id == w.key.id)),
-                            "audit_witnesses lists {} twice",
-                            w.key.name
-                        );
-                    }
-                    Ok(ws)
-                })?,
+            audit_witnesses: witnesses("audit_witnesses", &f.audit_witnesses)?,
+            key_log_witnesses: witnesses("key_log_witnesses", &f.key_log_witnesses)?,
+            key_log_key_file: f.key_log_key_file.as_deref().map(expand),
+            key_log_anchor_dir: f.key_log_anchor_dir.as_deref().map(expand),
             policy_files: policy,
             handoff_days: f.handoff_days,
             event_days: f.event_days,
@@ -520,6 +509,32 @@ pub fn proof(path: &Path, nonce: &str) -> Option<bool> {
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     let mine = v["nonce"].as_str()?;
     (mine.len() >= 32 && mine == nonce).then(|| v["confirmed"] == true)
+}
+
+/// Parse a list of witnesses (`audit_witnesses`, `key_log_witnesses`): each key a C2SP vkey, each address http(s),
+/// none listed twice.
+fn witnesses(field: &str, list: &[WitnessFile]) -> anyhow::Result<Vec<crate::audit::Witness>> {
+    let ws = list
+        .iter()
+        .map(|w| {
+            let key = fleetlayer_tlog::Cosigner::parse(&w.key)
+                .map_err(|e| anyhow::anyhow!("{field}: the key of {}: {e}", w.url))?;
+            anyhow::ensure!(
+                w.url.starts_with("https://") || w.url.starts_with("http://"),
+                "{field}: {} isn't an http(s) address",
+                w.url
+            );
+            Ok(crate::audit::Witness { url: w.url.clone(), key })
+        })
+        .collect::<anyhow::Result<Vec<crate::audit::Witness>>>()?;
+    for (i, w) in ws.iter().enumerate() {
+        anyhow::ensure!(
+            !ws[..i].iter().any(|o| o.key.key == w.key.key || (o.key.name == w.key.name && o.key.id == w.key.id)),
+            "{field} lists {} twice",
+            w.key.name
+        );
+    }
+    Ok(ws)
 }
 
 #[cfg(test)]

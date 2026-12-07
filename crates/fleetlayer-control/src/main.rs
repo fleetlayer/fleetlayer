@@ -34,6 +34,7 @@ mod icon_images;
 mod icon_rules;
 mod instructions;
 mod interviews;
+mod key_log;
 mod link;
 mod link_alerts;
 mod me;
@@ -1167,6 +1168,7 @@ async fn main() -> anyhow::Result<()> {
                 );
             }
             tokio::spawn(audit::run(app.clone(), audit_anchor_dir));
+            key_log::start(read_key(settings.key_log_key_file.as_deref())?, &settings, app.db.clone())?;
             tokio::spawn(starts::run(app.clone()));
             // Every node's sessions are listed as reconnecting until it links: a client waiting hears when they go.
             reconnecting::touch_at(&app, db::now_ms() + reconnecting::grace());

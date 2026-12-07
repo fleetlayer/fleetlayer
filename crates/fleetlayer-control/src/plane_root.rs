@@ -288,6 +288,14 @@ pub async fn accept_proved(
             format!("version {} was taken meanwhile: fetch the root again", v.draft.version),
         ));
     }
+    // In the key transparency log, with the version: a root version nobody can see logged isn't taken.
+    let leaf = fleetlayer_tlog::KeyLeaf {
+        kind: fleetlayer_tlog::key_leaf::Kind::Root,
+        subject: state.root.clone(),
+        seq: v.draft.version,
+        hash: state.hash.clone(),
+    };
+    crate::key_log::append(&mut tx, &leaf).await.map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     Ok(state)
 }

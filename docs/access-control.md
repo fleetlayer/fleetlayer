@@ -1073,6 +1073,36 @@ What this adds: with a quorum of honest witnesses, every tree a node holds a rec
 the witnesses saw one history, so an auditor checking against the same witnesses sees the node's statements too. The
 node trusts the witness keys in its own node.yaml, never ones the plane sends.
 
+## The key transparency log
+
+The records that say who may speak for whom are logged as well, in a second log beside the audit log: each version of
+the [plane root](plane-root.md), and (as they land) each version of a tenant's signed policy and each link of a
+person's device chain. A plane that showed two people two different versions of one record would have to log both
+under one tree, and witnesses cosign only one history, so a client that checks a record against a witnessed
+checkpoint sees the record everyone else sees. Clients checking it come next; for now the plane keeps and publishes
+the log.
+
+- **A leaf per record.** Each leaf names the record's kind (`root`, `policy`, `chain-link`), whose it is (the root's
+  ID, the tenant, the chain's ID), which one (its version or link number) and the record's own hash. The record
+  itself stays where its own API serves it. A leaf is written in the transaction that takes its record, so a record
+  is taken only if it's logged, and the log takes one leaf per record: a second version 3 of one root is refused.
+- **Its own key, tables and witnesses.** The settings mirror the audit log's:
+
+  ```yaml
+  key_log_key_file: ~/.local/state/fleetlayer/control/key-log-key
+  key_log_anchor_dir: ~/key-log-anchors     # optional: checkpoints and tiles, every minute it grew
+  key_log_witnesses:                        # optional, as audit_witnesses
+    - url: https://witness.example/
+      key: witness.example+1234abcd+BO…
+  ```
+
+  Its key comes from a different derivation than the audit log's, so even one secret in both files gives two keys,
+  and its checkpoints' origin starts `fleetlayer-keys/`: neither log's checkpoint can pass for the other's. Witnesses
+  need `key_log_key_file`, as they need `audit_key_file`.
+- **It stops rather than writes past tampering.** The audit log reports a stored tree that no longer matches what it
+  signed and keeps recording decisions. The key log refuses: while its tree doesn't match, it takes no record (no
+  new root version), and `/healthz` reports it degraded.
+
 ## Tools at the level of their own tools
 
 A shared tool is often an MCP server with many tools of its own. The machine sharing it can allow or deny them one by
