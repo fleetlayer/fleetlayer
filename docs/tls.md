@@ -33,7 +33,8 @@ TLS for it (Caddy, Traefik, a Cloudflare tunnel), you don't need this.
 `/healthz` shows the certificate's state under `tls` (`waiting`, or `ready` with when it ends and the last error). It
 reports the control plane degraded when the certificate ends within a week (renewal starts about a month before) or an
 HTTPS listener stopped, and warns when a renewal failed or the first certificate has taken over a day. Waiting for
-the first certificate is never degraded, so a new plane whose DNS is slow doesn't fail its rollout.
+the first certificate becomes degraded only after three days, well past any rollout, so a new plane whose DNS is slow
+doesn't fail its rollout but one that never gets a certificate still alerts.
 
 ## Set it up
 
@@ -46,11 +47,13 @@ tls:
   listen: 0.0.0.0:7443
   hooks_names: [hooks.fleet.example.com]   # optional: webhooks (GitHub's, Sentry's) on a listener of their own
   hooks_listen: 0.0.0.0:7444
-  dir: ~/.local/state/fleetlayer/control/tls   # optional: the key's directory (default: tls/ beside the database)
+  dir: ~/.local/state/fleetlayer/control/tls   # optional: the keys' directory (default: tls/ beside the database)
   acme_directory: https://acme-v02.api.letsencrypt.org/directory   # optional
 ```
 
 - One certificate covers `names` and `hooks_names`. The ingress sends each name to its listener.
+- `tls.dir` holds only the TLS keys: the control plane makes it private to its user (mode 700) on every write, so
+  never point it at the state directory itself or anything shared.
 - `names_file`, `hooks_names_file` and `acme_directory_file` read the same values from files at start, one per line,
   for settings shared by many control planes (a hosted cell reads its names from its Secret). When `names_file`
   isn't there, the control plane starts without its HTTPS listeners and says so in its log; a missing

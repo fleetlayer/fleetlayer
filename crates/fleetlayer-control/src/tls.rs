@@ -165,6 +165,8 @@ const EXPIRY_DEGRADED: u64 = 7 * 86_400;
 /// How long the first certificate may take before `/healthz` warns: a new cell's DNS can take a while to reach the
 /// CA, and a degraded rollout would roll back for that.
 const FIRST_WARN: u64 = 86_400;
+/// How long before it's degraded: well past any rollout's soak, and by then nobody can reach the plane over HTTPS.
+const FIRST_DEGRADED: u64 = 3 * 86_400;
 
 /// `/healthz`'s view of HTTPS: (degraded, warnings, the certificate's state), all empty without `tls`.
 pub fn health() -> (Vec<String>, Vec<String>, Option<fleetlayer_tls::Status>) {
@@ -189,11 +191,14 @@ fn judge(status: &fleetlayer_tls::Status, stopped: &[&str], now: u64) -> (Vec<St
         )),
         Status::Ready { last_error: Some(e), .. } => warnings.push(format!("tls: the last renewal attempt failed: {e}")),
         Status::Ready { .. } => {}
-        Status::Waiting { since, last_error, .. } if now.saturating_sub(*since) >= FIRST_WARN => warnings.push(format!(
-            "tls: no certificate for {} hours, so HTTPS refuses every handshake{}",
-            now.saturating_sub(*since) / 3600,
-            why(last_error)
-        )),
+        Status::Waiting { since, last_error, .. } if now.saturating_sub(*since) >= FIRST_WARN => {
+            let line = format!(
+                "tls: no certificate for {} hours, so HTTPS refuses every handshake{}",
+                now.saturating_sub(*since) / 3600,
+                why(last_error)
+            );
+            if now.saturating_sub(*since) >= FIRST_DEGRADED { degraded.push(line) } else { warnings.push(line) }
+        }
         Status::Waiting { .. } => {}
     }
     (degraded, warnings)
@@ -330,7 +335,9 @@ mod tests {
         let waiting = |hours: u64| Status::Waiting { since: now - hours * 3600, last_error: None, next_try: None };
         assert_eq!(judge(&waiting(2), &[], now), (vec![], vec![]), "a new cell waiting for DNS: nothing yet");
         let (d, w) = judge(&waiting(30), &[], now);
-        assert!(d.is_empty() && w[0].contains("30 hours"), "never degraded, so a rollout doesn't roll back");
+        assert!(d.is_empty() && w[0].contains("30 hours"), "only a warning, so a rollout doesn't roll back");
+        let (d, w) = judge(&waiting(80), &[], now);
+        assert!(w.is_empty() && d[0].contains("80 hours"), "three days without one: degraded, so it alerts");
         let (d, _) = judge(&ready(60, None), &["webhooks"], now);
         assert!(d[0].contains("webhooks"));
     }
