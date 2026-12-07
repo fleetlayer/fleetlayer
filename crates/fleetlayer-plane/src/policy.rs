@@ -153,16 +153,20 @@ impl SignedPolicy {
         Head { tenant: self.tenant.clone(), version: self.version, hash: self.hash(), at: self.at }
     }
 
-    /// Well formed, and signed by the key it names.
-    fn signed(&self) -> Result<(), String> {
+    /// Well formed, and signed by the key it names. That says nothing about who that key is: only [`Self::check`]
+    /// says an admin signed it.
+    fn self_signed(&self) -> Result<(), String> {
         well_formed(&self.draft())?;
         self.signer.verifies(&self.bytes(), &unb64(&self.sig)?)
     }
 
-    /// Check it's for the root `s`, signed by one of its admins now (in `s`, the root's newest version the checker
-    /// holds), and not dated more than [`SKEW_S`] after `now` (seconds). A policy signed by an admin the root has
-    /// since removed doesn't pass: an admin signs it again.
-    pub fn check(&self, s: &State, now: i64) -> Result<(), String> {
+    /// Check it's `tenant`'s, for the root `s`, signed by one of its admins now (in `s`, the root's newest version
+    /// the checker holds), and not dated more than [`SKEW_S`] after `now` (seconds). A policy signed by an admin the
+    /// root has since removed doesn't pass: an admin signs it again.
+    pub fn check(&self, tenant: &str, s: &State, now: i64) -> Result<(), String> {
+        if self.tenant != tenant {
+            return Err(format!("the policy is tenant {}'s, not {tenant}'s", self.tenant));
+        }
         if self.root != s.root {
             return Err(format!("the policy is signed for root {}, not {}", self.root, s.root));
         }
@@ -178,7 +182,7 @@ impl SignedPolicy {
         if self.at > now + SKEW_S {
             return Err("the policy is signed with a time in the future".into());
         }
-        self.signed()
+        self.self_signed()
     }
 
     /// Whether this version follows `head` (none: the tenant has no signed policy yet): the same tenant, the next
@@ -217,23 +221,43 @@ impl SignedPolicy {
     }
 }
 
-/// Take `versions` (oldest first) onto `head`, and return where they leave the chain. Each must follow the one before
-/// and be signed by the key it names; the last must pass [`SignedPolicy::check`] against the root `s` now. Versions
-/// between, signed by admins the root has since removed, count: the last one's `prev` vouches for each of them.
-pub fn replay(head: Option<&Head>, versions: &[SignedPolicy], s: &State, now: i64) -> Result<Head, String> {
+/// Take `versions` of `tenant`'s policy (oldest first) onto `head`, and return where they leave the chain. Each must
+/// follow the one before and be signed by the key it names; the last must pass [`SignedPolicy::check`] against the
+/// root `s` now. The version `head` names, sent again first, is skipped: nothing to do.
+///
+/// Versions between count on the last one's word: its signer, a current admin, signed its `prev`, which pins each of
+/// them by hash. Their own signatures are checked only against the keys they name, which may since have left the root
+/// (or, from a plane making history up, never been in it). Only the last version's text is enforced, so that's safe
+/// for deciding; but **whoever signs the next version** must build on a head they checked themselves (one they keep,
+/// or a replay from version 1 they've compared with what they meant to sign), never on whatever head a plane serves,
+/// or their signature vouches for history the plane wrote.
+pub fn replay(
+    tenant: &str,
+    head: Option<&Head>,
+    versions: &[SignedPolicy],
+    s: &State,
+    now: i64,
+) -> Result<Head, String> {
+    let versions = match (head, versions.first()) {
+        (Some(h), Some(f)) if f.version == h.version && f.tenant == h.tenant && f.hash() == h.hash => &versions[1..],
+        _ => versions,
+    };
     let Some(last) = versions.last() else {
-        return head.cloned().ok_or_else(|| "no signed policy to take".to_string());
+        return head.filter(|h| h.tenant == tenant).cloned().ok_or_else(|| "no signed policy to take".to_string());
     };
     let mut at = head.cloned();
     for v in versions {
+        if v.tenant != tenant {
+            return Err(format!("version {} is tenant {}'s, not {tenant}'s", v.version, v.tenant));
+        }
         if v.root != s.root {
             return Err(format!("version {} is signed for root {}, not {}", v.version, v.root, s.root));
         }
         v.follows(at.as_ref())?;
-        v.signed()?;
+        v.self_signed()?;
         at = Some(v.head());
     }
-    last.check(s, now)?;
+    last.check(tenant, s, now)?;
     Ok(last.head())
 }
 
@@ -280,14 +304,14 @@ mod tests {
         let (a, b) = (signer(1), signer(2));
         let s = state(vec![a.admin().clone()]);
         let p = SignedPolicy::make(&draft(1, None, "version: 2\n", NOW), &a).unwrap();
-        assert_eq!(p.check(&s, NOW), Ok(()));
+        assert_eq!(p.check("t_1", &s, NOW), Ok(()));
         let by_b = SignedPolicy::make(&draft(1, None, "version: 2\n", NOW), &b).unwrap();
-        assert!(by_b.check(&s, NOW).unwrap_err().contains("isn't one of the root's admins"));
+        assert!(by_b.check("t_1", &s, NOW).unwrap_err().contains("isn't one of the root's admins"));
         let other_root = SignedPolicy::make(&Draft { root: "fr_y", ..draft(1, None, "version: 2\n", NOW) }, &a);
-        assert!(other_root.unwrap().check(&s, NOW).unwrap_err().contains("root fr_y"));
+        assert!(other_root.unwrap().check("t_1", &s, NOW).unwrap_err().contains("root fr_y"));
         let newer_root = SignedPolicy::make(&Draft { root_version: 4, ..draft(1, None, "x", NOW) }, &a).unwrap();
-        assert!(newer_root.check(&s, NOW).unwrap_err().contains("fetch the root"));
-        assert!(p.check(&s, NOW - SKEW_S - 1).unwrap_err().contains("future"));
+        assert!(newer_root.check("t_1", &s, NOW).unwrap_err().contains("fetch the root"));
+        assert!(p.check("t_1", &s, NOW - SKEW_S - 1).unwrap_err().contains("future"));
     }
 
     #[test]
@@ -296,7 +320,7 @@ mod tests {
         let s = state(vec![a.admin().clone()]);
         let c = chain(&a);
         let p = &c[1];
-        assert_eq!(p.check(&s, NOW + 10), Ok(()));
+        assert_eq!(p.check("t_1", &s, NOW + 10), Ok(()));
         for changed in [
             SignedPolicy { tenant: "t_2".into(), ..p.clone() },
             SignedPolicy { version: 3, ..p.clone() },
@@ -305,13 +329,13 @@ mod tests {
             SignedPolicy { root_version: 2, ..p.clone() },
             SignedPolicy { policy: "version: 2\ndefault: allow\n".into(), ..p.clone() },
         ] {
-            assert!(changed.check(&s, NOW + 100).is_err(), "{changed:?}");
+            assert!(changed.check("t_1", &s, NOW + 100).is_err(), "{changed:?}");
         }
         // The signer swapped for another admin, with the first one's signature.
         let b = signer(2);
         let s2 = state(vec![a.admin().clone(), b.admin().clone()]);
         let swapped = SignedPolicy { signer: b.admin().clone(), ..p.clone() };
-        assert!(swapped.check(&s2, NOW + 100).is_err());
+        assert!(swapped.check("t_1", &s2, NOW + 100).is_err());
     }
 
     #[test]
@@ -357,28 +381,36 @@ mod tests {
         let (a, b) = (signer(1), signer(2));
         let c = chain(&a);
         let s = state(vec![a.admin().clone()]);
-        assert_eq!(replay(None, &c, &s, NOW + 20), Ok(c[2].head()));
-        assert_eq!(replay(Some(&c[0].head()), &c[1..], &s, NOW + 20), Ok(c[2].head()));
-        assert_eq!(replay(Some(&c[2].head()), &[], &s, NOW), Ok(c[2].head()));
-        assert!(replay(None, &[], &s, NOW).is_err());
-        assert!(replay(None, &c[1..], &s, NOW).is_err(), "not from version 1");
-        assert!(replay(None, &[c[0].clone(), c[2].clone()], &s, NOW + 20).is_err(), "a gap");
+        assert_eq!(replay("t_1", None, &c, &s, NOW + 20), Ok(c[2].head()));
+        assert_eq!(replay("t_1", Some(&c[0].head()), &c[1..], &s, NOW + 20), Ok(c[2].head()));
+        assert_eq!(replay("t_1", Some(&c[2].head()), &[], &s, NOW), Ok(c[2].head()));
+        assert!(replay("t_1", None, &[], &s, NOW).is_err());
+        // The head sent again is nothing to do, alone or before the versions after it.
+        assert_eq!(replay("t_1", Some(&c[2].head()), &c[2..], &s, NOW + 20), Ok(c[2].head()));
+        assert_eq!(replay("t_1", Some(&c[1].head()), &c[1..], &s, NOW + 20), Ok(c[2].head()));
+        assert!(replay("t_1", Some(&c[2].head()), &c[1..], &s, NOW + 20).unwrap_err().contains("older"));
+        // Another tenant's chain, under the same root, for a node with no head yet (or with one).
+        assert!(replay("t_2", None, &c, &s, NOW + 20).unwrap_err().contains("tenant t_1's"));
+        assert!(replay("t_2", Some(&c[2].head()), &[], &s, NOW + 20).is_err());
+        assert!(c[0].check("t_2", &s, NOW).unwrap_err().contains("tenant t_1's"));
+        assert!(replay("t_1", None, &c[1..], &s, NOW).is_err(), "not from version 1");
+        assert!(replay("t_1", None, &[c[0].clone(), c[2].clone()], &s, NOW + 20).is_err(), "a gap");
         // `a` removed from the root, `b` added: the old versions still count once `b` signs the next.
         let s2 = state(vec![b.admin().clone()]);
-        assert!(replay(None, &c, &s2, NOW + 20).unwrap_err().contains("isn't one of the root's admins"));
+        assert!(replay("t_1", None, &c, &s2, NOW + 20).unwrap_err().contains("isn't one of the root's admins"));
         let h3 = c[2].hash();
         let v4 = SignedPolicy::make(&draft(4, Some(&h3), "version: 2\n", NOW + 30), &b).unwrap();
         let mut all = c.clone();
         all.push(v4.clone());
-        assert_eq!(replay(None, &all, &s2, NOW + 30), Ok(v4.head()));
+        assert_eq!(replay("t_1", None, &all, &s2, NOW + 30), Ok(v4.head()));
         // A version between with a broken signature is refused, though the last is good.
         let mut broken = all.clone();
         broken[1].sig = broken[0].sig.clone();
-        assert!(replay(None, &broken, &s2, NOW + 30).is_err());
+        assert!(replay("t_1", None, &broken, &s2, NOW + 30).is_err());
         // A version between for another root.
         let mut moved = all;
         moved[1].root = "fr_y".into();
-        assert!(replay(None, &moved, &s2, NOW + 30).is_err());
+        assert!(replay("t_1", None, &moved, &s2, NOW + 30).is_err());
     }
 
     #[test]
