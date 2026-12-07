@@ -3943,8 +3943,8 @@ docs. Rough edges still open are stories on the Fleetlayer board.
 - **How it was solved** (sc-10590): the plane reads each pattern by its node part, the permissive way for where it
   sits (allow and only's `to` as every session on the node, deny and only's `who` as none), so it refuses only what the
   policy refuses whatever the tabs are; the receiving node, which opens both tabs from the sealed address, checks the
-  rest against rules a plane root admin signed (now the tenant's signed policy, `fleetlayer plane root sign-policy`,
-  sc-9495), keeping the newest it has seen on disk. Where no node checks (older nodes, no pinned root, connected fleets) the plane reads the patterns the other way
+  rest against rules a plane root admin signed (`fleetlayer plane root sign-rules`), keeping the newest it has seen on
+  disk. Where no node checks (older nodes, no pinned root, connected fleets) the plane reads the patterns the other way
   and refuses whatever might be refused. Footguns found on the way: a reply window opened before the node's verdict
   let a refused message's target answer past its `only` list; `except` and groups flip direction by position, so the
   reading has to be per occurrence; whether an allow rule is needed is per tenant; a node that keeps rules has to
