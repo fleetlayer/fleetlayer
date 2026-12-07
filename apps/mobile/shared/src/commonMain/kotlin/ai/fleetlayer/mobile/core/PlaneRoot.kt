@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.core
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -466,7 +467,8 @@ object PlaneRoot {
         val id = field("id")
         val genesis = unbase64url(field("genesis"))?.takeIf { it.size == 32 } ?: problem("a card's genesis key is 32 bytes")
         val recoveryHash = unbase64url(field("recovery_hash"))?.takeIf { it.size == 32 } ?: problem("a card's recovery hash is 32 bytes")
-        val recovery = payload["recovery"]
+        // A null `recovery` is no field at all, as serde reads it.
+        val recovery = payload["recovery"]?.takeUnless { it is JsonNull }
         val kit = recovery != null
         if (kit && (recovery as? JsonPrimitive)?.takeIf { it.isString }?.content != RECOVERY_KIT) {
             problem("a card whose recovery the app doesn't know: update the app")
