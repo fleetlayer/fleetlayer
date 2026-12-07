@@ -511,6 +511,7 @@ pub async fn watch_nodes(ctx: Arc<Ctx>, health: Arc<Mutex<ManagerHealth>>) {
                             .annotations()
                             .get(crate::failover::AUTO_FAILOVER_AT)
                             .and_then(|t| t.parse().ok()),
+                        auto_failover_from: c.annotations().get(crate::failover::AUTO_FAILOVER_FROM).cloned(),
                     }
                 })
                 .collect();
@@ -522,8 +523,12 @@ pub async fn watch_nodes(ctx: Arc<Ctx>, health: Arc<Mutex<ManagerHealth>>) {
                 tracing::warn!(cell = %cell, "failing over from a lost node");
                 // As `fleetlayer-cells failover` does: a new volume wherever the scheduler puts it. The annotation in
                 // the same patch is what the hourly cap counts.
+                let from = seen.iter().find(|c| &c.name == cell).and_then(|c| c.node.clone());
                 let patch = serde_json::json!({
-                    "metadata": { "annotations": { crate::failover::AUTO_FAILOVER_AT: wall.to_string() } },
+                    "metadata": { "annotations": {
+                        crate::failover::AUTO_FAILOVER_AT: wall.to_string(),
+                        crate::failover::AUTO_FAILOVER_FROM: from,
+                    } },
                     "spec": { "failover": failover, "node": null }
                 });
                 if let Err(e) = cells.patch(cell, &PatchParams::default(), &Patch::Merge(&patch)).await {
