@@ -57,6 +57,7 @@ mod plugins;
 mod pq;
 mod projects;
 mod readings;
+mod replies;
 mod restart;
 mod restart_needed;
 mod say_record;

@@ -1326,7 +1326,9 @@ check a rule such as `only: [{who: "worker@build", can: message, to: ["review@ho
 that one still hold: the plane checks the nodes they name, and the node a message goes to checks both sessions' tabs
 before delivering, against the tenant's [signed policy](#signed-policy).
 How it's split, what each side trusts and what the plane can still learn: [Rules for single
-sessions](envelopes.md#rules-for-single-sessions).
+sessions](envelopes.md#rules-for-single-sessions). In short: a `deny` or `only` rule holds against a plane that
+doesn't follow the rules once the node has seen them, and an `allow` rule's tab part only as far as the plane's own
+decisions do.
 
 It changes nothing about who's trusted. A node already says what its own sessions are called, and the receiving node
 checks the rules that protect its own sessions, so a rule for one session is as strong as it was with clear names:
