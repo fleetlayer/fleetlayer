@@ -1879,7 +1879,12 @@ A `sync_source` plugin publishes through its node:
   copy, not on a retry and not when it comes back.
 - `version` only goes up; a target ignores anything older than what it applied.
 - Every bundle is **secret** for now (`secret: true`; the node refuses anything else): the publishing node seals the
-  items to each target node's public key (one age file per target) before anything leaves the machine. The control
+  items to each target node's public key (one age file per target) before anything leaves the machine. What's sealed is
+  `{body, sig}`: the body is JSON naming the publishing node, the bundle, its version and its items (`{from, bundle,
+  version, items}`), and `sig` the publishing node's Ed25519 signature over `fleetlayer-bundle/1`, a zero byte, then
+  the body (base64url), since sealing alone doesn't say who sealed. For now a node sends that form only when its
+  node.yaml marks its control plane `untrusted`, and the bare array of items otherwise, since nodes on older builds
+  read only the array; every node reads both. The control
   plane relays ciphertext it can't read and **never stores it**. It keeps only who owes whom which version, so a target
   that was offline gets the latest version when it's back and its source is online: whichever of the two links last,
   the control plane asks the source's node to seal a fresh copy (`link/sync_wanted`). While the source is offline, the
@@ -1898,7 +1903,12 @@ A `sync_source` plugin publishes through its node:
 
 On the target node, the node opens the bundle with its private key and hands the plaintext to the local plugin that
 registered as `sync_target` for that bundle name, with `_fleetlayer.dev/sync/apply` `{bundle, version, items, from}`,
-where `from` is the node that published it. Any node can run a plugin of the same name and publish a bundle of the
+where `from` is the node that published it. The node refuses a body naming another sender, bundle or version than the
+delivery. A node whose node.yaml marks its control plane `untrusted` takes a bundle only signed with a key anchored at
+the sign-in service for `from` (or its own), and only from itself or a node the sign-in service shows with its owner,
+so the plane can't hand it files or secrets as from any node ([untrusted
+planes](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)); elsewhere an unsigned copy, a bare
+array of items from a node before signatures, is still taken. Any node can run a plugin of the same name and publish a bundle of the
 same name, so a plugin applying secrets checks `from` against the one source it trusts (its config's, or the first it
 saw: `fleetlayer_secrets::pin`) and refuses the rest. The
 plugin writes it where it belongs (a keychain item, a file, a skills folder) and answers `{applied: true}` or an

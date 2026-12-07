@@ -5,7 +5,7 @@
 //!
 //! The source pins each target's key the first time it sees it (`~/.local/state/fleetlayer/known-keys.json`) and
 //! refuses to seal to a changed key until a person removes the old pin. The target applies only versions newer than
-//! the last it applied (`~/.local/state/fleetlayer/applied.json`). The node keeps the last publication of each
+//! the last it applied from the same publisher (`~/.local/state/fleetlayer/applied.json`). The node keeps the last publication of each
 //! bundle in memory, so when a target that was offline comes back (`link/sync_wanted`), it seals a copy for it again.
 //!
 //! The source also keeps how the latest version went for each target. A target that's waiting for the person's
@@ -398,11 +398,11 @@ async fn anchor(
 ) -> Result<(Vec<(String, crate::pq::Plan)>, HeldAnchors), RpcError> {
     use crate::pq::{Anchoring, Pin, Plan};
     let mut held = HeldAnchors::default();
-    let Some(issuer) = node.workload_identity.as_ref().map(|i| i.issuer.trim_end_matches('/').to_string()) else {
-        return Ok((plans, held));
-    };
     let pins_path = state_dir(node).join("known-keys.json");
     let pins = read_map(&pins_path);
+    let Some(issuer) = node.workload_identity.as_ref().map(|i| i.issuer.trim_end_matches('/').to_string()) else {
+        return Ok((only_anchored(node, plans, &pins, &held, results), held));
+    };
     let now = Instant::now();
     let mut ask: Vec<(String, (String, String), Pin)> = vec![];
     {
@@ -417,7 +417,7 @@ async fn anchor(
         }
     }
     if ask.is_empty() {
-        return Ok((plans, held));
+        return Ok((only_anchored(node, plans, &pins, &held, results), held));
     }
     let fetches = ask.iter().map(|(t, _, _)| crate::openbao::verified_binding(node, t));
     let fetched =
@@ -466,7 +466,40 @@ async fn anchor(
         }
     }
     write_map(&pins_path, &pins).map_err(RpcError::internal)?;
-    Ok((plans.into_iter().filter(|(t, _)| !refused.contains(t)).collect(), held))
+    let plans: Vec<_> = plans.into_iter().filter(|(t, _)| !refused.contains(t)).collect();
+    Ok((only_anchored(node, plans, &pins, &held, results), held))
+}
+
+/// On a node whose control plane it doesn't trust (`crate::hosted`), seal only to targets anchored at the sign-in
+/// service (or held to be, `plan_held`): a key the plane offers for a target is only its word, so a target it invented
+/// would read what's sealed (sc-10787). Elsewhere, every target as planned.
+fn only_anchored(
+    node: &Node,
+    plans: Vec<(String, crate::pq::Plan)>,
+    pins: &HashMap<String, Value>,
+    held: &HeldAnchors,
+    results: &mut Vec<Value>,
+) -> Vec<(String, crate::pq::Plan)> {
+    if !crate::hosted::untrusted(node) {
+        return plans;
+    }
+    let anchored = |t: &str| {
+        pins.get(t).and_then(crate::pq::Pin::from_value).is_some_and(|p| p.anchored.is_some())
+            || held.0.iter().any(|(h, _, _)| h == t)
+    };
+    let (keep, unanchored): (Vec<_>, Vec<_>) = plans.into_iter().partition(|(t, _)| anchored(t));
+    for (t, _) in unanchored {
+        let e = crate::hosted::refuse(
+            node,
+            "a node's keys to seal to",
+            &format!(
+                "node {t} isn't anchored at the sign-in service, so its keys are only the plane's word: nothing is sealed \
+                 to it until a person confirms it there"
+            ),
+        );
+        results.push(json!({"target": t, "ok": false, "error": e.message}));
+    }
+    keep
 }
 
 /// Prove each target whose post-quantum key isn't proven yet, before anything secret goes to it: a probe (a challenge,
@@ -648,7 +681,7 @@ async fn send(node: &Arc<Node>, p: &SyncPublish, targets: &[String]) -> Result<V
         let detail = json!({"version": p.version, "to": to, "items": names}).to_string();
         node.audit.note("send", &format!("sync:{}", p.bundle), &detail);
     }
-    let plain = serde_json::to_vec(&p.items).map_err(|e| RpcError::internal(e.to_string()))?;
+    let plain = sealed_items(node, &p.bundle, p.version, &p.items)?;
     let mut copies = vec![];
     for (t, plan) in &plans {
         match seal_planned(t, plan, &plain) {
@@ -707,6 +740,82 @@ pub async fn wanted(node: &Arc<Node>, bundle: &str, target: &str) {
     }
 }
 
+/// What a bundle's sealed copies hold: `{body, sig}`, the body naming the publishing node, the bundle, its version and
+/// its items, signed with the publishing node's sign key (sc-10787). Sealing alone says nothing of who sealed it: the
+/// control plane holds every node's public keys.
+///
+/// For now only a node that doesn't trust its plane sends this form, and every node reads both: a node on an older build
+/// reads only the bare array, and a fleet runs mixed builds on every rollout (laptops update when awake, a node can roll
+/// back). Remove the bare form once every node of the fleets we know of reads `{body, sig}` (sc-10830).
+fn sealed_items(node: &Node, bundle: &str, version: u64, items: &[SyncItem]) -> Result<Vec<u8>, RpcError> {
+    if crate::hosted::untrusted(node) {
+        signed_bundle(node, bundle, version, items)
+    } else {
+        serde_json::to_vec(items).map_err(|e| RpcError::internal(e.to_string()))
+    }
+}
+
+/// The signed form, `{body, sig}`.
+fn signed_bundle(node: &Node, bundle: &str, version: u64, items: &[SyncItem]) -> Result<Vec<u8>, RpcError> {
+    let body = serde_json::to_string(&json!({"from": node.name, "bundle": bundle, "version": version, "items": items}))
+        .map_err(|e| RpcError::internal(e.to_string()))?;
+    let key = fleetlayer_secrets::workload::NodeKey::load_or_create(&crate::openbao::key_path(node))
+        .map_err(RpcError::internal)?;
+    let sig = key.sign_bundle(body.as_bytes());
+    serde_json::to_vec(&json!({"body": body, "sig": sig})).map_err(|e| RpcError::internal(e.to_string()))
+}
+
+/// A delivered bundle's items, from what opened. A node that doesn't trust its control plane takes only a bundle signed
+/// by its publisher with a key anchored at the sign-in service: otherwise the plane could hand it files and secrets of
+/// its own, as from any node (sc-10787). Elsewhere, an unsigned copy (from a node before signatures) is taken as before.
+async fn delivered_items(node: &Node, d: &SyncDeliver, opened: &[u8]) -> Result<Vec<SyncItem>, RpcError> {
+    let unreadable = |e: serde_json::Error| RpcError::refused(format!("opening {}: {e}", d.bundle));
+    let v: Value = serde_json::from_slice(opened).map_err(unreadable)?;
+    let untrusted = crate::hosted::untrusted(node);
+    if v.is_array() {
+        if untrusted {
+            return Err(crate::hosted::refuse(
+                node,
+                "an unsigned bundle",
+                &format!("{} came unsigned, so that {} sent it is only the plane's word", d.bundle, d.from),
+            ));
+        }
+        return serde_json::from_value(v).map_err(unreadable);
+    }
+    let (Some(body), Some(sig)) = (v["body"].as_str(), v["sig"].as_str()) else {
+        return Err(RpcError::refused(format!("opening {}: neither items nor a signed bundle", d.bundle)));
+    };
+    let b: Value = serde_json::from_str(body).map_err(unreadable)?;
+    if b["from"] != d.from.as_str() || b["bundle"] != d.bundle.as_str() || b["version"] != d.version {
+        return Err(RpcError::refused(format!(
+            "{} was signed as another bundle, version or sender than the control plane delivers it as",
+            d.bundle
+        )));
+    }
+    if untrusted {
+        let key = crate::secret_put::signer_key(node, &d.from).await.map_err(|why| {
+            crate::hosted::refuse(node, "a bundle from a node that isn't anchored", &format!("{}: {why}", d.bundle))
+        })?;
+        fleetlayer_secrets::workload::verify_bundle(body.as_bytes(), sig, &key)
+            .map_err(|why| crate::hosted::refuse(node, "a bundle whose signature doesn't hold", &format!("{}: {why}", d.bundle)))?;
+        // Signed says who sent it, not that they may: only this node itself, or a node with its owner (as the sign-in
+        // service shows them), publishes to it, so another person's node can't write into its skills or secrets.
+        if d.from != node.name && !crate::sealed::same_owner(node).await.iter().any(|(n, _)| *n == d.from) {
+            return Err(crate::hosted::refuse(
+                node,
+                "a bundle from another owner's node",
+                &format!("{} comes from {}, which the sign-in service doesn't show with this node's owner", d.bundle, d.from),
+            ));
+        }
+    }
+    serde_json::from_value(b["items"].clone()).map_err(unreadable)
+}
+
+/// A bundle's entry in `applied.json`: the bundle and the node that published it (`<bundle>@<node>`).
+fn applied_key(bundle: &str, from: &str) -> String {
+    format!("{bundle}@{from}")
+}
+
 /// The control plane brings a sealed copy for this node.
 pub async fn deliver(node: &Arc<Node>, d: SyncDeliver) -> Result<Value, RpcError> {
     // Both layers, or refused: a copy with the X25519 layer alone doesn't open.
@@ -724,12 +833,13 @@ pub async fn deliver(node: &Arc<Node>, d: SyncDeliver) -> Result<Value, RpcError
         // by a holder of both of this node's keys, for this probe.
         return Ok(json!({"proof": crate::pq::answer(&source, &target, &node.pq_public_key, &c)}));
     }
-    let items: Vec<SyncItem> =
-        serde_json::from_slice(&opened).map_err(|e| RpcError::refused(format!("opening {}: {e}", d.bundle)))?;
+    let items = delivered_items(node, &d, &opened).await?;
     let _guard = node.sync.lock.lock().await;
     let applied_path = state_dir(node).join("applied.json");
     let mut applied = read_map(&applied_path);
-    if applied.get(&d.bundle).and_then(Value::as_u64).is_some_and(|v| v >= d.version) {
+    // Kept per publisher, so one publisher's version, however high, never stops another's.
+    let key = applied_key(&d.bundle, &d.from);
+    if applied.get(&key).and_then(Value::as_u64).is_some_and(|v| v >= d.version) {
         return Ok(json!({"applied": false, "reason": "an equal or newer version is already applied"}));
     }
     let mut target = None;
@@ -752,7 +862,8 @@ pub async fn deliver(node: &Arc<Node>, d: SyncDeliver) -> Result<Value, RpcError
         .await?;
     if r["applied"].as_bool() == Some(true) {
         node.audit.note("apply", &format!("sync:{}", d.bundle), &format!("from {}; version {}", d.from, d.version));
-        applied.insert(d.bundle.clone(), json!(d.version));
+        applied.remove(&d.bundle);
+        applied.insert(key, json!(d.version));
         write_map(&applied_path, &applied).map_err(RpcError::internal)?;
     }
     // The bundle's trusted source changed (a source that now signs, pinned by its key from here on): never silently.
@@ -798,7 +909,7 @@ pub async fn forget_all(node: &Arc<Node>) -> anyhow::Result<usize> {
     }
     let applied_path = state_dir(node).join("applied.json");
     let mut applied = read_map(&applied_path);
-    applied.retain(|b, _| !forgotten.contains(b));
+    applied.retain(|k, _| !forgotten.iter().any(|b| k == b || k.starts_with(&format!("{b}@"))));
     write_map(&applied_path, &applied)?;
     // Secrets people put here: their files and metadata (their values are in the registry, below).
     if crate::secret_put::forget(&node.home) {
@@ -1177,5 +1288,102 @@ mod tests {
         assert_eq!((plans.len(), results.len()), (1, 0));
         let pins = read_map(&state_dir(&d).join("known-keys.json"));
         assert!(crate::pq::Pin::from_value(&pins["b"]).unwrap().anchored.is_none());
+    }
+
+    /// sc-10787: on a node that doesn't trust its plane, only anchored targets (or ones held to be) are sealed to.
+    #[test]
+    fn an_untrusted_node_seals_only_to_anchored_targets() {
+        use crate::pq::{Anchor, Pin, Plan};
+        let dir = tempfile::tempdir().unwrap();
+        let mut node = crate::Node::for_test(dir.path());
+        let plan = || Plan::Nested { x25519: "age1x".into(), pq: "age1pq".into(), proven: true };
+        let anchor = Anchor { checked: 1, binding_at: 1, issuer: "https://signin".into(), key: "k".into() };
+        let pin = |anchored: bool| {
+            Pin { x25519: "age1x".into(), pq: Some("age1pq".into()), anchored: anchored.then(|| anchor.clone()), ..Default::default() }
+                .to_value()
+        };
+        let pins = HashMap::from([("a".to_string(), pin(true)), ("b".to_string(), pin(false)), ("c".to_string(), pin(false))]);
+        let held = HeldAnchors(vec![("c".into(), ("age1x".into(), "age1pq".into()), anchor.clone())]);
+        let plans = || vec![("a".to_string(), plan()), ("b".to_string(), plan()), ("c".to_string(), plan())];
+        let names = |p: &[(String, Plan)]| p.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>();
+        let mut results = vec![];
+        assert_eq!(names(&only_anchored(&node, plans(), &pins, &held, &mut results)), ["a", "b", "c"], "no plane");
+        Arc::get_mut(&mut node).unwrap().control = Some(crate::config::ControlConfig {
+            url: "wss://acme.fleetlayer.cloud/v1/link".into(),
+            token_file: "/t".into(),
+            untrusted: None,
+        });
+        assert_eq!(names(&only_anchored(&node, plans(), &pins, &held, &mut results)), ["a", "c"]);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0]["target"], "b");
+        assert!(results[0]["error"].as_str().unwrap().contains("isn't anchored"), "{}", results[0]);
+    }
+
+    /// sc-10787: a bundle carries its publisher's signature; a node that doesn't trust its plane needs it, from an
+    /// anchored node, and every node checks the body names what the plane delivers it as.
+    #[tokio::test]
+    async fn a_bundle_is_signed_and_an_untrusted_node_needs_the_signature() {
+        crate::test_watchdog::watch();
+        let d = tempfile::tempdir().unwrap();
+        let publisher = Node::for_test(d.path());
+        let items = vec![SyncItem::text("SKILL.md", "hello")];
+        let signed = signed_bundle(&publisher, "file-sync/skills", 3, &items).unwrap();
+        let unsigned = serde_json::to_vec(&items).unwrap();
+        // A trusted plane's nodes still send the bare items (older builds read only those, sc-10830); an untrusted
+        // plane's sign them.
+        assert_eq!(sealed_items(&publisher, "file-sync/skills", 3, &items).unwrap(), unsigned);
+        let mut hosted = Node::for_test(d.path());
+        Arc::get_mut(&mut hosted).unwrap().control = Some(crate::config::ControlConfig {
+            url: "wss://acme.fleetlayer.cloud/v1/link".into(),
+            token_file: "/t".into(),
+            untrusted: None,
+        });
+        let sent: Value = serde_json::from_slice(&sealed_items(&hosted, "file-sync/skills", 3, &items).unwrap()).unwrap();
+        assert!(sent["body"].is_string() && sent["sig"].is_string(), "{sent}");
+        let deliver = |from: &str, version: u64| SyncDeliver {
+            bundle: "file-sync/skills".into(),
+            version,
+            from: from.into(),
+            sealed: String::new(),
+            probe: false,
+        };
+        let r = tempfile::tempdir().unwrap();
+        let mut reader = Node::for_test(r.path());
+        // A trusted plane: both forms, as before; a body naming another sender or version is refused all the same.
+        assert_eq!(delivered_items(&reader, &deliver("n", 3), &signed).await.unwrap(), items);
+        assert_eq!(delivered_items(&reader, &deliver("n", 3), &unsigned).await.unwrap(), items);
+        for wrong in [deliver("other", 3), deliver("n", 4)] {
+            let e = delivered_items(&reader, &wrong, &signed).await.unwrap_err();
+            assert!(e.message.contains("signed as another bundle"), "{}", e.message);
+        }
+        Arc::get_mut(&mut reader).unwrap().control = Some(crate::config::ControlConfig {
+            url: "wss://acme.fleetlayer.cloud/v1/link".into(),
+            token_file: "/t".into(),
+            untrusted: None,
+        });
+        let e = delivered_items(&reader, &deliver("n", 3), &unsigned).await.unwrap_err();
+        assert!(e.message.contains("doesn't take an unsigned bundle"), "{}", e.message);
+        // Its own bundle, signed with its own key: taken.
+        let own = signed_bundle(&reader, "file-sync/skills", 3, &items).unwrap();
+        assert_eq!(delivered_items(&reader, &deliver("n", 3), &own).await.unwrap(), items);
+        // Signed with another key in its name: refused.
+        let e = delivered_items(&reader, &deliver("n", 3), &signed).await.unwrap_err();
+        assert!(e.message.contains("signature doesn't hold"), "{}", e.message);
+        // Signed, but by a node this one can't anchor (not linked, nothing pinned): refused.
+        let e = delivered_items(&reader, &deliver("peer", 3), &signed_bundle_as(&publisher, "peer", &items)).await;
+        assert!(e.unwrap_err().message.contains("a bundle from a node that isn't anchored"));
+    }
+
+    /// [`signed_bundle`], naming `from` as its publisher.
+    fn signed_bundle_as(node: &Node, from: &str, items: &[SyncItem]) -> Vec<u8> {
+        let body = json!({"from": from, "bundle": "file-sync/skills", "version": 3, "items": items}).to_string();
+        let key = fleetlayer_secrets::workload::NodeKey::load_or_create(&crate::openbao::key_path(node)).unwrap();
+        serde_json::to_vec(&json!({"body": body, "sig": key.sign_bundle(body.as_bytes())})).unwrap()
+    }
+
+    #[test]
+    fn applied_versions_are_kept_per_publisher() {
+        assert_eq!(applied_key("file-sync/skills", "laptop"), "file-sync/skills@laptop");
+        assert_ne!(applied_key("file-sync/skills", "laptop"), applied_key("file-sync/skills", "server"));
     }
 }

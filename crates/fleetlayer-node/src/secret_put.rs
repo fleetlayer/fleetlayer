@@ -379,7 +379,13 @@ async fn receive(node: &Arc<Node>, d: &SecretDeliver) -> Result<SecretPutResult,
             if plain.signer.contains(':') {
                 return Err("a node's signature can't put a secret as a person".into());
             }
-            let key = signer_key(node, &plain.signer).await?;
+            let key = signer_key(node, &plain.signer).await.map_err(|why| {
+                if crate::hosted::untrusted(node) {
+                    crate::hosted::refuse(node, "a secret put from a node that isn't anchored", &why).message
+                } else {
+                    why
+                }
+            })?;
             fleetlayer_secrets::workload::verify_secret_put(signed.body.as_bytes(), &signed.sig, &key)?;
         }
     }
@@ -507,7 +513,7 @@ pub(crate) fn device_may_put(
 /// The key `signer` signs puts with, as this node holds it: the one its anchor at the sign-in service names, else the
 /// one pinned the first time it put something here (`put-senders.json`), refusing a change until a person removes the
 /// pin. This node's own key for its own puts.
-async fn signer_key(node: &Node, signer: &str) -> Result<[u8; 32], String> {
+pub(crate) async fn signer_key(node: &Node, signer: &str) -> Result<[u8; 32], String> {
     if signer == node.name {
         let own = fleetlayer_secrets::workload::NodeKey::load_or_create(&crate::openbao::key_path(node))?;
         return Ok(own.public_bytes());
@@ -531,6 +537,14 @@ async fn signer_key(node: &Node, signer: &str) -> Result<[u8; 32], String> {
         } else {
             Err(format!("{signer}'s sign key isn't the one its anchor at the sign-in service names: refused"))
         };
+    }
+    // From a plane the node doesn't trust, the fleet's list of keys is only its word: a sender is believed by its anchor
+    // alone, never pinned on first use (sc-10787).
+    if crate::hosted::untrusted(node) {
+        return Err(format!(
+            "{signer} isn't anchored at the sign-in service, so the key the plane lists for it can't be checked: a person \
+             confirms {signer} there first"
+        ));
     }
     let _guard = node.sync.lock.lock().await;
     let path = crate::sync::state_dir(node).join("put-senders.json");
@@ -952,5 +966,53 @@ mod tests {
     fn a_receipt_is_bound_to_its_nonce() {
         assert_eq!(receipt("a"), receipt("a"));
         assert_ne!(receipt("a"), receipt("b"));
+    }
+
+    /// sc-10787: a plane the node doesn't trust lists a sender's key; it's never pinned on that word alone.
+    #[tokio::test]
+    async fn an_untrusted_plane_cant_vouch_for_a_senders_key() {
+        crate::test_watchdog::watch();
+        struct Fleet(String);
+        #[async_trait::async_trait]
+        impl fleetlayer_plugin::Handler for Fleet {
+            async fn request(&self, _: &fleetlayer_plugin::Peer, method: &str, _: Value) -> Result<Value, RpcError> {
+                match method {
+                    l::method::FLEET => Ok(json!({"nodes": [{"name": "peer", "signKey": self.0}]})),
+                    _ => Err(RpcError::method_not_found("not here")),
+                }
+            }
+        }
+        struct Nothing;
+        #[async_trait::async_trait]
+        impl fleetlayer_plugin::Handler for Nothing {
+            async fn request(&self, _: &fleetlayer_plugin::Peer, _: &str, _: Value) -> Result<Value, RpcError> {
+                Err(RpcError::method_not_found("nothing here"))
+            }
+        }
+        for untrusted in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let key = fleetlayer_secrets::workload::NodeKey::load_or_create(&dir.path().join("k")).unwrap();
+            let mut node = crate::Node::for_test(dir.path());
+            Arc::get_mut(&mut node).unwrap().control = Some(crate::config::ControlConfig {
+                url: "ws://10.0.0.5:7600/v1/link".into(),
+                token_file: "/t".into(),
+                untrusted: Some(untrusted),
+            });
+            let (a, b) = tokio::io::duplex(64 * 1024);
+            let (ar, aw) = tokio::io::split(a);
+            let (br, bw) = tokio::io::split(b);
+            let (node_end, _) = fleetlayer_plugin::connect(ar, aw, Arc::new(Nothing));
+            let (plane_end, _) = fleetlayer_plugin::connect(br, bw, Arc::new(Fleet(key.public())));
+            node.link.set_peer_for_test(Some(node_end)).await;
+            let got = signer_key(&node, "peer").await;
+            if untrusted {
+                let e = got.unwrap_err();
+                assert!(e.contains("isn't anchored at the sign-in service"), "{e}");
+                assert!(!crate::sync::state_dir(&node).join("put-senders.json").exists(), "nothing pinned");
+            } else {
+                assert_eq!(got.unwrap(), key.public_bytes(), "a trusted plane's list is pinned on first use, as before");
+            }
+            drop(plane_end);
+        }
     }
 }
