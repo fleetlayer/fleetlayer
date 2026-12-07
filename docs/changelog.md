@@ -50,6 +50,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A pool request that leaves members out no longer waits for them** (leases plugin). A request made with
+  `--exclude` waited in a free higher-tier member's line for as long as a lower-tier member it had left out was free,
+  so builds sat behind empty machines. A place now yields only to a lower-tier member the same request also waits in.
 - **The dashboard shows questions and approvals the moment they're asked** (sc-10659; Nathan, 7 Dec 2026: "can you do
   SSE to get those questions on there instantly? same for approvals"). Each open page holds a server-sent events
   stream (`GET /_/live`); one watcher per person waits on the control plane as them, and the page fetches its view as

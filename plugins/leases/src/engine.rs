@@ -550,12 +550,22 @@ impl Engine {
     /// Whether a waiting lease may start in its kind now, as far as its pool goes: a pool request takes any free slot
     /// among its members that are up, at once, the lowest tier first (Nathan, 3 Dec 2026: "builds don't wait for
     /// anything, they use available slots immediately"). So a place in a higher tier yields only while a lower-tier
-    /// member that's up has room. Tiers and `overflow_after` decide when to start a box that's down (`lease.queue`),
+    /// member that's up, and that the same request waits in, has room. Tiers and `overflow_after` decide when to start a box that's down (`lease.queue`),
     /// never whether a running one may be used.
     pub fn eligible(&self, settings: &Settings, l: &Lease, _now: Timestamp) -> bool {
         let Some(pool) = l.pool.as_deref().and_then(|p| settings.pools.get(p)) else { return true };
         let Some(tier) = settings.tier_in(&pool.name, &l.kind) else { return true };
-        !pool.members.iter().any(|m| m.tier < tier && self.free(settings, &m.kind))
+        // Only a member this request has a place in: one it left out (`--exclude`) can't take it, however free.
+        let placed = |kind: &str| {
+            self.state.leases.values().any(|o| {
+                o.phase == Phase::Waiting
+                    && o.kind == kind
+                    && o.holder == l.holder
+                    && o.pool == l.pool
+                    && o.request_key == l.request_key
+            })
+        };
+        !pool.members.iter().any(|m| m.tier < tier && placed(&m.kind) && self.free(settings, &m.kind))
     }
 
     /// A pool member that's up with a free slot now (for the runner's wake-up rule).

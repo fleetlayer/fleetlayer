@@ -486,7 +486,8 @@ pools:
   signal marks the member up, and builds take it at once. Stopping a box stays `lease.idle`.
 - `--exclude <member>` (repeat for more) leaves members out of one request: `scripts/on-dev` does it for a member
   its `.dev-host` has no line for, and asks the pool again. A name that isn't a member is ignored, so one list serves
-  a pool and its light twin. Leaving out every member is refused.
+  a pool and its light twin. Leaving out every member is refused. A member left out never holds the request up:
+  it takes the lowest free tier among the members it did ask for.
 - Members keep everything of their own: slots, `admit`, `idle`, alerts and signals. Members can't need approval or
   take a payload, and a pool has at most sixteen.
 - A pool can be one of the kinds of an `--or`, or the kind with `--or` beside it: `fleetlayer lease run my-laptop

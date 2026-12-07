@@ -1780,6 +1780,39 @@ fn a_pool_request_takes_the_lowest_free_member_that_is_up_at_once() {
     assert!(started(&e.tick(&s, None, t0() + SignedDuration::from_mins(10))).is_empty());
 }
 
+/// A request that leaves a member out (`--exclude`) doesn't wait for it (7 Dec 2026: builds that left out the two
+/// lowest-tier machines waited 25 minutes in a free box's line, because those two were free).
+#[test]
+fn a_pool_request_never_yields_to_a_free_member_it_left_out() {
+    let s = settings::parse(
+        "kinds:\n  box1:\n    slots: 1\n  box2:\n    slots: 1\npools:\n  build:\n    members:\n      - {kind: box1, tier: 0}\n      - {kind: box2, tier: 1}\n    overflow_after: 5m\n",
+    )
+    .unwrap();
+    let mut e = Engine::new(State::default(), t0());
+    let req = |holder: &str, kind: &str, key: &str| Request {
+        kind: kind.into(),
+        reason: "cargo build".into(),
+        holder: holder.into(),
+        wait: true,
+        pool: Some("build".into()),
+        request_key: Some(key.into()),
+        ..Default::default()
+    };
+    // box1 is free and left out: the only place is box2's, and it starts.
+    let (a, ch) = e.acquire(&s, req("a@n", "box2", "k1"), t0()).unwrap();
+    assert_eq!(started(&ch), vec![a], "box1 is free, but this request has no place there");
+    // Another caller takes box1.
+    let (b1, ch) = e.acquire(&s, req("b@n", "box1", "k2"), t0()).unwrap();
+    assert_eq!(started(&ch), vec![b1]);
+    // box1 frees while a second request that left it out waits for box2.
+    let ch = e.release(&s, b1, Some("b@n"), t0()).unwrap();
+    assert!(started(&ch).is_empty());
+    let (a2, ch) = e.acquire(&s, req("a@n", "box2", "k4"), t0()).unwrap();
+    assert!(started(&ch).is_empty(), "box2 is full");
+    let ch = e.release(&s, a, Some("a@n"), t0()).unwrap();
+    assert_eq!(started(&ch), vec![a2], "box1 is free and left out: box2's slot goes to the one waiting for it");
+}
+
 /// A pool takes its own machine first: a lease waits in every member's line, and the rented box (tier 1) takes it the
 /// moment the own machine is full. A kind marked down starts nothing. `lease run` learns which member it got from the lease's kind and pool.
 #[tokio::test]
