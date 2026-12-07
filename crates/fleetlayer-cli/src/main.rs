@@ -12,6 +12,7 @@ macro_rules! print {
 
 mod ask;
 mod ask_hook;
+mod ask_pending;
 mod browser_upload;
 mod chat;
 mod drain;

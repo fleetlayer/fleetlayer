@@ -50,6 +50,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Questions in Claude Code's terminal** (sc-10596). A Claude Code plugin, installed with the skills, shows the
+  question this session asked as a card above the prompt (options on number keys, your own words), with a line under
+  it, "N questions waiting in other sessions", that opens them by session to answer in place. It updates live: the new
+  `fleetlayer ask pending --follow --json` waits on the control plane for a change instead of polling. An answer goes
+  with `fleetlayer ask answer`, as from that terminal's session (checked as its `message` on the asking one), and the
+  agent hears it was "answered by alice from the terminal of api@laptop". `link/fleet` takes `forms`, `unless` and
+  `wait`, and `link/form_answer` is new. [Questions in Claude Code's terminal](plugins/claude-code-terminal.md).
 - **`fleetlayer secrets link op://vault/item/field` prints a link that opens a 1Password item in the 1Password app**
   (sc-10615, Nathan, 7 Dec), on a Mac or a phone, for asking the person to paste a secret into it. The item is made
   first when it's missing (a Secure Note, its field holding a placeholder), with the machine's own `op`, signed in as a

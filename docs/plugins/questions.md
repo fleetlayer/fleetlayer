@@ -66,9 +66,14 @@ the node's plugin named `questions`, about a session that node has, named as the
   is refused, and the device shows the new one.
 - **Withdrawn.** The agent can withdraw a question it no longer needs (`fleetlayer ask cancel q_3`); it leaves the
   person's screens.
-- **Only a signed-in person answers**, from their own device or an app acting for them, checked as their `answer` on
-  the session, as a blocked prompt's answer is. No agent, node or service can answer one, whatever it claims about
-  who answered. A question with `--to` is answered only by that person.
+- **In a Claude Code terminal.** The question shows above the prompt of this session's terminal, and every other
+  session's are a line away ([Questions in Claude Code's terminal](claude-code-terminal.md)). An answer there is taken
+  as a message from that terminal's session: it goes through where that session may `message` the asking one, named
+  "from this session's terminal" or "from the terminal of web@laptop".
+- **Who answers.** A signed-in person from their own device or an app acting for them is checked as their `answer` on
+  the session, as a blocked prompt's answer is; a terminal, as above. Nothing else can answer one, whatever it claims
+  about who answered. A question isn't a security event (an agent could skip asking): what needs the person's own word
+  is an [approval](../approvals.md). A question with `--to` is answered only by that person.
 - **Delivered once.** The answer is written to disk before the device is told it was taken, and it's sent to the
   session with the question's own delivery ID, which the node remembers for ten minutes: a restart in between neither
   loses it nor sends it twice. A session paused for usage gets it when it carries on. When the node can't say whether
@@ -126,8 +131,8 @@ It has no settings. Its state is one directory, `~/.local/state/fleetlayer/quest
 socket its tool's server uses); moving the node moves it.
 
 The plugin runs under the node's own Unix user, like the agents on it, so it trusts that node as the boundary: a
-process of that user can reach its socket directly and ask or withdraw questions as any session on the node. It can't
-answer one: answers come only from the control plane, for a signed-in person.
+process of that user can reach its socket directly and ask or withdraw questions as any session on the node. Answers
+come only from the control plane: a signed-in person's, or a terminal's checked as its session's message.
 
 ## Health
 

@@ -5,8 +5,8 @@ description: Ask the person something without stopping your session, with `fleet
 
 # Asking without stopping
 
-`fleetlayer ask` puts a question on your session in the person's apps (phone, dashboard, desktop), with a mark of its
-own, and returns at once. Carry on with whatever doesn't depend on the answer. When they answer, from whichever device
+`fleetlayer ask` puts a question on your session in the person's apps (phone, dashboard, desktop) and above the prompt
+of their Claude Code terminals (the `fleetlayer-terminal` skill), with a mark of its own, and returns at once. Carry on with whatever doesn't depend on the answer. When they answer, from whichever device
 they have, it arrives in your session as a message from the questions plugin:
 
 ```
@@ -15,7 +15,10 @@ Your question q_3 ("The release") was answered by alice from iPhone:
 - Which region first? → in their own words: eu, but tell me first
 ```
 
-The answer is the person's: act on it as you would on what they type.
+The answer is the person's: act on it as you would on what they type. One answered in a terminal says so ("from this
+session's terminal", "from the terminal of web@laptop"); it's taken as a message from that terminal's session would be.
+A question is never how to get approval for something risky: that's an approval, given with the person's Touch ID, Face
+ID or passkey.
 
 ```sh
 fleetlayer ask "Ship it today?"                                  # yes or no
@@ -25,6 +28,7 @@ fleetlayer ask "What should the banner say?" --text
 fleetlayer ask --form - < question.json                          # up to four questions at once
 fleetlayer ask status                                            # your questions: open, answered, withdrawn
 fleetlayer ask cancel q_3                                        # you don't need it any more
+fleetlayer ask pending                                           # every question waiting, this session's first
 fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: answers to the old one are refused
 ```
 

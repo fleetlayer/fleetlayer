@@ -1,0 +1,83 @@
+# Questions in Claude Code's terminal
+
+When your agents [ask you something without stopping](questions.md), the question reaches your phone and the
+dashboard. If you spend your day in Claude Code's terminal, it shows there too: a small Claude Code plugin,
+`fleetlayer-terminal`, draws the questions waiting for you in the band above the prompt, and you answer them there.
+
+```
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ Your question · The release                                    q_3 · 4m      │
+│ Ship it today?                                                               │
+│ 1: Yes (recommended)                                                         │
+│ 2: No                                                                        │
+│ Or in your own words ▏                                                       │
+│ 3 questions waiting in other sessions ▸                                      │
+╰──────────────────────────────────────────────────────────────────────────────╯
+```
+
+- **This session's question** is a card: the agent's title and question, its options on number keys (a digit typed
+  into an empty prompt picks one), and a box for your own words, unless the agent asked for options only. A form of
+  several questions goes one at a time ("1 of 2"); "any of these" questions tick options and send with `s`.
+- **Every other session's questions** are one line under it. With the band focused (ctrl+x tab, or a click), `o`
+  opens the list by session: pick one and it takes the card, answered the same way; `b` goes back to this session's.
+  A session with no question of its own shows only that line.
+- **It updates as it happens.** A question asked, answered on your phone, changed or withdrawn shows or goes at
+  once, in every terminal. Nothing polls: the plugin runs `fleetlayer ask pending --follow --json`, which the control
+  plane answers when the questions change (or every 20 seconds with nothing new).
+- Claude Code's own band controls work on it: ctrl+x ctrl+a or `[-]` folds it, and a survey or a question of Claude
+  Code's own takes the band while it's up.
+
+## Who answers
+
+The asking session hears the answer as usual, named as typed in a terminal:
+
+```
+Your question q_3 ("The release") was answered by alice from the terminal of api@laptop:
+- Ship it today? → Yes
+```
+
+`alice` is whoever owns the machine (`someone` on one nobody owns), and "this session's terminal" when it was the
+asking session's own. An answer from a terminal is taken as a message from that terminal's session would be: it goes
+through when that session may `message` the asking one under your [access policy](../access-control.md), which is
+checked and audited by the control plane.
+
+That's deliberate. The plugin runs inside the agent's own Claude Code, as its machine's user, so an agent could send
+the same answer itself. That's fine for a question, which isn't a security event: an agent that wanted to skip your
+answer could simply not ask, just as with Claude Code's own question prompt. Anything that needs your own word, a
+deploy or a secret, is an [approval](../approvals.md), which only your Touch ID, Face ID or passkey on your own device
+gives, and no terminal can.
+
+A question asked `--to` one person is still answered only as them: the node refuses an answer from a terminal whose
+machine is someone else's.
+
+## Setup
+
+Nothing to install. The plugin ships in Fleetlayer's release with the [skills](../guides/agents-know-fleetlayer.md),
+and the node puts it in `~/.claude/skills/fleetlayer-terminal`, where Claude Code loads it as a plugin in every new
+session (`skills: false` in `node.yaml` leaves it out with the skills). It needs:
+
+- the [questions plugin](questions.md) on the node, so there's something to show;
+- `fleetlayer` on the `PATH` of Claude Code's process (the installer puts it in `~/.local/bin`).
+
+When the node or the control plane can't be reached, the band says so in a dim line ("Fleetlayer: …") and the plugin
+tries again, waiting up to a minute between tries.
+
+## Codex and other terminals
+
+Codex's terminal app (0.174) has no plugin API that draws in its interface: its plugins bundle skills, MCP servers and
+hooks, an experimental status-line extension shows one line, and an MCP server can ask a question only while one of
+its tools is running. So Codex sessions' questions show on the phone, the dashboard and Claude Code terminals for now.
+`fleetlayer ask pending` and `fleetlayer ask answer` are plain commands, so any terminal tool can show the same list.
+
+## The commands
+
+- `fleetlayer ask pending [--follow] [--json]`: every question waiting on the sessions this node may see, this
+  session's first, then high priority, then the oldest. With `--json`, one line `{questions: [{sessionId, node, tab,
+  address, mine, form}]}`, again on each change with `--follow`, and `{error}` while the node or the control plane
+  can't be reached.
+- `fleetlayer ask answer <session> <question ID> --version <n> --answers '<json>'`: answer from this session's
+  terminal, one answer per question (`[{"chosen": [0]}, {"text": "eu first"}]`, options counted from 0). It prints
+  whether the answer was taken, or why not (answered already, changed, withdrawn); `--json` adds `said`, that line.
+
+[Questions for a person](../protocol.md#questions-for-a-person-forms-on-a-session) in the protocol has the methods
+behind them.

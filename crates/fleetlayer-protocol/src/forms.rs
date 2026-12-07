@@ -108,6 +108,21 @@ pub struct QuestionAnswer {
     pub text: Option<String>,
 }
 
+/// An answer typed in a session's terminal (Claude Code's Fleetlayer plugin, sc-10596), as its node sends it to the
+/// control plane ([`FORM_ANSWER`](crate::link::method::FORM_ANSWER)). It's taken as a message from that session would
+/// be: whoever may message the asking session may answer its question, named as the terminal's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalAnswer {
+    /// The session whose terminal it was typed in: its tab on the node (`-` for the node's own shell).
+    pub caller: String,
+    /// The asking session: `<tab or session ID>@<node>`.
+    pub to: String,
+    pub form_id: String,
+    pub version: u32,
+    pub answers: Vec<QuestionAnswer>,
+}
+
 /// Who answered: the person, and the device or app they answered from, as the control plane checked them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

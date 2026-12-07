@@ -256,6 +256,9 @@ pub mod method {
     /// Node → control plane: ask the person to approve reading OpenBao's ask-each-time items for one run
     /// (`fleetlayer_secrets::workload::Ask`). A strong request (Touch ID, Face ID or passkey), held once → `{approval}`.
     pub const SECRET_ASK: &str = "link/secret_ask";
+    /// Node → control plane: an answer typed in a session's terminal (`forms::TerminalAnswer`, sc-10596) →
+    /// `SessionActed`, as a person's answer gets.
+    pub const FORM_ANSWER: &str = "link/form_answer";
     /// Node → control plane: where one of its own secret asks stands. `{approval}` → `{status}`.
     pub const SECRET_ASK_STATUS: &str = "link/secret_ask_status";
     /// Control plane → node: keep this new node token (`TokenRotate`) in place of the one it links with, written whole

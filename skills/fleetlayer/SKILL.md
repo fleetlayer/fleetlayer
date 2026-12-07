@@ -651,8 +651,9 @@ it (`fleetlayer presence set away --for 1h --note lunch`). The `fleetlayer-prese
 ## Asking the person without stopping
 
 When you need the person's answer but have other work to go on with, ask with `fleetlayer ask "Ship it today?"`
-(`--option` for choices) and carry on: the question shows on your session in their apps, and the answer comes back as
-a message. The `fleetlayer-questions` skill says more.
+(`--option` for choices) and carry on: the question shows on your session in their apps and above the prompt of their
+Claude Code terminals, and the answer comes back as a message. `fleetlayer ask pending` lists every question waiting.
+The `fleetlayer-questions` and `fleetlayer-terminal` skills say more.
 
 ## Secrets
 

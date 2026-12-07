@@ -1,0 +1,146 @@
+//! `link/fleet`: the fleet as a node sees it, its own sessions and those its policy lets it see. With `forms: true`
+//! only the sessions with a question waiting for a person (`meta.forms`, sc-10149) come back, and with
+//! `unless: <etag>` and `wait: <seconds>` the answer waits until that view differs from the one the etag named
+//! (sc-10596: a terminal shows every question waiting, live, without polling).
+
+use std::time::Duration;
+
+use fleetlayer_protocol::rpc::RpcError;
+use serde_json::{Value, json};
+
+use crate::App;
+
+/// The longest a node's `link/fleet` waits for a change: well inside the link's 30-second request timeout.
+pub const MAX_WAIT_S: u64 = 20;
+/// How long changes are gathered before the view is made again: sessions change in bursts.
+const SETTLE: Duration = Duration::from_millis(200);
+
+/// `link/fleet` for `node`: `{summaries?, forms?, unless?, wait?}`.
+pub async fn for_node(app: &App, tenant: &str, node: &str, p: Value) -> Result<Value, RpcError> {
+    let forms = p.get("forms").and_then(Value::as_bool).unwrap_or(false);
+    // `{"summaries": false}` leaves them out: a plugin polling for status changes needs only the sessions.
+    let summaries = !forms && p.get("summaries").and_then(Value::as_bool).unwrap_or(true);
+    let unless = p.get("unless").and_then(Value::as_str).map(str::to_string);
+    let wait = Duration::from_secs(p.get("wait").and_then(Value::as_u64).unwrap_or(0).min(MAX_WAIT_S));
+    // Subscribed before the first read, so a change in between still wakes the wait.
+    let mut changed = app.links.fleet_changed.subscribe();
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        changed.borrow_and_update();
+        let mut fleet = view(app, tenant, node, summaries, forms).await?;
+        let etag = etag(&fleet);
+        let now = tokio::time::Instant::now();
+        if unless.as_deref() != Some(etag.as_str()) || now >= deadline {
+            fleet["etag"] = json!(etag);
+            return Ok(fleet);
+        }
+        if tokio::time::timeout_at(deadline, changed.changed()).await.is_err() {
+            fleet["etag"] = json!(etag);
+            return Ok(fleet);
+        }
+        tokio::time::sleep(SETTLE.min(deadline.saturating_duration_since(tokio::time::Instant::now()))).await;
+    }
+}
+
+/// A short digest of what the view shows, without what changes every few seconds (a node's `lastSeenAt`).
+fn etag(fleet: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let mut shown = fleet.clone();
+    for n in shown["nodes"].as_array_mut().into_iter().flatten() {
+        n.as_object_mut().map(|o| o.remove("lastSeenAt"));
+    }
+    hex::encode(&Sha256::digest(shown.to_string().as_bytes())[..8])
+}
+
+async fn view(app: &App, tenant: &str, node: &str, summaries: bool, forms: bool) -> Result<Value, RpcError> {
+    let mut fleet = crate::api::fleet_with(app, tenant, summaries).await.map_err(RpcError::internal)?;
+    let me = format!("-@{node}");
+    if let Some(list) = fleet["sessions"].as_array_mut() {
+        let all = std::mem::take(list);
+        for s in all {
+            if forms && s["meta"]["forms"].as_array().is_none_or(Vec::is_empty) {
+                continue;
+            }
+            let at = s["node"].as_str().unwrap_or_default().to_string();
+            let name = s["meta"]["tab"].as_str().or(s["sessionId"].as_str()).unwrap_or_default().to_string();
+            let target = format!("{name}@{at}");
+            let id = s["sessionId"].as_str().unwrap_or_default();
+            if at == node || crate::authz::may_see_session(app, tenant, &me, &target, id).await {
+                let mut s = s;
+                // Its parent's name only to a caller that may see the parent too.
+                if let Some(parent) = s["parent"]["subject"].as_str().map(str::to_string) {
+                    let theirs = crate::route::split_target(&parent).is_some_and(|(_, n)| n == node);
+                    if !theirs && !crate::authz::may_see(app, tenant, &me, &parent).await {
+                        s.as_object_mut().map(|o| o.remove("parent"));
+                    }
+                }
+                if forms {
+                    s = questions_only(s);
+                }
+                list.push(s);
+            }
+        }
+    }
+    if forms {
+        // The questions' view names no nodes: what it shows is in the sessions.
+        fleet.as_object_mut().map(|o| o.remove("nodes"));
+        return Ok(fleet);
+    }
+    // Whether this node may seal its summaries to the admins' devices (sc-9683): only a machine that's
+    // the admins'. A member's own sessions stay hers.
+    fleet["adminDevices"] = json!(crate::authz::admins_node(app, tenant, node).await);
+    // Nodes too: one this node may read nothing of (not even `-@<node>`) isn't shown at all.
+    if let Some(nodes) = fleet["nodes"].as_array_mut() {
+        let all = std::mem::take(nodes);
+        for n in all {
+            let name = n["name"].as_str().unwrap_or_default().to_string();
+            if name == node || crate::authz::may_read(app, tenant, &me, &format!("-@{name}")).await {
+                nodes.push(n);
+            }
+        }
+    }
+    Ok(fleet)
+}
+
+/// A session as the questions' view shows it: who it is and its questions, nothing that changes with its work (its
+/// status, last activity, usage), so the view's etag changes only when a question does.
+fn questions_only(s: Value) -> Value {
+    let meta = &s["meta"];
+    let mut m = serde_json::Map::new();
+    for k in ["tab", "title", "forms", "cwd"] {
+        if let Some(v) = meta.get(k) {
+            m.insert(k.into(), v.clone());
+        }
+    }
+    let mut q = json!({"sessionId": s["sessionId"], "node": s["node"], "meta": m});
+    // Its names sealed to the reading nodes (sc-9581), which the node opens (`sealed_directory`).
+    if let Some(d) = s.get("directory") {
+        q["directory"] = d.clone();
+    }
+    q
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_questions_view_keeps_only_who_and_what_is_asked() {
+        let s = json!({"sessionId": "s1", "node": "laptop", "status": "working", "lastActiveAt": "x",
+            "directory": {"sealed": 1},
+            "meta": {"tab": "api", "forms": [{"id": "q_1"}], "usage": {"tokens": 5}, "cwd": "/w"}});
+        let q = questions_only(s);
+        let want = json!({"sessionId": "s1", "node": "laptop", "directory": {"sealed": 1},
+            "meta": {"tab": "api", "forms": [{"id": "q_1"}], "cwd": "/w"}});
+        assert_eq!(q, want);
+    }
+
+    #[test]
+    fn the_etag_ignores_when_a_node_was_last_seen() {
+        let a = json!({"nodes": [{"name": "n", "lastSeenAt": "1"}], "sessions": []});
+        let b = json!({"nodes": [{"name": "n", "lastSeenAt": "2"}], "sessions": []});
+        assert_eq!(etag(&a), etag(&b));
+        let c = json!({"nodes": [{"name": "m", "lastSeenAt": "2"}], "sessions": []});
+        assert_ne!(etag(&a), etag(&c));
+    }
+}

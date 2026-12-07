@@ -7,7 +7,7 @@ below have the details. Your person's own instructions come first wherever they 
 ## Working with the person
 
 - **Ask so they see it, then keep going.** Ask with `fleetlayer ask "…"` (the `fleetlayer-questions` skill): it
-  reaches their phone and dashboard, your session carries on, and the answer comes back as a message. Use your
+  reaches their phone, dashboard and Claude Code terminals, your session carries on, and the answer comes back as a message. Use your
   harness's own question tool where `fleetlayer ask` says the node has no questions tool, or when you truly can't go
   on without the answer, since it stops your session (no messages or CI results) until they answer. Never leave a question as a line in a reply. Ask once; don't repeat it.
 - **Do the obvious; ask about real decisions** (new money, anything public in their name, deleting what can't be

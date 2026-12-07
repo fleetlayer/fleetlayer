@@ -1031,6 +1031,7 @@ impl Handler for FromNode {
                 let r: l::InstructionsPropose = params(p)?;
                 crate::proposals::propose(app, tenant, &self.node, r).await
             }
+            l::method::FORM_ANSWER => answer(&crate::forms::from_terminal(app, tenant, &self.node, params(p)?).await?),
             l::method::SECRET_ASK => {
                 let r: fleetlayer_secrets::workload::Ask = params(p)?;
                 crate::secret_asks::file(app, tenant, &self.node, r).await
@@ -1546,47 +1547,7 @@ impl Handler for FromNode {
                 crate::room::check(app, tenant, &format!("{caller}@{}", self.node), &self.node).await?;
                 Ok(json!({}))
             }
-            l::method::FLEET => {
-                // `{"summaries": false}` leaves them out: a plugin polling for status changes needs only the sessions.
-                let summaries = p.get("summaries").and_then(Value::as_bool).unwrap_or(true);
-                let mut fleet = crate::api::fleet_with(app, tenant, summaries).await.map_err(RpcError::internal)?;
-                let me = self.me();
-                if let Some(list) = fleet["sessions"].as_array_mut() {
-                    let all = std::mem::take(list);
-                    for s in all {
-                        let node = s["node"].as_str().unwrap_or_default().to_string();
-                        let name =
-                            s["meta"]["tab"].as_str().or(s["sessionId"].as_str()).unwrap_or_default().to_string();
-                        let target = format!("{name}@{node}");
-                        let id = s["sessionId"].as_str().unwrap_or_default();
-                        if node == self.node || crate::authz::may_see_session(app, tenant, &me, &target, id).await {
-                            let mut s = s;
-                            // Its parent's name only to a caller that may see the parent too.
-                            if let Some(parent) = s["parent"]["subject"].as_str().map(str::to_string) {
-                                let theirs = crate::route::split_target(&parent).is_some_and(|(_, n)| n == self.node);
-                                if !theirs && !crate::authz::may_see(app, tenant, &me, &parent).await {
-                                    s.as_object_mut().map(|o| o.remove("parent"));
-                                }
-                            }
-                            list.push(s);
-                        }
-                    }
-                }
-                // Whether this node may seal its summaries to the admins' devices (sc-9683): only a machine that's
-                // the admins'. A member's own sessions stay hers.
-                fleet["adminDevices"] = json!(crate::authz::admins_node(app, tenant, &self.node).await);
-                // Nodes too: one this node may read nothing of (not even `-@<node>`) isn't shown at all.
-                if let Some(nodes) = fleet["nodes"].as_array_mut() {
-                    let all = std::mem::take(nodes);
-                    for n in all {
-                        let name = n["name"].as_str().unwrap_or_default().to_string();
-                        if name == self.node || crate::authz::may_read(app, tenant, &me, &format!("-@{name}")).await {
-                            nodes.push(n);
-                        }
-                    }
-                }
-                answer(&fleet)
-            }
+            l::method::FLEET => answer(&crate::fleet_view::for_node(app, tenant, &self.node, p).await?),
             l::method::ME => {
                 let req: l::MeRequest = params(p)?;
                 answer(&crate::me::answer(app, tenant, &self.node, &req.caller).await?)

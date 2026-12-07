@@ -26,6 +26,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Presence: agents know whether you're at your desk, away or asleep](plugins/presence.md)
 - [Agents ask you questions without stopping: answer from the phone app or the dashboard's Questions page, and the answer comes back to the session as a message](plugins/questions.md)
 - [Claude Code's own questions (AskUserQuestion) asked the same way, so a session keeps working while it waits for you](plugins/questions.md#claude-codes-askuserquestion)
+- [Questions in Claude Code's terminal: this session's above the prompt, every other session's one key away, answered in place](plugins/claude-code-terminal.md)
 - [Search everything your agents said, across every machine](guides/day-to-day.md#5-search-what-your-agents-did); a machine whose search index breaks rebuilds it by itself
 - [Watches: your session hears once when something happens](events.md)
 - [Any ACP agent (Gemini CLI, claude-code-acp, codex-acp, goose) as a session with no terminal, as you choose](plugins/acp.md)

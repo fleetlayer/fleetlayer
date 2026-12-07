@@ -1,0 +1,159 @@
+import { expect, test } from 'claude-code/testing'
+import type { TestBody } from 'claude-code/testing'
+
+import { ago, current, lines } from '../hooks/register'
+import type { Pending } from '../types'
+
+const form = (id: string, questions: Pending['form']['questions'], title?: string) => ({
+  id,
+  version: 1,
+  title,
+  askedAt: '2026-12-07T01:00:00Z',
+  questions,
+})
+
+const mine: Pending = {
+  sessionId: 's-me',
+  node: 'agents',
+  tab: 'cc plugin',
+  address: 'cc plugin@agents',
+  mine: true,
+  form: form('q_9', [
+    {
+      header: 'Answers',
+      question: 'Who is answering?',
+      kind: 'one',
+      options: [{ label: 'Touch ID' }, { label: 'Passkey' }, { label: 'The terminal' }],
+      recommended: 1,
+    },
+  ], 'Who answers'),
+}
+
+const other = (n: number): Pending => ({
+  sessionId: `s-${n}`,
+  node: 'laptop',
+  tab: `web ${n}`,
+  address: `web ${n}@laptop`,
+  mine: false,
+  form: form(`q_${n}`, [
+    { question: 'Ship it?', kind: 'yesNo', options: [{ label: 'Yes' }, { label: 'No' }] },
+    { question: 'Which region first?', kind: 'text' },
+  ]),
+})
+
+const BAND = {
+  plugin: 'fleetlayer-terminal',
+  component: 'AbovePrompt',
+  props: {
+    hasSurvey: false,
+    isCollapsed: false,
+    isWorking: false,
+    maxRows: 30,
+    bodyColumns: 100,
+    scroll: { offset: 0, bodyRows: 30 },
+    view: {},
+  },
+} as const
+
+/** The questions the follow command would have listed; every other value as the kit keeps it. */
+const seed = (on: Parameters<TestBody>[1], list: Pending[]) => {
+  on('clock.now', () => ({ value: Date.parse('2026-12-07T01:12:00Z') }))
+  on('state.get', (_, e, next) =>
+    e.plugin === 'fleetlayer-terminal' && e.key === 'pending' ? { value: { value: list, version: 1 } } : next(e),
+  )
+}
+
+test('this session’s question is a card that answers from the terminal', async ($, on) => {
+  seed(on, [mine, other(1), other(2)])
+  const ran: (readonly string[])[] = []
+  on('process.hookEnv', () => ({ value: { CLAUDE_CODE_SESSION_ID: 's-me' } }))
+  on('process.run', (_, e) => {
+    ran.push(e.argv)
+    return {
+      value: {
+        exitCode: 0,
+        stdout: JSON.stringify({ said: 'Answered q_9.', form: { taken: true } }),
+        stderr: '',
+        isStdoutTruncated: false,
+        isStderrTruncated: false,
+      },
+    }
+  })
+  for (const surface of ['terminal', 'desktop'] as const) {
+    ran.length = 0
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect((await ui.find({ type: 'Text', text: /Who is answering\?/ }))?.text).toBe('Who is answering?')
+    expect((await ui.find({ key: 'option-0' }))?.text).toContain('Touch ID')
+    expect((await ui.find({ type: 'Text', text: /q_9 · 12m/ }))?.text).toContain('q_9 · 12m')
+    expect((await ui.find({ key: 'option-0' }))?.text).toContain('(recommended)')
+    expect((await ui.find({ key: 'others' }))?.text).toContain('2 questions waiting in other sessions')
+    await ui.press({ key: 'option-2' })
+    expect(ran).toHaveLength(1)
+    expect(ran[0]).toEqual([
+      'fleetlayer', '--json', 'ask', 'answer', 's-me@agents', 'q_9', '--version', '1', '--answers', '[{"chosen":[2]}]',
+    ])
+    expect((await ui.find({ type: 'Text', text: /Answered q_9/ }))?.props.color).toBe('success')
+    await ui.unmount()
+  }
+})
+
+test('another session’s question opens from the list, one question at a time', async ($, on) => {
+  seed(on, [mine, other(1)])
+  const ran: (readonly string[])[] = []
+  on('process.hookEnv', () => ({ value: {} }))
+  on('process.run', (_, e) => {
+    ran.push(e.argv)
+    return {
+      value: {
+        exitCode: 0,
+        stdout: JSON.stringify({ said: 'Not taken: already answered.', form: { taken: false } }),
+        stderr: '',
+        isStdoutTruncated: false,
+        isStderrTruncated: false,
+      },
+    }
+  })
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await ui.press({ key: 'others' })
+  await ui.press({ key: 'pick-s-1 q_1' })
+  expect((await ui.find({ type: 'Text', text: /Ship it\?/ }))?.text).toBe('Ship it?')
+  expect((await ui.find({ type: 'Text', text: /1 of 2/ }))?.text).toContain('1 of 2')
+  await ui.press({ key: 'option-0' })
+  expect(ran).toHaveLength(0)
+  expect((await ui.find({ type: 'Text', text: /Which region first\?/ }))?.text).toBe('Which region first?')
+  await ui.input({ key: 'words-s-1 q_1 v1-1', text: 'eu' })
+  expect(ran[0]?.at(-1)).toBe('[{"chosen":[0]},{"text":"eu"}]')
+  expect((await ui.find({ type: 'Text', text: /Not taken/ }))?.props.color).toBe('error')
+  await ui.press({ key: 'back' })
+  expect((await ui.find({ type: 'Text', text: /Who is answering\?/ }))?.text).toBe('Who is answering?')
+  await ui.unmount()
+})
+
+test('with no questions the band shows nothing of its own', async ($, on) => {
+  seed(on, [])
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await ui.find({ key: 'others' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /question/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('only other sessions’ questions: one line, no card', async ($, on) => {
+  seed(on, [other(1)])
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ key: 'others' }))?.text).toContain('1 question waiting in other sessions')
+  expect(await ui.find({ key: 'option-0' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('lines, ages and the card’s pick', async () => {
+  expect(lines('', '{"a":1}\n{"b"')).toEqual([['{"a":1}'], '{"b"'])
+  expect(lines('{"b"', ':2}\n')).toEqual([['{"b":2}'], ''])
+  const at = Date.parse('2026-12-07T01:00:00Z')
+  expect(ago('2026-12-07T01:00:00Z', at + 30_000)).toBe('now')
+  expect(ago('2026-12-07T01:00:00Z', at + 5 * 60_000)).toBe('5m')
+  expect(ago('2026-12-07T01:00:00Z', at + 3 * 3_600_000)).toBe('3h')
+  expect(ago(undefined, at)).toBe('')
+  expect(current([other(1), mine], null)?.form.id).toBe('q_9')
+  expect(current([other(1), mine], 's-1 q_1')?.form.id).toBe('q_1')
+  expect(current([other(1)], 'gone')).toBeNull()
+})

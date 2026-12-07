@@ -1,0 +1,199 @@
+//! `fleetlayer ask pending [--follow]`: every question waiting for a person on the sessions this node may see, this
+//! session's first (sc-10596). Claude Code's Fleetlayer plugin runs it with `--follow --json` and draws the list above
+//! the prompt. `--follow` asks the node for the questions' view with the etag of the last one and a wait, so the control
+//! plane answers when a question is asked, answered, changed or withdrawn, or after 20 seconds with nothing new: never
+//! a poll of its own.
+
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+/// How long each ask waits on the control plane for a change (it caps this at 20 seconds).
+const WAIT_S: u64 = 20;
+/// The longest pause before trying again when the node or the control plane can't be reached.
+const MAX_BACKOFF: Duration = Duration::from_secs(60);
+
+pub async fn run(socket: &Path, follow: bool, as_json: bool) -> anyhow::Result<()> {
+    let me = crate::caller()["sessionId"].as_str().map(str::to_string);
+    let mut etag: Option<String> = None;
+    let mut shown: Option<Vec<Value>> = None;
+    let mut backoff = Duration::from_secs(2);
+    let mut peer = None;
+    loop {
+        if peer.is_none() {
+            match tokio::net::UnixStream::connect(socket).await {
+                Ok(stream) => {
+                    let (r, w) = stream.into_split();
+                    peer = Some(fleetlayer_plugin::connect(r, w, std::sync::Arc::new(crate::NoRequests)));
+                }
+                Err(e) if follow => {
+                    trouble(as_json, &format!("can't reach the node at {} ({e})", socket.display()));
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(MAX_BACKOFF);
+                    continue;
+                }
+                Err(e) => anyhow::bail!("can't reach the node at {} ({e}). Is fleetlayer-node running?", socket.display()),
+            }
+        }
+        let Some((p, _task)) = &peer else { continue };
+        let wait = if follow && etag.is_some() { WAIT_S } else { 0 };
+        let asked: Result<Value, _> = crate::ask(p, "node/fleet", &json!({"forms": true, "unless": etag, "wait": wait})).await;
+        let fleet = match asked {
+            Ok(v) => v,
+            Err(e) if follow => {
+                trouble(as_json, &e.message);
+                peer = None;
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(MAX_BACKOFF);
+                continue;
+            }
+            Err(e) => anyhow::bail!("{}", e.message),
+        };
+        backoff = Duration::from_secs(2);
+        let list = pending(&fleet, me.as_deref());
+        if shown.as_ref() != Some(&list) {
+            print(&list, as_json);
+            shown = Some(list);
+        }
+        if !follow {
+            return Ok(());
+        }
+        match fleet["etag"].as_str() {
+            Some(t) => etag = Some(t.to_string()),
+            // A control plane from before the wait answers at once, with no etag: don't spin on it.
+            None => tokio::time::sleep(Duration::from_secs(WAIT_S)).await,
+        }
+    }
+}
+
+/// `fleetlayer ask answer`: an answer from this session's terminal, through its node (`node/form_answer`). Prints what
+/// happened in a line for the person (`said` with --json, beside the control plane's answer).
+pub async fn answer(socket: &Path, to: &str, id: &str, version: u32, answers: &str, as_json: bool) -> anyhow::Result<()> {
+    let answers: Vec<fleetlayer_protocol::forms::QuestionAnswer> =
+        serde_json::from_str(answers).map_err(|e| anyhow::anyhow!("--answers isn't a list of answers: {e}"))?;
+    let stream = tokio::net::UnixStream::connect(socket).await.map_err(|e| {
+        anyhow::anyhow!("can't reach the node at {} ({e}). Is fleetlayer-node running?", socket.display())
+    })?;
+    let (r, w) = stream.into_split();
+    let (peer, _task) = fleetlayer_plugin::connect(r, w, std::sync::Arc::new(crate::NoRequests));
+    let p = json!({"caller": crate::caller(), "to": to, "formId": id, "version": version, "answers": answers});
+    let mut v: Value = crate::ask(&peer, "node/form_answer", &p).await.map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    let said = said(&v, id);
+    if as_json {
+        v["said"] = json!(said);
+        crate::to_stdout(format_args!("{v}\n"));
+    } else {
+        crate::to_stdout(format_args!("{said}\n"));
+    }
+    // Refused: said already, and the exit status says so too.
+    if v["form"]["taken"] != true {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// The answer's outcome in words: taken, or why its plugin refused it.
+fn said(v: &Value, id: &str) -> String {
+    let f = &v["form"];
+    if f["taken"] == true {
+        return format!("Answered {id}.");
+    }
+    let why = f["reason"].as_str().unwrap_or("it wasn't taken");
+    match f["answeredBy"]["person"].as_str() {
+        Some(p) => format!("Not taken: {why} (answered by {p} from {}).", f["answeredBy"]["from"].as_str().unwrap_or("?")),
+        None => format!("Not taken: {why}."),
+    }
+}
+
+/// Said on stderr, or as a JSON line `{error}` for a reader of `--json`, which keeps the questions it had.
+fn trouble(as_json: bool, why: &str) {
+    if as_json {
+        crate::to_stdout(format_args!("{}\n", json!({"error": why})));
+    } else {
+        eprintln!("fleetlayer ask pending: {why}; trying again");
+    }
+}
+
+fn print(list: &[Value], as_json: bool) {
+    if as_json {
+        crate::to_stdout(format_args!("{}\n", json!({"questions": list})));
+        return;
+    }
+    if list.is_empty() {
+        crate::to_stdout(format_args!("No questions are waiting.\n"));
+    }
+    for q in list {
+        let form = &q["form"];
+        let mine = if q["mine"] == true { " (this session)" } else { "" };
+        let title = form["title"].as_str().map(|t| format!(" \"{t}\"")).unwrap_or_default();
+        crate::to_stdout(format_args!(
+            "{}{mine}: {}{title}\n",
+            q["address"].as_str().unwrap_or("?"),
+            form["id"].as_str().unwrap_or("?")
+        ));
+        for question in form["questions"].as_array().into_iter().flatten() {
+            crate::to_stdout(format_args!("  {}\n", question["question"].as_str().unwrap_or("")));
+        }
+    }
+}
+
+/// The questions in a `forms` fleet view, one entry per form: `me`'s session first, then high priority, then the
+/// oldest.
+pub fn pending(fleet: &Value, me: Option<&str>) -> Vec<Value> {
+    let mut out = vec![];
+    for s in fleet["sessions"].as_array().into_iter().flatten() {
+        let id = s["sessionId"].as_str().unwrap_or_default();
+        let node = s["node"].as_str().unwrap_or_default();
+        let tab = s["meta"]["tab"].as_str();
+        let address = format!("{}@{node}", tab.unwrap_or(id));
+        for form in s["meta"]["forms"].as_array().into_iter().flatten() {
+            out.push(json!({
+                "sessionId": id, "node": node, "tab": tab, "address": address,
+                "mine": me.is_some_and(|m| m == id), "form": form,
+            }));
+        }
+    }
+    let rank = |q: &Value| {
+        (
+            q["mine"] != true,
+            q["form"]["priority"].as_str() != Some("high"),
+            q["form"]["askedAt"].as_str().unwrap_or_default().to_string(),
+        )
+    };
+    out.sort_by_key(rank);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_says_whether_it_was_taken_and_why_not() {
+        assert_eq!(said(&json!({"form": {"taken": true}}), "q_1"), "Answered q_1.");
+        let refused = json!({"form": {"taken": false, "reason": "already answered",
+            "answeredBy": {"person": "alice", "from": "iPhone"}}});
+        assert_eq!(said(&refused, "q_1"), "Not taken: already answered (answered by alice from iPhone).");
+        assert_eq!(said(&json!({"form": {"taken": false}}), "q_1"), "Not taken: it wasn't taken.");
+    }
+
+    #[test]
+    fn this_sessions_questions_come_first_then_high_priority_then_the_oldest() {
+        let form = |id: &str, at: &str, pri: &str| json!({"id": id, "askedAt": at, "priority": pri, "questions": []});
+        let fleet = json!({"sessions": [
+            {"sessionId": "a", "node": "n", "meta": {"tab": "api", "forms": [form("q_1", "2026-12-07T01:00:00Z", "normal")]}},
+            {"sessionId": "b", "node": "n", "meta": {"tab": "web", "forms": [form("q_2", "2026-12-07T02:00:00Z", "high")]}},
+            {"sessionId": "me", "node": "m", "meta": {"forms": [form("q_3", "2026-12-07T03:00:00Z", "low")]}},
+            {"sessionId": "c", "node": "n", "meta": {"tab": "old", "forms": [form("q_4", "2026-12-06T01:00:00Z", "normal")]}},
+            {"sessionId": "d", "node": "n", "meta": {"tab": "idle"}},
+        ]});
+        let list = pending(&fleet, Some("me"));
+        let ids: Vec<&str> = list.iter().map(|q| q["form"]["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["q_3", "q_2", "q_4", "q_1"]);
+        assert_eq!(list[0]["mine"], true);
+        assert_eq!(list[0]["address"], "me@m", "a session with no tab is named by its ID");
+        assert_eq!(list[1]["address"], "web@n");
+        assert!(pending(&fleet, None).iter().all(|q| q["mine"] == false));
+    }
+}

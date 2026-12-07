@@ -1,0 +1,9 @@
+{
+  "name": "fleetlayer-terminal",
+  "version": "0.1.0",
+  "description": "Fleetlayer in Claude Code's terminal: questions waiting for you, this session's and the rest, answered above the prompt",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "Fleetlayer"
+  }
+}

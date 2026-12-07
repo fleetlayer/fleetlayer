@@ -308,7 +308,12 @@ impl Local {
             }
             "node/fleet" | "node/subscriptions" | "node/subscribe" | "node/unsubscribe" => {
                 let (m, p) = match method {
-                    "node/fleet" => (l::method::FLEET, json!({})),
+                    // The questions' view, waiting for a change (`fleetlayer ask pending --follow`, sc-10596).
+                    "node/fleet" => (
+                        l::method::FLEET,
+                        json!({"summaries": p.get("summaries"), "forms": p.get("forms"), "unless": p.get("unless"),
+                            "wait": p.get("wait")}),
+                    ),
                     "node/subscriptions" => (l::method::SUBSCRIPTIONS, json!({})),
                     _ => {
                         let s: SubscribeArgs = params(p)?;
@@ -340,6 +345,16 @@ impl Local {
                     crate::sealed::open_in(node, crate::sealed::Answer::Fleet, &mut v).await;
                 }
                 Ok(v)
+            }
+            // An answer typed in this session's terminal (Claude Code's Fleetlayer plugin, sc-10596): to the control
+            // plane as from this session, which decides it as a message to the asking session.
+            "node/form_answer" => {
+                let c = self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
+                let caller = crate::sessions::Session::wire_name(node, c.as_ref()).await?;
+                let mut a = p.clone();
+                a["caller"] = json!(caller);
+                let a: fleetlayer_protocol::forms::TerminalAnswer = params(a)?;
+                node.link.ask_again(&node.name, l::method::FORM_ANSWER, &a).await
             }
             "node/parser_test" => crate::parsers::test(&p).await,
             "node/endpoints" | "node/endpoint_config" | "node/endpoint_parser" => {

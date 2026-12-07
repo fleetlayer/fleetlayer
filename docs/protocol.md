@@ -1066,11 +1066,23 @@ or a desktop app. The plugin keeps each question; the node only shows it and pas
 - **Answering.** A person answers with `POST /v1/sessions/form-answer` `{to, formId, version, answers}`, from their own
   device or an app's delegate token naming them (a page's chat can't). One answer per question,
   `{chosen?: [option indexes], text?}`. It's checked as their `answer` on the session (shares included); the node
-  refuses it when the form has a `to` naming someone else. Only a signed-in person answers: an agent, a node or a
-  service sending a form's answer by any other route is refused, whatever it says about who answered. The plane names the person
+  refuses it when the form has a `to` naming someone else. An agent, a node or a service sending a form's answer by any
+  other route than these two is refused, whatever it says about who answered. The plane names the person
   (`by: {person, from, at}`, `from` their device's name or the app's token name) and sends it to the session's node
   (`SessionAction` `form_answer`), which asks the form's plugin with `_fleetlayer.dev/form/answer`
   `{sessionId, formId, version, answers, by}` (20 seconds to answer).
+- **From a terminal.** A session's node may send an answer typed in that session's terminal (Claude Code's Fleetlayer
+  plugin, [Questions in Claude Code's terminal](plugins/claude-code-terminal.md)): local `node/form_answer` `{caller,
+  to, formId, version, answers}` → `link/form_answer` with `caller` the session's wire name → `SessionActed`. The plane
+  checks it as that session's `message` on the asking one, records it in the audit log, and names it `by: {person:
+  <the node owner's handle, or "someone">, from: "this session's terminal" | "the terminal of <tab>@<node>"}`. A
+  question isn't a security event (the agent asking could skip it), so this needs no more than a message; what needs
+  the person's own word is an approval.
+- **Waiting for questions.** `link/fleet` (local `node/fleet`) takes `{forms: true}` for the questions' view: only the
+  sessions with forms, each as `{sessionId, node, meta: {tab, title, forms, cwd}}` (and its sealed `directory`), with
+  no nodes or summaries; and `{unless: <etag>, wait: <seconds, at most 20>}` waits until the view differs from the one
+  `etag` named, woken by the plane's change signal, answering with the new `etag` (the same one when nothing changed
+  in time). `fleetlayer ask pending --follow` asks again with each answer's etag.
 - **The plugin decides.** It answers `{taken, reason?, answeredBy?}`: the first answer to the version that's open is
   taken; an answer to an older version, a form already answered (`answeredBy` says by whom) or one withdrawn is
   refused with its reason, and the device shows that. The route answers `done: "taken"` or `"refused"` with `form`

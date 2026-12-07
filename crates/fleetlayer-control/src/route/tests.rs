@@ -1774,6 +1774,42 @@ pub(super) mod start {
         assert_eq!(served[0]["by"]["person"], "nathan");
     }
 
+    /// An answer typed in a session's terminal (sc-10596) is taken as that session's message to the asking one, and
+    /// named as from that terminal for the machine's owner.
+    #[tokio::test]
+    async fn a_terminals_answer_is_its_sessions_message() {
+        let (app, home) = fleet().await;
+        let answer = |caller: &str| fleetlayer_protocol::forms::TerminalAnswer {
+            caller: caller.into(),
+            to: "review@home".into(),
+            form_id: "q_1".into(),
+            version: 1,
+            answers: vec![fleetlayer_protocol::forms::QuestionAnswer { chosen: vec![0], text: None }],
+        };
+        let allow = "version: 2\ndefault: allow\nask: []\n";
+        let deny = format!("{allow}deny:\n  - {{ who: web@laptop, can: message, to: review@home }}\n");
+        crate::authz::store(&app.db, "default", &deny).await.unwrap();
+        assert!(crate::forms::from_terminal(&app, "default", "laptop", answer("web")).await.is_err());
+        assert!(home.served.lock().await.is_empty(), "a refused answer reaches no node");
+        let bad = crate::forms::from_terminal(&app, "default", "laptop", answer("web@home")).await.unwrap_err();
+        assert!(bad.message.contains("caller is the tab"), "{}", bad.message);
+
+        crate::authz::store(&app.db, "default", allow).await.unwrap();
+        let i = crate::people::NewInvite { handle: "nathan", role: "member", teams: &[], person: None };
+        let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+        let who = crate::people::Redeemer::New { display_name: "nathan" };
+        let owner =
+            crate::people::Owner::Person(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
+        crate::people::node_owner(&app.db, "default", "laptop", Some(&owner), "admin", "default").await.unwrap();
+        crate::forms::from_terminal(&app, "default", "laptop", answer("web")).await.unwrap();
+        crate::forms::from_terminal(&app, "default", "home", answer("review")).await.unwrap();
+        let served = home.served.lock().await.clone();
+        assert_eq!(served.len(), 2, "{served:?}");
+        assert_eq!(served[0]["action"], "form_answer");
+        assert_eq!((&served[0]["by"]["person"], &served[0]["by"]["from"]), (&serde_json::json!("nathan"), &serde_json::json!("the terminal of web@laptop")));
+        assert_eq!((&served[1]["by"]["person"], &served[1]["by"]["from"]), (&serde_json::json!("someone"), &serde_json::json!("this session's terminal")));
+    }
+
     #[tokio::test]
     async fn only_a_person_says_something_checked_as_their_attach() {
         let (app, home) = fleet().await;

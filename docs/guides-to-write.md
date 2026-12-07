@@ -1840,6 +1840,26 @@ managers, machines that sleep.
   `plugins/claude-code/src/hooks.rs` (`unanswered`), `docs/protocol.md` ("Answering"). The guide to write: answering
   agents' questions from a phone, and testing a harness's forms with fixtures taken from real screens.
 
+## Showing your own questions in Claude Code's terminal: a plugin above the prompt
+
+- **What:** questions agents ask without stopping (`fleetlayer ask`) showed on the phone and the dashboard, never in
+  the terminal where a person spends the day. Claude Code's own question prompt stops the session, so it's no answer.
+- **How it was solved:** (Claude Code 2.1.337, 7 Dec 2026) a mod of function hooks: a `ui.render` hook on
+  `AbovePrompt` draws the card and the "N questions waiting in other sessions" line; Buttons with `hotkey` digits
+  answer from an empty prompt without focusing the band (other keys need ctrl+x tab first); `$.process.spawn` in
+  `session.start` runs `fleetlayer ask pending --follow --json` for the session's life, and `$.process.hookEnv()`
+  passes the session's ID so the command knows which question is this session's. A folder in `~/.claude/skills/` with
+  a `.claude-plugin/plugin.json` loads as a plugin, so it ships with the skills. Gotchas: `atom()` needs literal
+  plugin and key strings (a constant for the plugin name fails `claude plugin validate`); a `Text` takes no `key`, so
+  tests find it by its words; a test answers `clock.now` itself; an etag over the questions alone (not the session's
+  status) keeps every session's long-poll from waking on each status change. Who answers: the plugin runs as the
+  agent's own user, so an answer from it could be the agent's; Nathan's call was that a question isn't a security
+  event (the agent could skip asking), so it's taken as a message from that session, and anything that needs the
+  person's own word is an approval.
+- **Where it lives now:** `plugins/claude-code/terminal-skill/` (the mod, its tests), `crates/fleetlayer-control/src/
+  fleet_view.rs` (the waiting view), `crates/fleetlayer-cli/src/ask_pending.rs`, `docs/plugins/claude-code-terminal.md`.
+  The guide to write: extending Claude Code's interface for your fleet, and long-polling instead of polling.
+
 ## Retrying a queued request without queueing it twice
 
 - **What:** a client that waits in a queue over a connection (here `fleetlayer lease acquire --wait`) retries when the

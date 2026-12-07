@@ -23,6 +23,7 @@ mod devices;
 mod directory;
 mod endpoint_config;
 mod find;
+mod fleet_view;
 mod forms;
 mod guests;
 mod handoffs;

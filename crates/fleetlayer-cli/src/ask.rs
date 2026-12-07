@@ -59,6 +59,29 @@ enum AskCommand {
     Status { id: Option<String> },
     /// Withdraw an open question of this session's.
     Cancel { id: String },
+    /// Every question waiting for a person on the sessions this node may see, this session's first: what a terminal
+    /// shows above the prompt (sc-10596). --json gives `{questions: [{sessionId, node, tab, address, mine, form}]}`.
+    Pending {
+        /// Keep going: print the list again each time it changes (a JSON line each with --json), woken by the control
+        /// plane, never by polling.
+        #[arg(long)]
+        follow: bool,
+    },
+    /// Answer a question waiting on a session, from this session's terminal (what Claude Code's Fleetlayer plugin
+    /// sends when the person answers above the prompt). It's taken as a message from this session would be, and the
+    /// asking session is told it was answered from this terminal.
+    Answer {
+        /// The asking session: `<tab or session ID>@<node>`, as `ask pending` names it.
+        to: String,
+        /// The question's ID (`q_3`).
+        id: String,
+        /// The version of the question answered, as `ask pending` showed it.
+        #[arg(long)]
+        version: u32,
+        /// One answer per question, as JSON: `[{"chosen": [0]}, {"text": "eu first"}]` (options by index from 0).
+        #[arg(long)]
+        answers: String,
+    },
     /// Claude Code's `PreToolUse` hook on `AskUserQuestion` (installed by the claude-code plugin's `ask: true`): reads
     /// the hook's JSON on stdin and, where this node's questions plugin serves the session, refuses the question with
     /// how to ask it with `fleetlayer ask` instead. Prints nothing (the question goes ahead) anywhere else.
@@ -103,6 +126,12 @@ pub async fn run(socket: &Path, args: AskArgs, as_json: bool) -> anyhow::Result<
     if matches!(args.command, Some(AskCommand::Hook)) {
         return crate::ask_hook::run(socket).await;
     }
+    if let Some(AskCommand::Pending { follow }) = args.command {
+        return crate::ask_pending::run(socket, follow, as_json).await;
+    }
+    if let Some(AskCommand::Answer { to, id, version, answers }) = args.command {
+        return crate::ask_pending::answer(socket, &to, &id, version, &answers, as_json).await;
+    }
     let target = own_tool(socket).await?;
     let call = |name: &'static str, a: Value| {
         let target = target.clone();
@@ -111,7 +140,7 @@ pub async fn run(socket: &Path, args: AskArgs, as_json: bool) -> anyhow::Result<
     let (op, v) = match args.command {
         Some(AskCommand::Status { id }) => ("status", call("status", json!({"id": id})).await?),
         Some(AskCommand::Cancel { id }) => ("cancel", call("cancel", json!({"id": id})).await?),
-        Some(AskCommand::Hook) => return Ok(()),
+        Some(AskCommand::Hook | AskCommand::Pending { .. } | AskCommand::Answer { .. }) => return Ok(()),
         None => ("ask", call("ask", form(&args)?).await?),
     };
     if as_json {

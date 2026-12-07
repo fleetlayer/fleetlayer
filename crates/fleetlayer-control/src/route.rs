@@ -1284,6 +1284,51 @@ pub async fn act_as_person(
     act_as(app, tenant, person, session, node, action, None, true).await
 }
 
+/// An answer typed in a session's terminal (`link/form_answer`, sc-10596): taken as a message from `caller` would be,
+/// checked as its `message` on the asking session, and named as from that terminal for `person` (the node's owner).
+/// A plain question's answer isn't a security event (Nathan, 7 Dec 2026): the agent asking could skip the question
+/// anyway. Anything that needs the person's own word is an approval, which no terminal gives.
+pub async fn answer_from_terminal(
+    app: &App,
+    tenant: &str,
+    caller: &str,
+    to: &str,
+    action: l::SessionAction,
+) -> Result<l::SessionActed, RpcError> {
+    let (session, node) =
+        split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
+    let target = format!("{session}@{node}");
+    crate::authz::act_rate(app, caller, &target)?;
+    crate::authz::check_why(app, tenant, caller, "message", &target, None).await?;
+    let l::SessionAction::FormAnswer { form_id, version, answers, .. } = &action else {
+        return Err(RpcError::invalid_params("only a form's answer comes from a terminal this way"));
+    };
+    let t = format!(
+        "answer form {form_id} (version {version}) from {caller}'s terminal with {}",
+        serde_json::to_string(answers).unwrap_or_default()
+    );
+    let record = |reason: String| crate::audit::Entry {
+        decision: "allowed".into(),
+        subject: caller.into(),
+        verb: "answer".into(),
+        target: target.clone(),
+        reason,
+    };
+    app.audit.record(&app.db, tenant, record(format!("typing: {t}"))).await.map_err(|e| {
+        tracing::error!("the audit log can't be written, so no answer goes to {target}: {e}");
+        RpcError::refused("the control plane's audit log can't be written now, so nothing was answered")
+    })?;
+    let result = serve_act(app, tenant, caller, session, node, action).await;
+    let reason = match &result {
+        Ok(_) => format!("carried out: {t}"),
+        Err(e) => format!("failed: {t}: {}", e.message),
+    };
+    if let Err(e) = app.audit.record(&app.db, tenant, record(reason)).await {
+        tracing::error!("recording a terminal's answer in the audit log: {e}");
+    }
+    result
+}
+
 /// `person`: the caller is a signed-in person, through one of the control plane's own routes (never a name a node
 /// or a service gave).
 async fn act_as(

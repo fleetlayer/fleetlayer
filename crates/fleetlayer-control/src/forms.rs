@@ -1,18 +1,23 @@
 //! `POST /v1/sessions/form-answer`: a person answers a form a plugin put on a session (`meta.forms`: a question its
 //! agent asked with `fleetlayer ask`; `fleetlayer_protocol::forms`, sc-10149).
 //!
-//! Only a person answers, from their own device or the dashboard on their behalf: a node's token never reaches this
-//! route, so no agent answers a question meant for a person. The answer is checked as their `answer` on the session (as
+//! Here a person answers, from their own device or the dashboard on their behalf: a node's token never reaches this
+//! route. The answer is checked as their `answer` on the session (as
 //! a prompt's is, shares included); then it goes to the session's node, which refuses it when the form names someone
 //! else and otherwise asks the form's plugin. The first answer to the form's current version is taken; every
 //! other device is told who answered.
+//!
+//! `link/form_answer` ([`from_terminal`]) is the other way in: an answer typed in a session's terminal (Claude Code's
+//! Fleetlayer plugin, sc-10596), taken as a message from that session would be and named as from that terminal. A
+//! question isn't a security event (Nathan, 7 Dec 2026): the agent asking could skip it anyway.
 
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use fleetlayer_protocol::forms::{AnsweredBy, QuestionAnswer};
+use fleetlayer_protocol::forms::{AnsweredBy, QuestionAnswer, TerminalAnswer};
+use fleetlayer_protocol::rpc::RpcError;
 use fleetlayer_protocol::link as l;
 
 use crate::App;
@@ -61,5 +66,51 @@ async fn answered_from(app: &App, headers: &HeaderMap) -> String {
             _ => "an app".into(),
         },
         None => "an app".into(),
+    }
+}
+
+/// `link/form_answer`: an answer typed in the terminal of one of `node`'s sessions (Claude Code's Fleetlayer plugin,
+/// sc-10596), named as the node owner's from that terminal. Checked as a message from that session to the asking one
+/// ([`crate::route::answer_from_terminal`]).
+pub async fn from_terminal(
+    app: &App,
+    tenant: &str,
+    node: &str,
+    a: TerminalAnswer,
+) -> Result<l::SessionActed, RpcError> {
+    let tab = a.caller.as_str();
+    if tab.is_empty() || tab.contains('@') || tab.chars().any(char::is_control) || tab.len() > 128 {
+        return Err(RpcError::invalid_params("caller is the tab of the session the answer was typed in, or -"));
+    }
+    if let Some(problem) = fleetlayer_protocol::forms::answers_problem(&a.answers) {
+        return Err(RpcError::invalid_params(problem));
+    }
+    let caller = format!("{tab}@{node}");
+    let by = AnsweredBy { person: owner_handle(app, tenant, node).await, from: terminal_name(&caller, &a.to), at: jiff::Timestamp::now() };
+    let action = l::SessionAction::FormAnswer { form_id: a.form_id, version: a.version, answers: a.answers, by: Some(by) };
+    crate::route::answer_from_terminal(app, tenant, &caller, &a.to, action).await
+}
+
+/// Who a terminal's answer is from: the person who owns its machine, or "someone" on a machine nobody owns.
+async fn owner_handle(app: &App, tenant: &str, node: &str) -> String {
+    if let Ok(Some(crate::people::Owner::Person(id))) = crate::people::owner_of_node(&app.db, tenant, node).await
+        && let Ok(Some(handle)) = crate::people::handle_of(&app.db, tenant, &id).await
+    {
+        return handle;
+    }
+    "someone".into()
+}
+
+/// Where it was typed, as the answer's message says it ("answered by alice from …").
+fn terminal_name(caller: &str, to: &str) -> String {
+    if caller == to { "this session's terminal".into() } else { format!("the terminal of {caller}") }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_terminal_names_itself_or_the_session_it_is() {
+        assert_eq!(super::terminal_name("api@laptop", "api@laptop"), "this session's terminal");
+        assert_eq!(super::terminal_name("web@laptop", "api@laptop"), "the terminal of web@laptop");
     }
 }
