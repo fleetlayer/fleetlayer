@@ -550,4 +550,31 @@ final class ChatTests: XCTestCase {
         shot("21-refused")
     }
 
+    func test22RunsASlashCommand() {
+        let app = launch()
+        let more = app.descendants(matching: .any)["More"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5), "the session's menu")
+        more.tap()
+        let commands = element(app, containing: "Commands")
+        XCTAssertTrue(commands.waitForExistence(timeout: 5), "the menu offers its commands")
+        commands.tap()
+        let compact = element(app, containing: "/compact")
+        XCTAssertTrue(compact.waitForExistence(timeout: 5), "the commands it takes")
+        shot("22-commands")
+        compact.tap()
+        XCTAssertTrue(element(app, containing: "Sent /compact").waitForExistence(timeout: 10), "it says the command went")
+        shot("22-sent")
+        more.tap()
+        element(app, containing: "Commands").tap()
+        let clear = element(app, containing: "/clear")
+        XCTAssertTrue(clear.waitForExistence(timeout: 5))
+        clear.tap()
+        // /clear throws the conversation away, so it asks first.
+        XCTAssertTrue(element(app, containing: "Clear onboarding's conversation?").waitForExistence(timeout: 5), "it asks before clearing")
+        shot("22-confirm")
+        app.buttons["Clear"].firstMatch.tap()
+        XCTAssertTrue(element(app, containing: "waiting on a prompt").waitForExistence(timeout: 10), "a refusal says why")
+        shot("22-refused")
+    }
+
 }

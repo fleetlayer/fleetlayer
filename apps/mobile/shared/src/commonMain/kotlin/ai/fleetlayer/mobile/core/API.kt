@@ -161,6 +161,10 @@ class APIRequest(
         fun setModel(to: String, model: String): APIRequest =
             APIRequest(method = "POST", path = "v1/sessions/model", body = requestBody(jsonObjectOf("to" to to.json, "model" to model.json)))
 
+        /** Types one of a session's slash commands into it, as its person (sc-10689). */
+        fun sessionCommand(to: String, command: String): APIRequest =
+            APIRequest(method = "POST", path = "v1/sessions/command", body = requestBody(jsonObjectOf("to" to to.json, "command" to command.json)))
+
         /** Empties a session's input line of text Fleetlayer didn't type there, which holds every message up. */
         fun clearInput(to: String): APIRequest =
             APIRequest(method = "POST", path = "v1/sessions/clear-input", body = requestBody(jsonObjectOf("to" to to.json)))
@@ -611,6 +615,14 @@ class Client<T : Transport>(val transport: T) {
      */
     suspend fun setModel(to: String, model: String): SessionModel? = get(APIRequest.setModel(to, model)) { json ->
         lenient { json.asObject().optional("model") { SessionModel.fromJson(it) } }
+    }
+
+    /**
+     * Types one of a session's `commandList` into it. `Conflict` while it works, waits on a prompt or holds unsent text;
+     * `Refused` for a command not in its list; `NotFound` from a control plane that can't do this yet.
+     */
+    suspend fun sessionCommand(to: String, command: String) {
+        get(APIRequest.sessionCommand(to, command)) { }
     }
 
     /** Empties a session's input line. `Conflict` while a prompt or menu shows, or the line didn't read empty after. */

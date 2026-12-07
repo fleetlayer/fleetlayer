@@ -383,7 +383,18 @@ data class Capabilities(
     val transcript: Boolean? = null,
     /** The models its person can move it to from outside (sc-10673); null when its model can't be changed that way. */
     val model: Models? = null,
+    /** The slash commands its person can type in from a menu (sc-10689); empty when there are none. */
+    val commandList: List<Command> = emptyList(),
 ) {
+    /** A slash command as it's typed (`/compact`), and a few words on what it does. */
+    data class Command(val command: String, val description: String? = null) {
+        companion object {
+            fun fromJson(json: JsonElement): Command = json.asObject().let { o ->
+                Command(o.required("command") { it.asString() }, o.optional("description") { it.asString() }?.takeIf { it.isNotBlank() })
+            }
+        }
+    }
+
     data class Models(val models: List<Choice>) {
         /** One model on offer: `value` is what's sent to choose it, `name` what's shown. */
         data class Choice(val value: String, val name: String)
@@ -511,6 +522,9 @@ data class Capabilities(
                 subagents = o.optional("subagents") { it.asBoolean() },
                 transcript = o.optional("transcript") { it.asBoolean() },
                 model = lenient { o.optional("model") { Models.fromJson(it) } }?.takeIf { it.models.isNotEmpty() },
+                // One the phone can't read is left out, never the whole list; only commands as typed, with no arguments.
+                commandList = lenient { o.optional("commandList") { it.asList { c -> lenient { Command.fromJson(c) } } } }.orEmpty()
+                    .filterNotNull().filter { it.command.startsWith("/") && it.command.none(Char::isWhitespace) }.distinctBy { it.command },
             )
         }
     }

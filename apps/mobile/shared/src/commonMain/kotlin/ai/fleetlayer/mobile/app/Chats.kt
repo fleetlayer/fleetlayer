@@ -651,6 +651,16 @@ class Chats(
         ModelSet(modelRefusal(e), changed = false)
     }
 
+    /** Types one of the session's slash commands for the person (sc-10689): what to say after, done or why not. */
+    suspend fun runCommand(session: Session, command: Capabilities.Command): ModelSet = try {
+        client.sessionCommand(session.address, command.command)
+        ModelSet("Sent ${command.command}", changed = true)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: APIError) {
+        ModelSet(commandRefusal(e, command.command), changed = false)
+    }
+
     /**
      * What a refused Stop or Clear says: the node's own why when it gave one (sc-10409: "… is waiting on a prompt:
      * answer it first, so nothing was cleared"), else `otherwise`.
@@ -1099,7 +1109,14 @@ data class ModelSet(val said: String, val changed: Boolean)
  * Why a session's model stayed as it was (sc-10673): the fleet's own words when it gave a short line (it's waiting on
  * a prompt, there's unsent text in its input box, its harness doesn't offer that model), else what went wrong.
  */
-internal fun modelRefusal(e: APIError): String {
+internal fun modelRefusal(e: APIError): String =
+    fleetRefusal(e, "Your fleet can't change models yet.", "Its machine is offline: the model wasn't changed.", "The model wasn't changed.")
+
+/** What a refused slash command says (sc-10689), the same way. */
+internal fun commandRefusal(e: APIError, command: String): String =
+    fleetRefusal(e, "Your fleet can't run commands from here yet.", "Its machine is offline: $command wasn't sent.", "$command wasn't sent.")
+
+private fun fleetRefusal(e: APIError, notFound: String, offline: String, otherwise: String): String {
     val why = when (e) {
         is APIError.Conflict -> e.reason
         is APIError.Refused -> e.reason
@@ -1108,9 +1125,9 @@ internal fun modelRefusal(e: APIError): String {
     return when {
         // As the fleet wrote it: it starts with the session's own name, which keeps its case.
         why != null -> if (why.endsWith('.')) why else "$why."
-        e is APIError.NotFound -> "Your fleet can't change models yet."
-        e is APIError.NodeOffline -> "Its machine is offline: the model wasn't changed."
+        e is APIError.NotFound -> notFound
+        e is APIError.NodeOffline -> offline
         e.isTemporary -> "Couldn't reach the session. Try again."
-        else -> "The model wasn't changed."
+        else -> otherwise
     }
 }
