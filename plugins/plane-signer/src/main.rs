@@ -199,6 +199,10 @@ struct Keys {
     /// Seeds of the keys it holds, newest last.
     seeds: Vec<String>,
     history: Vec<plane::Signed>,
+    /// Made around its owner's recovery key (`init_for_owner`): the key came from the owner's recovery kit, and the
+    /// card says so (`recovery: "kit"`), so clients take the root only with its kit proof (sc-10810).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    kit: bool,
 }
 
 fn now() -> i64 {
@@ -345,6 +349,7 @@ fn init(dir: &Path, recovery_out: &Path) -> anyhow::Result<String> {
         recovery_hash: plane::recovery_hash_b64(&recovery.public()),
         seeds: vec![b64(&genesis.seed())],
         history: vec![],
+        kit: false,
     };
     save(dir, &k)?;
     log(dir, json!({"event": "init", "plane": id}));
@@ -368,13 +373,14 @@ fn init_for_owner(dir: &Path, recovery_public: &[u8; 32]) -> anyhow::Result<Resu
         });
     }
     let genesis = plane::Key::generate().map_err(|e| anyhow::anyhow!(e))?;
-    let id = plane::plane_id(&genesis.public(), recovery_public);
+    let id = plane::plane_id_kit(&genesis.public(), recovery_public);
     let k = Keys {
         id: id.clone(),
         genesis: plane::public_b64(&genesis.public()),
         recovery_hash: plane::recovery_hash_b64(recovery_public),
         seeds: vec![b64(&genesis.seed())],
         history: vec![],
+        kit: true,
     };
     save(dir, &k)?;
     log(dir, json!({"event": "init", "plane": id, "by": "owner's recovery key"}));
@@ -387,7 +393,7 @@ fn current_keys(k: &Keys) -> anyhow::Result<Vec<plane::KeyState>> {
         use base64::Engine;
         base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&k.recovery_hash)?
     };
-    plane::replay(&genesis, &rh, &k.history, now()).map_err(|e| anyhow::anyhow!(e))
+    plane::replay_for(&genesis, &rh, k.kit, &k.history, now()).map_err(|e| anyhow::anyhow!(e))
 }
 
 /// The newest key the signer holds that's still live.
@@ -444,6 +450,7 @@ fn card(k: &Keys, at: i64) -> anyhow::Result<plane::Signed> {
         id: k.id.clone(),
         genesis: k.genesis.clone(),
         recovery_hash: k.recovery_hash.clone(),
+        recovery: k.kit.then(|| plane::RECOVERY_KIT.to_string()),
         history: k.history.clone(),
         keys,
         issued: at,
@@ -551,7 +558,7 @@ fn transcript_of(s: &str) -> anyhow::Result<[u8; 32]> {
 }
 
 fn plane_id_ok(p: &str) -> bool {
-    p.starts_with("fp_") && p.len() == 29 && p[3..].chars().all(|c| c.is_ascii_lowercase() || ('2'..='7').contains(&c))
+    plane::is_plane_id(p)
 }
 
 /// This side's code and the one to expect from the other admin, for an entry with `peer`.
@@ -1441,8 +1448,9 @@ mod tests {
         let recovery = plane::Key::generate().unwrap();
         let id = init_for_owner(&dir, &recovery.public()).unwrap().unwrap();
         let k = load(&dir).unwrap();
-        assert_eq!(plane::plane_id(&plane::public_from_b64(&k.genesis).unwrap(), &recovery.public()), id);
-        assert!(card(&k, now()).is_ok(), "it signs its card from then on");
+        assert_eq!(plane::plane_id_kit(&plane::public_from_b64(&k.genesis).unwrap(), &recovery.public()), id);
+        let c = plane::check_card(&card(&k, now()).unwrap(), now()).expect("it signs its card from then on");
+        assert_eq!(c.recovery.as_deref(), Some(plane::RECOVERY_KIT), "the card says the recovery key is the kit's");
         // Again with the same key (an app that died midway): the same plane, the same keys.
         assert_eq!(init_for_owner(&dir, &recovery.public()).unwrap().unwrap(), id);
         assert_eq!(load(&dir).unwrap().genesis, k.genesis);
@@ -1541,6 +1549,7 @@ mod tests {
                 id: self.id(),
                 genesis: plane::public_b64(&self.g.public()),
                 recovery_hash: rh,
+                recovery: None,
                 history: vec![],
                 keys: plane::replay(&self.g.public(), &raw, &[], at).unwrap(),
                 issued: at,

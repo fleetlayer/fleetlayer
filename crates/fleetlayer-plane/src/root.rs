@@ -158,9 +158,7 @@ fn is_hash(s: &str) -> bool {
 }
 
 fn is_plane_id(s: &str) -> bool {
-    s.len() == 29
-        && s.starts_with("fp_")
-        && s[3..].bytes().all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+    crate::is_plane_id(s)
 }
 
 impl Draft {

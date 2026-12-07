@@ -123,7 +123,7 @@ pub async fn set_up(client: &reqwest::Client, base: &str, dir: &Path, code: &str
     let plane = match status {
         200..=299 => v["plane_id"]
             .as_str()
-            .filter(|p| p.starts_with("fp_"))
+            .filter(|p| fleetlayer_plane::is_plane_id(p))
             .ok_or_else(|| anyhow!("the plane's answer couldn't be read; {again}"))?
             .to_string(),
         401 => bail!("that setup code is wrong, used or expired{why}"),
@@ -141,7 +141,9 @@ pub async fn set_up(client: &reqwest::Client, base: &str, dir: &Path, code: &str
         bail!("the plane said it's {plane}, and its card says {}: don't use it", card.id);
     }
     if card.recovery_hash != signer_hash(&seed) {
-        bail!("plane {plane} wasn't set up with this device's recovery key: someone else set it up first. Don't use it");
+        bail!(
+            "plane {plane} wasn't set up with this device's recovery key: someone else set it up first. Don't use it"
+        );
     }
     Ok((plane, Key::from_seed(&seed)))
 }

@@ -307,6 +307,39 @@ class PlaneRootsTests {
         assertFailsWith<PlaneRootProblem> { PlaneRoot.planeIdFromCard(card("fp_bbbbbbbbbbbbbbbbbbbbbbbbbb")) }
     }
 
+    /**
+     * sc-10929: a card's kit mode is bound into its ID (`fk_`, another hash domain), so a card can't drop or add
+     * `"recovery": "kit"` and keep its ID. Checked against the vectors fleetlayer-plane's lib.rs checks too.
+     */
+    @Test
+    fun aKitCardsModeIsBoundIntoItsId() {
+        val vectors = listOf(
+            java.io.File("/plane-fixtures/plane-id-vectors.json"),
+            java.io.File("../../../crates/fleetlayer-plane/tests/fixtures/plane-id-vectors.json"),
+        ).first { it.isFile }.readText().let { text -> readJson(text) { it } }.asObject()
+        val cases = (vectors["cases"] as kotlinx.serialization.json.JsonArray).map { it.asObject() }
+        assertTrue(cases.any { it["kit"].toString() == "true" } && cases.any { it["kit"].toString() == "false" })
+        val card = { id: String, genesis: String, hash: String, recovery: String? ->
+            val r = if (recovery == null) "" else ",\"recovery\":\"$recovery\""
+            readJson("{\"card\":{\"payload\":{\"v\":1,\"id\":\"$id\",\"genesis\":\"$genesis\",\"recovery_hash\":\"$hash\"$r}}}") { it }
+        }
+        for (c in cases) {
+            val (id, genesis, hash) = listOf("id", "genesis", "recovery_hash").map { c.getValue(it).asString() }
+            val kit = c["kit"].toString() == "true"
+            assertEquals(id, PlaneRoot.planeId(PlaneRoot.unbase64url(genesis)!!, PlaneRoot.unbase64url(hash)!!, kit))
+            assertTrue(PlaneRoot.isPlaneId(id))
+            val read = PlaneRoot.cardOf(card(id, genesis, hash, if (kit) "kit" else null))
+            assertEquals(id, read.id)
+            assertEquals(kit, read.kit)
+            // The mode flipped: the ID no longer comes from the card's keys.
+            assertFailsWith<PlaneRootProblem> { PlaneRoot.cardOf(card(id, genesis, hash, if (kit) null else "kit")) }
+        }
+        val kitCase = cases.first { it["kit"].toString() == "true" }
+        val (id, genesis, hash) = listOf("id", "genesis", "recovery_hash").map { kitCase.getValue(it).asString() }
+        val other = assertFailsWith<PlaneRootProblem> { PlaneRoot.cardOf(card(id, genesis, hash, "other")) }
+        assertContains(other.message ?: "", "update the app")
+    }
+
     @Test
     fun theRootIsMadeWithThisPhonesKeyAndTheKitIsShownOnce() = runTest {
         val server = FakePlane()

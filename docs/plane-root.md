@@ -231,6 +231,18 @@ ID you give it (`--root`): do that from the command line.
   holder has both keys, not how one was derived from the other: that would take the seed. The apps and the command
   line always derive both from one seed.) A plane whose signer was set up by hand, with its own recovery file, needs
   no proof.
+- **Clients check the kit proof too,** so they needn't trust the control plane that it did. A signer that awaited its
+  owner says so on the plane's card (`"recovery": "kit"`) and in the plane's ID, which is an `fk_` one hashed under
+  its own domain: a card that drops the field, or a hand-set-up one that adds it, no longer matches its ID, so not
+  even whoever holds the plane's keys can switch the check off. The control plane serves
+  the proof version 1 came with beside the chain. `fleetlayer plane root show`, `init` and every other command that
+  reads the root then take version 1 only with a proof that checks against the card's recovery hash, and refuse the
+  root when it's missing or wrong: otherwise whoever hosts the plane could make the root around a recovery key of its
+  own. A card without the field (an `fp_` plane) was set up by hand, with nothing to check. A node takes the root only from a
+  pin its user made with `show`, which checked it. A card that later drops the field doesn't move a root a device has
+  already pinned, since the pin holds version 1's chain. Signers set up before this change don't mark their card; nor do older
+  clients read a card that carries the field (cards refuse fields they don't know), so update the command line and
+  peers before reading a hosted plane.
 - **What a device pins** (the root's ID, the latest version it has seen and that version's hash) catches a control
   plane that swaps the root, rolls it back or forks it from before what the device saw, and the address it was made at
   catches one that puts another plane in its place. Only a re-pin, typed at a terminal, moves that address. Showing different chains to
@@ -248,7 +260,8 @@ ID you give it (`--root`): do that from the command line.
 ## The API
 
 - `GET /.well-known/fleetlayer-plane-root`: every version and where they leave the root (`root`, `plane`, `version`,
-  `admins`, `recovered`, `versions`). 404 before a root is made. A proxy that routes by path must send it to the
+  `admins`, `recovered`, `versions`), and on a plane its owner's app set up the kit proof version 1 came with
+  (`kit_proof`, `{root_recovery, plane_recovery, root_sig, plane_sig}`). 404 before a root is made. A proxy that routes by path must send it to the
   control plane, as it does `/.well-known/fleetlayer-plane`.
 - `POST /v1/plane/root/setup` (admin token): `{code, expiresAt}`. 409 once a root exists.
 - `POST /v1/plane/root`: one signed version as JSON; answers where the root stands (`root`, `plane`, `version`,

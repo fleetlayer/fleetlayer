@@ -1,0 +1,17 @@
+{
+  "about": "Plane IDs from fixed keys (sc-10929): a card's genesis key and recovery hash (base64url), whether it says \"recovery\": \"kit\", and the ID it must carry. fleetlayer-plane's lib.rs and the phone's PlaneRootsTests both check these.",
+  "cases": [
+    {
+      "genesis": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+      "recovery_hash": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+      "kit": false,
+      "id": "fp_6xivncmyupqlp7upwdevwlwkg4"
+    },
+    {
+      "genesis": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+      "recovery_hash": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+      "kit": true,
+      "id": "fk_wojf2lwywkuu6tc4pp6jmtjgti"
+    }
+  ]
+}

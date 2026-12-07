@@ -83,7 +83,7 @@ impl Invite {
         if inv.v != 1 {
             return Err(format!("an invite of version {}, and this side reads version 1", inv.v));
         }
-        if !inv.plane.starts_with("fp_") || inv.plane.len() != 29 {
+        if !crate::is_plane_id(&inv.plane) {
             return Err("the invite's plane ID isn't one".into());
         }
         inv.secret()?;
@@ -431,6 +431,7 @@ pub(crate) fn tests_card(g: &crate::Key, r: &crate::Key, now: i64) -> Signed {
         id: crate::plane_id(&g.public(), &r.public()),
         genesis: crate::public_b64(&g.public()),
         recovery_hash: rh,
+        recovery: None,
         history: vec![],
         keys: crate::replay(&g.public(), &rh_raw, &[], now).unwrap(),
         issued: now,
@@ -452,6 +453,7 @@ mod tests {
             id: crate::plane_id(&g.public(), &r.public()),
             genesis: crate::public_b64(&g.public()),
             recovery_hash: rh,
+            recovery: None,
             history: vec![],
             keys: crate::replay(&g.public(), &rh_raw, &[], now).unwrap(),
             issued: now,

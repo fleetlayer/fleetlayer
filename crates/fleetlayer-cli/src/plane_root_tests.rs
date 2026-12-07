@@ -213,7 +213,7 @@ fn handle(f: &mut Fake, first: &str, bearer: Option<&str>, body: &[u8]) -> (u16,
             use sha2::Digest;
             let hash = sha2::Sha256::digest(public).to_vec();
             if let Some(g) = f.waiting.take() {
-                let (_, card) = card_for(&g, &public);
+                let (_, card) = card_for(&g, &public, true);
                 f.card = card;
                 f.init_recovery = Some(hash.clone());
             } else if f.init_recovery.as_deref() != Some(hash.as_slice()) {
@@ -228,7 +228,14 @@ fn handle(f: &mut Fake, first: &str, bearer: Option<&str>, body: &[u8]) -> (u16,
         ["GET", "/.well-known/fleetlayer-plane-root"] if f.versions.is_empty() => (404, "\"no root\"".into()),
         ["GET", "/.well-known/fleetlayer-plane-root"] => {
             let s = root::replay(&f.versions, None, at).unwrap();
-            (200, json!({"root": s.root, "version": s.version, "versions": f.versions}).to_string())
+            let mut out = json!({"root": s.root, "version": s.version, "versions": f.versions});
+            // As the control plane does: the kit proof version 1 came with, on a plane set up by init.
+            if f.init_recovery.is_some()
+                && let Some(p) = &f.proof
+            {
+                out["kit_proof"] = serde_json::to_value(fleetlayer_plane::kit::from_header(p).unwrap()).unwrap();
+            }
+            (200, out.to_string())
         }
         ["POST", "/v1/plane/root"] => {
             let v: Version = serde_json::from_slice(body).unwrap();
@@ -360,18 +367,20 @@ fn fake_plane() -> (String, std::sync::Arc<std::sync::Mutex<Fake>>) {
 
 /// A plane's signed card, from its genesis and recovery keys' seeds.
 fn fake_card(genesis: u8, recovery: u8) -> (String, Value) {
-    card_for(&Key::from_seed(&[genesis; 32]), &Key::from_seed(&[recovery; 32]).public())
+    card_for(&Key::from_seed(&[genesis; 32]), &Key::from_seed(&[recovery; 32]).public(), false)
 }
 
-/// A plane's signed card, from its genesis key and its recovery key's public half.
-fn card_for(g: &Key, recovery: &[u8; 32]) -> (String, Value) {
-    let id = fleetlayer_plane::plane_id(&g.public(), recovery);
+/// A plane's signed card, from its genesis key and its recovery key's public half; `kit` as a signer that awaited
+/// its owner makes it.
+fn card_for(g: &Key, recovery: &[u8; 32], kit: bool) -> (String, Value) {
+    let id = if kit { fleetlayer_plane::plane_id_kit } else { fleetlayer_plane::plane_id }(&g.public(), recovery);
     let now = jiff::Timestamp::now().as_second();
     let card = fleetlayer_plane::Card {
         v: 1,
         id: id.clone(),
         genesis: fleetlayer_plane::public_b64(&g.public()),
         recovery_hash: fleetlayer_plane::recovery_hash_b64(recovery),
+        recovery: kit.then(|| fleetlayer_plane::RECOVERY_KIT.to_string()),
         history: vec![],
         keys: vec![fleetlayer_plane::KeyState {
             kid: g.kid(),
@@ -446,12 +455,33 @@ async fn init_sets_up_a_waiting_plane_with_one_kit() {
     let signer = root::signer_recovery_key(&seed);
     assert_eq!(card["payload"]["recovery_hash"], json!(fleetlayer_plane::recovery_hash_b64(&signer.public())));
 
+    // sc-10810: another device pins the root only with the kit proof the card asks for.
+    let root_id = id_root(&fake);
+    let show = async |name: &str| {
+        let show = RootCommand::Show { url: url.clone(), root: Some(root_id.clone()), repin: false };
+        run_in(&dir.path().join(name), show, false, Inputs { passphrase: None, setup_code: None, repin: None })
+            .await
+    };
+    show("cfg3").await.unwrap();
+    let kept = fake.lock().unwrap().proof.take();
+    let none = show("cfg4").await.unwrap_err().to_string();
+    assert!(none.contains("serves no kit proof"), "{none}");
+    // A proof from another kit, for this version 1: it doesn't check against the card.
+    let other_kit = Key::from_seed(&[9; 32]);
+    let v1 = fake.lock().unwrap().versions[0].clone();
+    fake.lock().unwrap().proof =
+        Some(fleetlayer_plane::kit::to_header(&fleetlayer_plane::kit::prove(&v1, &other_kit)));
+    let bad = show("cfg5").await.unwrap_err().to_string();
+    assert!(bad.contains("kit proof doesn't check out"), "{bad}");
+    assert!(read_pins(&dir.path().join("cfg4")).unwrap().is_empty(), "nothing pinned");
+    fake.lock().unwrap().proof = kept;
+
     // A plane another device set up (its kit isn't here): this device's fresh kit is refused, nothing is kept.
     let (_, other) = fake_plane();
     {
         let mut f = other.lock().unwrap();
         let theirs = root::signer_recovery_key(&[9; 32]).public();
-        let (_, card) = card_for(&Key::from_seed(&[1; 32]), &theirs);
+        let (_, card) = card_for(&Key::from_seed(&[1; 32]), &theirs, true);
         use sha2::Digest;
         f.init_recovery = Some(sha2::Sha256::digest(theirs).to_vec());
         f.card = card;

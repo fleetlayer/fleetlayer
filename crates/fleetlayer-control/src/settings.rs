@@ -382,7 +382,7 @@ impl Settings {
                 .plane_signer
                 .map(|p| {
                     anyhow::ensure!(
-                        (p.id.starts_with("fp_") && p.id.len() == 29) || p.id == crate::plane::FIRST,
+                        fleetlayer_plane::is_plane_id(&p.id) || p.id == crate::plane::FIRST,
                         "plane_signer.id: {:?} isn't a plane ID (fleetlayer-plane-signer show prints it) or `first`",
                         p.id
                     );

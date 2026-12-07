@@ -34,6 +34,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub const DOMAIN_ID: &str = "fleetlayer-plane-id/1";
+/// The ID's domain on a plane whose recovery key came from its owner's recovery kit (a card that says
+/// [`RECOVERY_KIT`]): the mode is part of the ID, so a card can't drop it without failing the ID check (sc-10929).
+pub const DOMAIN_ID_KIT: &str = "fleetlayer-plane-id-kit/1";
 pub const DOMAIN_CARD: &str = "fleetlayer-plane-card/1";
 pub const DOMAIN_ROTATE: &str = "fleetlayer-plane-rotate/1";
 pub const DOMAIN_REPLACE: &str = "fleetlayer-plane-replace/1";
@@ -84,23 +87,46 @@ pub fn kid_of(public: &[u8]) -> String {
     base32(&Sha256::digest(public))[..16].to_string()
 }
 
-/// The plane's ID, from its genesis key and its recovery key.
+/// The plane's ID, from its genesis key and its recovery key, for a plane set up by hand.
 pub fn plane_id(genesis: &[u8; 32], recovery: &[u8; 32]) -> String {
-    let recovery_hash = Sha256::digest(recovery);
-    let mut h = Sha256::new();
-    h.update(DOMAIN_ID.as_bytes());
-    h.update(genesis);
-    h.update(recovery_hash);
-    format!("fp_{}", &base32(&h.finalize())[..26])
+    plane_id_for(genesis, &Sha256::digest(recovery), false)
 }
 
-/// The plane's ID, from its genesis key and the recovery key's hash (what a card carries).
+/// The ID of a plane whose recovery key came from its owner's recovery kit (a signer that awaited its owner).
+pub fn plane_id_kit(genesis: &[u8; 32], recovery: &[u8; 32]) -> String {
+    plane_id_for(genesis, &Sha256::digest(recovery), true)
+}
+
+/// The plane's ID, from its genesis key and the recovery key's hash (what a card carries), for a plane set up by hand.
 pub fn plane_id_from_hash(genesis: &[u8; 32], recovery_hash: &[u8]) -> String {
+    plane_id_for(genesis, recovery_hash, false)
+}
+
+/// The plane's ID, from its genesis key, the recovery key's hash and whether that key came from a recovery kit.
+pub fn plane_id_for(genesis: &[u8; 32], recovery_hash: &[u8], kit: bool) -> String {
     let mut h = Sha256::new();
-    h.update(DOMAIN_ID.as_bytes());
+    h.update(if kit { DOMAIN_ID_KIT } else { DOMAIN_ID }.as_bytes());
     h.update(genesis);
     h.update(recovery_hash);
-    format!("fp_{}", &base32(&h.finalize())[..26])
+    format!("{}{}", if kit { KIT_ID_PREFIX } else { ID_PREFIX }, &base32(&h.finalize())[..26])
+}
+
+/// A plane ID's prefix on a plane set up by hand.
+pub const ID_PREFIX: &str = "fp_";
+/// A plane ID's prefix on a plane whose recovery key came from its owner's recovery kit (sc-10929): the mode shows in
+/// the ID, so a reader holding only the ID (an invite, a pin, a device chain) knows to ask for the kit proof.
+pub const KIT_ID_PREFIX: &str = "fk_";
+
+/// Whether `s` is shaped like a plane ID, of either kind: its prefix and 26 base32 letters.
+pub fn is_plane_id(s: &str) -> bool {
+    (s.starts_with(ID_PREFIX) || s.starts_with(KIT_ID_PREFIX))
+        && s.len() == 29
+        && s[3..].bytes().all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+}
+
+/// Whether `s` is a kit plane's ID ([`KIT_ID_PREFIX`]).
+pub fn is_kit_plane_id(s: &str) -> bool {
+    is_plane_id(s) && s.starts_with(KIT_ID_PREFIX)
 }
 
 /// The bytes signed for a payload under a domain.
@@ -258,10 +284,21 @@ pub struct KeyState {
 /// A key brought back (any key ID seen before, the genesis key included) is refused. Anything else is refused,
 /// naming the statement.
 pub fn replay(genesis: &[u8; 32], recovery_hash: &[u8], history: &[Signed], now: i64) -> Result<Vec<KeyState>, String> {
+    replay_for(genesis, recovery_hash, false, history, now)
+}
+
+/// [`replay`], for a plane whose recovery key came from a recovery kit when `kit` (its ID is [`plane_id_for`]'s).
+pub fn replay_for(
+    genesis: &[u8; 32],
+    recovery_hash: &[u8],
+    kit: bool,
+    history: &[Signed],
+    now: i64,
+) -> Result<Vec<KeyState>, String> {
     if recovery_hash.len() != 32 {
         return Err("a recovery hash is 32 bytes".into());
     }
-    let plane = plane_id_from_hash(genesis, recovery_hash);
+    let plane = plane_id_for(genesis, recovery_hash, kit);
     let genesis_kid = kid(genesis);
     let mut keys = vec![KeyState { kid: genesis_kid.clone(), ed25519: public_b64(genesis), since: 0, until: None }];
     let mut seen: std::collections::HashSet<String> = [genesis_kid.clone()].into();
@@ -394,6 +431,9 @@ pub fn extends(pinned: &[Signed], new: &[Signed]) -> bool {
     new.len() >= pinned.len() && new[..pinned.len()] == pinned[..]
 }
 
+/// A card's `recovery` on a plane whose recovery key came from its owner's recovery kit.
+pub const RECOVERY_KIT: &str = "kit";
+
 /// The public card: the plane's ID, its genesis key and recovery hash (from which the ID is checked), its history and
 /// the keys that leaves, and when it was issued and expires. Nothing else: names, addresses and the sign-in issuer go
 /// only over an authenticated link.
@@ -404,6 +444,11 @@ pub struct Card {
     pub id: String,
     pub genesis: String,
     pub recovery_hash: String,
+    /// `Some("kit")` ([`RECOVERY_KIT`]) on a plane its owner's app set up (a signer that awaited its owner): the
+    /// recovery key behind `recovery_hash` came from the owner's recovery kit, so the root's version 1 must come with
+    /// a kit proof that checks against this card ([`kit::check_served`]). Left out on a plane set up by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<String>,
     pub history: Vec<Signed>,
     pub keys: Vec<KeyState>,
     pub issued: i64,
@@ -423,10 +468,16 @@ pub fn check_card(signed: &Signed, now: i64) -> Result<Card, String> {
     if recovery_hash.len() != 32 {
         return Err("a recovery hash is 32 bytes".into());
     }
-    if plane_id_from_hash(&genesis, &recovery_hash) != card.id {
+    if let Some(r) = &card.recovery
+        && r != RECOVERY_KIT
+    {
+        return Err(format!("a card whose recovery is {r:?}, and this side knows only {RECOVERY_KIT:?}"));
+    }
+    let kit = card.recovery.is_some();
+    if plane_id_for(&genesis, &recovery_hash, kit) != card.id {
         return Err("the card's ID doesn't come from its keys".into());
     }
-    let keys = replay(&genesis, &recovery_hash, &card.history, now)?;
+    let keys = replay_for(&genesis, &recovery_hash, kit, &card.history, now)?;
     if keys != card.keys {
         return Err("the card's keys aren't what its history leaves".into());
     }
@@ -481,6 +532,28 @@ mod tests {
     #[test]
     fn a_plane_id_from_fixed_keys() {
         assert_eq!(plane_id_from_hash(&[1; 32], &[2; 32]), "fp_6xivncmyupqlp7upwdevwlwkg4");
+        // A kit plane's ID, from the same keys: another ID, so its card can't pass for a plane set up by hand.
+        let kit = plane_id_for(&[1; 32], &[2; 32], true);
+        assert_eq!(kit, KIT_ID_VECTOR);
+        assert!(is_plane_id(&kit) && is_kit_plane_id(&kit) && !is_kit_plane_id("fp_6xivncmyupqlp7upwdevwlwkg4"));
+        assert!(is_plane_id("fp_6xivncmyupqlp7upwdevwlwkg4") && !is_plane_id("fx_6xivncmyupqlp7upwdevwlwkg4"));
+    }
+
+    /// For the apps: the kit-mode ID of genesis 01…01 and recovery hash 02…02.
+    const KIT_ID_VECTOR: &str = "fk_wojf2lwywkuu6tc4pp6jmtjgti";
+
+    /// The vectors the phone checks its IDs against (tests/fixtures/plane-id-vectors.json) are this side's IDs.
+    #[test]
+    fn the_plane_id_vectors_are_this_sides() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/plane-id-vectors.json")).unwrap();
+        let cases = v["cases"].as_array().unwrap();
+        assert!(cases.iter().any(|c| c["kit"] == true) && cases.iter().any(|c| c["kit"] == false));
+        for c in cases {
+            let genesis: [u8; 32] = unb64(c["genesis"].as_str().unwrap()).unwrap().try_into().unwrap();
+            let rh = unb64(c["recovery_hash"].as_str().unwrap()).unwrap();
+            assert_eq!(plane_id_for(&genesis, &rh, c["kit"].as_bool().unwrap()), c["id"].as_str().unwrap(), "{c}");
+        }
     }
 
     struct P {
@@ -511,6 +584,7 @@ mod tests {
                 id: self.id.clone(),
                 genesis: public_b64(&self.g.public()),
                 recovery_hash: recovery_hash_b64(&self.r.public()),
+                recovery: None,
                 history,
                 keys,
                 issued: NOW,
@@ -518,6 +592,38 @@ mod tests {
             };
             signer.sign(DOMAIN_CARD, &serde_json::to_value(card).unwrap())
         }
+    }
+
+    /// sc-10929: a card's kit mode is part of its plane's ID, so neither dropping `recovery` from a kit plane's card
+    /// nor adding it to a hand-set-up one passes, even signed with the plane's own key.
+    #[test]
+    fn a_cards_kit_mode_is_bound_into_its_id() {
+        let p = plane();
+        let with = |id: &str, recovery: Option<&str>| {
+            let card = Card {
+                v: 1,
+                id: id.into(),
+                genesis: public_b64(&p.g.public()),
+                recovery_hash: recovery_hash_b64(&p.r.public()),
+                recovery: recovery.map(str::to_string),
+                history: vec![],
+                keys: replay_for(&p.g.public(), &p.rh, recovery.is_some(), &[], NOW).unwrap(),
+                issued: NOW,
+                expires: NOW + CARD_LIFE_SECS,
+            };
+            check_card(&p.g.sign(DOMAIN_CARD, &serde_json::to_value(card).unwrap()), NOW)
+        };
+        let kit_id = plane_id_kit(&p.g.public(), &p.r.public());
+        assert_ne!(kit_id, p.id);
+        assert_eq!(with(&kit_id, Some(RECOVERY_KIT)).unwrap().id, kit_id);
+        assert!(with(&kit_id, None).unwrap_err().contains("doesn't come from its keys"), "the kit mode dropped");
+        assert!(with(&p.id, Some(RECOVERY_KIT)).unwrap_err().contains("doesn't come from its keys"), "kit added");
+        assert!(with(&p.id, None).is_ok());
+        assert!(with(&kit_id, Some("other")).unwrap_err().contains("knows only"));
+        // A kit plane's history names its kit ID: a rotation signed for the hand-set-up ID doesn't replay there.
+        let k2 = Key::generate().unwrap();
+        let hand_rot = p.rot(&p.g, &k2, 1, NOW, false);
+        assert!(replay_for(&p.g.public(), &p.rh, true, &[hand_rot], NOW).unwrap_err().contains("another plane"));
     }
 
     fn refused(r: Result<Vec<KeyState>, String>, says: &str) {

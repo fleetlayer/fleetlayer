@@ -1223,6 +1223,7 @@ pub(crate) mod tests {
                 id: self.id(),
                 genesis: plane::public_b64(&self.g.public()),
                 recovery_hash: rh,
+                recovery: None,
                 history: vec![],
                 keys: plane::replay(&self.g.public(), &rh_raw, &[], now).unwrap(),
                 issued: now,
@@ -1660,7 +1661,8 @@ pub(crate) mod tests {
 
         // The joiner's signer refuses link proofs (nobody confirmed the plane there): no link.
         set_state(&a.db, t, "beta", "suspended", Some("again"), "admin").await.unwrap();
-        eventually("closed again", async || !b.links.peers.up(&ka.id()).await && !a.links.peers.up(&kb.id()).await).await;
+        let closed = async || !b.links.peers.up(&ka.id()).await && !a.links.peers.up(&kb.id()).await;
+        eventually("closed again", closed).await;
         kb.refuse_links.store(true, std::sync::atomic::Ordering::Relaxed);
         set_state(&a.db, t, "beta", "active", None, "admin").await.unwrap();
         tokio::time::sleep(Duration::from_millis(800)).await;
@@ -1716,7 +1718,8 @@ pub(crate) mod tests {
         };
         // A plain hello from a peer whose pin has settled (a day old, sc-10369): refused before anything is signed.
         let pin = json!({"version": version, "versionSince": 0}).to_string();
-        sqlx::query("UPDATE peers SET link_pin = ? WHERE plane_id = ?").bind(pin).bind(kb.id()).execute(&a.db).await.unwrap();
+        let set = "UPDATE peers SET link_pin = ? WHERE plane_id = ?";
+        sqlx::query(set).bind(pin).bind(kb.id()).execute(&a.db).await.unwrap();
         let (mut ws, _) = tokio_tungstenite::connect_async(address.as_str()).await.unwrap();
         ws.send(M::Text(hello(None).into())).await.unwrap();
         let M::Text(r) = ws.next().await.unwrap().unwrap() else { panic!() };

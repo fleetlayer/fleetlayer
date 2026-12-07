@@ -252,7 +252,7 @@ data class ChainDraft(
 
     /** The fields' own checks, before anything about the chain. */
     internal fun wellFormed(crypto: PlaneRootCrypto) {
-        if (!DeviceChain.isId(plane, "fp_")) refuse(ChainErrorKind.MALFORMED, "\"$plane\" isn't a plane ID")
+        if (!PlaneRoot.isPlaneId(plane)) refuse(ChainErrorKind.MALFORMED, "\"$plane\" isn't a plane ID")
         if (!DeviceChain.isId(root, "fr_")) refuse(ChainErrorKind.MALFORMED, "\"$root\" isn't a plane root's ID")
         if (owner is ChainOwner.Person && !DeviceChain.isPerson(owner.id)) refuse(ChainErrorKind.MALFORMED, "\"${owner.id}\" isn't a person's ID")
         if (chain != null && !DeviceChain.isId(chain, "fc_")) refuse(ChainErrorKind.MALFORMED, "\"$chain\" isn't a chain's ID")

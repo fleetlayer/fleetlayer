@@ -141,7 +141,7 @@ sealed class PlaneRootBy {
 
 /** A version before it's signed. */
 data class PlaneRootDraft(
-    /** The plane's ID (`fp_…`), from its card. */
+    /** The plane's ID (`fp_…`, or `fk_…` for a plane its owner's app set up), from its card. */
     val plane: String,
     val version: Long,
     /** The version before's hash (hex), null for version 1. */
@@ -265,6 +265,10 @@ object PlaneRoot {
     const val ID_DOMAIN = "fleetlayer-plane-root-id/1"
     const val KIT_DOMAIN = "fleetlayer-recovery-kit/1"
     const val PLANE_ID_DOMAIN = "fleetlayer-plane-id/1"
+    /** The ID's domain on a plane whose recovery key came from its owner's kit (`fleetlayer_plane::DOMAIN_ID_KIT`). */
+    const val PLANE_ID_DOMAIN_KIT = "fleetlayer-plane-id-kit/1"
+    /** A card's `recovery` on such a plane (`fleetlayer_plane::RECOVERY_KIT`). */
+    const val RECOVERY_KIT = "kit"
     const val KIT_PREFIX = "FLR1"
     const val SIGNER_RECOVERY_INFO = "fleetlayer-plane-signer-recovery/1"
     const val MAX_ADMINS = 16
@@ -448,8 +452,11 @@ object PlaneRoot {
      */
     fun planeIdFromCard(answer: JsonElement): String = cardOf(answer).id
 
-    /** A plane's card as the app reads it: the plane's ID, checked as [planeIdFromCard] says, and the recovery key's hash. */
-    class Card(val id: String, val recoveryHash: ByteArray)
+    /**
+     * A plane's card as the app reads it: the plane's ID, checked as [planeIdFromCard] says, the recovery key's hash,
+     * and whether that key came from its owner's recovery kit (`"recovery": "kit"`, bound into the ID: sc-10929).
+     */
+    class Card(val id: String, val recoveryHash: ByteArray, val kit: Boolean = false)
 
     fun cardOf(answer: JsonElement): Card {
         val card = (answer.asObject()["card"] ?: problem("no card")).asObject()
@@ -459,13 +466,19 @@ object PlaneRoot {
         val id = field("id")
         val genesis = unbase64url(field("genesis"))?.takeIf { it.size == 32 } ?: problem("a card's genesis key is 32 bytes")
         val recoveryHash = unbase64url(field("recovery_hash"))?.takeIf { it.size == 32 } ?: problem("a card's recovery hash is 32 bytes")
-        if (planeId(genesis, recoveryHash) != id) problem("the card's ID doesn't come from its keys")
-        return Card(id, recoveryHash)
+        val recovery = payload["recovery"]
+        val kit = recovery != null
+        if (kit && (recovery as? JsonPrimitive)?.takeIf { it.isString }?.content != RECOVERY_KIT) {
+            problem("a card whose recovery the app doesn't know: update the app")
+        }
+        if (planeId(genesis, recoveryHash, kit) != id) problem("the card's ID doesn't come from its keys")
+        return Card(id, recoveryHash, kit)
     }
 
     /** A plane's ID from its genesis key and the recovery key's hash. */
-    fun planeId(genesis: ByteArray, recoveryHash: ByteArray): String =
-        "fp_" + base32(sha256(PLANE_ID_DOMAIN.encodeToByteArray() + genesis + recoveryHash)).take(26)
+    fun planeId(genesis: ByteArray, recoveryHash: ByteArray, kit: Boolean = false): String =
+        (if (kit) "fk_" else "fp_") +
+            base32(sha256((if (kit) PLANE_ID_DOMAIN_KIT else PLANE_ID_DOMAIN).encodeToByteArray() + genesis + recoveryHash)).take(26)
 
     /** A recovery key's hash as a root holds it. */
     fun recoveryHash(recoveryPublic: ByteArray): String = hex(sha256(recoveryPublic))
@@ -520,7 +533,9 @@ object PlaneRoot {
 
     internal fun isHash(s: String) = s.length == 64 && s.all { it in '0'..'9' || it in 'a'..'f' }
 
-    internal fun isPlaneId(s: String) = s.length == 29 && s.startsWith("fp_") && s.drop(3).all { it in 'a'..'z' || it in '2'..'7' }
+    /** A plane ID of either kind: `fp_` (set up by hand) or `fk_` (from its owner's kit), and 26 base32 letters. */
+    internal fun isPlaneId(s: String) =
+        s.length == 29 && (s.startsWith("fp_") || s.startsWith("fk_")) && s.drop(3).all { it in 'a'..'z' || it in '2'..'7' }
 
     fun hex(data: ByteArray): String = data.joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
 
