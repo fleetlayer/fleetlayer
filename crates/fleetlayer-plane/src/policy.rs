@@ -1,0 +1,420 @@
+//! A tenant's whole access policy, signed by one of the plane root's admins (sc-9495, `docs/access-control.md`,
+//! "Signed policy"). Each version names the one before it by hash, so the policies a tenant has had form a chain the
+//! control plane stores and serves but can't make, change, reorder or roll back: a node keeps the newest version it
+//! has checked and takes only one that follows it.
+//!
+//! The bytes are the format the root, envelopes, browser keys and device chains sign: a header line, then
+//! `name length:value` lines, signed EdDSA or ES256 (DER).
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::envelope::{Signer, line, plain};
+use crate::root::{Admin, State};
+use crate::{b64, unb64};
+
+pub const HEADER: &str = "fleetlayer policy v1\n";
+
+/// The domain a version's hash is taken under.
+pub const DOMAIN_HASH: &str = "fleetlayer-policy-hash/1";
+
+/// The most a policy may be: a policy file, written out.
+pub const MAX_POLICY: usize = 256 * 1024;
+
+/// How far ahead of the checker's clock a version may be dated (a device's clock running ahead).
+pub const SKEW_S: i64 = 300;
+
+/// One version of a tenant's policy, signed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SignedPolicy {
+    /// The plane root it's made for (`fr_…`), so it counts on that plane only.
+    pub root: String,
+    /// The tenant's ID.
+    pub tenant: String,
+    /// 1 for the tenant's first signed policy, then one more each time.
+    pub version: u64,
+    /// The hash of the version before ([`SignedPolicy::hash`]); none for version 1.
+    pub prev: Option<String>,
+    /// When it was signed, in seconds; never before the version it follows.
+    pub at: i64,
+    /// The root's version in which the signer was an admin when signing, as device chain links name it.
+    pub root_version: u64,
+    pub signer: Admin,
+    /// The policy file's text, byte for byte.
+    pub policy: String,
+    /// base64url: 64 bytes for EdDSA, ASN.1 DER for ES256.
+    pub sig: String,
+}
+
+/// Where a tenant's chain of signed policies stands for whoever checked it: what the next version must follow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Head {
+    pub tenant: String,
+    pub version: u64,
+    pub hash: String,
+    pub at: i64,
+}
+
+/// The fields a version signs, before it's signed.
+pub struct Draft<'a> {
+    pub root: &'a str,
+    pub tenant: &'a str,
+    pub version: u64,
+    pub prev: Option<&'a str>,
+    pub at: i64,
+    pub root_version: u64,
+    pub policy: &'a str,
+}
+
+/// The bytes a version signs. The policy goes last: it's the one field with line breaks, and its length comes first.
+pub fn bytes(d: &Draft, signer: &Admin) -> Vec<u8> {
+    let mut out = HEADER.to_string();
+    line(&mut out, "root", d.root);
+    line(&mut out, "tenant", d.tenant);
+    line(&mut out, "version", &d.version.to_string());
+    line(&mut out, "prev", d.prev.unwrap_or("-"));
+    line(&mut out, "at", &d.at.to_string());
+    line(&mut out, "by", &format!("admin {} {}", signer.kid, d.root_version));
+    line(&mut out, "key", &format!("{} {}", signer.alg.name(), signer.key));
+    line(&mut out, "policy", d.policy);
+    out.into_bytes()
+}
+
+/// A version's hash, hex, over its signed bytes (not its signature): what the next version names as `prev`, and what
+/// the key transparency log records.
+pub fn hash(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(DOMAIN_HASH.as_bytes());
+    h.update([0]);
+    h.update(bytes);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn well_formed(d: &Draft) -> Result<(), String> {
+    plain("root", d.root)?;
+    plain("tenant", d.tenant)?;
+    if d.policy.len() > MAX_POLICY {
+        return Err(format!("the policy is over {} KiB", MAX_POLICY / 1024));
+    }
+    match (d.version, d.prev) {
+        (0, _) => Err("a policy's versions start at 1".into()),
+        (1, Some(_)) => Err("version 1 names no version before it".into()),
+        (1, None) => Ok(()),
+        (n, None) => Err(format!("version {n} must name the version before it")),
+        (_, Some(p)) if p.len() != 64 || !p.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) => {
+            Err("prev is a version's hash: 64 lowercase hex characters".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+impl SignedPolicy {
+    /// Sign `d` with `signer`, an admin of the root's version `d.root_version`.
+    pub fn make(d: &Draft, signer: &dyn Signer) -> Result<SignedPolicy, String> {
+        well_formed(d)?;
+        let sig = signer.sign(&bytes(d, signer.admin()));
+        Ok(SignedPolicy {
+            root: d.root.to_string(),
+            tenant: d.tenant.to_string(),
+            version: d.version,
+            prev: d.prev.map(str::to_string),
+            at: d.at,
+            root_version: d.root_version,
+            signer: signer.admin().clone(),
+            policy: d.policy.to_string(),
+            sig: b64(&sig),
+        })
+    }
+
+    fn draft(&self) -> Draft<'_> {
+        Draft {
+            root: &self.root,
+            tenant: &self.tenant,
+            version: self.version,
+            prev: self.prev.as_deref(),
+            at: self.at,
+            root_version: self.root_version,
+            policy: &self.policy,
+        }
+    }
+
+    pub fn bytes(&self) -> Vec<u8> {
+        bytes(&self.draft(), &self.signer)
+    }
+
+    pub fn hash(&self) -> String {
+        hash(&self.bytes())
+    }
+
+    /// Where the chain stands once this version is taken.
+    pub fn head(&self) -> Head {
+        Head { tenant: self.tenant.clone(), version: self.version, hash: self.hash(), at: self.at }
+    }
+
+    /// Well formed, and signed by the key it names.
+    fn signed(&self) -> Result<(), String> {
+        well_formed(&self.draft())?;
+        self.signer.verifies(&self.bytes(), &unb64(&self.sig)?)
+    }
+
+    /// Check it's for the root `s`, signed by one of its admins now (in `s`, the root's newest version the checker
+    /// holds), and not dated more than [`SKEW_S`] after `now` (seconds). A policy signed by an admin the root has
+    /// since removed doesn't pass: an admin signs it again.
+    pub fn check(&self, s: &State, now: i64) -> Result<(), String> {
+        if self.root != s.root {
+            return Err(format!("the policy is signed for root {}, not {}", self.root, s.root));
+        }
+        if self.root_version > s.version {
+            return Err(format!(
+                "the policy names root version {}, newer than version {} held here: fetch the root first",
+                self.root_version, s.version
+            ));
+        }
+        if !s.admins.contains(&self.signer) {
+            return Err(format!("the policy is signed by {}, who isn't one of the root's admins", self.signer.kid));
+        }
+        if self.at > now + SKEW_S {
+            return Err("the policy is signed with a time in the future".into());
+        }
+        self.signed()
+    }
+
+    /// Whether this version follows `head` (none: the tenant has no signed policy yet): the same tenant, the next
+    /// version, naming `head`'s hash, and not dated before it. Signatures aren't checked here.
+    pub fn follows(&self, head: Option<&Head>) -> Result<(), String> {
+        let Some(h) = head else {
+            return if self.version == 1 {
+                Ok(())
+            } else {
+                Err(format!("version {} can't be the first: a tenant's policy starts at version 1", self.version))
+            };
+        };
+        if self.tenant != h.tenant {
+            return Err(format!("the policy is for tenant {}, not {}", self.tenant, h.tenant));
+        }
+        if self.version <= h.version {
+            return Err(if self.version == h.version && self.hash() != h.hash {
+                format!("another version {} than the one held: the policy's history has forked", self.version)
+            } else {
+                format!("version {} is older than version {}, held already", self.version, h.version)
+            });
+        }
+        if self.version != h.version + 1 {
+            return Err(format!("version {} doesn't follow version {}: fetch the ones between", self.version, h.version));
+        }
+        if self.prev.as_deref() != Some(h.hash.as_str()) {
+            return Err(format!(
+                "version {} names another version {} than the one held: the policy's history has forked",
+                self.version, h.version
+            ));
+        }
+        if self.at < h.at {
+            return Err(format!("version {} is dated before the version it follows", self.version));
+        }
+        Ok(())
+    }
+}
+
+/// Take `versions` (oldest first) onto `head`, and return where they leave the chain. Each must follow the one before
+/// and be signed by the key it names; the last must pass [`SignedPolicy::check`] against the root `s` now. Versions
+/// between, signed by admins the root has since removed, count: the last one's `prev` vouches for each of them.
+pub fn replay(head: Option<&Head>, versions: &[SignedPolicy], s: &State, now: i64) -> Result<Head, String> {
+    let Some(last) = versions.last() else {
+        return head.cloned().ok_or_else(|| "no signed policy to take".to_string());
+    };
+    let mut at = head.cloned();
+    for v in versions {
+        if v.root != s.root {
+            return Err(format!("version {} is signed for root {}, not {}", v.version, v.root, s.root));
+        }
+        v.follows(at.as_ref())?;
+        v.signed()?;
+        at = Some(v.head());
+    }
+    last.check(s, now)?;
+    Ok(last.head())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::envelope::EdSigner;
+
+    const NOW: i64 = 1_765_000_000;
+
+    fn signer(seed: u8) -> EdSigner {
+        EdSigner::new(crate::Key::from_seed(&[seed; 32]))
+    }
+
+    fn state(admins: Vec<Admin>) -> State {
+        State {
+            root: "fr_x".into(),
+            plane: "fp_x".into(),
+            version: 3,
+            hash: "h".into(),
+            at: 0,
+            recovery: "r".into(),
+            admins,
+            recovered: false,
+        }
+    }
+
+    fn draft<'a>(version: u64, prev: Option<&'a str>, policy: &'a str, at: i64) -> Draft<'a> {
+        Draft { root: "fr_x", tenant: "t_1", version, prev, at, root_version: 3, policy }
+    }
+
+    /// Three versions, each following the one before, signed by `a`.
+    fn chain(a: &EdSigner) -> Vec<SignedPolicy> {
+        let v1 = SignedPolicy::make(&draft(1, None, "version: 2\ndefault: allow\n", NOW), a).unwrap();
+        let h1 = v1.hash();
+        let v2 = SignedPolicy::make(&draft(2, Some(&h1), "version: 2\ndefault: deny\n", NOW + 10), a).unwrap();
+        let h2 = v2.hash();
+        let v3 = SignedPolicy::make(&draft(3, Some(&h2), "version: 2\ndefault: allow\n", NOW + 20), a).unwrap();
+        vec![v1, v2, v3]
+    }
+
+    #[test]
+    fn a_policy_counts_only_signed_by_an_admin_of_that_root() {
+        let (a, b) = (signer(1), signer(2));
+        let s = state(vec![a.admin().clone()]);
+        let p = SignedPolicy::make(&draft(1, None, "version: 2\n", NOW), &a).unwrap();
+        assert_eq!(p.check(&s, NOW), Ok(()));
+        let by_b = SignedPolicy::make(&draft(1, None, "version: 2\n", NOW), &b).unwrap();
+        assert!(by_b.check(&s, NOW).unwrap_err().contains("isn't one of the root's admins"));
+        let other_root = SignedPolicy::make(&Draft { root: "fr_y", ..draft(1, None, "version: 2\n", NOW) }, &a);
+        assert!(other_root.unwrap().check(&s, NOW).unwrap_err().contains("root fr_y"));
+        let newer_root = SignedPolicy::make(&Draft { root_version: 4, ..draft(1, None, "x", NOW) }, &a).unwrap();
+        assert!(newer_root.check(&s, NOW).unwrap_err().contains("fetch the root"));
+        assert!(p.check(&s, NOW - SKEW_S - 1).unwrap_err().contains("future"));
+    }
+
+    #[test]
+    fn every_signed_field_is_covered_by_the_signature() {
+        let a = signer(1);
+        let s = state(vec![a.admin().clone()]);
+        let c = chain(&a);
+        let p = &c[1];
+        assert_eq!(p.check(&s, NOW + 10), Ok(()));
+        for changed in [
+            SignedPolicy { tenant: "t_2".into(), ..p.clone() },
+            SignedPolicy { version: 3, ..p.clone() },
+            SignedPolicy { prev: Some(c[2].hash()), ..p.clone() },
+            SignedPolicy { at: p.at - 1, ..p.clone() },
+            SignedPolicy { root_version: 2, ..p.clone() },
+            SignedPolicy { policy: "version: 2\ndefault: allow\n".into(), ..p.clone() },
+        ] {
+            assert!(changed.check(&s, NOW + 100).is_err(), "{changed:?}");
+        }
+        // The signer swapped for another admin, with the first one's signature.
+        let b = signer(2);
+        let s2 = state(vec![a.admin().clone(), b.admin().clone()]);
+        let swapped = SignedPolicy { signer: b.admin().clone(), ..p.clone() };
+        assert!(swapped.check(&s2, NOW + 100).is_err());
+    }
+
+    #[test]
+    fn badly_formed_versions_are_refused_before_signing() {
+        let a = signer(1);
+        let h = "a".repeat(64);
+        assert!(SignedPolicy::make(&draft(0, None, "", NOW), &a).is_err());
+        assert!(SignedPolicy::make(&draft(1, Some(&h), "", NOW), &a).is_err());
+        assert!(SignedPolicy::make(&draft(2, None, "", NOW), &a).is_err());
+        assert!(SignedPolicy::make(&draft(2, Some("ABC"), "", NOW), &a).is_err());
+        assert!(SignedPolicy::make(&draft(2, Some(&"A".repeat(64)), "", NOW), &a).is_err());
+        assert!(SignedPolicy::make(&Draft { tenant: "a\nb", ..draft(1, None, "", NOW) }, &a).is_err());
+        let big = "x".repeat(MAX_POLICY + 1);
+        assert!(SignedPolicy::make(&draft(1, None, &big, NOW), &a).is_err());
+        assert!(SignedPolicy::make(&draft(2, Some(&h), "version: 2\n", NOW), &a).is_ok());
+    }
+
+    #[test]
+    fn versions_follow_only_the_head_they_name() {
+        let a = signer(1);
+        let c = chain(&a);
+        assert_eq!(c[0].follows(None), Ok(()));
+        assert!(c[1].follows(None).unwrap_err().contains("starts at version 1"));
+        let h1 = c[0].head();
+        assert_eq!(c[1].follows(Some(&h1)), Ok(()));
+        assert!(c[2].follows(Some(&h1)).unwrap_err().contains("fetch the ones between"), "a gap");
+        assert!(c[0].follows(Some(&c[1].head())).unwrap_err().contains("older"), "a rollback");
+        assert!(c[1].follows(Some(&c[1].head())).unwrap_err().contains("older"), "the same version again");
+        // A fork: another version 2 after the same version 1.
+        let fork = SignedPolicy::make(&draft(2, Some(&h1.hash), "version: 2\nother: 1\n", NOW + 10), &a).unwrap();
+        assert!(fork.follows(Some(&c[1].head())).unwrap_err().contains("forked"));
+        // A version 3 that names a version 2 the checker doesn't hold.
+        let fork3 = SignedPolicy::make(&draft(3, Some(&fork.hash()), "x", NOW + 20), &a).unwrap();
+        assert!(fork3.follows(Some(&c[1].head())).unwrap_err().contains("forked"));
+        let back = SignedPolicy::make(&draft(2, Some(&h1.hash), "x", NOW - 1), &a).unwrap();
+        assert!(back.follows(Some(&h1)).unwrap_err().contains("dated before"));
+        let other = Head { tenant: "t_2".into(), ..h1.clone() };
+        assert!(c[1].follows(Some(&other)).unwrap_err().contains("tenant"));
+    }
+
+    #[test]
+    fn replay_takes_a_run_of_versions_vouched_for_by_the_last() {
+        let (a, b) = (signer(1), signer(2));
+        let c = chain(&a);
+        let s = state(vec![a.admin().clone()]);
+        assert_eq!(replay(None, &c, &s, NOW + 20), Ok(c[2].head()));
+        assert_eq!(replay(Some(&c[0].head()), &c[1..], &s, NOW + 20), Ok(c[2].head()));
+        assert_eq!(replay(Some(&c[2].head()), &[], &s, NOW), Ok(c[2].head()));
+        assert!(replay(None, &[], &s, NOW).is_err());
+        assert!(replay(None, &c[1..], &s, NOW).is_err(), "not from version 1");
+        assert!(replay(None, &[c[0].clone(), c[2].clone()], &s, NOW + 20).is_err(), "a gap");
+        // `a` removed from the root, `b` added: the old versions still count once `b` signs the next.
+        let s2 = state(vec![b.admin().clone()]);
+        assert!(replay(None, &c, &s2, NOW + 20).unwrap_err().contains("isn't one of the root's admins"));
+        let h3 = c[2].hash();
+        let v4 = SignedPolicy::make(&draft(4, Some(&h3), "version: 2\n", NOW + 30), &b).unwrap();
+        let mut all = c.clone();
+        all.push(v4.clone());
+        assert_eq!(replay(None, &all, &s2, NOW + 30), Ok(v4.head()));
+        // A version between with a broken signature is refused, though the last is good.
+        let mut broken = all.clone();
+        broken[1].sig = broken[0].sig.clone();
+        assert!(replay(None, &broken, &s2, NOW + 30).is_err());
+        // A version between for another root.
+        let mut moved = all;
+        moved[1].root = "fr_y".into();
+        assert!(replay(None, &moved, &s2, NOW + 30).is_err());
+    }
+
+    #[test]
+    fn versions_round_trip_through_json() {
+        let c = chain(&signer(1));
+        let text = serde_json::to_string(&c[1]).unwrap();
+        assert!(text.contains("\"rootVersion\":3"), "{text}");
+        let back: SignedPolicy = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, c[1]);
+        assert!(serde_json::from_str::<SignedPolicy>(&text.replace("\"sig\"", "\"extra\":1,\"sig\"")).is_err());
+    }
+
+    /// The shared test vector: the apps build the same bytes and hash when they sign a policy. Change both together.
+    pub const VECTOR: &str = "fleetlayer policy v1\n\
+root 4:fr_x\n\
+tenant 3:t_1\n\
+version 1:2\n\
+prev 64:PREV\n\
+at 10:1765000010\n\
+by 24:admin KID 3\n\
+key 49:EdDSA KEY\n\
+policy 25:version: 2\ndefault: deny\n\n";
+
+    #[test]
+    fn the_shared_vector_holds() {
+        let a = signer(1);
+        let c = chain(&a);
+        let admin = a.admin();
+        let expected = VECTOR
+            .replace("PREV", &c[0].hash())
+            .replace("by 24:admin KID 3", &format!("by 24:admin {} 3", admin.kid))
+            .replace("key 49:EdDSA KEY", &format!("key 49:EdDSA {}", admin.key));
+        assert_eq!(String::from_utf8(c[1].bytes()).unwrap(), expected);
+        // Checked independently with Python's hashlib once.
+        assert_eq!(admin.kid, "gr2q7gf5lh6pzfdn");
+        assert_eq!(c[0].hash(), "1e16bd78d14e7138bdadeb7502db6e22f244f6f03b19df5687f9a3f6f1080a06");
+        assert_eq!(c[1].hash(), "c6799486858644aaaa94f21514f506b3afa237bc54cbf6872670a1327ae62b4d");
+    }
+}

@@ -16,6 +16,7 @@ pub mod envelope;
 pub mod guest;
 pub mod join;
 pub mod link;
+pub mod policy;
 pub mod root;
 pub mod session_rules;
 pub mod storage;
