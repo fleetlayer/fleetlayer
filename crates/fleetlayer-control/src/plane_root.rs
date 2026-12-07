@@ -7,8 +7,8 @@
 //! setup code: the admin token asks for one (`POST /v1/plane/root/setup`), it lasts 30 minutes, works once, and
 //! there's no code once a root exists. On a plane someone else runs for you, they hand you the code; if they used it
 //! themselves first, your device's `init` fails, which is the sign something's wrong. A plane made for someone else (a
-//! hosted cell) can also have a standing code from the start (`setup_code_hash_file`), which works the same way but
-//! until the root is made rather than for 30 minutes.
+//! hosted cell) can also have a standing code (`setup_code_hash_file`), which works the same way, until the root is
+//! made or until the expiry written beside its hash (a hosted cell's provisioner gives each code 15 minutes).
 
 use std::sync::Arc;
 
@@ -43,13 +43,35 @@ pub fn load_standing(file: Option<&std::path::Path>) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn standing_hash(f: &std::path::Path) -> Option<String> {
-    let h = std::fs::read_to_string(f).ok()?.trim().to_ascii_lowercase();
-    (h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())).then_some(h)
+/// The standing code's hash, and when it stops working (unix seconds) if the file says: `<sha-256 hex>` or
+/// `<sha-256 hex> <expires>`. A hosted cell's provisioner writes codes that last 15 minutes.
+fn standing_hash(f: &std::path::Path) -> Option<(String, Option<i64>)> {
+    parse_standing(&std::fs::read_to_string(f).ok()?)
 }
 
-fn standing_matches(code: &str) -> bool {
-    STANDING.get().and_then(|f| f.as_deref()).and_then(standing_hash).is_some_and(|h| h == crate::db::hash(code))
+fn parse_standing(text: &str) -> Option<(String, Option<i64>)> {
+    let mut words = text.split_whitespace();
+    let h = words.next()?.to_ascii_lowercase();
+    if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let expires = match words.next() {
+        None => None,
+        // An expiry that doesn't read is no code at all, never one that lasts for ever.
+        Some(w) => Some(w.parse::<i64>().ok()?),
+    };
+    if words.next().is_some() {
+        return None;
+    }
+    Some((h, expires))
+}
+
+fn standing_matches(code: &str, at: i64) -> bool {
+    STANDING
+        .get()
+        .and_then(|f| f.as_deref())
+        .and_then(standing_hash)
+        .is_some_and(|(h, expires)| h == crate::db::hash(code) && expires.is_none_or(|e| at < e))
 }
 
 /// Whether `code` would make the root now (before it's made: a live 30-minute code or the standing one), without
@@ -58,7 +80,7 @@ pub async fn setup_code_ok(db: &Db, code: &str, at: i64) -> Result<bool, Refusal
     if state(db).await.map_err(internal)?.is_some() {
         return Ok(false);
     }
-    if standing_matches(code) {
+    if standing_matches(code, at) {
         return Ok(true);
     }
     let live: Option<i64> =
@@ -162,7 +184,8 @@ async fn kept_recovery_hash(tx: &mut sqlx::SqliteConnection, plane: &str) -> Res
         return Err((StatusCode::CONFLICT, format!("this plane's kept card is for {id}")));
     }
     let signed: fleetlayer_plane::Signed = serde_json::from_str(&card).map_err(internal)?;
-    let hash = signed.payload["recovery_hash"].as_str().ok_or_else(|| internal("the kept card has no recovery hash"))?;
+    let hash =
+        signed.payload["recovery_hash"].as_str().ok_or_else(|| internal("the kept card has no recovery hash"))?;
     base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, hash).map_err(internal)
 }
 
@@ -228,7 +251,7 @@ pub async fn accept_proved(
             .execute(&mut *tx)
             .await
             .map_err(internal)?;
-        if used.rows_affected() != 1 && !standing_matches(code) && !bound_matches {
+        if used.rows_affected() != 1 && !standing_matches(code, at) && !bound_matches {
             return Err((StatusCode::FORBIDDEN, "that setup code is wrong, used or expired: ask for a new one".into()));
         }
         if bound.is_some() {
@@ -240,7 +263,10 @@ pub async fn accept_proved(
             ))?;
             let hash = kept_recovery_hash(&mut tx, plane).await?;
             fleetlayer_plane::kit::check(proof, v, &hash).map_err(|e| {
-                (StatusCode::FORBIDDEN, format!("this plane was set up with a recovery kit this device doesn't hold ({e})"))
+                (
+                    StatusCode::FORBIDDEN,
+                    format!("this plane was set up with a recovery kit this device doesn't hold ({e})"),
+                )
             })?;
         }
     }
@@ -444,8 +470,8 @@ mod tests {
         root::first(PLANE, &a, &Key::from_seed(&[9; 32]).public(), NOW).sign(&k)
     }
 
-    /// The standing code (a hosted cell's, from its provisioner): no expiry, checked without being used up, and done
-    /// once the root is made. The only test that sets it (it's read once per process).
+    /// The standing code (a hosted cell's, from its provisioner): no expiry unless the file gives one, checked without
+    /// being used up, and done once the root is made. The only test that sets it (it's read once per process).
     #[tokio::test]
     async fn a_standing_setup_code_works_until_the_root_is_made() {
         let db = crate::db::open_memory().await.unwrap();
@@ -464,8 +490,26 @@ mod tests {
         std::fs::write(&file, crate::db::hash(code)).unwrap();
         assert!(setup_code_ok(&db, code, late).await.unwrap(), "checking doesn't use it up");
         assert!(!setup_code_ok(&db, "frs_other", NOW).await.unwrap());
+        // With an expiry beside the hash (a hosted cell's provisioner gives 15 minutes): it works until then.
+        std::fs::write(&file, format!("{} {}\n", crate::db::hash(code), NOW + 900)).unwrap();
+        assert!(setup_code_ok(&db, code, NOW + 899).await.unwrap());
+        assert!(!setup_code_ok(&db, code, NOW + 900).await.unwrap(), "expired");
+        let late = accept(&db, Some(PLANE), Some(code), &first(), NOW + 900).await;
+        assert!(matches!(late, Err((StatusCode::FORBIDDEN, _))), "an expired code makes no root");
+        std::fs::write(&file, crate::db::hash(code)).unwrap();
         accept(&db, Some(PLANE), Some(code), &first(), NOW).await.unwrap();
         assert!(!setup_code_ok(&db, code, NOW).await.unwrap(), "done once the root exists");
+    }
+
+    #[test]
+    fn a_standing_code_reads_with_or_without_its_expiry() {
+        let h = "a".repeat(64);
+        assert_eq!(parse_standing(&format!("{h}\n")), Some((h.clone(), None)));
+        assert_eq!(parse_standing(&format!("{h} 1800000900\n")), Some((h.clone(), Some(1_800_000_900))));
+        assert_eq!(parse_standing(&format!("{h} soon")), None, "an unreadable expiry is no code, never a lasting one");
+        assert_eq!(parse_standing(&format!("{h} 1 2")), None);
+        assert_eq!(parse_standing("abc"), None);
+        assert_eq!(parse_standing(""), None);
     }
 
     /// A plane its owner's app initialised takes its root only with the code that init used: another live code (a
@@ -507,13 +551,15 @@ mod tests {
             sha2::Sha256::digest(signer.public()),
         );
         let card = Key::from_seed(&[3; 32]).sign(fleetlayer_plane::DOMAIN_CARD, &json!({"recovery_hash": hash}));
-        sqlx::query("INSERT INTO plane_identity (tenant, plane_id, history, updated_at, card) VALUES (?, ?, '[]', 0, ?)")
-            .bind(DEFAULT_TENANT)
-            .bind(PLANE)
-            .bind(serde_json::to_string(&card).unwrap())
-            .execute(db)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO plane_identity (tenant, plane_id, history, updated_at, card) VALUES (?, ?, '[]', 0, ?)",
+        )
+        .bind(DEFAULT_TENANT)
+        .bind(PLANE)
+        .bind(serde_json::to_string(&card).unwrap())
+        .execute(db)
+        .await
+        .unwrap();
     }
 
     /// sc-10765: on a plane its owner's app set up, version 1 needs a kit proof tying its recovery key to the one the

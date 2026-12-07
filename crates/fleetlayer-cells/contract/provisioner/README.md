@@ -13,3 +13,7 @@ cell (within one health interval).
 Asking `POST /v1/cells` again with the same name, region and plane is safe: it answers like `create`, and finishes a
 cell an earlier request left half made (that one answered 503). It doesn't restart a cell in state `failed`: that
 cell's first start never became healthy, and finding out why is the cluster operator's job (`fleetlayer-cells show`).
+
+`POST /v1/cells` makes no setup code. Ask for one (`setup-code`) when the owner is about to set the plane up: it works
+for 15 minutes from `expires_at`, and each new one replaces the one before. The code in `setup-code` is made up; a real
+one is random, in the same shape.

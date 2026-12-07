@@ -1,0 +1,11 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/cells/acme/setup-code",
+    "body": {}
+  },
+  "status": 404,
+  "body": {
+    "error": "no such cell"
+  }
+}

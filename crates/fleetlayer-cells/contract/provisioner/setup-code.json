@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/cells/acme/setup-code",
+    "body": {}
+  },
+  "status": 200,
+  "body": {
+    "setup_code": "frs_abcdefghijklmnopqrstuvwxyz234567",
+    "expires_at": "2026-12-08T09:15:00Z"
+  },
+  "note": "Asked at 09:00: the code works for 15 minutes. The cell's control plane reads it within about a minute, and the code before it stops working then."
+}

@@ -284,9 +284,9 @@ echo "   the cell's dashboard runs in its own pod, view-only, and pairs browsers
 
 # The owner's first sign-in from the app: it sends the recovery key's public half with the setup code, the signer makes
 # the plane's keys, and the card appears. Reached through a port-forward, as the cell's NetworkPolicy lets nothing in.
-cell_http() { # cell_http <method> <path> [<body>]: the answer's body; fails on an error status
-  docker exec -i "$srv" sh -s "$1" "$2" "${3:-}" <<'SH'
-kubectl port-forward -n cell-acme deploy/control 17600:7600 >/dev/null 2>&1 &
+cell_http() { # cell_http <method> <path> [<body>]: the answer's body from cell $http_cell (acme); fails on an error status
+  docker exec -i "$srv" sh -s "$1" "$2" "${3:-}" "cell-${http_cell:-acme}" <<'SH'
+kubectl port-forward -n "$4" deploy/control 17600:7600 >/dev/null 2>&1 &
 pf=$!
 for _ in $(seq 1 20); do wget -q -O /dev/null http://127.0.0.1:17600/livez 2>/dev/null && break; sleep 0.5; done
 if [ "$1" = POST ]; then
@@ -331,18 +331,29 @@ echo "   the provisioner shows plane $plane, no longer waiting, and the cell's h
 
 step "provisioner: cell globex from a signed request"
 req POST /v1/cells '{"name":"globex","region":"test","plane":"plane-globex"}' | tee "$work/globex.json"
-grep -q '"setup_code":"frs_' "$work/globex.json" || { echo "the create answer had no setup code"; exit 1; }
+if grep -q setup_code "$work/globex.json"; then echo "the create answer carried a setup code"; exit 1; fi
 cell=globex
 wait_for "globex running and healthy" 180 phase=Running healthy=true release=1.0.0 generation=1
 req GET /v1/cells/globex | grep -q '"state":"ready"' || { req GET /v1/cells/globex; echo "globex isn't ready"; exit 1; }
 if req POST /v1/cells '{"name":"globex","region":"test","plane":"plane-globex"}' | grep -q setup_code; then
-  echo "asking again showed the setup code again"; exit 1
+  echo "asking again showed a setup code"; exit 1
 fi
-echo "   asking again answers the same, without the setup code"
-req POST /v1/cells/globex/setup-code | grep -q '"setup_code":"frs_' || { echo "no new setup code"; exit 1; }
+echo "   made without a setup code; asking again answers the same"
+req POST /v1/cells/globex/setup-code | tee "$work/globex-code.json" | grep -q '"setup_code":"frs_' || { echo "no setup code"; exit 1; }
+grep -q '"expires_at":"20' "$work/globex-code.json" || { echo "the setup code has no expiry"; exit 1; }
 for _ in $(seq 1 30); do req GET /v1/cells/globex | grep -q '"waiting_for":"owner"' && break; sleep 2; done
 req GET /v1/cells/globex | grep -q '"waiting_for":"owner"' || { req GET /v1/cells/globex; echo "globex isn't waiting for its owner"; exit 1; }
-echo "   a new setup code on request; the cell says it waits for its owner"
+globex_code=$(sed -n 's/.*"setup_code":"\([^"]*\)".*/\1/p' "$work/globex-code.json")
+# The Secret didn't exist when the pod started (no code at create): the kubelet fills the optional mount within a minute
+# or so of the provisioner making it.
+globex_plane=
+for _ in $(seq 1 45); do
+  globex_plane=$(http_cell=globex cell_http POST /v1/plane/init "$(init_body "$globex_code" "$(recovery_public)")" 2>/dev/null |
+    sed -n 's/.*"plane_id":"\([^"]*\)".*/\1/p') && [ -n "$globex_plane" ] && break
+  sleep 4
+done
+[ -n "$globex_plane" ] || { echo "globex's control plane never took the provisioner's setup code"; exit 1; }
+echo "   a setup code on request, lasting 15 minutes, waited for by the cell; the owner's app sets the plane up with it"
 if req POST /v1/cells '{"name":"globex","region":"test","plane":"someone-else"}' >/dev/null 2>&1; then
   echo "another plane got globex"; exit 1
 fi

@@ -427,7 +427,8 @@ async fn admin(cmd: Cmd) -> anyhow::Result<()> {
             }
             let key = creds::Key::read(&replica_key_id_file, &replica_secret_file)?;
             let sse_key = sse_key(&sse_key_file)?;
-            let new = provision::NewCell { name: name.clone(), release, node, storage, plane: None };
+            let new =
+                provision::NewCell { name: name.clone(), release, node, storage, plane: None, standing_code: true };
             if config.replica.credentials.renew_hours().is_none() {
                 eprintln!(
                     "note: with static credentials this cell gets the key you gave, which can reach every cell's \

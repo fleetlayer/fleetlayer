@@ -368,7 +368,14 @@ pub struct NewCell {
     pub node: Option<String>,
     pub storage: Option<String>,
     pub plane: Option<String>,
+    /// Make the plane's setup code with the cell, one that lasts until the root is made, and answer it once: for the
+    /// operator's `create`. The provisioner makes none: the account service asks for a short-lived one when the owner
+    /// is ready (`POST /v1/cells/<name>/setup-code`).
+    pub standing_code: bool,
 }
+
+/// How long a setup code from the provisioner works: long enough for the owner to type it into the app.
+pub const SETUP_CODE_SECS: i64 = 15 * 60;
 
 #[derive(Debug)]
 pub enum CreateError {
@@ -500,9 +507,9 @@ pub async fn create_cell(
     }
     // The plane's setup code: only its hash is kept, so only the call that writes it can answer it.
     let mut setup_code = None;
-    if secrets.get_opt(render::SETUP_SECRET).await?.is_none() {
+    if new.standing_code && secrets.get_opt(render::SETUP_SECRET).await?.is_none() {
         let code = new_setup_code();
-        match secrets.create(&PostParams::default(), &setup_secret(&code)?).await {
+        match secrets.create(&PostParams::default(), &setup_secret(&code, None)?).await {
             Ok(_) => setup_code = Some(code),
             Err(e) if exists(&e) => {}
             Err(e) => return Err(e.into()),
@@ -554,10 +561,17 @@ fn new_setup_code() -> String {
     format!("frs_{}", fleetlayer_plane::base32(&random_bytes(20)))
 }
 
-fn setup_secret(code: &str) -> anyhow::Result<Secret> {
+/// The Secret the control plane reads its standing setup code from: the code's SHA-256 (hex), then when it stops
+/// working (unix seconds), if it does.
+fn setup_secret(code: &str, expires: Option<jiff::Timestamp>) -> anyhow::Result<Secret> {
+    let hash = hex::encode(Sha256::digest(code.as_bytes()));
+    let line = match expires {
+        Some(t) => format!("{hash} {}", t.as_second()),
+        None => hash,
+    };
     Ok(serde_json::from_value(json!({
         "metadata": { "name": render::SETUP_SECRET },
-        "stringData": { render::SETUP_CODE_HASH_KEY: hex::encode(Sha256::digest(code.as_bytes())) }
+        "stringData": { render::SETUP_CODE_HASH_KEY: line }
     }))?)
 }
 
@@ -590,8 +604,9 @@ async fn new_code(server: &Server, keyid: &str, name: &str) -> Response {
         );
     }
     let code = new_setup_code();
+    let expires = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(SETUP_CODE_SECS);
     let secrets: Api<Secret> = Api::namespaced(server.client.clone(), &namespace(name));
-    let written = match setup_secret(&code) {
+    let written = match setup_secret(&code, Some(expires)) {
         Ok(secret) => match secrets.create(&PostParams::default(), &secret).await {
             Err(e) if exists(&e) => secrets
                 .patch(render::SETUP_SECRET, &kube::api::PatchParams::default(), &kube::api::Patch::Merge(&secret))
@@ -608,8 +623,14 @@ async fn new_code(server: &Server, keyid: &str, name: &str) -> Response {
         tracing::error!("writing {name}'s setup code: {e}");
         return answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the cluster didn't answer" }));
     }
-    let _ = server.log.append(json!({ "event": "setup-code", "cell": name, "key": keyid }));
-    answer(StatusCode::OK, json!({ "setup_code": code }))
+    let _ =
+        server.log.append(json!({ "event": "setup-code", "cell": name, "key": keyid, "expires": expires.to_string() }));
+    answer(StatusCode::OK, setup_code_answer(&code, expires))
+}
+
+/// The answer to `POST /v1/cells/<name>/setup-code`.
+fn setup_code_answer(code: &str, expires: jiff::Timestamp) -> Value {
+    json!({ "setup_code": code, "expires_at": expires.to_string() })
 }
 
 #[derive(Deserialize)]
@@ -985,22 +1006,25 @@ async fn create(server: &Server, keyid: &str, body: &[u8]) -> Response {
         tracing::error!("writing the log: {e:#}");
         return answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the provisioner can't write its log" }));
     }
-    let new = NewCell { name: req.name.clone(), release, node: None, storage: None, plane: Some(req.plane.clone()) };
+    let new = NewCell {
+        name: req.name.clone(),
+        release,
+        node: None,
+        storage: None,
+        plane: Some(req.plane.clone()),
+        standing_code: false,
+    };
     match create_cell(&server.client, &server.config, &server.key, &new, Some(sse_key)).await {
-        Ok(Created { key_used, setup_code }) => {
+        Ok(Created { key_used, setup_code: _ }) => {
             // Which sealed key is the cell's: the one in the create entry just before, or one from an earlier
-            // request (this was a retry). The setup code isn't logged: only the answer carries it.
-            let _ = server.log.append(json!({
-                "event": "created", "cell": req.name, "sse_key_used": key_used, "setup_code_made": setup_code.is_some()
-            }));
+            // request (this was a retry). No setup code yet: the account service asks for one when the owner is
+            // ready, and it lasts 15 minutes.
+            let _ = server.log.append(json!({ "event": "created", "cell": req.name, "sse_key_used": key_used }));
             let cells: Api<Cell> = Api::all(server.client.clone());
-            let mut body = match cells.get_opt(&req.name).await {
+            let body = match cells.get_opt(&req.name).await {
                 Ok(Some(cell)) => state(&cell, &server.config, &server.settings.public),
                 _ => json!({ "name": req.name, "state": "creating" }),
             };
-            if let Some(code) = setup_code {
-                body["setup_code"] = json!(code);
-            }
             answer(StatusCode::ACCEPTED, body)
         }
         Err(CreateError::Taken(why)) => {
@@ -1259,18 +1283,35 @@ mod tests {
                     default_max_suspensions()
                 ) }),
                 "error-unsigned" => json!({ "error": "the request isn't signed" }),
+                "setup-code" => {
+                    // A made-up code, shaped like one from new_setup_code.
+                    let code = body["setup_code"].as_str().unwrap();
+                    assert!(code.starts_with("frs_") && new_setup_code().starts_with("frs_"), "{code}");
+                    let expires = "2026-12-08T09:15:00Z".parse::<jiff::Timestamp>().unwrap();
+                    let made = expires - jiff::SignedDuration::from_secs(SETUP_CODE_SECS);
+                    assert_eq!(made.to_string(), at, "a code lasts SETUP_CODE_SECS");
+                    setup_code_answer(code, expires)
+                }
+                "error-setup-code-not-found" => json!({ "error": "no such cell" }),
+                "error-setup-code-plane-set-up" => {
+                    json!({ "error": "this cell's plane is set up already: it has a root" })
+                }
                 other => panic!("contract/provisioner/{other}.json has no test: add it here"),
             };
             assert_eq!(body, &expected, "contract/provisioner/{name}.json");
             // Only an ID the manager would keep from a health check (fp_ and 26 letters).
             if let Some(id) = body["plane_id"].as_str() {
                 let kept = crate::plan::PlaneSeen::from_health(&json!({ "plane": id })).id;
-                assert_eq!(kept.as_deref(), Some(id), "contract/provisioner/{name}.json: {id} isn't shaped like a plane ID");
+                assert_eq!(
+                    kept.as_deref(),
+                    Some(id),
+                    "contract/provisioner/{name}.json: {id} isn't shaped like a plane ID"
+                );
             }
             assert!(example["status"].is_u64() && example["request"]["path"].is_string(), "{name}");
             seen += 1;
         }
-        assert_eq!(seen, 14);
+        assert_eq!(seen, 17);
         // Every error text above is the handler's own.
         let src = include_str!("provision.rs");
         for text in [
@@ -1278,6 +1319,7 @@ mod tests {
             "\"the request isn't signed\"",
             "reason is one of {}",
             "\"that name is taken\"",
+            "\"this cell's plane is set up already: it has a root\"",
             "cells were suspended in the last hour: ask again later",
         ] {
             assert!(src.matches(text).count() >= 2, "{text} isn't in the handler");
@@ -1310,6 +1352,15 @@ mod tests {
         for bad in ["", "Unpaid", "unpaid\nforged", "a b", "operator", "owner-asked"] {
             assert!(!reason_ok(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_setup_code_secret_holds_its_hash_and_maybe_its_expiry() {
+        let read = |s: Secret| s.string_data.unwrap()[render::SETUP_CODE_HASH_KEY].clone();
+        let hash = hex::encode(Sha256::digest(b"frs_x"));
+        assert_eq!(read(setup_secret("frs_x", None).unwrap()), hash);
+        let at = jiff::Timestamp::from_second(1_800_000_900).unwrap();
+        assert_eq!(read(setup_secret("frs_x", Some(at)).unwrap()), format!("{hash} 1800000900"));
     }
 
     use super::*;

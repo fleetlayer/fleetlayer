@@ -1,0 +1,12 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/cells/acme/setup-code",
+    "body": {}
+  },
+  "status": 409,
+  "body": {
+    "error": "this cell's plane is set up already: it has a root"
+  },
+  "note": "The owner's app has made the plane's root. Before the root, once the keys are made, the error says the plane was initialised already."
+}
