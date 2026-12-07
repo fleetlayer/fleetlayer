@@ -59,6 +59,12 @@ impl Resuming {
     }
 }
 
+/// A restart's resume of `id` under way, for tests elsewhere: marked until the guard drops.
+#[cfg(test)]
+pub fn resuming_for_test(id: &str) -> impl Drop {
+    Resuming::new(id)
+}
+
 impl Drop for Resuming {
     fn drop(&mut self) {
         RESUMING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);

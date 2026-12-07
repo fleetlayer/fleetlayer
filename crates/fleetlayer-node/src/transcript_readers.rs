@@ -15,7 +15,14 @@
 //! that ever opens one must fill in `reader`, as the transcript routes do, or a node a person owns refuses it.
 //!
 //! The caller and the person are the control plane's word: this guards against a wrong policy, not a control plane
-//! that lies. Sealing pages to the reader (step 2) closes that. A node owned by nobody, a team or the tenant, or one
+//! that lies. Sealing pages to the reader (step 2) closes that.
+//!
+//! **A control plane the node doesn't trust** (`control.untrusted`, [`crate::hosted`]) never gets a page on the word
+//! of its caller alone: such a node always seals its transcripts ([`crate::sealed_transcripts`] is forced on as it
+//! starts), so a page opens only for the reader the node itself seals it to, whoever the plane says asked. Terminals
+//! from such a plane are refused ([`check_terminal`]): a terminal's stream isn't sealed to a reader, so the node can't
+//! hold it to the transcript's readers. [`hosted`] is the one place that decides this, for signed policy to take over
+//! later (sc-10787 step 3). A node owned by nobody, a team or the tenant, or one
 //! with same-owner sealing off, serves as the policy decides. A node whose owner the sign-in service can't confirm serves
 //! only itself.
 
@@ -92,8 +99,26 @@ pub fn decide(
     ))
 }
 
+/// What a plane the node doesn't trust may read: a transcript only while this node seals them (so the caller the plane
+/// names doesn't decide who opens a page), and never a terminal. `Ok` or the refusal's words.
+pub fn hosted(terminal: bool, sealed: bool) -> Result<(), &'static str> {
+    if terminal {
+        return Err("a terminal's stream isn't sealed to the reader who asked, so the node can't hold it to the \
+                    transcript's readers on the control plane's word about who's watching");
+    }
+    if !sealed {
+        return Err("this node serves transcripts to its control plane only sealed to their reader, and its sealing is \
+                    off");
+    }
+    Ok(())
+}
+
 /// [`decide`] for this node: a refusal is logged and audited, and comes back as the caller's error.
 pub async fn check(node: &Node, caller: &str, reader: Option<&TranscriptReader>, shared: bool) -> Result<(), RpcError> {
+    if crate::hosted::untrusted(node) {
+        hosted(false, crate::sealed_transcripts::on())
+            .map_err(|why| crate::hosted::refuse(node, "a transcript read in the clear", why))?;
+    }
     // Its same-owner readers, which also starts same-owner sealing once the sign-in service shows another owner.
     let readers = crate::sealed::same_owner(node).await;
     if !crate::sealed::same_owner_on(node) {
@@ -118,9 +143,27 @@ pub async fn check(node: &Node, caller: &str, reader: Option<&TranscriptReader>,
     })
 }
 
+/// [`check`] for a terminal on a session (`link/terminal_serve`): held to the transcript's readers, and refused
+/// outright by a node whose control plane it doesn't trust.
+pub async fn check_terminal(node: &Node, caller: &str) -> Result<(), RpcError> {
+    if crate::hosted::untrusted(node) {
+        hosted(true, crate::sealed_transcripts::on())
+            .map_err(|why| crate::hosted::refuse(node, "a terminal on a session", why))?;
+    }
+    check(node, caller, None, false).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_untrusted_plane_reads_only_sealed_and_never_a_terminal() {
+        assert!(hosted(false, true).is_ok());
+        assert!(hosted(false, false).unwrap_err().contains("sealing is off"));
+        assert!(hosted(true, true).unwrap_err().contains("terminal's stream isn't sealed"));
+        assert!(hosted(true, false).is_err());
+    }
 
     fn person(id: &str) -> TranscriptReader {
         TranscriptReader { person_id: id.into() }

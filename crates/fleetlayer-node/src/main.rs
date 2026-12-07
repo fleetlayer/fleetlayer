@@ -20,6 +20,7 @@ mod config;
 mod deliver;
 mod drain;
 mod fds;
+mod folder_trust;
 mod forms;
 mod gate;
 mod handoffs;
@@ -536,8 +537,9 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     }
     plane_limits::set_catchups_per_hour(cfg.summaries.catchups_per_hour);
     sealed::note_same_owner_off(&node);
-    // Before it links, so its first session report already goes without names.
-    if cfg.transcripts.sealed {
+    // Before it links, so its first session report already goes without names. Always under a control plane it
+    // doesn't trust, whatever node.yaml says of transcripts: that plane gets no page in the clear (sc-10787).
+    if cfg.transcripts.sealed || hosted::untrusted(&node) {
         crate::sealed_transcripts::seal_by_config();
     }
     if cfg.names.sealed {

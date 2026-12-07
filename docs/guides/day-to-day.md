@@ -339,7 +339,8 @@ last 10 seconds or under 5% of memory free, and `warn` means tasks waited on mem
 free. Restart the node after changing them.
 
 A start, resume or handoff onto a full node is refused before anything is asked, from any machine, the node's own
-shell included, with what to do next:
+shell included, with what to do next. The full node checks its own cap too when another machine's start reaches it
+through the control plane:
 
 ```text
 laptop has no room for another session: 30 of its 30 sessions are open (capacity.max_sessions). Nodes with room:

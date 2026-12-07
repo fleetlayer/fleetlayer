@@ -148,8 +148,9 @@ where
 
 /// Control plane → node: stream a terminal here into the stream it paired.
 pub async fn serve(node: Arc<Node>, req: TerminalServe) -> Result<Value, RpcError> {
-    // Its scrollback shows the conversation: held to the transcript's readers by ownership (sc-10390).
-    crate::transcript_readers::check(&node, &req.caller, None, false).await?;
+    // Its scrollback shows the conversation: held to the transcript's readers by ownership (sc-10390), and never
+    // opened for a control plane the node doesn't trust.
+    crate::transcript_readers::check_terminal(&node, &req.caller).await?;
     let c = command(&node, &req.session, req.mode, req.cols, req.rows).await?;
     let mut child = spawn(&c)?;
     let ws = crate::tools::connect_stream(&node, &req.stream_id, "serve")
