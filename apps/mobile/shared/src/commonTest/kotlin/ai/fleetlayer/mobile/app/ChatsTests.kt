@@ -426,6 +426,16 @@ class ChatsTests {
     }
 
     @Test
+    fun aRefusedAnswerSaysWhyInWords() {
+        // The questions plugin's reasons, as the node passes them on.
+        assertEquals("The question changed. Look again and answer.", formRefusal("changed"))
+        assertEquals("The agent took that question back.", formRefusal("withdrawn"))
+        assertEquals("That question is gone.", formRefusal("gone"))
+        assertEquals("this question is for someone else", formRefusal("this question is for someone else"))
+        assertEquals("That answer wasn't taken.", formRefusal(null))
+    }
+
+    @Test
     fun anAnswerSentWithNoConnectionIsKeptThroughARestartAndGoesOnceTheConnectionIsBack() = runTest {
         val store = MemoryStore()
         var cutting: CutAnswers? = null

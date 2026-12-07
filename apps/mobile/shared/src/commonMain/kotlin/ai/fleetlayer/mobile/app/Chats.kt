@@ -582,15 +582,6 @@ class Chats(
         }
     }
 
-    /** Why the agent's side refused an answer, in a sentence. */
-    private fun formRefusal(reason: String?): String = when {
-        reason == null -> "That answer wasn't taken."
-        reason.contains("version", ignoreCase = true) -> "The question changed. Look again and answer."
-        reason.contains("withdrawn", ignoreCase = true) -> "The agent took that question back."
-        reason.contains("gone", ignoreCase = true) || reason.contains("expired", ignoreCase = true) -> "That question is gone."
-        else -> reason
-    }
-
     /** Stops a working session's turn, as Esc does. What was waiting to be said goes the moment it's idle. */
     suspend fun stop(session: Session): String? = try {
         if (client.interrupt(session.address) == Interrupted.STOPPED) {
@@ -1073,4 +1064,17 @@ fun picturesOffered(version: String?): Boolean {
     if (parts.size != 3 || parts.any { it == null }) return true
     val (major, minor, patch) = parts.map { it!! }
     return compareValuesBy(Triple(major, minor, patch), Triple(0, 4, 15), { it.first }, { it.second }, { it.third }) >= 0
+}
+
+/**
+ * Why the agent's side refused an answer, in a sentence. The questions plugin says `changed` for an answer to a
+ * version the agent has since replaced (the dashboard words it the same).
+ */
+internal fun formRefusal(reason: String?): String = when {
+    reason == null -> "That answer wasn't taken."
+    reason.contains("version", ignoreCase = true) || reason.contains("changed", ignoreCase = true) ->
+        "The question changed. Look again and answer."
+    reason.contains("withdrawn", ignoreCase = true) -> "The agent took that question back."
+    reason.contains("gone", ignoreCase = true) || reason.contains("expired", ignoreCase = true) -> "That question is gone."
+    else -> reason
 }

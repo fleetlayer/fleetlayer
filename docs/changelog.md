@@ -55,6 +55,8 @@ Most releases need only the installer or a node's own update. These need more, o
   place, as on the phone (the recommended option chosen to start with, your own words, Send), or open the session;
   what you answered in the last day is under Answered recently. A session's page shows its questions above the message
   box, and Sessions marks a session that has one. Answers go through `POST /v1/sessions/form-answer` as you.
+  The phone now says "The question changed. Look again and answer." where it showed the plugin's bare reason
+  ("changed") for an answer to a question the agent had replaced.
 - **The phone's chat takes 10,000 characters, and never cuts a message short** (sc-10555). From 9,000 the count shows
   above the message box; past the limit it says so, and Send as a file moves the message into a .txt file. A paste
   that would take it past the limit goes as `pasted-text-<date>-<time>.txt` instead of into the box.
