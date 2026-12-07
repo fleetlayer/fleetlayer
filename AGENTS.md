@@ -240,7 +240,12 @@ lands like this:
    squash, a branch that keeps going conflicts with its own merged commit. The commit on main is the one the queue
    tested (`gh pr view <n> --json mergeCommit`).
 
-A pull request that conflicts with main can't join the queue: rebase onto `origin/main` and push again. Tell another
+A pull request that conflicts with main can't join the queue: rebase onto `origin/main` and push again. Two traps:
+a pull request in the queue that conflicts with one merged ahead of it is dropped with no word of a conflict
+(`dequeued`, no queue run, and its auto-merge switched off, so it never comes back by itself): rebase, push and `gh pr
+merge --auto` again. And one whose checks are green with auto-merge on can still sit outside the queue: queue it by
+hand (`gh api graphql` with the `enqueuePullRequest` mutation), whose error says why when it can't (a pull request
+opened before the queue's `required` check existed needs a rebase so CI runs it). Tell another
 session before you change files it's working in; the queue catches what doesn't build together, never two sessions
 writing the same thing twice. A docs-only pull request skips CI's jobs and still needs `required` and `lint`, which
 take a few minutes. If the queue itself is stuck (nothing merges, checks never report), tell the coordinator
