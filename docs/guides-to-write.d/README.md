@@ -17,4 +17,6 @@ out of the merge queue):
 - **Public-safe,** like everything in this repository: no hostnames, tokens, private repository names or people's
   names.
 
-`2026-12-08-before-fragments.md` holds every entry written before the split.
+`2026-12-08-before-fragments.md` holds every entry written before the split, and is frozen. A branch that added to
+the old `docs/guides-to-write.md` rebases without a conflict, and git carries its entry into that file; `scripts/lint
+guides` fails then, and the entry moves into a file of its own.
