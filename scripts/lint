@@ -2,8 +2,9 @@
 # Every lint CI's Lint workflow runs, in one command: the same tools at the same versions (mise.toml).
 #
 #   scripts/lint          all of them
-#   scripts/lint <name>…  only those: actions, zizmor, typos, secrets, shell, docker, js, deny, shear, length, dup,
-#                         changelog
+#   scripts/lint <name>…  only those: actions, zizmor, typos, secrets, shell, docker, js, deny, advisories, shear,
+#                         length, dup, changelog
+#   scripts/lint --except <name> […]   all but those
 #   scripts/lint dup --update   add the copies there are now to .jscpd-baseline.json
 #
 # Formatting is not a lint: the git hook formats staged files (lefthook.yml), and nothing fails on it.
@@ -35,14 +36,28 @@ run_docker() { git ls-files -z '*Dockerfile*' | xargs -0 hadolint; }
 # The browser and Node scripts, the site and the harness shims (.oxlintrc.json leaves out the bundled editor), then the
 # browser modules' own tests (the tab badge's), which need nothing but Node.
 run_js() { oxlint --deny-warnings . && node --test crates/*/*.test.mjs; }
+# Licences, banned crates and crate sources: what a change itself decides.
 run_deny() {
   if ! command -v cargo > /dev/null; then
     echo "lint: no cargo here, so cargo-deny is skipped (CI runs it)" >&2
     return 0
   fi
-  cargo deny --log-level warn check --hide-inclusion-graph
+  cargo deny --log-level warn check --hide-inclusion-graph bans licenses sources
+  # plugins/matrix is a workspace of its own.
+  cargo deny --log-level warn --manifest-path plugins/matrix/Cargo.toml check --hide-inclusion-graph bans licenses sources
+}
+
+# RustSec advisories, apart from deny: a new advisory fails this on every branch at once, whatever the change, so
+# CI runs it as a job of its own that main's merge queue doesn't require (one advisory would otherwise stop every
+# merge until the fix landed). It still turns main's Lint red, and whoever sees it bumps the crate.
+run_advisories() {
+  if ! command -v cargo > /dev/null; then
+    echo "lint: no cargo here, so the advisory check is skipped (CI runs it)" >&2
+    return 0
+  fi
+  cargo deny --log-level warn check --hide-inclusion-graph advisories
   # plugins/matrix is a workspace of its own: deny.toml's advisory exceptions are the main workspace's.
-  cargo deny --log-level warn --manifest-path plugins/matrix/Cargo.toml check --hide-inclusion-graph -A advisory-not-detected
+  cargo deny --log-level warn --manifest-path plugins/matrix/Cargo.toml check --hide-inclusion-graph -A advisory-not-detected advisories
 }
 
 # Dependencies no code uses, in both workspaces. One used only to turn on a feature goes in its Cargo.toml's
@@ -86,7 +101,15 @@ PY
 # docs/changelog.md, where every pull request in the merge queue would conflict with the one before it.
 run_changelog() { scripts/changelog check; }
 
-all=(actions zizmor typos secrets shell docker js deny shear length dup changelog)
+all=(actions zizmor typos secrets shell docker js deny advisories shear length dup changelog)
+if [ "${1:-}" = --except ]; then
+  shift
+  keep=()
+  for name in "${all[@]}"; do
+    case " $* " in *" $name "*) ;; *) keep+=("$name") ;; esac
+  done
+  set -- "${keep[@]}"
+fi
 [ $# -gt 0 ] || set -- "${all[@]}"
 failed=()
 if [ "${1:-}" = dup ] && [ "${2:-}" = --update ]; then
