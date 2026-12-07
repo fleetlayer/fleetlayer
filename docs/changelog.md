@@ -50,6 +50,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`browser_focus` shows the tab your navigation opened, when you send both at once** (sc-10647). Claude Code sends
+  a turn's tool calls together and Playwright MCP runs them concurrently, so a `browser_focus` sent with a
+  `browser_navigate` could reach Chrome before the navigation chose its tab: an earlier `about:blank` tab came to the
+  front and the page stayed behind it. `browser_focus` and `browser_fill_secret` now wait (up to 30 seconds) for the
+  session's browser calls sent before them, and act in the tab those calls left current.
 - **Good news no longer shows in red on the sign-in pages** (Nathan, 7 Dec). Recording machines' owners said
   "Recorded 6." in red, like an error, and putting a secret said "… is on … now." in red too: the pages' message line
   had one look, an error's. Every message on Fleetlayer's pages now names its kind (success, info, warning or error),

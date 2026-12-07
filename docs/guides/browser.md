@@ -210,7 +210,8 @@ and passes their messages through unchanged, adding a few of its own:
   tab then renders and takes clicks and keys like the one in front: clicking, typing, hovering, the clipboard,
   snapshots and screenshots all work while you stay in your own tab.
 - **`Page.bringToFront` when the agent calls `browser_focus`.** The node adds that tool to the browser's list. It
-  makes the session's current tab the one showing in its Chrome window, and that window Chrome's front one. Chrome
+  makes the session's current tab the one showing in its Chrome window, and that window Chrome's front one (after
+  the session's earlier calls are answered, so a navigation sent with it has picked its tab). Chrome
   itself stays where it is: behind the app you're using, if it was, with your keyboard still there. (If you're in
   another Chrome window at that moment, the tab's window does come in front of it: Chrome has no call the extension
   offers that switches a tab without that.) With `window: true` the bridge also brings Chrome in front of your other

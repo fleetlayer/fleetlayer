@@ -48,6 +48,9 @@ or passkey)", and an earlier ordinary approval doesn't count.
   - they're at their desk waiting on this tab. If you can't tell, `fleetlayer presence` says whether they're there;
     when they're away or asleep, leave the tab in the background and tell them where it is (your tab group's name).
 
+  It shows the tab your calls sent before it left current: sending `browser_navigate` and `browser_focus` in the
+  same turn is fine, since `browser_focus` waits for the navigation to be answered first.
+
   Pass `window: true` only when they asked to see it right now ("bring it up", "show me now"): on a Mac it also puts
   Chrome in front of the app they're using, which takes their keyboard away from what they were typing.
 

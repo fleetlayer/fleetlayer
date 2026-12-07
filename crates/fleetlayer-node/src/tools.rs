@@ -22,6 +22,9 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+
+#[path = "tools_calls.rs"]
+mod calls;
 use std::time::Duration;
 
 use fleetlayer_protocol::link::{self as l, ToolOpen, ToolOpened, ToolServe};
@@ -601,6 +604,8 @@ struct Focus {
     /// What a person typed in the agent's tab from their phone (`browser_view_live.rs`), masked the same way: a list
     /// of its own, so their typing never pushes a filled secret off.
     typed: Typed,
+    /// The caller's calls not answered yet: the node's own calls in the caller's tab wait for them (sc-10647).
+    calls: calls::Calls,
 }
 
 /// Values typed into a connection's tabs, with their references ([`Focus::mask`]).
@@ -636,6 +641,7 @@ impl Focus {
                 nonces: Default::default(),
                 filled: Default::default(),
                 typed: Default::default(),
+                calls: Default::default(),
             }),
             tx,
         )
@@ -757,6 +763,14 @@ impl Focus {
             tools.push(fill_definition(wait));
         }
         v.to_string().into()
+    }
+
+    /// Wait for the caller's calls sent before now ([`calls`]): Playwright MCP runs calls concurrently, so a navigation
+    /// sent with `browser_focus` may not have chosen its tab yet.
+    async fn settled(&self) {
+        if !self.calls.settled(calls::WAIT_AT_MOST).await {
+            tracing::warn!("the caller's earlier browser calls didn't answer in time: going on in the current tab");
+        }
     }
 
     /// Bring the caller's current tab to the front: Playwright evaluates a marker in that tab, the bridge sees which
@@ -910,6 +924,8 @@ impl Focus {
     ) -> String {
         let call = serde_json::from_str::<Value>(call).unwrap_or_default();
         let id = call["id"].clone();
+        // The tab to type into is the one the caller's earlier calls left current.
+        self.settled().await;
         let reply = |ok: bool, text: String| {
             let result = if ok {
                 serde_json::json!({"content": [{"type": "text", "text": text}]})
@@ -1058,6 +1074,8 @@ impl Focus {
         let id = call["id"].clone();
         let window = call["params"]["arguments"]["window"] == true;
         let pm = call["params"]["arguments"]["password_manager"] == true;
+        // After the caller's earlier calls (a navigation sent with this one): their tab is the one to show.
+        self.settled().await;
         // A page that replaces its context as it comes to the front (seen on Sentry's settings pages, sc-8956) fails
         // the marker's evaluation with "Execution context was destroyed": once more, after a moment, in the context
         // it has now.
@@ -1911,6 +1929,9 @@ async fn mcp_pipe<R, W, S>(
     let down = tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
+            if let Some(f) = &masks {
+                f.calls.heard(&line);
+            }
             if judge.is_some()
                 && line.contains("\"content\"")
                 && let Ok(v) = serde_json::from_str::<Value>(&line)
@@ -2075,6 +2096,7 @@ async fn mcp_pipe<R, W, S>(
                     let hash = crate::gate::args_hash(&n, &g.args);
                     let shows = if name.as_deref() == Some(FOCUS_TOOL) { focus.clone() } else { None };
                     let types = if name.as_deref() == Some(FILL_TOOL) && fills { focus.clone() } else { None };
+                    let calls = focus.clone();
                     let (node, out_tx, stdin, used) = (node.clone(), out_tx.clone(), stdin.clone(), used.clone());
                     let (config, caller, stream_id, tool) =
                         (config.clone(), caller.clone(), stream_id.clone(), tool.clone());
@@ -2117,6 +2139,9 @@ async fn mcp_pipe<R, W, S>(
                                     let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
                                     return;
                                 }
+                                if let Some(f) = calls {
+                                    f.calls.sent(&line);
+                                }
                                 let mut w = stdin.lock().await;
                                 let _ = w.write_all(line.as_bytes()).await;
                                 let _ = w.flush().await;
@@ -2134,6 +2159,9 @@ async fn mcp_pipe<R, W, S>(
                         tracing::info!(tool = %tool, caller = %caller, call = %n, "tool call");
                         used.set(true);
                         node.audit.note("call", &format!("tool:{tool}/{n}"), &call_detail(&node, &caller, &n, &text));
+                        if let Some(f) = &focus {
+                            f.calls.sent(&text);
+                        }
                     }
                     let mut w = stdin.lock().await;
                     if w.write_all(line.as_bytes()).await.is_err() {
@@ -3249,6 +3277,7 @@ mod liveness_tests {
             m=$(printf '%s' "$l" | sed -nE 's/.*(fleetlayer-fill:[0-9]+-[0-9a-f]+):[a-z0-9.]+.*/\1/p')
             printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"### Result\\n\\"%s:%s\\""}]}}\n' "$id" "$m" "${FILL:-nofield}" ;;
           *fleetlayer-focus-*)
+            printf 'evaluated in %s\n' "$(cat "$LOG.tab" 2>/dev/null || echo about:blank)" >> "$LOG"
             m=$(printf '%s' "$l" | sed -nE 's/.*(fleetlayer-focus:[a-z0-9-]+):pending.*/\1/p')
             if [ "$FOCUS" = error ]; then
               printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[{"type":"text","text":"### Error\\nError: page.evaluate: Target crashed %s:pending"}]}}\n' "$id" "$m"
@@ -3258,6 +3287,8 @@ mod liveness_tests {
           *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"fake"}}}\n' "$id" ;;
           *tools/list*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"browser_navigate"}]}}\n' "$id" ;;
           *browser_snapshot*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"### Page\\n- Page URL: https://api.slack.com/apps/A01/oauth?x=1\\n### Snapshot\\n- textbox \\"Workspace token field\\": xo'"x"'b-1234567890-0987654321-AbCdEfGhIjKlMnOpQrStUvWx"}]}}\n' "$id" ;;
+          *slow.example*) ( sleep 1; echo https://slow.example/ > "$LOG.tab"
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[]}}\n' "$id" ) & ;;
           *browser_wait_for*) printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[{"type":"text","text":"### Error\\nError: Target page, context or browser has been closed"}]}}\n' "$id" ;;
           *tools/call*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[]}}\n' "$id" ;;
         esac
@@ -3951,6 +3982,25 @@ mod liveness_tests {
         ));
         assert!(!context_gone("the browser didn't bring the tab to the front"));
         assert_eq!(log.matches("fleetlayer-close-").count(), 1, "{log}");
+    }
+
+    /// sc-10647: Claude Code sends a turn's calls at once, and Playwright MCP runs them concurrently. With an earlier
+    /// about:blank tab current and a navigation sent with `browser_focus`, the marker went to the blank tab. Now it
+    /// waits for the navigation, and the tab shown is the page's.
+    #[tokio::test]
+    async fn focus_sent_with_a_navigation_shows_the_navigated_tab_not_an_earlier_blank_one() {
+        crate::test_watchdog::watch();
+        let mut f = Fake::start_with(Some("k9"), "focused", &[]).await;
+        f.send(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_navigate","arguments":{"url":"https://slow.example/"}}}"#).await;
+        f.send(FOCUS).await;
+        let first = f.reply().await;
+        assert_eq!(first["id"], 3, "the navigation answers first: {first}");
+        let r = f.reply().await;
+        assert_eq!(r["id"], 5);
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("now the one showing"), "{r}");
+        let log = f.leave().await;
+        assert!(log.contains("evaluated in https://slow.example/"), "{log}");
+        assert!(!log.contains("evaluated in about:blank"), "{log}");
     }
 
     #[tokio::test]
