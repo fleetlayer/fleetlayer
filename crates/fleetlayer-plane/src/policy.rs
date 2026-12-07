@@ -205,7 +205,7 @@ impl SignedPolicy {
                 format!("version {} is older than version {}, held already", self.version, h.version)
             });
         }
-        if self.version != h.version + 1 {
+        if h.version.checked_add(1) != Some(self.version) {
             return Err(format!("version {} doesn't follow version {}: fetch the ones between", self.version, h.version));
         }
         if self.prev.as_deref() != Some(h.hash.as_str()) {
@@ -259,6 +259,47 @@ pub fn replay(
     }
     last.check(tenant, s, now)?;
     Ok(last.head())
+}
+
+/// What a checker that keeps one version per tenant does with a version it's sent ([`advance`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// The version it keeps already.
+    Same,
+    /// A newer version, to keep in place of the one it has.
+    Newer,
+}
+
+/// Whether a checker that keeps `held` (`tenant`'s newest version it has taken, if any) takes `p`, sent by a plane
+/// that may be lying, with `between`, the versions from the one after `held` up to the one before `p`: `p` must pass
+/// [`SignedPolicy::check`], and every version from `held` on must follow the one before it ([`replay`]). An older
+/// version is refused, and so is another version with the same number or one that names another before it (a fork).
+///
+/// A version further ahead is never taken on its own (sc-10962): a plane that hid a version from one admin could have
+/// them sign a fork on the version they last saw, and a checker that skipped the versions between would take it. So a
+/// gap is refused ("fetch the ones between") until the versions between come with it.
+pub fn advance(
+    tenant: &str,
+    held: Option<&Head>,
+    between: &[SignedPolicy],
+    p: &SignedPolicy,
+    s: &State,
+    now: i64,
+) -> Result<Step, String> {
+    p.check(tenant, s, now)?;
+    let Some(h) = held else { return Ok(Step::Newer) };
+    if h.tenant != tenant {
+        return Err(format!("the version kept is tenant {}'s, not {tenant}'s", h.tenant));
+    }
+    if p.version == h.version && p.hash() == h.hash {
+        return Ok(Step::Same);
+    }
+    if between.is_empty() {
+        return p.follows(Some(h)).map(|()| Step::Newer);
+    }
+    let mut all = between.to_vec();
+    all.push(p.clone());
+    replay(tenant, Some(h), &all, s, now).map(|_| Step::Newer)
 }
 
 #[cfg(test)]
@@ -411,6 +452,45 @@ mod tests {
         let mut moved = all;
         moved[1].root = "fr_y".into();
         assert!(replay("t_1", None, &moved, &s2, NOW + 30).is_err());
+    }
+
+    #[test]
+    fn a_keeper_takes_the_same_or_a_newer_version_and_refuses_older_and_forked_ones() {
+        let a = signer(1);
+        let s = state(vec![a.admin().clone()]);
+        let c = chain(&a);
+        let at = NOW + 20;
+        assert_eq!(advance("t_1", None, &[], &c[1], &s, at), Ok(Step::Newer), "nothing kept yet");
+        assert_eq!(advance("t_1", Some(&c[1].head()), &[], &c[1], &s, at), Ok(Step::Same));
+        assert_eq!(advance("t_1", Some(&c[0].head()), &[], &c[1], &s, at), Ok(Step::Newer));
+        assert!(advance("t_1", Some(&c[0].head()), &[], &c[2], &s, at).unwrap_err().contains("fetch the ones between"));
+        assert_eq!(advance("t_1", Some(&c[0].head()), &c[1..2], &c[2], &s, at), Ok(Step::Newer), "with the one between");
+        assert!(advance("t_1", Some(&c[2].head()), &[], &c[0], &s, at).unwrap_err().contains("older"));
+        let fork = SignedPolicy::make(&draft(2, Some(&c[0].hash()), "x", NOW + 10), &a).unwrap();
+        assert!(advance("t_1", Some(&c[1].head()), &[], &fork, &s, at).unwrap_err().contains("forked"));
+        let fork3 = SignedPolicy::make(&draft(3, Some(&fork.hash()), "x", NOW + 20), &a).unwrap();
+        assert!(advance("t_1", Some(&c[1].head()), &[], &fork3, &s, at).unwrap_err().contains("forked"));
+        assert!(advance("t_2", None, &[], &c[1], &s, at).is_err(), "another tenant's");
+        assert!(advance("t_2", Some(&c[0].head()), &[], &c[1], &s, at).is_err());
+        let stranger = SignedPolicy::make(&draft(4, Some(&c[2].hash()), "x", at), &signer(2)).unwrap();
+        assert!(advance("t_1", Some(&c[2].head()), &[], &stranger, &s, at).unwrap_err().contains("admins"));
+    }
+
+    /// sc-10962: a plane hides version 2 from an admin, who signs 2', 3' and 4' on version 1. A keeper holding 2 takes
+    /// none of them: not 4' on its own, and not with the versions between, which don't follow the one it holds.
+    #[test]
+    fn a_fork_signed_on_a_hidden_version_is_refused_across_a_gap() {
+        let a = signer(1);
+        let s = state(vec![a.admin().clone()]);
+        let c = chain(&a);
+        let at = NOW + 40;
+        let f2 = SignedPolicy::make(&draft(2, Some(&c[0].hash()), "version: 2\ndefault: allow\n", NOW + 21), &a).unwrap();
+        let f3 = SignedPolicy::make(&draft(3, Some(&f2.hash()), "version: 2\ndefault: allow\n", NOW + 22), &a).unwrap();
+        let f4 = SignedPolicy::make(&draft(4, Some(&f3.hash()), "version: 2\ndefault: allow\n", NOW + 23), &a).unwrap();
+        let held = c[1].head();
+        assert!(advance("t_1", Some(&held), &[], &f4, &s, at).unwrap_err().contains("fetch the ones between"));
+        assert!(advance("t_1", Some(&held), std::slice::from_ref(&f3), &f4, &s, at).unwrap_err().contains("forked"));
+        assert!(advance("t_1", Some(&held), &[f2, f3], &f4, &s, at).is_err());
     }
 
     #[test]

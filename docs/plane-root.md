@@ -115,20 +115,6 @@ somewhere else. `init --repin` does the same when you're making the new plane's 
 The command line doesn't follow redirects, and takes only an `https://` address (plain `http://` only for this
 machine) with a host, a port and a path: no user name, query or fragment.
 
-## Sign the rules for single sessions
-
-With [names sealed](envelopes.md#rules-for-single-sessions), the policy's message rules that name single sessions
-(`worker@build`) are checked by the node each message goes to, against rules an admin signed:
-
-```sh
-fleetlayer plane root sign-rules --url https://fleet.example.com --policy policy.yaml   # --tenant <id> on a plane with several
-```
-
-It prints the rules it takes from the policy, signs them on this device and sends them to the plane, which keeps them
-for when that policy is applied. Sign again after changing those rules, before `fleetlayer-control acl apply`, and also when
-going back to rules signed before: nodes keep the newest they've seen and refuse older ones. Nodes check the signature
-against the root their Unix user pinned, so pin it on every node (`fleetlayer plane root show --root fr_…`).
-
 ## Sign the access policy
 
 Signing the whole policy, version by version, means the plane can't change it ([signed
@@ -142,7 +128,9 @@ It signs the file as the tenant's next version on top of the version this device
 signed since, or this device never has, it stops and names the plane's newest version: check it with whoever signed it
 and run the command again with `--on <hash>`. From the first signed version on, `fleetlayer-control acl apply` is refused for
 that tenant. For a plane that reads its policy from a file kept in git, add `--out policy.json` and commit that file
-in place of the YAML. With names sealed, sign its rules for single sessions with `sign-rules` first, as before.
+in place of the YAML. It prints the policy's rules for single sessions first: with [names
+sealed](envelopes.md#rules-for-single-sessions), nodes check those against the signed policy, so pin the root on every
+node (`fleetlayer plane root show --root fr_…`).
 
 ## Recover
 
@@ -257,8 +245,10 @@ ID you give it (`--root`): do that from the command line.
   test pins a vector). 400 for a version that doesn't extend the chain, 403 for a wrong, used or expired code or a
   missing or wrong kit proof, 409 while the plane's card isn't kept yet.
 
-- `POST /v1/session-rules`: a tenant's rules for single sessions, signed (`root`, `tenant`, `rules`, `at`, `signer`,
-  `sig`); needs no token, only an admin's signature. 403 for a signer who isn't an admin, 400 for rules that aren't
-  written as the policy writes them or a tenant there isn't, 409 when the same rules are kept with a newer signature.
+- `POST /v1/policy`: a tenant's next policy version, signed (`root`, `tenant`, `version`, `prev`, `at`,
+  `rootVersion`, `signer`, `policy`, `sig`); needs no token, only an admin's signature. 403 for a signer who isn't an
+  admin, 400 for a policy that doesn't compile or a tenant there isn't, 409 naming the newest version for one that
+  doesn't follow it. `GET /v1/policy/head?tenant=<id>`: the newest version's `version`, `hash` and `at`, never the
+  policy.
 
-Every version taken, every setup code made and every set of rules signed is written to the audit log.
+Every version taken, every setup code made and every policy version signed is written to the audit log.

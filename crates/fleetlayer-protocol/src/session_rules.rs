@@ -235,15 +235,31 @@ pub struct Carried {
     pub reply: bool,
 }
 
-/// One tenant's signed rules (`fleetlayer_plane::session_rules::SignedRules`), and whether one of its `allow` rules
-/// must let the message through.
+/// One tenant's newest signed policy (`fleetlayer_plane::policy::SignedPolicy`), whose rules for single sessions decide
+/// the message ([`extract`]), and whether one of its `allow` rules must let the message through.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TenantRules {
     pub rules: Value,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_allow: bool,
+    /// The signed versions between the one the receiving node said it keeps and `rules`, oldest first, sent when the
+    /// node asked for them ([`GAP`]): a node never skips a version (sc-10962).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub between: Vec<Value>,
 }
+
+/// The key of a node's refusal (`data`) when a tenant's policy came without the versions between the one it keeps and
+/// the one sent: `{"policyGap": {"tenant": …, "version": <the version it keeps>}}`. The plane sends the message again,
+/// once, with them.
+pub const GAP: &str = "policyGap";
+
+/// The most versions between one message may carry: a node further behind than that takes no message the tenant's
+/// rules decide until its person re-pins or resets it (versions come one per change an admin signs, so it's far).
+pub const MAX_BETWEEN: usize = 256;
+
+/// The most tenants' policies one message may carry.
+pub const MAX_TENANTS: usize = 16;
 
 /// What the plane says about a message the rules decide, beside the rules themselves.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

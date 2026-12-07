@@ -72,18 +72,6 @@ pub enum RootCommand {
         #[arg(long)]
         url: String,
     },
-    /// Sign the access policy's rules for single sessions (`--policy`, the file you apply), so the nodes check their
-    /// tab parts while session names are sealed (docs/envelopes.md, "Rules for single sessions"). Shows them first and
-    /// asks for the device's passphrase. A policy with none signs that, so nodes drop rules they kept.
-    SignRules {
-        #[arg(long)]
-        url: String,
-        #[arg(long)]
-        policy: std::path::PathBuf,
-        /// The tenant whose policy it is, by its ID (`fleetlayer-control tenant list`).
-        #[arg(long, default_value = "default")]
-        tenant: String,
-    },
     /// Sign the access policy (`--policy`, the whole file) as the tenant's next version, on top of the version this
     /// device signed last there, or the one `--on` names by hash after you've checked it with the admin who signed it
     /// (docs/access-control.md, "Signed policy"). From the first signed version on, the policy changes only this way.
@@ -821,43 +809,6 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 Sent::Refused(e) | Sent::Unknown(e) => return Err(e),
             }
         }
-        RootCommand::SignRules { url, policy, tenant } => {
-            let base = base_url(&url)?;
-            let pins = read_pins(&dir)?;
-            let (id, versions, s, _) = fetch_for(&client, &base, &pins, None, false, None).await?;
-            check_pin(pins.get(&id), &versions, &s)?;
-            let rules = rules_in(&policy)?;
-            let sealed = std::fs::read(device_path(&dir, &id))
-                .with_context(|| format!("this device has no key for plane {id}"))?;
-            let passphrase = match &inputs.passphrase {
-                Some(p) => Secret::new(p.clone()),
-                None => Secret::new(ask("This device's passphrase: ", true)?),
-            };
-            let (keys, _) = open_device_key(&sealed, &passphrase)?;
-            let admin = Admin::new(Alg::EdDSA, &keys.sign.public()).map_err(|e| anyhow!(e))?;
-            if !s.admins.contains(&admin) {
-                bail!("this device ({}) isn't one of the root's admins any more", admin.kid);
-            }
-            let signer = Borrowed { key: &keys.sign, admin };
-            let signed = fleetlayer_plane::session_rules::SignedRules::make(
-                &s.root,
-                &tenant,
-                &rules.canonical(),
-                &signer,
-                now(),
-            )
-            .map_err(|e| anyhow!(e))?;
-            match post(&client, &format!("{base}/v1/session-rules"), None, None, serde_json::to_string(&signed)?).await {
-                Sent::Taken(_) if json_out => {
-                    println!("{}", serde_json::json!({"tenant": tenant, "hash": signed.hash()}))
-                }
-                Sent::Taken(_) => println!(
-                    "Signed them for tenant {tenant}. Apply {} as usual: the plane passes them on with every message they decide.",
-                    policy.display()
-                ),
-                Sent::Refused(e) | Sent::Unknown(e) => return Err(e),
-            }
-        }
         RootCommand::SignPolicy { url, policy, tenant, on, out } => {
             use crate::plane_policy::{Kept, Pending, PlaneHead, base, keep, kept};
             let base_url = base_url(&url)?;
@@ -865,6 +816,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             let (id, versions, s, _) = fetch_for(&client, &base_url, &pins, None, false, None).await?;
             check_pin(pins.get(&id), &versions, &s)?;
             let text = std::fs::read_to_string(&policy).with_context(|| policy.display().to_string())?;
+            rules_in(&policy)?;
             let mut head_url = reqwest::Url::parse(&format!("{base_url}/v1/policy/head"))?;
             head_url.query_pairs_mut().append_pair("tenant", &tenant);
             let head_url = head_url.to_string();

@@ -907,8 +907,10 @@ impl Handler for FromControl {
                 // the control plane says how long it still waits: nothing here outlasts it (sc-9944)
                 let deadline = r.deadline_ms.map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
                 let session = crate::deliver::resolve_within(&self.node, &r.name, deadline).await?;
-                // Rules for single sessions the plane left to this node (sc-10590).
-                if r.kind == ext::DeliveryKind::Message {
+                // Rules for single sessions the plane left to this node (sc-10590): every message, and anything a sealed
+                // address came with whatever kind the plane calls it, since only a session messaging another seals one
+                // (sc-10962: a plane can't relabel a message as an event to skip them).
+                if r.kind == ext::DeliveryKind::Message || vouched {
                     crate::session_rules::check(&self.node, &r, wire_name.as_deref(), &session, vouched).await?;
                 }
                 // From a plane it doesn't trust, an event or a message no other node's session vouched for is the

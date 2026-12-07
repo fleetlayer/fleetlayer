@@ -886,7 +886,9 @@ impl Compiled {
         self.uses_children
     }
 
-    pub fn compile(file: PolicyFile) -> anyhow::Result<Compiled> {
+    /// Compile `file`, whose text parsed as it is was `raw`: the rules for single sessions are read from `raw`, the
+    /// way the receiving node reads them from the signed text, so the plane and its nodes never read them differently.
+    pub fn compile(file: PolicyFile, raw: &serde_json::Value) -> anyhow::Result<Compiled> {
         anyhow::ensure!(file.version == 2, "this is a version {} policy; version 2 is expected", file.version);
         let default_allow = match file.default.as_str() {
             "allow" => true,
@@ -985,8 +987,7 @@ impl Compiled {
         let g = &file.groups;
         let mut enforced = PolicySet::new();
         let mut notes = HashMap::new();
-        let as_json = serde_json::to_value(&file)?;
-        let sessions = fleetlayer_protocol::session_rules::extract(&as_json).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let sessions = fleetlayer_protocol::session_rules::extract(raw).map_err(|e| anyhow::anyhow!("{e}"))?;
         forbids(&mut enforced, &mut notes, "", &file.deny, &file.only, g, &sessions)?;
         // A session that reads untrusted input never makes, resumes, wakes, pauses, extends or destroys a machine
         // (sc-9206): a crafted email mustn't be able to rent a box, take one away from the agent using it, or keep one
@@ -1205,7 +1206,8 @@ impl Compiled {
 
     pub fn parse(text: &str) -> anyhow::Result<Compiled> {
         let file: PolicyFile = yaml_serde::from_str(text)?;
-        Compiled::compile(file)
+        let raw: serde_json::Value = yaml_serde::from_str(text)?;
+        Compiled::compile(file, &raw)
     }
 
     /// The member `name` is, when it's a person in the scope's tenant.
@@ -1978,6 +1980,18 @@ mod endpoint_tests;
 
 #[cfg(test)]
 mod tests {
+    /// The plane and the receiving node read a policy's rules for single sessions from the same text the same way:
+    /// a node that read them more loosely would let through what a hostile plane passes on (hosted audit, sc-9495).
+    #[test]
+    fn the_plane_reads_the_rules_for_single_sessions_as_a_node_reads_the_signed_text() {
+        let tricky = "version: 2\ndefault: allow\ngroups:\n  quiet: [secret@home, \"vault-*@home\"]\ndeny:\n  - { who: \"*\", can: message, to: group:quiet, except: ops@home }\n  - { who: worker@build, can: message, to: review@home, until: \"2030-01-01\" }\nonly:\n  - { who: lead@home, can: message, to: inbox@home }\nallow:\n  - { who: [a@x, b@y], can: message, to: c@z }\n";
+        for text in [include_str!("../../../deploy/examples/policy.yaml"), tricky] {
+            let raw: serde_json::Value = yaml_serde::from_str(text).unwrap();
+            let node = fleetlayer_protocol::session_rules::extract(&raw).unwrap();
+            assert_eq!(Compiled::parse(text).unwrap().sessions.canonical(), node.canonical());
+        }
+    }
+
     #[test]
     fn a_policy_that_names_agents_sessions_one_by_one_blocks_sealing() {
         let c = |rules: &str| Compiled::parse(&format!("version: 2\ndefault: deny\n{rules}")).unwrap();

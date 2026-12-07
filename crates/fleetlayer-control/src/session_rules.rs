@@ -4,8 +4,8 @@
 //! A message rule that names single sessions (`only: [{who: worker@build, can: message, to: [review@home]}]`) can't
 //! be checked by a plane that never reads tabs. So where such a rule names a tab on a node whose names are sealed, the
 //! plane reads the pattern by its node part, whichever way lets more through ([`Polarity`]), refusing only what the
-//! rule refuses whatever the tabs are; the node a message goes to checks the rest, against the rules an admin signed,
-//! which the plane passes on with the message. Which rules qualify, and how the node decides, is shared with it and the
+//! rule refuses whatever the tabs are; the node a message goes to checks the rest, against the tenant's newest signed
+//! policy (sc-9495, `crate::signed_policy`), which the plane passes on with the message. Which rules qualify, and how the node decides, is shared with it and the
 //! command line (`fleetlayer_protocol::session_rules`).
 //!
 //! The plane also decides again without these `allow` rules ([`Scope::strict`]): if that refuses, only one of them
@@ -107,19 +107,14 @@ pub fn at<'a>(rules: &'a Rules, at: &str) -> Option<&'a Rule> {
 }
 
 use std::collections::HashSet;
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{LazyLock, RwLock};
 
-use axum::Json;
-use axum::extract::State;
-use axum::http::StatusCode;
-use fleetlayer_plane::session_rules::SignedRules;
 use fleetlayer_protocol::rpc::RpcError;
-use serde_json::{Value, json};
 use sqlx::Row;
 
 use crate::App;
 use crate::db::Db;
-use crate::policy::{Compiled, Scope};
+use crate::policy::Scope;
 
 /// Whose names are sealed, for a decision ([`Scope::sealed`]).
 #[derive(Clone, Copy, Default)]
@@ -199,140 +194,6 @@ pub fn sealed(scope: Option<Scope>, name: &str) -> bool {
         }
 }
 
-type Refusal = (StatusCode, String);
-
-fn internal(e: impl std::fmt::Display) -> Refusal {
-    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
-}
-
-/// Take a tenant's signed rules: for this plane's root, signed by one of its admins now, for a tenant there is, rules
-/// that read as rules, and newer than the signature kept for the same rules.
-pub async fn accept(db: &Db, r: &SignedRules, now: i64) -> Result<(), Refusal> {
-    let s = crate::plane_root::state(db)
-        .await
-        .map_err(internal)?
-        .ok_or((StatusCode::CONFLICT, "this plane has no root yet".to_string()))?;
-    if !s.admins.contains(&r.signer) {
-        return Err((StatusCode::FORBIDDEN, format!("{} isn't one of the root's admins", r.signer.kid)));
-    }
-    r.check(&s, now).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    let rules: Rules = serde_json::from_str(&r.rules)
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("not rules for single sessions: {e}")))?;
-    if rules.canonical() != r.rules {
-        return Err((StatusCode::BAD_REQUEST, "the rules aren't written the way the policy writes them".into()));
-    }
-    let fleet = crate::directory::Fleet::load(db).await.map_err(internal)?;
-    if fleet.tenant(&r.tenant).is_none_or(|t| t.id != r.tenant) {
-        return Err((StatusCode::BAD_REQUEST, format!("no tenant {:?} here (give its ID)", r.tenant)));
-    }
-    let done = sqlx::query(
-        "INSERT INTO session_rules (tenant, hash, body, at) VALUES (?, ?, ?, ?)
-         ON CONFLICT (tenant, hash) DO UPDATE SET body = excluded.body, at = excluded.at WHERE excluded.at > session_rules.at",
-    )
-    .bind(&r.tenant)
-    .bind(r.hash())
-    .bind(serde_json::to_string(r).map_err(internal)?)
-    .bind(r.at)
-    .execute(db)
-    .await
-    .map_err(internal)?;
-    if done.rows_affected() != 1 {
-        return Err((StatusCode::CONFLICT, "these rules are kept with a newer signature already".into()));
-    }
-    Ok(())
-}
-
-/// `POST /v1/session-rules`: a tenant's rules for single sessions, signed. Needs no token: only an admin's signature
-/// counts.
-pub async fn post(State(app): State<Arc<App>>, body: axum::body::Bytes) -> Result<Json<Value>, Refusal> {
-    if body.len() > fleetlayer_plane::session_rules::MAX_RULES + 4096 {
-        return Err((StatusCode::PAYLOAD_TOO_LARGE, "signed rules are 256 KiB at most".into()));
-    }
-    let r: SignedRules =
-        serde_json::from_slice(&body).map_err(|e| (StatusCode::BAD_REQUEST, format!("not signed rules: {e}")))?;
-    accept(&app.db, &r, jiff::Timestamp::now().as_second()).await?;
-    let entry = crate::audit::Entry {
-        decision: "changed".into(),
-        subject: format!("device:{}", r.signer.kid),
-        verb: "acl.session_rules".into(),
-        target: format!("session-rules:{}", r.hash()),
-        reason: "rules for single sessions signed".into(),
-    };
-    if let Err(e) = app.audit.record(&app.db, &r.tenant, entry).await {
-        tracing::warn!("session rules: stored, but the audit entry wasn't written: {e}");
-    }
-    Ok(Json(json!({"ok": true, "hash": r.hash()})))
-}
-
-/// The newest signature of exactly `rules` for `tenant`, if an admin signed them.
-pub async fn signed_for(db: &Db, tenant: &str, rules: &Rules) -> anyhow::Result<Option<SignedRules>> {
-    let hash = fleetlayer_plane::session_rules::rules_hash(&rules.canonical());
-    let body: Option<String> = sqlx::query_scalar("SELECT body FROM session_rules WHERE tenant = ? AND hash = ?")
-        .bind(tenant)
-        .bind(hash)
-        .fetch_optional(db)
-        .await?;
-    Ok(match body {
-        Some(b) => Some(serde_json::from_str(&b)?),
-        None => None,
-    })
-}
-
-fn in_force_flag(tenant: &str) -> String {
-    format!("session_rules_in_force\u{1f}{tenant}")
-}
-
-async fn in_force_at(db: &Db, tenant: &str) -> anyhow::Result<Option<i64>> {
-    Ok(sqlx::query_scalar("SELECT value FROM plane_flags WHERE name = ?")
-        .bind(in_force_flag(tenant))
-        .fetch_optional(db)
-        .await?)
-}
-
-/// Why `tenant`'s policy `c` can't be held while names are sealed, for want of signed rules: it has rules for single
-/// sessions, or the tenant had signed ones before (nodes keep the newest they've seen, so going without needs signed
-/// empty rules), and no admin signed exactly these, or only before the ones last in force.
-pub async fn unsigned(db: &Db, tenant: &str, c: &Compiled) -> anyhow::Result<Option<String>> {
-    let before = in_force_at(db, tenant).await?;
-    if c.sessions.is_empty() && before.is_none() {
-        return Ok(None);
-    }
-    let sign = "an admin signs them first, on an admin device of the plane root: fleetlayer plane root sign-rules \
-                --url <this plane> --policy <the policy file>";
-    let what = if c.sessions.is_empty() {
-        "no rules for single sessions, where nodes have some"
-    } else {
-        "rules for single sessions"
-    };
-    Ok(match signed_for(db, tenant, &c.sessions).await? {
-        None => Some(format!("this policy has {what} ({}) that no admin signed: {sign}", places(c))),
-        Some(s) if before.is_some_and(|b| s.at < b) => Some(format!(
-            "the rules for single sessions in this policy were signed before the ones in force: {sign}, again"
-        )),
-        Some(_) => None,
-    })
-}
-
-fn places(c: &Compiled) -> String {
-    let p: Vec<&str> = c.sessions.places().collect();
-    if p.is_empty() { "none".into() } else { p.join(", ") }
-}
-
-/// Note the signed rules of `tenant`'s newly stored policy as in force, so older ones aren't put back unsigned again.
-pub async fn now_in_force(db: &Db, tenant: &str, c: &Compiled) -> anyhow::Result<()> {
-    if let Some(s) = signed_for(db, tenant, &c.sessions).await? {
-        sqlx::query(
-            "INSERT INTO plane_flags (name, value) VALUES (?, ?)
-             ON CONFLICT (name) DO UPDATE SET value = MAX(value, excluded.value)",
-        )
-        .bind(in_force_flag(tenant))
-        .bind(s.at)
-        .execute(db)
-        .await?;
-    }
-    Ok(())
-}
-
 /// Decide `who` messaging `target` in a tenant with `scope`'s flags.
 async fn allowed_as(
     app: &App,
@@ -368,12 +229,14 @@ pub async fn for_message(app: &App, home: &str, who: &str, target: &str) -> Resu
         let p = app.authz.policy(&app.db, id).await.map_err(RpcError::internal)?;
         let scope = Scope { child, ..Scope::from_home(&fleet, tenant, Some(home)) };
         let involved = !p.sessions.is_empty() && (sealed(Some(scope), who) || sealed(Some(scope), canonical));
-        let signed = signed_for(&app.db, id, &p.sessions).await.map_err(RpcError::internal)?;
+        let signed = crate::signed_policy::newest(&app.db, id).await.map_err(RpcError::internal)?;
         if involved && (signed.is_none() || !checks(home, node)) {
             // No node of ours will check the tabs: allowed only if every tab it could have is.
-            if !allowed_as(app, tenant, Scope { hard: true, ..scope }, (who, canonical), reply).await {
+            // Read both ways against the message: nothing a rule for single sessions grants counts, and whatever one
+            // might refuse does.
+            if !allowed_as(app, tenant, Scope { hard: true, strict: true, ..scope }, (who, canonical), reply).await {
                 let why = match signed {
-                    None => "its rules for single sessions aren't signed by an admin",
+                    None => "its policy isn't signed by an admin",
                     Some(_) => {
                         "the target's node doesn't check rules for single sessions (an older node, or no plane root pinned there)"
                     }
@@ -390,7 +253,7 @@ pub async fn for_message(app: &App, home: &str, who: &str, target: &str) -> Resu
         let needs_allow =
             involved && !allowed_as(app, tenant, Scope { strict: true, ..scope }, (who, canonical), reply).await;
         let rules = serde_json::to_value(&signed).map_err(RpcError::internal)?;
-        tenants.push(TenantRules { rules, needs_allow });
+        tenants.push(TenantRules { rules, needs_allow, between: vec![] });
     }
     Ok((!tenants.is_empty()).then_some(Carried { tenants, reply }))
 }
@@ -410,7 +273,7 @@ pub async fn decided_here(app: &App, home: &str, who: &str, target: &str) -> Res
         if p.sessions.is_empty() {
             continue;
         }
-        let scope = Scope { child, hard: true, ..Scope::from_home(&fleet, tenant, Some(home)) };
+        let scope = Scope { child, hard: true, strict: true, ..Scope::from_home(&fleet, tenant, Some(home)) };
         if !allowed_as(app, tenant, scope, (who, canonical), reply).await {
             record_refusal(app, home, (who, canonical), "a rule for single sessions might refuse it, decided here")
                 .await;
@@ -421,6 +284,45 @@ pub async fn decided_here(app: &App, home: &str, who: &str, target: &str) -> Res
         }
     }
     Ok(())
+}
+
+/// Tenants whose policy has rules for single sessions while names are sealed, with no admin's signature on it: those
+/// rules grant nothing and refuse whatever they might ([`for_message`]) until an admin signs it. For `/healthz`.
+pub async fn problems(app: &App) -> Vec<String> {
+    let mut out = vec![];
+    let Ok(tenants) = crate::people::tenants(&app.db).await else { return out };
+    let root = crate::plane_root::state(&app.db).await.ok().flatten();
+    for t in tenants {
+        // Nodes check a carried policy's signer against the root they hold: one signed by an admin the root has since
+        // dropped is refused with every message it comes with, until an admin signs the policy again.
+        if let (Some(s), Ok(Some(p))) = (&root, crate::signed_policy::newest(&app.db, &t.id).await)
+            && !s.admins.contains(&p.signer)
+        {
+            out.push(format!(
+                "tenant {}: the policy in force (version {}) is signed by {}, no longer an admin of the plane root, so \
+                 nodes refuse the messages it comes with until an admin signs it again: fleetlayer plane root \
+                 sign-policy --url <this plane> --policy <the policy file>",
+                t.id, p.version, p.signer.kid
+            ));
+        }
+        let sealed = crate::route::names_sealed()
+            || crate::authz::sealing_nodes(&app.db, &t.id).await.is_ok_and(|n| !n.is_empty());
+        if !sealed || crate::signed_policy::newest(&app.db, &t.id).await.ok().flatten().is_some() {
+            continue;
+        }
+        if let Ok(p) = app.authz.policy(&app.db, &t.id).await
+            && !p.sessions.is_empty()
+        {
+            out.push(format!(
+                "tenant {}: its policy's rules for single sessions ({}) grant nothing and refuse whatever they might \
+                 until an admin signs the policy: fleetlayer plane root sign-policy --url <this plane> --policy <the \
+                 policy file>",
+                t.id,
+                p.sessions.places().collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    out
 }
 
 /// Whether a node's refusal is one of its rules for single sessions (`data.sessionRule`): the rule, as `deny[0]`.
@@ -459,7 +361,15 @@ pub async fn deliver(
         let _ = crate::acl::log_message(&app.db, home, who, target).await;
     }
     d.session_rules = rules;
-    let out = crate::route::deliver(app, home, target, d).await;
+    let mut out = crate::route::deliver(app, home, target, d.clone()).await;
+    // A node that keeps an older version than the one before the newest asks for the versions between: sent once more
+    // with them (sc-10962).
+    if let Err(e) = &out
+        && let Some(again) = with_between(app, e, d.session_rules.as_ref()).await
+    {
+        d.session_rules = Some(again);
+        out = crate::route::deliver(app, home, target, d).await;
+    }
     match &out {
         Ok(_) if checked => {
             let _ = crate::acl::log_message(&app.db, home, who, target).await;
@@ -474,6 +384,26 @@ pub async fn deliver(
         _ => {}
     }
     out
+}
+
+/// `carried` again with the versions between that a node's refusal `e` asks for ([`fleetlayer_protocol::session_rules::GAP`]),
+/// or None when it asks for none, or for a tenant the message doesn't carry.
+pub(crate) async fn with_between(app: &App, e: &RpcError, carried: Option<&Carried>) -> Option<Carried> {
+    use fleetlayer_protocol::session_rules::{GAP, MAX_BETWEEN};
+    let gap = e.data.as_ref()?.get(GAP)?;
+    let (tenant, kept) = (gap.get("tenant")?.as_str()?, gap.get("version")?.as_u64()?);
+    let mut carried = carried?.clone();
+    let t = carried.tenants.iter_mut().find(|t| t.rules["tenant"].as_str() == Some(tenant))?;
+    let newest = t.rules["version"].as_u64()?;
+    let between = match crate::signed_policy::between(&app.db, tenant, kept, newest, MAX_BETWEEN).await {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::error!(%tenant, "the versions a node asked for can't be read: {e}");
+            return None;
+        }
+    };
+    t.between = between.iter().filter_map(|v| serde_json::to_value(v).ok()).collect();
+    Some(carried)
 }
 
 #[cfg(test)]
