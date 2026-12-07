@@ -110,10 +110,10 @@ after the tests had run, and so broke a base64 literal in a test on main (5 Dec 
 (`STANDARD.encode(b"…")`) rather than pasting base64, and add a real false positive to `_typos.toml`.
 
 `scripts/lint` runs every lint CI's Lint workflow runs, with the same tools at the versions in `mise.toml`; the
-pre-push hook runs it on every branch you push (all but the history-wide secret scan), and main's merge queue requires it. The tools and why each:
+pre-push hook runs it on every branch you push (the secret scan over the commits not on main yet), and main's merge queue requires it. The tools and why each:
 
 - **actionlint** and **zizmor** (workflow mistakes and workflow security; every action is pinned to a commit SHA, and
-  `pinact run` pins a new one). **typos** (spelling). **Betterleaks** (secrets, the whole history in CI; GitHub's
+  `pinact run` pins a new one). **typos** (spelling). **Betterleaks** (secrets: a pull request's and a merge group's own commits, main's whole history on push and daily, never other branches, `LINT_SECRETS_RANGE` in `scripts/lint`; GitHub's
   push protection is on too). **ShellCheck** at warning level. **hadolint** (Dockerfiles; base images pinned by
   digest). **oxlint** (the JavaScript and TypeScript: pages served to browsers, the site, scripts). **cargo-deny** (licences per the rules above, banned crates, crate sources, and RustSec advisories as a check of their own, `advisories`, in a CI job of its own; it replaced cargo-audit).
   **cargo-shear** (dependencies no code uses, both workspaces; one kept only for a feature is listed in its crate's
