@@ -271,7 +271,12 @@ mod tests {
         use super::*;
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let addr = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+        // The port stays this test's while the control plane is "down": bound but not listening refuses connections,
+        // as a stopped one does, and no other test can take the port in the meantime (freeing it and binding again
+        // later lost it now and then on a busy build host).
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = socket.local_addr().unwrap();
         let posts = Arc::new(AtomicUsize::new(0));
         let p = posts.clone();
         tokio::spawn(async move {
@@ -286,8 +291,7 @@ mod tests {
                     }
                 }),
             );
-            let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
-            axum::serve(listener, router).await.unwrap();
+            axum::serve(socket.listen(64).unwrap(), router).await.unwrap();
         });
         let c = Control::new(&format!("http://{addr}"), "t").unwrap();
         let started = std::time::Instant::now();
