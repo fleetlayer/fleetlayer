@@ -78,11 +78,19 @@ pub struct Plugin {
     node: OnceCell<String>,
     /// Why the last send of an answer failed, while one is still to send.
     stuck: Mutex<Option<String>>,
+    /// Sessions the node said it doesn't have, while their questions wait to see whether it was only starting up.
+    missing: Mutex<store::Missing>,
 }
 
 impl Plugin {
     fn new() -> Plugin {
-        Plugin { store: Mutex::new(None), peer: OnceCell::new(), node: OnceCell::new(), stuck: Mutex::new(None) }
+        Plugin {
+            store: Mutex::new(None),
+            peer: OnceCell::new(),
+            node: OnceCell::new(),
+            stuck: Mutex::new(None),
+            missing: Mutex::new(store::Missing::default()),
+        }
     }
 
     fn peer(&self) -> Result<&Peer, String> {
@@ -123,10 +131,13 @@ impl Plugin {
         let Ok(peer) = self.peer() else { return };
         let p = SessionForms { session_id: session_id.into(), forms };
         match peer.request_within::<_, Value>(ext::method::SESSION_FORMS, &p, NODE_TIMEOUT).await {
-            Ok(_) => {}
-            // The node refuses forms for a session it doesn't have: it ended, so its questions end too.
+            Ok(_) => self.missing.lock().await.found(session_id),
+            // The node refuses forms for a session it doesn't have. Right after it starts it has listed none yet, so
+            // its questions end only once it has gone on not having it (`MISSING_GRACE_SECS`), asked every minute.
             Err(e) if e.code == code::REFUSED && e.message.starts_with("no session") => {
-                if let Some(s) = self.store.lock().await.as_mut() {
+                if self.missing.lock().await.gone(session_id, Timestamp::now())
+                    && let Some(s) = self.store.lock().await.as_mut()
+                {
                     s.retire(session_id, Timestamp::now());
                 }
             }
@@ -254,6 +265,10 @@ impl Plugin {
             self.show(&s).await;
         }
         loop {
+            let missing = self.missing.lock().await.sessions();
+            for s in missing {
+                self.show(&s).await;
+            }
             let unsent = self.store.lock().await.as_ref().map(Store::unsent).unwrap_or_default();
             for id in unsent {
                 self.deliver(&id).await;

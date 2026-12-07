@@ -371,3 +371,34 @@ pub fn answer_message(q: &Question) -> String {
     }
     text
 }
+
+/// How long the node may not know a session before its open questions are withdrawn. Right after the node starts (a
+/// deploy, a restart) it hasn't listed its sessions yet and says it has none of them: withdrawing then took the
+/// person's questions away on every deploy (7 Dec 2026, q_14). A session that's really gone stays unknown past this.
+pub const MISSING_GRACE_SECS: i64 = 30 * 60;
+
+/// The sessions the node said it doesn't have, each since when (the plugin asks again every minute).
+#[derive(Default)]
+pub struct Missing(std::collections::HashMap<String, Timestamp>);
+
+impl Missing {
+    /// The node doesn't have `session` now: whether it has been gone long enough to withdraw its questions.
+    pub fn gone(&mut self, session: &str, now: Timestamp) -> bool {
+        let since = *self.0.entry(session.to_string()).or_insert(now);
+        let gone = now.duration_since(since).as_secs() >= MISSING_GRACE_SECS;
+        if gone {
+            self.0.remove(session);
+        }
+        gone
+    }
+
+    /// The node has `session` again.
+    pub fn found(&mut self, session: &str) {
+        self.0.remove(session);
+    }
+
+    /// The sessions to ask about again.
+    pub fn sessions(&self) -> Vec<String> {
+        self.0.keys().cloned().collect()
+    }
+}

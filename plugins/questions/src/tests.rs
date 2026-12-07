@@ -178,3 +178,20 @@ fn an_ended_sessions_questions_end_and_a_new_file_never_reuses_a_delivery_id() {
     std::thread::sleep(std::time::Duration::from_millis(5));
     assert_ne!(Store::open(dir.path().into()).unwrap().delivery_id("q_1"), first, "a lost file starts afresh");
 }
+
+/// A node that has just started doesn't know its sessions yet: questions survive that (7 Dec 2026, a deploy withdrew
+/// q_14), and end only once the session has stayed unknown for the grace.
+#[test]
+fn a_session_the_node_doesnt_know_yet_keeps_its_questions_for_a_while() {
+    let t0 = Timestamp::now();
+    let mut m = store::Missing::default();
+    assert!(!m.gone("s1", t0), "unknown once: maybe the node is only starting");
+    assert!(!m.gone("s1", t0 + jiff::SignedDuration::from_mins(29)));
+    assert_eq!(m.sessions(), vec!["s1".to_string()], "asked about again every minute");
+    // Found again: the clock starts over.
+    m.found("s1");
+    assert!(m.sessions().is_empty());
+    assert!(!m.gone("s1", t0 + jiff::SignedDuration::from_mins(40)));
+    assert!(m.gone("s1", t0 + jiff::SignedDuration::from_mins(40 + 30)), "unknown for the whole grace: it ended");
+    assert!(m.sessions().is_empty());
+}
