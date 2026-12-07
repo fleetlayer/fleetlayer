@@ -24,6 +24,8 @@ hex = "0.4"
 axum = "0.8.9"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
 form_urlencoded = "1.2.3"
+# The live stream's events (`live.rs`), built with `stream::unfold`.
+futures-util = { version = "0.3", default-features = false }
 base64 = "0.23.1"
 # The code a browser shows for the Fleetlayer app to pair it (browser keys), drawn as an SVG.
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }

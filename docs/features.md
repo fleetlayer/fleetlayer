@@ -40,7 +40,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 
 ## Your phone and the dashboard
 
-- [The dashboard: machines, sessions, events and approvals, live](dashboard.md)
+- [The dashboard: machines, sessions, events and approvals, live; a question or a request for your approval appears the moment it's asked](dashboard.md#live-updates)
 - [A public demo of the dashboard to click around, with a made-up fleet: demo.fleetlayer.ai](https://demo.fleetlayer.ai/)
 - [A page for each session on the dashboard: its conversation as a live chat, read as you, with the pictures its agent shows, a message box that writes as you with pictures and files if you like, its prompts answered in place, and its handoffs](dashboard.md#the-pages)
 - [New sessions started from the dashboard, on the machine with the most room or the one you choose, as you](dashboard.md#who-sees-what)

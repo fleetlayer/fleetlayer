@@ -515,7 +515,7 @@ pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Res
 
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct FleetQuery {
-    /// From a device: the `etag` of the fleet it holds. With `wait`, the answer comes when its fleet differs.
+    /// The `etag` of the fleet the caller holds. With `wait`, the answer comes when its fleet differs.
     #[serde(default)]
     pub unless: Option<String>,
     /// Seconds to wait for a change, at most [`MAX_EVENTS_WAIT_S`].
@@ -525,6 +525,9 @@ pub struct FleetQuery {
     /// (sc-10403). Without it, none do.
     #[serde(default)]
     pub reader: Option<String>,
+    /// Not from a device: only what waits on a person (`fleet_view::forms_only`).
+    #[serde(default)]
+    pub forms: Option<bool>,
 }
 
 pub async fn get_fleet(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<FleetQuery>) -> ApiResult {
@@ -532,7 +535,7 @@ pub async fn get_fleet(State(app): State<Arc<App>>, headers: HeaderMap, Query(q)
     if let Some(device) = crate::devices::of(&app, &headers).await? {
         return Ok(Json(crate::devices::fleet_when_changed(&app, &device, &headers, &q).await?));
     }
-    Ok(Json(crate::devices::fleet_of(&app, &headers).await?))
+    Ok(Json(crate::fleet_view::for_reader(&app, &headers, &q).await?))
 }
 
 #[derive(serde::Deserialize)]

@@ -776,6 +776,11 @@ enrolled with its token) are removed with it, however it goes. With it:
   answers them. `?reader=<kid>` names the device's sealing key (its key ID, as an envelope's `to` lists it): a
   session's sealed directory entry (`directory`, [sealed session names](envelopes.md#sealed-session-names)) comes only
   when it's sealed to that key, and without `reader` none does (sc-10403).
+- `GET /v1/fleet?forms=true` (any reader that isn't a device: the dashboard as a person, a read token) → only the live
+  sessions with something waiting on a person, a question (`meta.forms`) or a harness prompt (`meta.prompt`), each
+  with only `sessionId`, `node` and `meta` `{tab, title, cwd, forms, prompt}`, and no nodes, with its `etag`. With
+  `unless=<etag>&wait=<seconds>` (at most 60), as a device's, the answer comes when that view differs, so it moves only
+  when a question or a prompt does (sc-10659). Without `forms`, `unless` and `wait` work the same on the whole fleet.
 - `GET /v1/readings` → readings from nodes they may read.
 - `POST /v1/sessions/say` and `POST /v1/sessions/resume`, as below, with no `Fleetlayer-Person` (a header naming
   someone else is ignored); what's said arrives exactly as written. A say can

@@ -1,9 +1,10 @@
 # The dashboard
 
 The dashboard is Fleetlayer's web page for people: one place to see every machine and what it runs, every agent
-session and whether it needs you, what arrived and who it reached, and what's waiting for your approval. It's live:
-each page refreshes itself every five seconds. Choosing sign-in providers and editing rules from the page aren't built
-yet.
+session and whether it needs you, what arrived and who it reached, and what's waiting for your approval. It's live: a
+question an agent asks you, or a request for your approval, shows on every page you have open the moment it's asked,
+and goes when it's answered ([Live updates](#live-updates)); everything else refreshes every five seconds. Choosing
+sign-in providers and editing rules from the page aren't built yet.
 
 It shows only what the control plane's API gives it, with a token of its own, and does only what the API does. So
 everything on it can also be done with the `fleetlayer` command, the API, or an agent: the dashboard is for having a
@@ -156,6 +157,31 @@ you last used it more than ten minutes ago, and the control plane enforces that 
 each time someone uses their passkey (over its own token), so neither a session left open in a browser nor the
 dashboard's token can skip it. An invite's link is shown once, on the page, never in an address. One person makes at
 most 20 invites an hour.
+
+## Live updates
+
+Each open page holds a stream from the dashboard (`GET /_/live`, server-sent events). It says at once when a question
+waiting on you is asked, answered or withdrawn (an agent's `fleetlayer ask`, or a session stopped on a permission
+prompt) and when a request for an approval is filed or decided; the page then fetches its view straight away. A card
+you're typing an answer in stays as it is, cursor and all, while new cards arrive around it. The sidebar's counts of
+questions and approvals come from the same stream.
+
+- The stream carries only the counts, never what was asked: the page reads that through its usual fetch, as you.
+- Behind it, one watcher per signed-in person, shared by all their open pages, waits on the control plane as them:
+  `GET /v1/fleet?forms=true&unless=<etag>&wait=25` answers when their questions change, and
+  `GET /v1/events?channel=access&wait=25` when a request is filed or decided (then `GET /v1/approvals` once). Nothing
+  polls; the watcher stops when their last page closes.
+- After a restart of the dashboard or the control plane, the browser reconnects within a few seconds and the page
+  fetches its view once, for whatever it missed. The sidebar's **Live** turns to **Reconnecting** while the stream is
+  down, and the page falls back to fetching every five seconds.
+- A heartbeat comment every 15 seconds keeps proxies from closing a quiet stream, and the answer carries
+  `X-Accel-Buffering: no` and `Cache-Control: no-cache`. A proxy in front must not buffer or compress
+  `text/event-stream` (Caddy and Traefik don't by default; nginx needs `proxy_buffering off` unless it honours that
+  header). Serve the dashboard over HTTP/2: browsers allow only six HTTP/1.1 connections per site, and each open tab
+  holds one.
+- Whatever else on the page shows the counts (the tab's icon) listens for the `fleetlayer:counts` event on `document`:
+  its `detail` is `{questions, approvals}` (numbers: questions waiting on you, and pending requests you may decide
+  here), sent whenever either changes.
 
 ## Notifications
 
@@ -440,6 +466,8 @@ while that still shows the session and the same question or prompt, and only oth
 | `GET /v1/handoffs` | The newest 200 handoffs (with `Fleetlayer-Person`, only those with an end that person may read); `?since=<cursor>` the feed after it, oldest first, with `nextCursor` (`?since=` from the start). `/v1/handoffs/<id>`: one; its note only with the admin token. Handoffs are kept 30 days (`handoff_days:`). |
 | `GET /v1/events` | The newest hundred events and their deliveries. `?after=<id>` is the cursor feed services read events with ([Events](events.md)). |
 | `GET /v1/approvals` | Requests waiting for a person. |
+| `GET /v1/fleet?forms=true&unless=&wait=` | For [live updates](#live-updates), as each person with a page open: only the sessions with something waiting on them, answered when that changes (at most 25 seconds). |
+| `GET /v1/events?channel=access&wait=` | For live updates: wakes the watcher when a request is filed or decided. |
 | `GET /v1/windows` | Windowed roles and recent windows. |
 | `GET /v1/readings` | Every reading's newest value; `?kind=a,b` for some kinds only. With a delegate token and `Fleetlayer-Person`, only readings from nodes that person may `read`, and nothing for someone who isn't a member. |
 | `GET /v1/usage/trend` | Each account's burn rate and forecast and the pool's, with their series ([Usage](usage.md)), for the Usage page, under the same rules as `/v1/readings`. |
@@ -489,6 +517,8 @@ placement:
 - The heartbeat pushes the same result every minute, so a monitor alerts when the dashboard stops (no push) and when it
   runs but shows nothing (a failed push).
 - The node shows the same problem in `fleetlayer status` and its own health, through the plugin's status report.
+- The live stream's watchers wait on the same control plane, so a control plane they can't read is the `/healthz`
+  failure above; in the browser, the sidebar says **Reconnecting**.
 
 ## Moving it
 

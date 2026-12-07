@@ -1,16 +1,63 @@
-// Swaps in fresh HTML but keeps the question cards ([data-keep]) the person is filling in or sending, when the fresh
-// HTML still has them (sc-10503): the live view mustn't wipe a half-written answer.
+// Swaps in fresh HTML but keeps the question cards ([data-keep]) the person is filling in or sending, or has the
+// focus in, when the fresh HTML still has them (sc-10503): the live view mustn't wipe a half-written answer, and a new
+// card arriving mustn't take the cursor out of the one being typed in.
 function swapKeeping(target, html) {
   const kept = new Map();
+  const active = document.activeElement;
   target.querySelectorAll("[data-keep]").forEach((el) => {
-    if (el.dataset.dirty || el.querySelector(".is-sending")) kept.set(el.dataset.keep, el);
+    if (el.dataset.dirty || el.querySelector(".is-sending") || el.contains(active)) kept.set(el.dataset.keep, el);
   });
+  const caret = active && "selectionStart" in active ? [active.selectionStart, active.selectionEnd] : null;
   target.innerHTML = html;
   kept.forEach((el, key) => {
     const fresh = [...target.querySelectorAll("[data-keep]")].find((n) => n.dataset.keep === key);
     if (fresh) fresh.replaceWith(el);
   });
+  // Taking the card out and putting it back loses the focus: give it back, caret and all.
+  if (active && active !== document.activeElement && target.contains(active)) {
+    active.focus({ preventScroll: true });
+    if (caret) try { active.setSelectionRange(caret[0], caret[1]); } catch { /* not a text field */ }
+  }
 }
+
+// The counts in the sidebar: questions waiting on the viewer, and requests they may decide. Every change (the live
+// stream, a refreshed view, an answer sent from this page) comes through here, and is announced as the
+// `fleetlayer:counts` event on document, {questions, approvals} (numbers), for whatever else shows them (the tab's icon).
+const setCounts = (() => {
+  const now = { questions: null, approvals: null };
+  const show = (attr, href, n) => {
+    let els = [...document.querySelectorAll(`[${attr}]`)];
+    if (!els.length && n > 0) {
+      const link = document.querySelector(`.side-nav a[href="${href}"]`);
+      if (!link) return;
+      const c = document.createElement("span");
+      c.className = "nav-count";
+      c.setAttribute(attr, "");
+      link.append(c);
+      els = [c];
+    }
+    els.forEach((c) => {
+      c.textContent = n > 0 ? String(n) : "";
+      c.hidden = !(n > 0);
+      c.setAttribute("aria-label", `${n} waiting`);
+    });
+  };
+  return (counts) => {
+    let changed = false;
+    for (const k of ["questions", "approvals"]) {
+      const n = counts[k];
+      if (n === null || n === undefined || Number.isNaN(Number(n))) continue;
+      if (now[k] !== Number(n)) {
+        now[k] = Number(n);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    show("data-questions", "/questions", now.questions ?? 0);
+    show("data-approvals", "/approvals", now.approvals ?? 0);
+    document.dispatchEvent(new CustomEvent("fleetlayer:counts", { detail: { questions: now.questions ?? 0, approvals: now.approvals ?? 0 } }));
+  };
+})();
 
 // On a phone the sidebar is a menu: the button opens it over the page; a tap outside it, a link in it or Escape
 // closes it.
@@ -33,17 +80,26 @@ function swapKeeping(target, html) {
   });
 })();
 
-// The live view: fetch the page's <main> again every few seconds and swap it in when it changed. Paused while the tab
-// is hidden or while someone is pressing a button in it; a lost sign-in reloads the page (to sign in again).
+// The live view: fetch the page's <main> again and swap it in when it changed. The live stream (/_/live, server-sent
+// events) says at once when a question or a request is asked or answered; then the view is fetched straight away.
+// Everything else a page shows still comes every few seconds, and the Questions and Approvals pages, which the stream
+// covers, look only slowly while it's up. When the stream drops (a restart) the browser reconnects within seconds and
+// the view is fetched once, for whatever was missed. Paused while the tab is hidden; a lost sign-in reloads the page
+// (to sign in again).
 (() => {
   const main = document.getElementById("main");
   const live = document.querySelector(".live");
   const label = live && live.querySelector(".live-label");
   if (!main || !main.dataset.refresh) return;
   const EVERY = 5000;
+  // A page the stream covers, while the stream is up: only this often, in case an event was lost.
+  const SLOWLY = 60000;
+  const covered = "streamCovers" in main.dataset;
   let last = main.innerHTML;
   let busy = false;
+  let again = false;
   let timer = null;
+  let streaming = false;
 
   // A message after an action is shown once: drop ?msg= from the address so a reload doesn't show it again.
   if (location.search.includes("msg=")) {
@@ -58,9 +114,12 @@ function swapKeeping(target, html) {
     if (label) label.textContent = text;
   };
 
-  async function tick() {
-    if (document.hidden || busy) return;
-    if (main.contains(document.activeElement) && document.activeElement.matches("button, input, textarea, a.btn")) return;
+  // `now`: asked for by the stream, so it goes even while the person is typing (their card is kept, focus and all).
+  async function tick(now) {
+    if (document.hidden) return;
+    if (busy) { if (now) again = true; return; }
+    const a = document.activeElement;
+    if (!now && main.contains(a) && a.matches("button, input, textarea, a.btn") && !a.closest("[data-keep]")) return;
     busy = true;
     try {
       const res = await fetch(main.dataset.refresh, { credentials: "same-origin", headers: { Accept: "text/html" } });
@@ -69,14 +128,7 @@ function swapKeeping(target, html) {
         return;
       }
       if (!res.ok) throw new Error(String(res.status));
-      const waiting = res.headers.get("x-fleetlayer-questions");
-      if (waiting !== null) {
-        document.querySelectorAll("[data-questions]").forEach((c) => {
-          c.textContent = waiting === "0" ? "" : waiting;
-          c.hidden = waiting === "0";
-          c.setAttribute("aria-label", `${waiting} waiting`);
-        });
-      }
+      setCounts({ questions: res.headers.get("x-fleetlayer-questions") });
       const html = await res.text();
       // The callout from an action belongs to the first view only.
       if (html !== last) {
@@ -85,21 +137,75 @@ function swapKeeping(target, html) {
         last = html;
         window.scrollTo(0, y);
         state("updated", "Live");
-        setTimeout(() => state("on", "Live"), 900);
-      } else {
+        setTimeout(() => state(streaming || !window.EventSource ? "on" : "off", streaming || !window.EventSource ? "Live" : "Reconnecting"), 900);
+      } else if (streaming || !window.EventSource) {
         state("on", "Live");
       }
     } catch {
       state("off", "Reconnecting");
     } finally {
       busy = false;
+      if (again) { again = false; tick(true); }
     }
   }
 
-  const start = () => { if (!timer) timer = setInterval(tick, EVERY); };
-  const stop = () => { clearInterval(timer); timer = null; };
-  document.addEventListener("visibilitychange", () => (document.hidden ? stop() : (tick(), start())));
-  start();
+  const every = () => (streaming && covered ? SLOWLY : EVERY);
+  const schedule = () => {
+    clearTimeout(timer);
+    timer = document.hidden ? null : setTimeout(() => { tick(false); schedule(); }, every());
+  };
+
+  // The stream. A message whose version moved means what waits on the viewer changed: look now. The first message
+  // after a reconnect looks too, for anything missed while it was down.
+  let source = null;
+  let seen = null;
+  let catchUp = false;
+  const open = () => {
+    if (!window.EventSource || source) return;
+    source = new EventSource("/_/live");
+    source.addEventListener("live", (e) => {
+      let d;
+      try { d = JSON.parse(e.data); } catch { return; }
+      if (!d.up) {
+        streaming = false;
+        state("off", "Reconnecting");
+        return;
+      }
+      const was = streaming;
+      streaming = true;
+      // The page was drawn before the stream's first read: look again if that read found something else.
+      const drawn = Number(document.querySelector("[data-questions]")?.textContent || 0);
+      setCounts({ questions: d.questions, approvals: d.approvals });
+      if (!d.version) return;
+      if (catchUp || (seen !== null && d.version !== seen) || (seen === null && drawn !== d.questions)) tick(true);
+      else state("on", "Live");
+      catchUp = false;
+      seen = d.version;
+      if (!was) schedule();
+    });
+    source.addEventListener("error", () => {
+      if (streaming) catchUp = true;
+      streaming = false;
+      state("off", "Reconnecting");
+      // A refusal closes it for good (signed out): the poll finds out and reloads. Otherwise the browser reconnects.
+      if (source.readyState === EventSource.CLOSED) {
+        source = null;
+        catchUp = true;
+        setTimeout(open, 5000);
+      }
+      schedule();
+    });
+  };
+  const close = () => { if (source) { source.close(); source = null; streaming = false; catchUp = true; } };
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { clearTimeout(timer); timer = null; close(); return; }
+    open();
+    tick(false);
+    schedule();
+  });
+  open();
+  schedule();
 })();
 
 // The Architecture page's exports. Auto follows the reader's setting, so the export takes the theme they see; Export
@@ -752,11 +858,13 @@ document.addEventListener("submit", (e) => {
         if (keep) delete keep.dataset.dirty;
         const gone = f.closest(".q-item") || card;
         gone.remove();
-        document.querySelectorAll('#q-waiting .count, a[href="/questions"] .count').forEach((c) => {
+        document.querySelectorAll("#q-waiting .count").forEach((c) => {
           const n = Number(c.textContent) - 1;
           if (n > 0) c.textContent = String(n);
           else c.remove();
         });
+        const left = document.querySelector("[data-questions]");
+        if (left) setCounts({ questions: Math.max(0, Number(left.textContent || 0) - 1) });
       } else {
         controls.forEach((el) => { el.disabled = false; });
         if (pressed && pressed.textContent.trim() === "Send") pressed.textContent = "Send again";

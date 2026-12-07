@@ -206,3 +206,60 @@ async fn only_its_own_person_approves_a_browser_takeover() {
     assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("only the person taking it over"), "{}", e.1);
     let _ = post_approval(State(app.clone()), bearer(&deck), path("ap_lees"), body(false)).await.unwrap();
 }
+
+/// A session row with `meta` as given, on the laptop.
+async fn session_with(app: &App, id: &str, meta: Value) {
+    let data = json!({"sessionId": id, "meta": meta});
+    sqlx::query(
+        "INSERT INTO sessions (tenant, node, session_id, data, updated_at) VALUES ('default', 'laptop', ?, ?, 0)
+         ON CONFLICT (tenant, node, session_id) DO UPDATE SET data = excluded.data",
+    )
+    .bind(id)
+    .bind(data.to_string())
+    .execute(&app.db)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn the_dashboard_waits_on_the_questions_view_as_its_person() {
+    let app = app().await;
+    let (sam, _lee) = people(&app).await;
+    crate::authz::store(&app.db, DEFAULT_TENANT, "version: 2\ndefault: allow\n").await.unwrap();
+    sqlx::query("INSERT INTO nodes (tenant, name, token_hash, created_at, owner) VALUES ('default', 'laptop', 'h', 0, ?)")
+        .bind(&sam)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let token = db::add_token(&app.db, DEFAULT_TENANT, "dashboard-view", "view").await.unwrap();
+    let mut h = bearer(&token);
+    h.insert(PERSON_HEADER, sam.parse().unwrap());
+    session_with(&app, "s1", json!({"tab": "api", "status": "working"})).await;
+    let fleet = |unless: Option<String>, wait: u64| {
+        let (app, h) = (app.clone(), h.clone());
+        async move {
+            let q = FleetQuery { unless, wait: Some(wait), forms: Some(true), ..Default::default() };
+            get_fleet(State(app), h, Query(q)).await.unwrap().0
+        }
+    };
+    let first = fleet(None, 0).await;
+    assert_eq!(first["sessions"], json!([]), "nothing waits on anyone");
+    let etag = first["etag"].as_str().unwrap().to_string();
+    // A session's work changing isn't a question: the wait runs out with the same view.
+    let waiting = tokio::spawn(fleet(Some(etag.clone()), 1));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    session_with(&app, "s1", json!({"tab": "api", "status": "idle"})).await;
+    app.links.fleet_touched();
+    assert_eq!(waiting.await.unwrap()["etag"], etag.as_str());
+    // A question asked while it waits: the answer comes then, with the question.
+    let started = std::time::Instant::now();
+    let waiting = tokio::spawn(fleet(Some(etag.clone()), 30));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    session_with(&app, "s1", json!({"tab": "api", "status": "idle", "forms": [{"id": "q_1"}]})).await;
+    app.links.fleet_touched();
+    let next = waiting.await.unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "answered when it changed");
+    assert_ne!(next["etag"], etag.as_str());
+    assert_eq!(next["sessions"][0]["meta"]["forms"][0]["id"], "q_1");
+    assert!(next["sessions"][0]["meta"].get("status").is_none(), "nothing that changes with its work");
+}

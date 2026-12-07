@@ -1587,7 +1587,7 @@ mod tests {
         let fleet = |unless: Option<String>, wait: u64| {
             let (app, token) = (app.clone(), token.clone());
             async move {
-                let q = crate::api::FleetQuery { unless, wait: Some(wait), reader: None };
+                let q = crate::api::FleetQuery { unless, wait: Some(wait), reader: None, forms: None };
                 crate::api::get_fleet(State(app), bearer(&token), Query(q)).await.unwrap().0
             }
         };

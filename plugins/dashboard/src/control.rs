@@ -177,6 +177,24 @@ impl Control {
         self.send(Self::as_person(self.http.get(format!("{}{path}", self.base)), person), path).await
     }
 
+    /// A long-poll `GET <path>` as `person`, waiting up to `limit` for its answer: tried once (the caller's loop
+    /// tries again), and kept out of the ride-out's count of outages.
+    pub async fn wait_for(&self, path: &str, person: Option<&str>, limit: Duration) -> Result<Value, Failed> {
+        let req = Self::as_person(self.http.get(format!("{}{path}", self.base)), person).timeout(limit);
+        let r = req
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|e| Failed::Down(format!("the control plane can't be reached ({})", e.without_url())))?;
+        let status = r.status();
+        let body = r.text().await.unwrap_or_default();
+        match status.as_u16() {
+            200..=299 => serde_json::from_str(&body).map_err(|e| Failed::Down(format!("{path}: {e}"))),
+            400..=499 => Err(Failed::Refused(words(&body))),
+            _ => Err(Failed::Down(format!("{path} answered {status}"))),
+        }
+    }
+
     /// `DELETE <path>`, as `person`.
     pub async fn delete_for(&self, path: &str, person: Option<&str>) -> Result<Value, Failed> {
         self.send(Self::as_person(self.http.delete(format!("{}{path}", self.base)), person), path).await

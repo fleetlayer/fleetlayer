@@ -2175,6 +2175,7 @@ dependencies = [
  "fleetlayer-protocol",
  "fleetlayer-web",
  "form_urlencoded",
+ "futures-util",
  "hex",
  "jiff 1.0.3",
  "qrcode",

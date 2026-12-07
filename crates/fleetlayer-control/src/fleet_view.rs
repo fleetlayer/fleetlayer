@@ -22,15 +22,47 @@ pub async fn for_node(app: &App, tenant: &str, node: &str, p: Value) -> Result<V
     let summaries = !forms && p.get("summaries").and_then(Value::as_bool).unwrap_or(true);
     let unless = p.get("unless").and_then(Value::as_str).map(str::to_string);
     let wait = Duration::from_secs(p.get("wait").and_then(Value::as_u64).unwrap_or(0).min(MAX_WAIT_S));
+    when_changed(app, unless.as_deref(), wait, || view(app, tenant, node, summaries, forms)).await
+}
+
+/// `GET /v1/fleet` for a reader that isn't a device (the dashboard, as a person; a read token): the fleet they may
+/// read, with `unless` and `wait` as a device's, and with `forms=true` only what waits on a person ([`forms_only`]),
+/// so the dashboard's live Questions wake only when a question does (sc-10659). The reader is checked at every read.
+pub async fn for_reader(
+    app: &App,
+    headers: &axum::http::HeaderMap,
+    q: &crate::api::FleetQuery,
+) -> Result<Value, (axum::http::StatusCode, String)> {
+    let forms = q.forms == Some(true);
+    if q.unless.is_none() && q.wait.is_none() && !forms {
+        return crate::devices::fleet_of(app, headers).await;
+    }
+    let wait = Duration::from_secs(q.wait.unwrap_or(0).min(crate::api::MAX_EVENTS_WAIT_S));
+    let make = || async {
+        let fleet = crate::devices::fleet_of(app, headers).await?;
+        Ok(if forms { forms_only(fleet) } else { fleet })
+    };
+    when_changed(app, q.unless.as_deref(), wait, make).await
+}
+
+/// The view `make` reads, with its `etag`; with `unless` naming the etag of the view the caller holds, it waits up to
+/// `wait` for a view that differs (on the plane's `fleet_changed` signal, each burst gathered for [`SETTLE`]), and
+/// answers with the same view once the wait is over. `GET /v1/fleet?unless=&wait=` uses it for readers that aren't a
+/// device, `link/fleet` for nodes.
+pub async fn when_changed<E, F, Fut>(app: &App, unless: Option<&str>, wait: Duration, make: F) -> Result<Value, E>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = Result<Value, E>>,
+{
     // Subscribed before the first read, so a change in between still wakes the wait.
     let mut changed = app.links.fleet_changed.subscribe();
     let deadline = tokio::time::Instant::now() + wait;
     loop {
         changed.borrow_and_update();
-        let mut fleet = view(app, tenant, node, summaries, forms).await?;
+        let mut fleet = make().await?;
         let etag = etag(&fleet);
         let now = tokio::time::Instant::now();
-        if unless.as_deref() != Some(etag.as_str()) || now >= deadline {
+        if unless != Some(etag.as_str()) || now >= deadline {
             fleet["etag"] = json!(etag);
             return Ok(fleet);
         }
@@ -40,6 +72,30 @@ pub async fn for_node(app: &App, tenant: &str, node: &str, p: Value) -> Result<V
         }
         tokio::time::sleep(SETTLE.min(deadline.saturating_duration_since(tokio::time::Instant::now()))).await;
     }
+}
+
+/// `GET /v1/fleet?forms=true`: only the live sessions with something waiting on a person, a question (`meta.forms`)
+/// or a harness prompt (`meta.prompt`), each as [`questions_only`] with its prompt, and no nodes. Its etag moves only
+/// when one of those does.
+pub fn forms_only(mut fleet: Value) -> Value {
+    let waiting = |s: &Value| {
+        let live = s["ended"].is_null() && s["meta"]["running"] != json!(false);
+        let forms = s["meta"]["forms"].as_array().is_some_and(|f| !f.is_empty());
+        live && (forms || s["meta"]["prompt"].is_object())
+    };
+    if let Some(list) = fleet["sessions"].as_array_mut() {
+        let all = std::mem::take(list);
+        list.extend(all.into_iter().filter(waiting).map(|s| {
+            let prompt = s["meta"]["prompt"].clone();
+            let mut q = questions_only(s);
+            if prompt.is_object() {
+                q["meta"]["prompt"] = prompt;
+            }
+            q
+        }));
+    }
+    fleet.as_object_mut().map(|o| o.remove("nodes"));
+    fleet
 }
 
 /// A short digest of what the view shows, without what changes every few seconds (a node's `lastSeenAt`).
@@ -133,6 +189,24 @@ mod tests {
         let want = json!({"sessionId": "s1", "node": "laptop", "directory": {"sealed": 1},
             "meta": {"tab": "api", "forms": [{"id": "q_1"}], "cwd": "/w"}});
         assert_eq!(q, want);
+    }
+
+    #[test]
+    fn the_http_questions_view_keeps_live_sessions_with_a_question_or_a_prompt() {
+        let fleet = json!({"nodes": [{"name": "laptop"}], "sessions": [
+            {"sessionId": "a", "node": "laptop", "status": "working", "meta": {"tab": "api", "forms": [{"id": "q_1"}]}},
+            {"sessionId": "b", "node": "laptop", "meta": {"tab": "web", "prompt": {"id": "p1", "kind": "permission"}}},
+            {"sessionId": "c", "node": "laptop", "meta": {"tab": "idle", "forms": []}},
+            {"sessionId": "d", "node": "laptop", "ended": "2026-12-07T00:00:00Z", "meta": {"forms": [{"id": "q_2"}]}},
+            {"sessionId": "e", "node": "laptop", "meta": {"running": false, "prompt": {"id": "p2"}}},
+        ]});
+        let v = forms_only(fleet);
+        assert!(v.get("nodes").is_none());
+        let want = json!([
+            {"sessionId": "a", "node": "laptop", "meta": {"tab": "api", "forms": [{"id": "q_1"}]}},
+            {"sessionId": "b", "node": "laptop", "meta": {"tab": "web", "prompt": {"id": "p1", "kind": "permission"}}},
+        ]);
+        assert_eq!(v["sessions"], want);
     }
 
     #[test]

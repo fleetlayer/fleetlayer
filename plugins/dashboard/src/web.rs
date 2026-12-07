@@ -50,6 +50,8 @@ pub struct App {
     pub node: Option<fleetlayer_plugin::Peer>,
     /// What each viewer answered on the Questions page in the last day (sc-10503).
     pub answered: crate::questions::Recent,
+    /// Each viewer's watcher for the live stream (`crate::live`).
+    pub live: crate::live::Hub,
 }
 
 /// The dashboard's control plane token: its scope, and the tenant it shows (people signed in to another are turned
@@ -151,6 +153,7 @@ impl App {
             browser: None,
             node: None,
             answered: Default::default(),
+            live: Default::default(),
         }
     }
 
@@ -465,6 +468,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/services", get(page_services))
         .route("/sessions", get(page_sessions))
         .route("/questions", get(page_questions))
+        .route("/_/live", get(crate::live::stream))
         .route("/managers", get(page_managers))
         .route("/sessions/{node}/{session}", get(page_session))
         .route("/_/sessions/{node}/{session}/chat", get(session_chat))
@@ -775,13 +779,15 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
 <div class="side-foot"><span class="live" data-state="on" aria-live="polite"><span class="live-dot"></span><span class="live-label">Live</span></span>{who}</div>
 </aside>
 <div class="scrim" hidden></div>
-<main id="main" class="wrap" data-refresh="{}">{banner}{main}</main>
+<main id="main" class="wrap" data-refresh="{}"{covered}>{banner}{main}</main>
 </body>
 </html>"#,
         esc(refresh),
         menu = crate::icons::icon("menu-2"),
         head = fleetlayer_web::HEAD,
         banner = if app.public.is_some() { DEMO_BANNER } else { "" },
+        // What the live stream covers in full: these pages poll only slowly while it's up.
+        covered = if matches!(page, Page::Questions | Page::Approvals) { " data-stream-covers" } else { "" },
     )
 }
 
@@ -802,12 +808,12 @@ fn with_questions(page: String, n: usize) -> String {
 }
 
 /// Who "Answered recently" belongs to: the person, or for the login key this dashboard session.
-fn answered_by(v: &Viewer) -> &str {
+pub(crate) fn answered_by(v: &Viewer) -> &str {
     person_id(v).unwrap_or(&v.csrf)
 }
 
 /// The viewer's handle, which a form's `to` names.
-fn handle(v: &Viewer) -> Option<&str> {
+pub(crate) fn handle(v: &Viewer) -> Option<&str> {
     v.person.as_ref().and_then(|p| p.handle.as_deref())
 }
 
@@ -839,7 +845,7 @@ pub(crate) fn simple(status: StatusCode, title: &str, body: &str) -> Response {
 
 /// The viewer, if they may look; else the response that says why (or sends them to sign in).
 /// The person ID a viewer reads the fleet and events as (None: the login key's holder, with the token's own rights).
-fn person_id(v: &Viewer) -> Option<&str> {
+pub(crate) fn person_id(v: &Viewer) -> Option<&str> {
     v.person.as_ref().map(|p| p.sub.as_str())
 }
 
@@ -847,7 +853,7 @@ fn person_id(v: &Viewer) -> Option<&str> {
     clippy::result_large_err,
     reason = "an axum Response as the error, built once per request and returned at once, never stored"
 )]
-async fn viewer(app: &App, headers: &HeaderMap, here: &str) -> Result<Viewer, Response> {
+pub(crate) async fn viewer(app: &App, headers: &HeaderMap, here: &str) -> Result<Viewer, Response> {
     let Some(v) = app.auth.viewer(headers).await else {
         let next: String = form_urlencoded::byte_serialize(here.as_bytes()).collect();
         return Err(Redirect::to(&format!("/_/login?next={next}")).into_response());

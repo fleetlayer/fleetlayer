@@ -32,6 +32,7 @@ mod control;
 mod demo;
 mod icons;
 mod leases;
+mod live;
 mod managers;
 mod model;
 mod new_session;

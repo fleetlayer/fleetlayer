@@ -50,6 +50,16 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The dashboard shows questions and approvals the moment they're asked** (sc-10659; Nathan, 7 Dec 2026: "can you do
+  SSE to get those questions on there instantly? same for approvals"). Each open page holds a server-sent events
+  stream (`GET /_/live`); one watcher per person waits on the control plane as them, and the page fetches its view as
+  soon as a question or request is asked, answered or withdrawn. A card you're typing in keeps its text, cursor and
+  focus while new ones arrive (it used to stop refreshing altogether while a field had focus). After a restart the page
+  reconnects within seconds and catches up once; it falls back to fetching every five seconds while the stream is down.
+  The sidebar counts questions and approvals, and pages get a `fleetlayer:counts` event (`{questions, approvals}`).
+  `GET /v1/fleet` takes `forms=true`, `unless` and `wait` from any reader, not only a device
+  ([Dashboard: live updates](dashboard.md#live-updates)).
+
 - **`browser_focus` shows the tab your navigation opened, when you send both at once** (sc-10647). Claude Code sends
   a turn's tool calls together and Playwright MCP runs them concurrently, so a `browser_focus` sent with a
   `browser_navigate` could reach Chrome before the navigation chose its tab: an earlier `about:blank` tab came to the

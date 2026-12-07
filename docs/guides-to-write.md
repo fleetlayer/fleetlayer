@@ -3947,3 +3947,21 @@ docs. Rough edges still open are stories on the Fleetlayer board.
   clear decision, and a stateright model the rollback, omission, race and restart cases.
 - **Where it lives now:** `docs/envelopes.md` (Rules for single sessions), `docs/internals.md`, `docs/plane-root.md`.
   The guide: per-agent rules on a fleet with sealed names, from signing the rules to pinning the root on every node.
+
+## A live web page behind a reverse proxy: server-sent events that arrive at once
+
+- **What it is:** a page that should show something the moment it happens (a question an agent asked, a request for
+  approval) polled every few seconds, and skipped its refresh whenever a text field had focus, so a page someone was
+  typing on never updated. Switching to server-sent events brings its own footguns: a proxy that buffers or compresses
+  `text/event-stream` holds every event back; an idle stream gets cut by proxies after a minute or so; a restart of the
+  server drops the stream and whatever happened meanwhile; and over HTTP/1.1 a browser holds at most six connections
+  per site, so a seventh tab hangs.
+- **How it was solved:** one watcher per person on the server, shared by their tabs, long-polls the source of truth
+  (`/v1/fleet?forms=true&unless=&wait=`, `/v1/events?channel=access&wait=`); the stream sends only counts and a
+  version, and the page fetches its view when the version moves. A comment every 15 s keeps the stream open,
+  `X-Accel-Buffering: no` and `Cache-Control: no-cache` keep proxies from holding it, `retry: 2000` reconnects within
+  seconds, and the first message after a reconnect fetches the view once. The refresh keeps the card being typed in,
+  restoring its focus and caret after the swap. A slow poll stays as the fallback.
+- **Where it lives now:** `plugins/dashboard/src/live.rs`, `plugins/dashboard/web/dashboard.js` (the live view),
+  docs/dashboard.md#live-updates (sc-10659). The guide: live pages for a fleet without polling, and what to check in
+  the proxy in front.
