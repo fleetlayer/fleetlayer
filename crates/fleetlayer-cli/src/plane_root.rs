@@ -133,7 +133,7 @@ pub struct Pin {
     pub device: Option<String>,
 }
 
-fn config_dir() -> PathBuf {
+pub(crate) fn config_dir() -> PathBuf {
     crate::up::config_dir()
 }
 
@@ -427,7 +427,7 @@ pub(crate) fn ask(prompt: &str, hidden: bool) -> anyhow::Result<String> {
     Ok(line.trim_end_matches(['\n', '\r']).to_string())
 }
 
-type Secret = zeroize::Zeroizing<String>;
+pub(crate) type Secret = zeroize::Zeroizing<String>;
 
 /// The passphrase for a new device key: `FLEETLAYER_DEVICE_PASSPHRASE` for scripts and tests, else asked twice.
 fn new_passphrase(given: Option<&str>) -> anyhow::Result<Secret> {
@@ -487,13 +487,13 @@ async fn get(client: &reqwest::Client, url: &str) -> anyhow::Result<(u16, Value)
 
 /// How a POST went: taken, refused (a 4xx: the plane read it and said no), or unknown (no answer, a 5xx, a broken
 /// reply), when the version may have been stored all the same.
-enum Sent {
+pub(crate) enum Sent {
     Taken(Value),
     Refused(anyhow::Error),
     Unknown(anyhow::Error),
 }
 
-async fn post(client: &reqwest::Client, url: &str, bearer: Option<&str>, proof: Option<&str>, body: String) -> Sent {
+pub(crate) async fn post(client: &reqwest::Client, url: &str, bearer: Option<&str>, proof: Option<&str>, body: String) -> Sent {
     let mut req = client.post(url).header("content-type", "application/json").body(body);
     if let Some(b) = bearer {
         req = req.bearer_auth(b);
@@ -547,7 +547,7 @@ async fn send_version(
     Err(lost)
 }
 
-fn client() -> anyhow::Result<reqwest::Client> {
+pub(crate) fn client() -> anyhow::Result<reqwest::Client> {
     // No redirects: one could send the card and the chain to another host, or from https to plain http, while the pin
     // records the address given.
     Ok(reqwest::Client::builder()
@@ -556,7 +556,7 @@ fn client() -> anyhow::Result<reqwest::Client> {
         .build()?)
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
@@ -588,7 +588,7 @@ async fn fetch_chain(client: &reqwest::Client, base: &str) -> anyhow::Result<Opt
 /// The served chain, checked from version 1 and against the plane's card: the root must name the plane whose card this
 /// address serves, so a root naming another plane can't dodge that plane's pin, and the card must show the plane this
 /// device pinned at the address (or one the person re-pins: `check_address`).
-async fn fetch_for(
+pub(crate) async fn fetch_for(
     client: &reqwest::Client,
     base: &str,
     pins: &std::collections::BTreeMap<String, Pin>,
@@ -1156,6 +1156,8 @@ mod tests {
         init_recovery: Option<Vec<u8>>,
         /// Answer the next init with a 503 after setting the plane up, as if the answer were lost.
         lose_init_answer: bool,
+        /// One device chain's links (`plane_chain`), taken with the chain's own checks.
+        chain: Vec<fleetlayer_plane::chain::Link>,
     }
 
     async fn serve(fake: std::sync::Arc<std::sync::Mutex<Fake>>) -> String {
@@ -1286,6 +1288,46 @@ mod tests {
                 f.bindings.push(b);
                 (200, "{}".into())
             }
+            [method, path] if path.starts_with("/v1/chains") => chain_route(f, method, path, bearer, body, at),
+            _ => (404, "\"no\"".into()),
+        }
+    }
+
+    /// The device-chain routes, as `fleetlayer-control`'s `chains.rs` answers them, for one chain.
+    fn chain_route(f: &mut Fake, method: &str, path: &str, bearer: Option<&str>, body: &[u8], at: i64) -> (u16, String) {
+        use fleetlayer_plane::chain;
+        const CHALLENGE: &str = "Y2hhbGxlbmdlLWNoYWxsZW5nZS1jaGFsbGVuZ2UtMzI";
+        let roots = chain::root_states(&f.versions, None, at).unwrap();
+        let state = |links: &[chain::Link]| (!links.is_empty()).then(|| chain::replay(links, &roots, None, at).unwrap());
+        match (method, path) {
+            ("POST", "/v1/chains") => {
+                let v: Value = serde_json::from_slice(body).unwrap();
+                let l: chain::Link = serde_json::from_value(v["link"].clone()).unwrap();
+                match chain::check(state(&f.chain).as_ref(), &l, &roots, at) {
+                    Ok(s) => {
+                        f.chain.push(l);
+                        (200, json!({"chain": s.chain, "seq": s.seq}).to_string())
+                    }
+                    Err(e) => (403, json!(e.message).to_string()),
+                }
+            }
+            ("POST", "/v1/chains/challenge") => (200, json!({"challenge": CHALLENGE}).to_string()),
+            ("POST", "/v1/chains/verify") => {
+                let v: Value = serde_json::from_slice(body).unwrap();
+                let Some(s) = state(&f.chain) else { return (403, "\"no chain\"".into()) };
+                let sig = {
+                    use base64::Engine;
+                    base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(v["sig"].as_str().unwrap()).unwrap()
+                };
+                let (kid, label) = (v["kid"].as_str().unwrap(), v["label"].as_str().unwrap());
+                if v["challenge"] != CHALLENGE || chain::check_login(&s, kid, CHALLENGE, label, &sig).is_err() {
+                    return (403, "\"doesn't verify\"".into());
+                }
+                let chain::Owner::Person { id } = &s.owner else { return (403, "\"no\"".into()) };
+                (200, json!({"token": "chain-token", "person": id}).to_string())
+            }
+            ("GET", _) if bearer != Some("chain-token") => (401, "\"a token\"".into()),
+            ("GET", _) => (200, json!({"links": f.chain}).to_string()),
             _ => (404, "\"no\"".into()),
         }
     }
@@ -1303,6 +1345,7 @@ mod tests {
             waiting: None,
             init_recovery: None,
             lose_init_answer: false,
+            chain: vec![],
         };
         (id, std::sync::Arc::new(std::sync::Mutex::new(fake)))
     }
@@ -1498,6 +1541,46 @@ mod tests {
 
     /// A taken-over control plane puts another plane at the pinned address, with a root of its own: every command
     /// refuses it, until the person re-pins by typing the new plane's ID and giving its root's.
+    #[tokio::test]
+    async fn a_root_admin_starts_shows_and_revokes_on_its_own_chain() {
+        use crate::plane_chain::{ChainCommand, run_in as chain};
+        let (id, fake) = fake_plane();
+        let url = serve(fake.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (cfg, kit) = (dir.path().join("cfg"), dir.path().join("kit.txt"));
+        let inputs = Inputs { passphrase: Some(PASS.into()), setup_code: Some("frs_good".into()), repin: None };
+        let init = RootCommand::Init { url: url.clone(), plane: Some(id.clone()), kit_out: kit, repin: false };
+        run_in(&cfg, init, false, inputs).await.unwrap();
+
+        let show = || ChainCommand::Show { url: url.clone(), person: None, plane: false };
+        // No chain yet.
+        assert!(chain(&cfg, show(), false, Some(PASS)).await.unwrap_err().to_string().contains("no chain"));
+        let start = ChainCommand::Start {
+            url: url.clone(),
+            person: None,
+            handle: Some("lee".into()),
+            name: None,
+            label: "laptop".into(),
+        };
+        chain(&cfg, start, false, Some(PASS)).await.unwrap();
+        chain(&cfg, show(), false, Some(PASS)).await.unwrap();
+        let link = fake.lock().unwrap().chain[0].clone();
+        let mine = read_pins(&cfg).unwrap()[&id].device.clone().unwrap();
+        // Revoking a device that isn't there is refused here; revoking this device ends its sign-ins.
+        let revoke = |kid: &str, own: bool| ChainCommand::Revoke { url: url.clone(), kid: kid.into(), own };
+        assert!(chain(&cfg, revoke("nobody0000000000", false), false, Some(PASS)).await.is_err());
+        // This device's own key only with --self.
+        assert!(chain(&cfg, revoke(&mine, false), false, Some(PASS)).await.unwrap_err().to_string().contains("--self"));
+        assert_eq!(fake.lock().unwrap().chain.len(), 1);
+        chain(&cfg, revoke(&mine, true), false, Some(PASS)).await.unwrap();
+        assert_eq!(fake.lock().unwrap().chain.len(), 2);
+        assert!(chain(&cfg, show(), false, Some(PASS)).await.is_err());
+        // A plane that drops the revoke is caught by the pin.
+        fake.lock().unwrap().chain = vec![link];
+        let err = chain(&cfg, show(), false, Some(PASS)).await.unwrap_err().to_string();
+        assert!(err.contains("changed a chain") || err.contains("verify"), "{err}");
+    }
+
     #[tokio::test]
     async fn another_plane_at_a_pinned_address_is_refused_until_re_pinned() {
         let (id, fake) = fake_plane();

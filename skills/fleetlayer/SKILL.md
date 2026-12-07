@@ -648,7 +648,9 @@ terminal, and keep the kit where no agent can read it. You may run `fleetlayer p
 admins; if it says the root changed, was rolled back, or that the address now shows another plane, stop and tell the
 person. Never run it with `--repin`: re-pinning is the person's call, made at their terminal. `fleetlayer plane root seal-key` asks
 for the device's passphrase too: it's the person's to run, like `init`, and so is `fleetlayer plane root sign-rules`,
-which signs the policy's rules for single sessions when names are sealed. If `fleetlayer-control acl apply` says the policy's
+which signs the policy's rules for single sessions when names are sealed. The same goes for `fleetlayer plane chain`
+(`start`, `show`, `revoke`: a person's [device chain](https://fleetlayer.ai/docs/device-chains/)), which opens that key
+with its passphrase: suggest the command, and let the person run it. If `fleetlayer-control acl apply` says the policy's
 rules for single sessions aren't signed, give the person the `sign-rules` command it names and apply again once they've
 run it. The same goes for `fleetlayer plane root sign-policy`: once a tenant's policy is signed, `acl apply` is refused
 for it, and a change is the person signing the new file on their device. Give them the command it names; if

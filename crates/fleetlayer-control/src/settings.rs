@@ -36,6 +36,7 @@
 //! sealed_summaries: true                 # optional: summaries arrive sealed to the nodes (docs/envelopes.md)
 //! sealed_names: true                     # optional: nodes name sessions on other nodes by sealed addresses
 //! signed_policy: true                    # optional: tenants decide only with a policy a root admin signed
+//! device_chains: true                    # optional: store people's device chains and sign devices in with them
 //! trouble_fallback: lead@laptop          # optional: where trouble nobody subscribes to goes (docs/events.md)
 //! tls: { names: [fleet.example.com], listen: 0.0.0.0:7443 }   # optional: serve HTTPS itself (`crate::tls`)
 //! ```
@@ -95,6 +96,8 @@ struct File {
     sealed_names: bool,
     #[serde(default)]
     signed_policy: bool,
+    #[serde(default)]
+    device_chains: bool,
     push_relays: Option<Vec<String>>,
     trouble_fallback: Option<String>,
     #[serde(default)]
@@ -223,6 +226,9 @@ pub struct Settings {
     /// `signed_policy`: every tenant decides only with an access policy an admin of the plane root signed
     /// (`crate::signed_policy`); one with none decides with the built-in default. On in hosted cells.
     pub signed_policy: bool,
+    /// `device_chains`: the control plane stores people's device chains and signs a device in with a key on its
+    /// person's chain (`crate::chains`).
+    pub device_chains: bool,
     /// `trouble_fallback`: the session (`<tab>@<node>`) that gets trouble nobody subscribes to, on channels without a
     /// fallback of their own (`crate::unheard`). It wins over `fleetlayer-control fallback --trouble`.
     pub trouble_fallback: Option<String>,
@@ -317,6 +323,7 @@ impl Settings {
             key_log_key_file: f.key_log_key_file.as_deref().map(expand),
             key_log_anchor_dir: f.key_log_anchor_dir.as_deref().map(expand),
             key_log_required: f.key_log_required,
+            device_chains: f.device_chains,
             policy_files: policy,
             handoff_days: f.handoff_days,
             event_days: f.event_days,
