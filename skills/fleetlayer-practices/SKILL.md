@@ -132,8 +132,8 @@ on (the `fleetlayer-events` skill).
   run through `grep` or `tail` where the pipe hides its failure.
 - **Where main takes changes only through pull requests or a merge queue,** push a branch, open the pull request,
   `gh pr merge --auto`, and `fleetlayer subscribe ci --branch`: you hear its CI, the queue taking it (`enqueued`), the merge, or the
-  queue dropping it (`dequeued` with `"merged": false`: its run in the queue failed, or it conflicted with a pull request merged
-  ahead of it, so rebase or fix and queue it again: its auto-merge is off by then). Never look for a way
+  queue dropping it (`github.pull_request.blocked`, with GitHub's reason: its run in the queue failed, or it conflicted with a pull
+  request merged ahead of it, so rebase or fix, push and `gh pr merge --auto` again: its auto-merge is off by then). Never look for a way
   round the queue; if it's stuck, tell the project's coordinator. After a squash merge, start the next change from
   a fresh `origin/main`, never from the merged branch.
 - **Merging a pull request with `--delete-branch`** deletes the local branch too, and with it another session's

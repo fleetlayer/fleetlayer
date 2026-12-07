@@ -29,6 +29,7 @@ mod guests;
 mod handoffs;
 mod handover;
 mod hooks;
+mod hooks_blocked;
 mod icon_images;
 mod icon_rules;
 mod instructions;

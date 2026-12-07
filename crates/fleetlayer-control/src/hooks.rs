@@ -910,7 +910,7 @@ pub fn to_event(channel: &str, headers: &HeaderMap, query: &HashMap<String, Stri
             _ => github_body(kind, j),
         };
         let summary = people_summary(kind, &body_value, subject.as_deref()).unwrap_or(summary);
-        return Event {
+        let mut event = Event {
             channel: channel.into(),
             kind: format!("github.{kind}"),
             subject: query.get("subject").cloned().or(subject),
@@ -919,6 +919,8 @@ pub fn to_event(channel: &str, headers: &HeaderMap, query: &HashMap<String, Stri
             summary,
             body: body_value,
         };
+        crate::hooks_blocked::mark(&mut event, j);
+        return event;
     }
     generic_event(channel, headers, query, body)
 }
@@ -1070,6 +1072,8 @@ fn github_body(kind: &str, j: &Value) -> Value {
         ("review", first(&["/review/state"]).filter(|_| kind == "pull_request_review")),
         ("path", first(&["/comment/path"]).filter(|_| kind == "pull_request_review_comment")),
         ("tag", first(&["/release/tag_name"])),
+        // Why the merge queue dropped a pull request, or its auto-merge was switched off
+        ("reason", first(&["/reason"]).filter(|_| kind == "pull_request")),
         // A commit status (CircleCI and others report each job as one): its job and state
         ("context", first(&["/context"]).filter(|_| kind == "status")),
         ("state", first(&["/state"]).filter(|_| kind == "status")),

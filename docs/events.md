@@ -159,7 +159,7 @@ events, recognised by its headers and shape:
 
 | Reader | Recognised by | Each event |
 |---|---|---|
-| `github` | `X-GitHub-Event` | `github.<event>`, subject `<owner/repo>@<branch>`; a pull request's or issue's events reach `<owner/repo>#<number>` too, and reviews, comments, merges and releases read as one line each ([CI results](guides/ci-results.md)) |
+| `github` | `X-GitHub-Event` | `github.<event>`, subject `<owner/repo>@<branch>`; a pull request's or issue's events reach `<owner/repo>#<number>` too, and reviews, comments, merges and releases read as one line each ([CI results](guides/ci-results.md)); a pull request the merge queue drops (for anything but its merge), or whose auto-merge is switched off while it's open, is `github.pull_request.blocked`, with GitHub's `reason`, heard by every subscription to its branch or number whatever its `--failures`, `--actions` or `--skip-bots` (a `--kind github.pull_request` filter takes it too) |
 | `alertmanager` | its body (`version`, `groupKey`, `alerts[]`), or `?kind=alertmanager` | one per alert, `alertmanager.alert`, subject the alert's name |
 | `sentry` | `Sentry-Hook-Resource`, or the legacy webhook's body | `sentry.alert` (an issue alert), `sentry.issue` (an issue created, resolved, assigned…), `sentry.<resource>` for the rest; subject the project's slug |
 | `circleci` | `circleci-event-type`, or its body | `circleci.workflow-completed`, `circleci.job-completed`; subject `<owner/repo>@<branch>`, and the commit's subscribers (`--commit`) hear a failed workflow at once and the rest in one summary (after a setup workflow, once the workflows it continued into report: see the [CI results guide](guides/ci-results.md#circleci)); every workflow's result but only failed jobs by default |

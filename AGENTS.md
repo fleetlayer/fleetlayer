@@ -233,17 +233,17 @@ lands like this:
    checks pass. The queue tests it on top of main and of the pull requests ahead of it, and merges it when CI's
    `required` job and Lint's `lint` pass there. One that fails leaves the queue and nothing reaches main.
 4. `fleetlayer subscribe ci --branch` in your checkout, and carry on: you hear the branch's CI, and the pull
-   request joining the queue (`enqueued`), merging (`merged`), or being dropped: `dequeued` with `"merged": false`
-   (a `dequeued` comes with a merge too, so read `merged`). When it's dropped, look once at the queue's run
+   request joining the queue (`enqueued`), merging (`merged`), or being dropped: `github.pull_request.blocked`, with
+   GitHub's reason, when the queue drops it or its auto-merge is switched off. When it's dropped, look once at the queue's run
    (`gh run list --event merge_group --limit 5`), fix, push, and `gh pr merge --auto` again.
 5. Once it has merged, GitHub deletes the branch there. Start the next change from a fresh `origin/main`: after a
    squash, a branch that keeps going conflicts with its own merged commit. The commit on main is the one the queue
    tested (`gh pr view <n> --json mergeCommit`).
 
 A pull request that conflicts with main can't join the queue: rebase onto `origin/main` and push again. Two traps:
-a pull request in the queue that conflicts with one merged ahead of it is dropped with no word of a conflict
-(`dequeued`, no queue run, and its auto-merge switched off, so it never comes back by itself): rebase, push and `gh pr
-merge --auto` again. And one whose checks are green with auto-merge on can still sit outside the queue: queue it by
+a pull request in the queue that conflicts with one merged ahead of it is dropped with no queue run and its auto-merge
+switched off, so it never comes back by itself: you hear `github.pull_request.blocked` (reason `MERGE_CONFLICT`, say);
+rebase, push and `gh pr merge --auto` again. And one whose checks are green with auto-merge on can still sit outside the queue: queue it by
 hand (`gh api graphql` with the `enqueuePullRequest` mutation), whose error says why when it can't (a pull request
 opened before the queue's `required` check existed needs a rebase so CI runs it). Tell another
 session before you change files it's working in; the queue catches what doesn't build together, never two sessions
