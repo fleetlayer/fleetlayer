@@ -168,7 +168,9 @@ sessions stays as it is. When Fleetlayer itself closes and resumes that session 
 account), it comes back on the model you chose, unless you've changed it again in its terminal since. An agent can
 do it too, with `fleetlayer session model review@server opus`: a coordinator moving its sessions off a model whose
 limits are running out, say. The access policy decides that as a close of the session, so a session's starter and
-whoever may close it may move it (asked first under the default policy). How it's done, and what it won't do for
+whoever may close it may move it (asked first under the default policy). To move several at once, or every session
+on a model, use the dashboard's Usage page: its Models section counts the sessions on each model beside each
+account's allowance for it ([Dashboard](dashboard.md#the-pages)). How it's done, and what it won't do for
 you, is in [Driving Claude Code](guides/driving-claude-code.md#changing-a-sessions-model). Other harnesses: start or
 resume the session with another model.
 

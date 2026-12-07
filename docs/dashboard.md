@@ -53,7 +53,13 @@ admin (People, Teams, Rules, Access, Guests).
   accounts together: how much of the week is left, how fast it's going now and over the last day, when they all run
   dry and for how long, tokens an hour and what they'd cost on the API, with charts over the last week (the rate
   solid, the day's average dashed; hover for the figures) ([Usage and forecasts](usage.md)). Each account's row adds
-  a line of its week, when it runs out, and the sessions on it now (`claude.sessions`). Then each Claude account with
+  a line of its week, when it runs out, and the sessions on it now (`claude.sessions`). Then **Models**: how many
+  running sessions are on each model, with each account's allowance for that model beside them, and a form that
+  moves sessions to another model: tick the ones to move, or All on that model, pick the model and press Move. Each
+  session is moved as its own page's Model control does it (for that session only, as you; see
+  [Changing a running session's model](harnesses.md#changing-a-running-sessions-model)), a few at a time, and the
+  page then says how many moved and names any that didn't with why (one waiting on a prompt, say). Someone who
+  can't write to sessions sees the counts without the form. Then each Claude account with
   its plan, its 5-hour window, its week and each model's own week, every one with when it resets, and how many
   accounts' worth of the week is left; how many
   sessions of each harness are running; Codex and any other harness whose node reads its usage (a `<harness>.usage`

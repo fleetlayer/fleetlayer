@@ -270,8 +270,8 @@ impl Demo {
 
         let session = |id: &str, node: &str, tab: &str, harness: &str, status: &str, ago: i64, sentence: &str| {
             // A Claude Code session says which model it's on.
-            let model = (harness == "claude")
-                .then(|| json!({"name": "Opus 5.5", "id": "claude-opus-5-5", "value": "opus"}));
+            let model =
+                (harness == "claude").then(|| json!({"name": "Opus 5.5", "id": "claude-opus-5-5", "value": "opus"}));
             json!({"sessionId": id, "manager": "herdr", "harnessPlugin": if harness == "codex" { "codex" } else { "claude-code" },
                 "cwd": format!("/home/agent/code/{tab}"), "title": tab, "updatedAt": iso(now - ago),
                 "meta": {"harness": harness, "tab": tab, "status": status, "statusChangedAt": iso(now - ago), "running": true,
@@ -666,10 +666,13 @@ impl Demo {
             json!({"kind": "claude.usage", "key": "account-1", "node": "edge", "at": iso(now - 2 * min),
              "data": {"fiveHour": {"pct": 34.0, "resetsAt": iso(now + 3 * hour)},
                       "sevenDay": {"pct": 88.0, "resetsAt": iso(now + 2 * day)},
-                      "models": {"Fable": {"pct": 71.0, "resetsAt": iso(now + 3 * day)}}, "source": "poll"}}),
+                      "models": {"Fable": {"pct": 71.0, "resetsAt": iso(now + 3 * day)},
+                                 "Opus": {"pct": 92.0, "resetsAt": iso(now + 2 * day)}}, "source": "poll"}}),
             json!({"kind": "claude.usage", "key": "account-2", "node": "edge", "at": iso(now - 2 * min),
              "data": {"fiveHour": {"pct": 12.0, "resetsAt": iso(now + 4 * hour)},
-                      "sevenDay": {"pct": 79.0, "resetsAt": iso(now + 3 * day)}, "source": "poll"}}),
+                      "sevenDay": {"pct": 79.0, "resetsAt": iso(now + 3 * day)},
+                      "models": {"Fable": {"pct": 18.0, "resetsAt": iso(now + 3 * day)},
+                                 "Opus": {"pct": 64.0, "resetsAt": iso(now + 3 * day)}}, "source": "poll"}}),
             json!({"kind": "claude.usage", "key": "account-3", "node": "edge", "at": iso(now - min),
              "data": {"sevenDay": {"pct": 95.0, "resetsAt": iso(now + 20 * hour)}, "source": "poll"}}),
             json!({"kind": "claude.sessions", "key": "account-1", "node": "workers", "at": iso(now - min),
@@ -1125,7 +1128,7 @@ mod tests {
                 crate::views::events(&s, &c),
                 crate::views::access(&s, &c),
                 crate::capacity::page(&s, &c),
-                crate::usage::page(&s, &c, None),
+                crate::usage::page(&s, &c, None, true),
                 crate::questions::page(
                     &crate::questions::waiting(&s, None, &[], at),
                     &d.answered(at),

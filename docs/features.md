@@ -13,6 +13,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Sessions know who started them, and tell them when they're done](guides/day-to-day.md)
 - [Restart a session so it picks up a new MCP server or an upgrade, or roll a restart through a machine or the whole fleet, from the CLI, the dashboard or your phone](usage.md#restarting-sessions); sessions that need one say so ("Restart needed", with why), and `fleetlayer session restart --needed` restarts just those
 - [Move a running session to another model from your phone or the dashboard, when one model's limits run low](harnesses.md#changing-a-running-sessions-model)
+- [See how many sessions are on each model beside each account's limits for it, and move several or all of them at once](dashboard.md#the-pages)
 - [Text you typed and didn't send shows on each session, and a close never throws it away unasked](guides/day-to-day.md#unsent-text-in-a-sessions-input-line)
 - [A cap on each machine's sessions and a memory floor, so a laptop never swaps itself solid](guides/day-to-day.md#keep-a-machine-out-of-swap-a-cap-and-a-memory-floor)
 - [Machines that come and go with the work: node full and idle events, and a drain that moves each session to a machine with room](guides/elastic-capacity.md)

@@ -453,6 +453,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/sessions/{node}/{session}/restart", post(session_restart))
         .route("/_/sessions/{node}/{session}/model", post(session_model))
         .route("/_/sessions/{node}/{session}/command", post(session_command))
+        .route("/_/models/move", post(act::models_move))
         .route("/_/nodes/{node}/restart", post(node_restart::node_restart))
         .route("/_/leases/{node}/{id}/end", post(lease_end::lease_end))
         .route("/_/sessions/{node}/{session}/answer", post(session_answer))
@@ -654,6 +655,9 @@ struct PageQuery {
     /// A notice saying something didn't happen (a node's Restart sessions refused), tagged as `msg` is.
     #[serde(default)]
     err: Option<String>,
+    /// A notice saying something partly happened (some sessions moved to another model, some not), tagged as `msg` is.
+    #[serde(default)]
+    warn: Option<String>,
     /// The notice's tag (`notice_tag`).
     #[serde(default)]
     t: Option<String>,
@@ -1021,7 +1025,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         Page::Machines => views::machines_with(&snap, &c, app.put_secret_url(&v).as_deref()),
         Page::Capacity => crate::capacity::page(&snap, &c),
         Page::Leases => crate::leases::page(&snap, &c, q.kind.as_deref(), claims.as_ref()),
-        Page::Usage => crate::usage::page(&snap, &c, q.tag.as_deref()),
+        Page::Usage => crate::usage::page(&snap, &c, q.tag.as_deref(), can_say(&app, &v).is_ok()),
         Page::Services => {
             let mine = app.services_for(&v, snap.services()).await;
             crate::services::page(&snap, &mine, &crate::services::Ctx { can_manage: powers.act, csrf: &v.csrf })
@@ -1064,6 +1068,12 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
                 esc(m)
             ),
         );
+    }
+    if let Some(m) = q.warn.as_deref().filter(|m| q.fragment.is_none() && notice_ok(&headers, m, q.t.as_deref())) {
+        let icon = crate::icons::icon("alert-triangle");
+        let warn =
+            format!(r#"<div class="notice is-warn" role="status">{icon}<p class="notice-text">{}</p></div>"#, esc(m));
+        main.insert_str(0, &warn);
     }
     if let Some(m) = q.err.as_deref().filter(|m| q.fragment.is_none() && notice_ok(&headers, m, q.t.as_deref())) {
         let icon = crate::icons::icon("alert-triangle");
@@ -1359,9 +1369,8 @@ async fn page_session(
         views::session_queue(x, &base, &v.csrf, can.is_ok()),
         views::composer(x, &base, &v.csrf, person_id(&v).unwrap_or("you"), can, note)
     );
-    let sharing = sharing
-        + &act::model_form(x, &base, &v.csrf, can.is_ok())
-        + &act::restart_form(x, &base, &v.csrf, can.is_ok());
+    let sharing =
+        sharing + &act::model_form(x, &base, &v.csrf, can.is_ok()) + &act::restart_form(x, &base, &v.csrf, can.is_ok());
     let mut main = views::session_page(
         x,
         &c,
@@ -2699,6 +2708,7 @@ async fn logout(State(app): St, headers: HeaderMap, Form(f): Form<CsrfForm>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod models;
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt;
@@ -2857,6 +2867,7 @@ mod tests {
             ("/_/sessions/workers/d1f0/restart", "csrf=demo"),
             ("/_/sessions/workers/d1f0/model", "csrf=demo&model=opus"),
             ("/_/sessions/workers/d1f0/command", "csrf=demo&command=%2Fcompact"),
+            ("/_/models/move", "csrf=demo&from=opus&model=fable&all=opus"),
             ("/_/sessions/workers/d1f0/answer", "csrf=demo"),
             ("/_/sessions/workers/d1f0/share", "csrf=demo&to=jun&verb=read"),
             ("/_/sessions/workers/d1f0/shares/sh_demo1/end", "csrf=demo"),
@@ -2871,8 +2882,17 @@ mod tests {
         }
         assert_eq!(get(&app, "/sessions/new", None).await.0, StatusCode::NOT_FOUND);
         assert_eq!(get(&app, "/_/approvals/ap_7d21/confirm", None).await.0, StatusCode::NOT_FOUND);
-        let pages =
-            ["/", "/approvals", "/services", "/sessions", "/people", "/guests", "/access", "/sessions/workers/d1f0"];
+        let pages = [
+            "/",
+            "/approvals",
+            "/services",
+            "/sessions",
+            "/people",
+            "/guests",
+            "/access",
+            "/usage",
+            "/sessions/workers/d1f0",
+        ];
         for page in pages {
             let (status, _, html) = get(&app, page, None).await;
             assert_eq!(status, StatusCode::OK, "{page}");

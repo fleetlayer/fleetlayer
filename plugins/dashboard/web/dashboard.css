@@ -492,6 +492,9 @@ main.wrap:has(> .session-top) {
 .restart-form .choice { align-items: center; }
 .restart-form .choice input { margin-top: 0; }
 .restart-needed { margin: var(--space-xs) 0 0; font-weight: 550; color: var(--color-ink); }
+/* Usage, Models: the form that moves a model's sessions, folded under its row. */
+.model-move { margin-top: var(--space-xs); }
+.model-move form { display: grid; gap: var(--space-sm); justify-items: start; margin-top: var(--space-xs); }
 
 /* The chat: the person's words as bubbles on the right, the agent's answers as text, its work folded into a line. */
 .chat { position: relative; max-width: 50rem; margin-top: 0; flex: 1; display: flex; flex-direction: column; }
