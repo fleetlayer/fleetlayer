@@ -80,6 +80,11 @@ pub fn freeze(ms: i64) {
     let _ = FROZEN.set(ms);
 }
 
+/// Whether the clock is pinned (`demo --frozen`): nothing changes, so pages hold no live stream.
+pub fn frozen() -> bool {
+    FROZEN.get().is_some()
+}
+
 pub fn now_ms() -> i64 {
     FROZEN.get().copied().unwrap_or_else(|| jiff::Timestamp::now().as_millisecond())
 }

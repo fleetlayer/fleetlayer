@@ -137,8 +137,8 @@ const setCounts = (() => {
         last = html;
         window.scrollTo(0, y);
         state("updated", "Live");
-        setTimeout(() => state(streaming || !window.EventSource ? "on" : "off", streaming || !window.EventSource ? "Live" : "Reconnecting"), 900);
-      } else if (streaming || !window.EventSource) {
+        setTimeout(() => state(streaming || !main.dataset.stream || !window.EventSource ? "on" : "off", streaming || !main.dataset.stream || !window.EventSource ? "Live" : "Reconnecting"), 900);
+      } else if (streaming || !main.dataset.stream || !window.EventSource) {
         state("on", "Live");
       }
     } catch {
@@ -161,8 +161,8 @@ const setCounts = (() => {
   let seen = null;
   let catchUp = false;
   const open = () => {
-    if (!window.EventSource || source) return;
-    source = new EventSource("/_/live");
+    if (!window.EventSource || !main.dataset.stream || source) return;
+    source = new EventSource(main.dataset.stream);
     source.addEventListener("live", (e) => {
       let d;
       try { d = JSON.parse(e.data); } catch { return; }
