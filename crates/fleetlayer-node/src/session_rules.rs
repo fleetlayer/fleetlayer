@@ -148,21 +148,23 @@ pub async fn check(
     r: &DeliverRequest,
     wire_name: Option<&str>,
     session: &Session,
-    vouched: bool,
+    (vouched, sealed): (bool, bool),
 ) -> Result<(), RpcError> {
     let to = target(node, session);
     let root = || crate::seal_devices::root_state(node);
     let unvouched = crate::hosted::untrusted(node) && !(vouched && from_session(node, &r.from));
-    // Whether it's a reply: for a message its sender's node vouched for, this node's own record of what the target
-    // sent (sc-10963), never the plane's word nor the sender's node's.
-    let reply = (vouched && from_session(node, &r.from)).then(|| {
-        crate::replies::replied(
-            node,
-            &session.session_id,
-            r.from.node.as_deref().unwrap_or_default(),
-            r.from.session_id.as_deref(),
-            r.from.name.as_deref(),
-        )
+    // Whether it's a reply: for a message that came by a sealed address this node checked (its sender's node and
+    // session bound to it, `sealed`), this node's own record of what the target sent (sc-10963), never the plane's
+    // word nor the sender's node's; by the sender's tab only where its node sealed one (`vouched`).
+    let reply = sealed.then(|| {
+        from_session(node, &r.from)
+            && crate::replies::replied(
+                node,
+                &session.session_id,
+                r.from.node.as_deref().unwrap_or_default(),
+                r.from.session_id.as_deref(),
+                r.from.name.as_deref().filter(|_| vouched),
+            )
     });
     decide_with(node, (&r.from, wire_name), r.session_rules.as_ref(), &to, (unvouched, reply), root).await
 }

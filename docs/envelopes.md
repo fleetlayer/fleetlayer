@@ -376,7 +376,9 @@ reply window for its own sessions itself (sc-10963). Each time one of its sessio
 the node it sealed the address to (by that node's key) and the name the session gave, a tab or a session ID, for 24
 hours. A message that came by sealed address is a reply when its target sent one to that node and that name, as the
 sender's node vouches for its session: never on the plane's word, nor the sender's node's. A tab the target messaged
-that's closed and taken by another session on that node within the 24 hours counts too. For a message whose sender's
+that's closed and taken by another session on that node within the 24 hours counts too. A sealed send always names its
+node (a bare tab is refused while names are sealed), so the node a reply is noted for is the one the session
+chose, never one the plane picked. For a message whose sender's
 node doesn't seal, the plane's word still counts. A model checks this
 with a plane that attaches any rules it holds or none, two messages at once and a restart
 ([internals](internals.md#rules-for-single-sessions-the-node-checks-what-the-plane-cant-read)).
