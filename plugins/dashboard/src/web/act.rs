@@ -64,7 +64,23 @@ async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String
             "<p>That form had expired. Go back, reload and try again.</p>",
         );
     }
-    let snap = app.snapshot(&v).await;
+    // What the page showed will do, when the session is still there (and, for an answer, still on that prompt): the
+    // control plane and the node decide whether it may go.
+    let prompt = match &act {
+        Act::Answer(fields) => fields.iter().find(|(k, _)| k == "prompt").map(|(_, v)| v.clone()),
+        _ => None,
+    };
+    let snap = app
+        .snapshot_for_action(&v, |snap| {
+            snap.sessions.iter().any(|s| {
+                s.node == node
+                    && s.session_id == id
+                    && prompt.as_deref().is_none_or(|p| {
+                        crate::prompt::of(s).and_then(|x| x["id"].as_str().map(|i| i == p)).unwrap_or(false)
+                    })
+            })
+        })
+        .await;
     if !snap.sessions.iter().any(|s| s.node == node && s.session_id == id) {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -357,7 +373,18 @@ pub(super) async fn form_answer(
     if let Err(why) = can_say(&app, &v) {
         return done(false, why.to_string());
     }
-    let snap = app.snapshot(&v).await;
+    let started = std::time::Instant::now();
+    // The question as the page showed it, when that's still the version answered: a fresh read of the fleet can take
+    // seconds, and the person has already pressed Send (sc-10605). The plugin takes only its current version anyway.
+    let version = field("version").parse::<u32>().ok();
+    let snap = app
+        .snapshot_for_action(&v, |snap| {
+            snap.sessions.iter().any(|s| {
+                s.node == node && s.session_id == id && s.forms().iter().any(|f| f.id == form_id && Some(f.version) == version)
+            })
+        })
+        .await;
+    let checked = started.elapsed();
     let Some(x) = snap.sessions.iter().find(|s| s.node == node && s.session_id == id) else {
         return done(false, "That session isn't in your view of the fleet any more.".into());
     };
@@ -368,7 +395,7 @@ pub(super) async fn form_answer(
     if !crate::questions::for_person(&f, handle(&v)) {
         return done(false, "That question is for someone else.".into());
     }
-    if field("version").parse::<u32>().ok() != Some(f.version) {
+    if version != Some(f.version) {
         return done(false, "The question changed. Look again and answer.".into());
     }
     let answers = match crate::questions::answers(&f, &fields) {
@@ -377,6 +404,7 @@ pub(super) async fn form_answer(
     };
     let body =
         serde_json::json!({"to": format!("{id}@{node}"), "formId": f.id, "version": f.version, "answers": answers});
+    let sent = std::time::Instant::now();
     let answer = match (&app.source, app.acting_as(&v)) {
         (Source::Demo(_), _) => Ok(serde_json::json!({"done": "taken", "form": {"taken": true}})),
         (Source::Control(c), person) => c.post_for("/v1/sessions/form-answer", &body, person).await,
@@ -386,7 +414,11 @@ pub(super) async fn form_answer(
         Err(Failed::Missing(_)) => Err("That question is gone.".into()),
         Err(e) => Err(act_refused(&e)),
     };
-    tracing::info!(who = %v.label(), %node, session = %id, form = %f.id, taken = outcome.is_ok(), "answered a question from the dashboard");
+    tracing::info!(
+        who = %v.label(), %node, session = %id, form = %f.id, taken = outcome.is_ok(),
+        check_ms = checked.as_millis() as u64, plane_ms = sent.elapsed().as_millis() as u64,
+        "answered a question from the dashboard"
+    );
     match outcome {
         Ok(()) => {
             let what = f.title.clone().or_else(|| f.questions.first().map(|q| q.question.clone())).unwrap_or_default();
@@ -404,5 +436,25 @@ pub(super) async fn form_answer(
             done(true, "Sent.".into())
         }
         Err(why) => done(false, why),
+    }
+}
+
+impl App {
+    /// For an action on what the page showed (an answer, a say): the snapshot kept for `v` when `holds` is true of it
+    /// (the session is there, with the same question or prompt), else a fresh one. The page stops refreshing while
+    /// the person picks an answer, so a fresh read would almost always be due, and it can take seconds (sc-10605);
+    /// the node checks the answer against what the session shows now anyway.
+    pub async fn snapshot_for_action(
+        &self,
+        v: &Viewer,
+        holds: impl Fn(&crate::model::Snapshot) -> bool,
+    ) -> std::sync::Arc<crate::model::Snapshot> {
+        if let Some(kept) = self.cache.kept(super::person_id(v)).await {
+            let kept = self.as_seen_by(v, kept).await;
+            if holds(&kept) {
+                return kept;
+            }
+        }
+        self.snapshot(v).await
     }
 }

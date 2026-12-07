@@ -154,7 +154,9 @@ impl Plugin {
             repeat_key: None,
             delivery_id: Some(delivery_id),
         };
+        let started = std::time::Instant::now();
         let r = peer.request_within::<_, Value>(ext::method::MESSAGE_SEND, &m, NODE_TIMEOUT).await;
+        let ms = started.elapsed().as_millis() as u64;
         let gone = |e: &RpcError| [code::NO_SUCH, code::UNKNOWN_SESSION, code::NOT_HERE].contains(&e.code);
         match r {
             Err(e) if !(e.code == code::HELD || may_have_arrived(&e) || gone(&e)) => {
@@ -163,7 +165,8 @@ impl Plugin {
                 return;
             }
             Err(e) if gone(&e) => tracing::info!("{to} ended before the answer to {id} reached it: {}", e.message),
-            _ => {}
+            Err(e) => tracing::info!(ms, "handed the answer to {id} to the node for {to}: {}", e.message),
+            Ok(_) => tracing::info!(ms, "sent the answer to {id} to {to}"),
         }
         if let Some(s) = self.store.lock().await.as_mut() {
             s.sent(id);

@@ -71,11 +71,12 @@ pub async fn answer(
         .ok_or_else(|| RpcError::refused(format!("plugin {} isn't configured", form.plugin)))?;
     let peer = plugin.peer().await.ok_or_else(|| RpcError::refused(format!("plugin {} isn't running", form.plugin)))?;
     let request = FormAnswer { session_id: session.session_id.clone(), form_id, version, answers, by };
+    let asked = std::time::Instant::now();
     let answered: FormAnswered =
         peer.request_within(ext::method::FORM_ANSWER, &request, Duration::from_secs(20)).await?;
     tracing::info!(
         session = %session.session_id, form = %request.form_id, version, %caller, taken = answered.taken,
-        reason = ?answered.reason, "a person answered a form"
+        reason = ?answered.reason, plugin_ms = asked.elapsed().as_millis() as u64, "a person answered a form"
     );
     Ok(decided(node, session, answered))
 }

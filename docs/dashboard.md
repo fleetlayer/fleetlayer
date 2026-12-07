@@ -420,7 +420,9 @@ settings are there the dashboard reads with its delegate token as before, and a 
 ## What it reads
 
 Its calls to the control plane, made at most once every three seconds however many people are looking (plus, for
-each signed-in person on the Capacity or Readings page, `/v1/readings` as them, at most once every three seconds):
+each signed-in person on the Capacity or Readings page, `/v1/readings` as them, at most once every three seconds).
+An action (an answer, a message, Esc) doesn't wait for them: it goes on what the page showed, up to a minute old,
+while that still shows the session and the same question or prompt, and only otherwise reads them first:
 
 | Call | For |
 |---|---|

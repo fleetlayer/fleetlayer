@@ -39,6 +39,7 @@ pub async fn post_form_answer(
     headers: HeaderMap,
     Json(a): Json<PostFormAnswer>,
 ) -> ApiResult {
+    let started = std::time::Instant::now();
     let page =
         crate::api::Speak::Refused("a page's chat doesn't answer questions: answer it in the app or the dashboard");
     let (tenant, who, _) = crate::api::acting_person_by(&app, &headers, "answers a question", &a.to, page).await?;
@@ -50,7 +51,14 @@ pub async fn post_form_answer(
     let by = AnsweredBy { person, from: answered_from(&app, &headers).await, at: jiff::Timestamp::now() };
     let action =
         l::SessionAction::FormAnswer { form_id: a.form_id, version: a.version, answers: a.answers, by: Some(by) };
-    let done = crate::route::act_as_person(&app, &tenant, &who, &a.to, action).await.map_err(crate::api::rpc_status)?;
+    let checked = started.elapsed();
+    let done = crate::route::act_as_person(&app, &tenant, &who, &a.to, action).await;
+    // How long each part took, so a slow answer says where it waited (sc-10605): the node's part includes the plugin.
+    tracing::info!(
+        to = %a.to, ok = done.is_ok(), check_ms = checked.as_millis() as u64,
+        total_ms = started.elapsed().as_millis() as u64, "a question's answer went to its node"
+    );
+    let done = done.map_err(crate::api::rpc_status)?;
     Ok(Json(serde_json::to_value(done).unwrap_or_default()))
 }
 

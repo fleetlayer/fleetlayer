@@ -800,11 +800,19 @@ impl Snapshot {
 /// plane answers with what they may read), and so are the requests, role windows and approver keys (an admin's all,
 /// anyone else's own, sc-8671); the tools are only those on the nodes in their fleet. The rest (tools, links, the
 /// machines nobody owns) is read once; [`Snapshot::for_non_admin`] says what of it a viewer who isn't an admin sees.
+///
+/// The snapshots are held only while one is looked up or put back, never while one is read from the control plane: a
+/// refresh that takes seconds (the plane's events and readings can, under load) never holds up a person's action that
+/// can go on what's kept ([`Cache::kept`], sc-10605).
 #[derive(Default)]
 pub struct Cache {
     shared: Mutex<Option<(Instant, Shared)>>,
     /// By person ID; None for the login key's holder, who reads with the token's own rights.
     per_person: Mutex<std::collections::HashMap<Option<String>, Kept>>,
+    /// One read of the control plane at a time: viewers who ask together wait for it and take what it read.
+    refresh: Mutex<()>,
+    /// Bumped by [`Cache::forget`]: a read that began before it isn't kept, since it may show what was just changed.
+    generation: std::sync::atomic::AtomicU64,
 }
 
 /// A viewer's snapshot and when it was read.
@@ -823,16 +831,22 @@ const FRESH: Duration = Duration::from_secs(3);
 /// Viewers' snapshots kept at most: a person who stopped looking is dropped when the next one is made.
 const KEPT: usize = 64;
 
+/// How long a viewer's snapshot is kept: past [`FRESH`] it's read again for a page, but an action can still go on it.
+const KEPT_FOR: Duration = Duration::from_secs(60);
+
 impl Cache {
     /// The snapshot `person` (their ID; None: the login key's holder) may see.
     pub async fn get(&self, source: &Source, person: Option<&str>) -> std::sync::Arc<Snapshot> {
         let key = person.map(str::to_string);
-        let mut per = self.per_person.lock().await;
-        if let Some((at, s)) = per.get(&key)
-            && at.elapsed() < FRESH
-        {
-            return s.clone();
+        if let Some(s) = self.within(&key, FRESH).await {
+            return s;
         }
+        let _one = self.refresh.lock().await;
+        // Read by whoever held the lock before us.
+        if let Some(s) = self.within(&key, FRESH).await {
+            return s;
+        }
+        let generation = self.generation.load(std::sync::atomic::Ordering::SeqCst);
         let s = std::sync::Arc::new(match source {
             Source::Control(c) => {
                 let mine = async {
@@ -873,12 +887,26 @@ impl Cache {
             }
             Source::Demo(d) => d.snapshot(),
         });
-        per.retain(|_, (at, _)| at.elapsed() < FRESH * 20);
+        let mut per = self.per_person.lock().await;
+        per.retain(|_, (at, _)| at.elapsed() < KEPT_FOR);
         if per.len() >= KEPT {
             per.clear();
         }
-        per.insert(key, (Instant::now(), s.clone()));
+        if self.generation.load(std::sync::atomic::Ordering::SeqCst) == generation {
+            per.insert(key, (Instant::now(), s.clone()));
+        }
         s
+    }
+
+    /// The snapshot kept for `person` (as [`Cache::get`] names them), however old within [`KEPT_FOR`], without reading
+    /// the control plane or waiting for a read in progress: for an action that can go on what the person was shown.
+    pub async fn kept(&self, person: Option<&str>) -> Option<std::sync::Arc<Snapshot>> {
+        self.within(&person.map(str::to_string), KEPT_FOR).await
+    }
+
+    async fn within(&self, key: &Option<String>, age: Duration) -> Option<std::sync::Arc<Snapshot>> {
+        let per = self.per_person.lock().await;
+        per.get(key).filter(|(at, _)| at.elapsed() < age).map(|(_, s)| s.clone())
     }
 
     async fn shared(&self, c: &Control) -> Shared {
@@ -896,8 +924,19 @@ impl Cache {
     }
 
     pub async fn forget(&self) {
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *self.shared.lock().await = None;
         self.per_person.lock().await.clear();
+    }
+}
+
+#[cfg(test)]
+impl Cache {
+    /// Make every kept snapshot `by` older, as if the page had stopped refreshing that long ago.
+    pub(crate) async fn age(&self, by: Duration) {
+        for (at, _) in self.per_person.lock().await.values_mut() {
+            *at = at.checked_sub(by).unwrap_or(*at);
+        }
     }
 }
 
@@ -905,6 +944,31 @@ impl Cache {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// An action goes on what's kept while a read of the control plane is in progress, and a stale snapshot is kept
+    /// for it up to a minute (sc-10605).
+    #[tokio::test]
+    async fn a_kept_snapshot_never_waits_for_a_refresh() {
+        let cache = Cache::default();
+        let snap = std::sync::Arc::new(Snapshot::default());
+        cache.per_person.lock().await.insert(Some("p".into()), (Instant::now(), snap.clone()));
+        cache.age(Duration::from_secs(30)).await;
+        let reading = cache.refresh.lock().await;
+        let kept = tokio::time::timeout(Duration::from_millis(200), cache.kept(Some("p"))).await;
+        assert!(kept.expect("no wait for the read in progress").is_some_and(|k| std::sync::Arc::ptr_eq(&k, &snap)));
+        assert!(cache.within(&Some("p".into()), FRESH).await.is_none(), "too old for a page");
+        drop(reading);
+        cache.age(Duration::from_secs(31)).await;
+        assert!(cache.kept(Some("p")).await.is_none(), "kept a minute at most");
+
+        // A forget moves the generation on, so a read begun before it isn't kept; one after it is.
+        let source = Source::Demo(crate::demo::Demo::new());
+        let generation = cache.generation.load(std::sync::atomic::Ordering::SeqCst);
+        cache.forget().await;
+        assert_ne!(cache.generation.load(std::sync::atomic::Ordering::SeqCst), generation);
+        cache.get(&source, Some("p")).await;
+        assert!(cache.kept(Some("p")).await.is_some(), "a read after the forget is kept");
+    }
 
     #[test]
     fn a_node_gets_its_status_and_problems_come_from_both_readings() {

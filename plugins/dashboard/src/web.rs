@@ -407,6 +407,14 @@ impl App {
     /// holder, or a person with `admin` on the service).
     pub async fn snapshot(&self, v: &Viewer) -> std::sync::Arc<crate::model::Snapshot> {
         let snap = self.cache.get(&self.source, person_id(v)).await;
+        self.as_seen_by(v, snap).await
+    }
+
+    pub(super) async fn as_seen_by(
+        &self,
+        v: &Viewer,
+        snap: std::sync::Arc<crate::model::Snapshot>,
+    ) -> std::sync::Arc<crate::model::Snapshot> {
         if v.person.is_some() && !matches!(self.source, Source::Demo(_)) && self.auth.may_act(v).await != Access::Yes {
             return std::sync::Arc::new(snap.for_non_admin());
         }
@@ -3243,6 +3251,32 @@ mod tests {
         );
         let (_, _, body) = get(&app, "/_/sessions/laptop/s1/chat?after=600&epoch=e", Some(&sam)).await;
         assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["formsKey"], "", "gone from the session's page too");
+    }
+
+    /// An answer goes on the snapshot the page showed, however stale, while it still shows that question at that
+    /// version: the page stops refreshing while the person answers, and a fresh read can take seconds (sc-10605). A
+    /// version or a prompt the kept one doesn't show reads the fleet again.
+    #[tokio::test]
+    async fn an_answer_goes_on_the_snapshot_the_page_showed() {
+        let (app, sam, _, _) = signed_in_person("delegate").await;
+        get_page(&app, "/questions", &sam).await;
+        app.cache.age(std::time::Duration::from_secs(30)).await;
+        let headers = {
+            let mut h = HeaderMap::new();
+            h.insert(header::COOKIE, sam.parse().unwrap());
+            h
+        };
+        let v = app.auth.viewer(&headers).await.expect("signed in");
+        let kept = app.cache.kept(person_id(&v)).await.expect("kept");
+        let shows = |version: u32| {
+            move |s: &crate::model::Snapshot| {
+                s.sessions.iter().any(|x| x.session_id == "s1" && x.forms().iter().any(|f| f.version == version))
+            }
+        };
+        let got = app.snapshot_for_action(&v, shows(2)).await;
+        assert!(Arc::ptr_eq(&got, &kept), "the kept snapshot, not a read of the control plane");
+        let got = app.snapshot_for_action(&v, shows(3)).await;
+        assert!(!Arc::ptr_eq(&got, &kept), "read again for a version it doesn't show");
     }
 
     /// A session's page reads its conversation and handoffs as the person signed in, shows a refusal as the control

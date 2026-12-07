@@ -75,6 +75,13 @@ Most releases need only the installer or a node's own update. These need more, o
   service account or as the person. The skills now tell agents to put that link, the vault, the item and the field in
   every request to paste a secret.
 - **The dashboard's Questions page is shorter and quicker to answer** (Nathan, 7 Dec): no "It has a question for you" heading, web addresses in a question are links, Send shows a spinner and the card goes the moment it's sent (the nav count drops with it), and a failed send says why and turns the button into "Send again". The sign-in service's links page has buttons for "Your passkeys" and back to the account.
+- **An answer on the dashboard's Questions page goes at once** (Nathan, 7 Dec: "it took a really really long time to
+  send my latest answer"). The page stops refreshing while you pick an answer, so by the time you pressed Send the
+  dashboard read the whole fleet again (ten calls to the control plane, some taking seconds under load) before passing
+  the answer on, and a refresh in progress for anyone held up everyone's. An answer, a say, a prompt's answer and Esc
+  now go on what the page showed, up to a minute old, while it still shows that question or prompt; the node checks
+  the answer against the session anyway. The dashboard, the control plane, the node and the questions plugin log how
+  long their part of an answer took (`check_ms`, `plane_ms`, `total_ms`, `plugin_ms`, `ms`).
 - **The AI auth hub's sign-in step has a copy button for the account's address** (Nathan, 7 Dec), for pasting into Claude's sign-in page, and no full stop after it.
 - **The phone finds out whether a message went** (sc-10645). A message whose link dropped mid-say no longer stops at
   "it may or may not have been sent": the phone tries the same ID again, and the control plane asks its machine how
