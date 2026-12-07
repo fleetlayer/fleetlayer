@@ -667,9 +667,12 @@ impl Log {
     }
 
     /// The proof that leaf `index` is in the tree of `size` leaves.
-    pub async fn inclusion_proof(&self, db: &Db, index: u64, size: u64) -> anyhow::Result<Vec<Hash>> {
+    pub async fn inclusion_proof<'c, E>(&self, ex: E, index: u64, size: u64) -> anyhow::Result<Vec<Hash>>
+    where
+        E: sqlx::Executor<'c, Database = sqlx::Sqlite>,
+    {
         let need = tree::needed(|get| tree::inclusion_proof(index, size, get));
-        let have = self.fetch_hashes(db, &need).await?;
+        let have = self.fetch_hashes(ex, &need).await?;
         Ok(tree::inclusion_proof(index, size, |i| have.get(&i).copied())?)
     }
 

@@ -2386,6 +2386,7 @@ pub async fn healthz(
     // Only links whose hello was welcomed: a node refused at its hello isn't linked (sc-10344).
     let linked = app.links.welcomed_nodes().await.len();
     degraded.extend(app.audit.degraded());
+    degraded.extend(crate::key_log::log().degraded());
     degraded.extend(app.authz.file_errors.lock().unwrap_or_else(|e| e.into_inner()).values().cloned());
     degraded.extend(crate::revocation::problems(&app));
     degraded.extend(crate::push::problems());
