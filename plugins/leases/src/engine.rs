@@ -320,6 +320,10 @@ pub struct State {
     /// Kinds marked down, with who did it and why.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub down: BTreeMap<String, Down>,
+    /// Kinds marked down with `up_when_node_back` whose node has been offline since the mark: the box is off, so
+    /// its node coming online again means someone started it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub down_quiet: std::collections::BTreeSet<String>,
     /// The last fencing number given ([`Lease::fence`]).
     #[serde(default)]
     pub last_fence: u64,
@@ -410,7 +414,15 @@ pub struct Engine {
     pub no_room: BTreeMap<String, String>,
     /// The kinds the runner has decided on, with the machine each verdict was for.
     room_checked: BTreeMap<String, String>,
+    /// Per pool: since when every member that's up has refused for room (`note_room`). Not saved: a restart waits
+    /// ROOM_HOLD again.
+    room_short_since: BTreeMap<String, Timestamp>,
 }
+
+/// How long every member of a pool that's up must have refused for room, and the oldest request waited, before the
+/// lowest member that's down is woken without waiting `overflow_after`. A minute: two or more capacity readings agree,
+/// so a machine flickering between strained and fine doesn't wake a box, yet a waiter pays a minute, not five.
+pub const ROOM_HOLD: SignedDuration = SignedDuration::from_secs(60);
 
 impl Engine {
     pub fn new(mut state: State, now: Timestamp) -> Engine {
@@ -452,7 +464,12 @@ impl Engine {
                 });
             }
         }
-        Engine { state, no_room: BTreeMap::new(), room_checked: Default::default() }
+        Engine {
+            state,
+            no_room: BTreeMap::new(),
+            room_checked: Default::default(),
+            room_short_since: Default::default(),
+        }
     }
 
     /// A kind's finished waits since `since`, and the callers waiting on the call now.
@@ -568,11 +585,6 @@ impl Engine {
         !pool.members.iter().any(|m| m.tier < tier && placed(&m.kind) && self.free(settings, &m.kind))
     }
 
-    /// A pool member that's up with a free slot now (for the runner's wake-up rule).
-    pub fn member_free(&self, settings: &Settings, kind: &str) -> bool {
-        self.free(settings, kind)
-    }
-
     /// The kind is up, has room as far as its admission goes, and has a free slot now.
     fn free(&self, settings: &Settings, kind: &str) -> bool {
         let Some(k) = settings.kinds.get(kind) else { return false };
@@ -581,6 +593,68 @@ impl Engine {
         }
         let held = self.state.leases.values().filter(|l| l.kind == kind && l.phase == Phase::Held).count();
         k.slots.is_none_or(|s| held < s as usize)
+    }
+
+    /// A member that's up but whose admission refuses it now (its machine strained, its room unknown), however
+    /// many slots it has free.
+    fn refusing(&self, settings: &Settings, kind: &str) -> bool {
+        !self.state.down.contains_key(kind) && settings.kinds.get(kind).is_some_and(|k| !self.has_room(k))
+    }
+
+    /// Once a round: note, per pool, since when every member that's up has refused for room (none up counts too).
+    pub fn note_room(&mut self, settings: &Settings, now: Timestamp) {
+        for p in settings.pools.values() {
+            let short = p
+                .members
+                .iter()
+                .filter(|m| !self.state.down.contains_key(&m.kind))
+                .all(|m| self.refusing(settings, &m.kind));
+            if !short {
+                self.room_short_since.remove(&p.name);
+            } else {
+                self.room_short_since.entry(p.name.clone()).or_insert(now);
+            }
+        }
+    }
+
+    /// When a pool's member that's down gets its `lease.queue`: how long the pool's requests must have waited, and
+    /// whether it may be woken at all now. Only the lowest-tier member that's down (a higher one once every lower
+    /// one is up), and only while every member that's up is unusable. Members full of holders free a slot soon, so the
+    /// wait is `overflow_after`; when every member that's up has refused for room for ROOM_HOLD, nothing will free,
+    /// so the wait is ROOM_HOLD. None: the kind isn't a down pool member.
+    pub fn wake_rule(&self, settings: &Settings, kind: &str, now: Timestamp) -> Option<(SignedDuration, bool)> {
+        if !self.state.down.contains_key(kind) {
+            return None;
+        }
+        let p = settings.pools.values().find(|p| p.members.iter().any(|m| m.kind == kind))?;
+        let tier = settings.tier_in(&p.name, kind).unwrap_or(0);
+        let down = |k: &str| self.state.down.contains_key(k);
+        let lower_down = p.members.iter().any(|m| m.tier < tier && down(&m.kind));
+        let up_full = p.members.iter().filter(|m| !down(&m.kind)).all(|m| !self.free(settings, &m.kind));
+        let short = self.room_short_since.get(&p.name).is_some_and(|t| now.duration_since(*t) >= ROOM_HOLD);
+        let after = if short { ROOM_HOLD.min(p.overflow_after) } else { p.overflow_after };
+        Some((after, !lower_down && up_full))
+    }
+
+    /// Kinds marked down with `up_when_node_back` whose node is online again after being offline since the mark:
+    /// marked up here, and returned with their node so the runner can say so. Online is the control plane's word,
+    /// from the node's own connection, so nothing else can claim it. A mark made while the node is online (a
+    /// running box taken out by hand) stays until the node has been offline.
+    pub fn nodes_back(&mut self, settings: &Settings, fleet: &FleetView) -> Vec<(String, String)> {
+        let mut back = vec![];
+        for k in settings.kinds.values() {
+            let (Some(node), true) = (&k.up_when_node_back, self.state.down.contains_key(&k.name)) else {
+                self.state.down_quiet.remove(&k.name);
+                continue;
+            };
+            if !fleet.online.contains(node) {
+                self.state.down_quiet.insert(k.name.clone());
+            } else if self.state.down_quiet.remove(&k.name) {
+                self.state.down.remove(&k.name);
+                back.push((k.name.clone(), node.clone()));
+            }
+        }
+        back
     }
 
     pub fn set_room(&mut self, verdicts: BTreeMap<String, (String, Option<String>)>) {
@@ -1350,5 +1424,25 @@ pub fn words(d: SignedDuration) -> String {
         (0, m) => format!("{m}m"),
         (h, 0) => format!("{h}h"),
         (h, m) => format!("{h}h{m}m"),
+    }
+}
+
+/// Kinds seen for the first time with `start_down` are marked down. The first look takes every kind as seen.
+pub(crate) fn start_down(engine: &mut Engine, settings: &Settings, now: Timestamp) {
+    let Some(known) = engine.state.known_kinds.as_mut() else {
+        engine.state.known_kinds = Some(settings.kinds.keys().cloned().collect());
+        return;
+    };
+    for k in settings.kinds.values() {
+        if known.insert(k.name.clone())
+            && let Some(reason) = &k.start_down
+        {
+            engine.state.down.entry(k.name.clone()).or_insert_with(|| Down {
+                since: now,
+                by: "leases.yaml (start_down)".into(),
+                reason: reason.clone(),
+            });
+            tracing::info!(kind = %k.name, "a new kind starts down: {reason}");
+        }
     }
 }

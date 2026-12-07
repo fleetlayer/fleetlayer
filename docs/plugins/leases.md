@@ -400,6 +400,7 @@ kinds:
     idle_after: 30m          # lease.idle: nobody has held, waited for or asked for a slot for 30 minutes
     signals: capacity        # the channel (default capacity, where lease.slow goes too)
     start_down: "no server yet"   # marked down when the authority first sees this kind
+    up_when_node_back: build-1    # marked up when the box's node comes back online after a pause
 ```
 
 - **`start_down`** marks a kind down, with that reason, the first time the authority sees it in its settings (a box
@@ -484,6 +485,12 @@ pools:
   its `lease.queue` once the pool's requests have waited `overflow_after` with every member that's up full, the
   lowest-tier member that's down first (a higher one only once every lower one is up). Whatever wakes boxes on that
   signal marks the member up, and builds take it at once. Stopping a box stays `lease.idle`.
+- When every member that's up refuses for room rather than being full of holders (its [admission](#admitting-by-headroom-idle-machines-take-builds-safely)
+  says no: a laptop that's strained, a machine whose room is unknown), no slot is about to free, so the wait is one
+  minute instead of `overflow_after`: the lowest member that's down gets its `lease.queue` once every member that's
+  up has refused for a minute and the oldest request has waited a minute. The minute keeps a machine flickering
+  between strained and fine from waking a box. If any member that's up is full of holders, the wait stays
+  `overflow_after`, and tiers still go one at a time.
 - `--exclude <member>` (repeat for more) leaves members out of one request: `scripts/on-dev` does it for a member
   its `.dev-host` has no line for, and asks the pool again. A name that isn't a member is ignored, so one list serves
   a pool and its light twin. Leaving out every member is refused. A member left out never holds the request up:
@@ -524,6 +531,12 @@ session that owns the machine do it without asking:
 allow:
   - {who: "infra@agents", can: write, to: "service:leases/kind/rented-build"}
 ```
+
+A box someone starts again without `lease kind up` (another agent resumed it by hand) would stay down, idle, while
+builds queue. When the box runs a Fleetlayer node, name it in `up_when_node_back: <node>` on the kind: once that node
+has been offline since the mark, its coming online again marks the kind up, published as `lease.kind_up` by `leases
+(up_when_node_back)`. Online is the control plane's word, from the node's own connection. A kind marked down while
+its node stays online (a running box taken out by hand) stays down until the node has been offline.
 
 There's no automatic down from probing the box's address: a deleted box's address can come back as someone else's
 machine, so a successful connection proves nothing.

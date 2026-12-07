@@ -14,6 +14,8 @@ use crate::settings::{self, Settings, payload_key};
 
 #[path = "people_tests.rs"]
 mod people;
+#[path = "wake_tests.rs"]
+mod wake;
 
 const SETTINGS: &str = r#"
 kinds:
