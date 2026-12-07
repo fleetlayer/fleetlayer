@@ -22,7 +22,8 @@ fleetlayer subscribe ci --commit --each                      # ...each result as
 fleetlayer subscribe ci --commit --within 20m                # ...and tells you if none has come in 20 minutes,
                                                              # with GitHub's own record of the commit's runs
 fleetlayer subscribe ci --branch                             # the checked-out branch: CI, and its PR's reviews,
-                                                             # comments, merge and close (until you unsubscribe)
+                                                             # comments, merge queue (enqueued, dequeued), merge
+                                                             # and close (until you unsubscribe)
 fleetlayer subscribe ci --pr 123                             # one PR's reviews and comments (ends when it closes)
 fleetlayer subscribe ci --subject your-org/your-repo --failures --skip-bots \
   --kind github.issues,github.issue_comment,github.pull_request,github.pull_request_review,github.workflow_run \

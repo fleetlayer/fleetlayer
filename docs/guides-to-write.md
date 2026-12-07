@@ -4032,3 +4032,36 @@ docs. Rough edges still open are stories on the Fleetlayer board.
   variables), or in a tab of their own with `fleetlayer session start`. The product side (a session reported for a
   pane whose own session still runs is a nested one, never the pane's) is open as sc-10686.
 - **Where it lives now:** here. The guide: testing against a live harness without disturbing your own session.
+
+## A merge queue for a fleet of agents that all push as one account
+
+- **What it is:** a dozen agent sessions push to main as their owner's GitHub account. Each tests its own change, but
+  not on top of what the others pushed a minute earlier, so main broke three times in one day (a clippy error, a
+  file-length cap that then failed everyone's pre-push hook, a flaky test). A red main hides every other session's
+  results and stops a fleet that deploys each green commit. Branch protection alone doesn't help: the agents are the
+  owner, and an owner bypasses it by default.
+- **How it was solved:** a repository ruleset on main with pull requests required (no approvals), a merge queue
+  (squash, every entry must pass), required checks, linear history, and an empty bypass list, so the owner's pushes
+  are refused like anyone's. Agents open a pull request, run `gh pr merge --auto`, and subscribe to the branch's events
+  (`fleetlayer subscribe ci --branch`) instead of polling. What had to change first, in this order:
+  - *The changelog.* Every change added an entry at the top of one file, so any two queued pull requests conflicted.
+    One small file per change in `docs/changelog.d/`, stitched at build time and folded into the changelog at a
+    release, with a lint that refuses an entry in the old place.
+  - *The workflows.* A required check must report for every pull request and for every `merge_group` event. A
+    workflow with a `paths:` filter never reports for a docs-only change, and its check waits for ever: drop the
+    filter on pull requests, add a first job that works out whether the change has code, and let the other jobs skip.
+    GitHub counts a skipped job as passed, also when it was skipped because the job it needs failed, so require one
+    last job that runs `if: always()` and fails unless the path job succeeded and every other job passed or was
+    skipped. Requiring that one job also means a new job needs no change to the ruleset.
+  - *The instructions.* Everything that told agents to push to main, and what they do when the queue drops their
+    pull request.
+- **Footguns:** a squash makes the pull request's title and description the commit message (set the repository's
+  squash defaults to title and description, and tell agents to write them as a commit message). Agents must start
+  the next change from a fresh main, since a branch that keeps going conflicts with its own squashed commit. A
+  release tag goes on the commit the pull request became, never on the branch's commit. Workflows on `push` to main
+  and on `workflow_run` still fire when the queue merges. With no bypass, a broken required check blocks everyone:
+  keep the command that disables the ruleset (`enforcement: disabled`) where the coordinator finds it. Tell every
+  running session and the deployer before turning it on: it breaks each session's next push.
+- **Where it lives now:** `AGENTS.md` (Git), `.github/workflows/ci.yml` (`changes`, `required`),
+  `site/scripts/changelog.mjs`, the `fleetlayer-practices` skill. The guide: a merge queue for agents that share one
+  GitHub account.
