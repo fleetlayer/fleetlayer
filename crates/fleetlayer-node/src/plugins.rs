@@ -547,6 +547,14 @@ const EVENT_DELIVER_TIMEOUT: Duration = Duration::from_secs(5);
 /// the `event.subscribe` grant takes it.
 pub async fn deliver_event(node: &Node, plugin: &str, d: &ext::EventDelivery) -> Result<(), RpcError> {
     let p = node.plugin(plugin).ok_or_else(|| RpcError::not_here(format!("plugin {plugin} isn't configured")))?;
+    // Events come only from the control plane, unsigned: one the node doesn't trust could forge them (sc-10787).
+    if p.roles().await.acts_on_events && crate::hosted::untrusted(node) {
+        return Err(crate::hosted::refuse(
+            node,
+            "events for a plugin that spends money or acts for the person",
+            &format!("{plugin} acts on the events it's handed, and events from the control plane aren't signed yet"),
+        ));
+    }
     if !p.config.granted("event.subscribe") {
         return Err(RpcError::refused(format!("event.subscribe isn't granted to plugin {plugin} in node.yaml")));
     }
@@ -1036,6 +1044,53 @@ async fn fleet_hosts(node: &Node) -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+    /// A node whose plane it doesn't trust hands no plane event to a plugin that acts on them; others still get theirs.
+    #[tokio::test]
+    async fn an_untrusted_planes_events_never_reach_a_plugin_that_acts() {
+        crate::test_watchdog::watch();
+        let d = tempfile::tempdir().unwrap();
+        struct Quiet;
+        #[async_trait]
+        impl Handler for Quiet {
+            async fn request(&self, _peer: &Peer, _method: &str, _p: Value) -> Result<Value, RpcError> {
+                Ok(Value::Null)
+            }
+        }
+        let peer = || {
+            let (a_tx, a_rx) = tokio::sync::mpsc::channel(16);
+            let (b_tx, b_rx) = tokio::sync::mpsc::channel(16);
+            let (to_plugin, _) = fleetlayer_plugin::connect_frames(a_rx, b_tx, Arc::new(Quiet));
+            let (plugin_side, _) = fleetlayer_plugin::connect_frames(b_rx, a_tx, Arc::new(Quiet));
+            std::mem::forget(plugin_side);
+            to_plugin
+        };
+        let acts = Roles { acts_on_events: true, ..Roles::default() };
+        let mut node = crate::Node::for_test_with(
+            d.path(),
+            vec![
+                super::PluginHandle::running_for_test("machines", acts, peer()),
+                super::PluginHandle::running_for_test("pages", Roles::default(), peer()),
+            ],
+        );
+        std::sync::Arc::get_mut(&mut node).unwrap().control = Some(crate::config::ControlConfig {
+            url: "wss://acme.fleetlayer.cloud/v1/link".into(),
+            token_file: "/t".into(),
+            untrusted: None,
+        });
+        let delivery: ext::EventDelivery = serde_json::from_value(serde_json::json!({
+            "id": 1, "source": "fleetlayer capacity",
+            "event": {
+                "channel": "capacity", "kind": "node.idle", "summary": "n is idle",
+                "at": "2026-12-07T09:00:00Z", "body": {}
+            }
+        }))
+        .unwrap();
+        let e = super::deliver_event(&node, "machines", &delivery).await.unwrap_err();
+        assert!(e.message.contains("machines acts on the events it's handed"), "{}", e.message);
+        let e = super::deliver_event(&node, "pages", &delivery).await.unwrap_err();
+        assert!(e.message.contains("event.subscribe isn't granted"), "past the check, to the grant: {}", e.message);
+    }
+
     use super::*;
 
     #[test]

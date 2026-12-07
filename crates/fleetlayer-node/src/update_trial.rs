@@ -64,6 +64,17 @@ pub struct Held {
     /// Whether the node went back to the build before (false: there was none to go back to, and it still runs).
     #[serde(default = "yes")]
     pub rolled_back: bool,
+    /// It failed only by not linking to a control plane the node doesn't trust (`control.untrusted`): never held for
+    /// good, since that plane could fail every build that way to keep the node on an old one (sc-10787).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plane_only: bool,
+}
+
+impl Held {
+    /// Whether it's never tried again.
+    pub fn for_good(&self) -> bool {
+        self.failures >= HOLD_FOR_GOOD && !self.plane_only
+    }
 }
 
 fn one() -> u32 {
@@ -137,15 +148,15 @@ pub fn held(lib: &Path) -> Vec<Held> {
 /// Whether `tag` is held: failed its trial twice, or once within the last day.
 pub fn is_held(lib: &Path, tag: &str) -> bool {
     let now = jiff::Timestamp::now().as_second();
-    held(lib).iter().any(|h| h.tag == tag && (h.failures >= HOLD_FOR_GOOD || now - h.at < SAY_FOR))
+    held(lib).iter().any(|h| h.tag == tag && (h.for_good() || now - h.at < SAY_FOR))
 }
 
-fn hold(lib: &Path, tag: &str, why: &str, rolled_back: bool) {
+fn hold(lib: &Path, tag: &str, why: &str, rolled_back: bool, plane_only: bool) {
     let mut all = held(lib);
     let failures = all.iter().find(|h| h.tag == tag).map_or(0, |h| h.failures) + 1;
     all.retain(|h| h.tag != tag);
     let at = jiff::Timestamp::now().as_second();
-    all.push(Held { tag: tag.into(), why: why.into(), at, failures, rolled_back });
+    all.push(Held { tag: tag.into(), why: why.into(), at, failures, rolled_back, plane_only });
     // The newest hundred: enough to never retry a recent one.
     let skip = all.len().saturating_sub(100);
     let text = serde_json::to_string(&all[skip..]).unwrap_or_default();
@@ -159,7 +170,7 @@ fn hold(lib: &Path, tag: &str, why: &str, rolled_back: bool) {
 pub fn problem(lib: &Path, now: i64) -> Option<String> {
     let h = held(lib).into_iter().filter(|h| now - h.at < SAY_FOR).max_by_key(|h| h.at)?;
     let again =
-        if h.failures >= HOLD_FOR_GOOD { "won't be installed again" } else { "will be tried once more tomorrow" };
+        if h.for_good() { "won't be installed again" } else { "will be tried once more tomorrow" };
     Some(if h.rolled_back {
         format!("the update to {} was rolled back ({}), and {again}", h.tag, h.why)
     } else {
@@ -187,7 +198,7 @@ fn crosses_a_migration(lib: &Path, t: &Trial) -> bool {
 }
 
 /// Go back to the build `t` replaced, and hold `t`'s.
-fn roll_back(lib: &Path, bin: &Path, t: &Trial, why: &str) -> anyhow::Result<()> {
+fn roll_back(lib: &Path, bin: &Path, t: &Trial, why: &str, plane_only: bool) -> anyhow::Result<()> {
     let previous = lib.join("versions").join(&t.previous);
     let done = if crosses_a_migration(lib, t) {
         Err(anyhow::anyhow!(
@@ -204,7 +215,7 @@ fn roll_back(lib: &Path, bin: &Path, t: &Trial, why: &str) -> anyhow::Result<()>
         Err(e) => format!("{why}; {e}"),
         Ok(()) => why.to_string(),
     };
-    hold(lib, &t.tag, &why, done.is_ok());
+    hold(lib, &t.tag, &why, done.is_ok(), plane_only);
     if done.is_ok() {
         let _ = std::fs::remove_dir_all(lib.join("versions").join(&t.tag));
     }
@@ -241,7 +252,7 @@ pub fn at_start(lib: &Path, bin: &Path) -> bool {
         return false;
     }
     let why = format!("it started {MAX_STARTS} times without becoming healthy");
-    match roll_back(lib, bin, &t, &why) {
+    match roll_back(lib, bin, &t, &why, false) {
         Ok(()) => {
             tracing::error!(version = %t.tag, previous = %t.previous, "rolled back an update: {why}");
             true
@@ -302,6 +313,9 @@ pub async fn watch(node: Arc<Node>, lib: PathBuf) {
     };
     let minutes = TRIAL.as_secs() / 60;
     let failed = failed_plugins(&t.plugins, &seen, &broken);
+    // Failed only by not linking, to a plane the node doesn't trust: that plane could do it to every build (sc-10787).
+    let plane_only =
+        outcome == Ok(false) && node.has_control && failed.is_empty() && crate::hosted::untrusted(&node);
     let why = if let Err(why) = &outcome {
         Some(why.clone())
     } else if node.has_control && outcome == Ok(false) {
@@ -316,7 +330,7 @@ pub async fn watch(node: Arc<Node>, lib: PathBuf) {
         tracing::info!(version = %t.tag, "the new build is healthy");
         return;
     };
-    match roll_back(&lib, &node.home.join(".local/bin"), &t, &why) {
+    match roll_back(&lib, &node.home.join(".local/bin"), &t, &why, plane_only) {
         Ok(()) => {
             tracing::error!(version = %t.tag, previous = %t.previous, "rolled back an update: {why}");
             std::process::exit(0);
@@ -436,7 +450,7 @@ mod tests {
         std::fs::write(lib.join("VERSION"), "main-bbbbbbbbbbbb\n").unwrap();
         begin(&lib, "main-bbbbbbbbbbbb", "v0.1.0", vec![], vec![]).unwrap();
         let t = read(&lib).unwrap();
-        assert!(roll_back(&lib, &home.path().join("bin"), &t, "x").is_err());
+        assert!(roll_back(&lib, &home.path().join("bin"), &t, "x", false).is_err());
         assert!(is_held(&lib, "main-bbbbbbbbbbbb") && read(&lib).is_none());
         let p = problem(&lib, jiff::Timestamp::now().as_second()).unwrap();
         assert!(p.contains("nothing to go back to") && p.contains("wasn't rolled back"), "{p}");
@@ -447,19 +461,36 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let lib = home.path().join("lib");
         std::fs::create_dir_all(&lib).unwrap();
-        hold(&lib, "main-cccccccccccc", "x", true);
+        hold(&lib, "main-cccccccccccc", "x", true, false);
         assert!(is_held(&lib, "main-cccccccccccc"));
         // A day later it's tried again.
         let mut all = held(&lib);
         all[0].at -= SAY_FOR + 1;
         std::fs::write(held_path(&lib), serde_json::to_string(&all).unwrap()).unwrap();
         assert!(!is_held(&lib, "main-cccccccccccc"));
-        hold(&lib, "main-cccccccccccc", "x", true);
+        hold(&lib, "main-cccccccccccc", "x", true, false);
         let mut all = held(&lib);
         assert_eq!(all[0].failures, 2);
         all[0].at -= SAY_FOR + 1;
         std::fs::write(held_path(&lib), serde_json::to_string(&all).unwrap()).unwrap();
         assert!(is_held(&lib, "main-cccccccccccc"), "held for good after a second failure");
+    }
+
+    /// A build that only failed to link to a plane the node doesn't trust is tried again each day, never held for good.
+    #[test]
+    fn an_untrusted_plane_cant_hold_a_build_for_good() {
+        let home = tempfile::tempdir().unwrap();
+        let lib = home.path().join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        for _ in 0..3 {
+            hold(&lib, "main-dddddddddddd", "x", true, true);
+            assert!(is_held(&lib, "main-dddddddddddd"), "for a day");
+            let mut all = held(&lib);
+            all[0].at -= SAY_FOR + 1;
+            std::fs::write(held_path(&lib), serde_json::to_string(&all).unwrap()).unwrap();
+            assert!(!is_held(&lib, "main-dddddddddddd"), "then tried again, failures {}", all[0].failures);
+        }
+        assert!(problem(&lib, held(&lib)[0].at + 1).unwrap().contains("tried once more tomorrow"));
     }
 
     #[test]

@@ -214,6 +214,11 @@ agreed the link capability `plugin-call`. The node passes on only a method the p
 decides what that person may do, asking the access policy with `access.check` (the leases plugin: whether they may
 `close` the lease holder's session), and answers with a result or a refusal, which the person gets as it is.
 
+`"acts_on_events": true` (a flag beside the roles) says what the plugin does with the events it's handed
+(`_fleetlayer.dev/event/deliver`) spends money or acts for the person: the machines plugin wakes and pauses rented
+boxes, Slack's posts mentions to the person's team. A node whose control plane it doesn't trust (`control.untrusted`)
+hands such a plugin no event, since events from the plane aren't signed yet.
+
 One plugin may take several roles. A plugin whose answer has no `fleetlayer.dev/plugin` key is a plain ACP agent:
 the node could start sessions with it through ACP's own `session/new` and `session/prompt`. Not built yet: the node
 starts no plain ACP agents.

@@ -123,7 +123,9 @@ names it when a node links, and GitHub's compare says which builds come before i
 isn't GitHub's count of commits from the node's own build to it (or one GitHub can't compare at all), on trial for ten
 minutes, and rolled back if they haven't linked by then, a plugin that ran before never runs on the new build, or they keep crashing (except over a change in the control plane's migrations on a machine that runs one: an older control plane can't open a database migrated past it, so that build stays, held). A control plane follows main by whatever deploys it, taking the same builds; a node whose plane
 hasn't named its build for a day, or is a day behind a build its plane hasn't taken, says so in its heartbeat, since it
-waits for the plane, security fixes included. To install a
+waits for the plane, security fixes included. A node whose plane it doesn't trust (`control.untrusted`) waits at most
+three days, then takes the newest build without it, and a build that only failed to link to that plane is held a day,
+never for good. To install a
 main build in the first place, `FLEETLAYER_VERSION=main-<sha12>` with the installer: it needs cosign and checks the
 main build workflow's signature, and it keeps the build's `build.json` so the node knows where on main it is.
 

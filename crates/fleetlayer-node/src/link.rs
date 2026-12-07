@@ -867,6 +867,7 @@ impl Handler for FromControl {
                 "summaries are sealed on this node, so it writes no catch-up for the control plane (docs/plugins/summaries.md)",
             )),
             l::method::CATCHUP => {
+                crate::plane_limits::catchup(&self.node)?;
                 self.node.ask_observer(ext::method::SUMMARY_CATCHUP, &p, Duration::from_secs(480)).await
             }
             l::method::RESOLVE => crate::sealed_names::resolve(&self.node, params(p)?).await,
