@@ -393,6 +393,8 @@ pub async fn member_remove(db: &Db, tenant: &str, handle: &str, by: &str) -> any
         .execute(db)
         .await?;
     crate::browser_keys::revoke_person(db, tenant, &person, by, "removed from the tenant").await?;
+    // Shares to them and by them end: invited again, they start with none (sc-10890).
+    crate::shares::end_person(db, tenant, &person).await?;
     // Their own nodes' agents lose this tenant (they keep their other tenants); team and tenant nodes stay.
     let own: Vec<String> = sqlx::query("SELECT name FROM nodes WHERE owner = ?")
         .bind(&person)

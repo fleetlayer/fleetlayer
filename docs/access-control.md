@@ -643,13 +643,14 @@ is shared: from the page's Share pane, or an agent with `fleetlayer pages share 
   that's closed ends an agent's shares), until it's ended or its `--for` runs out, and while the page's folder is
   there: the pages service ends the shares of a folder that's gone within seconds, so a folder made again under the
   same name opens to nobody. It's kept by the person's ID, so a handle given to someone else later doesn't inherit
-  it. Each sharer has their own share: sharing again extends yours, never another's.
+  it. Each sharer has their own share: sharing again extends yours, never another's. Removing a person from the
+  tenant ends every share to them and every share they made, so inviting them back brings none back.
 - **Ending takes effect at once for decisions**; a page the person has open is refused at its next check, within a
   minute (the pages service remembers a decision for a minute; ending one from its Share pane forgets it there and
   then).
 - **Recorded:** each share and each end is in the audit log, with the sharer's reason, and published as a
   `share.created` or `share.ended` event on the `access` channel. `fleetlayer-control shares list` shows them, `shares remove <id>`
-  ends one. The sharer, the person it's shared with and anyone who may share the page can end it too.
+  ends one (a page's `read` share with the chat and edit shares beside it, as every other way of ending it does). The sharer, the person it's shared with and anyone who may share the page can end it too.
 
 **Asking a page's agent.** A share can also let the person ask the page's agent for changes, through that page's
 chat only: the Share pane's "Can ask this page's agent for changes: it acts with your agent's access", or `fleetlayer
@@ -663,8 +664,8 @@ Ending the `read` share ends it too.
 
 **Letting the person change the page.** The Share pane's "Can change the page themselves", or `fleetlayer pages
 share … --edit`, adds a `write` share of that one page beside the `read` one, so they can [edit](plugins/pages.md#editing)
-it from the browser. It holds only while the sharer may change the page themselves, and sharing again without it
-takes it away. Ending the `read` share ends it too.
+it from the browser. It holds only while the sharer may change the page themselves and their `read` share of it holds
+too: ending the `read` share, however it ends, ends this one, and sharing again without it takes it away.
 
 ## Agents setting people's notifications
 
