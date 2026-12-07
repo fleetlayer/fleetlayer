@@ -216,6 +216,12 @@ impl NodeKey {
         B64.encode(self.0.sign(&bundle_message(body)).to_bytes())
     }
 
+    /// Sign a revealed answer's body (`reveal_message`): the node that sealed values for another vouches that it did, so a
+    /// node that doesn't trust its control plane can tell its answer from one the plane sealed itself (sc-10787).
+    pub fn sign_reveal(&self, body: &[u8]) -> String {
+        B64.encode(self.0.sign(&reveal_message(body)).to_bytes())
+    }
+
     /// Prove in a link's hello that this node holds its sign key (sc-10343): the control plane's challenge for that
     /// link and the age keys the hello offers, under their own domain (`hello_proof_message`). Base64url.
     pub fn sign_hello(&self, challenge: &str, public_key: &str, pq_public_key: &str) -> String {
@@ -274,6 +280,13 @@ fn bundle_message(body: &[u8]) -> Vec<u8> {
     msg
 }
 
+/// What a revealed answer's signature covers: its own domain, then the body.
+fn reveal_message(body: &[u8]) -> Vec<u8> {
+    let mut msg = b"fleetlayer-reveal/1\0".to_vec();
+    msg.extend_from_slice(body);
+    msg
+}
+
 /// Check a bundle's signature (`NodeKey::sign_bundle`) with the publishing node's key.
 pub fn verify_bundle(body: &[u8], signature: &str, public: &[u8; 32]) -> Result<(), String> {
     let sig = B64.decode(signature).map_err(|_| "a signature that isn't base64url".to_string())?;
@@ -281,6 +294,15 @@ pub fn verify_bundle(body: &[u8], signature: &str, public: &[u8; 32]) -> Result<
     let vk = VerifyingKey::from_bytes(public).map_err(|_| "not a valid Ed25519 key".to_string())?;
     vk.verify_strict(&bundle_message(body), &Signature::from_bytes(&sig))
         .map_err(|_| "its signature doesn't match the publishing node's key".to_string())
+}
+
+/// Check a revealed answer's signature (`NodeKey::sign_reveal`) with the revealing node's key.
+pub fn verify_reveal(body: &[u8], signature: &str, public: &[u8; 32]) -> Result<(), String> {
+    let sig = B64.decode(signature).map_err(|_| "a signature that isn't base64url".to_string())?;
+    let sig: [u8; 64] = sig.try_into().map_err(|_| "a signature that isn't 64 bytes".to_string())?;
+    let vk = VerifyingKey::from_bytes(public).map_err(|_| "not a valid Ed25519 key".to_string())?;
+    vk.verify_strict(&reveal_message(body), &Signature::from_bytes(&sig))
+        .map_err(|_| "its signature doesn't match the revealing node's key".to_string())
 }
 
 /// Check a put secret's signature (`NodeKey::sign_secret_put`) with the putting node's key.
@@ -551,6 +573,17 @@ mod tests {
         assert!(verify_bundle(b"body", &sig, &NodeKey::from_seed([6; 32]).public_bytes()).is_err());
         // A put's signature over the same bytes isn't a bundle's.
         assert!(verify_bundle(b"body", &k.sign_secret_put(b"body"), &k.public_bytes()).is_err());
+        // Nor is a reveal's.
+        assert!(verify_bundle(b"body", &k.sign_reveal(b"body"), &k.public_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_reveal_signature_is_its_own() {
+        let k = NodeKey::from_seed([7; 32]);
+        let sig = k.sign_reveal(b"body");
+        assert!(verify_reveal(b"body", &sig, &k.public_bytes()).is_ok());
+        assert!(verify_reveal(b"bodx", &sig, &k.public_bytes()).is_err());
+        assert!(verify_reveal(b"body", &k.sign_secret_put(b"body"), &k.public_bytes()).is_err());
     }
 
     #[test]

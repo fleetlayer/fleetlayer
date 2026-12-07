@@ -275,6 +275,28 @@ pub fn decide(rules: &Rules, from: &[String], to: &[String], facts: Facts, now_m
     Ok(())
 }
 
+/// The decision for a sender nobody vouches for: a message the control plane writes itself, with no session of another
+/// node behind it, which a node that doesn't trust its plane can't place (sc-10787). It could be anyone, so every `deny`
+/// rule for the target refuses it, every `only` rule that leaves the target out does, a reply isn't believed, and where
+/// an `allow` must let it through, only one for everyone (`*`) does.
+pub fn decide_unvouched(rules: &Rules, to: &[String], needs_allow: bool, now_ms: i64) -> Result<(), String> {
+    for r in rules.deny.iter().filter(|r| in_force(r, now_ms)) {
+        if target(r, to) {
+            return Err(r.at.clone());
+        }
+    }
+    for r in rules.only.iter().filter(|r| in_force(r, now_ms)) {
+        if !target(r, to) {
+            return Err(r.at.clone());
+        }
+    }
+    let for_everyone = |r: &Rule| r.who.iter().any(|w| w == "*") && r.except.is_empty();
+    if needs_allow && !rules.allow.iter().any(|r| in_force(r, now_ms) && for_everyone(r) && target(r, to)) {
+        return Err("allow".into());
+    }
+    Ok(())
+}
+
 /// Whether a term could name some session on `node`: `*`, or a pattern whose node part matches it.
 fn on_node(term: &str, node: &str) -> bool {
     term == "*" || term.rsplit_once('@').is_some_and(|(_, n)| glob(n, node))
@@ -352,6 +374,29 @@ mod tests {
         assert_eq!(decide(&r, &other, &review, needs, 0), Ok(()));
         assert_eq!(decide(&r, &worker, &review, needs, 0), Err("allow".into()), "left out by except");
         assert_eq!(decide(&r, &other, &secret, needs, 0), Err("allow".into()));
+    }
+
+    #[test]
+    fn a_sender_nobody_vouches_for_meets_every_rule() {
+        let r = extract(&json!({
+            "deny": [{"who": "worker@build", "can": "message", "to": "secret@home"}],
+            "allow": [{"who": "*@build", "can": "message", "to": "review@home"},
+                      {"who": "*", "can": "message", "to": "inbox@home"}]
+        }))
+        .unwrap();
+        let secret = names(&["secret@home", "s1@home"]);
+        let review = names(&["review@home", "r1@home"]);
+        let inbox = names(&["inbox@home", "i1@home"]);
+        // Whoever it claims to be, a deny for the target applies.
+        assert_eq!(decide_unvouched(&r, &secret, false, 0), Err("deny[0]".into()));
+        assert_eq!(decide_unvouched(&r, &review, false, 0), Ok(()));
+        // Where an allow must let it through, only one for everyone does.
+        assert_eq!(decide_unvouched(&r, &review, true, 0), Err("allow".into()));
+        assert_eq!(decide_unvouched(&r, &inbox, true, 0), Ok(()));
+        // An only rule for anyone limits it, reply or not.
+        let only = extract(&json!({"only": [{"who": "*@triage", "can": "message", "to": ["inbox@home"]}]})).unwrap();
+        assert_eq!(decide_unvouched(&only, &review, false, 0), Err("only[0]".into()));
+        assert_eq!(decide_unvouched(&only, &inbox, false, 0), Ok(()));
     }
 
     #[test]

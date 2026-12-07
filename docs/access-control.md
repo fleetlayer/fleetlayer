@@ -1297,14 +1297,21 @@ control:
     sign-in service, takes a bundle (file sync's skills and settings, 1Password's and the AI auth hub's secrets) only
     signed by an anchored node with its own owner, and takes a node's secret put only from an anchored node, never pinning a key the
     plane lists on first use. Until a person confirms a node at the sign-in service, nothing secret goes to it or comes
-    from it.
+    from it. A revealed secret (1Password's `reveal`) comes signed by the node that revealed it, and is opened only if
+    that's the node and the plugin asked, and only if it was read after the ask began (the plane could otherwise hand
+    back an older answer, such as a value from before a rotation).
+  - **The plane's own words:** an event, or a message no other node's session vouched for (a "person" or a service the
+    plane names, or a session's name the plane wrote without the sealed address that session's own node signs), is
+    framed for the agent as outside data with the node's own marker, is never queued past a
+    session waiting on its person, and meets every rule for single sessions as if it came from anyone. A person's words
+    typed in from the dashboard or the phone start with "(via the control plane, not signed by the person)" until
+    they come signed by the person's device. A child's notice comes without its last message.
 - **Where you see it:** `fleetlayer status` says when a node doesn't trust its plane (and `--json` has
   `control.untrusted`), so you can tell which mode each machine is in. Each refusal is the caller's error, a line in the node's log and audit journal, and a problem in
   the node's health for a day (or until the node restarts), which `fleetlayer status` and the node's heartbeat show. The node reports that
   itself, so the plane can't hide it. Nothing it refuses changes a setting of yours: bypass mode and approvals stay as
   you set them.
-- **Still to come:** more refusals the node can make on its own (rules for single sessions on every kind of delivery,
-  transcripts and terminals, starts' folder trust), then shared tools, commands, session starts and
+- **Still to come:** more refusals the node can make on its own (transcripts and terminals, starts' folder trust), then shared tools, commands, session starts and
   a person's words decided on the node from the signed policy and the person's signed requests. Until those land, a
   hosted plane is trusted for them.
 

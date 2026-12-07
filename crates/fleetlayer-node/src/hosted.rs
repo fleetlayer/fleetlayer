@@ -25,6 +25,15 @@ pub fn untrusted(node: &Node) -> bool {
     node.control.as_ref().is_some_and(crate::config::ControlConfig::untrusted)
 }
 
+/// What starts a person's words typed in from a plane the node doesn't trust: until they come signed by the person's
+/// device (sc-9498), the agent can't know the person wrote them, and is told so.
+pub const UNSIGNED_SAY: &str = "(via the control plane, not signed by the person)";
+
+/// A person's `text` as it's typed: marked [`UNSIGNED_SAY`] on a node that doesn't trust its plane.
+pub fn unsigned_say(node: &Node, text: String) -> String {
+    if untrusted(node) { format!("{UNSIGNED_SAY} {text}") } else { text }
+}
+
 /// Refused kinds of request in the past day: what was refused, how often, and when last.
 #[derive(Default)]
 struct Refused {
@@ -122,10 +131,12 @@ mod tests {
         };
         set(&mut node, "ws://10.0.0.5:7600/v1/link", None);
         assert!(!untrusted(&node));
+        assert_eq!(unsigned_say(&node, "go".into()), "go");
         set(&mut node, "wss://acme.fleetlayer.cloud/v1/link", None);
         assert!(untrusted(&node));
         set(&mut node, "ws://10.0.0.5:7600/v1/link", Some(true));
         assert!(untrusted(&node));
+        assert_eq!(unsigned_say(&node, "go".into()), format!("{UNSIGNED_SAY} go"));
         let e = refuse(&node, "fleet instructions", "they'd rewrite every agent's instructions");
         assert!(e.message.contains("n doesn't take fleet instructions"), "{}", e.message);
         assert!(problems().iter().any(|p| p.contains("fleet instructions")));

@@ -471,9 +471,15 @@ impl Local {
             "node/secrets_open" => {
                 let sealed = p["sealed"].as_str().ok_or_else(|| RpcError::invalid_params("sealed"))?;
                 // Both layers, or refused: a copy with the X25519 layer alone doesn't open.
-                let items = crate::sync::open(node, sealed)
+                // `source`: the node asked, whose signature a node that doesn't trust its plane needs, and `plugin`
+                // the plugin asked there (sc-10787). `untrusted` tells the caller to hold the items to its own
+                // freshness check, since the plane could replay an older answer (sc-10854).
+                let source = p["source"].as_str();
+                let plugin = p["plugin"].as_str().unwrap_or("1password");
+                let items = crate::sync::open_reveal(node, sealed, source, plugin)
+                    .await
                     .map_err(|e| RpcError::refused(format!("opening it with this node's keys: {e}")))?;
-                answer(&json!({"items": items}))
+                answer(&json!({"items": items, "untrusted": crate::hosted::untrusted(node)}))
             }
             // Values a run of this Unix user got without delivery (asked each time): redacted from what the node sends
             // for a day. Any process of the user could do worse than add redactions, so this gives nothing new.

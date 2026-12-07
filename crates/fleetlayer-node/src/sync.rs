@@ -274,7 +274,8 @@ pub(crate) fn write_map(path: &std::path::Path, map: &HashMap<String, Value>) ->
     std::fs::rename(tmp, path)
 }
 
-/// Open a sealed copy with this node's keys (`crate::pq::open`, both layers or refused): its items.
+/// Open a sealed copy with this node's keys (`crate::pq::open`, both layers or refused): its items, in the bare form.
+#[cfg(test)]
 pub fn open(node: &Node, sealed: &str) -> anyhow::Result<Vec<SyncItem>> {
     let plain = crate::pq::open(&node.identity, &node.pq_identity, sealed)?;
     Ok(serde_json::from_slice(&plain)?)
@@ -725,9 +726,60 @@ pub async fn seal_for(node: &Arc<Node>, plugin: &str, s: ext::SyncSeal) -> Resul
         tracing::error!(target = %s.target, plugin, "refusing to seal: {why}");
         return Err(RpcError::refused(format!("{} couldn't record this in the audit log: {why}", node.name)));
     }
-    let plain = serde_json::to_vec(&s.items).map_err(|e| RpcError::internal(e.to_string()))?;
+    let plain = reveal_plain(node, plugin, &t, &s.items)?;
     let sealed = seal_planned(&t, &plan, &plain).map_err(|e| RpcError::refused(e.to_string()))?;
     Ok(json!({"sealed": sealed}))
+}
+
+/// What a reveal seals for `target`: on a node that doesn't trust its plane, `{body, sig}`, the body naming this node,
+/// the plugin, the target and the items, signed with this node's sign key (`NodeKey::sign_reveal`), since the plane
+/// could seal an answer of its own to the target's public key (sc-10787); elsewhere the bare items, which nodes on older
+/// builds read (sc-10830).
+fn reveal_plain(node: &Node, plugin: &str, target: &str, items: &[SyncItem]) -> Result<Vec<u8>, RpcError> {
+    let internal = |e: serde_json::Error| RpcError::internal(e.to_string());
+    if !crate::hosted::untrusted(node) {
+        return serde_json::to_vec(items).map_err(internal);
+    }
+    let body = serde_json::to_string(&json!({"from": node.name, "plugin": plugin, "target": target, "items": items}))
+        .map_err(internal)?;
+    let key = fleetlayer_secrets::workload::NodeKey::load_or_create(&crate::openbao::key_path(node))
+        .map_err(RpcError::internal)?;
+    serde_json::to_vec(&json!({"body": body, "sig": key.sign_reveal(body.as_bytes())})).map_err(internal)
+}
+
+/// Open a revealed answer `source`'s node sealed for this one (`seal_for`): its items. A node that doesn't trust its
+/// plane takes it only signed by `source` with a key anchored at the sign-in service; a signed answer must name this
+/// node, the `plugin` asked and, where the asker knows it, `source` (sc-10787). How fresh the answer is, the asker
+/// checks in the items (the 1Password source's `readAt`), since the plane could replay an older one (sc-10854).
+pub(crate) async fn open_reveal(
+    node: &Node,
+    sealed: &str,
+    source: Option<&str>,
+    plugin: &str,
+) -> Result<Vec<SyncItem>, String> {
+    let plain = crate::pq::open(&node.identity, &node.pq_identity, sealed).map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_slice(&plain).map_err(|e| e.to_string())?;
+    let untrusted = crate::hosted::untrusted(node);
+    let refuse = |why: String| crate::hosted::refuse(node, "a revealed answer it can't check", &why).message;
+    if v.is_array() {
+        if untrusted {
+            return Err(refuse("it came unsigned, so who sealed it is only the plane's word".into()));
+        }
+        return serde_json::from_value(v).map_err(|e| e.to_string());
+    }
+    let (Some(body), Some(sig)) = (v["body"].as_str(), v["sig"].as_str()) else {
+        return Err("neither items nor a signed answer".into());
+    };
+    let b: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    if b["target"] != node.name.as_str() || b["plugin"] != plugin || source.is_some_and(|s| b["from"] != s) {
+        return Err("an answer sealed for another node, by another plugin, or by another source than the one asked".into());
+    }
+    if untrusted {
+        let Some(source) = source else { return Err(refuse("the asker didn't say which node it asked".into())) };
+        let key = crate::secret_put::signer_key(node, source).await.map_err(refuse)?;
+        fleetlayer_secrets::workload::verify_reveal(body.as_bytes(), sig, &key).map_err(refuse)?;
+    }
+    serde_json::from_value(b["items"].clone()).map_err(|e| e.to_string())
 }
 
 /// A target that missed a bundle is back.
@@ -1385,5 +1437,44 @@ mod tests {
     fn applied_versions_are_kept_per_publisher() {
         assert_eq!(applied_key("file-sync/skills", "laptop"), "file-sync/skills@laptop");
         assert_ne!(applied_key("file-sync/skills", "laptop"), applied_key("file-sync/skills", "server"));
+    }
+
+    /// sc-10787: a reveal is signed by the revealing node on an untrusted plane, and an untrusted node needs that
+    /// signature, from the node it asked; elsewhere the bare items go and are read as before.
+    #[tokio::test]
+    async fn a_revealed_answer_is_signed_and_checked_where_the_plane_isnt_trusted() {
+        crate::test_watchdog::watch();
+        let hosted = |node: &mut Arc<Node>| {
+            Arc::get_mut(node).unwrap().control = Some(crate::config::ControlConfig {
+                url: "wss://acme.fleetlayer.cloud/v1/link".into(),
+                token_file: "/t".into(),
+                untrusted: None,
+            });
+        };
+        let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut source = Node::for_test(d1.path());
+        let mut asker = Node::for_test(d2.path());
+        let items = vec![SyncItem::text("answer.json", "{\"secrets\":[]}")];
+        let pq = crate::pq::Plan::Nested {
+            x25519: asker.public_key.clone(),
+            pq: asker.pq_public_key.clone(),
+            proven: true,
+        };
+        let seal = |plain: &[u8]| seal_planned("n", &pq, plain).unwrap();
+        // Trusted: the bare items, read as before.
+        let bare = seal(&reveal_plain(&source, "1password", "n", &items).unwrap());
+        assert_eq!(open_reveal(&asker, &bare, Some("n"), "1password").await.unwrap(), items);
+        // Untrusted source: signed; a trusted asker reads it and checks it names it and the source asked.
+        hosted(&mut source);
+        let signed = seal(&reveal_plain(&source, "1password", "n", &items).unwrap());
+        assert_eq!(open_reveal(&asker, &signed, Some("n"), "1password").await.unwrap(), items);
+        assert!(open_reveal(&asker, &signed, Some("other"), "1password").await.unwrap_err().contains("another source"));
+        assert!(open_reveal(&asker, &signed, Some("n"), "files").await.unwrap_err().contains("another plugin"));
+        // Untrusted asker: refuses the bare form, and one whose source it can't anchor or doesn't know.
+        hosted(&mut asker);
+        assert!(open_reveal(&asker, &bare, Some("n"), "1password").await.unwrap_err().contains("unsigned"));
+        assert!(open_reveal(&asker, &signed, None, "1password").await.unwrap_err().contains("didn't say which node"));
+        let e = open_reveal(&asker, &signed, Some("n"), "1password").await.unwrap_err();
+        assert!(e.contains("signature doesn't match"), "its own name, but another node's key: {e}");
     }
 }
