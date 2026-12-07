@@ -518,6 +518,16 @@ fn watch_confirmation(node: Arc<Node>, m: Moving) {
 async fn confirmed(node: &Node, url: &str) {
     *node.link.moved_to.lock().await = None;
     *node.link.url.lock().await = Some(url.to_string());
+    // A plane the node doesn't trust can prove a move to an address of its own: followed until the node restarts, never
+    // written into node.yaml, where it would last (sc-10787).
+    if crate::hosted::untrusted(node) {
+        crate::hosted::refuse_notice(
+            node,
+            "a lasting move",
+            "the new address is used until the node restarts, and only the person writes control.url in node.yaml",
+        );
+        return;
+    }
     match crate::config::set_control_url(&node.config_path, url) {
         Ok(()) => {
             tracing::info!(%url, path = %node.config_path.display(), "the control plane moved: saved its new address")
@@ -975,7 +985,11 @@ impl Handler for FromControl {
         if method == l::method::WINDOW {
             match serde_json::from_value::<l::WindowNotice>(p) {
                 // Closing sessions and running hooks takes a while: not on the link's reader.
-                Ok(n) => drop(tokio::spawn(crate::window::notice(self.node.clone(), n))),
+                Ok(n) => {
+                    if crate::window::takes_from_plane(&self.node, &n) {
+                        drop(tokio::spawn(crate::window::notice(self.node.clone(), n)));
+                    }
+                }
                 Err(e) => tracing::warn!("a window notice the node can't read: {e}"),
             }
             return;

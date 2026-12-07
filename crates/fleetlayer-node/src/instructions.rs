@@ -37,6 +37,14 @@ fn header(version: i64) -> String {
 
 /// `link/instructions`: write (or, with none, remove) this node's fleet instructions. Answers `{applied: version}`.
 pub async fn serve(node: &crate::Node, i: l::Instructions) -> Result<Value, RpcError> {
+    // From a plane it doesn't trust: neither written nor removed, so what's installed stays as it is (sc-10787).
+    if crate::hosted::untrusted(node) {
+        return Err(crate::hosted::refuse(
+            node,
+            "fleet instructions",
+            "they'd change what every agent here reads as its own instructions; what's installed stays as it is",
+        ));
+    }
     let text = i.text.filter(|t| !t.trim().is_empty() && node.instructions);
     let home = node.home.clone();
     let version = i.version;
@@ -287,5 +295,26 @@ mod tests {
         assert_eq!(r["applied"], 2);
         assert_eq!(std::fs::read_to_string(p.join(".claude/CLAUDE.md")).unwrap(), format!("mine\n{CLAUDE_IMPORT}\n"));
         assert!(!p.join(".claude/fleetlayer.md").exists());
+    }
+
+    #[tokio::test]
+    async fn an_untrusted_plane_neither_writes_nor_removes_them() {
+        let h = home();
+        let p = h.path();
+        apply(p, 1, Some("x")).unwrap();
+        let files = [".claude/CLAUDE.md", ".claude/fleetlayer.md", ".gemini/fleetlayer.md", ".codex/AGENTS.md"];
+        let before: Vec<String> = files.iter().map(|f| std::fs::read_to_string(p.join(f)).unwrap()).collect();
+        let mut node = crate::Node::for_test(p);
+        Arc::get_mut(&mut node).unwrap().control = Some(crate::config::ControlConfig {
+            url: "wss://acme.fleetlayer.cloud/v1/link".into(),
+            token_file: "/t".into(),
+            untrusted: None,
+        });
+        for text in [Some("planted".to_string()), None] {
+            let e = serve(&node, l::Instructions { version: 2, text }).await.unwrap_err();
+            assert!(e.message.contains("doesn't take fleet instructions"), "{}", e.message);
+        }
+        let after: Vec<String> = files.iter().map(|f| std::fs::read_to_string(p.join(f)).unwrap()).collect();
+        assert_eq!(before, after);
     }
 }

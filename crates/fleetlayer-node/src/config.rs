@@ -349,6 +349,29 @@ pub struct ControlConfig {
     pub url: String,
     /// A file holding this node's token (from `fleetlayer-control node add`), mode 0600.
     pub token_file: PathBuf,
+    /// Whether this node trusts the control plane to decide for it (sc-10787). `true` for a plane someone else runs (a
+    /// hosted cell): the node then refuses what such a plane could abuse (`crate::hosted`). Only this file sets it,
+    /// never the link. Left out, it's `true` for an address under fleetlayer.cloud and `false` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub untrusted: Option<bool>,
+}
+
+impl ControlConfig {
+    /// [`ControlConfig::untrusted`] as it applies: the setting, else whether the address is a hosted one.
+    pub fn untrusted(&self) -> bool {
+        self.untrusted.unwrap_or_else(|| hosted_address(&self.url))
+    }
+}
+
+/// Whether a link address is under fleetlayer.cloud, where Fleetlayer's hosted cells live. Only a default: a hosted
+/// plane on a domain of its own is marked by `untrusted: true`, which its join writes.
+/// The host is read with the same parser the link connects with; an address it can't read counts as hosted, so a
+/// strange address errs towards refusing.
+pub fn hosted_address(url: &str) -> bool {
+    let Ok(uri) = url.parse::<tokio_tungstenite::tungstenite::http::Uri>() else { return true };
+    let Some(host) = uri.host() else { return true };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "fleetlayer.cloud" || host.ends_with(".fleetlayer.cloud")
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -488,10 +511,18 @@ impl NodeConfig {
 /// to a temporary file with the same permissions and renamed into place).
 pub fn set_control_url(path: &Path, url: &str) -> anyhow::Result<()> {
     let text = std::fs::read_to_string(path)?;
-    let out = fleetlayer_protocol::yaml_text::set_in_section(&text, "control", "url", url)
+    let before: NodeConfig = yaml_serde::from_str(&text)?;
+    let mut out = fleetlayer_protocol::yaml_text::set_in_section(&text, "control", "url", url)
         .ok_or_else(|| anyhow::anyhow!("no control: block with a url: line in it"))?;
+    // A node that didn't trust its plane keeps not trusting it at the new address: a move never turns that off, even
+    // when the setting was only the default from a hosted address.
+    let untrusted = before.control.as_ref().is_some_and(ControlConfig::untrusted);
+    if untrusted && before.control.as_ref().is_some_and(|c| c.untrusted.is_none()) {
+        out = fleetlayer_protocol::yaml_text::set_raw_in_section(&out, "control", "untrusted", "true")
+            .ok_or_else(|| anyhow::anyhow!("couldn't write control.untrusted beside the new address"))?;
+    }
     let check: NodeConfig = yaml_serde::from_str(&out)?;
-    anyhow::ensure!(check.control.is_some_and(|c| c.url == url), "the edit didn't take");
+    anyhow::ensure!(check.control.is_some_and(|c| c.url == url && c.untrusted() == untrusted), "the edit didn't take");
     fleetlayer_protocol::local::write_atomic(path, &out, 0o600)?;
     Ok(())
 }
@@ -499,6 +530,45 @@ pub fn set_control_url(path: &Path, url: &str) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hosted_address_is_untrusted_unless_the_file_says_otherwise() {
+        for (url, hosted) in [
+            ("wss://acme.fleetlayer.cloud/v1/link", true),
+            ("wss://fleetlayer.cloud/v1/link", true),
+            ("wss://ACME.Fleetlayer.Cloud.:443/v1/link", true),
+            ("wss://u@acme.fleetlayer.cloud/v1/link", true),
+            ("wss://fleetlayer.cloud.example.com/v1/link", false),
+            ("wss://evilfleetlayer.cloud/v1/link", false),
+            ("wss://example.com/fleetlayer.cloud/v1/link", false),
+            ("wss://example.com/v1/link?h=x.fleetlayer.cloud", false),
+            ("ws://10.0.0.5:7600/v1/link", false),
+            ("wss://a.fleetlayer.cloud\\x@evil.com/v1/link", true),
+            ("not a url at all", true),
+        ] {
+            assert_eq!(hosted_address(url), hosted, "{url}");
+        }
+        let c = |url: &str, untrusted| ControlConfig { url: url.into(), token_file: "/t".into(), untrusted };
+        assert!(c("wss://a.fleetlayer.cloud/v1/link", None).untrusted());
+        assert!(!c("wss://a.fleetlayer.cloud/v1/link", Some(false)).untrusted(), "the person's file decides");
+        assert!(c("wss://plane.acme.com/v1/link", Some(true)).untrusted(), "a hosted plane on its own domain");
+        assert!(!c("wss://plane.acme.com/v1/link", None).untrusted());
+    }
+
+    #[test]
+    fn a_move_never_turns_untrusted_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("node.yaml");
+        std::fs::write(&p, "name: n\ncontrol:\n  url: wss://a.fleetlayer.cloud/v1/link\n  token_file: /t\n").unwrap();
+        set_control_url(&p, "wss://elsewhere.example/v1/link").unwrap();
+        let c: NodeConfig = yaml_serde::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let c = c.control.unwrap();
+        assert_eq!((c.url.as_str(), c.untrusted), ("wss://elsewhere.example/v1/link", Some(true)));
+        // A self-hosted plane's move writes nothing new.
+        std::fs::write(&p, "name: n\ncontrol:\n  url: ws://10.0.0.5:7600/v1/link\n  token_file: /t\n").unwrap();
+        set_control_url(&p, "ws://10.0.0.6:7600/v1/link").unwrap();
+        assert!(!std::fs::read_to_string(&p).unwrap().contains("untrusted"));
+    }
 
     #[test]
     fn a_config_reads_with_defaults() {

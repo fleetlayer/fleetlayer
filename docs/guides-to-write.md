@@ -4077,3 +4077,14 @@ docs. Rough edges still open are stories on the Fleetlayer board.
 - **Where it lives now:** `AGENTS.md` (Git), `.github/workflows/ci.yml` (`changes`, `required`),
   `site/scripts/changelog.mjs`, the `fleetlayer-practices` skill. The guide: a merge queue for agents that share one
   GitHub account.
+
+## Joining a control plane someone else runs
+
+- **What it is:** a node linked to a hosted plane (or any plane run by someone you don't fully trust) believes that
+  plane's decisions unless told otherwise, so the plane could rewrite every agent's instructions, run a role window's
+  hook or move the node for good (sc-10787).
+- **How it was solved:** `untrusted: true` in node.yaml's `control:` block, written by `fleetlayer up --join <url>
+  --token-file <file> --untrusted`, and the default for addresses under fleetlayer.cloud. A plane on a custom domain
+  needs the flag: the setting counts, never the address. Refusals show in `fleetlayer status` for a day.
+- **Where it lives now:** docs/access-control.md (What an untrusted control plane can't make a node do). The guide:
+  joining a hosted plane, and what changes on your machines when you do.

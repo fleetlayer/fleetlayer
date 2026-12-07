@@ -105,7 +105,7 @@ database. Each node:
 
 - sends its token to the new address only after that address shows the proof (`/v1/move-proof`), so the token never
   goes anywhere else, and never follows a move from `wss://` down to plain `ws://`;
-- keeps the old address as its fallback, and saves the new one as `control.url` in its `node.yaml` only once the move
+- keeps the old address as its fallback, and saves the new one as `control.url` in its `node.yaml` (unless it marks the plane `untrusted`, when it follows the move only until it restarts) only once the move
   is confirmed (the new copy passed its health check). A move that's undone costs nothing: nodes come back to the old
   address. The node on the machine you ran `fleetlayer move` on links again at once, after a rollback and after a
   finished move (`fleetlayer move` asks it to); the others link again as their backoff runs out, within a minute.

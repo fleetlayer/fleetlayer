@@ -53,6 +53,21 @@ pub fn set_in_section(text: &str, section_key: &str, key: &str, value: &str) -> 
     Some(join(&lines, text.ends_with('\n')))
 }
 
+/// Set `key: raw` inside the top-level block `section`, adding it as the block's last line (indented like its first)
+/// when it isn't there. `raw` is written as it is: a YAML scalar such as `true`.
+pub fn set_raw_in_section(text: &str, section_key: &str, key: &str, raw: &str) -> Option<String> {
+    let (start, end) = section(text, section_key)?;
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let first = (start + 1..end).find(|&i| is_content(&lines[i]))?;
+    let pad = " ".repeat(indent(&lines[first]));
+    let line = format!("{pad}{key}: {raw}");
+    match (start + 1..end).find(|&i| lines[i].trim_start().split_once(':').is_some_and(|(k, _)| k.trim() == key)) {
+        Some(i) => lines[i] = line,
+        None => lines.insert(end, line),
+    }
+    Some(join(&lines, text.ends_with('\n')))
+}
+
 /// Set a top-level `key: value`, adding it at the end when it isn't there.
 pub fn set_top(text: &str, key: &str, value: &str) -> String {
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
@@ -163,6 +178,17 @@ mod tests {
         let t = set_top(NODE, "gateway", "http://10.0.0.5:7680");
         assert!(t.contains("\ngateway: \"http://10.0.0.5:7680\"\n"));
         assert!(set_top("name: a\n", "gateway", "g").ends_with("gateway: \"g\"\n"));
+    }
+
+    #[test]
+    fn a_missing_value_in_a_section_is_added_at_its_end() {
+        let out = set_raw_in_section(NODE, "control", "untrusted", "true").unwrap();
+        assert!(out.contains("  token_file: /h/.config/fleetlayer/node-token\n  untrusted: true\ngateway:"), "{out}");
+        let again = set_raw_in_section(&out, "control", "untrusted", "false").unwrap();
+        assert_eq!(again.matches("untrusted").count(), 1);
+        assert!(again.contains("  untrusted: false\n"));
+        assert_eq!(set_raw_in_section(NODE, "heartbeat", "url", "y"), None);
+        assert_eq!(set_raw_in_section("control: { url: x }\n", "control", "untrusted", "true"), None, "flow style");
     }
 
     #[test]

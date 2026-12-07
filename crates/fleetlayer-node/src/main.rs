@@ -25,6 +25,7 @@ mod gate;
 mod handoffs;
 mod heartbeat;
 mod hold;
+mod hosted;
 mod inbox;
 mod index;
 mod input;

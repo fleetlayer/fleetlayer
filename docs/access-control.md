@@ -1259,6 +1259,40 @@ fleet, the plane decides strictly, refusing whatever such a rule might refuse. A
 `untrusted`, `limits`, a rule that also names people) still needs the agents in question on a node of their own
 before names can be sealed.
 
+## What an untrusted control plane can't make a node do
+
+Everything above is decided by the control plane, which is right when you run it yourself. A plane someone else runs
+(a hosted one), or someone who breaks into it, mustn't be able to make your machines act on its word alone. So a node
+can be told not to trust its plane, and then it refuses what such a plane could abuse:
+
+```yaml
+control:
+  url: wss://plane.example.com/v1/link
+  token_file: ~/.config/fleetlayer/node-token
+  untrusted: true
+```
+
+- **The setting is what counts, not the address.** `fleetlayer up --join <url> --token-file <file> --untrusted` writes
+  it. Left out, it's `true` for an address under `fleetlayer.cloud` and `false` for every other, so a plane you run
+  yourself works as before. Only node.yaml sets it: nothing the plane sends turns it off, and a move never does.
+- **What it refuses today:**
+  - **Fleet instructions** (`link/instructions`): neither written nor removed, so the agents' global instructions stay
+    exactly as they are.
+  - **Opening a role window** (`link/window`): the role's `on_start` hook doesn't run. Closing one is still taken,
+    since it only takes things away (the sessions, what was delivered), and the audit journal records it as the
+    plane's, unsigned. A window the node saved as open before it was marked untrusted closes when it starts.
+  - **A lasting move** (`link/moved`): the node follows the new address until it restarts, and never writes it into
+    node.yaml.
+- **Where you see it:** `fleetlayer status` says when a node doesn't trust its plane (and `--json` has
+  `control.untrusted`), so you can tell which mode each machine is in. Each refusal is the caller's error, a line in the node's log and audit journal, and a problem in
+  the node's health for a day (or until the node restarts), which `fleetlayer status` and the node's heartbeat show. The node reports that
+  itself, so the plane can't hide it. Nothing it refuses changes a setting of yours: bypass mode and approvals stay as
+  you set them.
+- **Still to come:** more refusals the node can make on its own (rules for single sessions on every kind of delivery,
+  sealing only to anchored keys, transcripts and terminals, file sync), then shared tools, commands, session starts and
+  a person's words decided on the node from the signed policy and the person's signed requests. Until those land, a
+  hosted plane is trusted for them.
+
 ## How it's built
 
 The decision engine is [Cedar](https://www.cedarpolicy.com) (Apache-2.0, from AWS, with a formally verified core):
