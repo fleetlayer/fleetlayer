@@ -50,6 +50,17 @@ says how to check whether the root was made.
 For a script setting up a test fleet, `FLEETLAYER_SETUP_CODE` and `FLEETLAYER_DEVICE_PASSPHRASE` answer the two
 questions.
 
+**A plane that waits for its owner** (a [hosted cell](cells.md), whose card answers `{"state": "waiting"}`): `init`
+sets it up first, as the phone app does ([Plane identity](plane-identity.md#a-plane-set-up-by-its-owners-app)). It asks
+for the setup code from your account page, makes the recovery kit's seed, and sends only the public half of the plane
+signer's recovery key, derived from that seed. Then it checks the card's ID and recovery key against what it sent, and
+goes on as above with the same code and the same kit, so one kit recovers both. The seed is kept on this device
+(`pending-kits/` in Fleetlayer's config folder, readable by you alone) until the root is made. So a run that stops
+between the two steps (a lost answer, Ctrl-C) finishes with the same key when you run it again, which the plane
+requires. If you give up between the two steps, delete that file yourself: it holds the kit's seed. "Someone else
+may have set it up first" means just that: don't use that plane. If this plane was set up
+from another device, make the root there: the kit is only on the device that set the plane up.
+
 **Note the root's ID** that `init` prints (`fr_…`). Your other devices and nodes should pin that ID, not whatever the
 plane serves them the first time: `fleetlayer plane root show --url … --root fr_…` on each.
 

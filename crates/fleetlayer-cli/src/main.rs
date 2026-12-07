@@ -24,6 +24,7 @@ mod mcp_bridge;
 mod mcp_tools;
 mod op_link;
 mod pages;
+mod plane_init;
 mod plane_root;
 mod presence;
 mod relocate;
