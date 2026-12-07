@@ -4055,12 +4055,24 @@ docs. Rough edges still open are stories on the Fleetlayer board.
     skipped. Requiring that one job also means a new job needs no change to the ruleset.
   - *The instructions.* Everything that told agents to push to main, and what they do when the queue drops their
     pull request.
+- **Try it on a scratch branch first.** The same ruleset with `conditions.ref_name.include` set to a throwaway
+  branch gives a real queue that touches nobody: pull requests into it showed that a green required check merges, that
+  one failing only in the merge group is removed (`failed_checks`) and the branch doesn't move, that the commit that
+  lands is the very commit the group tested, and that queueing a pull request which edits workflow files needs no
+  `workflow` scope on the agents' token (a plain `gh pr merge` of one does, when the merge itself has to write a
+  workflow file that exists in no pushed commit: a branch behind a base that changed the same file).
+- **Checks that fail for no change's fault don't belong in a required job.** A dependency advisory published that day
+  failed the lint job on every branch at once. Required, with no bypass, it would have stopped every merge until the
+  bump landed: advisories went into a job of their own that still turns main red and still runs daily.
 - **Footguns:** a squash makes the pull request's title and description the commit message (set the repository's
   squash defaults to title and description, and tell agents to write them as a commit message). Agents must start
   the next change from a fresh main, since a branch that keeps going conflicts with its own squashed commit. A
   release tag goes on the commit the pull request became, never on the branch's commit. Workflows on `push` to main
   and on `workflow_run` still fire when the queue merges. With no bypass, a broken required check blocks everyone:
-  keep the command that disables the ruleset (`enforcement: disabled`) where the coordinator finds it. Tell every
+  keep the command that disables the ruleset (`enforcement: disabled`) where the coordinator finds it. `gh pr merge`
+  needs the repository's "allow auto-merge" setting: while any check is still running it asks for auto-merge. A
+  pull request stacked on another conflicts once the first is squashed. GitHub sends `dequeued` for a merge too, and
+  the removal comes from a bot account, so a subscription that skips bots never hears it. Tell every
   running session and the deployer before turning it on: it breaks each session's next push.
 - **Where it lives now:** `AGENTS.md` (Git), `.github/workflows/ci.yml` (`changes`, `required`),
   `site/scripts/changelog.mjs`, the `fleetlayer-practices` skill. The guide: a merge queue for agents that share one
