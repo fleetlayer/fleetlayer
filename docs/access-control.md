@@ -1291,13 +1291,18 @@ control:
   - **Events for plugins that may act on them** (`link/event_deliver`): until events are signed, only plugins whose
     events merely inform them get that plane's events (pages' chat, the Mac's approval windows). The machines, mail and
     Slack plugins, and any plugin that doesn't say so, get none.
+  - **Keys only the plane vouches for:** it seals bundles, put secrets and reveals only to nodes anchored at the
+    sign-in service, takes a bundle (file sync's skills and settings, 1Password's and the AI auth hub's secrets) only
+    signed by an anchored node with its own owner, and takes a node's secret put only from an anchored node, never pinning a key the
+    plane lists on first use. Until a person confirms a node at the sign-in service, nothing secret goes to it or comes
+    from it.
 - **Where you see it:** `fleetlayer status` says when a node doesn't trust its plane (and `--json` has
   `control.untrusted`), so you can tell which mode each machine is in. Each refusal is the caller's error, a line in the node's log and audit journal, and a problem in
   the node's health for a day (or until the node restarts), which `fleetlayer status` and the node's heartbeat show. The node reports that
   itself, so the plane can't hide it. Nothing it refuses changes a setting of yours: bypass mode and approvals stay as
   you set them.
 - **Still to come:** more refusals the node can make on its own (rules for single sessions on every kind of delivery,
-  sealing only to anchored keys, transcripts and terminals, file sync), then shared tools, commands, session starts and
+  transcripts and terminals, starts' folder trust), then shared tools, commands, session starts and
   a person's words decided on the node from the signed policy and the person's signed requests. Until those land, a
   hosted plane is trusted for them.
 
