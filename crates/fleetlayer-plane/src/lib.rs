@@ -17,6 +17,7 @@ pub mod chain_invite;
 pub mod sas;
 pub mod envelope;
 pub mod guest;
+pub mod hosted;
 pub mod join;
 pub mod kit;
 pub mod link;

@@ -72,7 +72,9 @@ then. The account service is Fleetlayer's hosted one (`https://api.fleetlayer.ai
 `FLEETLAYER_ACCOUNT_URL` names another. For a plane you set up this way, nothing in `init` needs a terminal: with
 `FLEETLAYER_SETUP_CODE` and `FLEETLAYER_DEVICE_PASSPHRASE` set, it runs in a script. **A self-hosted plane that waits
 for its owner** has no account service behind its setup code: `--self-hosted` skips the check, for a plane you run at an
-address you typed yourself. A plane that was set up already still asks you to check its ID against its page, or takes
+address you typed yourself. Neither `--self-hosted` nor another account service is taken for an address under
+`fleetlayer.cloud`, and `--self-hosted` isn't taken for a code from Fleetlayer's account page (they start `frs_h_`):
+instructions that tell you to add them there aren't Fleetlayer's. Another account service prints a warning. A plane that was set up already still asks you to check its ID against its page, or takes
 `--plane`.
 
 **Note the root's ID** that `init` prints (`fr_…`). Your other devices and nodes should pin that ID, not whatever the

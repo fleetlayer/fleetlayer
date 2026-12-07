@@ -559,7 +559,7 @@ pub struct Created {
 
 /// A setup code as the control plane makes them (`frs_`, 20 random bytes in base32).
 fn new_setup_code() -> String {
-    format!("frs_{}", fleetlayer_plane::base32(&random_bytes(20)))
+    format!("{}{}", fleetlayer_plane::hosted::HOSTED_CODE_PREFIX, fleetlayer_plane::base32(&random_bytes(20)))
 }
 
 /// The Secret the control plane reads its standing setup code from: the code's SHA-256 (hex), then when it stops

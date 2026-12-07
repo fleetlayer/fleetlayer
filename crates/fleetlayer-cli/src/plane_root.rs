@@ -676,6 +676,8 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
         }
         RootCommand::Init { url, plane, kit_out, repin, account_url, self_hosted } => {
             let base = base_url(&url)?;
+            let account = base_url(&account_url)?;
+            crate::plane_account::check_flags(&base, &account, self_hosted)?;
             // A plane that waits for its owner (a hosted cell) is set up first, around this run's kit
             // (`plane_init.rs`), with the same setup code the root takes next.
             let mut early_code = None;
@@ -689,6 +691,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                         Some(c) => Secret::new(c.clone()),
                         None => Secret::new(ask("The setup code from your plane's account page (frs_…): ", true)?),
                     };
+                    crate::plane_account::check_code(code.as_str(), self_hosted)?;
                     let (id, kit) = crate::plane_init::set_up(&client, &base, &dir, code.as_str()).await?;
                     early_code = Some(code);
                     (id, None, Some(kit))
@@ -716,6 +719,13 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 Some(_) => {}
                 // sc-10896: the page can't show the ID of a plane set up just now, so the account checks it instead
                 None if set_up_here && self_hosted => {
+                    let code = match (&early_code, &inputs.setup_code) {
+                        (Some(c), _) => c.clone(),
+                        (None, Some(c)) => Secret::new(c.clone()),
+                        (None, None) => Secret::new(ask("The setup code from your plane's operator (frs_…): ", true)?),
+                    };
+                    crate::plane_account::check_code(code.as_str(), self_hosted)?;
+                    early_code = Some(code);
                     if !json_out {
                         println!("{base} is plane {id} (self-hosted: not checked with an account service).");
                     }
@@ -728,7 +738,13 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                             Secret::new(ask("The setup code from your plane's account page (frs_…): ", true)?)
                         }
                     };
-                    let account = base_url(&account_url)?;
+                    if account != crate::plane_account::HOSTED_ACCOUNT_URL {
+                        eprintln!(
+                            "fleetlayer: warning: checking with the account service at {account}, not Fleetlayer's ({}). \
+                             Use only one you run yourself",
+                            crate::plane_account::HOSTED_ACCOUNT_URL
+                        );
+                    }
                     if !json_out {
                         println!("{base} is plane {id}. Checking with your account ({account}) that it's yours…");
                     }

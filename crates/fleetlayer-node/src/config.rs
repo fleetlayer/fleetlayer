@@ -374,8 +374,7 @@ impl ControlConfig {
 pub fn hosted_address(url: &str) -> bool {
     let Ok(uri) = url.parse::<tokio_tungstenite::tungstenite::http::Uri>() else { return true };
     let Some(host) = uri.host() else { return true };
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    host == "fleetlayer.cloud" || host.ends_with(".fleetlayer.cloud")
+    fleetlayer_plane::hosted::is_cell_host(host)
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

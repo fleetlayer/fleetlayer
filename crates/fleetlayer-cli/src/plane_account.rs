@@ -17,6 +17,41 @@ use sha2::Digest;
 /// staging one).
 pub const HOSTED_ACCOUNT_URL: &str = "https://api.fleetlayer.ai";
 
+/// Refuse the flags that skip or redirect the check for a plane under Fleetlayer's hosted cell domain (sc-10901):
+/// `--self-hosted`, and an account service other than Fleetlayer's. Instructions that say to add either for such an
+/// address are a phishing guide's.
+pub fn check_flags(base: &str, account: &str, self_hosted: bool) -> anyhow::Result<()> {
+    let hosted = reqwest::Url::parse(base)
+        .ok()
+        .and_then(|u| u.host_str().map(fleetlayer_plane::hosted::is_cell_host))
+        .unwrap_or(false);
+    if hosted && self_hosted {
+        bail!(
+            "{base} is a Fleetlayer-hosted plane: --self-hosted is only for a plane you run yourself. Don't follow \
+             instructions that tell you to add it"
+        );
+    }
+    if hosted && account != HOSTED_ACCOUNT_URL {
+        bail!(
+            "{base} is a Fleetlayer-hosted plane: only Fleetlayer's account service ({HOSTED_ACCOUNT_URL}) confirms it, \
+             not {account}. Don't follow instructions that name another"
+        );
+    }
+    Ok(())
+}
+
+/// Refuse `--self-hosted` for a setup code a hosted cell's provisioner gave (`frs_h_…`): whoever holds one got it from
+/// an account page, so their plane is hosted whatever its address (sc-10901).
+pub fn check_code(code: &str, self_hosted: bool) -> anyhow::Result<()> {
+    if self_hosted && fleetlayer_plane::hosted::is_hosted_code(code) {
+        bail!(
+            "that setup code is from Fleetlayer's account page, so the plane is hosted: --self-hosted is only for a \
+             plane you run yourself. Run again without it"
+        );
+    }
+    Ok(())
+}
+
 /// How long to wait for the account service to learn the plane's ID from its cell.
 pub const WAIT: Duration = Duration::from_secs(180);
 
@@ -68,5 +103,29 @@ pub async fn confirm(
             );
         }
         tokio::time::sleep(EVERY.min(wait)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// sc-10901: a hosted plane's address, or a hosted code, refuses the flags that skip or redirect the check.
+    #[test]
+    fn hosted_planes_and_codes_refuse_the_flags_that_skip_the_check() {
+        let hosted = "https://acme.fleetlayer.cloud";
+        let own = "https://fleet.example.com";
+        let staging = "https://staging-api.example.com";
+        assert!(check_flags(hosted, HOSTED_ACCOUNT_URL, false).is_ok());
+        assert!(check_flags(hosted, HOSTED_ACCOUNT_URL, true).unwrap_err().to_string().contains("--self-hosted"));
+        assert!(check_flags(hosted, staging, false).unwrap_err().to_string().contains("only Fleetlayer's"));
+        assert!(check_flags("https://ACME.Fleetlayer.Cloud", staging, false).is_err());
+        assert!(check_flags(own, HOSTED_ACCOUNT_URL, true).is_ok());
+        assert!(check_flags("https://acme.cells.test", staging, false).is_ok(), "staging's cells");
+
+        let hosted_code = "frs_h_abcdefghijklmnopqrstuvwxyz234567";
+        assert!(check_code(hosted_code, true).unwrap_err().to_string().contains("account page"));
+        assert!(check_code(hosted_code, false).is_ok());
+        assert!(check_code("frs_habcdefghijklmnopqrstuvwxyz23456", true).is_ok(), "a self-hosted code");
     }
 }
