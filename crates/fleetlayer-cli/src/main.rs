@@ -615,6 +615,19 @@ enum SessionCommand {
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
+    /// Move a running session to another model, for that session only (its default for new sessions stays):
+    /// `fleetlayer session model review@server fable`. Claude Code's sessions only (`fleetlayer sessions --raw` lists
+    /// each one's `meta.capabilities.model.models`). Works while it's idle or working (the reply being written
+    /// finishes on the old model); refused while it waits on a prompt or someone is typing in it. Decided as `close`
+    /// from another node, as a restart is.
+    Model {
+        /// `<tab>@<node>`, a tab on this node, or a session ID.
+        to: String,
+        /// The model, as its harness names it (`opus`, `fable`, `sonnet`, `haiku`).
+        model: String,
+        #[arg(long, env = "FLEETLAYER_WHY")]
+        why: Option<String>,
+    },
     /// Switch a session to another agent in its own tab and folder: `fleetlayer session switch --harness codex
     /// --note-file note.md` switches the session you're in. Once it's idle (end your turn), its node closes it and
     /// starts the new agent there with your note and how to read the old transcript; it keeps its usage tier and the
@@ -1900,6 +1913,10 @@ fn print_acted(v: &Value, json: bool) {
     let node = v["node"].as_str().unwrap_or("?");
     match v["done"].as_str() {
         Some("closed") => println!("Closed {tab}@{node}."),
+        Some("model_set") => {
+            println!("{tab}@{node} is on {} now, for this session.", v["model"]["name"].as_str().unwrap_or("?"))
+        }
+        Some("unchanged") => println!("{tab}@{node} is already on {}.", v["model"]["name"].as_str().unwrap_or("?")),
         Some("typed") => println!("Typed the command into {tab}@{node}."),
         Some("sent_now") => println!("{tab}@{node} is reading its queued messages now."),
         Some("pressed") => println!("Pressed send now in {tab}@{node}; its queue hasn't emptied yet."),
@@ -2308,7 +2325,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         _ => {}
     }
     // `--json`: one object with the link, vault, item, field, reference, created_item and added_field.
-    if let Command::Secrets { command: secrets::SecretsCommand::Link { reference, account, no_create, op } } = &cli.command
+    if let Command::Secrets { command: secrets::SecretsCommand::Link { reference, account, no_create, op } } =
+        &cli.command
     {
         std::process::exit(op_link::run(reference, account.as_deref(), !no_create, cli.json, op)?);
     }
@@ -3424,6 +3442,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 peer.request_within("node/session_command", &req, std::time::Duration::from_secs(60)).await?;
             print_acted(&v, cli.json);
         }
+        Command::Session { command: SessionCommand::Model { to, model, why } } => {
+            let req = json!({"to": to, "model": model, "why": why, "caller": caller()});
+            let v: Value = peer.request_within("node/session_model", &req, std::time::Duration::from_secs(60)).await?;
+            print_acted(&v, cli.json);
+        }
         Command::Notify(a) => settings_cmd::notify(&peer, a, cli.json).await?,
         Command::Icon { command } => settings_cmd::icon(&peer, command, cli.json).await?,
         Command::Session { command: SessionCommand::Tier { to, tier, why } } => {
@@ -3518,6 +3541,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 | SessionCommand::Interrupt { .. }
                 | SessionCommand::SendNow { .. }
                 | SessionCommand::Command { .. }
+                | SessionCommand::Model { .. }
                 | SessionCommand::Handoff { .. }
                 | SessionCommand::Switch { .. }
                 | SessionCommand::Restart(_)

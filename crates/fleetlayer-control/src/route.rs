@@ -877,11 +877,6 @@ pub async fn act_as_service(
             "only a signed-in person can say something in a session (POST /v1/sessions/say)",
         ));
     }
-    if matches!(action, l::SessionAction::SetModel { .. }) {
-        return Err(RpcError::refused(
-            "only a signed-in person can change a session's model (POST /v1/sessions/model)",
-        ));
-    }
     let (session, node) =
         split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
     act_as(app, tenant, &format!("service:{service}"), session, node, action, why, false).await
@@ -1382,14 +1377,6 @@ async fn act_as_with(
     // The session a share opened this for: what the node is asked to act on.
     let mut shared_id: Option<String> = None;
     match &action {
-        // A model change is a person's alone (sc-10674): an agent could spend its person's limits on another model,
-        // or move itself off the one its person chose. Whatever asks (a node's session, a service, another fleet's
-        // caller) is refused here, whatever its node vouches for.
-        l::SessionAction::SetModel { .. } if !person => {
-            return Err(RpcError::refused(
-                "only a signed-in person can change a session's model (POST /v1/sessions/model)",
-            ));
-        }
         // An approval for a command holds for that command only (`for: once` by default): the person sees which.
         l::SessionAction::Command { command } if !person => {
             let detail = format!("type {command} into {target}");
@@ -1406,7 +1393,9 @@ async fn act_as_with(
         l::SessionAction::Say { .. } if grant.is_some() => {}
         // A session share (sc-9038) opens a person's say and answer, never a press: Esc and send-now are decided with
         // shares left out, so only the person's own access lets them.
-        // Nor a model change or a slash command of the person's (`/clear` ends the conversation a share is for).
+        // Nor a model change or a slash command of the person's (`/clear` ends the conversation a share is for). An
+        // agent's or a service's model change is their `close` on it, as a restart is (Nathan, 7 Dec 2026: other agents
+        // need to move sessions between models too).
         l::SessionAction::Interrupt
         | l::SessionAction::SendNow
         | l::SessionAction::SetModel { .. }

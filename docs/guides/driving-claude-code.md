@@ -126,8 +126,8 @@ Seen on Claude Code 2.1.337 (7 Dec 2026):
   node keeps the model a person chose (`moved-models.json` in its state directory) and resumes with it after a
   restart or an account move. A session you resume by hand (`claude --resume`) is on the default again.
 
-Fleetlayer's node does this for a signed-in person (`POST /v1/sessions/model`, [protocol](../protocol.md)), and only
-for a person: an agent that could switch models could spend its person's limits on another one.
+Fleetlayer's node does this for a signed-in person (`POST /v1/sessions/model`, [protocol](../protocol.md)) and for
+an agent (`fleetlayer session model <to> <model>`), whose move the access policy decides as a close of the session.
 
 ## Reading what the person said
 

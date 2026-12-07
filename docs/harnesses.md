@@ -165,8 +165,10 @@ session to another model from the phone (its … menu, Model) or the dashboard (
 one model's limits run low and another has plenty left. It works while the session is idle and while it's working
 (the reply being written finishes on the model it started on), and it changes that session only: the default for new
 sessions stays as it is. When Fleetlayer itself closes and resumes that session later (a restart, a move to another
-account), it comes back on the model you chose, unless you've changed it again in its terminal since. Only a
-signed-in person can do it, never an agent. How it's done, and what it won't do for
+account), it comes back on the model you chose, unless you've changed it again in its terminal since. An agent can
+do it too, with `fleetlayer session model review@server opus`: a coordinator moving its sessions off a model whose
+limits are running out, say. The access policy decides that as a close of the session, so a session's starter and
+whoever may close it may move it (asked first under the default policy). How it's done, and what it won't do for
 you, is in [Driving Claude Code](guides/driving-claude-code.md#changing-a-sessions-model). Other harnesses: start or
 resume the session with another model.
 

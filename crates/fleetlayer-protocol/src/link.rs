@@ -207,6 +207,9 @@ pub mod method {
     /// Node → control plane: restart a session on another node (closed and resumed by its ID in its tab), after `close`
     /// on `<session>@<node>`, to a node that agreed `restart`. `SessionActRequest` (action `restart`) → `SessionActed`.
     pub const SESSION_RESTART: &str = "link/session_restart";
+    /// Node → control plane: move a session on another node to another model, for that session only, after `close` on
+    /// `<session>@<node>`, to a node that agreed `set-model`. `SessionActRequest` (action `set_model`) → `SessionActed`.
+    pub const SESSION_MODEL: &str = "link/session_model";
     /// Control plane → node (notification): the whole set of this node's sessions paused for usage, replacing the
     /// last; sent when it changes and when the node links. `UsagePaused`.
     pub const USAGE_PAUSED: &str = "link/usage_paused";

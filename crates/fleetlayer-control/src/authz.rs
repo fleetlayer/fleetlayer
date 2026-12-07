@@ -115,6 +115,8 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::SESSION_CLOSE, Some("close")),
     // A restart closes it and resumes it in its tab (`restart.rs` on its node).
     (m::SESSION_RESTART, Some("close")),
+    // A model change, decided as a restart is (`SessionAction::verb`).
+    (m::SESSION_MODEL, Some("close")),
     (m::SESSION_ANSWER, Some("answer")),
     (m::SESSION_COMMAND, Some("command")),
     // Each press asked for by default, with the session named (`route::act_as`).
@@ -3195,6 +3197,7 @@ mod tests {
             m::SESSION_CLOSE,
             m::SESSION_ANSWER,
             m::SESSION_COMMAND,
+            m::SESSION_MODEL,
             m::TOOLS,
             m::ME,
         ];

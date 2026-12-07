@@ -335,8 +335,19 @@ it on its own.
 
 To free a session's context, type a slash command into it as the person would (only the ones its node lists for it,
 `capabilities.commandList` in `fleetlayer sessions --json`: `/compact` and `/clear` for Claude Code, exactly as
-listed, with no arguments). A session's model (`meta.model`) is its person's to change, from their phone or the
-dashboard: no command changes it, so ask them if a session should move to another model.
+listed, with no arguments).
+
+To move a running Claude Code session to another model, for that session only (its `meta.model` shows the one it's
+on, `capabilities.model.models` the values it takes): when one model's limits run low and another has room, or when
+the person asks for it.
+
+```sh
+fleetlayer session model review@server opus
+```
+
+It's decided as a close of that session, so you may move the sessions you started and any you may close; under the
+default policy the person is asked first. It's refused on a prompt or while someone types in it, and works while
+the session is working (the reply in flight finishes on the old model). The default for new sessions never changes.
 
 ```sh
 fleetlayer session command review@server /compact

@@ -6,15 +6,14 @@ impl SessionAction {
     /// The access policy's verb for it.
     pub fn verb(&self) -> &'static str {
         match self {
-            SessionAction::Close { .. } | SessionAction::Restart { .. } => "close",
+            // A model change, like a restart, changes how the session runs without saying anything in it: whoever may
+            // close or restart a session may move it to another model (sc-10674).
+            SessionAction::Close { .. } | SessionAction::Restart { .. } | SessionAction::SetModel { .. } => "close",
             SessionAction::Answer { .. } | SessionAction::FormAnswer { .. } => "answer",
             SessionAction::Command { .. } => "command",
             SessionAction::Say { .. } => "attach",
             SessionAction::Interrupt | SessionAction::SendNow => "interrupt",
-            SessionAction::Withdraw { .. }
-            | SessionAction::ClearInput
-            | SessionAction::SendLeft { .. }
-            | SessionAction::SetModel { .. } => "attach",
+            SessionAction::Withdraw { .. } | SessionAction::ClearInput | SessionAction::SendLeft { .. } => "attach",
         }
     }
 
@@ -23,7 +22,10 @@ impl SessionAction {
     /// run (`POST /v1/sessions/command`).
     pub fn person_verb(&self) -> &'static str {
         match self {
-            SessionAction::Interrupt | SessionAction::SendNow | SessionAction::Command { .. } => "attach",
+            SessionAction::Interrupt
+            | SessionAction::SendNow
+            | SessionAction::Command { .. }
+            | SessionAction::SetModel { .. } => "attach",
             _ => self.verb(),
         }
     }

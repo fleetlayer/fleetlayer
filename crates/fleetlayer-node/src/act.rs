@@ -17,7 +17,8 @@
 //! never lands in the middle of what the person is typing. Enter goes only once the input line reads back as the
 //! command alone.
 //!
-//! A person's model change drives the agent's own model menu (`act/model.rs`).
+//! A model change, a person's or an agent's (checked as `close` from another node), drives the agent's own model menu
+//! (`act/model.rs`).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -62,11 +63,6 @@ pub async fn act(
             "only a signed-in person can say something in a session, through the control plane: nothing on a node can",
         ));
     }
-    if matches!(action, SessionAction::SetModel { .. }) {
-        return Err(RpcError::refused(
-            "only a signed-in person can change a session's model, through the control plane: nothing on a node can",
-        ));
-    }
     let (name, target) = crate::deliver::parse_address(to);
     match target {
         Some(t) if t != node.name => {
@@ -83,11 +79,11 @@ pub async fn act(
                 SessionAction::Interrupt => l::method::SESSION_INTERRUPT,
                 SessionAction::SendNow => l::method::SESSION_SEND_NOW,
                 SessionAction::Restart { .. } => l::method::SESSION_RESTART,
+                SessionAction::SetModel { .. } => l::method::SESSION_MODEL,
                 SessionAction::Say { .. }
                 | SessionAction::Withdraw { .. }
                 | SessionAction::ClearInput
                 | SessionAction::SendLeft { .. }
-                | SessionAction::SetModel { .. }
                 | SessionAction::FormAnswer { .. } => {
                     unreachable!("refused above")
                 }
@@ -378,7 +374,8 @@ pub(crate) async fn here(
             tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, cleared, "cleared an input line");
             if cleared { "cleared" } else { "nothing" }
         }
-        // Only from the control plane, for a signed-in person: through the agent's own model menu.
+        // Through the agent's own model menu, for this session only: a person's from the control plane, an agent's
+        // checked there as `close` (or from this node, whose sessions it trusts alike).
         SessionAction::SetModel { model } => {
             let roles = plugin.roles().await.session_manager.unwrap_or_default();
             let set = model::set_model(node, &peer, &roles, &session, &model, deadline).await;
@@ -3346,9 +3343,8 @@ mod tests {
 
     #[test]
     fn only_allowlisted_commands_are_typed() {
-        let allowed: Vec<ext::SlashCommand> = ["/compact", "/clear"]
-            .map(|c| ext::SlashCommand { command: c.into(), description: None })
-            .to_vec();
+        let allowed: Vec<ext::SlashCommand> =
+            ["/compact", "/clear"].map(|c| ext::SlashCommand { command: c.into(), description: None }).to_vec();
         let ok = |c: &str| allowed_command(c, &allowed, "review", "claude");
         assert_eq!(ok(" /compact ").unwrap(), "/compact");
         assert_eq!(ok("/clear").unwrap(), "/clear");
