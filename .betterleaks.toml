@@ -1,0 +1,13 @@
+# Betterleaks config: the default rules, plus one allowlist. Passed with -c by scripts/lint and the pre-commit hook
+# (Betterleaks loads a config from the repository only when told to). One-off findings go in .betterleaksignore.
+
+[extend]
+useDefault = true
+
+# Shared test vectors (crates/*/tests/fixtures/*-vectors.json) are public keys, signatures and hashes the Rust, Swift
+# and Kotlin tests all check, and every base64 field in them looks like an API key to generic-api-key. Only that rule
+# is allowed there: a real token's own rule (AWS, GitHub, Slack and the rest) still fails in these files.
+[[allowlists]]
+description = "shared test vectors: public keys, signatures and hashes"
+targetRules = ["generic-api-key"]
+paths = ['''^crates/[^/]+/tests/fixtures/[^/]+-vectors\.json$''']

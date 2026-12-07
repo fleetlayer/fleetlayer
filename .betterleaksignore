@@ -1,5 +1,6 @@
 # Betterleaks (https://github.com/betterleaks/betterleaks) findings that are not secrets, by fingerprint
-# (commit:file:rule:line). The git hook scans staged changes; CI's lint job scans the whole history. A new entry
+# (commit:file:rule:line); a rule for a whole kind of file goes in .betterleaks.toml. The git hook scans staged changes,
+# CI scans each pull request's own commits and main's whole history. A new entry
 # says what the value really is.
 # apps/mobile/core/Tests/FleetlayerCoreTests/PlaneRootTests.swift: a public Ed25519 key in a shared test vector
 0247c6b10fd2c51497ac387a47ce41399fdbf2d5:apps/mobile/core/Tests/FleetlayerCoreTests/PlaneRootTests.swift:generic-api-key:122

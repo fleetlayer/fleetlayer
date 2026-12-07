@@ -113,7 +113,7 @@ after the tests had run, and so broke a base64 literal in a test on main (5 Dec 
 pre-push hook runs it on every branch you push (the secret scan over the commits not on main yet), and main's merge queue requires it. The tools and why each:
 
 - **actionlint** and **zizmor** (workflow mistakes and workflow security; every action is pinned to a commit SHA, and
-  `pinact run` pins a new one). **typos** (spelling). **Betterleaks** (secrets: a pull request's and a merge group's own commits, main's whole history on push and daily, never other branches, `LINT_SECRETS_RANGE` in `scripts/lint`; GitHub's
+  `pinact run` pins a new one). **typos** (spelling). **Betterleaks** (secrets: a pull request's and a merge group's own commits, main's whole history on push and daily, never other branches, `LINT_SECRETS_RANGE` in `scripts/lint`; `.betterleaks.toml` allows only `generic-api-key` in shared test vectors, `crates/*/tests/fixtures/*-vectors.json`, and `scripts/check-secrets-config` checks a real AWS or GitHub token still fails there; GitHub's
   push protection is on too). **ShellCheck** at warning level. **hadolint** (Dockerfiles; base images pinned by
   digest). **oxlint** (the JavaScript and TypeScript: pages served to browsers, the site, scripts). **cargo-deny** (licences per the rules above, banned crates, crate sources, and RustSec advisories as a check of their own, `advisories`, in a CI job of its own; it replaced cargo-audit).
   **cargo-shear** (dependencies no code uses, both workspaces; one kept only for a feature is listed in its crate's
@@ -126,7 +126,7 @@ pre-push hook runs it on every branch you push (the secret scan over the commits
   under Unreleased in `docs/changelog.md`).
   **Trivy** scans every image before it's signed (`scripts/scan-image`). Dependabot proposes updates after a 7-day
   cooldown, and a tool in `mise.toml` is bumped by hand only to a release at least 7 days old.
-- Each has a config at the root (`_typos.toml`, `.betterleaksignore`, `deny.toml`, `.hadolint.yaml`, `.oxlintrc.json`,
+- Each has a config at the root (`_typos.toml`, `.betterleaks.toml`, `.betterleaksignore`, `deny.toml`, `.hadolint.yaml`, `.oxlintrc.json`,
   `.trivyignore.yaml`, `.github/zizmor.yml`, `.github/actionlint.yaml`). Fix what a check finds; an exception goes in
   its config with the reason beside it, and a Trivy or cargo-deny exception with a date to look again (cargo-deny
   fails on an exception that no longer matches, Trivy's expire). A new check gates only once it passes on main.
