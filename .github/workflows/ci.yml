@@ -21,7 +21,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50 # the job took 28 to 34 minutes on 7 Dec 2026 and 833323e7 was cut off at 30; speed it up before raising this again
+    timeout-minutes: 30 # about 16 minutes since fleetlayer-sync's tests moved to sync-tests (7 Dec 2026); speed it up before raising this
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,9 +57,27 @@ jobs:
           scripts/cells-policy-test target/debug/fleetlayer-cells
       # fleetlayer-tmux's tests drive a real tmux (it's on GitHub's Ubuntu images; installed if a new image drops it).
       - run: command -v tmux || { sudo apt-get update -q && sudo apt-get install -y -q tmux; }
-      - run: cargo test --locked --workspace
+      # fleetlayer-sync's tests run in their own job, sync-tests, beside this one.
+      - run: cargo test --locked --workspace --exclude fleetlayer-sync
         env:
           FLEETLAYER_REQUIRE_TMUX: "1"
+
+  # The sync engine's tests, beside check rather than inside it. On CI each property test runs until its budget
+  # (crates/fleetlayer-sync-testutil/src/prop.rs, 120 s), so this package takes about 8 minutes however fast the rest is.
+  sync-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --locked -p fleetlayer-sync
 
   # The control plane's migrations: each number once, no gaps, and a push's new ones after everything its base had
   # (parallel sessions collide on the next number; a lower one would run out of order on a deployed database).
