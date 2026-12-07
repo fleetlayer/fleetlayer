@@ -456,6 +456,10 @@ front. Nothing is ever cut short:
   character typed past the limit stays in the box. Where the session takes no more files, the paste goes into the box
   after all, past the limit.
 
+The share sheet's "Add a message" box follows the same limit (sc-10565): the count from 9,000, the red line and Send
+off past it, and Send as a file where the chosen session takes files (or the fleet hasn't said yet), which moves the
+words into `message-YYYYMMDD-HHMMSS.txt` beside what was shared. A paste there isn't moved into a file by itself.
+
 `Sayable.spill` decides; on iOS the text view's `shouldChangeTextInRange` asks it first, so a long paste never lands in
 the box (`MessageField`'s `diverts`). XCUITest's `typeText` doesn't reach a box holding thousands of characters: a UI test
 taps the keys, or pastes.

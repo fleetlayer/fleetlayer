@@ -80,6 +80,32 @@ class ShareInTests {
         assertFalse(said)
     }
 
+    @Test
+    fun aMessagePastTheLimitCanGoAsAFileOnlyToASessionThatTakesFiles() = runTest {
+        // sc-10565: the share sheet offers "Send as a file" only where the file can go.
+        val takes = ShareIn(handoff(), tokens(home), { Scripted { r -> if (r.path == "v1/fleet") 200 to fleet(true) else 200 to "{}" } }, tiny)
+        takes.refresh()
+        takes.chosen = "api@mac"
+        assertTrue(takes.takesFiles)
+        val words = ShareIn(handoff(), tokens(home), { Scripted { r -> if (r.path == "v1/fleet") 200 to fleet(false) else 200 to "{}" } }, tiny)
+        words.refresh()
+        words.chosen = "api@mac"
+        assertFalse(words.takesFiles)
+        // One the fleet hasn't answered for yet is taken to: the fleet checks the file when it goes.
+        val unknown = ShareIn(handoff(), tokens(home), { Scripted { 200 to "{}" } }, tiny)
+        unknown.chosen = "docs@mac"
+        assertTrue(unknown.takesFiles)
+        // The words, moved into a file, go as one beside an empty message.
+        val asked = mutableListOf<APIRequest>()
+        val share = ShareIn(handoff(), tokens(home), { Scripted { r -> asked += r; if (r.path == "v1/fleet") 200 to fleet(true) else 200 to "{}" } }, tiny)
+        share.refresh()
+        share.chosen = "api@mac"
+        val long = "x".repeat(60).encodeToByteArray()
+        assertTrue(share.send("", listOf(SharedItem("message-20261208.txt", long, long.size.toLong()))))
+        val sent = body(asked.single { it.path == "v1/sessions/say" })
+        assertTrue(""""name":"message-20261208.txt"""" in sent, sent)
+    }
+
     /** A raw photo, or anything the platform called a picture, is drawn afresh or refused: never sent with its metadata. */
     @Test
     fun aPictureThatCantBeDrawnAfreshIsRefusedNotSentAsItIs() = runTest {

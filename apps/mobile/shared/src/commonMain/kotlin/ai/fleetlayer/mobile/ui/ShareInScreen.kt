@@ -4,6 +4,9 @@ import ai.fleetlayer.mobile.app.HandoffSession
 import ai.fleetlayer.mobile.app.ShareIn
 import ai.fleetlayer.mobile.app.ShareState
 import ai.fleetlayer.mobile.app.SharedItem
+import ai.fleetlayer.mobile.core.DisplayClock
+import ai.fleetlayer.mobile.core.SayProblem
+import ai.fleetlayer.mobile.core.Sayable
 import ai.fleetlayer.mobile.core.SendOutcome
 import ai.fleetlayer.mobile.core.StatusMark
 import ai.fleetlayer.mobile.core.ViewSettings
@@ -58,6 +61,11 @@ import kotlinx.coroutines.launch
 fun ShareInScreen(share: ShareIn, items: List<SharedItem>, words: String = "", loading: Boolean = false, done: (Boolean) -> Unit) {
     CompositionLocalProvider(LocalPalette provides if (isSystemInDarkTheme()) Palette.dark else Palette.light) {
         var text by remember { mutableStateOf(words) }
+        // Words past the limit, moved into a file of their own to go with what was shared (sc-10565).
+        var asFiles by remember { mutableStateOf(listOf<SharedItem>()) }
+        val sharing = items + asFiles
+        val trouble = if (text.isEmpty()) null else Sayable.problem(text)
+        val sayable = trouble == null || (trouble == SayProblem.Empty && sharing.isNotEmpty())
         val scope = rememberCoroutineScope()
         val focus = LocalFocusManager.current
         val keyboard = LocalSoftwareKeyboardController.current
@@ -109,7 +117,7 @@ fun ShareInScreen(share: ShareIn, items: List<SharedItem>, words: String = "", l
                 },
                 trailing = when {
                     held != null -> SheetButton("Send Anyway", prominent = true) { go { share.sendAnyway() } }
-                    else -> SheetButton("Send", prominent = true, enabled = share.chosen != null && !loading && editable) { go { share.send(text, items) } }
+                    else -> SheetButton("Send", prominent = true, enabled = share.chosen != null && !loading && editable && sayable) { go { share.send(text, sharing) } }
                 },
             )
             // Under the bar, where it's seen however far the list is scrolled.
@@ -128,6 +136,30 @@ fun ShareInScreen(share: ShareIn, items: List<SharedItem>, words: String = "", l
             if (share.fleets.isNotEmpty() && editable) {
                 // Above the list, never scrolled under the bar: as many lines as are typed, up to six, then it scrolls.
                 MessageField(text, { text = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), hint = "Add a message")
+                // As the chat's box says it: the count near the limit, past it what to do, and any other problem.
+                val over = trouble == SayProblem.TooLong || trouble == SayProblem.TooManyLines
+                val asFile = share.takesFiles
+                val length = lengthLine(text, trouble, asFile)
+                trouble?.takeIf { it != SayProblem.Empty && !over }?.let {
+                    Txt(explain(it), Type.caption, colours.red, Modifier.padding(horizontal = 20.dp))
+                }
+                when {
+                    over && length != null -> Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Txt(length, Type.caption, colours.red, Modifier.weight(1f))
+                        if (asFile) {
+                            MiniButton("Send as a file") {
+                                val bytes = text.encodeToByteArray()
+                                asFiles = asFiles + SharedItem("message-${fileStamp(DisplayClock.now)}.txt", bytes, bytes.size.toLong())
+                                text = ""
+                            }
+                        }
+                    }
+                    length != null -> Txt(length, Type.caption.copy(fontFeatureSettings = "tnum"), colours.secondary, Modifier.padding(horizontal = 20.dp))
+                }
             }
             FormScroll {
                 if (!editable && text.isNotBlank()) {
@@ -136,7 +168,7 @@ fun ShareInScreen(share: ShareIn, items: List<SharedItem>, words: String = "", l
                     }
                 }
                 Thumbs(items.filter { it.picture }.mapNotNull { it.bytes })
-                SharedFiles(items.filter { !it.picture })
+                SharedFiles(sharing.filter { !it.picture })
                 if (share.fleets.isEmpty()) {
                     FormSection(footer = "Sign in to your fleet in Fleetlayer first.") {}
                     return@FormScroll
