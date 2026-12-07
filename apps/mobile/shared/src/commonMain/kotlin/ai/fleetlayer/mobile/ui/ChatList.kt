@@ -581,63 +581,72 @@ private fun PromptView(session: Session, prompt: BlockedPrompt, chats: Chats) {
             sending = false
         }
     }
-    Column(
-        Modifier.fillMaxWidth().background(colours.red.copy(alpha = 0.08f), RoundedCornerShape(14.dp)).padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (prompt.kind != BlockedPrompt.Kind.OTHER) {
-            val summary = when (prompt.kind) {
-                BlockedPrompt.Kind.QUESTION -> form.questions.firstOrNull()?.question ?: "Question"
-                BlockedPrompt.Kind.PLAN -> "Plan to approve"
-                else -> prompt.tool?.let { it.description ?: it.command ?: it.name } ?: "Tool call"
+    val foldable = prompt.kind != BlockedPrompt.Kind.OTHER
+    val summary = when (prompt.kind) {
+        BlockedPrompt.Kind.QUESTION -> form.questions.firstOrNull()?.question ?: "Question"
+        BlockedPrompt.Kind.PLAN -> "Plan to approve"
+        else -> prompt.tool?.let { it.description ?: it.command ?: it.name } ?: "Tool call"
+    }
+    // Open, the fold button sits in the card's corner beside the first heading, not on a row of its own.
+    val besideFold = if (foldable) Modifier.padding(end = 24.dp) else Modifier
+    Box(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth().background(colours.red.copy(alpha = 0.08f), RoundedCornerShape(14.dp)).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (foldable && folded) {
+                FoldRow(true, summary, colours.secondary, toggle = { folded = false })
+                return@Column
             }
-            FoldRow(folded, summary, colours.red, toggle = { folded = !folded })
-            if (folded) return@Column
-        }
-        when (prompt.kind) {
-            BlockedPrompt.Kind.QUESTION -> {
-                val several = form.questions.size > 1
-                form.questions.forEachIndexed { q, question ->
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (several && !question.header.isNullOrBlank()) Txt(question.header.uppercase(), Type.caption.weight(FontWeight.SemiBold), colours.secondary)
-                        QuestionText(question.question)
-                        for (option in form.options(q)) {
-                            OptionCard(option, picked = form.picked(q, option.n), multi = form.isMulti(q), enabled = can && !sending) {
-                                if (form.answersOnTap) send(listOf(PromptAnswer(pick = option.n))) else form.tap(q, option.n)
+            when (prompt.kind) {
+                BlockedPrompt.Kind.QUESTION -> {
+                    val several = form.questions.size > 1
+                    form.questions.forEachIndexed { q, question ->
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val headed = several && !question.header.isNullOrBlank()
+                            if (headed) Txt(question.header!!.uppercase(), Type.caption.weight(FontWeight.SemiBold), colours.secondary, if (q == 0) besideFold else Modifier)
+                            Box(if (q == 0 && !headed) besideFold else Modifier) { QuestionText(question.question) }
+                            for (option in form.options(q)) {
+                                OptionCard(option, picked = form.picked(q, option.n), multi = form.isMulti(q), enabled = can && !sending) {
+                                    if (form.answersOnTap) send(listOf(PromptAnswer(pick = option.n))) else form.tap(q, option.n)
+                                }
                             }
+                            if (can && form.offersOther(q)) WordsField("Type something", form.typed(q), form.typing(q), !sending) { form.type(q, it) }
                         }
-                        if (can && form.offersOther(q)) WordsField("Type something", form.typed(q), form.typing(q), !sending) { form.type(q, it) }
                     }
+                    if (can && (!form.answersOnTap || form.typing(0))) {
+                        SendButton(if (form.isMulti(0) && !several) "Done" else "Send", form.complete && !sending) { form.answers()?.let { send(it) } }
+                    }
+                    if (!can) Txt(terminal, Type.caption, colours.secondary)
                 }
-                if (can && (!form.answersOnTap || form.typing(0))) {
-                    SendButton(if (form.isMulti(0) && !several) "Done" else "Send", form.complete && !sending) { form.answers()?.let { send(it) } }
+                BlockedPrompt.Kind.PERMISSION, BlockedPrompt.Kind.PLAN -> {
+                    if (prompt.kind == BlockedPrompt.Kind.PERMISSION) {
+                        val tool = prompt.tool
+                        Box(besideFold) { if (tool != null) ToolAsked(tool) else Txt("Tool call", Type.subheadline.weight(FontWeight.SemiBold)) }
+                    } else {
+                        Txt("Plan to approve", Type.subheadline.weight(FontWeight.SemiBold), colours.label, besideFold)
+                        prompt.plan?.let { Txt(it, Type.footnote, maxLines = 12) }
+                    }
+                    for (option in prompt.options) {
+                        val words = option.takesFeedback || option.refusesWithWords
+                        OptionCard(option, picked = words && form.wordsFor == option, multi = false, enabled = can && !sending) {
+                            if (words) form.askWords(option) else send(listOf(PromptAnswer(pick = option.n)))
+                        }
+                        if (form.wordsFor == option) {
+                            WordsField(if (option.takesFeedback) "What to change" else "What to do instead", form.words, true, !sending) { form.words = it }
+                            SendButton("Send", form.wordsAnswer() != null && !sending) { form.wordsAnswer()?.let { (answer, then) -> send(listOf(answer), then) } }
+                        }
+                    }
+                    // The node reads the choices off the session's screen a moment after the prompt shows.
+                    if (!can || prompt.options.isEmpty()) Txt(terminal, Type.caption, colours.secondary)
                 }
-                if (!can) Txt(terminal, Type.caption, colours.secondary)
+                BlockedPrompt.Kind.OTHER -> Txt("Waiting on a prompt in its terminal.", Type.footnote, colours.secondary)
             }
-            BlockedPrompt.Kind.PERMISSION, BlockedPrompt.Kind.PLAN -> {
-                if (prompt.kind == BlockedPrompt.Kind.PERMISSION) {
-                    val tool = prompt.tool
-                    if (tool != null) ToolAsked(tool) else Txt("Tool call", Type.subheadline.weight(FontWeight.SemiBold))
-                } else {
-                    Txt("Plan to approve", Type.subheadline.weight(FontWeight.SemiBold))
-                    prompt.plan?.let { Txt(it, Type.footnote, maxLines = 12) }
-                }
-                for (option in prompt.options) {
-                    val words = option.takesFeedback || option.refusesWithWords
-                    OptionCard(option, picked = words && form.wordsFor == option, multi = false, enabled = can && !sending) {
-                        if (words) form.askWords(option) else send(listOf(PromptAnswer(pick = option.n)))
-                    }
-                    if (form.wordsFor == option) {
-                        WordsField(if (option.takesFeedback) "What to change" else "What to do instead", form.words, true, !sending) { form.words = it }
-                        SendButton("Send", form.wordsAnswer() != null && !sending) { form.wordsAnswer()?.let { (answer, then) -> send(listOf(answer), then) } }
-                    }
-                }
-                // The node reads the choices off the session's screen a moment after the prompt shows.
-                if (!can || prompt.options.isEmpty()) Txt(terminal, Type.caption, colours.secondary)
-            }
-            BlockedPrompt.Kind.OTHER -> Txt("Waiting on a prompt in its terminal.", Type.footnote, colours.secondary)
+            problem?.let { Txt(it, Type.caption, colours.red) }
         }
-        problem?.let { Txt(it, Type.caption, colours.red) }
+        if (foldable && !folded) {
+            FoldButton(false, colours.secondary, { folded = true }, Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 6.dp))
+        }
     }
 }
 
@@ -663,7 +672,7 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         val summary = form.title ?: form.questions.firstOrNull()?.question ?: form.topic ?: "Question"
-        FoldRow(folded, summary, colours.orange, toggle = { folded = !folded }) {
+        FoldRow(folded, summary, colours.secondary, toggle = { folded = !folded }) {
             form.topic?.let { Txt(it.uppercase(), Type.caption.weight(FontWeight.SemiBold), colours.orange, Modifier.weight(1f)) } ?: Spacer(Modifier.weight(1f))
         }
         if (folded) {
@@ -867,14 +876,20 @@ private fun FoldRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (folded) Txt(summary, Type.subheadline.weight(FontWeight.SemiBold), colours.label, Modifier.weight(1f), maxLines = 1) else lead()
-        Box(
-            Modifier
-                .size(28.dp)
-                .clickable(remember { MutableInteractionSource() }, indication = null, onClick = tap)
-                .semantics { contentDescription = if (folded) "Show the question" else "Fold the question" },
-            contentAlignment = Alignment.Center,
-        ) {
-            Symbol(if (folded) Symbols.chevronDown else Symbols.chevronUp, tint, 13.dp)
-        }
+        FoldButton(folded, tint, tap)
+    }
+}
+
+/** The chevron that folds a card to one line, or opens it again. */
+@Composable
+private fun FoldButton(folded: Boolean, tint: Color, toggle: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .size(28.dp)
+            .clickable(remember { MutableInteractionSource() }, indication = null, onClick = toggle)
+            .semantics { contentDescription = if (folded) "Show the question" else "Fold the question" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Symbol(if (folded) Symbols.chevronDown else Symbols.chevronUp, tint, 13.dp)
     }
 }
