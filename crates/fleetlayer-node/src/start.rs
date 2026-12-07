@@ -149,7 +149,9 @@ async fn room_local(node: &Node) -> Result<(), RpcError> {
     if node.capacity.is_empty() {
         return Ok(());
     }
-    let sessions = node.registry.all().await.iter().filter(|s| s.ended.is_none()).count();
+    // Starts still opening count too, so two at once can't both take the last place.
+    let starting = STARTING.lock().expect("starting").len();
+    let sessions = node.registry.all().await.iter().filter(|s| s.ended.is_none()).count() + starting;
     match fleetlayer_protocol::room::full(&node.capacity, sessions, None) {
         Some(why) => Err(RpcError::refused(fleetlayer_protocol::room::refusal(&node.name, &why, None))),
         None => Ok(()),
@@ -346,6 +348,12 @@ pub async fn here(
     served: bool,
 ) -> Result<SessionStarted, RpcError> {
     let mut plan = plan(node, &spec).await?;
+    // A start a plane the node doesn't trust asked for opens only in a folder its agent already trusts, which only this
+    // node's user can write: checked before anything is made there (sc-10787).
+    let untrusted_start = served && crate::hosted::untrusted(node);
+    if untrusted_start && !plan.interview {
+        crate::folder_trust::already_trusted(node, &plan.harness, &plan.cwd).await?;
+    }
     // Held until the session is listed (or the start gives up): a second start of this tab is refused meanwhile.
     let _starting = claim_tab(&plan.tab)?;
     // Where the harness plugin creates sessions, the tab then opens on this one by its ID.
@@ -360,12 +368,9 @@ pub async fn here(
     // Trusting the folder comes last before opening (the agent reads it as it starts), and is taken back if the
     // session doesn't open.
     // Never for an interview: its folder stays untrusted, so nothing in it would load. Never for a start a plane the
-    // node doesn't trust asked for: trusting a folder it picked would load that folder's hooks and MCP servers, now
-    // and in every later session there, so it starts only where the harness already trusts the folder.
-    let trusted = if plan.interview {
-        vec![]
-    } else if served && crate::hosted::untrusted(node) {
-        crate::folder_trust::already_trusted(node, &plan.harness, &plan.cwd).await?;
+    // node doesn't trust asked for (checked above): trusting a folder it picked would load that folder's hooks and MCP
+    // servers, now and in every later session there.
+    let trusted = if plan.interview || untrusted_start {
         vec![]
     } else {
         crate::folder_trust::prepare(node, &plan.harness, &plan.cwd).await?

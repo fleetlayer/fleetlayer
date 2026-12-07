@@ -1674,7 +1674,8 @@ Two more help start sessions, each announced in the harness role (`"prepare": tr
 
 - `_fleetlayer.dev/harness/prepare` `{harness, cwd, undo?, check?}` → `{added?}` (`{trusted}` for a check): get the
   folder ready before a session starts there with nobody watching. With `check: true` the plugin writes nothing and
-  only says whether the harness already trusts that exact folder, as a start from an untrusted control plane needs. The node asks right before opening the session; `added: true` says this call added
+  only says whether the harness already trusts that exact folder, as a start from an untrusted control plane needs
+  (OpenCode, which never asks, answers false). The node refuses such a start unless at least one plugin answers true. The node asks right before opening the session; `added: true` says this call added
   something, and only then does the node ask again with `undo: true` when the open fails, so the plugin takes back what
   it added (never trust that was there already: the person's own, or a running session's). Claude Code's plugin marks that exact folder trusted (`projects.<path>.hasTrustDialogAccepted` in
   `~/.claude.json`, replaced in one rename with every other key kept), since Claude Code asks about each folder, even

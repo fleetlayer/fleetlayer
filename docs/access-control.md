@@ -1309,8 +1309,10 @@ control:
     they come signed by the person's device. A child's notice comes without its last message.
   - **Trusting a folder for a session it starts** (`link/session_serve`): the node never marks a folder trusted for
     Claude Code (or another harness) on such a plane's word, since that would load the folder's hooks and MCP servers
-    in every later session there too. It starts only where the agent already trusts the folder; elsewhere it refuses
-    and says to start one session there on the machine itself first.
+    in every later session there too. It starts only where a harness plugin says the agent already trusts the folder
+    (never for OpenCode, which doesn't ask, nor a harness no plugin speaks for), and only in a folder that, with every
+    folder above it, only the node's user or root can write, so nobody else on the machine can plant settings there.
+    Elsewhere it refuses and says to start one session there on the machine itself first.
   - **Going past the node's own `capacity:`**: a start the plane says has room is still refused when the node's own
     cap says it's full.
   - **Transcripts in the clear**: the node always seals its transcripts (as `transcripts: {sealed: true}` does,

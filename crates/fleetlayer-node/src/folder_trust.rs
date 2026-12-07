@@ -2,7 +2,10 @@
 //! plugins mark it trusted, so the agent doesn't wait at a trust question nobody is watching, and take that back if
 //! the session doesn't open. A start a control plane the node doesn't trust asked for (`control.untrusted`) only asks
 //! whether the folder is trusted already, and is refused where it isn't (sc-10787): trusting a folder that plane
-//! picked would load the folder's hooks and MCP servers, now and in every later session there.
+//! picked would load the folder's hooks and MCP servers, now and in every later session there. It fails closed: at
+//! least one harness plugin must say it trusts the folder, and the folder and every folder above it must be ones only
+//! this node's user (or root) can write to, so nobody else on the machine can plant a harness's project config there
+//! ([`safe_folder`]).
 
 use std::time::Duration;
 
@@ -48,9 +51,14 @@ pub async fn prepare(node: &Node, harness: &str, cwd: &str) -> Result<Vec<String
     Ok(added)
 }
 
-/// Refused unless every harness plugin that would get the folder ready for this harness says it already trusts it.
-/// Asks only (`check`): nothing is written.
+/// Refused unless the folder is one only this node's user can write ([`safe_folder`]), at least one harness plugin
+/// speaks for this harness, and every one of them says it already trusts the folder. Asks only (`check`): nothing is
+/// written.
 pub async fn already_trusted(node: &Node, harness: &str, cwd: &str) -> Result<(), RpcError> {
+    const WHAT: &str = "a session start in a folder the agent doesn't trust yet";
+    let uid = nix::unistd::getuid().as_raw();
+    safe_folder(std::path::Path::new(cwd), &node.home, uid).map_err(|why| crate::hosted::refuse(node, WHAT, &why))?;
+    let mut vouched = false;
     for p in &node.plugins {
         let Some(role) = p.roles().await.harness else { continue };
         if !role.prepare || !role.harnesses.iter().any(|h| h == harness) {
@@ -66,14 +74,46 @@ pub async fn already_trusted(node: &Node, harness: &str, cwd: &str) -> Result<()
             }
         };
         let why = match answer {
-            Ok(v) if v["trusted"] == true => continue,
+            Ok(v) if v["trusted"] == true => {
+                vouched = true;
+                continue;
+            }
             Ok(_) => format!(
                 "{harness} doesn't trust {cwd} on this machine yet, and the node trusts no folder a start from its \
                  control plane names (start a session there on the machine itself once, to trust it)"
             ),
             Err(e) => e,
         };
-        return Err(crate::hosted::refuse(node, "a session start in a folder the agent doesn't trust yet", &why));
+        return Err(crate::hosted::refuse(node, WHAT, &why));
+    }
+    if !vouched {
+        let why = format!("no harness plugin here can say whether {harness} trusts {cwd}, so the node can't tell");
+        return Err(crate::hosted::refuse(node, WHAT, &why));
+    }
+    Ok(())
+}
+
+/// Whether `dir` and every folder above it (up to the home folder, or to `/` outside it) are writable only by `uid`
+/// or root: owned by one of them and writable by neither group nor others. Another user who could write one could
+/// plant a harness's project config (`.claude/`, `opencode.json`) or swap the folder for one of theirs.
+pub fn safe_folder(dir: &std::path::Path, home: &std::path::Path, uid: u32) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    for d in dir.ancestors() {
+        let m = std::fs::metadata(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        if m.uid() != uid && m.uid() != 0 {
+            return Err(format!("{} belongs to another user, who could plant a project's agent settings there", d.display()));
+        }
+        if m.mode() & 0o022 != 0 {
+            return Err(format!(
+                "{} can be written by other users, who could plant a project's agent settings there",
+                d.display()
+            ));
+        }
+        if d == home {
+            break;
+        }
     }
     Ok(())
 }
@@ -137,23 +177,56 @@ mod tests {
         (PluginHandle::running_for_test("claude-code", Roles { harness: Some(role), ..Roles::default() }, to_plugin), asked)
     }
 
+    fn folder(base: &std::path::Path, name: &str, mode: u32) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let p = base.join(name);
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+        p.to_string_lossy().into_owned()
+    }
+
     /// A start an untrusted plane asks for only asks whether the folder is trusted, writes nothing, and is refused
-    /// where it isn't, with the refusal in the node's health.
+    /// where it isn't, with the refusal in the node's health. It fails closed: a harness no plugin speaks for, and a
+    /// folder another user could write, are refused too.
     #[tokio::test]
     async fn an_untrusted_planes_start_never_trusts_a_folder() {
         crate::test_watchdog::watch();
         let d = tempfile::tempdir().unwrap();
-        let (plugin, asked) = harness(&["/srv/mine"]);
+        let (mine, theirs) = (folder(d.path(), "mine", 0o755), folder(d.path(), "theirs", 0o755));
+        let open = folder(d.path(), "open", 0o777);
+        let (plugin, asked) = harness(&[mine.as_str(), open.as_str()]);
         let node = Node::for_test_with(d.path(), vec![plugin]);
-        already_trusted(&node, "claude", "/srv/mine").await.unwrap();
-        let e = already_trusted(&node, "claude", "/srv/theirs").await.unwrap_err();
-        assert!(e.message.contains("claude doesn't trust /srv/theirs on this machine yet"), "{}", e.message);
+        already_trusted(&node, "claude", &mine).await.unwrap();
+        let e = already_trusted(&node, "claude", &theirs).await.unwrap_err();
+        assert!(e.message.contains(&format!("claude doesn't trust {theirs} on this machine yet")), "{}", e.message);
         assert!(e.message.contains("control.untrusted"), "{}", e.message);
         assert!(crate::hosted::problems().iter().any(|p| p.contains("a folder the agent doesn't trust yet")));
-        assert!(already_trusted(&node, "codex", "/srv/theirs").await.is_ok(), "no plugin prepares codex folders");
+        let e = already_trusted(&node, "codex", &mine).await.unwrap_err();
+        assert!(e.message.contains("no harness plugin here can say whether codex trusts"), "{}", e.message);
+        let e = already_trusted(&node, "claude", &open).await.unwrap_err();
+        assert!(e.message.contains("can be written by other users"), "trusted, but others can write it: {}", e.message);
         assert!(asked.lock().unwrap().iter().all(|r| r.check && !r.undo), "only checks: {:?}", asked.lock().unwrap());
         // A start the node trusts its caller for gets the folder ready, as before.
-        assert_eq!(prepare(&node, "claude", "/srv/theirs").await.unwrap(), ["claude-code"]);
+        assert_eq!(prepare(&node, "claude", &theirs).await.unwrap(), ["claude-code"]);
         assert!(!asked.lock().unwrap().last().unwrap().check);
+    }
+
+    #[test]
+    fn a_folder_is_safe_only_when_only_its_user_or_root_can_write_it_and_every_folder_above() {
+        let d = tempfile::tempdir().unwrap();
+        let uid = nix::unistd::getuid().as_raw();
+        let home = d.path();
+        let app = folder(home, "app/src", 0o755);
+        std::fs::set_permissions(home.join("app"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert!(safe_folder(std::path::Path::new(&app), home, uid).is_ok());
+        let e = safe_folder(std::path::Path::new(&app), home, uid + 1).unwrap_err();
+        assert!(e.contains("belongs to another user"), "{e}");
+        std::fs::set_permissions(home.join("app"), std::os::unix::fs::PermissionsExt::from_mode(0o775)).unwrap();
+        let e = safe_folder(std::path::Path::new(&app), home, uid).unwrap_err();
+        assert!(e.contains("app can be written by other users"), "a parent group-writable: {e}");
+        // Outside the home folder every folder up to / counts: /tmp is everyone's.
+        let e = safe_folder(std::path::Path::new("/tmp"), std::path::Path::new("/nonexistent-home"), uid).unwrap_err();
+        assert!(e.contains("/tmp"), "{e}");
+        assert!(safe_folder(std::path::Path::new("/no/such/folder"), home, uid).is_err());
     }
 }

@@ -678,11 +678,13 @@ impl Plugin {
     }
 
     /// The folders this plugin trusted (`trusted.json`).
-    /// Whether the harness already trusts `cwd`, as `prepare` would leave it, writing nothing.
+    /// Whether the harness already trusts `cwd`, as `prepare` would leave it, writing nothing. A harness with no trust
+    /// of its own (OpenCode) trusts nothing: a start from a control plane the node doesn't trust is refused for it.
     fn trusts(&self, cwd: &str) -> Result<bool, String> {
         let s = self.settings.get().ok_or("initialize first")?;
         Ok(match self.kind {
-            Kind::Opencode => true, // OpenCode doesn't ask
+            // OpenCode doesn't ask: it loads any folder's project config, so it never vouches for one.
+            Kind::Opencode => false,
             Kind::Pi => json_key(&s.dir.join("trust.json"), cwd)? == Some(Value::Bool(true)),
             Kind::Gemini => json_key(&s.dir.join("trustedFolders.json"), cwd)? == Some(json!("TRUST_FOLDER")),
             Kind::Cursor => s.dir.join("projects").join(cursor_slug(cwd)).join(".workspace-trusted").exists(),
