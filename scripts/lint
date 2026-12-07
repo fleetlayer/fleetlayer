@@ -115,6 +115,15 @@ run_guides() {
     echo "guides: docs/guides-to-write.md is now docs/guides-to-write.d/, one file per entry (its README says how)" >&2
     bad=1
   fi
+  # The archive of the old list is frozen: a branch that appended to docs/guides-to-write.md before the split rebases
+  # cleanly, and git's rename detection carries its entry into the archive, where nobody would look (8 Dec). Only a
+  # deliberate edit changes the hash below, and then it updates the hash in the same commit.
+  local archive=docs/guides-to-write.d/2026-12-08-before-fragments.md
+  if [ "$(git hash-object "$archive")" != 9ea9507480803179a5316595cd8ab337b933d0b4 ]; then
+    echo "guides: $archive changed. A new entry goes in a file of its own (docs/guides-to-write.d/README.md): move it" >&2
+    echo "guides: there (git diff origin/main -- $archive shows it). Fixing the archive itself? Update its hash in scripts/lint." >&2
+    bad=1
+  fi
   for f in docs/guides-to-write.d/*; do
     case ${f##*/} in
       README.md) ;;
