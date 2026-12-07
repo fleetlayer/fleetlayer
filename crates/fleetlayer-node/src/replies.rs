@@ -158,7 +158,7 @@ mod tests {
         }
         assert!(!replied_at(&node, "T", "b", Some("s-0"), None, t0 + 1000), "the oldest went");
         assert!(replied_at(&node, "T", "b", Some(&format!("s-{}", PER_SESSION + 4)), None, t0 + 1000));
-        note_at(&node, "U", "b", "x", t0 + REPLY_WINDOW_MS + 10);
+        note_at(&node, "U", "b", "x", t0 + REPLY_WINDOW_MS + 1000);
         let kept = load(&node);
         assert!(!kept.contains_key("T"), "pruned past the window");
     }
