@@ -108,6 +108,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Message rules for single sessions keep working with names encrypted: the machine each message goes to checks them, signed by an admin](envelopes.md#rules-for-single-sessions)
 - [Transcripts encrypted end to end to the one reader who asked: a machine of yours, or your phone, which adds itself as a reader of your own machines](envelopes.md#sealed-transcripts)
 - [On a fleet shared by several people, each person's machines encrypt their summaries, names and transcripts only to that person's own machines and devices, starting by themselves when a second person joins](plugins/summaries.md#sealed-summaries)
+- [Machines that don't take a hosted control plane's word for everything: they refuse to rewrite agents' instructions, run a role's hooks or move for good on its say-so](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)
 - [One passkey sign-in for your services, with single sign-on and teams](guides/sign-in.md)
 - [A page that explains Fleetlayer to someone you invite, linked from their invite and their welcome after it](what-is-fleetlayer.md)
 - [Emails when an account changes: a new approving device, a sign-in from somewhere new, a passkey added](guides/security-email.md)

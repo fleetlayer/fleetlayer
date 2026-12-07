@@ -27,6 +27,10 @@ pub struct UpArgs {
     /// The node's token for --join (a file, mode 0600).
     #[arg(long)]
     pub token_file: Option<PathBuf>,
+    /// With --join: the control plane is one someone else runs (a hosted plane), which this node doesn't trust to
+    /// decide for it. Writes `untrusted: true` in node.yaml's control block (docs/access-control.md).
+    #[arg(long, requires = "join")]
+    pub untrusted: bool,
     /// Don't run the AI auth hub here.
     #[arg(long)]
     pub no_hub: bool,
@@ -393,6 +397,22 @@ pub struct DashboardFiles<'a> {
     pub control_token: &'a Path,
     pub port: u16,
     pub control_port: u16,
+}
+
+/// Set `untrusted: true` in node.yaml's control block.
+fn mark_untrusted(node_yaml: &Path) -> anyhow::Result<()> {
+    let text = std::fs::read_to_string(node_yaml)?;
+    let out =
+        fleetlayer_protocol::yaml_text::set_raw_in_section(&text, "control", "untrusted", "true").ok_or_else(|| {
+            anyhow::anyhow!(
+                "{} has no control: block laid out as expected: add `untrusted: true` to it by hand",
+                node_yaml.display()
+            )
+        })?;
+    if out != text {
+        fleetlayer_protocol::local::write_atomic(node_yaml, &out, 0o600)?;
+    }
+    Ok(())
 }
 
 pub fn node_yaml_text(
@@ -889,6 +909,15 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
         println!("This node already links to the control plane at {u}, so none runs here.");
     }
 
+    // A plane someone else runs: marked in node.yaml, which only the person changes (sc-10787).
+    if a.untrusted {
+        mark_untrusted(&node_yaml)?;
+        println!(
+            "Marked the control plane as one this node doesn't trust (control.untrusted in {}).",
+            node_yaml.display()
+        );
+    }
+
     // The gateway.
     let gateway_yaml = l.gateway_yaml();
     if create(
@@ -1116,6 +1145,31 @@ mod tests {
 
     fn yaml_serde_from(s: &str) -> serde_json::Value {
         yaml_serde::from_str(s).unwrap_or_else(|e| panic!("{e}\n{s}"))
+    }
+
+    #[test]
+    fn untrusted_is_marked_in_the_control_block() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("node.yaml");
+        let text = node_yaml_text(
+            "wss://plane.acme.example/v1/link",
+            Path::new("/t"),
+            "http://127.0.0.1:7680",
+            None,
+            None,
+            None,
+            &SessionPlugins::default(),
+        );
+        std::fs::write(&f, &text).unwrap();
+        mark_untrusted(&f).unwrap();
+        mark_untrusted(&f).unwrap();
+        let out = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(out.matches("untrusted: true").count(), 1, "{out}");
+        let v = yaml_serde_from(&out);
+        assert_eq!(v["control"]["untrusted"], true);
+        assert_eq!(v["control"]["url"], "wss://plane.acme.example/v1/link");
+        std::fs::write(&f, "name: laptop\n").unwrap();
+        assert!(mark_untrusted(&f).unwrap_err().to_string().contains("by hand"));
     }
 
     #[test]

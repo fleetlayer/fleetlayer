@@ -118,9 +118,34 @@ pub async fn at_start(node: Arc<Node>) {
     }
 }
 
+/// Whether a window notice opens a window (rather than closing one).
+pub fn opens(n: &WindowNotice) -> bool {
+    n.open && n.ends_at > now_ms()
+}
+
+/// Whether the node acts on this `link/window` from its control plane. From a plane it doesn't trust
+/// (`crate::hosted`), an opening would run the role's on_start hook (a sudoers drop-in, say) on its word alone, so it's
+/// refused. A close only takes things away (the sessions, what was delivered), the safe way, so it's taken, and kept in
+/// the audit journal as unsigned (sc-10787).
+pub fn takes_from_plane(node: &Node, n: &WindowNotice) -> bool {
+    if !crate::hosted::untrusted(node) {
+        return true;
+    }
+    if opens(n) {
+        crate::hosted::refuse_notice(
+            node,
+            "a role window's opening",
+            "it would run the role's on_start hook on the plane's word alone",
+        );
+        return false;
+    }
+    crate::hosted::unsigned(node, "window-close", &n.role, &n.id);
+    true
+}
+
 /// `link/window` from the control plane (or a saved window at start).
 pub async fn notice(node: Arc<Node>, n: WindowNotice) {
-    if n.open && n.ends_at > now_ms() {
+    if opens(&n) {
         let first = node
             .windows
             .open
@@ -303,5 +328,24 @@ mod tests {
                 .contains("couldn't start")
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_untrusted_plane_opens_no_window_but_may_close_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut node = crate::Node::for_test(dir.path());
+        let open = WindowNotice { ends_at: now_ms() + 60_000, ..notice(true) };
+        assert!(takes_from_plane(&node, &open) && takes_from_plane(&node, &notice(false)), "no plane: as before");
+        std::sync::Arc::get_mut(&mut node).unwrap().control = Some(crate::config::ControlConfig {
+            url: "ws://10.0.0.5:7600/v1/link".into(),
+            token_file: "/t".into(),
+            untrusted: None,
+        });
+        assert!(takes_from_plane(&node, &open), "a self-hosted plane: as before");
+        std::sync::Arc::get_mut(&mut node).unwrap().control.as_mut().unwrap().untrusted = Some(true);
+        assert!(!takes_from_plane(&node, &open), "an opening from an untrusted plane");
+        assert!(takes_from_plane(&node, &notice(false)), "a close");
+        assert!(takes_from_plane(&node, &notice(true)), "an opening that already ended is a close");
+        assert!(crate::hosted::problems().iter().any(|p| p.contains("a role window's opening")));
     }
 }

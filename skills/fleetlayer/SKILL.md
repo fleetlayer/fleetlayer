@@ -607,6 +607,17 @@ If you're setting up the deck or inbox the person approves from, give it an appr
 add deck --scope approve --owner <their handle>`), never the admin token: [Approving from a deck or an
 inbox](https://fleetlayer.ai/docs/access-control/#approving-from-a-deck-or-an-inbox).
 
+## A control plane your node doesn't trust
+
+A node whose node.yaml says `untrusted: true` in its `control:` block (the default for a hosted plane under
+fleetlayer.cloud) refuses some things its plane asks, whatever the plane says: fleet instructions aren't written, a role
+window's opening doesn't run its hook, and a move lasts only until the node restarts. A refusal saying **"<node> doesn't
+take <what> from its control plane, which its node.yaml marks as one it doesn't trust (control.untrusted)"**, or
+`fleetlayer status` listing what it refused in the past day, means that. It's on purpose: tell your person what it
+stopped, and never edit `untrusted:` in node.yaml, which is theirs alone. Nothing your node refuses changes your own
+permission mode. ([What an untrusted control plane can't make a node
+do](https://fleetlayer.ai/docs/access-control/#what-an-untrusted-control-plane-cant-make-a-node-do))
+
 ## The plane's root and recovery kit: the person's, never yours
 
 A plane's admins are device keys made and signed on the person's own device (`fleetlayer plane root`,

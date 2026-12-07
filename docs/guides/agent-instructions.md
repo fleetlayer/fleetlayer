@@ -46,7 +46,7 @@ Your own text in those files is never moved or rewritten: the line goes after it
 you like afterwards (Fleetlayer looks for it before adding one). Nothing is written until an admin sets instructions.
 Clearing every part, or `instructions: false` in a node's `node.yaml`, removes Fleetlayer's file and Codex's block,
 leaving the rest of `AGENTS.md` byte for byte as it was. The import line stays, since an import of a missing file does
-nothing; delete it by hand if you like. Don't edit Fleetlayer's copy: the next version replaces it.
+nothing; delete it by hand if you like. Don't edit Fleetlayer's copy: the next version replaces it. A node whose `node.yaml` marks its control plane `untrusted` (a hosted plane) takes no fleet instructions from it at all, and leaves what's installed as it is ([untrusted planes](../access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)).
 
 **If you sync `~/.claude` between machines** (Syncthing, a dotfiles repo), leave `fleetlayer.md` out of the sync, the
 way you'd leave out `CLAUDE.this-machine.md`: each node writes its own, and a node with its own `node:` part writes

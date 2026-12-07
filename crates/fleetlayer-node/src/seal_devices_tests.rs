@@ -33,7 +33,8 @@ fn only_an_admins_newest_binding_adds_a_reader() {
     let stranger = Binding::make(&s.root, &s2, &recipient(), 400).unwrap();
     let elsewhere = Binding::make("fr_other", &s1, &recipient(), 500).unwrap();
     // In one reply, in either order: only the newest of an admin's keys.
-    for served in [vec![old.clone(), new.clone(), stranger.clone(), elsewhere.clone()], vec![new.clone(), old.clone()]] {
+    for served in [vec![old.clone(), new.clone(), stranger.clone(), elsewhere.clone()], vec![new.clone(), old.clone()]]
+    {
         let mut newest = BTreeMap::new();
         let got = admit(&s, &served, &mut newest);
         assert_eq!(got, vec![Reader::trusted(&mac).unwrap()]);
@@ -44,7 +45,10 @@ fn only_an_admins_newest_binding_adds_a_reader() {
     assert!(admit(&s, &[old], &mut newest).is_empty());
     assert_eq!(newest.get(&s1.admin().kid), Some(&300));
     // Two at the same moment: one, the same whichever comes first.
-    let (a, b) = (Binding::make(&s.root, &s1, &recipient(), 600).unwrap(), Binding::make(&s.root, &s1, &recipient(), 600).unwrap());
+    let (a, b) = (
+        Binding::make(&s.root, &s1, &recipient(), 600).unwrap(),
+        Binding::make(&s.root, &s1, &recipient(), 600).unwrap(),
+    );
     let one = admit(&s, &[a.clone(), b.clone()], &mut BTreeMap::new());
     assert_eq!(one.len(), 1);
     assert_eq!(one, admit(&s, &[b, a], &mut BTreeMap::new()));
@@ -94,10 +98,8 @@ fn an_unreadable_record_is_an_error_never_empty() {
 #[test]
 fn a_pin_is_found_by_the_control_planes_address() {
     let pin = |url: &str| Pin { root: "fr_a".into(), version: 1, hash: "h".into(), url: url.into() };
-    let pins = BTreeMap::from([
-        ("pl_a".to_string(), pin("https://Fleet.Example.com:443/")),
-        ("pl_b".to_string(), pin("")),
-    ]);
+    let pins =
+        BTreeMap::from([("pl_a".to_string(), pin("https://Fleet.Example.com:443/")), ("pl_b".to_string(), pin(""))]);
     assert_eq!(pin_at(&pins, "https://fleet.example.com").map(|p| p.root.as_str()), Some("fr_a"));
     assert!(pin_at(&pins, "https://other.example.com").is_none());
 }
@@ -153,8 +155,11 @@ async fn a_node_learns_its_planes_devices_and_keeps_how_far_it_checked() {
     let served = std::sync::Arc::new(std::sync::Mutex::new((json!({"versions": chain}), keys)));
     let base = plane(served.clone()).await;
     let mut node = crate::Node::for_test(home);
-    std::sync::Arc::get_mut(&mut node).unwrap().control =
-        Some(crate::config::ControlConfig { url: format!("{}/v1/link", base.replace("http", "ws")), token_file: home.join("t") });
+    std::sync::Arc::get_mut(&mut node).unwrap().control = Some(crate::config::ControlConfig {
+        url: format!("{}/v1/link", base.replace("http", "ws")),
+        token_file: home.join("t"),
+        untrusted: None,
+    });
     let v1_pin = Pin { root: st1.root.clone(), version: 1, hash: st1.hash.clone(), url: base.clone() };
     let places = pins_file(home, &[("fp_abcdefghijklmnopqrstuvwxyz", v1_pin)]);
 
@@ -170,7 +175,8 @@ async fn a_node_learns_its_planes_devices_and_keeps_how_far_it_checked() {
 
     // Moved to another address: the pin is still found by its root.
     served.lock().unwrap().0 = json!({"versions": chain});
-    let moved = Pin { root: st1.root.clone(), version: 1, hash: st1.hash.clone(), url: "https://elsewhere.example".into() };
+    let moved =
+        Pin { root: st1.root.clone(), version: 1, hash: st1.hash.clone(), url: "https://elsewhere.example".into() };
     let places = pins_file(home, &[("fp_abcdefghijklmnopqrstuvwxyz", moved)]);
     assert_eq!(learn(&node, &places).await.map_err(|f| f.why).unwrap().len(), 2);
 
@@ -179,7 +185,8 @@ async fn a_node_learns_its_planes_devices_and_keeps_how_far_it_checked() {
     let a3: Admin = Admin::new(Alg::EdDSA, &k3.public()).unwrap();
     let v1b = root::first("fp_abcdefghijklmnopqrstuvwxyz", &a3, &Key::from_seed(&[8; 32]).public(), now).sign(&k3);
     let stb = root::check(None, &v1b, now).unwrap();
-    *served.lock().unwrap() = (json!({"versions": [v1b]}), json!({"bindings": [Binding::make(&stb.root, &s3, &recipient(), 400).unwrap()]}));
+    *served.lock().unwrap() =
+        (json!({"versions": [v1b]}), json!({"bindings": [Binding::make(&stb.root, &s3, &recipient(), 400).unwrap()]}));
     let old = Pin { root: st1.root.clone(), version: 1, hash: st1.hash.clone(), url: String::new() };
     let new = Pin { root: stb.root.clone(), version: 1, hash: stb.hash.clone(), url: base.clone() };
     let places = pins_file(home, &[("fp_abcdefghijklmnopqrstuvwxyz", new), ("fp_old", old)]);

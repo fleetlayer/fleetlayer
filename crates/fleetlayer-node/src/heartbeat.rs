@@ -67,6 +67,8 @@ pub async fn health(node: &Node, has_control: bool) -> Option<String> {
     problems.extend(crate::update::problem());
     // The audit log's receipts: no sign key, a control plane that doesn't take statements, or a log that didn't hold.
     problems.extend(node.audit.problems());
+    // What it refused from a control plane it doesn't trust, in the past day (`hosted.rs`).
+    problems.extend(crate::hosted::problems());
     if has_control && node.link.peer().await.is_none() {
         problems.push("not linked to the control plane".into());
     }
