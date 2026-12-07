@@ -232,10 +232,12 @@ lands like this:
    checks pass. The queue tests it on top of main and of the pull requests ahead of it, and merges it when CI's
    `required` job and Lint's `lint` pass there. One that fails leaves the queue and nothing reaches main.
 4. `fleetlayer subscribe ci --branch` in your checkout, and carry on: you hear the branch's CI, and the pull
-   request joining the queue (`enqueued`), leaving it (`dequeued`: look once at the queue's run with
-   `gh run list --event merge_group --limit 5`, fix, push, and `gh pr merge --auto` again) and merging.
-5. Once it has merged, delete your branch (`git push origin --delete <branch>`) and start the next change from a
-   fresh `origin/main`: after a squash, a branch that keeps going conflicts with its own merged commit.
+   request joining the queue (`enqueued`), merging (`merged`), or being dropped: `dequeued` with `"merged": false`
+   (a `dequeued` comes with a merge too, so read `merged`). When it's dropped, look once at the queue's run
+   (`gh run list --event merge_group --limit 5`), fix, push, and `gh pr merge --auto` again.
+5. Once it has merged, GitHub deletes the branch there. Start the next change from a fresh `origin/main`: after a
+   squash, a branch that keeps going conflicts with its own merged commit. The commit on main is the one the queue
+   tested (`gh pr view <n> --json mergeCommit`).
 
 A pull request that conflicts with main can't join the queue: rebase onto `origin/main` and push again. Tell another
 session before you change files it's working in; the queue catches what doesn't build together, never two sessions
