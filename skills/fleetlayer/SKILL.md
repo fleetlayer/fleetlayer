@@ -84,8 +84,8 @@ Search the summaries before asking the person "who worked on X" or "what happene
 you don't have, `fleetlayer find` it, never the RAG or a guess.
 
 `--json` on `sessions`, `fleet` and `find` gives one flat record per session (`sessionId`, `node`, `tab`, `cwd`,
-`status`, `lastActiveAt`, `running`, and `project` on a node that groups its sessions by project); `--format '{tab}\t{status}'` one line each; `--raw` the node's or control
-plane's own view, with everything in `meta` (a blocked prompt, queued messages). The MCP `fleet` tool takes the same
+`status`, `lastActiveAt`, `running`, `project` on a node that groups its sessions by project, and `model`, the model
+a running session is on); `--format '{tab}\t{status}'` one line each; `--raw` the node's or control plane's own view, with everything in `meta` (a blocked prompt, queued messages). The MCP `fleet` tool takes the same
 filters and `find`.
 
 Summaries lag. To see exactly where another session is now (what it last said, a question it's waiting on), read its

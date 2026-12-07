@@ -1,7 +1,8 @@
 //! Sessions as the CLI's `sessions`, `fleet` and `find` list them, and the MCP tools of the same names (sc-8854): one
 //! flat, documented record each, filtered the same way everywhere.
 //!
-//! A record: `{sessionId, node, tab, cwd, status, input, lastActiveAt, running}` (and `summary` from `find`). `status` is the
+//! A record: `{sessionId, node, tab, cwd, status, input, lastActiveAt, running}`, plus `project` and `model` when known
+//! (and `summary` from `find`). `status` is the
 //! session's own (`idle`, `working`, `blocked`...) or `ended`. `--raw` keeps the node's or control plane's own view.
 
 use serde_json::{Value, json};
@@ -41,6 +42,10 @@ pub fn flat(s: &Value, node: &str) -> Value {
     // Its project, only on a node that groups sessions (`projects:`).
     if let Some(p) = m["project"].as_str() {
         r["project"] = json!(p);
+    }
+    // The model it's on (`Opus 5.5`), as its harness reported it (`meta.model`), while it runs.
+    if let Some(model) = m["model"]["name"].as_str().filter(|_| running) {
+        r["model"] = json!(model);
     }
     r
 }
@@ -159,8 +164,9 @@ mod tests {
     fn sessions_are_flat_filtered_and_formatted_the_same_everywhere() {
         let v = json!({"node": "agents", "sessions": [
             {"sessionId": "a", "cwd": "/x", "meta": {"tab": "fleetlayer features", "status": "working", "statusChangedAt": "2026-12-02T10:00:00Z"}},
-            {"sessionId": "b", "cwd": "/y", "meta": {"tab": "ds infra", "status": "idle", "statusChangedAt": "2026-12-01T10:00:00Z"}},
-            {"sessionId": "c", "ended": {"at": "2026-11-30T10:00:00Z"}, "meta": {"tab": "fleetlayer old"}},
+            {"sessionId": "b", "cwd": "/y", "meta": {"tab": "ds infra", "status": "idle", "statusChangedAt": "2026-12-01T10:00:00Z",
+                "model": {"name": "Opus 5.5", "id": "claude-opus-5-5", "value": "opus"}}},
+            {"sessionId": "c", "ended": {"at": "2026-11-30T10:00:00Z"}, "meta": {"tab": "fleetlayer old", "model": {"name": "Fable 5.2"}}},
         ]});
         let all = list(&v, &Filter::default());
         assert_eq!(all.len(), 2, "running only by default");
@@ -179,6 +185,9 @@ mod tests {
         assert_eq!((ended.len(), ended[0]["sessionId"].as_str()), (1, Some("c")));
         assert_eq!(list(&v, &Filter { all: true, ..Default::default() }).len(), 3);
         assert_eq!(list(&v, &f(None, Some("idle")))[0]["sessionId"], "b");
+        // The model shows while it runs, and never for an ended one, whose model may have changed since.
+        assert_eq!(list(&v, &f(None, Some("idle")))[0]["model"], "Opus 5.5");
+        assert!(ended[0].get("model").is_none() && all[0].get("model").is_none());
         let recent = Filter {
             since_ms: Some("2026-12-02T00:00:00Z".parse::<jiff::Timestamp>().unwrap().as_millisecond()),
             ..Default::default()
