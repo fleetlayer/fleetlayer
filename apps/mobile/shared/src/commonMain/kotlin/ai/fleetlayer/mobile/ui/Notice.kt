@@ -3,12 +3,10 @@ package ai.fleetlayer.mobile.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -17,7 +15,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 /**
@@ -58,23 +55,5 @@ fun Notice(kind: NoticeKind, text: String, modifier: Modifier = Modifier, busy: 
             if (busy) Spinner(size = 16.dp, colour = kind.ink) else Symbol(kind.symbol, kind.ink, 20.dp)
         }
         Txt(text, Type.subheadline, colours.label, Modifier.weight(1f).padding(top = 1.dp))
-    }
-}
-
-/**
- * What a sheet shows once its work is done (sent, saved): the kind's icon large in a ring of its tint, and one
- * sentence under it, in place of the form.
- */
-@Composable
-fun Outcome(kind: NoticeKind, text: String, modifier: Modifier = Modifier) {
-    Column(
-        modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 40.dp).semantics(mergeDescendants = true) { stateDescription = kind.said },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        Box(Modifier.size(76.dp).background(kind.soft, CircleShape), contentAlignment = Alignment.Center) {
-            Symbol(kind.symbol, kind.ink, 44.dp)
-        }
-        Txt(text, Type.headline, colours.label, align = TextAlign.Center)
     }
 }

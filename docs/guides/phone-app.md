@@ -228,9 +228,9 @@ for `fleetlayer secrets put`:
 - The machine answers with a receipt (a hash of the put's nonce); a wrong one isn't shown as sent.
 
 While it sends, the form stays on screen with an info notice ("Sending to …") and takes no input. Once the machine's
-receipt checks out, the form gives way to a success mark that names the machine and the session told. A refusal is an
-error notice naming the check that failed ("Not sent: …"), with the form kept as typed to send again. These notices
-are the web pages' four kinds in the same colours: success, info, warning and error (`ui/Notice.kt`).
+receipt checks out, the sheet closes: the session's chat shows that the secret arrived. A refusal is an error notice
+naming the check that failed ("Not sent: …"), with the form kept as typed to send again. Notices are the web pages'
+four kinds in the same colours: success, info, warning and error (`ui/Notice.kt`).
 
 Nothing typed is kept: no draft, no saved state, no log. The sheet is left out of the app switcher's picture (and, on
 Android, out of screenshots). On iOS the cover goes up when the app goes to the background or loses focus, except

@@ -388,8 +388,8 @@ final class ChatTests: XCTestCase {
         shot("14-shared")
     }
 
-    /// 15. A secret sent to the session's machine from its menu (sc-10401): name, secret and variable, then Send. The
-    /// made-up fleet's sender stands in for the sign-in service, Face ID and the node.
+    /// 15. A secret sent to the session's machine from its menu (sc-10401): name, secret and variable, then Send, and the
+    /// sheet closes. The made-up fleet's sender stands in for the sign-in service, Face ID and the node.
     func test15SendsASecretToTheMachine() {
         let app = launch()
         let more = app.descendants(matching: .any)["More"].firstMatch
@@ -414,10 +414,9 @@ final class ChatTests: XCTestCase {
         shot("15-typed")
         send.tap()
         shot("15-sending")
-        XCTAssertTrue(element(app, containing: "Sent to server").waitForExistence(timeout: 10), "it says it went, and to where")
+        // Once the machine has it the sheet closes by itself: the chat shows it arrived (sc-10610).
+        XCTAssertTrue(element(app, containing: "To server").waitForNonExistence(timeout: 10), "the sheet closes once it's sent")
         shot("15-sent")
-        app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Done'")).firstMatch.tap()
-        XCTAssertTrue(element(app, containing: "Send a secret").waitForNonExistence(timeout: 5), "the sheet closes")
     }
 
     /// 16. The first tap into the message box puts the cursor there, so what's typed next goes in, and so does a tap after

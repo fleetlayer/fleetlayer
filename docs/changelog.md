@@ -65,8 +65,8 @@ Most releases need only the installer or a node's own update. These need more, o
 - **The dashboard's Questions page is shorter and quicker to answer** (Nathan, 7 Dec): no "It has a question for you" heading, web addresses in a question are links, Send shows a spinner and the card goes the moment it's sent (the nav count drops with it), and a failed send says why and turns the button into "Send again". The sign-in service's links page has buttons for "Your passkeys" and back to the account.
 - **The AI auth hub's sign-in step has a copy button for the account's address** (Nathan, 7 Dec), for pasting into Claude's sign-in page, and no full stop after it.
 - **The phone's Send a secret shows how it went.** The screen no longer goes black while Face ID approves the
-  secret: the form stays with a "Sending to …" notice, then gives way to a success mark naming the machine and the
-  session told, and a refusal names the check that failed, in red, with the form kept to send again. The notices
+  secret: the form stays with a "Sending to …" notice and closes once the machine has it (the chat shows it arrived),
+  and a refusal names the check that failed, in red, with the form kept to send again. The notices
   use the web pages' four kinds and colours (success, info, warning, error). (sc-10610)
 - **A message cut off by a dropped connection is settled, not left "may or may not have been sent"** (sc-10593). When
   a machine's link to the control plane closed while one of your messages was on its way, the control plane couldn't

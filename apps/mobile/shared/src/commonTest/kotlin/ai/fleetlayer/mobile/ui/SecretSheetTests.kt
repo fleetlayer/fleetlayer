@@ -3,15 +3,8 @@ package ai.fleetlayer.mobile.ui
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/** What the Send a secret sheet says when it's done (sc-10610): where it went, or that it wasn't sent and why. */
+/** What the Send a secret sheet says when it's refused (sc-10610): that it wasn't sent, and why. */
 class SecretSheetTests {
-    @Test
-    fun aSentSecretSaysWhereItWent() {
-        assertEquals("Sent to server, and planning was told.", sentWords("server", "planning", told = true))
-        assertEquals("Sent to server, and the session was told.", sentWords("server", null, told = true))
-        assertEquals("Sent to server.", sentWords("server", "planning", told = false))
-    }
-
     @Test
     fun aRefusalSaysItWasntSentThenWhy() {
         assertEquals(
