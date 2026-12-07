@@ -1,3 +1,4 @@
+# trial a
 # Copies the images in .github/mirror.txt from Docker Hub to ghcr.io/<org>/<repo>/mirror/<name>, keeping their
 # digests, so CI pulls them from GitHub's own registry. Runs on main when the list changes, weekly to repair a deleted
 # copy, and by hand. Only main runs it; CI pins the copies by digest, so a tag overwritten from a branch changes nothing
