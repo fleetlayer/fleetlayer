@@ -513,7 +513,7 @@ a.crumb:hover { color: var(--color-ink); }
   font: inherit; font-size: var(--text-md); line-height: 1.45; color: var(--color-ink);
 }
 .box:focus { outline: 2px solid var(--color-focus); outline-offset: -1px; border-color: transparent; }
-.box::placeholder { color: var(--color-ink-3); }
+.box::placeholder { color: var(--color-ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* sidebar */
 .chat {
