@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "DELETE",
+    "path": "/v1/cells/acme",
+    "body": {
+      "reason": "support"
+    }
+  },
+  "status": 422,
+  "body": {
+    "error": "a deletion's reason is one of unpaid, owner"
+  }
+}

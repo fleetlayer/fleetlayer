@@ -1,0 +1,28 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/cells/acme/undelete"
+  },
+  "status": 200,
+  "note": "Right after the call: no reason is left, so the manager starts the cell again within one health interval, on the same volume.",
+  "body": {
+    "state": "suspended",
+    "phase": "Suspended",
+    "healthy": false,
+    "address": null,
+    "hooks_address": null,
+    "dashboard_address": null,
+    "hooks_url": null,
+    "dashboard_url": null,
+    "name": "acme",
+    "release": "0.5.0",
+    "updated_at": "2026-12-08T09:00:00Z",
+    "plane_id": "fp_abcdefghijklmnopqrstuvwxyz",
+    "waiting_for": null,
+    "plane_root": true,
+    "suspended_reasons": [],
+    "suspended_at": null,
+    "purge_at": null,
+    "message": null
+  }
+}

@@ -43,6 +43,8 @@ pub const PROVISIONER: &str = "provisioner";
 pub const PROVISIONER_CELL_ROLE: &str = "fleetlayer-cells-provisioner-cell";
 /// The Secret holding the key cells' credentials are made from, mounted into the provisioner only.
 pub const PROVISIONER_KEY_SECRET: &str = "fleetlayer-cells-provisioner";
+/// The purger's ServiceAccount and Deployment, in the manager's namespace.
+pub const PURGER: &str = "purger";
 
 pub fn provisioner_user(config: &Config) -> String {
     format!("system:serviceaccount:{}:{PROVISIONER}", config.manager_namespace)
@@ -210,8 +212,35 @@ pub fn templates_binding() -> Value {
 }
 
 pub fn scope_policy(config: &Config) -> Value {
-    let where_ =
-        format!("request.namespace.startsWith('{NAMESPACE_PREFIX}') || request.resource.group == 'fleetlayer.dev'");
+    let where_ = format!(
+        "request.resource.resource == 'namespaces' || request.namespace.startsWith('{NAMESPACE_PREFIX}') \
+         || request.resource.group == 'fleetlayer.dev'"
+    );
+    // A namespace only to set or take off the deletion label on a cell's: every other label, its annotations, owners,
+    // finalizers and spec stay as they were.
+    let namespaces = format!(
+        "request.resource.resource != 'namespaces' \
+         || (request.operation == 'UPDATE' && object.metadata.name.startsWith('{NAMESPACE_PREFIX}') \
+             && {same_labels} && {annotations} && {owners} && {finalizers} && {spec})",
+        same_labels = same_map_but("metadata.labels", &[crate::crd::DELETING_LABEL]),
+        annotations = same("metadata.annotations"),
+        owners = same("metadata.ownerReferences"),
+        finalizers = same("metadata.finalizers"),
+        spec = same("spec"),
+    );
+    // A Cell's spec and marks the manager writes for failover and placement only: never a deletion, a suspension or
+    // the purge's marks, which would have the purger wipe a live cell and its replica.
+    let cells = format!(
+        "request.resource.resource != 'cells' || (has(request.subResource) && request.subResource != '') \
+         || (request.operation == 'UPDATE' && {deletion} && {suspensions} && {marks})",
+        deletion = same("spec.deletion"),
+        suspensions = same("spec.suspensions"),
+        marks = crate::crd::PURGE_ANNOTATIONS
+            .iter()
+            .map(|k| same_key("metadata.annotations", k))
+            .collect::<Vec<_>>()
+            .join(" && "),
+    );
     let services = "request.resource.resource != 'services' || request.operation == 'DELETE' \
         || ((!has(object.spec.type) || object.spec.type == 'ClusterIP') && !has(object.spec.externalIPs))";
     // A claim the manager makes is empty: never a clone of another claim or a snapshot (which could copy the signer's
@@ -246,6 +275,10 @@ pub fn scope_policy(config: &Config) -> Value {
                 { "expression": claims,
                   "message": "the cell manager's volume claims start empty (no data source or volume of their own), \
                       and it never deletes the signer's" },
+                { "expression": namespaces,
+                  "message": "the cell manager changes a namespace only to label a cell's for its deletion" },
+                { "expression": cells,
+                  "message": "the cell manager never changes a Cell's deletion, suspensions or purge marks" },
             ]
         }
     })
@@ -259,7 +292,7 @@ pub fn scope_binding() -> Value {
     })
 }
 
-/// The manager's rights across the cluster: Cells, and reading nodes. Nothing else.
+/// The manager's rights across the cluster: Cells, reading nodes, and one label on cells' namespaces. Nothing else.
 pub fn cluster_role() -> Value {
     json!({
         "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
@@ -268,6 +301,8 @@ pub fn cluster_role() -> Value {
             { "apiGroups": ["fleetlayer.dev"], "resources": ["cells", "cells/status"],
               "verbs": ["get", "list", "watch", "patch", "update"] },
             { "apiGroups": [""], "resources": ["nodes"], "verbs": ["get", "list", "watch"] },
+            // Only to mirror a Cell's deletion onto its namespace's label (the scope policy refuses anything else).
+            { "apiGroups": [""], "resources": ["namespaces"], "verbs": ["get", "patch"] },
         ]
     })
 }
@@ -362,6 +397,10 @@ pub fn provisioner_policy(config: &Config) -> Value {
          && object.subjects[0].namespace == '{ns}'",
         ns = config.manager_namespace
     );
+    let no_purge_marks = format!(
+        "(!has(object.metadata.annotations) || ![{}].exists(k, k in object.metadata.annotations))",
+        quoted(&crate::crd::PURGE_ANNOTATIONS)
+    );
     let rules = format!(
         "request.resource.resource == 'namespaces' \
            ? (request.operation == 'CREATE' && object.metadata.name.startsWith('{NAMESPACE_PREFIX}') \
@@ -381,6 +420,7 @@ pub fn provisioner_policy(config: &Config) -> Value {
                && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers) \
                && (!has(object.spec.suspended) || !object.spec.suspended) \
                && (!has(object.spec.suspensions) || size(object.spec.suspensions) == 0) \
+               && !has(object.spec.deletion) && {no_purge_marks} \
                && (!has(object.spec.failover) || object.spec.failover == 0) \
                && (!has(object.spec.rollback) || object.spec.rollback == 0)) \
               || (request.operation == 'UPDATE' && {same_but_suspended})) \
@@ -409,21 +449,16 @@ pub fn provisioner_policy(config: &Config) -> Value {
             }],
             "validations": [{ "expression": rules,
                 "message": "the provisioner writes only cells' namespaces, their two bindings and two plain Secrets, \
-                    new Cells with nothing but a release, and a Cell's suspensions" }]
+                    new Cells with nothing but a release, and a Cell's suspensions and deletion" }]
         }
     })
 }
 
-/// CEL for an update to a Cell that changes nothing but `spec.suspensions`: its release, placement, storage, the
-/// operator's own `suspended`, failover and rollback counters, labels, annotations (the plane it was made for) and
-/// finalizers stay as they were.
+/// CEL for an update to a Cell that changes nothing but `spec.suspensions` and `spec.deletion`: its release,
+/// placement, storage, the operator's own `suspended`, failover and rollback counters, labels, annotations (the plane
+/// it was made for, the purger's marks) and finalizers stay as they were.
 fn same_but_suspended() -> String {
     const MAX_SUSPENSIONS: usize = 8;
-    let same = |path: &str| {
-        format!(
-            "(has(object.{path}) == has(oldObject.{path}) && (!has(object.{path}) || object.{path} == oldObject.{path}))"
-        )
-    };
     [
         "object.spec.release == oldObject.spec.release".to_string(),
         same("spec.node"),
@@ -432,7 +467,35 @@ fn same_but_suspended() -> String {
         same("spec.failover"),
         same("spec.rollback"),
         same("metadata.labels"),
-        same("metadata.annotations"),
+        // Annotations stay, but an undelete takes its deletion's marks off with it (and only an undelete does), and
+        // lifting the last suspension must take the purger's suspended-since off (never set or change it), so an old
+        // mark can't outlive the suspension it timed.
+        same_map_but(
+            "metadata.annotations",
+            &[
+                crate::crd::PURGE_SEEN_AT,
+                crate::crd::PURGE_HELD,
+                crate::crd::PURGE_CONFIRMED,
+                crate::crd::SUSPENDED_SINCE,
+            ],
+        ),
+        format!(
+            "({suspended} ? {same} : !{now})",
+            suspended = SUSPENDED,
+            same = same_key("metadata.annotations", crate::crd::SUSPENDED_SINCE),
+            now = has_key("object.metadata.annotations", crate::crd::SUSPENDED_SINCE)
+        ),
+        crate::crd::DELETION_MARKS
+            .iter()
+            .map(|k| {
+                format!(
+                    "(has(oldObject.spec.deletion) && !has(object.spec.deletion) ? !{now} : {same})",
+                    now = has_key("object.metadata.annotations", k),
+                    same = same_key("metadata.annotations", k)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" && "),
         same("metadata.finalizers"),
         // An owner reference (to anything, with a made-up uid) would have the garbage collector delete the Cell.
         same("metadata.ownerReferences"),
@@ -440,10 +503,84 @@ fn same_but_suspended() -> String {
         format!(
             "(!has(object.spec.suspensions) || (size(object.spec.suspensions) <= {MAX_SUSPENSIONS} \
              && object.spec.suspensions.all(r, r in [{reasons}])))",
-            reasons = crate::crd::SUSPEND_REASONS.iter().map(|r| format!("'{r}'")).collect::<Vec<_>>().join(", ")
+            reasons = quoted(&crate::crd::SUSPEND_REASONS)
+        ),
+        // A deletion comes and goes with its suspension, for one of the deletion reasons, and is set or lifted, never
+        // rewritten (an earlier purge_at), and never touched once the purger has marked the Cell.
+        format!(
+            "(has(object.spec.deletion) == (has(object.spec.suspensions) && '{deleted}' in object.spec.suspensions))",
+            deleted = crate::crd::DELETED
+        ),
+        format!(
+            "(!has(object.spec.deletion) || object.spec.deletion.reason in [{reasons}])",
+            reasons = quoted(&crate::crd::DELETE_REASONS)
+        ),
+        "(!has(object.spec.deletion) || !has(oldObject.spec.deletion) \
+          || object.spec.deletion == oldObject.spec.deletion)"
+            .to_string(),
+        // Its times are RFC 3339 in UTC, as the provisioner writes them: the manager's label and the purger read them.
+        format!(
+            "(!has(object.spec.deletion) || (object.spec.deletion.requestedAt.matches('{RFC3339}') \
+              && object.spec.deletion.purgeAt.matches('{RFC3339}')))"
+        ),
+        format!(
+            "(!has(oldObject.metadata.annotations) || !('{purging}' in oldObject.metadata.annotations) \
+              || ({same_deletion} && {same_suspensions}))",
+            purging = crate::crd::PURGING,
+            same_deletion = same("spec.deletion"),
+            same_suspensions = same("spec.suspensions")
         ),
     ]
     .join(" && ")
+}
+
+/// CEL: the Cell after the change is suspended for at least one of the account service's reasons.
+const SUSPENDED: &str = "(has(object.spec.suspensions) && size(object.spec.suspensions) > 0)";
+
+/// A time as the provisioner writes one: RFC 3339 in UTC, with or without a fraction of a second.
+const RFC3339: &str = "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$";
+
+/// CEL: `object`'s string map at `map` (a full path) has `key`.
+fn has_key(map: &str, key: &str) -> String {
+    format!("(has({map}) && '{key}' in {map})")
+}
+
+/// CEL: the key `key` of the string map at `path` is as it was (missing in both, or the same value).
+fn same_key(path: &str, key: &str) -> String {
+    let (now, then) = (has_key(&format!("object.{path}"), key), has_key(&format!("oldObject.{path}"), key));
+    format!("({now} == {then} && (!{now} || object.{path}['{key}'] == oldObject.{path}['{key}']))")
+}
+
+/// CEL: the field at `path` is as it was (both missing, or equal).
+fn same(path: &str) -> String {
+    format!(
+        "(has(object.{path}) == has(oldObject.{path}) && (!has(object.{path}) || object.{path} == oldObject.{path}))"
+    )
+}
+
+/// CEL: the string map at `path` is as it was but for the keys `but`, which may come, go or change.
+fn same_map_but(path: &str, but: &[&str]) -> String {
+    let but = quoted(but);
+    format!(
+        "((!has(object.{path}) || object.{path}.all(k, k in [{but}] || (has(oldObject.{path}) \
+            && k in oldObject.{path} && oldObject.{path}[k] == object.{path}[k]))) \
+          && (!has(oldObject.{path}) || oldObject.{path}.all(k, k in [{but}] || (has(object.{path}) \
+            && k in object.{path}))))"
+    )
+}
+
+/// CEL: the string list at `path` is as it was but for `item`, which may come or go.
+fn same_list_but(path: &str, item: &str) -> String {
+    format!(
+        "((!has(object.{path}) || object.{path}.all(f, f == '{item}' || (has(oldObject.{path}) \
+            && f in oldObject.{path}))) \
+          && (!has(oldObject.{path}) || oldObject.{path}.all(f, f == '{item}' || (has(object.{path}) \
+            && f in object.{path}))))"
+    )
+}
+
+fn quoted(items: &[&str]) -> String {
+    items.iter().map(|r| format!("'{r}'")).collect::<Vec<_>>().join(", ")
 }
 
 /// The provisioner's objects, when the settings have a `provisioner:` section.
@@ -632,7 +769,165 @@ pub fn install(config: &Config, config_yaml: &str, image: &str) -> anyhow::Resul
         }),
     ];
     docs.extend(provisioner_objects(config, image));
+    docs.extend(purger_objects(config, image));
     Ok(docs)
+}
+
+/// The purger's rights: reading Cells, marking and deleting a deleted one, deleting a cell's namespace, and seeing
+/// whether a volume was left behind. Its policy (below) keeps each to deleted cells.
+pub fn purger_cluster_role() -> Value {
+    json!({
+        "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
+        "metadata": { "name": "fleetlayer-cells-purger" },
+        "rules": [
+            { "apiGroups": ["fleetlayer.dev"], "resources": ["cells"], "verbs": ["get", "list", "watch", "patch", "delete"] },
+            { "apiGroups": [""], "resources": ["namespaces"], "verbs": ["get", "delete"] },
+            { "apiGroups": [""], "resources": ["persistentvolumes"], "verbs": ["list"] },
+        ]
+    })
+}
+
+pub fn purger_user(config: &Config) -> String {
+    format!("system:serviceaccount:{}:{PURGER}", config.manager_namespace)
+}
+
+/// What the purger may do, whatever its rights: delete a cell's namespace only once the manager has labelled it for a
+/// deletion; delete a Cell only once it's marked deleted and purging; and change a Cell only by adding its own two
+/// marks (when it first saw the deletion, when the purge began), each written once and never taken off, and its own
+/// finalizer, only once purging.
+pub fn purger_policy(config: &Config) -> Value {
+    use crate::crd::{DELETING_LABEL, PURGE_FINALIZER, PURGE_HELD, PURGE_SEEN_AT, PURGING, SUSPENDED_SINCE};
+    let kept_once = |key: &str| {
+        format!(
+            "(!has(oldObject.metadata.annotations) || !('{key}' in oldObject.metadata.annotations) \
+              || (has(object.metadata.annotations) && '{key}' in object.metadata.annotations \
+                  && object.metadata.annotations['{key}'] == oldObject.metadata.annotations['{key}']))"
+        )
+    };
+    let update = [
+        "object.spec == oldObject.spec".to_string(),
+        same("metadata.labels"),
+        same("metadata.ownerReferences"),
+        same_map_but("metadata.annotations", &[PURGE_SEEN_AT, PURGE_HELD, PURGING, SUSPENDED_SINCE]),
+        // Its clock on any Cell: set while suspended (once, kept as it is), and taken off only when nothing is.
+        format!(
+            "({SUSPENDED} ? (!{then} || {same}) : !{now})",
+            then = has_key("oldObject.metadata.annotations", SUSPENDED_SINCE),
+            now = has_key("object.metadata.annotations", SUSPENDED_SINCE),
+            same = same_key("metadata.annotations", SUSPENDED_SINCE)
+        ),
+        kept_once(PURGE_SEEN_AT),
+        kept_once(PURGE_HELD),
+        kept_once(PURGING),
+        // Its marks only on a deleted Cell: a live one it can't mark purging (which would block its deletion).
+        format!(
+            "(has(oldObject.spec.deletion) || ({} && {} && {}))",
+            same_key("metadata.annotations", PURGE_SEEN_AT),
+            same_key("metadata.annotations", PURGE_HELD),
+            same_key("metadata.annotations", PURGING)
+        ),
+        same_list_but("metadata.finalizers", PURGE_FINALIZER),
+        format!(
+            "(!has(object.metadata.finalizers) || !('{PURGE_FINALIZER}' in object.metadata.finalizers) \
+              || (has(object.metadata.annotations) && '{PURGING}' in object.metadata.annotations))"
+        ),
+    ]
+    .join(" && ");
+    let rules = format!(
+        "request.resource.resource == 'namespaces' \
+           ? (request.operation == 'DELETE' && oldObject.metadata.name.startsWith('{NAMESPACE_PREFIX}') \
+              && has(oldObject.metadata.labels) && '{DELETING_LABEL}' in oldObject.metadata.labels) \
+         : request.resource.resource == 'cells' && (!has(request.subResource) || request.subResource == '') \
+           ? (request.operation == 'DELETE' \
+               ? (has(oldObject.spec.deletion) && has(oldObject.metadata.annotations) \
+                  && '{PURGING}' in oldObject.metadata.annotations) \
+               : (request.operation == 'UPDATE' && {update})) \
+         : false"
+    );
+    json!({
+        "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy",
+        "metadata": { "name": "fleetlayer-cells-purger" },
+        "spec": {
+            "failurePolicy": "Fail",
+            "matchConstraints": { "resourceRules": [{
+                "apiGroups": ["*"], "apiVersions": ["*"], "operations": ["CREATE", "UPDATE", "DELETE"],
+                "resources": ["*/*"]
+            }]},
+            "matchConditions": [{
+                "name": "is-the-purger",
+                "expression": format!("request.userInfo.username == '{}'", purger_user(config))
+            }],
+            "validations": [{ "expression": rules,
+                "message": "the purger deletes only a deleted cell's labelled namespace and its Cell once purging, \
+                    and changes a Cell only by adding its own marks and finalizer" }]
+        }
+    })
+}
+
+/// The purger's objects, when the settings have a `purger:` section: no Service and no port, so nothing reaches it.
+fn purger_objects(config: &Config, image: &str) -> Vec<Value> {
+    let Some(p) = &config.purger else { return vec![] };
+    let ns = &config.manager_namespace;
+    let labels = json!({ "app.kubernetes.io/name": "fleetlayer-cells", "app.kubernetes.io/component": "purger" });
+    vec![
+        json!({ "apiVersion": "v1", "kind": "ServiceAccount", "metadata": { "name": PURGER, "namespace": ns } }),
+        purger_cluster_role(),
+        json!({
+            "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding",
+            "metadata": { "name": "fleetlayer-cells-purger" },
+            "roleRef": { "apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "fleetlayer-cells-purger" },
+            "subjects": [{ "kind": "ServiceAccount", "name": PURGER, "namespace": ns }]
+        }),
+        purger_policy(config),
+        json!({
+            "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicyBinding",
+            "metadata": { "name": "fleetlayer-cells-purger" },
+            "spec": { "policyName": "fleetlayer-cells-purger", "validationActions": ["Deny"] }
+        }),
+        json!({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": { "name": PURGER, "namespace": ns, "labels": labels },
+            "spec": {
+                "replicas": 1,
+                "strategy": { "type": "Recreate" },
+                "selector": { "matchLabels": labels },
+                "template": {
+                    "metadata": { "labels": labels },
+                    "spec": {
+                        "serviceAccountName": PURGER,
+                        "securityContext": { "runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532,
+                            "seccompProfile": { "type": "RuntimeDefault" } },
+                        "containers": [{
+                            "name": PURGER,
+                            "image": image,
+                            "command": ["fleetlayer-cells", "purge", "--config", "/etc/fleetlayer-cells/config.yaml"],
+                            "securityContext": { "allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true,
+                                "capabilities": { "drop": ["ALL"] } },
+                            "resources": { "requests": { "cpu": "10m", "memory": "32Mi" },
+                                "limits": { "memory": "128Mi" } },
+                            "volumeMounts": [
+                                { "name": "config", "mountPath": "/etc/fleetlayer-cells", "readOnly": true },
+                                { "name": "key", "mountPath": p.key_dir, "readOnly": true },
+                                { "name": "heartbeat", "mountPath": HEARTBEAT_DIR, "readOnly": true },
+                            ]
+                        }],
+                        "volumes": [
+                            { "name": "config", "configMap": { "name": "fleetlayer-cells-config" } },
+                            // The provisioner's bucket key: the purger mints a key limited to each cell's prefix.
+                            { "name": "key", "secret": { "secretName": PROVISIONER_KEY_SECRET } },
+                            { "name": "heartbeat", "secret": { "secretName": HEARTBEAT_SECRET, "optional": true } },
+                        ]
+                    }
+                }
+            }
+        }),
+        // Nothing may reach it: it only calls out (the cluster, the bucket, notify_url).
+        json!({
+            "apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+            "metadata": { "name": PURGER, "namespace": ns },
+            "spec": { "podSelector": { "matchLabels": labels }, "policyTypes": ["Ingress"], "ingress": [] }
+        }),
+    ]
 }
 
 #[cfg(test)]
@@ -661,12 +956,18 @@ mod tests {
     fn the_manager_gets_no_rights_on_secrets_rbac_namespaces_or_admission() {
         for role in [cluster_role(), cell_role()] {
             let rules = role["rules"].to_string();
-            for forbidden in
-                ["secrets", "rbac", "admissionregistration", "namespaces", "pods/exec", "\"*\"", "escalate", "bind"]
-            {
+            for forbidden in ["secrets", "rbac", "admissionregistration", "pods/exec", "\"*\"", "escalate", "bind"] {
                 assert!(!rules.contains(forbidden), "{forbidden} in {rules}");
             }
         }
+        // Namespaces: only reading and patching (its policy narrows a patch to the deletion label), never creating
+        // or deleting one, and never in a cell's role.
+        assert!(!cell_role()["rules"].to_string().contains("namespaces"));
+        let rules = cluster_role()["rules"].as_array().unwrap().clone();
+        let ns: Vec<_> = rules.iter().filter(|r| r["resources"].to_string().contains("namespaces")).collect();
+        assert_eq!(ns.len(), 1);
+        assert_eq!(ns[0]["resources"], json!(["namespaces"]));
+        assert_eq!(ns[0]["verbs"], json!(["get", "patch"]));
         // Across the cluster: only Cells and nodes.
         let rules = cluster_role()["rules"].to_string();
         for forbidden in ["pods", "configmaps", "deployments"] {
@@ -697,20 +998,79 @@ mod tests {
             "spec.failover",
             "spec.rollback",
             "metadata.labels",
-            "metadata.annotations",
             "metadata.finalizers",
             "metadata.ownerReferences",
         ] {
             assert!(rule.contains(&format!("object.{kept} == oldObject.{kept}")), "{kept} isn't kept in {rule}");
         }
+        // Annotations stay but for the deletion's marks, which only an undelete takes off, and takes off with it.
+        assert!(
+            rule.contains(
+                "k in ['fleetlayer.dev/purge-seen-at', 'fleetlayer.dev/purge-held', 'fleetlayer.dev/purge-confirmed', \
+             'fleetlayer.dev/purge-suspended-since']"
+            ),
+            "{rule}"
+        );
+        assert!(
+            rule.contains(
+                "(has(oldObject.spec.deletion) && !has(object.spec.deletion) ? !(has(object.metadata.annotations) \
+                 && 'fleetlayer.dev/purge-seen-at' in object.metadata.annotations)"
+            ),
+            "{rule}"
+        );
+        assert!(rule.contains("object.spec.suspensions == oldObject.spec.suspensions"), "suspensions freeze: {rule}");
         assert!(
             rule.contains("object.spec.suspensions.all(r, r in ['unpaid', 'owner', 'support', 'deleted'])"),
             "{rule}"
         );
+        // A deletion goes with its suspension, for a deletion's reason, is never rewritten, and stays once purging.
+        assert!(rule.contains("has(object.spec.deletion) == (has(object.spec.suspensions) && 'deleted' in"), "{rule}");
+        assert!(rule.contains("object.spec.deletion.reason in ['unpaid', 'owner']"), "{rule}");
+        assert!(rule.contains("|| object.spec.deletion == oldObject.spec.deletion)"), "{rule}");
+        assert!(rule.contains("!('fleetlayer.dev/purging' in oldObject.metadata.annotations)"), "{rule}");
         let policy = provisioner_policy(&sample()).to_string();
         assert!(policy.contains("request.operation == 'UPDATE' && object.spec.release == oldObject.spec.release"));
+        assert!(policy.contains("&& !has(object.spec.deletion)"), "a new Cell can't come deleted");
         let rights = provisioner_cluster_role()["rules"].to_string();
         assert!(!rights.contains("delete") && !rights.contains("cells/status"), "{rights}");
+    }
+
+    #[test]
+    fn the_purger_deletes_only_deleted_cells_and_their_labelled_namespaces() {
+        let policy = purger_policy(&sample()).to_string();
+        for want in [
+            "request.operation == 'DELETE' && oldObject.metadata.name.startsWith('cell-')",
+            "'fleetlayer.dev/deleting' in oldObject.metadata.labels",
+            "has(oldObject.spec.deletion) && has(oldObject.metadata.annotations)",
+            "'fleetlayer.dev/purging' in oldObject.metadata.annotations",
+            "object.spec == oldObject.spec",
+            "(!has(request.subResource) || request.subResource == '')",
+        ] {
+            assert!(policy.contains(want), "{want} isn't in {policy}");
+        }
+        let rights = purger_cluster_role()["rules"].to_string();
+        assert!(
+            !rights.contains("secrets") && !rights.contains("create") && !rights.contains("cells/status"),
+            "{rights}"
+        );
+        // No Service, no port: nothing reaches the purger.
+        let mut config = sample();
+        config.purger = Some(serde_json::from_value(json!({})).unwrap());
+        let objs = purger_objects(&config, "registry.example/fleetlayer/cells@sha256:x");
+        let kinds: Vec<&str> = objs.iter().map(|o| o["kind"].as_str().unwrap()).collect();
+        assert!(!kinds.contains(&"Service") && kinds.contains(&"Deployment") && kinds.contains(&"NetworkPolicy"));
+        assert!(!objs.iter().any(|o| o.to_string().contains("containerPort")));
+        assert!(purger_objects(&sample(), "x").is_empty(), "installed only with a purger: section");
+    }
+
+    #[test]
+    fn the_manager_changes_a_namespace_only_for_its_deletion_label() {
+        let policy = scope_policy(&sample()).to_string();
+        assert!(policy.contains("request.resource.resource != 'namespaces'"), "{policy}");
+        assert!(policy.contains("k in ['fleetlayer.dev/deleting']"), "{policy}");
+        assert!(policy.contains("object.metadata.name.startsWith('cell-')"), "{policy}");
+        let rights = cluster_role()["rules"].to_string();
+        assert!(rights.contains(r#""resources":["namespaces"],"verbs":["get","patch"]"#), "{rights}");
     }
 
     #[test]

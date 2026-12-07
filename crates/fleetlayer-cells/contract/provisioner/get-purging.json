@@ -1,0 +1,30 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/cells/acme"
+  },
+  "status": 200,
+  "note": "The purger has begun: the cell can no longer be brought back. Once the purge has finished, GET answers 404.",
+  "body": {
+    "state": "purging",
+    "phase": "Suspended",
+    "healthy": false,
+    "address": null,
+    "hooks_address": null,
+    "dashboard_address": null,
+    "hooks_url": null,
+    "dashboard_url": null,
+    "name": "acme",
+    "release": "0.5.0",
+    "updated_at": "2026-12-08T09:00:00Z",
+    "plane_id": "fp_abcdefghijklmnopqrstuvwxyz",
+    "waiting_for": null,
+    "plane_root": true,
+    "suspended_reasons": [
+      "deleted"
+    ],
+    "suspended_at": "2026-12-08T09:00:00Z",
+    "purge_at": "2027-01-07T09:00:00Z",
+    "message": null
+  }
+}

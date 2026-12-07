@@ -171,6 +171,8 @@ provisioner:
   keys: [{ id: e2e, public_key: "$request_public" }]
   renew_interval_secs: 60
   public: { dashboard_url: "https://{cell}.cells.test" }
+purger:
+  interval_secs: 5
 EOF
 
 step "install the manager"
@@ -184,13 +186,14 @@ done
 # The manager and the provisioner on the server, which the failover below keeps running: the agent is the node it
 # stops. Pinned before they're applied, since the provisioner's log volume stays on the node its first pod lands on.
 "$cells" install --config "$work/config.yaml" --image "$tools_ref" |
-  sed -E 's#^( *)serviceAccountName: (manager|provisioner)$#&\n\1nodeSelector: {kubernetes.io/hostname: srv}#' |
+  sed -E 's#^( *)serviceAccountName: (manager|provisioner|purger)$#&\n\1nodeSelector: {kubernetes.io/hostname: srv}#' |
   k apply -f - >/dev/null
 # The key cells' credentials are made from (static here: SeaweedFS has no R2-style scoped keys).
 k create secret generic fleetlayer-cells-provisioner -n fleetlayer-cells \
   --from-literal=access-key-id=e2e-key --from-literal=secret-access-key=e2e-secret >/dev/null
 k rollout status -n fleetlayer-cells deploy/manager --timeout=120s >/dev/null
 k rollout status -n fleetlayer-cells deploy/provisioner --timeout=120s >/dev/null
+k rollout status -n fleetlayer-cells deploy/purger --timeout=120s >/dev/null
 # Reached from here through a NodePort, as an account service would through its own route.
 k patch -n fleetlayer-cells svc/provisioner -p '{"spec":{"type":"NodePort"}}' >/dev/null
 prov_port=$(k get -n fleetlayer-cells svc/provisioner -o jsonpath='{.spec.ports[0].nodePort}')
@@ -360,11 +363,11 @@ fi
 if req POST /v1/cells '{"name":"initech","region":"elsewhere","plane":"p"}' >/dev/null 2>&1; then
   echo "a cell for another region was made"; exit 1
 fi
-if req DELETE /v1/cells/globex >/dev/null 2>&1; then echo "globex was deleted without a device statement"; exit 1; fi
+if req DELETE /v1/cells/globex '{"reason":"support"}' >/dev/null 2>&1; then echo "globex was deleted for support"; exit 1; fi
 if curl -sf -X POST "$prov/v1/cells" -d '{"name":"x","region":"test","plane":"p"}' >/dev/null; then
   echo "an unsigned request was accepted"; exit 1
 fi
-echo "   refused: another plane, another region, a delete, an unsigned request"
+echo "   refused: another plane, another region, a delete for a reason that isn't one, an unsigned request"
 req POST /v1/cells/globex/suspend '{"reason":"unpaid"}' >/dev/null
 cell=globex
 wait_for "globex suspended" 120 phase=Suspended
@@ -384,6 +387,49 @@ echo "   suspended through the provisioner for two reasons (no pod, volume kept)
 [ "$(k get secret -n cell-globex cell-replica -o jsonpath='{.data.prefix}' | base64 -d)" = globex/ ] ||
   { echo "globex's replica isn't under globex/"; exit 1; }
 k exec -n fleetlayer-cells deploy/provisioner -- fleetlayer-cells s3-credentials --dir /secrets/provisioner >/dev/null
+
+step "provisioner: delete globex, undelete it, delete it again; the purger purges it"
+# Bytes under globex/ in the bucket, as SeaweedFS counts them (empty or 0 when nothing is left).
+replica_bytes() {
+  docker exec "$s3" sh -c 'echo "fs.du /buckets/cells/globex" | weed shell -master=localhost:9333' 2>/dev/null |
+    sed -n 's/.*logical size: *\([0-9]*\).*/\1/p' | tail -1
+}
+before=$(replica_bytes)
+[ "${before:-0}" -gt 0 ] || { echo "globex has no replica to purge (fs.du: ${before:-nothing})"; exit 1; }
+gone=$(req DELETE /v1/cells/globex '{"reason":"owner"}')
+echo "$gone" | grep -q '"purge_at":"20' || { echo "$gone"; echo "the delete set no purge_at"; exit 1; }
+wait_for "globex stopped for its deletion" 120 phase=Suspended
+deleting_label() { k get ns cell-globex -o jsonpath='{.metadata.labels.fleetlayer\.dev/deleting}'; }
+want=$(date -u -d "$(k get cell globex -o jsonpath='{.spec.deletion.requestedAt}')" +%s)
+for _ in $(seq 1 30); do [ "$(deleting_label)" = "$want" ] && break; sleep 2; done
+[ "$(deleting_label)" = "$want" ] || { echo "the manager didn't label cell-globex for its deletion"; exit 1; }
+req POST /v1/cells/globex/undelete | grep -q '"purge_at":null' || { echo "undelete didn't lift the deletion"; exit 1; }
+wait_for "globex running again after its undelete" 180 phase=Running healthy=true
+for _ in $(seq 1 30); do [ -z "$(deleting_label)" ] && break; sleep 2; done
+[ -z "$(deleting_label)" ] || { echo "the deletion label stayed after the undelete"; exit 1; }
+req DELETE /v1/cells/globex '{"reason":"owner"}' >/dev/null
+# The purger sees it, and waits for purge_at (30 days) and at least a day from when it saw it.
+seen() { k get cell globex -o jsonpath='{.metadata.annotations}' | grep -q purge-seen-at; }
+for _ in $(seq 1 30); do seen && break; sleep 2; done
+seen || { echo "the purger didn't see the deletion"; exit 1; }
+sleep 12
+k get ns cell-globex >/dev/null || { echo "globex was purged before its time"; exit 1; }
+# Its time, as the cluster's administrator: the deletion 30 days old, and the purger's day past. Its replica then goes
+# at once: a delete with the account service's key purges when the 30 days are up, which is the replica's limit too.
+k patch cell globex --type=merge -p '{"metadata":{"annotations":{"fleetlayer.dev/purge-seen-at":"2025-12-01T00:00:00Z","fleetlayer.dev/purge-suspended-since":"2025-12-01T00:00:00Z"}},"spec":{"suspensions":{"deleted":"2025-12-01T00:00:00Z"},"deletion":{"requestedAt":"2025-12-01T00:00:00Z","purgeAt":"2025-12-31T00:00:00Z"}}}' >/dev/null
+for _ in $(seq 1 90); do k get cell globex >/dev/null 2>&1 || break; sleep 2; done
+if k get cell globex >/dev/null 2>&1; then
+  k get cell globex -o yaml
+  k logs -n fleetlayer-cells deploy/purger --tail=20
+  echo "globex wasn't purged"
+  exit 1
+fi
+if k get ns cell-globex >/dev/null 2>&1; then echo "cell-globex is still there"; exit 1; fi
+after=$(replica_bytes)
+[ "${after:-0}" = 0 ] || { echo "globex's replica is still in the bucket: $after bytes"; exit 1; }
+if req GET /v1/cells/globex >/dev/null 2>&1; then echo "the provisioner still shows globex"; exit 1; fi
+echo "   deleted (stopped, its namespace labelled), undeleted (running again), deleted again; purged when due: its namespace, replica ($before bytes) and Cell gone"
+
 cell=acme
 add_node e2e-1
 settle
@@ -424,7 +470,6 @@ add_node e2e-3
 settle
 
 step "failover by itself from a stopped agt"
-globex_node=$(k get cell globex -o jsonpath='{.status.node}')
 docker stop "$agt" >/dev/null
 # Nobody runs `fleetlayer-cells failover`: the manager's node watcher sees agt NotReady (about 40s), waits
 # failover.after_secs, and fails acme over to the one node left.
@@ -432,9 +477,6 @@ wait_for "running on srv after the failover" 300 phase=Running healthy=true node
 [ "$(k get cell acme -o jsonpath='{.spec.failover}')" = 1 ] || { echo "acme wasn't failed over exactly once"; exit 1; }
 k get cell acme -o jsonpath='{.metadata.annotations.fleetlayer\.dev/auto-failover-at}' | grep -q '^20' ||
   { echo "acme's failover isn't written on it"; exit 1; }
-if [ "$globex_node" != agt ] && [ "$(k get cell globex -o jsonpath='{.spec.failover}')" != 0 ]; then
-  echo "globex, on $globex_node, was failed over"; exit 1
-fi
 k logs -n fleetlayer-cells deploy/manager | grep -q "failing over from a lost node" ||
   { echo "the manager didn't log the failover"; exit 1; }
 has_nodes e2e-1 e2e-2 e2e-3
@@ -444,7 +486,6 @@ k get --raw "/api/v1/namespaces/fleetlayer-cells/services/manager:health/proxy/h
 echo
 
 step "delete"
-"$cells" delete globex --yes
 "$cells" delete acme --yes
 # Pods the stopped agent last ran (a cell's dashboard or signer can be there) stay terminating until the node is
 # removed, as on any cluster: remove it, as an operator would a node that's gone, so the namespaces can go.

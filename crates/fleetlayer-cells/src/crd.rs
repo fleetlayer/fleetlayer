@@ -40,6 +40,10 @@ pub struct CellSpec {
     /// made Cell.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub suspensions: BTreeMap<String, String>,
+    /// Waiting to be purged: set together with the `deleted` suspension by the provisioner's DELETE, cleared by its
+    /// undelete. The purger deletes the cell's namespace, its replica and then the Cell once `purge_at` has passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletion: Option<Deletion>,
     /// Raised by one to restore the cell from its replica on a new volume without waiting for the old pod to stop
     /// (its node is lost). The old pod, if it still runs somewhere, can no longer write anything that's read.
     #[serde(default)]
@@ -53,6 +57,44 @@ pub struct CellSpec {
 /// The reasons the account service may suspend a cell for: unpaid, its owner asked, support (abuse, an incident), and
 /// deleted (waiting for its purge).
 pub const SUSPEND_REASONS: [&str; 4] = ["unpaid", "owner", "support", "deleted"];
+
+/// A deletion the account service asked for (`spec.deletion`).
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Deletion {
+    /// The account service's reason: `unpaid` or `owner`.
+    pub reason: String,
+    /// When it was asked for (RFC 3339).
+    pub requested_at: String,
+    /// The earliest the purger may begin (RFC 3339): `provision::purge_at`.
+    pub purge_at: String,
+}
+
+/// The suspension a deletion adds, which only the provisioner's DELETE and undelete set and lift.
+pub const DELETED: &str = "deleted";
+/// The reasons a cell may be deleted for.
+pub const DELETE_REASONS: [&str; 2] = ["unpaid", "owner"];
+/// The purger's finalizer: the Cell stays (seen in GET, its `deletionTimestamp` set) until the purge's last step.
+pub const PURGE_FINALIZER: &str = "fleetlayer.dev/purge";
+/// When the purger first saw a deletion (RFC 3339): it waits at least a day from then, whatever `purge_at` says.
+pub const PURGE_SEEN_AT: &str = "fleetlayer.dev/purge-seen-at";
+/// Set by the purger before its first destructive step: from then on the cell can't be undeleted.
+pub const PURGING: &str = "fleetlayer.dev/purging";
+/// Set by a person to let the purger go past its daily limit for this cell.
+pub const PURGE_CONFIRMED: &str = "fleetlayer.dev/purge-confirmed";
+/// Set by the purger on every deletion of a burst past its daily limit (RFC 3339, when it held them): none of them is
+/// purged until a person confirms it, even once the burst has left the day.
+pub const PURGE_HELD: &str = "fleetlayer.dev/purge-held";
+/// Set by the purger on every Cell it sees suspended (RFC 3339, when it first saw it so), and taken off once nothing
+/// is suspended: the clock its purge and replica limit count from, never a time the provisioner wrote.
+pub const SUSPENDED_SINCE: &str = "fleetlayer.dev/purge-suspended-since";
+/// A deletion's marks, which go with it on an undelete: a later deletion starts from nothing.
+pub const DELETION_MARKS: [&str; 3] = [PURGE_SEEN_AT, PURGE_HELD, PURGE_CONFIRMED];
+/// Every annotation the purge reads: nobody but the purger (and a person) writes them, and a new Cell has none.
+pub const PURGE_ANNOTATIONS: [&str; 5] = [PURGE_SEEN_AT, PURGE_HELD, PURGE_CONFIRMED, PURGING, SUSPENDED_SINCE];
+/// The label the manager puts on a deleted cell's namespace, with the deletion's `requested_at`: the only namespaces
+/// the purger may delete.
+pub const DELETING_LABEL: &str = "fleetlayer.dev/deleting";
 
 impl CellSpec {
     /// Whether the cell should be stopped: by its operator or for any of the account service's reasons.

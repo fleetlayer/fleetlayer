@@ -138,8 +138,9 @@ The manager runs unattended, so the cluster limits it to running approved releas
   service accounts or a mounted token. The list of releases is the policy's parameters, which only the cluster's
   administrator changes (`fleetlayer-cells policy`).
 - **Inside cell namespaces only.** The manager can read Cells and nodes cluster-wide, and act only in the `cell-*`
-  namespaces it was given (a RoleBinding that `create` makes). It can't create, change or delete namespaces or
-  Secrets, can't read Secrets, and can make only ClusterIP Services.
+  namespaces it was given (a RoleBinding that `create` makes). It can't create or delete namespaces, and changes one
+  only to put a deleted cell's label on it (`fleetlayer.dev/deleting`, see [Deleting a cell](#deleting-a-cell)). It
+  can't write or read Secrets, and can make only ClusterIP Services.
 - **No say over where a cell's data goes.** The bucket, its credentials and the encryption key are in the cell's
   Secret, written by `create` with your credentials. The restore step builds Litestream's settings from that Secret's
   files and a fixed template, so a manager can't point a cell's replica at a bucket of its own.
@@ -277,7 +278,7 @@ Secret each time it's asked. The SDK runs that command through `sh -c`, and the 
 | `failover <cell> [--to <node>]` | The same, without waiting for the old pod to stop: for a lost node (the manager does this by itself, [above](#failover-from-a-lost-node), unless a guard holds). |
 | `rollback <cell> --yes` | Back to the release before the last upgrade, with the database as it was just before it. It says how old that is first: writes since are lost. |
 | `suspend <cell>`, `resume <cell>` | Stops the pod and starts it again, keeping the volume and replica. |
-| `delete <cell> --yes` | Deletes the namespace, volume and Secrets, then the Cell. The replica stays in the bucket, under the cell's prefix. |
+| `delete <cell> --yes` | Deletes the namespace, volume and Secrets, then the Cell, at once, as the cluster's administrator. The replica stays in the bucket, under the cell's prefix. A cell deleted through the provisioner is purged by the purger instead ([Deleting a cell](#deleting-a-cell)). |
 
 ## Upgrade
 
@@ -304,9 +305,10 @@ The manager can't make cells: creating a namespace and writing Secrets are right
 the cluster's credentials. It can make a cell's namespace, the cell's two role bindings (to exactly the manager and
 itself), its five Secrets and its Cell, and nothing else. It can't delete anything, can't read any Secret but those
 five in a cell's namespace, and once a cell is made can change only its storage credentials (when it renews them),
-its setup code (when the account service asks for a new one) and its suspensions. So a stolen account-service key
-can stop any customer's cell, but not delete it or lose its data: a resume undoes it, and every suspension is in the
-provisioner's log for the account service to check against its own. A policy of its own (`fleetlayer-cells-provisioner`) enforces that.
+its setup code (when the account service asks for a new one), its suspensions and its deletion. So a stolen
+account-service key can stop any customer's cell, but not lose its data within 30 days of the cell's first suspension:
+a resume or an undelete undoes it, and every suspension and deletion is in the provisioner's log for the account
+service to check against its own. A policy of its own (`fleetlayer-cells-provisioner`) enforces that.
 
 ```yaml
 provisioner:
@@ -368,11 +370,79 @@ for trying it out.
 | Request | Answer |
 | --- | --- |
 | `POST /v1/cells` with `{"name", "region", "plane"}` | 202 and the cell's state. No setup code is made yet: ask for one (`setup-code`, below) when the owner is about to set the plane up. Asking again for the same name and plane gives the same answer, and finishes a cell an earlier request started; another plane gives 409, another region 422. |
-| `GET /v1/cells/<name>` | 200 with `name`, `state` (`creating`, `ready`, `suspended` or `failed`), `phase`, `message` (the manager's words on what went wrong, or null), `healthy`, `address` (the cell's Service, once ready), `hooks_address` (where the ingress sends the cell's webhooks, once ready), `dashboard_address` (its dashboard, once ready, when its release runs one), `hooks_url` and `dashboard_url` (the public addresses from `public` in the settings, with the same conditions; null when unset), `release`, `updated_at`, `plane_id` (once the owner's app set the plane up), `waiting_for` (`"owner"` while the plane's signer waits for it, else null), `plane_root` (the owner made the root), `suspended_reasons` (every reason it's suspended for; `operator` when the cluster's operator suspended it with `fleetlayer-cells suspend`), `suspended_at` (when the earliest of the account service's suspensions began, or null) and `purge_at` (when a deleted cell's data goes, or null), or 404. The plane's fields come from the manager's health checks, so they trail by up to one interval. |
+| `GET /v1/cells/<name>` | 200 with `name`, `state` (`creating`, `ready`, `suspended`, `failed`, or `purging` once the purger has begun on a deleted cell), `phase`, `message` (the manager's words on what went wrong, or null), `healthy`, `address` (the cell's Service, once ready), `hooks_address` (where the ingress sends the cell's webhooks, once ready), `dashboard_address` (its dashboard, once ready, when its release runs one), `hooks_url` and `dashboard_url` (the public addresses from `public` in the settings, with the same conditions; null when unset), `release`, `updated_at`, `plane_id` (once the owner's app set the plane up), `waiting_for` (`"owner"` while the plane's signer waits for it, else null), `plane_root` (the owner made the root), `suspended_reasons` (every reason it's suspended for; `operator` when the cluster's operator suspended it with `fleetlayer-cells suspend`), `suspended_at` (when the earliest of the account service's suspensions began, or null) and `purge_at` (the earliest a deleted cell is purged, or null), or 404. The plane's fields come from the manager's health checks, so they trail by up to one interval. |
 | `POST /v1/cells/<name>/setup-code` | 200 `{"setup_code", "expires_at"}`: a setup code that works for 15 minutes (`expires_at`, RFC 3339), replacing any before it. The cell's control plane reads it from its mounted Secret, which Kubernetes updates within about a minute: until then the old code still works and the new one doesn't, so the owner has about 14 minutes. 409 once the plane is set up (its keys, or its root): its root takes only the code that made its keys. |
-| `POST /v1/cells/<name>/suspend` with `{"reason"}` | 200 with the cell's state. No pod runs (the control plane, its signer and its dashboard stop), and the volume, the replica and the signer's keys stay. `reason` is `unpaid`, `owner`, `support` or `deleted`: each is a suspension of its own. `state` turns `suspended` once the manager has acted, within one health interval. Asking again changes nothing and answers the same. Past `max_suspensions_per_hour` (5) in any hour it answers 429, logs the refusal and fails its heartbeat (`heartbeat.provisioner_url`) at once and for the next hour, since a burst means the account service's key is in the wrong hands. |
+| `POST /v1/cells/<name>/suspend` with `{"reason"}` | 200 with the cell's state. No pod runs (the control plane, its signer and its dashboard stop), and the volume, the replica and the signer's keys stay. `reason` is `unpaid`, `owner` or `support`: each is a suspension of its own (`deleted` is the delete's, below). `state` turns `suspended` once the manager has acted, within one health interval. Asking again changes nothing and answers the same. Past `max_suspensions_per_hour` (5) in any hour it answers 429, logs the refusal and fails its heartbeat (`heartbeat.provisioner_url`) at once and for the next hour, since a burst means the account service's key is in the wrong hands. |
 | `POST /v1/cells/<name>/resume` with `{"reason"}` | 200 with the cell's state. It lifts that reason's suspension only: the cell starts again, on the same volume and generation, when no reason is left (`ready` once healthy). Lifting a reason the cell doesn't have changes nothing. |
-| `DELETE /v1/cells/<name>` | 403 for now. Deleting a cell will need its owner's device-signed statement. |
+| `DELETE /v1/cells/<name>` with `{"reason"}` | 202 with the cell's state. `reason` is `unpaid` or `owner`. The cell stops at once (the suspension `deleted`, counted against `max_suspensions_per_hour` like any other) and `purge_at` is set: 30 days after the earliest suspension still standing, this one included, and never sooner than a day after the delete. So a cell deleted with no earlier suspension is purged 30 days later, and one suspended as unpaid more than 30 days ago a day later. The request is signed only by the account service's key, so a stolen key buys a visible suspension, never a wipe. The purger then deletes the cell ([Deleting a cell](#deleting-a-cell)). Asking again changes nothing and answers the same. |
+| `POST /v1/cells/<name>/undelete` | 200 with the cell's state: the deletion and its suspension are lifted, and the cell starts again unless another reason holds it. 409 once the purge has begun (`state` is `purging`). |
+
+### Deleting a cell
+
+A cell deleted through the provisioner is stopped at once and purged later by the purger (`fleetlayer-cells purge`),
+which `install` runs when the settings have a `purger:` section. The purger runs apart from the provisioner, under its own
+ServiceAccount, with no Service and a network policy that lets nothing reach it. Its rights are reading Cells, deleting
+namespaces and Cells, and listing volumes, and its own policy (`fleetlayer-cells-purger`) narrows them:
+
+- It deletes only a `cell-*` namespace that the manager has labelled for a deletion (`fleetlayer.dev/deleting`, the
+  request's time). The manager sets that label from the Cell, and takes it off after an undelete, so a purger gone wrong
+  can't reach a live cell's namespace.
+- It deletes only a Cell marked deleted that it has already marked as purging.
+- It changes a Cell only by adding its own marks and its finalizer, and only a Cell marked deleted.
+  `fleetlayer.dev/purge-seen-at` records when it first saw the deletion, `fleetlayer.dev/purge-held` that the deletion
+  came in a burst, and `fleetlayer.dev/purging` when the purge began. It never takes one off. The finalizer
+  `fleetlayer.dev/purge` goes on only once purging.
+
+The marks belong to the deletion. An undelete takes off the seen and held marks and any `purge-confirmed`, and only an
+undelete may, so a later deletion is seen, waited for and counted afresh. A new Cell can't carry any of them. The
+manager's own policy keeps a Cell's deletion, suspensions and purge marks as they are, so a manager gone wrong can't
+have the purger wipe a live cell. Once a Cell is purging, its suspensions can't change either.
+
+Each pass (every `interval_secs`), the purger first marks every Cell it sees suspended, for any reason, with when it
+first saw it so (`fleetlayer.dev/purge-suspended-since`), and takes the mark off once nothing is suspended. The
+provisioner must take it off too when it lifts the last suspension, and that's all it may do with it. Then, for each
+deleted Cell, the purger:
+
+1. **Sees it.** It tells `notify_url` (a POST with the cell, the reason, `purge_at`) and marks the Cell seen. It
+   waits until 30 days after it first saw the cell suspended, and at least a day from when it saw the deletion. The
+   provisioner's `purge_at` can only make that later. So the purge runs on the purger's own clocks, never on a time
+   the provisioner wrote: a provisioner gone wrong can't bring a purge sooner, and nobody wipes a cell before someone
+   has had a day to look. (A delete confirmed on the owner's device will have a clock of its own, from its
+   signature.)
+2. **Holds a burst for a person.** When more deletions than `max_per_day` (3) have been seen in the last 24 hours, it
+   marks every one of them held, in the same pass as it sees the last of them. That's a day before any of them is due,
+   so the hold is there when they are. It purges no held cell, and fails its heartbeat, until a person confirms that
+   cell (`kubectl annotate cell <name> fleetlayer.dev/purge-confirmed=<your name>`). A billing bug or a stolen key can
+   mark many cells at once. Deletions spaced out under the limit aren't stopped, only told to `notify_url`: whoever
+   reads it is the check on those.
+3. **Begins.** It marks the Cell purging and adds its finalizer, in one change that fails if the Cell changed since it
+   read it (an undelete in the same moment), then deletes the Cell. From then on the cell can't be undeleted
+   (`state` is `purging`), and the manager leaves it alone.
+4. **Deletes the namespace** (the cell's volumes, Secrets and pods), and waits until it's gone. If a PersistentVolume of
+   the namespace is left (a storage class with `reclaimPolicy: Retain`), it stops and says so: use `Delete` for the
+   cells' storage class. Volume snapshots of a cell, if your cluster takes any, are yours to delete.
+5. **Deletes the replica.** At `replica_at` it deletes every object under the cell's prefix, with a key it mints for
+   that prefix from the bucket's key (the provisioner's, mounted read-only), then lists again to be sure nothing is
+   left. `replica_at` is `keep_replica_days` (7) after the purge began, but never later than 30 days after the earliest
+   suspension the purger saw (`purge-suspended-since`). A delete with the account service's key purges when those 30
+   days are up, so its replica goes at once. It won't delete a key outside the prefix, or one with a `.` or `..` segment: it stops and says so.
+6. **Finishes.** It takes its finalizer off, the Cell is gone, and `GET` answers 404. It tells `notify_url` again.
+
+Everything it decides is in the Cell's annotations, so a restart picks up where it left off. After each pass it pushes
+`heartbeat.purger_url`, failing when a purge couldn't go on.
+
+```yaml
+purger:
+  keep_replica_days: 7        # at most 16: a delete confirmed on the owner's device purges after 14 days
+  max_per_day: 3
+  interval_secs: 300
+  notify_url: https://…       # every deletion seen, purge begun and purge finished
+heartbeat:
+  purger_url: https://…/api/v1/endpoints/purger/external?success={success}&error={error}
+```
+
+Nothing else holds a deleted cell's data, as long as the bucket keeps no versions and no lock (R2 has no versions).
+Outside the cluster, its backups stay sealed until their own retention passes, and its audit tiles until theirs.
 
 ## Testing it
 

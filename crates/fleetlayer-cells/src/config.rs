@@ -42,6 +42,9 @@ pub struct Config {
     /// The provisioner, which makes cells on signed requests (`fleetlayer-cells provision`). Optional.
     #[serde(default)]
     pub provisioner: Option<crate::provision::Settings>,
+    /// The purger, which deletes what's left of deleted cells (`fleetlayer-cells purge`). Optional.
+    #[serde(default)]
+    pub purger: Option<crate::purge::Settings>,
     #[serde(default)]
     pub resources: Resources,
     /// Where the manager answers its own `/healthz` (and nothing else).
@@ -237,6 +240,10 @@ pub struct Heartbeat {
     /// guard holds, so a missing heartbeat means the watcher stopped.
     #[serde(default)]
     pub nodes_url: Option<String>,
+    /// The purger's, with `{success}` and `{error}`: after each pass, failing when a purge couldn't go on (more
+    /// deletions in a day than `purger.max_per_day`, a volume left behind, the bucket refusing).
+    #[serde(default)]
+    pub purger_url: Option<String>,
     /// A file holding the bearer token the heartbeat endpoint takes.
     pub token_file: Option<String>,
 }
@@ -305,6 +312,9 @@ impl Config {
         self.replica.credentials.check()?;
         if let Some(p) = &self.provisioner {
             p.check(self)?;
+        }
+        if let Some(p) = &self.purger {
+            p.check()?;
         }
         for ns in std::iter::once(&self.manager_namespace).chain(&self.network.ingress_namespaces) {
             ensure!(

@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "DELETE",
+    "path": "/v1/cells/acme",
+    "body": {
+      "reason": "owner"
+    }
+  },
+  "status": 409,
+  "body": {
+    "error": "the cell is being deleted outside the provisioner"
+  }
+}

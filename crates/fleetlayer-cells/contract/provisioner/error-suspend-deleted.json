@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/cells/acme/suspend",
+    "body": {
+      "reason": "deleted"
+    }
+  },
+  "status": 422,
+  "body": {
+    "error": "a cell is deleted with DELETE and brought back with undelete"
+  }
+}
