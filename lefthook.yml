@@ -13,7 +13,7 @@ pre-commit:
     typos:
       run: scripts/hook-tool typos --force-exclude {staged_files}
     secrets:
-      run: scripts/hook-tool betterleaks git --pre-commit --staged --no-banner --redact .
+      run: scripts/hook-tool betterleaks git --pre-commit --staged --no-banner --redact -c .betterleaks.toml .
     actionlint:
       glob: ".github/workflows/*.{yml,yaml}"
       run: scripts/hook-tool actionlint {staged_files}

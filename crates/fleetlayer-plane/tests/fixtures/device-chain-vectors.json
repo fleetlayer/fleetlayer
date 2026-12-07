@@ -1,0 +1,2039 @@
+{
+  "about": "Device chain vectors (fleetlayer_plane::chain, docs/device-chains.md). Written by chain_tests.rs fixture_for_the_phone.",
+  "now": 1765000000,
+  "rootVersions": [
+    {
+      "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+      "version": 1,
+      "at": 1765000000,
+      "recovery": "dbc298251c51321b7266e78d1c151c2b62aff8cb95b293096d3463018544face",
+      "admins": [
+        {
+          "kid": "gr2q7gf5lh6pzfdn",
+          "alg": "EdDSA",
+          "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "by": {
+        "kind": "admin",
+        "kid": "gr2q7gf5lh6pzfdn"
+      },
+      "sig": "2anFaJQztLTifrE7ZmAuID8tpXzXxQJ8nlQS0A8xSra_HjDC-IFrAsh_9HedKdD1tX76ctD6llr1VeAFiYfFBw"
+    },
+    {
+      "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+      "version": 2,
+      "prev": "0100879a1483f46ce5d7a2a80d1647522bd92ff8ecb22f96e04ac24a0ac46455",
+      "at": 1765000000,
+      "recovery": "dbc298251c51321b7266e78d1c151c2b62aff8cb95b293096d3463018544face",
+      "admins": [
+        {
+          "kid": "gr2q7gf5lh6pzfdn",
+          "alg": "EdDSA",
+          "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        },
+        {
+          "kid": "kxllraftvf4tpo2k",
+          "alg": "ES256",
+          "key": "BELdsmlAc7kTH5gnhC59ahGpsW-Ex0vKNCJvp1ipR8BNagrQgcJLlAckfGB9dJXjdCmcyiOszL-bByss34-Jdc4"
+        }
+      ],
+      "by": {
+        "kind": "admin",
+        "kid": "gr2q7gf5lh6pzfdn"
+      },
+      "sig": "rv3jcFXpHN1fKbcsIZVP4avPnmsmQm9W2CTRjNwuc_k_Zzwnh1Z3g6xaRTXRqqGbzBogtGN9K3yC7hzU-z39Ag"
+    }
+  ],
+  "valid": [
+    {
+      "name": "phone admin starts, adds a Mac",
+      "links": [
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "seq": 1,
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "kxllraftvf4tpo2k",
+                  "alg": "ES256",
+                  "key": "BELdsmlAc7kTH5gnhC59ahGpsW-Ex0vKNCJvp1ipR8BNagrQgcJLlAckfGB9dJXjdCmcyiOszL-bByss34-Jdc4"
+                },
+                "kind": "phone",
+                "label": "Lee’s iPhone"
+              }
+            },
+            "by": {
+              "kind": "admin",
+              "kid": "kxllraftvf4tpo2k",
+              "root_version": 2
+            }
+          },
+          "sig": "MEYCIQDgJQ5QZqNnOs37Q2nUHOOOpW6wAi2yjyBbQXol_bLWRwIhAMR8rHC_3bmeB8w-MNq-BMZTqi5KmYQ22D-ATRDISsQc"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 2,
+            "prev": "288c1b5457a78fef540e62d37ad3a428620bdfdff639396b2322f5a8df47ac36",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "xm7fb7rpx2fy2qab",
+                  "alg": "ES256",
+                  "key": "BFhSnw33HgUn7Wqi6ePPceiRvdgIX8wn9eI9B172DXEJMTu7ZyRabdKoUv0MWyxK-ImB9LvTcst8g--7OmdSfQk"
+                },
+                "kind": "mac",
+                "label": "Mac mini"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "kxllraftvf4tpo2k"
+            }
+          },
+          "sig": "MEUCIQD1Xs74XgPZzlCkJb0IlNJlVyoqE2UhxphXJhrQP-v2VwIgY85sGhmvIYQEaUshsws_uoGX4ZgYxs3YFBjUAbUCmxE",
+          "proof": "MEUCIELZQrfZxJuBN24GBSZsZgDbQhsN-u2kU1qmQUnsOe4aAiEA_Dm2C9VQTxaoeeRhLEpb0zRG-UY1Sn_dqZzvC11qx6o"
+        }
+      ],
+      "state": {
+        "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+        "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+        "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+        "owner": {
+          "kind": "person",
+          "id": "p_lee"
+        },
+        "seq": 2,
+        "hash": "4cda457747a27d8de2cbacb0a0c5cbc05cffdb1f87e83e7faa529109d5dc17c5",
+        "at": 1765000000,
+        "devices": [
+          {
+            "key": {
+              "kid": "kxllraftvf4tpo2k",
+              "alg": "ES256",
+              "key": "BELdsmlAc7kTH5gnhC59ahGpsW-Ex0vKNCJvp1ipR8BNagrQgcJLlAckfGB9dJXjdCmcyiOszL-bByss34-Jdc4"
+            },
+            "kind": "phone",
+            "label": "Lee’s iPhone",
+            "seq": 1,
+            "addedBy": "kxllraftvf4tpo2k",
+            "byAdmin": false
+          },
+          {
+            "key": {
+              "kid": "xm7fb7rpx2fy2qab",
+              "alg": "ES256",
+              "key": "BFhSnw33HgUn7Wqi6ePPceiRvdgIX8wn9eI9B172DXEJMTu7ZyRabdKoUv0MWyxK-ImB9LvTcst8g--7OmdSfQk"
+            },
+            "kind": "mac",
+            "label": "Mac mini",
+            "seq": 2,
+            "addedBy": "kxllraftvf4tpo2k",
+            "byAdmin": false
+          }
+        ],
+        "nodes": [],
+        "gone": [],
+        "adminRootVersion": 2
+      }
+    },
+    {
+      "name": "then revokes the Mac and adds a node",
+      "links": [
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "seq": 1,
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "kxllraftvf4tpo2k",
+                  "alg": "ES256",
+                  "key": "BELdsmlAc7kTH5gnhC59ahGpsW-Ex0vKNCJvp1ipR8BNagrQgcJLlAckfGB9dJXjdCmcyiOszL-bByss34-Jdc4"
+                },
+                "kind": "phone",
+                "label": "Lee’s iPhone"
+              }
+            },
+            "by": {
+              "kind": "admin",
+              "kid": "kxllraftvf4tpo2k",
+              "root_version": 2
+            }
+          },
+          "sig": "MEYCIQDgJQ5QZqNnOs37Q2nUHOOOpW6wAi2yjyBbQXol_bLWRwIhAMR8rHC_3bmeB8w-MNq-BMZTqi5KmYQ22D-ATRDISsQc"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 2,
+            "prev": "288c1b5457a78fef540e62d37ad3a428620bdfdff639396b2322f5a8df47ac36",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "xm7fb7rpx2fy2qab",
+                  "alg": "ES256",
+                  "key": "BFhSnw33HgUn7Wqi6ePPceiRvdgIX8wn9eI9B172DXEJMTu7ZyRabdKoUv0MWyxK-ImB9LvTcst8g--7OmdSfQk"
+                },
+                "kind": "mac",
+                "label": "Mac mini"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "kxllraftvf4tpo2k"
+            }
+          },
+          "sig": "MEUCIQD1Xs74XgPZzlCkJb0IlNJlVyoqE2UhxphXJhrQP-v2VwIgY85sGhmvIYQEaUshsws_uoGX4ZgYxs3YFBjUAbUCmxE",
+          "proof": "MEUCIELZQrfZxJuBN24GBSZsZgDbQhsN-u2kU1qmQUnsOe4aAiEA_Dm2C9VQTxaoeeRhLEpb0zRG-UY1Sn_dqZzvC11qx6o"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 3,
+            "prev": "4cda457747a27d8de2cbacb0a0c5cbc05cffdb1f87e83e7faa529109d5dc17c5",
+            "at": 1765000000,
+            "op": {
+              "kind": "revoke",
+              "kid": "xm7fb7rpx2fy2qab"
+            },
+            "by": {
+              "kind": "device",
+              "kid": "kxllraftvf4tpo2k"
+            }
+          },
+          "sig": "MEUCIDy2OGe0lX7BqXO1ngmUyAu26lH3V5yGfgPhB7MdZw9JAiEAhUBM02_0CydSdHRadlyxr14oYeA4snrBEfKmSMGH5ng"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 4,
+            "prev": "d129ae2a1737f8d12ad5cc35c11ca76b902ad43af8de6fd28311539b45d33f73",
+            "at": 1765000000,
+            "op": {
+              "kind": "node",
+              "node": {
+                "name": "build",
+                "sign": {
+                  "kid": "27q6bbf6ee5qdzig",
+                  "alg": "EdDSA",
+                  "key": "1UIH2hlJd9z0atv-wrwudbUtWopCGE_t_cAAJPDj6No"
+                },
+                "x25519": "age19gadezjs25nk6yp2k5ra3wcv9q58mzqs48sqx9450hx0hjte9swq28z9ke",
+                "pq": "age1pq1tnck6nercjdxvh6vvvaewq3ew4ry2f0un3fgcrfvyp85r2tnhl932dtz3490hdwqp3yzdxs8jd23jgrgvtght3ytzyg0c3tgelmyhpqpcjzmste50gqf7pgd2sj5kxamfchupjtf9jt39qc3dc449gpg49l4xaepcy76ty4p3xvywsk25qw9whc2afqx0469vkvzgpuj8xhvhxgwwzuc29aep26sucp987pj4vkpd2fwmmx2ztqnnpmzyg4a0fa8gzuvp962vp6y3fcpx4e0x8jfastvdh9kxp2p8jwfvvxyty7wspcwuxptymt5ryaz8lhej5rdnpvutaqctuzsgt96clmy2zhf69l5a496v6vfjpz2v8gc5y9yzvrsa9ec6vzg6x68tagwsw4dw6nwz59fcawyvuhzhr27g9kykf77p7pk77cj4ujxc362qn20jyk8cz6af7dufkjvxkk25z3zr2zhwjvt7eg6hctsh800ex840zcywukttxdup0tyknj32plzdwpswp4ulms8zkjgsrvu2s90wp0a85d8573pt0mv0axkv8fm2yw9k4m5dwpgyvzcfukrzpm4z2w2jjv4r3ft86ejc4y32xak7kzddg4uwdnfhuy9kz8m2a046l82g3a7t4nzafeqdaj4gr4d2p44py3ae85y4qkxtz6lstqc7x9gf5fny5txfnae8awhhpa5zp90q2rgsdzfqs8usa4cexectw47mf5mn5ftj9mty5avqxr26s0uc2smrhxzey8g8jnkhycxm9p6h45u4qyhd8tvgxc5rndet3hlyp5u2j9hr70cgx2l48uqm8rr6v9uj74clywy9prvrn7wpw4xyqylyxg92hsgt8qfsu3r3wnfjs5za3ussc88vr9awz95uxm2042xrj29c3p9k4f92cghjktn8fvtrc4uerzrvttyxck2w667psmrnvyns8t2nsrgx0a4fzr27fdcekstkkg9qd5qxzug69d9jwu8y4aupeyt8t4wevlu9qkgld98r82fn2l4g6sm9feq6qhlgpcw8cpzlemjzx9aypw3q6r00fvr905zk7t4jc0txjzkwn9eulzjvmpfckg6y665zmccpxu0uqqszmeyt0mrhyr4egeudnq6vlq0d59hr4cu0umt2s2ydqljcgav0sytvm22re76cvjfvwngcyt4c96mtepq3vacgz6nun8wenz5m2d53pgchzw6g9veq6t8zj6209aeuhp590qh5d2pufe2cfnxaeg9l0qed44rny530x75p34vkh9knmw6kpxn5ynrps68wx72gzfquvlnspqsx6x4xurp9ptr3etemku2nf5tsgl9sy9xy3a5ngnhuyqfze0mjqcsdd2c3dgv6gvmwxwmj0w4xwrgp9pk6zwqqlefjf4htdw443dpu683xexywrdst528su6h4yzduffxgj6z24yvnutxrk5tp3sfl3x553sjgkut8773v78hjyz2dqlh5x48ljju9xejrs8pw0ytcyxn4cpls8wqy6acdc06s76f5ct7z3sg7xgj99369dj4e3wuc888y5zunjucvjrsjky9w4ccjqmyuge29f4r943cn9lc4z5dje6pfwj5es3jylm9y2sx4zzwwgxntzgrumrftdc5v5rc5y6pmy5vddpagwf8sl3y82hls9ntxx4ln4e5sac3xq6g3uf2cmh3670kt9yggpvqf0ytcp5ajeca9qrvlxplsd2stz0xw4hgjhrs6xm4dzqtjrxy8up6fwtfx7w757d0j99upd2gezjt5tfwvah0v2exn9grksq6l6vfqw9cex6wl37hks6aq40jsz0kzs46n62sdtgrefatprzeev25txtswnmm0ezcjuwsucp5ahlwmk9exm4srt9t4c2hwzls0emqutqexgjgpyekl4n8rgdklnzz",
+                "rented": false
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "kxllraftvf4tpo2k"
+            }
+          },
+          "sig": "MEQCIB065js9lYYAbFy0QirdInYdqnOvTEcRV-bMF3_h6XHZAiBAJVMbJTEBW9UyawkJZe3NVTcxafb1tk5TKB3JytLGsw",
+          "proof": "YhrcZkvncmVuw8EmYdNjRah8nBiJMEtPlGnGEAXd55RziIsxK4KCoz3MI8SomZbF3i5MPlJhKXaJmzOWJjGyCg"
+        }
+      ],
+      "state": {
+        "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+        "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+        "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+        "owner": {
+          "kind": "person",
+          "id": "p_lee"
+        },
+        "seq": 4,
+        "hash": "d7dcece6ee5e967cb83147be255e81e5db6200a6b0f45e3de9aeb2d152903ec8",
+        "at": 1765000000,
+        "devices": [
+          {
+            "key": {
+              "kid": "kxllraftvf4tpo2k",
+              "alg": "ES256",
+              "key": "BELdsmlAc7kTH5gnhC59ahGpsW-Ex0vKNCJvp1ipR8BNagrQgcJLlAckfGB9dJXjdCmcyiOszL-bByss34-Jdc4"
+            },
+            "kind": "phone",
+            "label": "Lee’s iPhone",
+            "seq": 1,
+            "addedBy": "kxllraftvf4tpo2k",
+            "byAdmin": false
+          }
+        ],
+        "nodes": [
+          {
+            "name": "build",
+            "sign": {
+              "kid": "27q6bbf6ee5qdzig",
+              "alg": "EdDSA",
+              "key": "1UIH2hlJd9z0atv-wrwudbUtWopCGE_t_cAAJPDj6No"
+            },
+            "x25519": "age19gadezjs25nk6yp2k5ra3wcv9q58mzqs48sqx9450hx0hjte9swq28z9ke",
+            "pq": "age1pq1tnck6nercjdxvh6vvvaewq3ew4ry2f0un3fgcrfvyp85r2tnhl932dtz3490hdwqp3yzdxs8jd23jgrgvtght3ytzyg0c3tgelmyhpqpcjzmste50gqf7pgd2sj5kxamfchupjtf9jt39qc3dc449gpg49l4xaepcy76ty4p3xvywsk25qw9whc2afqx0469vkvzgpuj8xhvhxgwwzuc29aep26sucp987pj4vkpd2fwmmx2ztqnnpmzyg4a0fa8gzuvp962vp6y3fcpx4e0x8jfastvdh9kxp2p8jwfvvxyty7wspcwuxptymt5ryaz8lhej5rdnpvutaqctuzsgt96clmy2zhf69l5a496v6vfjpz2v8gc5y9yzvrsa9ec6vzg6x68tagwsw4dw6nwz59fcawyvuhzhr27g9kykf77p7pk77cj4ujxc362qn20jyk8cz6af7dufkjvxkk25z3zr2zhwjvt7eg6hctsh800ex840zcywukttxdup0tyknj32plzdwpswp4ulms8zkjgsrvu2s90wp0a85d8573pt0mv0axkv8fm2yw9k4m5dwpgyvzcfukrzpm4z2w2jjv4r3ft86ejc4y32xak7kzddg4uwdnfhuy9kz8m2a046l82g3a7t4nzafeqdaj4gr4d2p44py3ae85y4qkxtz6lstqc7x9gf5fny5txfnae8awhhpa5zp90q2rgsdzfqs8usa4cexectw47mf5mn5ftj9mty5avqxr26s0uc2smrhxzey8g8jnkhycxm9p6h45u4qyhd8tvgxc5rndet3hlyp5u2j9hr70cgx2l48uqm8rr6v9uj74clywy9prvrn7wpw4xyqylyxg92hsgt8qfsu3r3wnfjs5za3ussc88vr9awz95uxm2042xrj29c3p9k4f92cghjktn8fvtrc4uerzrvttyxck2w667psmrnvyns8t2nsrgx0a4fzr27fdcekstkkg9qd5qxzug69d9jwu8y4aupeyt8t4wevlu9qkgld98r82fn2l4g6sm9feq6qhlgpcw8cpzlemjzx9aypw3q6r00fvr905zk7t4jc0txjzkwn9eulzjvmpfckg6y665zmccpxu0uqqszmeyt0mrhyr4egeudnq6vlq0d59hr4cu0umt2s2ydqljcgav0sytvm22re76cvjfvwngcyt4c96mtepq3vacgz6nun8wenz5m2d53pgchzw6g9veq6t8zj6209aeuhp590qh5d2pufe2cfnxaeg9l0qed44rny530x75p34vkh9knmw6kpxn5ynrps68wx72gzfquvlnspqsx6x4xurp9ptr3etemku2nf5tsgl9sy9xy3a5ngnhuyqfze0mjqcsdd2c3dgv6gvmwxwmj0w4xwrgp9pk6zwqqlefjf4htdw443dpu683xexywrdst528su6h4yzduffxgj6z24yvnutxrk5tp3sfl3x553sjgkut8773v78hjyz2dqlh5x48ljju9xejrs8pw0ytcyxn4cpls8wqy6acdc06s76f5ct7z3sg7xgj99369dj4e3wuc888y5zunjucvjrsjky9w4ccjqmyuge29f4r943cn9lc4z5dje6pfwj5es3jylm9y2sx4zzwwgxntzgrumrftdc5v5rc5y6pmy5vddpagwf8sl3y82hls9ntxx4ln4e5sac3xq6g3uf2cmh3670kt9yggpvqf0ytcp5ajeca9qrvlxplsd2stz0xw4hgjhrs6xm4dzqtjrxy8up6fwtfx7w757d0j99upd2gezjt5tfwvah0v2exn9grksq6l6vfqw9cex6wl37hks6aq40jsz0kzs46n62sdtgrefatprzeev25txtswnmm0ezcjuwsucp5ahlwmk9exm4srt9t4c2hwzls0emqutqexgjgpyekl4n8rgdklnzz",
+            "rented": false
+          }
+        ],
+        "gone": [
+          "xm7fb7rpx2fy2qab"
+        ],
+        "adminRootVersion": 2
+      },
+      "bytes": [
+        "fleetlayer device chain v1\nplane 29:fp_abcdefghijklmnopqrstuvwxyz\nroot 29:fr_kxcqjhl3luc6xztrkjyuf2hvuh\nowner 12:person p_lee\nchain 1:-\nseq 1:1\nprev 1:-\nat 10:1765000000\nop 3:add\ndevice 110:kxllraftvf4tpo2k ES256 BELdsmlAc7kTH5gnhC59ahGpsW-Ex0vKNCJvp1ipR8BNagrQgcJLlAckfGB9dJXjdCmcyiOszL-bByss34-Jdc4\nkind 5:phone\nlabel 14:Lee’s iPhone\nlogin 1:-\nby 24:admin kxllraftvf4tpo2k 2\n",
+        "fleetlayer device chain v1\nplane 29:fp_abcdefghijklmnopqrstuvwxyz\nroot 29:fr_kxcqjhl3luc6xztrkjyuf2hvuh\nowner 12:person p_lee\nchain 29:fc_535cg6pczt3mfqop63jlqxvovp\nseq 1:2\nprev 64:288c1b5457a78fef540e62d37ad3a428620bdfdff639396b2322f5a8df47ac36\nat 10:1765000000\nop 3:add\ndevice 110:xm7fb7rpx2fy2qab ES256 BFhSnw33HgUn7Wqi6ePPceiRvdgIX8wn9eI9B172DXEJMTu7ZyRabdKoUv0MWyxK-ImB9LvTcst8g--7OmdSfQk\nkind 3:mac\nlabel 8:Mac mini\nlogin 1:-\nby 23:device kxllraftvf4tpo2k\n",
+        "fleetlayer device chain v1\nplane 29:fp_abcdefghijklmnopqrstuvwxyz\nroot 29:fr_kxcqjhl3luc6xztrkjyuf2hvuh\nowner 12:person p_lee\nchain 29:fc_535cg6pczt3mfqop63jlqxvovp\nseq 1:3\nprev 64:4cda457747a27d8de2cbacb0a0c5cbc05cffdb1f87e83e7faa529109d5dc17c5\nat 10:1765000000\nop 6:revoke\nkid 16:xm7fb7rpx2fy2qab\nby 23:device kxllraftvf4tpo2k\n",
+        "fleetlayer device chain v1\nplane 29:fp_abcdefghijklmnopqrstuvwxyz\nroot 29:fr_kxcqjhl3luc6xztrkjyuf2hvuh\nowner 12:person p_lee\nchain 29:fc_535cg6pczt3mfqop63jlqxvovp\nseq 1:4\nprev 64:d129ae2a1737f8d12ad5cc35c11ca76b902ad43af8de6fd28311539b45d33f73\nat 10:1765000000\nop 4:node\nname 5:build\nsign 66:27q6bbf6ee5qdzig EdDSA 1UIH2hlJd9z0atv-wrwudbUtWopCGE_t_cAAJPDj6No\nx25519 62:age19gadezjs25nk6yp2k5ra3wcv9q58mzqs48sqx9450hx0hjte9swq28z9ke\npq 1959:age1pq1tnck6nercjdxvh6vvvaewq3ew4ry2f0un3fgcrfvyp85r2tnhl932dtz3490hdwqp3yzdxs8jd23jgrgvtght3ytzyg0c3tgelmyhpqpcjzmste50gqf7pgd2sj5kxamfchupjtf9jt39qc3dc449gpg49l4xaepcy76ty4p3xvywsk25qw9whc2afqx0469vkvzgpuj8xhvhxgwwzuc29aep26sucp987pj4vkpd2fwmmx2ztqnnpmzyg4a0fa8gzuvp962vp6y3fcpx4e0x8jfastvdh9kxp2p8jwfvvxyty7wspcwuxptymt5ryaz8lhej5rdnpvutaqctuzsgt96clmy2zhf69l5a496v6vfjpz2v8gc5y9yzvrsa9ec6vzg6x68tagwsw4dw6nwz59fcawyvuhzhr27g9kykf77p7pk77cj4ujxc362qn20jyk8cz6af7dufkjvxkk25z3zr2zhwjvt7eg6hctsh800ex840zcywukttxdup0tyknj32plzdwpswp4ulms8zkjgsrvu2s90wp0a85d8573pt0mv0axkv8fm2yw9k4m5dwpgyvzcfukrzpm4z2w2jjv4r3ft86ejc4y32xak7kzddg4uwdnfhuy9kz8m2a046l82g3a7t4nzafeqdaj4gr4d2p44py3ae85y4qkxtz6lstqc7x9gf5fny5txfnae8awhhpa5zp90q2rgsdzfqs8usa4cexectw47mf5mn5ftj9mty5avqxr26s0uc2smrhxzey8g8jnkhycxm9p6h45u4qyhd8tvgxc5rndet3hlyp5u2j9hr70cgx2l48uqm8rr6v9uj74clywy9prvrn7wpw4xyqylyxg92hsgt8qfsu3r3wnfjs5za3ussc88vr9awz95uxm2042xrj29c3p9k4f92cghjktn8fvtrc4uerzrvttyxck2w667psmrnvyns8t2nsrgx0a4fzr27fdcekstkkg9qd5qxzug69d9jwu8y4aupeyt8t4wevlu9qkgld98r82fn2l4g6sm9feq6qhlgpcw8cpzlemjzx9aypw3q6r00fvr905zk7t4jc0txjzkwn9eulzjvmpfckg6y665zmccpxu0uqqszmeyt0mrhyr4egeudnq6vlq0d59hr4cu0umt2s2ydqljcgav0sytvm22re76cvjfvwngcyt4c96mtepq3vacgz6nun8wenz5m2d53pgchzw6g9veq6t8zj6209aeuhp590qh5d2pufe2cfnxaeg9l0qed44rny530x75p34vkh9knmw6kpxn5ynrps68wx72gzfquvlnspqsx6x4xurp9ptr3etemku2nf5tsgl9sy9xy3a5ngnhuyqfze0mjqcsdd2c3dgv6gvmwxwmj0w4xwrgp9pk6zwqqlefjf4htdw443dpu683xexywrdst528su6h4yzduffxgj6z24yvnutxrk5tp3sfl3x553sjgkut8773v78hjyz2dqlh5x48ljju9xejrs8pw0ytcyxn4cpls8wqy6acdc06s76f5ct7z3sg7xgj99369dj4e3wuc888y5zunjucvjrsjky9w4ccjqmyuge29f4r943cn9lc4z5dje6pfwj5es3jylm9y2sx4zzwwgxntzgrumrftdc5v5rc5y6pmy5vddpagwf8sl3y82hls9ntxx4ln4e5sac3xq6g3uf2cmh3670kt9yggpvqf0ytcp5ajeca9qrvlxplsd2stz0xw4hgjhrs6xm4dzqtjrxy8up6fwtfx7w757d0j99upd2gezjt5tfwvah0v2exn9grksq6l6vfqw9cex6wl37hks6aq40jsz0kzs46n62sdtgrefatprzeev25txtswnmm0ezcjuwsucp5ahlwmk9exm4srt9t4c2hwzls0emqutqexgjgpyekl4n8rgdklnzz\nrented 1:0\nby 23:device kxllraftvf4tpo2k\n"
+      ]
+    }
+  ],
+  "refused": [
+    {
+      "name": "bad seq",
+      "links": [
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "seq": 1,
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "kxllraftvf4tpo2k",
+                  "alg": "ES256",
+                  "key": "BELdsmlAc7kTH5gnhC59ahGpsW-Ex0vKNCJvp1ipR8BNagrQgcJLlAckfGB9dJXjdCmcyiOszL-bByss34-Jdc4"
+                },
+                "kind": "phone",
+                "label": "Lee’s iPhone"
+              }
+            },
+            "by": {
+              "kind": "admin",
+              "kid": "kxllraftvf4tpo2k",
+              "root_version": 2
+            }
+          },
+          "sig": "MEYCIQDgJQ5QZqNnOs37Q2nUHOOOpW6wAi2yjyBbQXol_bLWRwIhAMR8rHC_3bmeB8w-MNq-BMZTqi5KmYQ22D-ATRDISsQc"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 2,
+            "prev": "288c1b5457a78fef540e62d37ad3a428620bdfdff639396b2322f5a8df47ac36",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "xm7fb7rpx2fy2qab",
+                  "alg": "ES256",
+                  "key": "BFhSnw33HgUn7Wqi6ePPceiRvdgIX8wn9eI9B172DXEJMTu7ZyRabdKoUv0MWyxK-ImB9LvTcst8g--7OmdSfQk"
+                },
+                "kind": "mac",
+                "label": "Mac mini"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "kxllraftvf4tpo2k"
+            }
+          },
+          "sig": "MEUCIQD1Xs74XgPZzlCkJb0IlNJlVyoqE2UhxphXJhrQP-v2VwIgY85sGhmvIYQEaUshsws_uoGX4ZgYxs3YFBjUAbUCmxE",
+          "proof": "MEUCIELZQrfZxJuBN24GBSZsZgDbQhsN-u2kU1qmQUnsOe4aAiEA_Dm2C9VQTxaoeeRhLEpb0zRG-UY1Sn_dqZzvC11qx6o"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 4,
+            "prev": "4cda457747a27d8de2cbacb0a0c5cbc05cffdb1f87e83e7faa529109d5dc17c5",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "omamblqufhgrkmss",
+                  "alg": "EdDSA",
+                  "key": "IIKL9cW9ystoSGMzbCAvtVmdpIvlWWYVdCFwcFvsqfc"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEUCICWdCbsu-zz35fNw2MavP8lwayBm8c5mWo-WhKsU_EtnAiEAqwIsdyFrvitv2PCKDOH_1OW8aywv0mrJX7oBu7zaTGs",
+          "proof": "1_PLPHTHA0UJACbstanqkGVE2dL978BEdDixTuClgWg_E5bk9ITlZNen8CD-JM4WmUdSrWqSpkG_GDnzN2dsDw"
+        }
+      ],
+      "error": "not-next"
+    },
+    {
+      "name": "wrong-kind signer",
+      "links": [
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "seq": 1,
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "kxllraftvf4tpo2k",
+                  "alg": "ES256",
+                  "key": "BELdsmlAc7kTH5gnhC59ahGpsW-Ex0vKNCJvp1ipR8BNagrQgcJLlAckfGB9dJXjdCmcyiOszL-bByss34-Jdc4"
+                },
+                "kind": "phone",
+                "label": "Lee’s iPhone"
+              }
+            },
+            "by": {
+              "kind": "admin",
+              "kid": "kxllraftvf4tpo2k",
+              "root_version": 2
+            }
+          },
+          "sig": "MEYCIQDgJQ5QZqNnOs37Q2nUHOOOpW6wAi2yjyBbQXol_bLWRwIhAMR8rHC_3bmeB8w-MNq-BMZTqi5KmYQ22D-ATRDISsQc"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 2,
+            "prev": "288c1b5457a78fef540e62d37ad3a428620bdfdff639396b2322f5a8df47ac36",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "xm7fb7rpx2fy2qab",
+                  "alg": "ES256",
+                  "key": "BFhSnw33HgUn7Wqi6ePPceiRvdgIX8wn9eI9B172DXEJMTu7ZyRabdKoUv0MWyxK-ImB9LvTcst8g--7OmdSfQk"
+                },
+                "kind": "mac",
+                "label": "Mac mini"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "kxllraftvf4tpo2k"
+            }
+          },
+          "sig": "MEUCIQD1Xs74XgPZzlCkJb0IlNJlVyoqE2UhxphXJhrQP-v2VwIgY85sGhmvIYQEaUshsws_uoGX4ZgYxs3YFBjUAbUCmxE",
+          "proof": "MEUCIELZQrfZxJuBN24GBSZsZgDbQhsN-u2kU1qmQUnsOe4aAiEA_Dm2C9VQTxaoeeRhLEpb0zRG-UY1Sn_dqZzvC11qx6o"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 3,
+            "prev": "4cda457747a27d8de2cbacb0a0c5cbc05cffdb1f87e83e7faa529109d5dc17c5",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "m44uo7qrglrivfyo",
+                  "alg": "ES256",
+                  "key": "BGOnn8tP2fHjiRnJ9IknMX2274XXI5ylJvRlGxdSH4wvR1kDf3KNQfjtHMhUzYRRVUmmy5J7V54aL9mcXKQesvU"
+                },
+                "kind": "browser",
+                "label": "Chrome"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEQCIFRqZmppyh5h1SIDXa7pnSL8RbUko2oQJo-BN_H7NZGKAiBfEaHasVVBk_ykL7KLLy_IrtsaAyP08XzssaxQHUL9BA",
+          "proof": "MEUCIQCvGOtcuTquYgoFr5fU8dVxf9inUS1tGkC22QdnyThgowIgTdNXlYnaEzQxBNffC9EeOaGAnl5xVAmAEpaTIOXJ0TE"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 4,
+            "prev": "1abe448a88cc59b36989895ebb1c96db9a5a8aa2eab04b8d0f22f6395b2c43cd",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "omamblqufhgrkmss",
+                  "alg": "EdDSA",
+                  "key": "IIKL9cW9ystoSGMzbCAvtVmdpIvlWWYVdCFwcFvsqfc"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "m44uo7qrglrivfyo"
+            }
+          },
+          "sig": "MEUCIQCTh-hCIA9kZ87p4fPXF4VLdPZHqarDb_ugBXrRzHRQawIgJDo3MesAQZfSH2xve_JlI_oD7o9P3XB_pMJlvAjnr74",
+          "proof": "yJJPMVvlhzylN83SO8IxF0AuuA-vVToBtSlsz1eNiFGsPov5wxWomfpkBM8mi_FBEXQYhD7_boGiB4w8RAT7CQ"
+        }
+      ],
+      "error": "signer"
+    },
+    {
+      "name": "revoked signer",
+      "links": [
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "seq": 1,
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "kxllraftvf4tpo2k",
+                  "alg": "ES256",
+                  "key": "BELdsmlAc7kTH5gnhC59ahGpsW-Ex0vKNCJvp1ipR8BNagrQgcJLlAckfGB9dJXjdCmcyiOszL-bByss34-Jdc4"
+                },
+                "kind": "phone",
+                "label": "Lee’s iPhone"
+              }
+            },
+            "by": {
+              "kind": "admin",
+              "kid": "kxllraftvf4tpo2k",
+              "root_version": 2
+            }
+          },
+          "sig": "MEYCIQDgJQ5QZqNnOs37Q2nUHOOOpW6wAi2yjyBbQXol_bLWRwIhAMR8rHC_3bmeB8w-MNq-BMZTqi5KmYQ22D-ATRDISsQc"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 2,
+            "prev": "288c1b5457a78fef540e62d37ad3a428620bdfdff639396b2322f5a8df47ac36",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "xm7fb7rpx2fy2qab",
+                  "alg": "ES256",
+                  "key": "BFhSnw33HgUn7Wqi6ePPceiRvdgIX8wn9eI9B172DXEJMTu7ZyRabdKoUv0MWyxK-ImB9LvTcst8g--7OmdSfQk"
+                },
+                "kind": "mac",
+                "label": "Mac mini"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "kxllraftvf4tpo2k"
+            }
+          },
+          "sig": "MEUCIQD1Xs74XgPZzlCkJb0IlNJlVyoqE2UhxphXJhrQP-v2VwIgY85sGhmvIYQEaUshsws_uoGX4ZgYxs3YFBjUAbUCmxE",
+          "proof": "MEUCIELZQrfZxJuBN24GBSZsZgDbQhsN-u2kU1qmQUnsOe4aAiEA_Dm2C9VQTxaoeeRhLEpb0zRG-UY1Sn_dqZzvC11qx6o"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 3,
+            "prev": "4cda457747a27d8de2cbacb0a0c5cbc05cffdb1f87e83e7faa529109d5dc17c5",
+            "at": 1765000000,
+            "op": {
+              "kind": "revoke",
+              "kid": "xm7fb7rpx2fy2qab"
+            },
+            "by": {
+              "kind": "device",
+              "kid": "kxllraftvf4tpo2k"
+            }
+          },
+          "sig": "MEUCIDy2OGe0lX7BqXO1ngmUyAu26lH3V5yGfgPhB7MdZw9JAiEAhUBM02_0CydSdHRadlyxr14oYeA4snrBEfKmSMGH5ng"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 4,
+            "prev": "d129ae2a1737f8d12ad5cc35c11ca76b902ad43af8de6fd28311539b45d33f73",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "omamblqufhgrkmss",
+                  "alg": "EdDSA",
+                  "key": "IIKL9cW9ystoSGMzbCAvtVmdpIvlWWYVdCFwcFvsqfc"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEQCICwP3m_-qL1MkPY7FrvonkQYhY3LJ7wFOa_FZ0mE7jKSAiAXxF6jb28nvPglaMkdo1UU-7hWPHycDJ-C90jhMgXSwQ",
+          "proof": "_paK3HUsAivMAjAhWi-i593ct5w1_YK5d5A3uz_VgTbe08KB3kGM4mHBZFc5iuEnLwYAjpp6zgXxKWSVj8pGAw"
+        }
+      ],
+      "error": "signer"
+    },
+    {
+      "name": "bad signature",
+      "links": [
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "seq": 1,
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "kxllraftvf4tpo2k",
+                  "alg": "ES256",
+                  "key": "BELdsmlAc7kTH5gnhC59ahGpsW-Ex0vKNCJvp1ipR8BNagrQgcJLlAckfGB9dJXjdCmcyiOszL-bByss34-Jdc4"
+                },
+                "kind": "phone",
+                "label": "Lee’s iPhone"
+              }
+            },
+            "by": {
+              "kind": "admin",
+              "kid": "kxllraftvf4tpo2k",
+              "root_version": 2
+            }
+          },
+          "sig": "MEYCIQDgJQ5QZqNnOs37Q2nUHOOOpW6wAi2yjyBbQXol_bLWRwIhAMR8rHC_3bmeB8w-MNq-BMZTqi5KmYQ22D-ATRDISsQc"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 2,
+            "prev": "288c1b5457a78fef540e62d37ad3a428620bdfdff639396b2322f5a8df47ac36",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "xm7fb7rpx2fy2qab",
+                  "alg": "ES256",
+                  "key": "BFhSnw33HgUn7Wqi6ePPceiRvdgIX8wn9eI9B172DXEJMTu7ZyRabdKoUv0MWyxK-ImB9LvTcst8g--7OmdSfQk"
+                },
+                "kind": "mac",
+                "label": "Mac Pro"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "kxllraftvf4tpo2k"
+            }
+          },
+          "sig": "MEUCIQD1Xs74XgPZzlCkJb0IlNJlVyoqE2UhxphXJhrQP-v2VwIgY85sGhmvIYQEaUshsws_uoGX4ZgYxs3YFBjUAbUCmxE",
+          "proof": "MEUCIELZQrfZxJuBN24GBSZsZgDbQhsN-u2kU1qmQUnsOe4aAiEA_Dm2C9VQTxaoeeRhLEpb0zRG-UY1Sn_dqZzvC11qx6o"
+        }
+      ],
+      "error": "signature"
+    },
+    {
+      "name": "missing proof",
+      "links": [
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "seq": 1,
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "kxllraftvf4tpo2k",
+                  "alg": "ES256",
+                  "key": "BELdsmlAc7kTH5gnhC59ahGpsW-Ex0vKNCJvp1ipR8BNagrQgcJLlAckfGB9dJXjdCmcyiOszL-bByss34-Jdc4"
+                },
+                "kind": "phone",
+                "label": "Lee’s iPhone"
+              }
+            },
+            "by": {
+              "kind": "admin",
+              "kid": "kxllraftvf4tpo2k",
+              "root_version": 2
+            }
+          },
+          "sig": "MEYCIQDgJQ5QZqNnOs37Q2nUHOOOpW6wAi2yjyBbQXol_bLWRwIhAMR8rHC_3bmeB8w-MNq-BMZTqi5KmYQ22D-ATRDISsQc"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 2,
+            "prev": "288c1b5457a78fef540e62d37ad3a428620bdfdff639396b2322f5a8df47ac36",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "xm7fb7rpx2fy2qab",
+                  "alg": "ES256",
+                  "key": "BFhSnw33HgUn7Wqi6ePPceiRvdgIX8wn9eI9B172DXEJMTu7ZyRabdKoUv0MWyxK-ImB9LvTcst8g--7OmdSfQk"
+                },
+                "kind": "mac",
+                "label": "Mac mini"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "kxllraftvf4tpo2k"
+            }
+          },
+          "sig": "MEUCIQD1Xs74XgPZzlCkJb0IlNJlVyoqE2UhxphXJhrQP-v2VwIgY85sGhmvIYQEaUshsws_uoGX4ZgYxs3YFBjUAbUCmxE",
+          "proof": "MEUCIELZQrfZxJuBN24GBSZsZgDbQhsN-u2kU1qmQUnsOe4aAiEA_Dm2C9VQTxaoeeRhLEpb0zRG-UY1Sn_dqZzvC11qx6o"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 3,
+            "prev": "4cda457747a27d8de2cbacb0a0c5cbc05cffdb1f87e83e7faa529109d5dc17c5",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "omamblqufhgrkmss",
+                  "alg": "EdDSA",
+                  "key": "IIKL9cW9ystoSGMzbCAvtVmdpIvlWWYVdCFwcFvsqfc"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEYCIQCahIvLSmmmoKhapVvAwiRJFJzXhZBlImWSGw_58wZ3DAIhAKAZKHWELypLhLNchTNWzhKSW21HaHH-TejUkjj6oQJp"
+        }
+      ],
+      "error": "proof"
+    },
+    {
+      "name": "over the device limit",
+      "links": [
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "seq": 1,
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "kxllraftvf4tpo2k",
+                  "alg": "ES256",
+                  "key": "BELdsmlAc7kTH5gnhC59ahGpsW-Ex0vKNCJvp1ipR8BNagrQgcJLlAckfGB9dJXjdCmcyiOszL-bByss34-Jdc4"
+                },
+                "kind": "phone",
+                "label": "Lee’s iPhone"
+              }
+            },
+            "by": {
+              "kind": "admin",
+              "kid": "kxllraftvf4tpo2k",
+              "root_version": 2
+            }
+          },
+          "sig": "MEYCIQDgJQ5QZqNnOs37Q2nUHOOOpW6wAi2yjyBbQXol_bLWRwIhAMR8rHC_3bmeB8w-MNq-BMZTqi5KmYQ22D-ATRDISsQc"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 2,
+            "prev": "288c1b5457a78fef540e62d37ad3a428620bdfdff639396b2322f5a8df47ac36",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "xm7fb7rpx2fy2qab",
+                  "alg": "ES256",
+                  "key": "BFhSnw33HgUn7Wqi6ePPceiRvdgIX8wn9eI9B172DXEJMTu7ZyRabdKoUv0MWyxK-ImB9LvTcst8g--7OmdSfQk"
+                },
+                "kind": "mac",
+                "label": "Mac mini"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "kxllraftvf4tpo2k"
+            }
+          },
+          "sig": "MEUCIQD1Xs74XgPZzlCkJb0IlNJlVyoqE2UhxphXJhrQP-v2VwIgY85sGhmvIYQEaUshsws_uoGX4ZgYxs3YFBjUAbUCmxE",
+          "proof": "MEUCIELZQrfZxJuBN24GBSZsZgDbQhsN-u2kU1qmQUnsOe4aAiEA_Dm2C9VQTxaoeeRhLEpb0zRG-UY1Sn_dqZzvC11qx6o"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 3,
+            "prev": "4cda457747a27d8de2cbacb0a0c5cbc05cffdb1f87e83e7faa529109d5dc17c5",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "663wo3eu357i7wmz",
+                  "alg": "EdDSA",
+                  "key": "NLTZBDFWy23PC-sKKUm3VZyUDSvLbb6MU6mzAnjjp0Y"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEUCIQDR7JBNaKp-MmjGpjXSIrT7wMUQnM8xQ67gxL07lCDOiAIgfi7iHhpg_7GQ4ZmkOsYLgG0uE-35RPJmsiFROhx5B3o",
+          "proof": "cSe2xTgDlZSSi47Y3Cv7vQZ5QXw_gBZYE4EfOw9E5qeox5Qcdbcv2vXHDef06orcLyx6zUX8uUHIxoZxodqwCQ"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 4,
+            "prev": "3455f8fff2645e9874288aacc8c57dff98495425e8f7d973c3c1a569da942430",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "biu336k6u6bfbewf",
+                  "alg": "EdDSA",
+                  "key": "EqQVksi3wX1AWeeym2Ho_5bHQV8vgDNI8vAX4Fueodo"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEQCIAQWwFEDEshIqo-eLJrkUt6OPT4tXZhk0SKly8h7fb9EAiALQ2hlgQBWZMrk_ks6sk2qliYP5Pfav-pl8xUqI6570Q",
+          "proof": "a5oIdtHezaW0aeQ3PZl_RY8gsJPm8ePnhCwSO1U_D1oqjL96e6omUzSdd2xcksocv-b_Z4A7d-BzrlBQXstSDA"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 5,
+            "prev": "cd7395e79015f4a0fc04c33d9329820e047fde2aa8c867468c6414b4d2da75e0",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "d6vpusix4f3s34qk",
+                  "alg": "EdDSA",
+                  "key": "VLDYHQ-n0A5KfWAN-rpvKyIDWyL-M14X7fX5qluwUHQ"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEYCIQCo2_zZWVpFL18o3MS9LELYflvW_v5SPcjFUY4jgrAqaAIhANYq5pGDM_QRL3wcBok5sM00RFj6YofOnag1et_gB346",
+          "proof": "sgjSxrXkU3IDOAr5cNNP-l34WkQ9VPiwi-RQb3Fja18i7xYKWxJndigk0N92KRnb3DF5o_mcD2-yutT-KL7NCw"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 6,
+            "prev": "3e056de63222fa8ad0dfd35169faed2346210cc8772681749c00bb7a12221d73",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "so6kqi7fzasbsham",
+                  "alg": "EdDSA",
+                  "key": "4006AbYRLhQp6tYWaEBfTvS-T4hTq-5QedKKxsE__dA"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEYCIQDIYGo1jAQztb6mU_uQgLDs56iEoJ9dHvj9a3WW4hBAkAIhAPWMGztYL2zvrCZAXCF10eKwwKV78YVNV_DZkVKbXK-D",
+          "proof": "yVD3tXHIax-uVNq2gObIU-F98AcUEQgAImPY91Ue1U7NLKmESq1Joejnzwf9VKugZdQ796fe-niihHFu_TigCA"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 7,
+            "prev": "f601c171af50a23c88da30f69728129fccc8da0c476b40b68eeb53870514f7a0",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "x5pivp2j6e5yiz36",
+                  "alg": "EdDSA",
+                  "key": "dQgmwoGk9pGkH_sD7xtCh1aOv8UuxcyonZU-WgCTq9U"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEUCIQD88nZDdx6ED7mLhmcDK7D1BZwMq7fK2tmE8-CWp5ddTgIgP545bGdl-yUjBTVROlFfrc_SixwSB3lmhwe04CHd8co",
+          "proof": "LhnEV8DpjHlDGUZ52QWFMaFNWtfzFaXUKcJpalcSLi2teQgg-dXu0OGbtQoWiONkKMA6Byxqn-rPjgW9gnkqAA"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 8,
+            "prev": "cf632275c7a7bd1ca5013e55e6f16987976222295512d2c4a0d8ebc8e6779eab",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "zwh2q2x5npza2zww",
+                  "alg": "EdDSA",
+                  "key": "gyClGXfYw4yopJJ8Zw31gh5El2GUXhXp77JqFQnSMOo"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEUCIQDN-31K4JL7XKp27_aAyKJd7FCGZMhlJLQDISRbh9SzdwIgOkHotnLl1AMiycSFbgkryM6AB1gx6tAh7wcmS45a67M",
+          "proof": "6iOffInORY9ANUUxTr0oGfLAGIFvMCAIjD39vM0NSZXhysGWtFoWE51k4y-XeCzK70_FEV2y4yNXSx80WU4YDg"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 9,
+            "prev": "0b95acdaf461ccb59fac6dc2e1633bf042608aceedc984b6335b9245ed1bd2dc",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "lyvquex4sgfvxaml",
+                  "alg": "EdDSA",
+                  "key": "bUT5Ofgp1DWYvN7dqQ3gHbafqlDKoz6MbDKKS5ANTaw"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEYCIQCXTE_olD6oztYqOIpqW-dnHxT27OuDlKUx87nexgd5IgIhAOvkC68Nvn7gDjwuY0EQ6hg4AWpvj3OkA4V6eOGu3SfF",
+          "proof": "JDitGSmZSH3OP6QGnUMufCY-_Eu3nMfn42lBrQyXyyL3WSP9Xfh08wNvM1GzyFhsyD46pb8675ySunuOcnDXDg"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 10,
+            "prev": "b7692930a03d0afa6b0bfa3ae66c21e279bc0bc99c8aefa1e20927ff40b08995",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "2kri5scydatpxz22",
+                  "alg": "EdDSA",
+                  "key": "iyN9eI6Oqu9VDG0SWCP6RfH9X8KbLIi9-HERlHH8ExI"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEYCIQDHG3l_lgx0AVKTiQ1Ksr7qVgiZSmC2t28HLRlDRWuxDAIhALmOHhz2LDGt_APQoBsaFwTf0GQI8CAnBDaZBNhUVt2w",
+          "proof": "UoiwxGyYI27L9K-V51NdCNawNQboN5EtCdS3lYSNqO0k383TJjUqEWl6ldIxP8Voo8anUQ_xp_tEQ1jTSfShDw"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 11,
+            "prev": "477eba60f94a30a8e61b31d773d3614ee9ec4e5f2fa412f85f4ad84fe3e377c0",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "lfai2u534kb5gfkm",
+                  "alg": "EdDSA",
+                  "key": "AU5NkixZajgK38nu1yLoNYIvEjZ2FpPkurth4a-7BPE"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEQCIEGaDy7AsSHI7_pB4gwwOowJZMauA8J0ClwyoPfnEUbcAiARlJ9DnslbZa7_7s35tBUMOBGUTz1R46ULPMo9zjmGdg",
+          "proof": "h5LhMMDIcxBSIJfn8ZRjUiA-MPPizrvgm9W97rCW43WGsMF7eXuTPHuwWmIVVUdICHFta61IGCi_U3X7luAmDA"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 12,
+            "prev": "417f45aa9971d158cbc69bce5085d8285c5d799cb78aa012da810d9b6ccd72b1",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "4v3soxyzdcjo3cbr",
+                  "alg": "EdDSA",
+                  "key": "yG0BrYsvtpSyL_YOPJ2eftkNtWBHcrdEUNQJE7mpy68"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEYCIQCptO3q3V8bgkjYySX_prtcOPNWuEjR-j9trkWkF0OgYQIhAKIqDbBOrllJ5-wN1sfq5OwWzDe0-Ru4_FGizUfnHf5d",
+          "proof": "JdOyEfjxpenUjB54eqld_-DYLCCUX31o7QueIQligQaow1Jdixr0yIFwEWTE8fPK-Qm1UknJbCaXk2T2AzASDg"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 13,
+            "prev": "6450516f56d7d6c49a8a0bd8d4a8e6c49355e4c77eca9e4bbba95d0de07d9ff7",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "qhv4epc2txlbgsyv",
+                  "alg": "EdDSA",
+                  "key": "GSBMjDuoW6BZzRiskBe9AqGNpdEMaPt3mjS-Q-8Gd5E"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEYCIQCzlLpWHO8BWtIxUP4hdGzIraUAXsSzNd8T7uCBg39fPAIhAJlARrzMJKqHV-8BI8vARh6_-04suK4bn6UVzGZ8CSnx",
+          "proof": "l2AgtkiLgrznDzglHZ6-Yyg7VJ-Z7YvBUnIdpOkoXHWVH3SAyNx51Pz3ONtCPGBsTkGoJX1N50q1ddoyYLrWAQ"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 14,
+            "prev": "f0d9da765e5d42c092263a9fa84b8add1d17a5705c1ea70238ee05b1e123cafa",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "wqp5rfhzn3ek3sqz",
+                  "alg": "EdDSA",
+                  "key": "4v4qObcyZkKCfW2C1JdiLNbCl_54Jw6qQ2sB8Ia288s"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEUCIQC-mnpQ1b9wzqZYvhINwOERwFq-ROannvzGmFXVQ5niDgIgBR0kw0Ght96gGyiJhGuUxKceMHdfIQkh8C3zF2vqFZg",
+          "proof": "xZaw3Hwmd4cMSWGWCZKHdRwCo3fgdTaJOJK1fV-es9OEQyToN1NtE-AofA3aH829UcndCTEXphm8ZiVISdpaDw"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 15,
+            "prev": "43f6fc56e454c45df8af05dde25ee3279b2e1be4f92fef4fce6fed5206423188",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "yb2cu6l32u3ug6hs",
+                  "alg": "EdDSA",
+                  "key": "W2SJycf9Dc9QVF58FkiG70BJHsBsfxsSMEF5foEXU14"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEYCIQCn2MQL9OH8aj-CHVkNEMr7oX7zDYR6ZqPC_NOOsdG-kQIhALtWZdk8rAP8qGAeMq99l3q0Hlnm3JFf8ZHfjJp38o1X",
+          "proof": "sRkQ9lLMit1y6PM4JcOKaES67rp3ko5iWGwU34C7w08U36rIRViVfipUMpZLUZ_HfoRD9gZbkfEV38fajMTXCQ"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 16,
+            "prev": "940131187b448f682e9018a62cad694727146accbc69b639bd8c328ed1ed0100",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "7mmz56jeobjzh4bh",
+                  "alg": "EdDSA",
+                  "key": "_sFChnP2r-iSZLOAc0SuiyadElpQOFUgJofbWnEoV58"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEUCIQDB79QAaN80P_GvcJNwM5mCdjF6ln1cypkjE5iE9s7X7gIgXIkIGeB6qKQAPjk99bTDholWJu_J98YlMf5iULLG8kc",
+          "proof": "4YXpNdTYwdpQHzagbuzmDofQ8Y9gjIlW82GJTMaKJHr-cBC_oPlnSj8qVa-wCeao8j010RRJ4-Vhs7RYi1vpAw"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 17,
+            "prev": "ad1883fcccdd244e1b2b7a74c5d0ac094224fe27a63dc357e3336769da8c2a1a",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "ogcx2hjnhu7cjkus",
+                  "alg": "EdDSA",
+                  "key": "VV9GnCIYjpABW92FuIlnjUWfhr349700lxsQubOFhgk"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEYCIQD77GBLvvugENYYW23fHSpqcbCncGjunETznMxBAYMDxAIhAMgLUh8R3knS967E3o__HI7hC8Cj9BUYhSM_vBLj5bZi",
+          "proof": "sYi_vFd8XIj0AuuKEsl6o1un-HZy86RA-aKqjyaL4Q7d3B7HIBgUES7yGXSp81bYRf6XKV77FBt3sySK9YppCQ"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 18,
+            "prev": "a1f9d15cd629bf71cc3dd50f8070c918bc69656de50629b96600d48f8fef6e91",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "vkygdwtzckdkhmv4",
+                  "alg": "EdDSA",
+                  "key": "LJuaQtV63_1Q5usdpUPek62X022XbSorlzXnFC8_uFk"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEYCIQD3Sj93pwEV3PBlojZJCqixFLnXC1w_ge0u5fra_jTw5gIhAPHgXWhWdwhUe_AB5U6vvSkiDCyC_KgpDqst4BXD7TID",
+          "proof": "4E8j8YNknWvur1wFl0CvGYY9SiKYNn1I18v0tg5Qu0x8y80p0H-9OYACUgMOwT6Y_CJ63hNQkpWfEK8aA0YlAA"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 19,
+            "prev": "1d21b6a7cc1bf10409e7ee6633a0184ca349988b6fb899a4d97eb0577a0c7b52",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "3zjmln6tszaftefy",
+                  "alg": "EdDSA",
+                  "key": "tfkAlTGPPwRM2OQLWEJT2Gd3vmK_ByITNOX9IZnPp_c"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEUCIQC5239rHtumIXbtWX5nS7WrVItYr39pLB5jaZa6QEFU2gIgflSJqDEh_f92aI-WmiSCGhRW3sdAjx2QfE2zLtd6QMc",
+          "proof": "9kaliVOKsZX4k9TGIvRJBlr9bEgqcUSOIKlebnLBaR1vx0BHGgdwLDIPhs_nn3_xhW6XIAyxY7PyUsutjHMiAg"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 20,
+            "prev": "6d559a13f6d202cada6e1b3e21095b84b524a382b63ebd820ce7c29ca8ab7dee",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "2lzydv5qwxy5herz",
+                  "alg": "EdDSA",
+                  "key": "yFOtDwzSthmuqSzuxP1Wok1kmdWEznklfkXP2BObYKc"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEQCIBJ95ewNWXeGIqChV_sWjnqtckPUfFxEmy8le8NB_mTAAiACtAY0bWQNHjj8iKpWeqDYRGWctsC2G2YS2tJxF2P1fA",
+          "proof": "iIVw9y6A6uJ13iyr6hxKYawudsBRk9PbINPRPMS2tZo5sVsvPiOXHFPMC3cnirMUNxiWChC9nqDPTkV_CIXNDg"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 21,
+            "prev": "f07d12a285c576ee63ee2566312fc9a5f89a2e7cf47390f48cf54ec630368650",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "73eowuvbrfjzzwer",
+                  "alg": "EdDSA",
+                  "key": "7jH4PIinEhmm_Pm-4NqbwiYgWI9aFaYUVVNQTflknlw"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEUCIQCYEmSjJOS_nK9M23IQGmjHGlUbem-H84ka8_AjSG3cHAIgRL8VdRlFcGmBvfPNEMwdd27klZFizSf8MXvI0KC5Gvo",
+          "proof": "SDeUHm68KOQlHj3vnff4_np0ptKTta3VeztaNnc_dqMtICOFXltfhdCGIjdWhNWSaqXHAvOR9R_rD1BBG_KnBg"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 22,
+            "prev": "4bb6771397f85585b63139d318e484cdbacfdb65653e1eba05653eda8b91e80c",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "qwp3f6pev5clrrkc",
+                  "alg": "EdDSA",
+                  "key": "R0XRnGbskXn6JQlwVkCe8WlntqGnS_2Pev1Sj1ljBhU"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEUCIH0pCOhXK7TifPVyzZ1fBhGWCkhaXge8xXn_aYyoJ9kjAiEAyQEfGdJxcfsf2uMh9WzRtdMCkkjfTEYfwcPHN1BjBUM",
+          "proof": "psYu6EUwuHZ2h96t2OqzjhzkXhGiX35oZZb1yYWGs5xvheZPGpFenUCiU57B3fOFv0AD0e0hC5RIIaOgQg1KAw"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 23,
+            "prev": "bc24a1c74537d65ddbfd116affd51596abc14a5303fb1f7f54b3e60a8cdf6a57",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "oqoanrr4ozflf35h",
+                  "alg": "EdDSA",
+                  "key": "ukJFjoO6eSa6i48-mrnKrw8cSRjdqMVRCE966xBlt0s"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEQCIGgrHg5_tfz_txNIv47jkCG3gJt7L9lb5lHtRLZ2yVeLAiBQSiuJutxC5ESQDThjfxDPZaM16fJnmy4BzLKCr1UgXQ",
+          "proof": "GQWNXVO-r7KdaYxz1G2FyE51U3p8HEaGZO-UyvGL_kqwoqAKYi1-NX6T1HRofXgbSaxC7WtDq7pVve-8QM_uDw"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 24,
+            "prev": "201ddb6ccf07da3c1cbbd9d982255f5376860089a1fee0e70f358ca28d2a5545",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "6nu7d3radvxrkq6i",
+                  "alg": "EdDSA",
+                  "key": "f3R7Z70_5jwqc2c53-QBVtYiNHNG5w9o9RwXinXOVTc"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEUCIQDuS70C9KKyebTmC8jHi5FQhhFgLnZ4zm3Jk0vVTZLbQAIgUanbFjiFp_20ihUlU5mHFLagpkkEA9D6AEjcsqboKhg",
+          "proof": "gIkBgLAkjNjZ3sSya9iFRg7vUwXKHTMreeSiS9cRTr0O9nx2JklevhXmStNfOI1RjPhw7SFXm1E1ktfTi-CvBA"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 25,
+            "prev": "90d8716d0ea3462e258cb5a3f6078aaf37458911017614166df975ef927fa4f1",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "dpuobj3xt7eqsvuv",
+                  "alg": "EdDSA",
+                  "key": "94sdqbPfs_o6PlTEPnk4nS8E1rzLYphPKL1vkXmKdQ0"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEQCIC5qEwVMrjd0On2ZEXy723HXqBBE9pC8rx-PB91bTKpAAiAFyKJwgUJHz22i9DLNGLPk3nfyVI5_lr7lF34UtB7HFA",
+          "proof": "Nb2bOUr02Lc-mgTaI5DVmzW0zM4fxL9DwaI4Fw6OhxqCaePr0daide0vo2-NWp9_tTcYbuvjZlSeaec80mJPCw"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 26,
+            "prev": "2a01ce92f2acedabab5ca2dbf528582e176f4b96185219ff5292fb248e9cfb60",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "npri3ajqh2qysuij",
+                  "alg": "EdDSA",
+                  "key": "o4bD6cjrPwCsZw1qW75e8NB03MfvDgyOsQKpXc5DvWo"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEUCIAIxI1xjkOxn1Ix6j65yHoikhxk5j60GwmsmW8l351NCAiEA8wYaw8kQxEw76h7ddAvbCPmuzqRuwgTm47ieTfDzZxY",
+          "proof": "ffATdj3_PHzVFXlhXHJe3mqVWvXg5S4jN2owhb-xdbNsNYUk6PGNigwANcyIeaWai36LL7OpnFFRwxbxm8obCQ"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 27,
+            "prev": "08b57b7629cb4f3c3630814a02e0aa86189610d9f730752c1c6a3a5467a613d0",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "whr76jfpzwomxrqg",
+                  "alg": "EdDSA",
+                  "key": "Ub-uf6ksUVUSzTrUQnYOQWEuWd_sORP2cLchwEJVsGg"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEYCIQCzH9YjY8kFpuzIUTGZZF9xm_93bSbJ_I43E5bLlM9uqgIhAJa9FixsTjyCLfYVJZ_ttUmvNwTx5V0NjUbtyE1Jx38V",
+          "proof": "2QDirjbwHcT5AD8obZZ35XgnXYheeWzzKJqCncpDAtcNNPTN-Z9ED5OhcGCrbeB5wOFHLlQVdX5RHOFxS7VDDQ"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 28,
+            "prev": "d4912ba6d0b262c5d8d83c44502d1c10c108eb716456b3083b395267d578b551",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "qbnpy5qndm2qdhnf",
+                  "alg": "EdDSA",
+                  "key": "sqlC_0yYcYvtduJVmH9tWbGnLTss0lEAA-YXCsY6n_s"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEQCIFAWDkuCDdLFJ7pPYlRr2zovNRG34vyUQ1fM8Kd0-B5MAiAiEMFS9TmQ-ZTtmV6fE3OIUtENzKU0Uny5i-1RU8J8Fg",
+          "proof": "_jgViLAZMsz-PaKzlvMhd0pGa5CEJwgTeCorvCPg34KQo7XTr0ZJTtYej2U1qEcfn9aJuuudKV2EtoYUscD4Bg"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 29,
+            "prev": "23cbb51c539313eada5a5e314c3631d1533d8ed240f994d85cb8c6e6cab93f3a",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "qnulsddgp64mvx3o",
+                  "alg": "EdDSA",
+                  "key": "5Wh7bRHM-2Mqu6_oRPjxaT0WCqWCFW7Wbuo4q159HhI"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEUCIQClQ31uxTy-I3TlBgPskIWuv_KTwZV5a5TOB8FDvqkH-wIgHQlpZQUxiCEpb2Je5O6da8-f_MAcF9Xl3EiIJX6DLHs",
+          "proof": "GFohhvexHvNyBxshBAnio8hYtUaf1zzXJSqK1EZReIcgy29ZGpKkf_Cs25ASBz6kETG4KomdrVb9nj8PSLbPCw"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 30,
+            "prev": "8efe2a3923daa3550eafba536a92d603ab127a68f0ae3ce6e3d90abbd2583ebb",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "fljgsswoasw3at34",
+                  "alg": "EdDSA",
+                  "key": "k9ufLuD3456UL7WUQRkL8gucQ8_MigUaFSSZzzkrejc"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEUCIQCyMlvmzAV5A2Dhk-VbS6tOlde1BGcXle2804DAz1RDfgIgYdnBjf9VQSAaLYuFkSir_DptGoaUDMfXdCTp9kwl3_o",
+          "proof": "RdAFt_RqEsgP4BAbMJQPbyDfMy3oR_Lcb_qjgU1dAFqV4TUKVTRrzZ8byCjw959Z9v6aCCqW1uBlHpT5DgNVDA"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 31,
+            "prev": "900cbca31defb4feadcda10d942b3574634d72c7e07cb53b787a99b036281d6e",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "wu3cie3nc6njktpf",
+                  "alg": "EdDSA",
+                  "key": "-gE0epkeBK4PGm2B2yml6k7rWWX1d6ye-0TnsfL7sCg"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEQCIADyen1uoGz5T2iUVX04_fRq8PMNXuJmBQXBsMrylaqoAiBI_jFeK7WJDKUSJWqmzLhQoctJMmOFb2mXxUhZmEiDcQ",
+          "proof": "N9DQorWDuGYyjWR6Ky1bW-BgQS1mYpmfDtao4kREP0zBJBUBOv1o2_29VqzA9AdOeHYJnkqc-0Dk6vX1cyfTDg"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 32,
+            "prev": "3a0b93a2b4d82461ace2cf582f06a24bcba1c089f198f8bd3273c568ca06a188",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "jbcgnay53yt7izpq",
+                  "alg": "EdDSA",
+                  "key": "1238bj1eePRsVOlCHJedzcDZ0DmBthqGWrICsYCNzpA"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEYCIQDoOvPEG_iRDWgNvAdlKdlys_r7uNUP18IG_t8qLQDJKgIhALwxVbFxaispKlKQwl1zsUyTzJ7xf6Yu_kJkAdAlHRrf",
+          "proof": "RAzKYd6lHUZjz3rrN5erKJ5wM5BNEF5-b7g0wVe03wwiw6avQzlrTNOvzARBneq1Pll6QYWHPEAD1QrOT2crCQ"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 33,
+            "prev": "7d1ffbeb4050c959d9d05f5a0da8caa9decc9d8e0ad74599fd92a054d31d8dc3",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "omamblqufhgrkmss",
+                  "alg": "EdDSA",
+                  "key": "IIKL9cW9ystoSGMzbCAvtVmdpIvlWWYVdCFwcFvsqfc"
+                },
+                "kind": "cli",
+                "label": "cli"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "xm7fb7rpx2fy2qab"
+            }
+          },
+          "sig": "MEUCIQCWH9WaV1jYDef_Az4ZL1C2Vm12rx0dWLLJb6CFj6JO0QIgD1TXoshtvh4pEgVpYh11JysvIH3j-_x2zOOkJeu3G2I",
+          "proof": "8hjLlG0CKOdc4fyt5faxkvt0Ub0C9iOb0bGrXlMZqaFH1cG10yZfvrVfbo18VjUU11tDOf2UilIWZ0ff2FONBw"
+        }
+      ],
+      "error": "limit"
+    }
+  ],
+  "pins": [
+    {
+      "name": "rollback",
+      "pin": {
+        "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+        "seq": 2,
+        "hash": "4cda457747a27d8de2cbacb0a0c5cbc05cffdb1f87e83e7faa529109d5dc17c5"
+      },
+      "links": [
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "seq": 1,
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "kxllraftvf4tpo2k",
+                  "alg": "ES256",
+                  "key": "BELdsmlAc7kTH5gnhC59ahGpsW-Ex0vKNCJvp1ipR8BNagrQgcJLlAckfGB9dJXjdCmcyiOszL-bByss34-Jdc4"
+                },
+                "kind": "phone",
+                "label": "Lee’s iPhone"
+              }
+            },
+            "by": {
+              "kind": "admin",
+              "kid": "kxllraftvf4tpo2k",
+              "root_version": 2
+            }
+          },
+          "sig": "MEYCIQDgJQ5QZqNnOs37Q2nUHOOOpW6wAi2yjyBbQXol_bLWRwIhAMR8rHC_3bmeB8w-MNq-BMZTqi5KmYQ22D-ATRDISsQc"
+        }
+      ],
+      "error": "pin"
+    },
+    {
+      "name": "fork",
+      "pin": {
+        "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+        "seq": 2,
+        "hash": "4cda457747a27d8de2cbacb0a0c5cbc05cffdb1f87e83e7faa529109d5dc17c5"
+      },
+      "links": [
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "seq": 1,
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "kxllraftvf4tpo2k",
+                  "alg": "ES256",
+                  "key": "BELdsmlAc7kTH5gnhC59ahGpsW-Ex0vKNCJvp1ipR8BNagrQgcJLlAckfGB9dJXjdCmcyiOszL-bByss34-Jdc4"
+                },
+                "kind": "phone",
+                "label": "Lee’s iPhone"
+              }
+            },
+            "by": {
+              "kind": "admin",
+              "kid": "kxllraftvf4tpo2k",
+              "root_version": 2
+            }
+          },
+          "sig": "MEYCIQDgJQ5QZqNnOs37Q2nUHOOOpW6wAi2yjyBbQXol_bLWRwIhAMR8rHC_3bmeB8w-MNq-BMZTqi5KmYQ22D-ATRDISsQc"
+        },
+        {
+          "link": {
+            "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+            "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+            "owner": {
+              "kind": "person",
+              "id": "p_lee"
+            },
+            "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+            "seq": 2,
+            "prev": "288c1b5457a78fef540e62d37ad3a428620bdfdff639396b2322f5a8df47ac36",
+            "at": 1765000000,
+            "op": {
+              "kind": "add",
+              "device": {
+                "key": {
+                  "kid": "fhp54w45gqtot2vl",
+                  "alg": "ES256",
+                  "key": "BEg3VI5NQMzY-yuL5yW28AkSOvM13clGPvh3gtUXjrE4jjaCNR9A852SowMEornOu4j8f8mzvhSKCWfByVgCAmY"
+                },
+                "kind": "mac",
+                "label": "Mac mini"
+              }
+            },
+            "by": {
+              "kind": "device",
+              "kid": "kxllraftvf4tpo2k"
+            }
+          },
+          "sig": "MEYCIQCcvWbR3q-BL_LFC0J9qOgbCrK_9LHJZzQhF0yM1WJicAIhAOMn8TMOJ71EA3g4WMi-1HZyPjoJNpRZudDmM-ADcQ_9",
+          "proof": "MEYCIQDLsmf8Lo_Epy3ILUHsnFrpKFMzPhWcwRlPmGCeeoNCUgIhAPlH6-GY2HOEcdSSwqqTHS1UyXQNY9xcChbqCXMVGjBH"
+        }
+      ],
+      "error": "pin"
+    }
+  ],
+  "login": {
+    "chain": "fc_535cg6pczt3mfqop63jlqxvovp",
+    "kid": "kxllraftvf4tpo2k",
+    "challenge": "Y2hhbGxlbmdlLWNoYWxsZW5nZS1jaGFsbGVuZ2UtMzI",
+    "label": "Lee’s iPhone",
+    "bytes": "fleetlayer device login v1\nplane 29:fp_abcdefghijklmnopqrstuvwxyz\nroot 29:fr_kxcqjhl3luc6xztrkjyuf2hvuh\nchain 29:fc_535cg6pczt3mfqop63jlqxvovp\nkid 16:kxllraftvf4tpo2k\nchallenge 43:Y2hhbGxlbmdlLWNoYWxsZW5nZS1jaGFsbGVuZ2UtMzI\nlabel 14:Lee’s iPhone\n",
+    "sig": "MEQCIB8P6oyNFTcbN25qmdy6FWWwft4iX3-Orl-N3QRdIwMDAiBOps-Ct8Z2C81BoVoVFtY1U5f4FRI0mjN4_T59OkpR9A"
+  }
+}

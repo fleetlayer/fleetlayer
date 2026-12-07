@@ -126,7 +126,7 @@ pre-push hook runs it on every branch you push (all but the history-wide secret 
   under Unreleased in `docs/changelog.md`).
   **Trivy** scans every image before it's signed (`scripts/scan-image`). Dependabot proposes updates after a 7-day
   cooldown, and a tool in `mise.toml` is bumped by hand only to a release at least 7 days old.
-- Each has a config at the root (`_typos.toml`, `.betterleaksignore`, `deny.toml`, `.hadolint.yaml`, `.oxlintrc.json`,
+- Each has a config at the root (`_typos.toml`, `.betterleaks.toml` and `.betterleaksignore`, `deny.toml`, `.hadolint.yaml`, `.oxlintrc.json`,
   `.trivyignore.yaml`, `.github/zizmor.yml`, `.github/actionlint.yaml`). Fix what a check finds; an exception goes in
   its config with the reason beside it, and a Trivy or cargo-deny exception with a date to look again (cargo-deny
   fails on an exception that no longer matches, Trivy's expire). A new check gates only once it passes on main.

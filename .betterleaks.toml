@@ -1,0 +1,13 @@
+# Betterleaks (https://github.com/betterleaks/betterleaks): its default rules, plus files that are never secrets.
+# Single findings that aren't secrets go in .betterleaksignore instead, by fingerprint, each with what the value is.
+
+[extend]
+useDefault = true
+
+# Shared test vectors the apps check too (crates/*/tests/fixtures/*-vectors.json): public keys and signatures only,
+# written by a test, so every regeneration would otherwise add dozens of fingerprints. Only the rule that fires on
+# base64 keys and signatures is let off: every other rule still scans them, and a secret never belongs in one.
+[[allowlists]]
+description = "Shared test vectors: public keys and signatures only, written by a test"
+targetRules = ["generic-api-key"]
+paths = ['''^crates/[a-z0-9-]+/tests/fixtures/[a-z0-9-]+-vectors\.json$''']
