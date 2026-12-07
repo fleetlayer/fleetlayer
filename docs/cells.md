@@ -247,6 +247,42 @@ Your ingress gives each cell its hostnames and routes them to the cell's `addres
 nothing else of it. The manager assumes no hostname: tell the provisioner your pattern (`public` in its settings) and
 its answer gives each cell's `hooks_url` and `dashboard_url` too, for the account service to show the cell's owner.
 
+### HTTPS in each cell
+
+With `tls:` in the settings, each cell serves HTTPS itself, with a certificate whose key only that cell holds
+([HTTPS from the control plane itself](tls.md)), and your ingress only passes connections through by name, never
+reading them:
+
+```yaml
+tls:
+  zone: cells.example.com          # each cell is <cell>.cells.example.com, its webhooks <cell>.hooks.cells.example.com
+  acme_directory: https://acme-v02.api.letsencrypt.org/directory   # optional (Let's Encrypt)
+  entry_point: websecure           # optional: the Traefik entry point on port 443
+```
+
+- Every cell's control plane gets its own certificate for `<cell>.<zone>` and `<cell>.hooks.<zone>` with the
+  TLS-ALPN-01 check, on ports 7443 and 7444 of its Service, and keeps the key and its ACME account on its own volume
+  (`/data/tls`), never in the replicated database. No cell holds a certificate for any other cell's names: there is no
+  wildcard certificate.
+- `create` adds a Traefik `IngressRouteTCP` named `control` to the cell's namespace, with `tls.passthrough` and one
+  `HostSNI` rule per name. A policy of its own (`fleetlayer-cells-routes`) lets a cell's namespace hold only that route,
+  for its own names, to its own Service: no other name, no regular expression, no middleware, nothing that ends TLS.
+  Outside the cells' namespaces, no route may name the zone. With `tls:`, the ingress namespaces reach only the cells'
+  HTTPS ports, not 7600 and 7601.
+- Whatever can name a host on the HTTPS entry point can get a certificate for it through Traefik's own resolver, so
+  give nobody but the cluster's administrators the right to create any of these (or extend the policy to each one your
+  Traefik reads): Traefik's HTTP `IngressRoute` and `IngressRouteTCP` outside the cells' namespaces, a plain `Ingress`
+  (with Traefik's Kubernetes Ingress provider on), and Gateway API `HTTPRoute`, `TLSRoute` and `TCPRoute` (with its
+  Gateway provider on).
+- DNS is yours: three records that send `*.<zone>`, `*.hooks.<zone>` and `*.dash.<zone>` to your ingress, kept out of
+  any proxy that ends TLS (on Cloudflare, "DNS only"). A CAA record for the zone naming your CA keeps any other from
+  issuing for it.
+- `hooks`, `dash`, names people read as the service itself (`www`, `api`, `admin`, `status`…) and names that could
+  steer the domain's mail (`mta-sts`, `autoconfig`…) can't be cells' names, and no cell's name has two dashes together
+  (no `xn--` lookalikes).
+- The provisioner's answer then gives each cell's `api_url` and `hooks_url` from the zone (leave `public.hooks_url`
+  out). Let's Encrypt's limits on new certificates and accounts are in [the TLS page](tls.md#lets-encrypts-limits).
+
 ### Each cell's storage credentials
 
 Every cell's replica is in the same bucket, under its own prefix (`replica.prefix`, `{cell}/` by default). What keeps
@@ -371,7 +407,7 @@ for trying it out.
 | Request | Answer |
 | --- | --- |
 | `POST /v1/cells` with `{"name", "region", "plane"}` | 202 and the cell's state. No setup code is made yet: ask for one (`setup-code`, below) when the owner is about to set the plane up. Asking again for the same name and plane gives the same answer, and finishes a cell an earlier request started; another plane gives 409, another region 422. |
-| `GET /v1/cells/<name>` | 200 with `name`, `state` (`creating`, `ready`, `suspended`, `failed`, or `purging` once the purger has begun on a deleted cell), `phase`, `message` (the manager's words on what went wrong, or null), `healthy`, `address` (the cell's Service, once ready), `hooks_address` (where the ingress sends the cell's webhooks, once ready), `dashboard_address` (its dashboard, once ready, when its release runs one), `hooks_url` and `dashboard_url` (the public addresses from `public` in the settings, with the same conditions; null when unset), `release`, `updated_at`, `plane_id` (once the owner's app set the plane up), `waiting_for` (`"owner"` while the plane's signer waits for it, else null), `plane_root` (the owner made the root), `suspended_reasons` (every reason it's suspended for; `operator` when the cluster's operator suspended it with `fleetlayer-cells suspend`), `suspended_at` (when the earliest of the account service's suspensions began, or null) and `purge_at` (the earliest a deleted cell is purged, or null), or 404. The plane's fields come from the manager's health checks, so they trail by up to one interval. |
+| `GET /v1/cells/<name>` | 200 with `name`, `state` (`creating`, `ready`, `suspended`, `failed`, or `purging` once the purger has begun on a deleted cell), `phase`, `message` (the manager's words on what went wrong, or null), `healthy`, `address` (the cell's Service, once ready), `hooks_address` (where the ingress sends the cell's webhooks, once ready), `dashboard_address` (its dashboard, once ready, when its release runs one), `api_url` (with `tls`: `https://<cell>.<zone>`, once ready; else null), `hooks_url` and `dashboard_url` (the public addresses from `public` in the settings, or with `tls` the zone's for `hooks_url`, with the same conditions; null when unset), `release`, `updated_at`, `plane_id` (once the owner's app set the plane up), `waiting_for` (`"owner"` while the plane's signer waits for it, else null), `plane_root` (the owner made the root), `suspended_reasons` (every reason it's suspended for; `operator` when the cluster's operator suspended it with `fleetlayer-cells suspend`), `suspended_at` (when the earliest of the account service's suspensions began, or null) and `purge_at` (the earliest a deleted cell is purged, or null), or 404. The plane's fields come from the manager's health checks, so they trail by up to one interval. |
 | `POST /v1/cells/<name>/setup-code` | 200 `{"setup_code", "expires_at"}`: a setup code that works for 15 minutes (`expires_at`, RFC 3339), replacing any before it. The cell's control plane reads it from its mounted Secret, which Kubernetes updates within about a minute: until then the old code still works and the new one doesn't, so the owner has about 14 minutes. 409 once the plane is set up (its keys, or its root): its root takes only the code that made its keys. |
 | `POST /v1/cells/<name>/suspend` with `{"reason"}` | 200 with the cell's state. No pod runs (the control plane, its signer and its dashboard stop), and the volume, the replica and the signer's keys stay. `reason` is `unpaid`, `owner` or `support`: each is a suspension of its own (`deleted` is the delete's, below). `state` turns `suspended` once the manager has acted, within one health interval. Asking again changes nothing and answers the same. Past `max_suspensions_per_hour` (5) in any hour it answers 429, logs the refusal and fails its heartbeat (`heartbeat.provisioner_url`) at once and for the next hour, since a burst means the account service's key is in the wrong hands. |
 | `POST /v1/cells/<name>/resume` with `{"reason"}` | 200 with the cell's state. It lifts that reason's suspension only: the cell starts again, on the same volume and generation, when no reason is left (`ready` once healthy). Lifting a reason the cell doesn't have changes nothing. |

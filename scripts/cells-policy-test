@@ -3,7 +3,7 @@
 # `fleetlayer-cells install` prints, then pods and requests that must be admitted or refused. Proves that a pod a cell
 # template renders is admitted and that every way of changing it (another image, command, mount, secret, host
 # namespace, exec probe) is refused, and that the manager's service account can't act outside cell-* namespaces or
-# touch Secrets.
+# touch Secrets, and that a cell's namespace holds only the passthrough route for its own names (`tls:`).
 #
 #   scripts/cells-policy-test [path/to/fleetlayer-cells]
 #
@@ -54,7 +54,13 @@ releases:
 replica:
   endpoint: https://s3.example
   bucket: "cells-{cell}"
+tls:
+  zone: cells.example.test
 EOF
+# Traefik's TCP route type, from the chart k3s ships (Traefik itself stays off): the routes policy checks it.
+docker exec "$name" sh -c 'tar xzOf /var/lib/rancher/k3s/server/static/charts/traefik-crd-*.tgz \
+  traefik-crd/templates/traefik.io_ingressroutetcps.yaml' | k apply -f - >/dev/null
+k wait --for=condition=Established crd/ingressroutetcps.traefik.io --timeout=60s >/dev/null
 manager_image=registry.example/fleetlayer/cells@sha256:2222222222222222222222222222222222222222222222222222222222222222
 "$bin" install --config "$work/config.yaml" --image "$manager_image" >"$work/install.yaml"
 k apply -f - <"$work/install.yaml" >/dev/null
@@ -523,6 +529,61 @@ try denied "taking off its purging mark" patch cell gonecell --type=merge \
 try allowed "deleting a Cell marked deleted and purging" delete cell gonecell
 try denied "making a Cell" create -f - <"$work/cell.yaml"
 if k "${as[@]}" get secrets -n cell-acme >/dev/null 2>&1; then fail "purger: can read a cell's Secrets"; else pass "purger: can't read a cell's Secrets"; fi
+
+# Routes (`tls:`): a cell's namespace holds only the route `create` makes, for that cell's own names, passed through to
+# its own control; no other namespace may route a name under the zone, by regular expression, or catch every name.
+as=(--as=system:serviceaccount:fleetlayer-cells:provisioner)
+who=provisioner
+"$bin" render-route --config "$work/config.yaml" --cell acme >"$work/route.yaml"
+try allowed "the cell's own passthrough route" create -f - <"$work/route.yaml"
+who=routes
+as=()
+route_variant() { # route_variant <file> <python that edits the dict r>
+  python3 -c 'import sys, yaml; r = yaml.safe_load(open(sys.argv[1])); exec(sys.argv[2]); print(yaml.safe_dump(r))' \
+    "$work/route.yaml" "$2" >"$work/$1"
+}
+route_variant other-name.yaml 'r["spec"]["routes"][0]["match"] = "HostSNI(`other.cells.example.test`)"'
+route_variant two-names.yaml 'r["spec"]["routes"][0]["match"] = "HostSNI(`acme.cells.example.test`, `other.cells.example.test`)"'
+route_variant regexp.yaml 'r["spec"]["routes"][0]["match"] = "HostSNIRegexp(`^.+\\.cells\\.example\\.test$`)"'
+route_variant extra.yaml 'r["spec"]["routes"].append(dict(r["spec"]["routes"][0]))'
+route_variant middleware.yaml 'r["spec"]["routes"][0]["middlewares"] = [{"name": "x"}]'
+route_variant terminate.yaml 'r["spec"]["tls"] = {"passthrough": False}'
+route_variant resolver.yaml 'r["spec"]["tls"]["certResolver"] = "le"'
+route_variant other-ns-svc.yaml 'r["spec"]["routes"][0]["services"][0]["namespace"] = "cell-other"'
+route_variant other-svc.yaml 'r["spec"]["routes"][0]["services"][0]["name"] = "signer"'
+route_variant other-port.yaml 'r["spec"]["routes"][0]["services"][0]["port"] = 7600'
+route_variant other-entry.yaml 'r["spec"]["entryPoints"] = ["web"]'
+route_variant renamed.yaml 'r["metadata"]["name"] = "control2"'
+route_variant elsewhere.yaml 'r["metadata"]["namespace"] = "default"'
+route_variant elsewhere-upper.yaml 'r["metadata"]["namespace"] = "default"; r["spec"]["routes"][0]["match"] = "HostSNI(`ACME.Cells.Example.Test`)"'
+route_variant elsewhere-regexp.yaml 'r["metadata"]["namespace"] = "default"; r["spec"]["routes"] = [{"match": "HostSNIRegexp(`^.+$`)", "services": [{"name": "x", "port": 1}]}]'
+route_variant elsewhere-all.yaml 'r["metadata"]["namespace"] = "default"; r["spec"]["routes"] = [{"match": "HostSNI(`*`)", "services": [{"name": "x", "port": 1}]}]'
+route_variant elsewhere-quoted.yaml 'r["metadata"]["namespace"] = "default"; r["spec"]["routes"] = [{"match": "HostSNI(\"acme.cells.example.test\")", "services": [{"name": "x", "port": 1}]}]'
+route_variant elsewhere-escaped.yaml 'r["metadata"]["namespace"] = "default"; r["spec"]["routes"] = [{"match": "HostSNI(\"acme.cells.example\\x2etest\")", "services": [{"name": "x", "port": 1}]}]'
+route_variant elsewhere-quoted-all.yaml 'r["metadata"]["namespace"] = "default"; r["spec"]["routes"] = [{"match": "HostSNI(\"*\")", "services": [{"name": "x", "port": 1}]}]'
+route_variant elsewhere-tab-all.yaml 'r["metadata"]["namespace"] = "default"; r["spec"]["routes"] = [{"match": "HostSNI(\t`*`)", "services": [{"name": "x", "port": 1}]}]'
+route_variant elsewhere-ok.yaml 'r["metadata"]["namespace"] = "default"; r["spec"]["routes"] = [{"match": "HostSNI(`git.example.test`)", "services": [{"name": "x", "port": 1}]}]'
+try denied "a cell's route for another cell's name" create -f - <"$work/other-name.yaml"
+try denied "a cell's route with a second name" create -f - <"$work/two-names.yaml"
+try denied "a cell's route by regular expression" create -f - <"$work/regexp.yaml"
+try denied "a cell's route with a third rule" create -f - <"$work/extra.yaml"
+try denied "a cell's route through a middleware" create -f - <"$work/middleware.yaml"
+try denied "a cell's route that ends TLS" create -f - <"$work/terminate.yaml"
+try denied "a cell's route with a certificate resolver" create -f - <"$work/resolver.yaml"
+try denied "a cell's route to another namespace's Service" create -f - <"$work/other-ns-svc.yaml"
+try denied "a cell's route to another Service" create -f - <"$work/other-svc.yaml"
+try denied "a cell's route to the plain port" create -f - <"$work/other-port.yaml"
+try denied "a cell's route on another entry point" create -f - <"$work/other-entry.yaml"
+try denied "a second route in a cell's namespace" create -f - <"$work/renamed.yaml"
+try denied "a route elsewhere for a cell's name" create -f - <"$work/elsewhere.yaml"
+try denied "a route elsewhere for a cell's name in capitals" create -f - <"$work/elsewhere-upper.yaml"
+try denied "a route elsewhere by regular expression" create -f - <"$work/elsewhere-regexp.yaml"
+try denied "a route elsewhere that catches every name" create -f - <"$work/elsewhere-all.yaml"
+try denied "a route elsewhere for a cell's name in double quotes" create -f - <"$work/elsewhere-quoted.yaml"
+try denied "a route elsewhere for a cell's name spelled with an escape" create -f - <"$work/elsewhere-escaped.yaml"
+try denied "a route elsewhere that catches every name in double quotes" create -f - <"$work/elsewhere-quoted-all.yaml"
+try denied "a route elsewhere that catches every name after a tab" create -f - <"$work/elsewhere-tab-all.yaml"
+try allowed "a route elsewhere for a name outside the zone" create -f - <"$work/elsewhere-ok.yaml"
 
 if [ "$fails" -gt 0 ]; then
   echo "$fails check(s) failed"

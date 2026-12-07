@@ -33,7 +33,7 @@ ed25519-dalek = "3.0.0"
 hmac = "0.13"
 sha2 = "0.11"
 hex = "0.4"
-age = { version = "=0.13.0", default-features = false, features = ["armor"] }
+age = { version = "=0.13.0", default-features = false, features = ["armor", "legacy"] } # x25519 recipients (escrow)
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std"] }
 # The purger's S3 requests (list and delete under a cell's prefix), signed as the sync server's are.
 aws-credential-types = "1.3"
