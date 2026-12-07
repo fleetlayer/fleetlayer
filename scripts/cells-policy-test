@@ -328,6 +328,9 @@ sed 's|  release: "1.0.0"|  release: "1.0.0"\n  suspensions: {unpaid: now}|; s|n
 try denied "a Cell made suspended" create -f - <"$work/cell-suspended.yaml"
 sed 's|name: newcell|name: newcell3\n  ownerReferences: [{apiVersion: v1, kind: Namespace, name: default, uid: 00000000-0000-0000-0000-000000000000}]|' "$work/cell.yaml" >"$work/cell-owned.yaml"
 try denied "a Cell made with an owner reference" create -f - <"$work/cell-owned.yaml"
+# The patches below need a Cell to patch (try's --dry-run makes nothing): made as the administrator, so every denied
+# case is the policy's answer, not "not found".
+k create -f - <"$work/cell.yaml" >/dev/null
 try allowed "suspending a Cell for a reason" patch cell newcell --type=merge -p '{"spec":{"suspensions":{"unpaid":"2026-12-07T10:00:00Z"}}}'
 try allowed "lifting that reason" patch cell newcell --type=merge -p '{"spec":{"suspensions":{"unpaid":null}}}'
 try denied "the operator's own suspend switch" patch cell newcell --type=merge -p '{"spec":{"suspended":true}}'

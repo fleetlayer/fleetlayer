@@ -19,7 +19,7 @@
     "name": "acme",
     "release": "0.5.0",
     "updated_at": "2026-12-08T09:00:00Z",
-    "plane_id": "plane-7f3a",
+    "plane_id": "fp_abcdefghijklmnopqrstuvwxyz",
     "waiting_for": null,
     "plane_root": true,
     "suspended_reasons": [],

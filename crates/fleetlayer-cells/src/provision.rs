@@ -1179,7 +1179,7 @@ mod tests {
                 last_good: 1,
                 release: "0.5.0".into(),
                 last_check: Some(at.into()),
-                plane_id: plane.then(|| "plane-7f3a".into()),
+                plane_id: plane.then(|| "fp_abcdefghijklmnopqrstuvwxyz".into()),
                 plane_root: plane,
                 plane_waiting: !plane,
                 ..Default::default()
@@ -1262,6 +1262,11 @@ mod tests {
                 other => panic!("contract/provisioner/{other}.json has no test: add it here"),
             };
             assert_eq!(body, &expected, "contract/provisioner/{name}.json");
+            // Only an ID the manager would keep from a health check (fp_ and 26 letters).
+            if let Some(id) = body["plane_id"].as_str() {
+                let kept = crate::plan::PlaneSeen::from_health(&json!({ "plane": id })).id;
+                assert_eq!(kept.as_deref(), Some(id), "contract/provisioner/{name}.json: {id} isn't shaped like a plane ID");
+            }
             assert!(example["status"].is_u64() && example["request"]["path"].is_string(), "{name}");
             seen += 1;
         }
