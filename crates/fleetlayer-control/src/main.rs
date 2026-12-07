@@ -86,6 +86,7 @@ mod stepup;
 mod streams;
 mod summaries;
 mod tlog;
+mod tls;
 mod unheard;
 mod usage;
 mod watches;
@@ -1215,7 +1216,8 @@ async fn main() -> anyhow::Result<()> {
                     readings::warn_anchoring_gaps(&app.db, &t.id).await?;
                 }
             }
-            serve(app, listen, hooks_listen, moved_to).await
+            let tls = tls::start(settings.tls.as_ref(), &app.db, db_path.as_deref()).await?;
+            serve(app, listen, hooks_listen, moved_to, tls).await
         }
         Command::Node { command: NodeCommand::Add { name, owner, no_owner, no_admit, join_token, for_ } } => {
             let tenant = people::tenant_or_first(&db, cli.tenant.as_deref()).await?;
@@ -2808,6 +2810,7 @@ async fn serve(
     listen: SocketAddr,
     hooks_listen: SocketAddr,
     moved_to: Option<PathBuf>,
+    tls: Option<tls::Started>,
 ) -> anyhow::Result<()> {
     let api = Router::new()
         .route("/healthz", get(api::healthz))
@@ -2946,6 +2949,7 @@ async fn serve(
         .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
         .with_state(app.clone());
     let hooks = hooks::router(app.clone());
+    tls::spawn(tls, api.clone(), hooks.clone(), app.clone())?;
     let api_listener = tokio::net::TcpListener::bind(listen).await?;
     let hooks_listener = tokio::net::TcpListener::bind(hooks_listen).await?;
     // The addresses bound, so port 0 (any free port) says which one it got.
