@@ -476,9 +476,11 @@ pub async fn watch_nodes(ctx: Arc<Ctx>, health: Arc<Mutex<ManagerHealth>>) {
                 .items
                 .iter()
                 .map(|n| {
-                    let ready = n.status.as_ref().and_then(|s| s.conditions.as_ref()).and_then(|cs| {
-                        cs.iter().find(|c| c.type_ == "Ready")
-                    });
+                    let ready = n
+                        .status
+                        .as_ref()
+                        .and_then(|s| s.conditions.as_ref())
+                        .and_then(|cs| cs.iter().find(|c| c.type_ == "Ready"));
                     let is_ready = ready.is_some_and(|c| c.status == "True");
                     let down_for = match ready.and_then(|c| c.last_transition_time.as_ref()) {
                         _ if is_ready => Duration::ZERO,

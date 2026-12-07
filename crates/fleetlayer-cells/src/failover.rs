@@ -309,7 +309,11 @@ mod tests {
         let cells = [cell("a", "gone"), cell("b", "n2"), stopped];
         let listed = [node("n2", 0)];
         let missing = m.missing_nodes(&listed, &cells, now);
-        assert_eq!(missing, [NodeSeen { name: "gone".into(), ready: false, down_for: Duration::ZERO }], "not elsewhere");
+        assert_eq!(
+            missing,
+            [NodeSeen { name: "gone".into(), ready: false, down_for: Duration::ZERO }],
+            "not elsewhere"
+        );
         let missing = m.missing_nodes(&listed, &cells, now + Duration::from_secs(125));
         assert_eq!(missing[0].down_for, Duration::from_secs(125));
         assert!(m.missing_nodes(&[node("n2", 0), node("gone", 0)], &cells, now + Duration::from_secs(130)).is_empty());
