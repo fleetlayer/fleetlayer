@@ -522,4 +522,32 @@ final class ChatTests: XCTestCase {
         shot("20-refused")
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Send'")).firstMatch.isEnabled, "the form, to try again")
     }
+    /// 21. The session's menu moves it to another model (sc-10673): the model it's on, the ones on offer with the
+    /// current one ticked, the change, and a refusal in the fleet's words. The made-up fleet refuses Haiku.
+    func test21MovesTheSessionToAnotherModel() {
+        let app = launch()
+        let more = app.descendants(matching: .any)["More"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5), "the session's menu")
+        more.tap()
+        let item = element(app, containing: "Model: Opus 5.5")
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "the menu says the model it's on")
+        shot("21-menu")
+        item.tap()
+        let fable = element(app, containing: "Fable 5.2")
+        XCTAssertTrue(fable.waitForExistence(timeout: 5), "the models on offer")
+        shot("21-models")
+        fable.tap()
+        XCTAssertTrue(element(app, containing: "Now on Fable 5.2").waitForExistence(timeout: 10), "it says the model it's on now")
+        shot("21-changed")
+        more.tap()
+        let now = element(app, containing: "Model: Fable 5.2")
+        XCTAssertTrue(now.waitForExistence(timeout: 5), "the menu follows the change")
+        now.tap()
+        let haiku = element(app, containing: "Haiku 5.5")
+        XCTAssertTrue(haiku.waitForExistence(timeout: 5))
+        haiku.tap()
+        XCTAssertTrue(element(app, containing: "waiting on a prompt").waitForExistence(timeout: 10), "a refusal says why")
+        shot("21-refused")
+    }
+
 }

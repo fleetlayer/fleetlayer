@@ -161,6 +161,8 @@ data class Session(
     val restartNeeded: List<String> = emptyList(),
     /** What its node would carry out for it; null from a node that doesn't say yet (before 0.4.22). */
     val capabilities: Capabilities? = null,
+    /** The model it's on, as its node reports it (sc-10673); null while the node doesn't know. Never guessed. */
+    val model: SessionModel? = null,
     /** Its usage tier (1 pauses first), when the person gave it one. */
     val usageTier: Int? = null,
     /** Set while it's paused because usage ran low. */
@@ -332,6 +334,7 @@ data class Session(
                 queued = lenient { m.optional("queued") { q -> q.asList { QueuedMessage.fromJson(it) } } },
                 restartNeeded = lenient { m.optional("restartNeeded") { l -> l.asList { it.asString() } } }.orEmpty(),
                 capabilities = lenient { m.optional("capabilities") { Capabilities.fromJson(it) } },
+                model = lenient { m.optional("model") { SessionModel.fromJson(it) } },
                 usageTier = usageTier,
                 pausedForUsage = pausedForUsage,
                 sharedBy = sharedBy,
@@ -350,6 +353,23 @@ data class Session(
 }
 
 /**
+ * The model a session is on (sc-10673): `name` to show, `id` the harness's own ID when known, `value` the entry of
+ * [Capabilities.Models] it is, when it's one of those on offer.
+ */
+data class SessionModel(val name: String, val id: String? = null, val value: String? = null) {
+    companion object {
+        fun fromJson(json: JsonElement): SessionModel {
+            val o = json.asObject()
+            return SessionModel(
+                name = o.required("name") { it.asString() },
+                id = o.optional("id") { it.asString() },
+                value = o.optional("value") { it.asString() },
+            )
+        }
+    }
+}
+
+/**
  * What a session's node would carry out for it, by its harness, its session manager and the node's settings. A member
  * that's missing, or false, isn't supported.
  */
@@ -361,7 +381,22 @@ data class Capabilities(
     val commands: Boolean? = null,
     val subagents: Boolean? = null,
     val transcript: Boolean? = null,
+    /** The models its person can move it to from outside (sc-10673); null when its model can't be changed that way. */
+    val model: Models? = null,
 ) {
+    data class Models(val models: List<Choice>) {
+        /** One model on offer: `value` is what's sent to choose it, `name` what's shown. */
+        data class Choice(val value: String, val name: String)
+
+        companion object {
+            fun fromJson(json: JsonElement): Models = Models(
+                json.asObject().required("models") { list ->
+                    list.asList { c -> c.asObject().let { o -> Choice(o.required("value") { it.asString() }, o.required("name") { it.asString() }) } }
+                },
+            )
+        }
+    }
+
     data class Say(
         val whileWorking: WhileWorking? = null,
         val multiline: Boolean? = null,
@@ -475,6 +510,7 @@ data class Capabilities(
                 commands = o.optional("commands") { it.asBoolean() },
                 subagents = o.optional("subagents") { it.asBoolean() },
                 transcript = o.optional("transcript") { it.asBoolean() },
+                model = lenient { o.optional("model") { Models.fromJson(it) } }?.takeIf { it.models.isNotEmpty() },
             )
         }
     }

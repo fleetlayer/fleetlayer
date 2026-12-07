@@ -157,6 +157,10 @@ class APIRequest(
             body = requestBody(jsonObjectOf("to" to to.json, "messageId" to messageId.json)),
         )
 
+        /** Moves a session to another model, as its person (sc-10673): `model` is a choice's value. */
+        fun setModel(to: String, model: String): APIRequest =
+            APIRequest(method = "POST", path = "v1/sessions/model", body = requestBody(jsonObjectOf("to" to to.json, "model" to model.json)))
+
         /** Empties a session's input line of text Fleetlayer didn't type there, which holds every message up. */
         fun clearInput(to: String): APIRequest =
             APIRequest(method = "POST", path = "v1/sessions/clear-input", body = requestBody(jsonObjectOf("to" to to.json)))
@@ -598,6 +602,15 @@ class Client<T : Transport>(val transport: T) {
             404 -> SentAnyway.NotYet("Your fleet can't do this yet. Retry, or delete it.")
             else -> throw APIError.from(answer.status, answer.body) ?: APIError.Unreadable
         }
+    }
+
+    /**
+     * Moves a session to another model: the model it's on now, when the answer says. `Conflict` while it waits on a
+     * prompt or holds unsent text; `Refused` for a model its harness doesn't offer; `NotFound` from a control plane
+     * that can't do this yet.
+     */
+    suspend fun setModel(to: String, model: String): SessionModel? = get(APIRequest.setModel(to, model)) { json ->
+        lenient { json.asObject().optional("model") { SessionModel.fromJson(it) } }
     }
 
     /** Empties a session's input line. `Conflict` while a prompt or menu shows, or the line didn't read empty after. */

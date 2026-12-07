@@ -108,6 +108,9 @@ Most releases need only the installer or a node's own update. These need more, o
   the answer against the session anyway. The dashboard, the control plane, the node and the questions plugin log how
   long their part of an answer took (`check_ms`, `plane_ms`, `total_ms`, `plugin_ms`, `ms`).
 - **The AI auth hub's sign-in step has a copy button for the account's address** (Nathan, 7 Dec), for pasting into Claude's sign-in page, and no full stop after it.
+- **The phone changes a session's model** (sc-10673). A session's menu names the model it's on and lists the ones
+  its machine offers; choosing one moves that session to it, as you, in a few seconds, also while it's working. A
+  refusal says why (it's waiting on a prompt, unsent text in its input box). Shown for sessions whose node offers it.
 - **The phone finds out whether a message went** (sc-10645). A message whose link dropped mid-say no longer stops at
   "it may or may not have been sent": the phone tries the same ID again, and the control plane asks its machine how
   the first try ended, so it's shown as sent or typed now, once. While the machine is offline it says "Checking

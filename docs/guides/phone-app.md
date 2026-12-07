@@ -209,6 +209,18 @@ to a different question, and a second answer is told who answered first and from
 one person (`to`) is shown only to them. `shared/.../core/Forms.kt`, `app/Chats.kt` (`forms`, `answerForm`),
 `ui/ChatList.kt` (`FormView`).
 
+## Changing a session's model
+
+A session's menu has **Model** (sc-10673) when its node says its model can be changed from outside
+(`meta.capabilities.model`, the models on offer): the item names the model it's on (`meta.model`, never guessed: just
+"Model" while the node doesn't know), and the list ticks it. Choosing another sends `POST /v1/sessions/model`
+(`{to, model}`) as the person, which takes a few seconds while the node changes it in the session: a badge says
+"Switching to …", then "Now on …" with the model the answer names. It changes that session only, and works while
+the session is working. A refusal is an error notice in the fleet's own words (it's waiting on a prompt, there's
+unsent text in its input box, its harness doesn't offer that model); a control plane without the route says the fleet
+can't change models yet. `core/Models.kt` (`SessionModel`, `Capabilities.Models`), `Chats.setModel`,
+`ui/SessionScreen.kt`. The made-up fleet's onboarding session offers four models and refuses one.
+
 ## Sending a secret to a machine
 
 A session's menu has **Send a secret** (sc-10401) on the person's own machines, once the phone's approver key counts:

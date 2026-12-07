@@ -290,6 +290,9 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
 
     /** With `-demoExtras`: whether `onboarding` still asks its question, and the two conversations it adds. */
     private var questioning = options.extras
+
+    /** The model the onboarding session is on (sc-10673): changed from its menu. A choice of "haiku" is refused. */
+    private var onboardingModel = "opus"
     private var onboarding = if (options.extras) onboardingHistory() else mutableListOf()
     private val release = if (options.extras) releaseHistory() else emptyList()
 
@@ -467,6 +470,21 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                 200 to JsonObject(acted + mapOf("done" to JsonPrimitive("taken"), "form" to obj("taken" to true)))
             }
             "POST" to "/v1/sessions/clear-input" -> 200 to obj("done" to "nothing")
+            "POST" to "/v1/sessions/model" -> lock.withLock {
+                val asked = body.str("model") ?: ""
+                val to = DEMO_MODELS[asked] ?: return@withLock 403 to obj("code" to -32010, "message" to "Claude Code doesn't offer $asked here.")
+                // One the session can't take while it waits on its prompt, as a real node refuses it.
+                if (asked == "haiku") {
+                    return@withLock 409 to obj(
+                        "code" to -32012, "message" to "onboarding is waiting on a prompt: answer it first, so its model wasn't changed",
+                        "data" to obj("reason" to "prompt"),
+                    )
+                }
+                val done = if (asked == onboardingModel) "unchanged" else "model_set"
+                onboardingModel = asked
+                rev += 1
+                200 to obj("done" to done, "model" to obj("name" to to.first, "id" to to.second, "value" to asked))
+            }
             "POST" to "/v1/sessions/send-now" -> lock.withLock {
                 if (docsQueue.isEmpty()) return@withLock 409 to obj("error" to "conflict", "message" to "Nothing is queued.")
                 for (line in docsQueue) {
@@ -845,6 +863,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                     it.getValue("meta").jsonObject + mapOf(
                         "status" to JsonPrimitive("blocked"),
                         "prompt" to onboardingPrompt(),
+                        "model" to DEMO_MODELS.getValue(onboardingModel).let { (name, id) -> obj("name" to name, "id" to id, "value" to onboardingModel) },
                         // Claude Code's node: every form answered from the app, words on a multiple choice included.
                         "capabilities" to obj(
                             "say" to obj(
@@ -855,6 +874,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                             "interrupt" to true,
                             "subagents" to true,
                             "transcript" to true,
+                            "model" to obj("models" to JsonArray(DEMO_MODELS.map { (value, m) -> obj("value" to value, "name" to m.first) })),
                             "prompts" to obj(
                                 "kinds" to JsonArray(listOf("question", "permission", "plan").map(::JsonPrimitive)),
                                 "answer" to obj(
@@ -1053,6 +1073,14 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
 }
 
 /** An object from pairs, in order; a null value leaves its key out. */
+/** The models the made-up fleet's Claude Code offers: value to name and ID. */
+private val DEMO_MODELS = linkedMapOf(
+    "opus" to ("Opus 5.5" to "claude-opus-5-5"),
+    "fable" to ("Fable 5.2" to "claude-fable-5-2"),
+    "sonnet" to ("Sonnet 5.5" to "claude-sonnet-5-5"),
+    "haiku" to ("Haiku 5.5" to "claude-haiku-5-5"),
+)
+
 internal fun obj(vararg pairs: Pair<String, Any?>): JsonObject = JsonObject(
     buildMap { for ((key, value) in pairs) if (value != null) put(key, element(value)) },
 )

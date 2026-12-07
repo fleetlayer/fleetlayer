@@ -3,6 +3,7 @@ package ai.fleetlayer.mobile.ui
 import ai.fleetlayer.mobile.app.ChatEntry
 import ai.fleetlayer.mobile.app.Chats
 import ai.fleetlayer.mobile.app.Link
+import ai.fleetlayer.mobile.app.ModelSet
 import ai.fleetlayer.mobile.core.APIError
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.SessionWatch
@@ -149,6 +150,10 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
     var secretShown by remember { mutableStateOf(false) }
     // What a Restart from the menu did, shown for a few seconds (sc-10353).
     var restartSaid by remember(session.id) { mutableStateOf<String?>(null) }
+    // The models on offer, open from the menu; and how a change went: on its way, done, or why not (sc-10673).
+    var choosingModel by remember { mutableStateOf(false) }
+    var modelChanging by remember(session.id) { mutableStateOf<String?>(null) }
+    var modelSaid by remember(session.id) { mutableStateOf<ModelSet?>(null) }
     val scope = rememberCoroutineScope()
     val startPage = LocalStartPage.current
     LaunchedEffect(sharing) {
@@ -221,6 +226,14 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
                 )
             }
             restartSaid?.let { ReconnectingBadge(it, Modifier.align(Alignment.TopEnd).padding(top = top - 2.dp, end = 16.dp), spinning = false) }
+            modelChanging?.let { ReconnectingBadge("Switching to $it…", Modifier.align(Alignment.TopEnd).padding(top = top - 2.dp, end = 16.dp)) }
+            modelSaid?.let { said ->
+                if (said.changed) {
+                    ReconnectingBadge(said.said, Modifier.align(Alignment.TopEnd).padding(top = top - 2.dp, end = 16.dp), spinning = false)
+                } else {
+                    Notice(NoticeKind.ERROR, said.said, Modifier.align(Alignment.TopCenter).padding(top = top + 4.dp).padding(horizontal = Measure.cardSide))
+                }
+            }
             if (menu) {
                 Box(Modifier.align(Alignment.TopEnd).padding(top = top - 6.dp, end = 16.dp)) {
                     Menu(
@@ -231,6 +244,9 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
                             if (agents.isNotEmpty()) add(MenuItem("Subagents (${agents.size})", Symbols.branch) { choosingAgent = true })
                             if (sharing?.mayShare == true) add(MenuItem("Share", Symbols.share) { sharingShown = true })
                             if (secrets != null) add(MenuItem("Send a secret", Symbols.lockFill) { secretShown = true })
+                            if (standing !is Standing.Ended && session.running && session.capabilities?.model != null) {
+                                add(MenuItem(session.model?.let { "Model: ${it.name}" } ?: "Model") { choosingModel = true })
+                            }
                             if (standing !is Standing.Ended && session.running && session.harness in setOf("claude", "codex")) {
                                 add(MenuItem(if (session.restartNeeded.isEmpty()) "Restart" else "Restart (update waiting)", Symbols.arrowClockwise) {
                                     scope.launch {
@@ -248,6 +264,33 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
                             }
                         },
                         dismiss = { menu = false },
+                        place = MenuPlace.BELOW_END,
+                    )
+                }
+            }
+            val offered = session.capabilities?.model?.models
+            if (choosingModel && offered != null) {
+                Box(Modifier.align(Alignment.TopEnd).padding(top = top - 6.dp, end = 16.dp)) {
+                    Menu(
+                        offered.map { choice ->
+                            MenuItem(choice.name, chosen = choice.value == session.model?.value) {
+                                if (choice.value == session.model?.value || modelChanging != null) return@MenuItem
+                                scope.launch {
+                                    modelSaid = null
+                                    modelChanging = choice.name
+                                    val said = try {
+                                        chats.setModel(session, choice)
+                                    } finally {
+                                        modelChanging = null
+                                    }
+                                    modelSaid = said
+                                    // A refusal says what to do first, so it stays long enough to read.
+                                    delay(if (said.changed) 4.seconds else 8.seconds)
+                                    if (modelSaid == said) modelSaid = null
+                                }
+                            }
+                        },
+                        dismiss = { choosingModel = false },
                         place = MenuPlace.BELOW_END,
                     )
                 }

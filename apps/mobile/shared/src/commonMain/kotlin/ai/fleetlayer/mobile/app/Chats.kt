@@ -1,6 +1,7 @@
 package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.APIError
+import ai.fleetlayer.mobile.core.Capabilities
 import ai.fleetlayer.mobile.core.Backoff
 import ai.fleetlayer.mobile.core.BlockedPrompt
 import ai.fleetlayer.mobile.core.Client
@@ -639,6 +640,18 @@ class Chats(
     }
 
     /**
+     * Moves the session to another model for the person (sc-10673), which takes a few seconds: what to say after, the
+     * model it's on now or why it stayed where it was.
+     */
+    suspend fun setModel(session: Session, choice: Capabilities.Models.Choice): ModelSet = try {
+        ModelSet("Now on ${client.setModel(session.address, choice.value)?.name ?: choice.name}", changed = true)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: APIError) {
+        ModelSet(modelRefusal(e), changed = false)
+    }
+
+    /**
      * What a refused Stop or Clear says: the node's own why when it gave one (sc-10409: "… is waiting on a prompt:
      * answer it first, so nothing was cleared"), else `otherwise`.
      */
@@ -1077,4 +1090,27 @@ internal fun formRefusal(reason: String?): String = when {
     reason.contains("withdrawn", ignoreCase = true) -> "The agent took that question back."
     reason.contains("gone", ignoreCase = true) || reason.contains("expired", ignoreCase = true) -> "That question is gone."
     else -> reason
+}
+
+/** What came of moving a session to another model: the words to show, and whether it's on the one asked for. */
+data class ModelSet(val said: String, val changed: Boolean)
+
+/**
+ * Why a session's model stayed as it was (sc-10673): the fleet's own words when it gave a short line (it's waiting on
+ * a prompt, there's unsent text in its input box, its harness doesn't offer that model), else what went wrong.
+ */
+internal fun modelRefusal(e: APIError): String {
+    val why = when (e) {
+        is APIError.Conflict -> e.reason
+        is APIError.Refused -> e.reason
+        else -> null
+    }?.trim()?.takeIf { it.isNotEmpty() && it.length <= 200 && '\n' !in it && '<' !in it }
+    return when {
+        // As the fleet wrote it: it starts with the session's own name, which keeps its case.
+        why != null -> if (why.endsWith('.')) why else "$why."
+        e is APIError.NotFound -> "Your fleet can't change models yet."
+        e is APIError.NodeOffline -> "Its machine is offline: the model wasn't changed."
+        e.isTemporary -> "Couldn't reach the session. Try again."
+        else -> "The model wasn't changed."
+    }
 }
