@@ -1,7 +1,7 @@
 name: Lint
 
 # scripts/lint on every push and pull request, docs included: workflow lint and security (actionlint, zizmor),
-# spelling (typos), secrets in the whole history (Betterleaks), shell scripts (ShellCheck), Dockerfiles (hadolint),
+# spelling (typos), secrets (Betterleaks: a pull request's or merge group's commits, main's whole history), shell scripts (ShellCheck), Dockerfiles (hadolint),
 # JavaScript and TypeScript (oxlint), dependencies' vulnerabilities, licences and sources (cargo-deny, both
 # workspaces), dependencies no code uses (cargo-shear), files that grow past their length cap
 # (scripts/check-file-length), and newly copied code (jscpd). Tools at mise.toml's versions.
@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0   # Betterleaks scans every commit
+          fetch-depth: 0   # Betterleaks scans main's whole history, and a pull request's base..head
           persist-credentials: false
       # cargo-deny and cargo-shear read the dependency graph with `cargo metadata`.
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -43,6 +43,14 @@ jobs:
         env:
           # zizmor's online audits (known-vulnerable actions, impostor commits) read GitHub's API.
           GH_TOKEN: ${{ github.token }}
+          # Betterleaks scans a pull request's own commits, and a merge group's; main, the daily run and a dispatch
+          # scan main's whole history (empty here). Never every branch the checkout fetched.
+          LINT_SECRETS_RANGE: >-
+            ${{ github.event_name == 'pull_request'
+                && format('{0}..{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha)
+                || github.event_name == 'merge_group'
+                && format('{0}..{1}', github.event.merge_group.base_sha, github.event.merge_group.head_sha)
+                || '' }}
 
   # RustSec advisories, in a job main's merge queue doesn't require: a new advisory fails every branch at once,
   # whatever its change, and as part of `lint` it would stop every merge until the fix landed. It still fails this
