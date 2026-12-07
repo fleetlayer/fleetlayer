@@ -1124,7 +1124,8 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Your passkeys, redesigned.** `/account/passkeys` lists each passkey as a row: its name (a new one is named after
   its device, never a date), a "This device" badge, one line of when it was added and last used, and Rename and Remove.
   Renaming is a field in the row and removing asks in the row: the sign-in pages use no browser pop-ups. The last
-  passkey's Remove is off, saying why, and Sign out everywhere sits apart below.
+  passkey's Remove is off, saying why, Sign out everywhere sits apart below, and Back to your account returns to
+  the account page.
 
 ## v0.4.29 (6 December 2026)
 

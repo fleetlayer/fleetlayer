@@ -144,3 +144,5 @@ details > .section + .section { margin-top: var(--space-lg); }
 /* Signing out everywhere: set apart, below the list. */
 .pk-everywhere { display: grid; gap: var(--space-xs); margin-top: var(--space-xs); padding-top: var(--space-md); border-top: 1px solid var(--color-rule); }
 .pk-everywhere form { margin: 0; }
+/* The way back to the account page, last on the page. */
+.login-card .pk-back { margin-top: var(--space-sm); }

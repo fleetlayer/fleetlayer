@@ -208,6 +208,7 @@ pub(crate) fn body(keys: &[Shown], this: Option<&str>, may_change: bool, untold:
          <button class=\"btn btn-block btn-quiet-danger\">Sign out everywhere</button></form>\
          <p class=\"hint\">Ends every browser's session, this one too. Removing a passkey signs out only the browsers it \
          last signed in.</p>{untold}</div>\
+         <a class=\"btn btn-block btn-ghost pk-back\" href=\"/\">Back to your account</a>\
          <script>{PASSKEY_JS}\n{ASSERT_JS}\n{MANAGE_JS}</script>",
         rows(keys, this, may_change, now)
     )
@@ -656,7 +657,8 @@ mod page_tests {
     }
 
     /// The list: the name as the title (never the date), the badge on this browser's passkey, one line of when, and
-    /// the last passkey's Remove switched off with the reason. No browser dialogs anywhere on the page.
+    /// the last passkey's Remove switched off with the reason, and a way back to the account page. No browser dialogs
+    /// anywhere on the page.
     #[test]
     fn the_list_shows_names_a_badge_and_one_line_of_when() {
         let one = [shown("a1", "Chrome on Mac", 5, Some(0))];
@@ -669,6 +671,7 @@ mod page_tests {
         assert!(html.contains("Added 28 Nov · Last used today"), "{html}");
         assert!(html.contains("disabled aria-describedby=\"only-a1\">Remove</button>"));
         assert!(html.contains("You need at least one passkey."));
+        assert!(html.contains("href=\"/\">Back to your account</a>"), "a way back to the account page");
         for dialog in ["prompt(", "confirm(", "alert("] {
             assert!(!html.contains(dialog), "{dialog} on the page");
         }
