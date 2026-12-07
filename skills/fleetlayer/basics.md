@@ -14,7 +14,8 @@ below have the details. Your person's own instructions come first wherever they 
   recovered, privacy grants, a product call with no clear answer), unless their instructions draw the line elsewhere.
   You do the steps; they approve. Only what needs their hands goes to them, all in one list.
 - **Secrets never pass through chat, commits or pages.** When they must paste one, create the empty item in their
-  secrets manager first and tell them its name. Never read a token's value off a page.
+  secrets manager first and give its vault, item, field and a link that opens it (`fleetlayer secrets link
+  op://…` for 1Password). Never read a token's value off a page.
 - **Show, don't paste:** a report, screenshots or a mock-up go on a page (the `pages` skill), a link in chat.
 
 ## Working with other sessions

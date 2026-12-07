@@ -4,6 +4,8 @@
 //!   replaced by the values, its output scrubbed. The replacement for `op run`, from what the role was granted.
 //! - `scrub <path>…`: redact delivered secrets (and, with `--gitleaks`, whatever gitleaks finds) from files: the copy
 //!   of a transcript before it's synced or backed up, never a live one.
+//! - `link op://…`: the link that opens a 1Password item in the person's app, made first if it's missing, for asking
+//!   them to paste a secret into it (`op_link`).
 //! - `list`: what's delivered to this node, by reference. `grants`: who may read what, fleet-wide.
 //! - `forget`: remove everything delivered to this node.
 //! - `put <name> --node <node>`: hand a secret to another node's role without it entering any chat: sealed here, to
@@ -58,6 +60,23 @@ pub enum SecretsCommand {
     },
     /// What's delivered to this node, by reference (never values), and which source brought it.
     List,
+    /// Print the link that opens a 1Password item in the person's 1Password app (Mac, iPhone, or 1Password.com), for
+    /// asking them to paste a secret into it. Makes the item first when it isn't there (a Secure Note, the field
+    /// holding a placeholder they replace), or adds the field to an item that lacks it. Runs this machine's `op`,
+    /// signed in as a service account (OP_SERVICE_ACCOUNT_TOKEN) or as the person; prints no value.
+    Link {
+        /// The field to paste into: `op://<vault>/<item>/[<section>/]<field>`.
+        reference: String,
+        /// The 1Password account, when `op` is signed in to more than one (its shorthand, sign-in address or ID).
+        #[arg(long)]
+        account: Option<String>,
+        /// Make nothing: fail when the item or its field isn't there.
+        #[arg(long)]
+        no_create: bool,
+        /// The `op` to run.
+        #[arg(long, default_value = "op", hide = true)]
+        op: String,
+    },
     /// Put a secret on a node for its role, without it entering any chat: the value is read from the terminal (hidden)
     /// or from stdin, sealed on this machine to that node's keys, and relayed by the control plane, which can't read it
     /// and keeps nothing. On the node it's `secret://<name>` for `fleetlayer secrets run`, redacted like any delivered
@@ -369,6 +388,7 @@ pub async fn run(cmd: SecretsCommand, socket: &Path) -> anyhow::Result<i32> {
             }
             Ok(0)
         }
+        SecretsCommand::Link { .. } => unreachable!("main runs it, with --json"),
         SecretsCommand::Unpin { bundle } => unpin(&home(), bundle.as_deref()),
         SecretsCommand::Keys { path, rotate, revoke } => {
             use fleetlayer_secrets::sign;

@@ -21,6 +21,27 @@ Where a script ran `op run -- <cmd>`, run `fleetlayer secrets run -- <cmd>` inst
 Output comes back with secrets replaced by `[REDACTED <reference>]`. Never print, echo, write down or send a value,
 and never ask the person to paste one into the chat.
 
+## When the person must paste a secret
+
+When the person has to paste a secret into 1Password (a token they generate, a vendor's API key), give them a link
+that opens the item in their 1Password app, on their Mac or their phone:
+
+```sh
+fleetlayer secrets link "op://<vault>/<item>/<field>"
+```
+
+It prints the link (`https://start.1password.com/open/i?a=…&v=…&i=…&h=…`, built from IDs only). When the item isn't
+there it makes it first, as a Secure Note whose field holds `paste-the-value-here`, or adds the field to an item that
+lacks it; `--no-create` makes nothing. It runs this machine's `op`, so run it where `op` is signed in to an account
+that may write that vault: a service account (`OP_SERVICE_ACCOUNT_TOKEN`) or the person's own sign-in (`--account`
+when there are several). With neither here, ask a session on a machine that has one to run it. `--json` gives the link,
+vault, item and field.
+
+Every request to paste a secret (a `fleetlayer ask`, a task for the person) carries the link, the vault, the item and
+the field: "Paste the new Hetzner API token into the `token` field: vault `agents`, item `hetzner`
+(https://start.1password.com/open/i?…), replacing the placeholder, and save." The reference your code reads is exactly
+`op://<vault>/<item>/<field>`.
+
 ## Items that ask each time
 
 Some items are granted "ask each time": they're never on this machine, and each run that needs them waits for the

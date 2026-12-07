@@ -113,6 +113,29 @@ way, as `OP_SERVICE_ACCOUNT_TOKEN`) can hit a 1Password error 500, `failed to au
 provider signs in for several reads at once. Run the plan and apply with `-parallelism=1`; it's slower but the
 sign-ins stop failing.
 
+## Asking the person to paste a secret
+
+When an agent needs a secret only the person can get (a token they generate, a vendor's API key), it asks them to
+paste it into 1Password, never into the chat. `fleetlayer secrets link` gives that request a link that opens the item
+in the 1Password app, on a Mac or a phone (1Password.com where the app isn't installed):
+
+```sh
+$ fleetlayer secrets link "op://agents/hetzner/token"
+https://start.1password.com/open/i?a=<account>&v=<vault>&i=<item>&h=example.1password.com
+Made the item, with "paste-the-value-here" in the field. Vault agents, item hetzner, field token (op://agents/hetzner/token).
+```
+
+- The link is 1Password's private link, built from IDs only (`op whoami` and `op item get`); no value is ever printed.
+- An item that isn't there is made first: a Secure Note whose field (concealed) holds a placeholder, which the person
+  replaces and saves. An item without the field gets the field. `--no-create` makes nothing and fails instead.
+- It runs the machine's own `op`: signed in as a service account (`OP_SERVICE_ACCOUNT_TOKEN`) that may write the vault,
+  or as the person (`--account` picks one account of several). A role's node with no `op` asks a session on a machine
+  that has one.
+- `--json` prints one object: `link`, `vault`, `item`, `field`, `reference`, `created_item`, `added_field`.
+
+The request then gives the link, the vault, the item and the field, in a `fleetlayer ask` or a task on the person's
+list. The phone app shows it as a link you tap.
+
 ## Ask each time
 
 An item granted under `ask:` is never delivered ahead. Each run that needs it asks you first, with its reason:

@@ -21,6 +21,7 @@ mod machines;
 mod mcp_bridge;
 #[cfg(test)]
 mod mcp_tools;
+mod op_link;
 mod pages;
 mod plane_root;
 mod presence;
@@ -2304,6 +2305,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             std::process::exit(secretspec::provider(socket).await?);
         }
         _ => {}
+    }
+    // `--json`: one object with the link, vault, item, field, reference, created_item and added_field.
+    if let Command::Secrets { command: secrets::SecretsCommand::Link { reference, account, no_create, op } } = &cli.command
+    {
+        std::process::exit(op_link::run(reference, account.as_deref(), !no_create, cli.json, op)?);
     }
     if let Command::Secrets { command } = &cli.command
         && !matches!(command, secrets::SecretsCommand::Grants | secrets::SecretsCommand::Forget)

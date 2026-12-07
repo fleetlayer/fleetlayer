@@ -37,8 +37,9 @@ fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: a
 - `--title` names the whole form, and `--priority high` for something that holds up real work. Each question
   notifies the person's phone; `--priority low` doesn't (it waits in their apps), for things that can wait.
 - At most eight open questions per session. Withdraw the ones you no longer need, so the person isn't asked for nothing.
-- Never ask for a password, a token or a key: answers are stored and shown on every device. For a secret, create a
-  stub 1Password item and name it (the `fleetlayer-1password` skill).
+- Never ask for a password, a token or a key: answers are stored and shown on every device. For a secret the person must paste
+  into 1Password, ask with the link `fleetlayer secrets link "op://<vault>/<item>/<field>"` prints (it makes the
+  item first), and name the vault, the item and the field (the `fleetlayer-1password` skill).
 
 ## When to use it, and when not
 

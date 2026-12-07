@@ -50,6 +50,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`fleetlayer secrets link op://vault/item/field` prints a link that opens a 1Password item in the 1Password app**
+  (sc-10615, Nathan, 7 Dec), on a Mac or a phone, for asking the person to paste a secret into it. The item is made
+  first when it's missing (a Secure Note, its field holding a placeholder), with the machine's own `op`, signed in as a
+  service account or as the person. The skills now tell agents to put that link, the vault, the item and the field in
+  every request to paste a secret.
 - **The AI auth hub's sign-in step has a copy button for the account's address** (Nathan, 7 Dec), for pasting into Claude's sign-in page, and no full stop after it.
 - **The phone's Send a secret shows how it went.** The screen no longer goes black while Face ID approves the
   secret: the form stays with a "Sending to …" notice, then gives way to a success mark naming the machine and the

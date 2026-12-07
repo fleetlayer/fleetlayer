@@ -91,6 +91,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Secrets per role from 1Password, scrubbed from what leaves a machine](credentials.md)
 - [Hand an agent a key without pasting it into the chat: encrypted on your machine, your phone or any browser (signed with your passkey), kept only on the agent's](credentials.md#handing-a-secret-to-a-session)
 - [Passwords typed into a sign-in page for an agent that never sees them, approved with Face ID](plugins/1password.md#fill-a-sign-in-form)
+- [A link that opens the 1Password item an agent asks you to paste a secret into, made for you if it's missing](plugins/1password.md#asking-the-person-to-paste-a-secret)
 - [A secretspec provider: projects declare their secrets, Fleetlayer supplies them](guides/secretspec.md)
 - [OpenBao with no token on the machine: nodes prove who they are for a token that lasts minutes](guides/openbao.md)
 - [Network access per role, with approvals for new hosts (Linux)](guides/egress.md)
