@@ -324,6 +324,8 @@ impl Job {
             harness: Some(self.harness.clone()),
             prompt: line.clone(),
             resume: Some(id.clone()),
+            // The model a person moved it to, which the harness would otherwise drop with the process.
+            model: crate::kept_model::of(&self.node, &id).await,
             manager: self.s.manager.clone(),
             ..Default::default()
         };

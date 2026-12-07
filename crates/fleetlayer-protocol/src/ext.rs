@@ -519,9 +519,18 @@ pub struct SessionCapabilities {
     /// What it reports waiting on a person (`meta.prompt`), and whether Fleetlayer can answer it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompts: Option<PromptCapabilities>,
-    /// The node's allowed slash commands can be typed in (`fleetlayer session command`).
+    /// Slash commands can be typed in (`fleetlayer session command`, `POST /v1/sessions/command`): `commandList`
+    /// isn't empty.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub commands: bool,
+    /// The slash commands that can be typed in: the ones its harness says run with no arguments and without opening
+    /// anything in its terminal (a menu, a dialog), less what the node's `session_commands:` leaves out. A harness
+    /// plugin declares its own here; the node sets what's left.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command_list: Vec<SlashCommand>,
+    /// Its model can be changed while it runs (`POST /v1/sessions/model`), to one of these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelCapabilities>,
     /// Its subagents can be listed and read (`_fleetlayer.dev/harness/subagents`, `/v1/sessions/subagents`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub subagents: bool,
@@ -531,6 +540,49 @@ pub struct SessionCapabilities {
     /// A session the node starts or resumes gets Fleetlayer's MCP tools.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mcp: bool,
+}
+
+/// A slash command a session takes with no arguments, which acts without opening anything in its terminal.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SlashCommand {
+    /// As typed: `/compact`.
+    pub command: String,
+    /// What it does, in a few words, for a menu.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// The models a running session can be moved to (`capabilities.model`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCapabilities {
+    /// What its harness offers, in the harness's own order.
+    pub models: Vec<ModelOption>,
+}
+
+/// One model a harness offers a running session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOption {
+    /// What to send as `model` to choose it: the harness's own short name (`opus`).
+    pub value: String,
+    /// For a menu: `Opus`.
+    pub name: String,
+}
+
+/// The model a session uses now (`meta.model`), as its harness plugin knows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionModel {
+    /// For display: `Opus 5.5`.
+    pub name: String,
+    /// The harness's own ID for it (`claude-opus-5-5`), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Which of the models its harness offers this is ([`ModelOption::value`]: `opus`), when it's one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -889,6 +941,11 @@ pub struct SessionMeta {
     /// started). `[]`: none; absent: not known. Set by the node from its plugin's list (sc-10469).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart_needed: Option<Vec<String>>,
+    /// The model it uses now, from its harness plugin: what its next request goes to. Absent: not known (a harness
+    /// that doesn't say, or a session that hasn't shown it yet). Changes when the person changes it, in its terminal
+    /// or through Fleetlayer (`POST /v1/sessions/model`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<SessionModel>,
     /// What Fleetlayer can do with the session now. Set by the node alone, from its harness plugin's
     /// [`HarnessRole::capabilities`], its session manager's role and its own config: whatever a plugin puts here is
     /// replaced.
@@ -1247,7 +1304,8 @@ impl SessionMeta {
             background,
             turn,
             started_at,
-            queued
+            queued,
+            model
         );
         // A prompt cleared (`null`) is gone, not unknown.
         if let Some(p) = &update.prompt {

@@ -295,6 +295,12 @@ The node calls ACP's own `session/list`. Each entry is ACP's session info with F
 - `openUrl` / `opensIn`: a link that brings the session forward in its manager, and the manager's name for
   "Open in …".
 - `capabilities`: what Fleetlayer can do with the session now, below.
+- `model`: the model it uses now, from its harness plugin: `{"name": "Opus 5.5", "id": "claude-opus-5-5", "value":
+  "opus"}`. `name` is for display; `id` is the harness's own ID, when known; `value` says which of
+  `capabilities.model.models` it is, when it's one of them. Absent while nothing has said (a harness that doesn't
+  report it, or a Claude Code session resumed without `--model`, until its first reply). Claude Code's plugin hears a
+  new session's model and every change from Claude Code's hooks (`SessionStart`, `PostModelSwitch`), whoever made
+  the change, and reads the rest from the transcript (each reply names its model).
 - `project`: the project the session is grouped under (sc-9141), set by the node alone from its `projects:` setting:
   the person's latest choice, else the first project whose tab patterns match the session's tab name, else the first
   whose folder patterns hold the session's folder, else `Other`.
@@ -332,7 +338,12 @@ Stop button, pictures with a message, Edit on a queued message) instead of assum
   "interrupt": true,
   "prompts": {"kinds": ["question", "permission", "plan"],
     "answer": {"multiSelect": true, "multiQuestion": true, "other": true, "multiSelectOther": true}},
-  "commands": true, "subagents": true, "transcript": true, "mcp": true
+  "commands": true,
+  "commandList": [{"command": "/compact", "description": "Summarise the conversation so far to free up context"},
+    {"command": "/clear", "description": "Start a new conversation in this session"}],
+  "model": {"models": [{"value": "opus", "name": "Opus"}, {"value": "fable", "name": "Fable"},
+    {"value": "sonnet", "name": "Sonnet"}, {"value": "haiku", "name": "Haiku"}]},
+  "subagents": true, "transcript": true, "mcp": true
 }
 ```
 
@@ -342,7 +353,9 @@ Stop button, pictures with a message, Edit on a queued message) instead of assum
 | `queue` | The agent's queue is reported (`meta.queued`). `edit`: a person's queued message can be taken back out (`POST /v1/sessions/withdraw`); `sendNow`: the agent can be made to read its queue now. |
 | `interrupt` | Its turn can be stopped (`fleetlayer session interrupt`, Stop). |
 | `prompts` | The kinds of prompt it reports in `meta.prompt`. `answer`: Fleetlayer can answer them (`fleetlayer session answer`): `multiSelect` several picks for one question, `multiQuestion` a form of several questions, `other` free text where a question offers it, `multiSelectOther` free text on a multiple choice too (with its picks, or alone; without it a multiple choice takes picks only), `only` the prompt kinds that can be answered when not all of them can (OpenCode: `["permission"]`; its questions are answered in its terminal). Without `answer` the prompt is shown and answered in its terminal. Whether a prompt's options are known is on the prompt itself (`options`, `optionsFrom`). |
-| `commands` | The node's allowed slash commands can be typed in (`fleetlayer session command`). |
+| `commands` | Slash commands can be typed in (`fleetlayer session command`, a person's `POST /v1/sessions/command`): `commandList` isn't empty. |
+| `commandList` | The slash commands that can be typed in, for a menu: `command` as typed and a few words on what it does. They're the ones its harness says run with no arguments and without opening anything in its terminal (a menu, a dialog), so one never leaves the session waiting at a screen nobody sees. A node's `session_commands:` replaces the list with its own. |
+| `model` | Its model can be changed while it runs (`POST /v1/sessions/model`), to one of `models`: `value` is what to send, `name` what to show. The entry whose `value` is the session's `meta.model.value` is the one it's on. |
 | `subagents` | Its subagents can be listed and read (`/v1/sessions/subagents`). |
 | `transcript` | Its transcript can be read as timeline items. |
 | `mcp` | A session the node starts or resumes gets Fleetlayer's MCP tools ([MCP tools](mcp.md)). |
@@ -353,7 +366,8 @@ reading the session works.
 The node works it out, and replaces anything a plugin put there: what the session's harness plugin declares its agent
 supports (`capabilities` in its `harness` role, below), less what its session manager can't do (nothing typed, answered
 or pressed without `keys`; a stop needs `keys` or `interrupt`, or a harness plugin that stops turns itself), less what the node's own config turns off (`commands`
-when `session_commands: []`, `mcp` when `mcp_server: false`). A session with no harness plugin, or one whose plugin
+when `session_commands: []`, `mcp` when `mcp_server: false`). A harness plugin that says only `commands: true` gets
+`/compact` and `/clear`. `model` is kept only for Claude Code, whose model menu the node knows how to drive. A session with no harness plugin, or one whose plugin
 doesn't declare any, gets what the node knows of its agent by name: Claude Code takes what's typed (several lines,
 pictures, queued while it works) and slash commands; every agent stops on its interrupt key. The node's own acts check
 the same value, so what's shown and what's done can't drift apart, and the control plane sends pictures only to a
@@ -545,8 +559,10 @@ a dialog drawn over the box, the node's last reading decides. A role window's en
 **Slash commands.** `fleetlayer session command <session> /compact` (`node/session_command` `{to, command, why?}`; a
 plugin: `_fleetlayer.dev/session/command`, grant `session.command`; across nodes `link/session_command`, verb `command`,
 asked by default; a service: `POST /v1/sessions/act`, below) types a slash command into the session as the person
-would, and presses Enter. The session's node allows only the commands in its `session_commands:`, each exactly as
-written (default `[/compact, /clear]`; `[]` allows none). Arguments are refused: `/compact <instructions>` would let
+would, and presses Enter. Only one of the session's `capabilities.commandList`, exactly as written: the commands its
+harness says run with no arguments and without opening anything in its terminal (Claude Code: `/compact` and
+`/clear`; most of its others open a menu or a dialog, which would leave the session at a screen nobody sees), or the
+node's own `session_commands:` list when it sets one (`[]` allows none). Arguments are refused: `/compact <instructions>` would let
 a caller steer the agent with words of its own. It types one only when the session is idle: refused with `-32012`
 while it's working, blocked on a prompt, or someone is typing in it. To know that, it reads the screen and finds
 Claude Code's input box (the `❯` line between the last two rules) empty; no box, no typing. It asks for the screen
@@ -554,6 +570,31 @@ with its styles and leaves out dim text (SGR 2) in the box: that's the grey sugg
 prompt, which in plain text looks just like typed text. Enter goes only when the box, read again right before (still
 leaving out a suggestion that hasn't cleared yet), is exactly the command. When someone typed in the same moment, nothing is sent: the
 node takes its own text back out when it sits at the end of the line, and otherwise leaves the line alone.
+
+A signed-in person runs one with `POST /v1/sessions/command` `{to, command}` (the phone's and the dashboard's menu of
+`commandList`): checked as their `attach`, since they could type it in its terminal, with nothing asked; a session
+share doesn't open it, and a page's chat can't.
+
+**Changing its model.** `POST /v1/sessions/model` `{to, model}` moves a running session to another model, for that
+session only; `model` is a `value` from its `capabilities.model.models`. Only a signed-in person: checked as their
+`attach` (a session share doesn't open it), rate-limited and audited as them (`typing: open its model menu and choose
+fable for this session`). There's no CLI command, node method or plugin method for it, and `/v1/sessions/act` and
+every `link/session_*` method refuse the action: an agent could otherwise spend its person's limits on another
+model, or move itself off the one they chose. It answers `SessionActed` with `done` `model_set` or `unchanged` (it
+was on that model) and `model`, the one it uses now. The plane sends it only to a node that agreed the link's
+`set-model`.
+
+The node does it through Claude Code's own model menu, as the person would: it types `/model` (at an empty input
+line, as any slash command; while the session works too), finds the model's row, moves the cursor there, reads the
+menu again, and presses the menu's key for "this session only" (`s`). It never types `/model opus` and never presses
+Enter on a row: Claude Code saves a model chosen either way as the default for every new session. While the
+conversation is cached for the current model Claude Code asks "Switch model?", and the node confirms that one, since
+it's what the person asked for. Anything else it asks first (a model that draws on usage credits) is left for the
+person, who is told what it asked. It answers once Claude Code says "Set model to …" or its plugin reports the new
+model; when it's already on that model, the menu is closed again and nothing is chosen. A menu without the
+this-session-only key, or without that model, is closed and refused. `-32012` (`data.reason`) while it waits on a
+prompt (`prompt`), shows a menu (`menu`), has unsent text in its input line (`typing`) or didn't show what was
+expected (`state_unknown`, `screen_changed`); `data.model` is the model still in use, when it's known.
 
 From another node or a service, each command is its own approval by default (`ask:` with `for: once`, the person
 seeing `type /compact into review@home`), and an approval holds for that command once. What's about to be typed is
@@ -849,6 +890,18 @@ enrolled with its token) are removed with it, however it goes. With it:
   every say, refused with `reason: "typing"`. Checked as the person's `attach`, rate-limited and audited as them. 200
   with `done` `cleared` or `nothing` (it was empty); 409 while a prompt or menu shows, or when the line doesn't read
   empty after; 403 for another harness. What a say left there goes with it: a retry or withdraw of it finds it gone.
+- `POST /v1/sessions/model` `{to, model}` moves a running session to another model, for that session only (the
+  Model menu): `model` is a `value` from the session's `capabilities.model.models`, and the session's `meta.model` is
+  the one it's on. Only a person, checked as their `attach`; never from a page's speak token. 200 with `done`
+  `model_set` or `unchanged` and `model` `{name, id?, value?}`, the one it uses now; it takes a few seconds, while the
+  session is idle or working. 409 (`data.reason`: `prompt`, `menu`, `typing`, `state_unknown`) when it can't be done
+  now; 403 for a model or a harness that can't be changed, a node too old (the node's `link` capability `set-model`),
+  or when the agent asked something first that's the person's to answer in its terminal (the message says what).
+  One call per session; calls for different sessions can run at once.
+- `POST /v1/sessions/command` `{to, command}` types one of the session's `capabilities.commandList` into it
+  (`/compact`), as the person. Checked as their `attach`; never from a page's speak token. 200 with `done` `typed`;
+  409 while it works, waits on a prompt or has unsent text in its input line; 403 for a command not in its list. A
+  plane lists the `app-api` capability `set-model` in `GET /v1/contracts` when it has these two routes.
 - `POST /v1/secrets/put` `{target, name, action, sealed}` (the same shape as `link/secret_put`) puts or removes a
   secret on a node from a person's own device, and only with a device token: sealed to the target's keys and signed
   with the device's approver key on the device ([credentials](credentials.md)). Checked as the person's `put_secret`

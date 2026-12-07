@@ -101,7 +101,10 @@ admin (People, Teams, Rules, Access, Guests).
   shows above the box, answered there as on the phone: the command or tool it asks to run with its menu (a refusal
   can say what to do instead), each question of a form with its options, previews and "Type something", or the plan
   to approve or say what to change. The session's name and status stay at the top of the window, the message box at
-  the bottom. Its summary, folder, session ID, handoffs, Share and Restart are under Details, at the right of its name.
+  the bottom. Its summary, folder, session ID, handoffs, Share, Model, Commands and Restart are under Details, at the right of its name.
+  A Claude Code session's model shows beside its status. Model moves it to another one (Opus, Fable, Sonnet or
+  Haiku) for that session only, while it's idle or working, for when one model's limits run low; Commands runs
+  `/compact` or `/clear` in it.
   Restart closes a Claude Code or Codex session and resumes it by its ID in the same tab, when its turn ends or at
   once if you tick "Now, even mid-turn"; a session whose node says it needs one (a newer Claude Code installed,
   Fleetlayer's MCP tools changed) is marked **Restart needed** in the lists, and Details names the reasons.

@@ -157,10 +157,23 @@ global folders, `~/.cargo/bin`, mise's shims, Homebrew), or named under `harness
 name a kind that isn't found (`fleetlayer session start --harness`), since a program can live somewhere else. Name it
 under `harnesses:` (even with nothing set, `gemini: {}`) to offer it in the apps too.
 
+### Changing a running session's model
+
+Each Claude Code session says which model it's on (`Opus 5.5`), in the phone app, on its page in the dashboard and in
+`fleetlayer sessions --json` (`meta.model`), and it follows a change you make in its terminal. You can move a running
+session to another model from the phone (its … menu, Model) or the dashboard (Details on its page, Model): for when
+one model's limits run low and another has plenty left. It works while the session is idle and while it's working
+(the reply being written finishes on the model it started on), and it changes that session only: the default for new
+sessions stays as it is. When Fleetlayer itself closes and resumes that session later (a restart, a move to another
+account), it comes back on the model you chose, unless you've changed it again in its terminal since. Only a
+signed-in person can do it, never an agent. How it's done, and what it won't do for
+you, is in [Driving Claude Code](guides/driving-claude-code.md#changing-a-sessions-model). Other harnesses: start or
+resume the session with another model.
+
 ### Models and presets
 
-New Session's Model menu lists the models a harness may choose: Claude Code's `opus`, `sonnet` and `haiku`, which
-always mean its newest of each kind, or the list you give a harness in `node.yaml`. Other… types any other name. A
+New Session's Model menu lists the models a harness may choose: Claude Code's `opus`, `fable`, `sonnet` and `haiku`,
+which always mean its newest of each kind, or the list you give a harness in `node.yaml`. Other… types any other name. A
 harness with no list gets a text field.
 
 A preset is a named way to start a session, with its harness, model, effort and extra arguments. The apps offer each

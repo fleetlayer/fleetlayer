@@ -4001,3 +4001,34 @@ docs. Rough edges still open are stories on the Fleetlayer board.
 - **Where it lives now:** the crate's README, `plugins/dashboard/web/dashboard.js`, docs/dashboard.md (Questions).
   The guide: a pinned tab as a notification channel for a fleet of agents, and sharing one small browser module
   between Rust services and a Vite app without npm publishing (include_str! plus a pnpm git dependency with `path:`).
+
+## Moving a running Claude Code session to another model without changing the default
+
+- **What it is:** a person runs low on one model's limits and wants to move running sessions to another (sc-10674).
+  The obvious way, typing `/model opus` into the session, switches at once with no menu, and also saves Opus as the
+  default for every new session on the machine ("Set model to Opus 5.5 and saved as your default for new sessions",
+  Claude Code 2.1.337): a test of it on a scratch session changed the model every later session started on, until it
+  was put back. Restarting with `--resume <id> --model` leaves the default alone but loses what the session had
+  running and can stop at "Resume this conversation?".
+- **How it was solved:** the `/model` menu has a key for one session (`s`, "use this session only"). The node opens
+  the menu, moves the cursor to the model's row, reads the menu back, presses `s`, and confirms Claude Code's own
+  "Switch model?" (asked only while the conversation is cached). It works mid-turn. Each session's current model
+  comes from the `PostModelSwitch` and `SessionStart` hooks, with the transcript's replies for sessions the hooks
+  haven't spoken of; `PreModelSwitch` fires for rows the cursor only passes, so it's no use. Only a signed-in person
+  can ask for a change.
+- **Where it lives now:** `docs/guides/driving-claude-code.md` (Changing a session's model), `docs/protocol.md`
+  (Changing its model), `crates/fleetlayer-node/src/act/model.rs`, `plugins/claude-code/src/model.rs`.
+  Written: `docs/guides/driving-claude-code.md`.
+
+## A scratch agent session started from an agent's shell takes over its tab
+
+- **What it is:** an agent testing against a harness starts a second Claude Code session from its own shell (in a
+  separate tmux server, or `claude -p` from a script). The child inherits the shell's `HERDR_PANE_ID`, `HERDR_TAB_ID`
+  and the other `HERDR_*` variables, so its hooks report it as the pane's session: the tab's session ID changes to
+  the scratch session's, messages to the tab fail ("no channel"), and whoever looks after the fleet sees a tab whose
+  session seems to have died (7 Dec 2026: a coordinator closed the real session and resumed the scratch one).
+- **How it was solved:** start scratch sessions with the tab's identity unset (`env -u HERDR_PANE_ID -u HERDR_TAB_ID
+  -u HERDR_WORKSPACE_ID -u HERDR_ENV -u HERDR_SOCKET_PATH claude …`, and the same for `FLEETLAYER_*` session
+  variables), or in a tab of their own with `fleetlayer session start`. The product side (a session reported for a
+  pane whose own session still runs is a nested one, never the pane's) is open as sc-10686.
+- **Where it lives now:** here. The guide: testing against a live harness without disturbing your own session.

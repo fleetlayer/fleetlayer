@@ -99,6 +99,7 @@ fn decided(node: &Node, session: &Session, form: FormAnswered) -> SessionActed {
         sent_first: vec![],
         note: None,
         form: Some(form),
+        model: None,
     }
 }
 

@@ -877,6 +877,11 @@ pub async fn act_as_service(
             "only a signed-in person can say something in a session (POST /v1/sessions/say)",
         ));
     }
+    if matches!(action, l::SessionAction::SetModel { .. }) {
+        return Err(RpcError::refused(
+            "only a signed-in person can change a session's model (POST /v1/sessions/model)",
+        ));
+    }
     let (session, node) =
         split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
     act_as(app, tenant, &format!("service:{service}"), session, node, action, why, false).await
@@ -1377,8 +1382,16 @@ async fn act_as_with(
     // The session a share opened this for: what the node is asked to act on.
     let mut shared_id: Option<String> = None;
     match &action {
+        // A model change is a person's alone (sc-10674): an agent could spend its person's limits on another model,
+        // or move itself off the one its person chose. Whatever asks (a node's session, a service, another fleet's
+        // caller) is refused here, whatever its node vouches for.
+        l::SessionAction::SetModel { .. } if !person => {
+            return Err(RpcError::refused(
+                "only a signed-in person can change a session's model (POST /v1/sessions/model)",
+            ));
+        }
         // An approval for a command holds for that command only (`for: once` by default): the person sees which.
-        l::SessionAction::Command { command } => {
+        l::SessionAction::Command { command } if !person => {
             let detail = format!("type {command} into {target}");
             check_bound(app, tenant, caller, "command", &target, command, &detail, why).await?
         }
@@ -1393,7 +1406,11 @@ async fn act_as_with(
         l::SessionAction::Say { .. } if grant.is_some() => {}
         // A session share (sc-9038) opens a person's say and answer, never a press: Esc and send-now are decided with
         // shares left out, so only the person's own access lets them.
-        l::SessionAction::Interrupt | l::SessionAction::SendNow => {
+        // Nor a model change or a slash command of the person's (`/clear` ends the conversation a share is for).
+        l::SessionAction::Interrupt
+        | l::SessionAction::SendNow
+        | l::SessionAction::SetModel { .. }
+        | l::SessionAction::Command { .. } => {
             crate::shares::without(crate::authz::check_why(app, tenant, caller, verb, &target, why)).await?
         }
         // A person's say or answer: when a share is what allowed it, the decision says which, and what's typed is
@@ -1463,6 +1480,10 @@ async fn act_as_with(
         l::SessionAction::SendNow => Some("press send now".to_string()),
         l::SessionAction::Withdraw { .. } => Some("take back what a say left in its input box".to_string()),
         l::SessionAction::ClearInput => Some("clear its input line".to_string()),
+        l::SessionAction::SetModel { model } => {
+            let model: String = model.chars().filter(|c| !c.is_control()).take(80).collect();
+            Some(format!("open its model menu and choose {model} for this session"))
+        }
         l::SessionAction::SendLeft { .. } => {
             Some("press Enter on what a say left in its input box (send anyway)".to_string())
         }
@@ -1501,6 +1522,17 @@ async fn act_as_with(
         {
             return Err(RpcError::refused(format!(
                 "{node} runs a Fleetlayer that can't restart sessions for a caller elsewhere: upgrade it, or run fleetlayer session restart there"
+            )));
+        }
+    }
+    if matches!(action, l::SessionAction::SetModel { .. }) {
+        let contracts = app.links.contracts.lock().await;
+        if !contracts
+            .get(&(tenant.to_string(), node.to_string()))
+            .is_some_and(|c| c.capabilities.iter().any(|c| c == "set-model"))
+        {
+            return Err(RpcError::refused(format!(
+                "{node} runs a Fleetlayer that can't change a running session's model: upgrade it"
             )));
         }
     }
@@ -1870,5 +1902,7 @@ pub use events::*;
 pub use lapses::{RESUMED as SUBSCRIPTION_RESUMED, STOPPED as SUBSCRIPTION_STOPPED};
 pub use person_reads::*;
 
+#[cfg(test)]
+mod model_tests;
 #[cfg(test)]
 mod tests;

@@ -20,7 +20,13 @@ fn capabilities() -> Value {
     json!({"say": {"multiline": true, "whileWorking": "queue",
             "pictures": {"max": 4, "maxBytes": 5242880, "totalBytes": 8388608, "types": ["image/png", "image/jpeg"]},
             "files": {"max": 4, "maxBytes": 5242880, "totalBytes": 8388608}},
-        "prompts": {"answer": {"multiQuestion": true, "multiSelect": true, "other": true, "multiSelectOther": true}}})
+        "prompts": {"answer": {"multiQuestion": true, "multiSelect": true, "other": true, "multiSelectOther": true}},
+        "commands": true,
+        "commandList": [
+            {"command": "/compact", "description": "Summarise the conversation so far to free up context"},
+            {"command": "/clear", "description": "Start a new conversation in this session"}],
+        "model": {"models": [{"value": "opus", "name": "Opus"}, {"value": "fable", "name": "Fable"},
+            {"value": "sonnet", "name": "Sonnet"}, {"value": "haiku", "name": "Haiku"}]}})
 }
 
 /// The Leases page's rows (sc-10266): the build server's two holders and three in line, a merge queue for main, and a
@@ -263,10 +269,13 @@ impl Demo {
         ]);
 
         let session = |id: &str, node: &str, tab: &str, harness: &str, status: &str, ago: i64, sentence: &str| {
+            // A Claude Code session says which model it's on.
+            let model = (harness == "claude")
+                .then(|| json!({"name": "Opus 5.5", "id": "claude-opus-5-5", "value": "opus"}));
             json!({"sessionId": id, "manager": "herdr", "harnessPlugin": if harness == "codex" { "codex" } else { "claude-code" },
                 "cwd": format!("/home/agent/code/{tab}"), "title": tab, "updatedAt": iso(now - ago),
                 "meta": {"harness": harness, "tab": tab, "status": status, "statusChangedAt": iso(now - ago), "running": true,
-                    "capabilities": capabilities()},
+                    "capabilities": capabilities(), "model": model},
                 "ended": null, "node": node, "summary": {"sentence": sentence}})
         };
         let working_or = |i: i64, s: &'static str| if (tick + i) % 3 == 0 { s } else { "working" };

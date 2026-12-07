@@ -2079,6 +2079,11 @@ pub enum SessionAction {
     /// Type a slash command (`/compact`, `/clear`) into it as the person would, only while it's idle at an empty
     /// prompt, and only one its node's `session_commands:` allows.
     Command { command: String },
+    /// Move it to another model, for this session only, as the person would in its terminal: `model` is one of its
+    /// `capabilities.model.models` (`value`). While it's idle or working, never while a prompt or menu shows or someone
+    /// is typing in it. Only from the control plane, for a signed-in person (`POST /v1/sessions/model`), checked as
+    /// their `attach`. `done`: `model_set` or `unchanged` (it was on that model), with `model`: the one it uses now.
+    SetModel { model: String },
     /// Type `text` into it and submit it, as the person's own input, at an empty prompt: while it's idle, or (Claude
     /// Code) while it works, where Claude Code queues it until it can take it in (`meta.queued`). Only
     /// a signed-in person can say something (the control plane's `POST /v1/sessions/say`, checked as their `attach`):
@@ -2363,6 +2368,9 @@ pub struct SessionActed {
     /// A form's answer (`FormAnswer`): what its plugin decided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<crate::forms::FormAnswered>,
+    /// A model change (`SetModel`): the model the session uses now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<crate::ext::SessionModel>,
 }
 
 /// `link/say_outcome`: the says to ask about, each by the ID the plane gave it in its `say` (`<person>/<messageId>`)

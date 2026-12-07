@@ -53,6 +53,11 @@ Say what the agent can do in the role's `capabilities`. The node turns it into e
 [capabilities](../protocol.md#what-a-session-can-do-capabilities), which the dashboard and the phone app read instead
 of assuming Claude Code. An app built for one harness breaks on the others; one built on capabilities doesn't.
 
+Name the agent's slash commands that act at once with no arguments and open nothing in its terminal (`commandList`:
+`/compact`, `/clear`): those are the ones the apps offer in a menu and callers may type. Leave out any that opens a
+menu or a dialog, which would leave the session at a screen nobody sees. Report each session's model in its `model`
+(`{name, id?, value?}`), at its start and when it changes, so the apps show it and count sessions by model.
+
 ## What each agent taught us
 
 ### Codex

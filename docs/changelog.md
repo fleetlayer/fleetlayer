@@ -59,7 +59,26 @@ Most releases need only the installer or a node's own update. These need more, o
   The sidebar counts questions and approvals, and pages get a `fleetlayer:counts` event (`{questions, approvals}`).
   `GET /v1/fleet` takes `forms=true`, `unless` and `wait` from any reader, not only a device
   ([Dashboard: live updates](dashboard.md#live-updates)).
-
+- **Move a running session to another model, from the dashboard and the phone's API** (sc-10674). For when one
+  model's limits run low and another has plenty left. Every Claude Code session now says which model it's on
+  (`meta.model`: `{name, id?, value?}`), in the dashboard beside its status and in `fleetlayer sessions --json`, and
+  it follows a change made in its terminal: the plugin hears a new session's model and every change from Claude
+  Code's `SessionStart` and `PostModelSwitch` hooks, and reads the rest from the transcript. `POST /v1/sessions/model`
+  `{to, model}` moves a session to one of its `capabilities.model.models`, while it's idle or working, for that
+  session only. The node drives Claude Code's own model menu and presses its "this session only" key, because
+  `/model opus` typed as a line saves Opus as the default for every new session on the machine. It confirms Claude
+  Code's "Switch model?" and leaves anything else it asks for you. Only a signed-in person can change a model
+  (your `attach`): no agent, plugin or service can, whatever the rules allow. The dashboard's session page has it
+  under Details, Model; the phone's menu comes with the app (sc-10673). A session Fleetlayer later closes and
+  resumes itself (a restart, an account move) comes back on the model you chose, since Claude Code resumes on the
+  default otherwise.
+- **Slash commands come from each harness, and you can run them from the dashboard** (sc-10674). A session's
+  `capabilities.commandList` names the slash commands that can be typed into it, with a few words on each: the ones
+  its harness runs with no arguments and without opening a menu in its terminal (Claude Code: `/compact`, `/clear`).
+  `POST /v1/sessions/command` `{to, command}` runs one as you (your `attach`); the dashboard's session page has them
+  under Details, Commands. `session_commands:` in node.yaml is now unset by default (each harness's own list) and
+  replaces the list when you set it; `fleetlayer session command` takes the same list. New Session's Model menu
+  offers `fable` too.
 - **`browser_focus` shows the tab your navigation opened, when you send both at once** (sc-10647). Claude Code sends
   a turn's tool calls together and Playwright MCP runs them concurrently, so a `browser_focus` sent with a
   `browser_navigate` could reach Chrome before the navigation chose its tab: an earlier `about:blank` tab came to the

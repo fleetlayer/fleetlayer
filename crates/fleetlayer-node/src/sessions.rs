@@ -210,21 +210,17 @@ const ANSWER_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 const DONE_PROMPTS: usize = 32;
 
 /// What a session's capabilities are worked out from, besides the session.
+#[derive(Default)]
 struct CapsContext {
     roles: std::collections::HashMap<String, ext::Roles>,
-    /// The node allows slash commands (`session_commands:` isn't empty).
-    commands: bool,
+    /// The slash commands the node allows (`session_commands:`); None: each harness's own list.
+    commands: Option<Vec<String>>,
     /// The node gives the sessions it starts Fleetlayer's MCP tools (`mcp_server:`).
     mcp: bool,
     /// The harnesses named in node.yaml (`harnesses:`): offered whether or not their program is found.
     configured: Vec<String>,
 }
 
-impl Default for CapsContext {
-    fn default() -> Self {
-        CapsContext { roles: Default::default(), commands: true, mcp: false, configured: Vec::new() }
-    }
-}
 
 impl Default for Registry {
     fn default() -> Self {
@@ -428,7 +424,7 @@ impl Registry {
     }
 
     /// The node's settings that a session's capabilities depend on.
-    pub fn configure(&self, commands: bool, mcp: bool) {
+    pub fn configure(&self, commands: Option<Vec<String>>, mcp: bool) {
         let mut c = self.caps.lock().expect("caps");
         (c.commands, c.mcp) = (commands, mcp);
     }
@@ -533,7 +529,7 @@ impl Registry {
             p.capabilities = Some(d.clone());
         }
         let manager = role(&s.manager).and_then(|r| r.session_manager.as_ref());
-        s.meta.capabilities = Some(crate::capabilities::compute(harness, plugin.as_ref(), manager, c.commands, c.mcp));
+        s.meta.capabilities = Some(crate::capabilities::compute(harness, plugin.as_ref(), manager, c.commands.as_deref(), c.mcp));
         // A project the person picked in the manager counts only from a manager that shows groups.
         let in_manager = s.meta.chosen_project.clone().flatten().filter(|_| manager.is_some_and(|m| m.groups));
         drop(c);

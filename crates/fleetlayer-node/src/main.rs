@@ -32,6 +32,7 @@ mod instructions;
 mod interview_end;
 mod join;
 mod keeper;
+mod kept_model;
 mod keys;
 mod lazy;
 mod link;
@@ -147,8 +148,6 @@ pub struct Node {
     pub harnesses: std::collections::BTreeMap<String, config::HarnessConfig>,
     /// Named ways to start a session here (`presets:` in node.yaml).
     pub presets: Vec<config::PresetConfig>,
-    /// The slash commands `fleetlayer session command` may type here (`session_commands:` in node.yaml).
-    pub session_commands: Vec<String>,
     /// `blocked_messages:` in node.yaml: refuse (default) or queue a message to a session waiting on its person.
     pub blocked_messages: config::BlockedMessages,
     /// `capacity:` in node.yaml: when this node is full (`fleetlayer_protocol::room`).
@@ -252,7 +251,6 @@ impl Node {
             typing_fallback: false,
             harnesses: Default::default(),
             presets: Default::default(),
-            session_commands: config::default_session_commands(),
             blocked_messages: Default::default(),
             capacity: Default::default(),
             socket: home.join("node.sock"),
@@ -437,7 +435,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         plugins: cfg.plugins.iter().cloned().map(PluginHandle::new).collect(),
         registry: {
             let r = sessions::Registry::default();
-            r.configure(!cfg.session_commands.is_empty(), cfg.mcp_server);
+            r.configure(cfg.session_commands.clone(), cfg.mcp_server);
             r.configure_harnesses(cfg.harnesses.keys().cloned().collect());
             r.set_projects(projects::Projects::new(
                 &cfg.projects,
@@ -451,7 +449,6 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         typing_fallback: cfg.typing_fallback,
         harnesses: cfg.harnesses.clone(),
         presets: cfg.presets.clone(),
-        session_commands: cfg.session_commands.clone(),
         blocked_messages: cfg.blocked_messages,
         // Checked when node.yaml was read.
         capacity: cfg.capacity.limits().unwrap_or_default(),

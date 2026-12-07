@@ -295,6 +295,8 @@ struct Followed {
     /// Subagents' transcripts read for a prompt one of them raised: where the next read of each starts, and whether
     /// it's inside a line too long to read.
     agents: BTreeMap<String, (u64, bool)>,
+    /// The model its latest line that names one names (`model.rs`), with the line's time.
+    model: Option<(crate::model::Seen, Timestamp)>,
 }
 
 /// How many subagents' read positions are kept per session.
@@ -399,6 +401,11 @@ impl Follower {
         self.sessions.iter().map(|(id, f)| (id.clone(), f.queue.report())).collect()
     }
 
+    /// The model each running session's transcript last named, with when.
+    pub fn models(&self) -> std::collections::HashMap<String, (crate::model::Seen, Timestamp)> {
+        self.sessions.iter().filter_map(|(id, f)| Some((id.clone(), f.model.clone()?))).collect()
+    }
+
     /// Every running session's queued messages as last reported.
     pub fn all(&self) -> std::collections::HashMap<String, Vec<QueuedMessage>> {
         self.sessions.iter().filter_map(|(id, f)| Some((id.clone(), f.reported.clone()?))).collect()
@@ -415,6 +422,7 @@ fn read_new(path: &PathBuf, f: &mut Followed) -> std::io::Result<()> {
         f.offset = 0;
         f.queue = Queue::default();
         f.results.clear();
+        f.model = None;
     }
     if first {
         f.offset = len.saturating_sub(FIRST_READ);
@@ -470,10 +478,18 @@ fn read_new(path: &PathBuf, f: &mut Followed) -> std::io::Result<()> {
             note_results(f, &line, if first { Timestamp::UNIX_EPOCH } else { Timestamp::now() });
         }
         let prompt = has(b"\"type\":\"user\"") && !has(b"\"tool_result\"");
-        if (has(b"\"queue-operation\"") || prompt)
+        // A reply (it names the model that wrote it) or `/model`'s own output.
+        let names_model = (has(b"\"type\":\"assistant\"") && has(b"\"model\":\""))
+            || (prompt && has(b"<local-command-stdout>Set model to "));
+        if (has(b"\"queue-operation\"") || prompt || names_model)
             && let Ok(v) = serde_json::from_slice::<Value>(&line)
         {
-            f.queue.apply(&v);
+            if has(b"\"queue-operation\"") || prompt {
+                f.queue.apply(&v);
+            }
+            if names_model && let Some(m) = crate::model::in_line(&v) {
+                f.model = Some(m);
+            }
         }
     }
     f.offset = at;

@@ -26,7 +26,10 @@ pub use public::Public;
 use public::{VISITOR_COOKIE, public_layer};
 pub(crate) mod lease_end;
 pub(crate) mod node_restart;
-use act::{form_answer, session_answer, session_interrupt, session_restart, session_say, session_send_now};
+use act::{
+    form_answer, session_answer, session_command, session_interrupt, session_model, session_restart, session_say,
+    session_send_now,
+};
 
 pub struct App {
     pub source: Source,
@@ -448,6 +451,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/sessions/{node}/{session}/interrupt", post(session_interrupt))
         .route("/_/sessions/{node}/{session}/send-now", post(session_send_now))
         .route("/_/sessions/{node}/{session}/restart", post(session_restart))
+        .route("/_/sessions/{node}/{session}/model", post(session_model))
+        .route("/_/sessions/{node}/{session}/command", post(session_command))
         .route("/_/nodes/{node}/restart", post(node_restart::node_restart))
         .route("/_/leases/{node}/{id}/end", post(lease_end::lease_end))
         .route("/_/sessions/{node}/{session}/answer", post(session_answer))
@@ -1354,7 +1359,9 @@ async fn page_session(
         views::session_queue(x, &base, &v.csrf, can.is_ok()),
         views::composer(x, &base, &v.csrf, person_id(&v).unwrap_or("you"), can, note)
     );
-    let sharing = sharing + &act::restart_form(x, &base, &v.csrf, can.is_ok());
+    let sharing = sharing
+        + &act::model_form(x, &base, &v.csrf, can.is_ok())
+        + &act::restart_form(x, &base, &v.csrf, can.is_ok());
     let mut main = views::session_page(
         x,
         &c,
@@ -2848,6 +2855,8 @@ mod tests {
             ("/_/sessions/workers/d1f0/interrupt", "csrf=demo"),
             ("/_/sessions/workers/d1f0/send-now", "csrf=demo"),
             ("/_/sessions/workers/d1f0/restart", "csrf=demo"),
+            ("/_/sessions/workers/d1f0/model", "csrf=demo&model=opus"),
+            ("/_/sessions/workers/d1f0/command", "csrf=demo&command=%2Fcompact"),
             ("/_/sessions/workers/d1f0/answer", "csrf=demo"),
             ("/_/sessions/workers/d1f0/share", "csrf=demo&to=jun&verb=read"),
             ("/_/sessions/workers/d1f0/shares/sh_demo1/end", "csrf=demo"),

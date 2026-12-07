@@ -139,6 +139,7 @@ async fn move_off(node: Arc<Node>, s: Session, tab: String, cwd: String, limit: 
         harness: Some("claude".into()),
         prompt: Some(moved_prompt(&limit, &account)),
         resume: Some(id.clone()),
+        model: crate::kept_model::of(&node, &id).await,
         manager: s.manager.clone(),
         ..Default::default()
     };

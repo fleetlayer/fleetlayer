@@ -149,6 +149,7 @@ pub(super) mod start {
                     Some("say") => "said",
                     Some("interrupt") => "stopped",
                     Some("send_now") => "sent_now",
+                    Some("set_model") => "model_set",
                     _ => "answered",
                 };
                 return Ok(json!({"node": "home", "sessionId": "s1", "tab": p["session"], "done": done}));

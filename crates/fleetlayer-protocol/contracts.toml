@@ -42,6 +42,10 @@ capabilities = [
   # The node keeps the outcome of each say it was given, by its ID, and answers `link/say_outcome`: the plane asks it
   # about a say whose answer never came (a retry, a relink) only when it agreed this (sc-10593).
   { name = "say-outcome", since = 1 },
+  # The node moves a running session to another model for a signed-in person (a session action `set_model`, POST
+  # /v1/sessions/model) and reports each session's model (`meta.model`): the plane sends the action only to a node
+  # that agreed it (sc-10674).
+  { name = "set-model", since = 1 },
 ]
 
 [contract.plugin]
@@ -92,6 +96,11 @@ stability = "alpha"
 version = 1
 oldest = 1
 released = { 1 = "0.4.29" }
+capabilities = [
+  # POST /v1/sessions/model (a person moves a running session to another model) and POST /v1/sessions/command (a
+  # person runs one of the session's `capabilities.commandList`): an app offers them only on a plane that lists this.
+  { name = "set-model", since = 1 },
+]
 
 [contract.push-relay]
 summary = "The push relay's HTTP API, and the sealed payload a phone opens"

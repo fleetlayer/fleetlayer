@@ -1458,6 +1458,9 @@ fn reading_cell(kind: &str, data: &serde_json::Value) -> String {
 pub fn session_status(x: &Session, now: i64) -> String {
     let mut sub = vec![format!(r#"{} {}"#, session_dot(x), esc(status_word(x.status())))];
     sub.push(esc(x.harness()));
+    if let Some(m) = x.model_name() {
+        sub.push(esc(m));
+    }
     if let Some(p) = x.prompt_line() {
         sub.push(format!(r#"<span class="tag is-warn">{}</span>"#, esc(&p)));
     }

@@ -54,6 +54,9 @@ const EVENTS: &[(&str, Option<&str>)] = &[
     ("Stop", None),
     ("SubagentStop", None),
     ("SessionEnd", None),
+    // The session's model (`model.rs`): the one it starts on, and each change.
+    ("SessionStart", None),
+    ("PostModelSwitch", None),
 ];
 
 /// Events this plugin listened to in earlier versions: installing takes its entries out of them. Kept until every node

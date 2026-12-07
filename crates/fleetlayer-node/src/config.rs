@@ -11,7 +11,7 @@
 //!   codex: { models: [gpt-6, gpt-6-mini] }   # the models offered for it (Claude Code's has a default list)
 //! presets:               # named ways to start a session (`--preset`, the phone's New Session)
 //!   - { name: Opus high, harness: claude, model: opus, effort: high }
-//! session_commands: [/compact, /clear]   # what `fleetlayer session command` may type (the default)
+//! session_commands: [/compact, /clear]   # the slash commands that may be typed into sessions (default: each harness's own list)
 //! blocked_messages: refuse               # a message to a session waiting on its person: refuse (default) or queue
 //! capacity:              # refuse a start, resume or handoff onto this node when it's full (all off unless set)
 //!   max_sessions: 30
@@ -84,10 +84,12 @@ pub struct NodeConfig {
     /// for the harnesses that take an MCP server per session. Default true.
     #[serde(default = "yes")]
     pub mcp_server: bool,
-    /// The slash commands `fleetlayer session command` may type into this node's sessions, each exactly as written
-    /// (no arguments). Default `[/compact, /clear]`; `[]` allows none.
-    #[serde(default = "default_session_commands")]
-    pub session_commands: Vec<String>,
+    /// The slash commands that may be typed into this node's sessions (`fleetlayer session command`, a person's
+    /// `POST /v1/sessions/command`), each exactly as written (no arguments). Unset: the ones each session's harness
+    /// says run with no arguments and without opening anything in its terminal (Claude Code: `/compact`, `/clear`).
+    /// `[]` allows none.
+    #[serde(default)]
+    pub session_commands: Option<Vec<String>>,
     /// A message to one of this node's sessions while it waits on its person (a question, a permission prompt):
     /// `refuse` (the default: the sender hears what it waits on and its ways out) or `queue` (typed in, to wait in its
     /// queue, as before). A sender can always queue one on purpose (`--queue`).
@@ -303,7 +305,7 @@ pub struct HarnessConfig {
     #[serde(default)]
     pub args: Vec<String>,
     /// The models offered for it where a session is started (the phone's New Session), as the harness names them.
-    /// Default: Fleetlayer's list for the harness (Claude Code's `opus`, `sonnet`, `haiku`); none for the others.
+    /// Default: Fleetlayer's list for the harness (Claude Code's `opus`, `fable`, `sonnet`, `haiku`); none for the others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<String>>,
 }
@@ -365,10 +367,6 @@ pub struct PluginConfig {
     pub grants: Vec<String>,
     #[serde(default = "yes")]
     pub enabled: bool,
-}
-
-pub fn default_session_commands() -> Vec<String> {
-    vec!["/compact".into(), "/clear".into()]
 }
 
 fn yes() -> bool {

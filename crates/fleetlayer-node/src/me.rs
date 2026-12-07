@@ -122,7 +122,7 @@ fn offered_harnesses(node: &Node) -> Vec<l::HarnessInfo> {
 /// Fleetlayer's own model list for a harness: names its CLI takes whatever its version.
 pub fn default_models(harness: &str) -> &'static [&'static str] {
     match harness {
-        "claude" => &["opus", "sonnet", "haiku"],
+        "claude" => &["opus", "fable", "sonnet", "haiku"],
         _ => &[],
     }
 }

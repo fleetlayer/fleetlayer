@@ -1,5 +1,6 @@
-//! The session page's message box, Stop, Send now, prompt answers and Restart, sent to the control plane as the
-//! person (sc-9814; Restart sc-10353). A child of `web`, so it uses the page helpers as they are.
+//! The session page's message box, Stop, Send now, prompt answers, Restart, Model and slash commands, sent to the
+//! control plane as the person (sc-9814; Restart sc-10353; Model and commands sc-10674). A child of `web`, so it uses
+//! the page helpers as they are.
 
 use super::*;
 
@@ -22,6 +23,10 @@ enum Act {
     Restart(bool),
     /// The prompt card's fields (sc-9814, stage 3), checked against the prompt the session shows now.
     Answer(Vec<(String, String)>),
+    /// Move it to another model, for this session only (sc-10674).
+    Model(String),
+    /// Type one of its slash commands in (sc-10674).
+    Command(String),
 }
 
 /// `POST /_/sessions/<node>/<id>/say`, `/interrupt` and `/send-now`: the message box (sc-9814, stage 2). Sent as the
@@ -135,11 +140,14 @@ async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String
         Act::Interrupt => ("/v1/sessions/interrupt", serde_json::json!({})),
         Act::SendNow => ("/v1/sessions/send-now", serde_json::json!({})),
         Act::Restart(now) => ("/v1/sessions/restart", serde_json::json!({"now": now})),
+        Act::Model(model) => ("/v1/sessions/model", serde_json::json!({"model": model})),
+        Act::Command(command) => ("/v1/sessions/command", serde_json::json!({"command": command})),
     };
     body["to"] = Value::String(format!("{id}@{node}"));
     let answer = match (&app.source, app.acting_as(&v)) {
         (Source::Demo(_), _) => Ok(
-            serde_json::json!({"done": match act { Act::Say(..) => "said", Act::Interrupt => "stopped", Act::SendNow => "sent_now", Act::Answer(_) => "answered", Act::Restart(_) => "restarted" }}),
+            serde_json::json!({"done": match &act { Act::Say(..) => "said", Act::Interrupt => "stopped", Act::SendNow => "sent_now", Act::Answer(_) => "answered", Act::Restart(_) => "restarted", Act::Model(_) => "model_set", Act::Command(_) => "typed" },
+                "model": match &act { Act::Model(m) => serde_json::json!({"name": m}), _ => Value::Null }}),
         ),
         (Source::Control(c), person) => c.post_for(path, &body, person).await,
     };
@@ -147,6 +155,13 @@ async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String
         Ok(a) => {
             tracing::info!(who = %v.label(), %node, session = %id, path, done = ?a["done"].as_str(), "acted in a session from the dashboard");
             let mut words = act_words(a["done"].as_str().unwrap_or_default()).to_string();
+            // A model change says which model it's on now, in the agent's own name for it.
+            if let Some(model) = a["model"]["name"].as_str() {
+                words = match a["done"].as_str() {
+                    Some("unchanged") => format!("It's already on {model}."),
+                    _ => format!("Now on {model}, for this session."),
+                };
+            }
             if let Some(note) = a["note"].as_str().filter(|_| matches!(a["done"].as_str(), Some("skipped" | "failed")))
             {
                 words = format!("{} {}.", words.trim_end_matches('.'), note.trim_end_matches('.'));
@@ -192,6 +207,7 @@ fn act_words(done: &str) -> &'static str {
         "restarting" => "It's working: it restarts when this turn ends.",
         "skipped" => "Not restarted:",
         "failed" => "The restart failed:",
+        "typed" => "Typed in.",
         _ => "Done.",
     }
 }
@@ -309,6 +325,101 @@ pub(super) async fn session_restart(
     Form(f): Form<RestartForm>,
 ) -> Response {
     session_act(app, headers, node, id, &f.csrf, Act::Restart(f.now.is_some())).await
+}
+
+pub(super) async fn session_model(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id)): UrlPath<(String, String)>,
+    Form(f): Form<ModelForm>,
+) -> Response {
+    session_act(app, headers, node, id, &f.csrf, Act::Model(f.model)).await
+}
+
+#[derive(Deserialize)]
+pub(super) struct ModelForm {
+    csrf: String,
+    model: String,
+}
+
+pub(super) async fn session_command(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id)): UrlPath<(String, String)>,
+    Form(f): Form<CommandForm>,
+) -> Response {
+    session_act(app, headers, node, id, &f.csrf, Act::Command(f.command)).await
+}
+
+#[derive(Deserialize)]
+pub(super) struct CommandForm {
+    csrf: String,
+    command: String,
+}
+
+/// Model and slash commands, in the session page's Details (sc-10674): what the session's node says can be done
+/// (`capabilities.model`, `capabilities.commandList`), to someone who may write to it. What happened shows under the
+/// message box, as a send's does.
+pub(super) fn model_form(x: &crate::model::Session, base: &str, csrf: &str, can: bool) -> String {
+    if !can || x.meta.running != Some(true) {
+        return String::new();
+    }
+    let caps = x.meta.capabilities.as_ref();
+    let mut o = String::new();
+    let models: Vec<(&str, &str)> = caps
+        .and_then(|c| c["model"]["models"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|m| Some((m["value"].as_str()?, m["name"].as_str()?)))
+        .collect();
+    if !models.is_empty() {
+        let on = x.meta.model.as_ref().and_then(|m| m["value"].as_str());
+        let options: String = models
+            .iter()
+            .map(|(value, name)| {
+                let selected = if on == Some(*value) { " selected" } else { "" };
+                format!(r#"<option value="{}"{selected}>{}</option>"#, esc(value), esc(name))
+            })
+            .collect();
+        let now = match x.model_name() {
+            Some(n) => format!("It's on {}. ", esc(n)),
+            None => String::new(),
+        };
+        let _ = write!(
+            o,
+            r#"<section aria-labelledby="s-model" class="restart">{}<p class="hint">{now}A change is for this session only: new sessions keep their default. While it's working, the reply being written finishes on the model it started on.</p><form class="restart-form" method="post" action="{}/model"><input type="hidden" name="csrf" value="{}"><label class="field"><span class="label">Move it to</span><select class="input" name="model">{options}</select></label><button type="submit" class="btn btn-sm">Change model</button></form></section>"#,
+            views::sec_head("s-model", "Model", None, None),
+            esc(base),
+            esc(csrf),
+        );
+    }
+    let commands: Vec<(&str, Option<&str>)> = caps
+        .and_then(|c| c["commandList"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|c| Some((c["command"].as_str()?, c["description"].as_str())))
+        .collect();
+    if !commands.is_empty() {
+        let rows: String = commands
+            .iter()
+            .map(|(command, about)| {
+                format!(
+                    r#"<form class="restart-form" method="post" action="{}/command"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="command" value="{}"><span><code>{}</code>{}</span><button type="submit" class="btn btn-sm">Run</button></form>"#,
+                    esc(base),
+                    esc(csrf),
+                    esc(command),
+                    esc(command),
+                    about.map(|a| format!(r#" <span class="sub">{}</span>"#, esc(a))).unwrap_or_default(),
+                )
+            })
+            .collect();
+        let _ = write!(
+            o,
+            r#"<section aria-labelledby="s-commands" class="restart">{}<p class="hint">Typed into it as you would in its terminal, once it's idle with nothing in its input line.</p>{rows}</section>"#,
+            views::sec_head("s-commands", "Commands", None, None),
+        );
+    }
+    o
 }
 
 #[derive(Deserialize)]

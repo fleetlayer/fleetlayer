@@ -333,8 +333,10 @@ on it to an account with room by itself, closing and resuming it there (the flee
 an option that spends money ("Add funds"); it isn't offered. A resumed session that reopens on a stale one gets past
 it on its own.
 
-To free a session's context, type a slash command into it as the person would (only `/compact` and `/clear` unless
-its node's `session_commands:` allows more, exactly as listed, with no arguments):
+To free a session's context, type a slash command into it as the person would (only the ones its node lists for it,
+`capabilities.commandList` in `fleetlayer sessions --json`: `/compact` and `/clear` for Claude Code, exactly as
+listed, with no arguments). A session's model (`meta.model`) is its person's to change, from their phone or the
+dashboard: no command changes it, so ask them if a session should move to another model.
 
 ```sh
 fleetlayer session command review@server /compact

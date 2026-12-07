@@ -3,16 +3,18 @@
 //! carried out, and the node's own acts check the same value, so the two can't drift apart.
 
 use fleetlayer_protocol::ext::{
-    FileLimits, HarnessRole, PictureLimits, SayCapabilities, SessionCapabilities, SessionManagerRole, WhileWorking,
+    FileLimits, HarnessRole, ModelCapabilities, ModelOption, PictureLimits, SayCapabilities, SessionCapabilities,
+    SessionManagerRole, SlashCommand, WhileWorking,
 };
 
 /// What the node can do with a session of `harness`, given its harness plugin's role (`None`: no plugin speaks for
-/// it; one without `capabilities` doesn't say), what its session manager can do, and the node's own settings.
+/// it; one without `capabilities` doesn't say), what its session manager can do, and the node's own settings
+/// (`commands_allowed`: its `session_commands:`, None when unset).
 pub fn compute(
     harness: Option<&str>,
     plugin: Option<&HarnessRole>,
     manager: Option<&SessionManagerRole>,
-    commands_allowed: bool,
+    commands_allowed: Option<&[String]>,
     mcp_server: bool,
 ) -> SessionCapabilities {
     let builtin;
@@ -32,6 +34,26 @@ pub fn compute(
     let api_withdraw = plugin.is_some_and(|p| p.withdraw);
     // A plugin that runs its sessions itself gives each Fleetlayer's tools as it starts it.
     let hosted = plugin.is_some_and(|p| p.hosts);
+    // The commands its harness says are safe to type; one that only says it takes commands gets the two every agent
+    // the node types commands into has had. The node's own list, when set, is the list: with the harness's words for
+    // the ones it knows.
+    let declared = match (agent.command_list.is_empty(), agent.commands) {
+        (true, true) => default_commands(),
+        _ => agent.command_list.clone(),
+    };
+    let command_list: Vec<SlashCommand> = match commands_allowed {
+        _ if !keys || declared.is_empty() => vec![],
+        None => declared,
+        Some(allowed) => allowed
+            .iter()
+            .map(|a| a.trim())
+            .filter(|a| !a.is_empty())
+            .map(|a| {
+                let known = declared.iter().find(|d| d.command == a).cloned();
+                known.unwrap_or_else(|| SlashCommand { command: a.to_string(), description: None })
+            })
+            .collect(),
+    };
     SessionCapabilities {
         // Typed in through the session manager or said through the agent's API, the pictures within the link's limits.
         // Files go to any agent that takes several lines: the node keeps them and adds a `File: <path>` line for each.
@@ -50,7 +72,10 @@ pub fn compute(
             p.answer = p.answer.filter(|_| keys || api_answer);
             p
         }),
-        commands: agent.commands && keys && commands_allowed,
+        commands: !command_list.is_empty(),
+        command_list,
+        // Through its own model menu, which only Claude Code's is known well enough to drive.
+        model: agent.model.clone().filter(|m| keys && harness == Some("claude") && !m.models.is_empty()),
         subagents: agent.subagents,
         transcript: agent.transcript,
         mcp: mcp_server && (hosted || harness.is_some_and(crate::start::takes_mcp)),
@@ -71,11 +96,32 @@ fn known(harness: Option<&str>) -> SessionCapabilities {
             }),
             interrupt: true,
             commands: true,
+            command_list: default_commands(),
+            model: Some(claude_models()),
             ..Default::default()
         },
         // Stopped only while its screen offers its interrupt key, so an agent the node doesn't know is safe too.
         _ => SessionCapabilities { interrupt: true, ..Default::default() },
     }
+}
+
+/// The slash commands typed into an agent that takes them and names none: the two that act at once in every agent
+/// that has them.
+fn default_commands() -> Vec<SlashCommand> {
+    let c = |command: &str, description: &str| SlashCommand {
+        command: command.into(),
+        description: Some(description.into()),
+    };
+    vec![
+        c("/compact", "Summarise the conversation so far to free up context"),
+        c("/clear", "Start a new conversation in this session"),
+    ]
+}
+
+/// The models Claude Code's own model menu offers by name, when no harness plugin says.
+fn claude_models() -> ModelCapabilities {
+    let m = |value: &str, name: &str| ModelOption { value: value.into(), name: name.into() };
+    ModelCapabilities { models: vec![m("opus", "Opus"), m("fable", "Fable"), m("sonnet", "Sonnet"), m("haiku", "Haiku")] }
 }
 
 /// A harness plugin's role, if it speaks for `harness`.
@@ -116,6 +162,8 @@ mod tests {
             subagents: true,
             transcript: true,
             mcp: true,
+            command_list: default_commands(),
+            model: Some(claude_models()),
         }
     }
 
@@ -127,7 +175,7 @@ mod tests {
     fn what_the_harness_declares_reaches_the_session_when_its_manager_can_type() {
         let mut d = claude_code();
         d.say.as_mut().unwrap().pictures = Some(PictureLimits { max: 99, ..PictureLimits::say() });
-        let c = compute(Some("claude"), Some(&role(d)), Some(&herdr()), true, true);
+        let c = compute(Some("claude"), Some(&role(d)), Some(&herdr()), None, true);
         // The node's own picture limits, never a plugin's.
         assert_eq!(c.say.as_ref().unwrap().pictures, Some(PictureLimits::say()));
         // Files to any agent that takes several lines: the node writes them and adds a line for each.
@@ -140,31 +188,31 @@ mod tests {
     #[test]
     fn a_manager_that_cant_type_takes_away_everything_typed() {
         let watch_only = SessionManagerRole { interrupt: true, ..Default::default() };
-        let c = compute(Some("claude"), Some(&role(claude_code())), Some(&watch_only), true, false);
+        let c = compute(Some("claude"), Some(&role(claude_code())), Some(&watch_only), None, false);
         assert_eq!(c.say, None);
         assert_eq!(c.queue, Some(QueueCapabilities { edit: false, send_now: false }), "still shown, not editable");
         assert!(c.interrupt, "ACP's session/cancel still stops it");
         assert!(!c.commands && !c.mcp);
         assert_eq!(c.prompts.unwrap().answer, None);
-        let none = compute(Some("claude"), Some(&role(claude_code())), None, true, false);
+        let none = compute(Some("claude"), Some(&role(claude_code())), None, None, false);
         assert!(!none.interrupt && none.say.is_none());
     }
 
     #[test]
     fn no_slash_commands_when_the_node_allows_none() {
-        assert!(!compute(Some("claude"), Some(&role(claude_code())), Some(&herdr()), false, false).commands);
+        assert!(!compute(Some("claude"), Some(&role(claude_code())), Some(&herdr()), Some(&[]), false).commands);
     }
 
     #[test]
     fn without_a_harness_plugin_the_node_knows_claude_codes_terminal_and_everyones_interrupt_key() {
-        let claude = compute(Some("claude"), None, Some(&herdr()), true, false);
+        let claude = compute(Some("claude"), None, Some(&herdr()), None, false);
         let say = claude.say.unwrap();
         assert_eq!((say.while_working, say.multiline, say.pictures.is_some()), (WhileWorking::Queue, true, true));
         assert!(claude.interrupt && claude.commands);
         assert!(claude.queue.is_none() && claude.prompts.is_none() && !claude.transcript);
-        let codex = compute(Some("codex"), None, Some(&herdr()), true, true);
+        let codex = compute(Some("codex"), None, Some(&herdr()), None, true);
         assert_eq!(codex, SessionCapabilities { interrupt: true, mcp: true, ..Default::default() });
-        let unknown = compute(None, None, Some(&herdr()), true, true);
+        let unknown = compute(None, None, Some(&herdr()), None, true);
         assert_eq!(unknown, SessionCapabilities { interrupt: true, ..Default::default() });
     }
 
@@ -199,12 +247,12 @@ mod tests {
             ..Default::default()
         };
         let watch_only = SessionManagerRole::default();
-        let c = compute(Some("pi"), Some(&pi), Some(&watch_only), true, false);
+        let c = compute(Some("pi"), Some(&pi), Some(&watch_only), None, false);
         assert_eq!(c.say.unwrap().while_working, WhileWorking::Steer);
         assert!(c.prompts.unwrap().answer.is_some());
         // Without the API, the same declaration needs a manager that types.
         let typed = HarnessRole { say: false, answer: false, ..pi };
-        let c = compute(Some("pi"), Some(&typed), Some(&watch_only), true, false);
+        let c = compute(Some("pi"), Some(&typed), Some(&watch_only), None, false);
         assert!(c.say.is_none() && c.prompts.unwrap().answer.is_none());
         // A turn stopped through the agent's API needs no session manager at all.
         let codex = HarnessRole {
@@ -213,14 +261,14 @@ mod tests {
             capabilities: Some(SessionCapabilities { interrupt: true, ..Default::default() }),
             ..Default::default()
         };
-        assert!(compute(Some("codex"), Some(&codex), None, true, false).interrupt);
+        assert!(compute(Some("codex"), Some(&codex), None, None, false).interrupt);
         let keys_only = HarnessRole { interrupt: false, ..codex };
-        assert!(!compute(Some("codex"), Some(&keys_only), None, true, false).interrupt);
+        assert!(!compute(Some("codex"), Some(&keys_only), None, None, false).interrupt);
     }
 
     #[test]
     fn absent_and_false_members_are_left_out_so_an_app_reads_absent_as_unsupported() {
-        let c = compute(Some("codex"), None, Some(&herdr()), true, false);
+        let c = compute(Some("codex"), None, Some(&herdr()), None, false);
         assert_eq!(serde_json::to_value(&c).unwrap(), serde_json::json!({"interrupt": true}));
         assert_eq!(serde_json::to_value(SessionCapabilities::default()).unwrap(), serde_json::json!({}));
     }
@@ -230,10 +278,10 @@ mod tests {
         let mut d = claude_code();
         d.queue = Some(QueueCapabilities { edit: true, send_now: true });
         let mut r = role(d);
-        let c = compute(Some("claude"), Some(&r), None, true, true);
+        let c = compute(Some("claude"), Some(&r), None, None, true);
         assert!(c.queue.as_ref().is_some_and(|q| !q.edit && !q.send_now));
         r.send_now = true;
-        let c = compute(Some("claude"), Some(&r), None, true, true);
+        let c = compute(Some("claude"), Some(&r), None, None, true);
         assert!(c.queue.as_ref().is_some_and(|q| !q.edit && q.send_now));
     }
 }

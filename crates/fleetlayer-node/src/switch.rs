@@ -411,7 +411,7 @@ async fn resume(node: &Arc<Node>, p: &Pending, why: &str) -> Result<(), RpcError
         harness: Some(p.from.clone()),
         prompt: Some(format!("{why}; carrying on here.")),
         resume: Some(p.old.clone()),
-        model: None,
+        model: crate::kept_model::of(node, &p.old).await,
         effort: None,
         notify: None,
         profile: None,

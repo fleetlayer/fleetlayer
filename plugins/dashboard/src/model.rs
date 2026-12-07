@@ -178,6 +178,8 @@ pub struct SessionMeta {
     pub restart_needed: Option<Vec<String>>,
     /// What its harness and node can do from elsewhere (`{say, prompts: {answer: {only, multiQuestion, …}}, …}`).
     pub capabilities: Option<Value>,
+    /// The model it uses now (`{name, id?, value?}`), when its harness says.
+    pub model: Option<Value>,
 }
 
 impl Session {
@@ -228,6 +230,11 @@ impl Session {
 
     pub fn harness(&self) -> &str {
         self.meta.harness.as_deref().or(self.harness_plugin.as_deref()).unwrap_or("agent")
+    }
+
+    /// The model it uses now, as its harness shows it (`Opus 5.5`), when known.
+    pub fn model_name(&self) -> Option<&str> {
+        self.meta.model.as_ref()?["name"].as_str().filter(|n| !n.is_empty())
     }
 
     /// Its forms that read cleanly, oldest first.

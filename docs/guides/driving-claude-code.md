@@ -57,6 +57,8 @@ dashes, not by being only dashes.
   again), or drop it. A newer message should send the earlier one first when the box still holds exactly it, so
   they arrive in order, and a box that empties by itself (someone pressed Enter, or cleared it) resolves it.
 - **Keep commands to a list of exact strings** (`/compact`, `/clear`): `/compact <instructions>` would steer the agent.
+  Offer only commands that act at once. Most of Claude Code's others open something in the terminal that waits for a
+  key (`/model`, `/fast`, `/usage`, `/cost`: a menu or a tabbed dialog) or start a turn (`/init`).
   Only a person's own token should type free text, one line that doesn't start with `/` or `!`, because the agent
   takes it as their words.
 - **Never type into a session whose agent has ended.** Its terminal may be a plain shell by now, where typed text runs
@@ -93,6 +95,39 @@ which the screen can't tell apart (only the `popAll` lines can). So:
 
 Do it only when every queued message is the same person's: typing someone else's back in would put it under the
 editor's name.
+
+## Changing a session's model
+
+Seen on Claude Code 2.1.337 (7 Dec 2026):
+
+- **`/model opus` typed as one line switches with no menu, and changes the default for every new session.** It prints
+  "Set model to Opus 5.5 and saved as your default for new sessions" and writes `model` to `~/.claude/settings.json`.
+  So does Enter on a row of the menu. Moving one session that way moves every session started after it.
+- **The menu has a key for one session.** `/model` alone opens it: a numbered list (`Default`, `Opus`, `Fable`,
+  `Sonnet`, `Haiku`, each with the model it stands for), the cursor on the model in use (marked `✔`), and under it
+  "s to use this session only · Enter to save". Move with the arrow keys, read the menu again to see the cursor where
+  you meant it, then press `s`. It prints "Set model to Haiku 5.5 for this session only". Don't press a row's
+  number: it picks and saves.
+- **It asks once when the conversation is cached.** "Switch model? … This conversation is cached for the current
+  model" with `1. Yes, switch to Haiku 5.5` and `2. No, go back`: Enter confirms. It doesn't ask before the first
+  reply or once the cache has expired. Treat any other dialog as the person's (a model that draws on usage credits).
+- **It works mid-turn.** The menu opens while the agent works. The reply being written finishes on the old model and
+  the next request goes to the new one; the footer still names the old model until that turn ends, and "Set model to
+  …" shows for a moment beside the reply instead of in the transcript.
+- **Hear changes from the hooks.** `PostModelSwitch` fires at every change, whoever made it, with `from_model` and
+  `to_model` (the model's ID, `claude-opus-5-5`). `PreModelSwitch` fires for a row the cursor only moved over, so it
+  says nothing about what was chosen. `SessionStart` names the `model` of a session started new, and nothing for a
+  resumed one. In the transcript, each reply's `message.model` is the model that wrote it, which is the old one for
+  a reply in flight during a switch.
+- **A resumed session starts on the default,** not the model it last used, when that was chosen for one session:
+  `claude --resume <id>` with no `--model`. `--resume <id> --model sonnet` resumes on Sonnet, with no warning on a
+  short session and without touching the default; a long conversation resumed after a break can show "Resume this
+  conversation?" first. So whatever resumes sessions for you has to remember the model and pass it: Fleetlayer's
+  node keeps the model a person chose (`moved-models.json` in its state directory) and resumes with it after a
+  restart or an account move. A session you resume by hand (`claude --resume`) is on the default again.
+
+Fleetlayer's node does this for a signed-in person (`POST /v1/sessions/model`, [protocol](../protocol.md)), and only
+for a person: an agent that could switch models could spend its person's limits on another one.
 
 ## Reading what the person said
 

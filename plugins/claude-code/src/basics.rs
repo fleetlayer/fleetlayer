@@ -106,7 +106,10 @@ mod tests {
         crate::hooks::install(&p, &cmd).unwrap();
         set(&p, false).unwrap();
         let v: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
-        assert!(v["hooks"].get("SessionStart").is_none());
+        // The plugin's own `SessionStart` hook (a new session's model) stays; the basics one is gone.
+        let starts = v["hooks"]["SessionStart"].as_array().unwrap();
+        assert_eq!(starts.len(), 1);
+        assert_ne!(starts[0]["hooks"][0]["command"], COMMAND);
         assert!(v["hooks"].get("PreToolUse").is_some());
     }
 

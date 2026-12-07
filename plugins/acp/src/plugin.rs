@@ -300,6 +300,7 @@ fn capabilities() -> ext::SessionCapabilities {
         subagents: false,
         transcript: true,
         mcp: true,
+        ..Default::default()
     }
 }
 

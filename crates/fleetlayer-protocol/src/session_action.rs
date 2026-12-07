@@ -11,15 +11,19 @@ impl SessionAction {
             SessionAction::Command { .. } => "command",
             SessionAction::Say { .. } => "attach",
             SessionAction::Interrupt | SessionAction::SendNow => "interrupt",
-            SessionAction::Withdraw { .. } | SessionAction::ClearInput | SessionAction::SendLeft { .. } => "attach",
+            SessionAction::Withdraw { .. }
+            | SessionAction::ClearInput
+            | SessionAction::SendLeft { .. }
+            | SessionAction::SetModel { .. } => "attach",
         }
     }
 
     /// The verb when a signed-in person asks, through the control plane's own routes: a person's interrupt or send
-    /// now is their `attach` (they could press the key in its terminal), as a say is.
+    /// now is their `attach` (they could press the key in its terminal), as a say is, and so is a slash command they
+    /// run (`POST /v1/sessions/command`).
     pub fn person_verb(&self) -> &'static str {
         match self {
-            SessionAction::Interrupt | SessionAction::SendNow => "attach",
+            SessionAction::Interrupt | SessionAction::SendNow | SessionAction::Command { .. } => "attach",
             _ => self.verb(),
         }
     }

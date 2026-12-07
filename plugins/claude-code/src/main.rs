@@ -16,6 +16,7 @@ mod ask_hook;
 mod basics;
 mod hooks;
 mod managed;
+mod model;
 mod queue;
 mod socket;
 mod trust;
@@ -34,8 +35,8 @@ use fleetlayer_protocol::acp::{
 };
 use fleetlayer_protocol::ext::{
     self, AnswerCapabilities, Deliver, Delivered, HarnessRole, NodeMeta, PictureLimits, PluginMeta, PromptCapabilities,
-    PromptKind, QueueCapabilities, Roles, SayCapabilities, SessionCapabilities, SessionMeta, Via, WhileWorking,
-    meta_key,
+    PromptKind, QueueCapabilities, Roles, SayCapabilities, SessionCapabilities, SessionMeta, SessionModel,
+    SlashCommand, Via, WhileWorking, meta_key,
 };
 use fleetlayer_protocol::rpc::{RpcError, code};
 use serde::Deserialize;
@@ -70,6 +71,8 @@ struct Plugin {
     queues: std::sync::Mutex<std::collections::HashMap<String, ext::QueueReport>>,
     /// The sessions whose last turn was looked up in their transcript (once each, since this plugin started).
     seeded: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Each running session's model, from the hooks and its transcript.
+    models: std::sync::Mutex<model::Models>,
 }
 
 impl Plugin {
@@ -195,6 +198,7 @@ impl Handler for Shared {
                             started_at: r.started_at.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok()),
                             queued: plugin.queued.lock().expect("queued").get(&r.session_id).cloned(),
                             restart_needed: Some(restart.into_iter().collect()),
+                            model: plugin.models.lock().expect("models").of(&r.session_id),
                             ..Default::default()
                         };
                         SessionInfo {
@@ -392,6 +396,12 @@ async fn start_hooks(plugin: Arc<Plugin>, peer: Peer, home: PathBuf, settings: P
                     return;
                 }
                 let Ok(v) = serde_json::from_str::<Value>(&line) else { return };
+                // Its model, when the event says (a start, a switch): told at once.
+                let models = {
+                    let mut m = plugin.models.lock().expect("models");
+                    if m.event(&v, jiff::Timestamp::now()) { m.changed() } else { vec![] }
+                };
+                tell_models(&peer, models);
                 let changed = plugin.tracker.lock().expect("tracker").event(&v, jiff::Timestamp::now());
                 if let Some(session) = changed {
                     let waiting = plugin.tracker.lock().expect("tracker").get(&session).cloned().unwrap_or_default();
@@ -415,6 +425,23 @@ async fn start_hooks(plugin: Arc<Plugin>, peer: Peer, home: PathBuf, settings: P
             });
         }
     });
+}
+
+/// Tell the node each of these sessions' model (`meta.model`).
+fn tell_models(peer: &Peer, models: Vec<(String, SessionModel)>) {
+    for (session, model) in models {
+        let meta = SessionMeta { model: Some(model), ..Default::default() };
+        let n = SessionNotification {
+            session_id: session,
+            update: SessionUpdate::Info(SessionInfoUpdate {
+                session_update: SessionInfoTag::SessionInfoUpdate,
+                title: None,
+                updated_at: None,
+                meta: Some(ext::meta_with(meta_key::SESSION, &meta)),
+            }),
+        };
+        peer.notify(acp::method::SESSION_UPDATE, &n);
+    }
 }
 
 /// Say when the set of deliverable sessions changes (a session started, ended or was resumed).
@@ -449,12 +476,20 @@ async fn follow_queues(plugin: Arc<Plugin>, peer: Peer) {
                 let t = plugin.tracker.lock().expect("tracker");
                 (t.watched(), t.agents())
             };
+            let now_running = running.clone();
             let (f, (changed, answered)) = tokio::task::spawn_blocking(move || {
                 let out = f.poll_watching(&running, |id| socket::transcript(&dir, id), &watch, &agents);
                 (f, out)
             })
             .await
             .unwrap_or_default();
+            // Each session's model as its transcript has it now, with the hooks' word.
+            let models = {
+                let mut m = plugin.models.lock().expect("models");
+                m.read(&now_running, f.models());
+                m.changed()
+            };
+            tell_models(&peer, models);
             for (session, call) in answered {
                 if !plugin.tracker.lock().expect("tracker").answered(&session, &call) {
                     continue;
@@ -532,6 +567,19 @@ fn capabilities(hooks: bool) -> SessionCapabilities {
             }),
         }),
         commands: true,
+        // The ones that act at once with no arguments and open nothing in the terminal (2.1.337). Not `/model`,
+        // `/fast`, `/usage` and the like (each opens a menu or a dialog), nor one that starts a turn (`/init`).
+        command_list: vec![
+            SlashCommand {
+                command: "/compact".into(),
+                description: Some("Summarise the conversation so far to free up context".into()),
+            },
+            SlashCommand {
+                command: "/clear".into(),
+                description: Some("Start a new conversation in this session".into()),
+            },
+        ],
+        model: Some(model::offered()),
         subagents: true,
         transcript: true,
         mcp: true,
