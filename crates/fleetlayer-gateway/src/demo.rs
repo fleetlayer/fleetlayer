@@ -41,24 +41,25 @@ pub async fn app(listen: SocketAddr, state_dir: PathBuf, fresh: bool) -> anyhow:
     // A service of its own beside the plugins': the control plane, listed in gateway.yaml.
     cfg.services.insert(
         "control".into(),
-        ServiceConfig { url: Some("http://127.0.0.1:9".into()), health: Some("/healthz".into()), ..Default::default() },
+        ServiceConfig { url: Some("http://127.0.0.1:7681".into()), health: Some("/healthz".into()), ..Default::default() },
     );
     let reg = Registry::new(cfg);
-    // Each at the discard port, where nothing answers.
-    let announced = |plugin: &str, name: &str, health: bool| Announced {
+    // Each at a port of its own, as plugins are, so a service that's down reads "Not answering on port 7686". The demo
+    // never checks them: its checks' results are set below.
+    let announced = |plugin: &str, name: &str, port: u16, health: bool| Announced {
         plugin: plugin.into(),
         name: name.into(),
-        url: "http://127.0.0.1:9".into(),
+        url: format!("http://127.0.0.1:{port}"),
         health: health.then(|| "/healthz".into()),
         hosts: vec![],
     };
     reg.set_announced(vec![
-        announced("dashboard", "dashboard", true),
-        announced("pages", "pages", true),
-        Announced { hosts: vec!["*--*.apps".into()], ..announced("pages", "apps", true) },
-        announced("ai-auth", "ai-auth-hub", true),
-        announced("signin", "signin", true),
-        announced("shared-folders", "files", false),
+        announced("dashboard", "dashboard", 7682, true),
+        announced("pages", "pages", 7683, true),
+        Announced { hosts: vec!["*--*.apps".into()], ..announced("pages", "apps", 7684, true) },
+        announced("ai-auth", "ai-auth-hub", 7685, true),
+        announced("signin", "signin", 7686, true),
+        announced("shared-folders", "files", 7687, false),
     ])
     .await;
     let monitor = Monitor::new(reg.clone());
@@ -136,7 +137,7 @@ mod tests {
             assert!(html.contains(want), "{want:?} isn't on the page");
         }
         // State is one word; why a check failed sits under the name, and a service with no check says so (sc-11014).
-        assert!(html.contains("<small class=err>Connection refused"), "{html}");
+        assert!(html.contains(r#"title="Connection refused (os error 111)">Not answering on port 7686<"#), "{html}");
         assert!(html.contains("<td><span class=down>down</span></td>"), "{html}");
         assert!(html.contains("<span class=wait>not checked</span>"), "{html}");
         fleetlayer_web::check_page(&html, None).unwrap();

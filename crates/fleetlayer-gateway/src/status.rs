@@ -75,11 +75,38 @@ fn state_cell(c: Option<&Check>) -> String {
 }
 
 /// Why a check that's down failed, as a line under the row's name; nothing when it's up or has no reason.
-fn error_line(c: Option<&Check>) -> String {
+/// Why a check that's down failed, as a line under the row's name; nothing when it's up or has no reason. The line is in
+/// plain words ("Not answering on port 7681"); the system's own message is its tooltip. `backend` is the service's own
+/// address, when it has one.
+fn error_line(c: Option<&Check>, backend: Option<&str>) -> String {
     match c.filter(|c| c.up == Some(false)).and_then(|c| c.last_error.as_deref()) {
-        Some(e) if !e.is_empty() => format!("<small class=err>{}</small>", esc(e)),
+        Some(e) if !e.is_empty() => {
+            format!("<small class=err title=\"{}\">{}</small>", esc(e), esc(&plain_error(e, backend)))
+        }
         _ => String::new(),
     }
+}
+
+/// A check's error in the reader's words: what the service did, not the operating system's message.
+fn plain_error(e: &str, backend: Option<&str>) -> String {
+    let port = backend.and_then(port_of).or_else(|| port_of(e));
+    let on = port.map(|p| format!(" on port {p}")).unwrap_or_default();
+    if e.contains("Connection refused") || e.contains("connection refused") {
+        format!("Not answering{on}")
+    } else if e.contains("timed out") || e.contains("deadline") {
+        format!("Took too long to answer{on}")
+    } else if let Some((_, status)) = e.split_once(" answered ") {
+        format!("Answered {status}")
+    } else {
+        e.to_string()
+    }
+}
+
+/// The port of the first `scheme://host:port` in `s`.
+fn port_of(s: &str) -> Option<u16> {
+    let rest = &s[s.find("://")? + 3..];
+    let authority = rest.split(['/', ' ', ':']).next().map(|h| &rest[h.len()..])?;
+    authority.strip_prefix(':')?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
 /// A clock pinned by `demo`, so its page says the same "N s ago" on every run (for screenshots).
@@ -139,7 +166,7 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
         let state = if r.health.is_some() { state_cell(c) } else { "<span class=wait>not checked</span>".into() };
         rows.push_str(&format!(
             "<tr><td><a href=\"{a}/\">{n}</a><small class=addr>{a}</small>{err}</td><td>{state}</td><td>{last}</td></tr>",
-            err = error_line(c),
+            err = error_line(c, Some(&r.url)),
             a = esc(&addr),
             n = esc(&r.name),
             last = ago(c.and_then(|c| c.last_ok)),
@@ -151,7 +178,7 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
             rows.push_str(&format!(
                 "<tr><td>{n}<br><small>gone from the registry</small>{err}</td><td>{st}</td><td>{last}</td></tr>",
                 n = esc(name),
-                err = error_line(Some(c)),
+                err = error_line(Some(c), None),
                 st = state_cell(Some(c)),
                 last = ago(c.last_ok)
             ));
@@ -162,7 +189,7 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
         let c = find(Kind::Node, "node");
         others.push_str(&format!(
             "<tr><td>Connected to your fleet{}</td><td>{}</td><td>{}</td></tr>",
-            error_line(c),
+            error_line(c, None),
             state_cell(c),
             ago(c.and_then(|c| c.last_ok))
         ));
@@ -172,7 +199,7 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
         others.push_str(&format!(
             "<tr><td>Heartbeat {}{}</td><td>{}</td><td>{}</td></tr>",
             esc(name),
-            error_line(c),
+            error_line(c, None),
             state_cell(c),
             ago(c.and_then(|c| c.last_push))
         ));
@@ -309,3 +336,23 @@ const CSS: &str = r#".status main{max-width:52rem;margin:0 auto;padding:var(--sp
 /* The services table and the row under it (the fleet link, heartbeats) share their State and Last answered columns. */
 .status table.cols{table-layout:fixed}.status .cols :is(td,th):nth-child(2){width:7.5rem}.status .up,.status .down,.status .wait{white-space:nowrap}.status .cols :is(td,th):nth-child(3){width:7.5rem}
 @media (max-width:600px){.status small.addr{display:none}.status td{overflow-wrap:break-word}}"#;
+
+#[cfg(test)]
+mod plain_tests {
+    use super::{plain_error, port_of};
+
+    #[test]
+    fn a_check_error_reads_in_plain_words() {
+        let refused =
+            "http://127.0.0.1:7681/healthz: error sending request: tcp connect error: Connection refused (os error 111)";
+        assert_eq!(plain_error(refused, None), "Not answering on port 7681");
+        assert_eq!(
+            plain_error("Connection refused (os error 111)", Some("http://127.0.0.1:7690")),
+            "Not answering on port 7690"
+        );
+        assert_eq!(plain_error("http://h:9/x answered 503 Service Unavailable", None), "Answered 503 Service Unavailable");
+        assert_eq!(plain_error("operation timed out", None), "Took too long to answer");
+        assert_eq!(plain_error("something else", None), "something else");
+        assert_eq!(port_of("https://example.com/x"), None);
+    }
+}
