@@ -24,7 +24,8 @@ export type Form = {
 export type Question = {
   header?: string
   question: string
-  kind: 'one' | 'many' | 'yesNo' | 'text'
+  /** `done`: a step for the person, one Done box to tick, then send. */
+  kind: 'one' | 'many' | 'yesNo' | 'text' | 'done'
   options?: { label: string; description?: string }[]
   /** The option recommended, by index from 0. */
   recommended?: number

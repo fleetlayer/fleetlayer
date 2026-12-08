@@ -195,3 +195,43 @@ fn a_session_the_node_doesnt_know_yet_keeps_its_questions_for_a_while() {
     assert!(m.gone("s1", t0 + jiff::SignedDuration::from_mins(40 + 30)), "unknown for the whole grace: it ended");
     assert!(m.sessions().is_empty());
 }
+
+#[test]
+fn a_step_reads_as_done_their_words_or_both() {
+    // sc-10984: a step for the person is one Done checkbox, never Yes and No; words alone say it wasn't ticked.
+    let step = || Ask {
+        questions: vec![FormQuestion {
+            header: String::new(),
+            question: "Create the deploy key".into(),
+            kind: FormKind::Done,
+            options: vec![],
+            recommended: None,
+            other: true,
+        }],
+        ..Default::default()
+    };
+    let cases = [
+        (vec![0], None, "Create the deploy key → Done"),
+        (vec![0], Some("it's in the vault"), "Create the deploy key → Done; in their own words: it's in the vault"),
+        (
+            vec![],
+            Some("the console is down"),
+            "Create the deploy key → not ticked Done; in their own words: the console is down",
+        ),
+    ];
+    for (session, (chosen, text, line)) in cases.into_iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(dir.path().into()).unwrap();
+        let q = s.ask("ops@laptop", &format!("s{session}"), step(), Timestamp::now()).unwrap();
+        assert_eq!(q.form.questions[0].options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Done"]);
+        let taken = s.answer(&FormAnswer {
+            session_id: format!("s{session}"),
+            form_id: q.form.id.clone(),
+            version: 1,
+            answers: vec![QuestionAnswer { chosen, text: text.map(str::to_owned) }],
+            by: by("nathan"),
+        });
+        assert!(taken.taken, "{taken:?}");
+        assert_eq!(store::answer_lines(s.get(&q.form.id).unwrap()), [line]);
+    }
+}

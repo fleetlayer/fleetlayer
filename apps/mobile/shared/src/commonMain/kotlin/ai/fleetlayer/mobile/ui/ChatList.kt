@@ -695,7 +695,11 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
                     }
                 }
                 if (question.takesWords) {
-                    val placeholder = if (question.kind == SessionForm.Kind.TEXT) "Your answer" else "Or write your own"
+                    val placeholder = when (question.kind) {
+                        SessionForm.Kind.TEXT -> "Your answer"
+                        SessionForm.Kind.DONE -> "Add a note, or say what's in the way"
+                        else -> "Or write your own"
+                    }
                     // Return starts a new line: the answer reaches the agent as a message, line breaks and all. (A
                     // blocked session's menu keeps one line: its own box would take a line break as Enter.)
                     WordsField(placeholder, answers.typed(q), answers.typing(q), open, lines = WORDS_LINES) { answers.type(q, it) }

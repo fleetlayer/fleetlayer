@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use fleetlayer_protocol::forms::{
-    AnsweredBy, Form, FormAnswer, FormAnswered, FormKind, FormOption, FormQuestion, QuestionAnswer,
+    AnsweredBy, DONE, Form, FormAnswer, FormAnswered, FormKind, FormOption, FormQuestion, QuestionAnswer,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -126,6 +126,11 @@ impl Store {
             if q.kind == FormKind::YesNo && q.options.is_empty() {
                 q.options =
                     ["Yes", "No"].map(|l| FormOption { label: l.into(), description: None, preview: None }).into();
+            }
+            // A step's one option is always Done, whatever the agent wrote (sc-10984).
+            if q.kind == FormKind::Done {
+                q.options = vec![FormOption { label: DONE.into(), description: None, preview: None }];
+                q.recommended = None;
             }
         }
         let (id, version, asked_at) = match &a.replaces {
@@ -338,7 +343,12 @@ pub fn answer_lines(q: &Question) -> Vec<String> {
         .map(|(question, a)| {
             let mut parts: Vec<String> =
                 a.chosen.iter().filter_map(|c| question.options.get(*c as usize)).map(|o| o.label.clone()).collect();
-            if let Some(t) = a.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            let words = a.text.as_deref().map(str::trim).filter(|t| !t.is_empty());
+            // A step answered only in words wasn't ticked: say so, so the agent doesn't take it as done.
+            if question.kind == FormKind::Done && a.chosen.is_empty() && words.is_some() {
+                parts.push("not ticked Done".into());
+            }
+            if let Some(t) = words {
                 parts.push(own_words(t));
             }
             format!("{} → {}", question.question.trim(), parts.join("; "))

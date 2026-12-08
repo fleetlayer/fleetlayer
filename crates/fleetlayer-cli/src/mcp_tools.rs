@@ -84,7 +84,7 @@ pub(crate) const MARKED: &[Mark] = &[
         objects: &["form"],
         about: Some(
             "Ask the person something without stopping (instead of a question tool that blocks): one question from \
-             the fields, or up to four as form {questions: [{question, kind (one, many, text, yesNo), options: \
+             the fields, or up to four as form {questions: [{question, kind (one, many, text, yesNo, done), options: \
              [{label, description?, preview?}], recommended?, other?, header?}], title?, priority?, to?, replaces?}. \
              Answers at once with the question's ID; carry on or end your turn, and the answer arrives as a message.",
         ),

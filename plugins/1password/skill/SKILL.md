@@ -37,7 +37,7 @@ that may write that vault: a service account (`OP_SERVICE_ACCOUNT_TOKEN`) or the
 when there are several). With neither here, ask a session on a machine that has one to run it. `--json` gives the link,
 vault, item and field.
 
-Every request to paste a secret (a `fleetlayer ask`, a task for the person) carries the link, the vault, the item and
+Every request to paste a secret (a `fleetlayer ask --done`, never a yes-or-no question; a task for the person) carries the link, the vault, the item and
 the field: "Paste the new Hetzner API token into the `token` field: vault `agents`, item `hetzner`
 (https://start.1password.com/open/i?…), replacing the placeholder, and save." The reference your code reads is exactly
 `op://<vault>/<item>/<field>`.

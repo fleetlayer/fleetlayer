@@ -142,3 +142,25 @@ fn an_answered_rows_session_reads_like_the_waiting_cards() {
     assert_eq!(session_label("pr-review@reviewer", "reviewer"), "<b>pr-review</b> on reviewer");
     assert_eq!(session_label("a<b@n", "n"), "<b>a&lt;b</b> on n");
 }
+
+#[test]
+fn a_step_is_one_done_checkbox_sent_ticked_with_words_or_both() {
+    // sc-10984: never a Yes/No radio for a step the person does.
+    let step = form(json!({"id": "q_3", "version": 1, "askedAt": "2026-12-07T10:00:00Z", "questions": [
+        {"question": "Create the deploy key", "kind": "done", "options": [{"label": "Done"}]}]}));
+    let x = Session { session_id: "s1".into(), node: "laptop".into(), ..Default::default() };
+    let card = form_card(&x, &step, "tok", Ok(()), 0);
+    assert!(card.contains(r#"<input type="checkbox" name="q0" value="0">"#), "not ticked to start with: {card}");
+    assert!(!card.contains(r#"type="radio""#), "{card}");
+    assert!(card.contains("Add a note, or say what"), "{card}");
+    let both = answers(&step, &fields(&[("q0", "0"), ("t0", "it's in the vault")])).unwrap();
+    assert_eq!(
+        both,
+        vec![QuestionAnswer { chosen: vec![0], text: Some("it's in the vault".into()) }],
+        "words don't untick it"
+    );
+    assert_eq!(answer_lines(&step, &both), vec!["Done, “it's in the vault”"]);
+    let words = answers(&step, &fields(&[("t0", "the console is down")])).unwrap();
+    assert_eq!(words, vec![QuestionAnswer { chosen: vec![], text: Some("the console is down".into()) }]);
+    assert_eq!(answers(&step, &fields(&[])).unwrap_err(), "Choose an answer first.");
+}

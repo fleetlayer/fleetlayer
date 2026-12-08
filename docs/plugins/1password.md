@@ -133,8 +133,8 @@ Made the item, with "paste-the-value-here" in the field. Vault agents, item hetz
   that has one.
 - `--json` prints one object: `link`, `vault`, `item`, `field`, `reference`, `created_item`, `added_field`.
 
-The request then gives the link, the vault, the item and the field, in a `fleetlayer ask` or a task on the person's
-list. The phone app shows it as a link you tap.
+The request then gives the link, the vault, the item and the field, in a `fleetlayer ask --done` (a Done box they tick once it's pasted) or a task on the
+person's list. The phone app shows it as a link you tap.
 
 ## Ask each time
 

@@ -413,6 +413,7 @@ fn plan(name: &str, a: &Args, caller: &Value) -> Result<Plan, String> {
                 options: a.list("options"),
                 many: a.b("many"),
                 text: a.b("text"),
+                done: a.b("done"),
                 recommend: a.n("recommend")?,
                 no_other: a.b("no_other"),
                 header: a.s("header"),
@@ -807,6 +808,11 @@ mod tests {
                 "other": true, "recommended": 0}], "to": "alice"})
         );
         assert_eq!(form(json!({"question": "Ship it?"})).unwrap()["questions"][0]["kind"], "yesNo");
+        let step = form(json!({"question": "Create the key", "done": true})).unwrap();
+        assert_eq!(
+            (step["questions"][0]["kind"].as_str(), step["questions"][0]["options"][0]["label"].as_str()),
+            (Some("done"), Some("Done"))
+        );
         let given = json!({"questions": [{"question": "Q", "kind": "text"}]});
         assert_eq!(form(json!({"form": given.clone()})).unwrap(), given);
         assert_eq!(form(json!({"form": given.to_string()})).unwrap(), given);

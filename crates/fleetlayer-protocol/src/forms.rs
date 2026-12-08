@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 pub const MAX_QUESTIONS: usize = 4;
 /// The most options in one question.
 pub const MAX_OPTIONS: usize = 8;
+/// The one option of a [`FormKind::Done`] question.
+pub const DONE: &str = "Done";
 /// The most a form may hold, in bytes of JSON: it travels in a session's state to every app.
 pub const MAX_BYTES: usize = 24 * 1024;
 
@@ -62,6 +64,10 @@ pub enum FormKind {
     YesNo,
     /// The person's own words.
     Text,
+    /// A step the person does (create a token, sign in somewhere): one `Done` checkbox, the only option, which they
+    /// tick when it's done, with their own words beside it or instead (sc-10984). Any app that doesn't know the kind
+    /// shows it as a single choice of `Done`, which gives an answer this kind takes.
+    Done,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,6 +215,9 @@ impl Form {
             match q.kind {
                 FormKind::Text if options > 0 => return Some(format!("question {n} takes text: it has no options")),
                 FormKind::YesNo if options != 2 => return Some(format!("question {n} is yes or no: two options")),
+                FormKind::Done if options != 1 => {
+                    return Some(format!("question {n} is a step to do: one option, Done"));
+                }
                 FormKind::One | FormKind::Many if !(2..=MAX_OPTIONS).contains(&options) => {
                     return Some(format!("question {n} needs 2 to {MAX_OPTIONS} options"));
                 }
@@ -250,6 +259,8 @@ impl Form {
                     (a.chosen.len() == 1 && !text) || (a.chosen.is_empty() && text && q.other)
                 }
                 FormKind::Many => (!a.chosen.is_empty() || (text && q.other)) && (!text || q.other),
+                // Done, their words, or both: "done, and the key's in the vault as asked".
+                FormKind::Done => (!a.chosen.is_empty() || text) && (!text || q.other),
             };
             if !ok {
                 return Some(format!("answer {n} doesn't fit its question"));
@@ -287,6 +298,8 @@ pub struct AskFlags {
     pub options: Vec<String>,
     pub many: bool,
     pub text: bool,
+    /// A step for the person to do, ticked Done when it's done.
+    pub done: bool,
     /// From 1.
     pub recommend: Option<u64>,
     pub no_other: bool,
@@ -305,13 +318,18 @@ pub fn ask_form(a: &AskFlags) -> Result<serde_json::Value, String> {
     if a.many && a.options.is_empty() {
         return Err("many needs the options to choose from".into());
     }
-    let kind = match (a.text, a.options.is_empty(), a.many) {
-        (true, ..) => "text",
-        (_, true, _) => "yesNo",
-        (_, false, true) => "many",
-        (_, false, false) => "one",
+    if a.done && (a.text || a.many || !a.options.is_empty() || a.recommend.is_some()) {
+        return Err("done is a step with one checkbox: no options, many, text or recommend".into());
+    }
+    let kind = match (a.done, a.text, a.options.is_empty(), a.many) {
+        (true, ..) => "done",
+        (_, true, ..) => "text",
+        (_, _, true, _) => "yesNo",
+        (_, _, false, true) => "many",
+        (_, _, false, false) => "one",
     };
-    let options: Vec<serde_json::Value> = a.options.iter().map(|o| json!({"label": o})).collect();
+    let options: Vec<serde_json::Value> =
+        if a.done { vec![json!({"label": DONE})] } else { a.options.iter().map(|o| json!({"label": o})).collect() };
     let mut q = json!({"question": question, "kind": kind, "options": options, "other": !a.no_other});
     if let Some(h) = &a.header {
         q["header"] = json!(h);
@@ -398,6 +416,39 @@ mod tests {
         let mut closed = form();
         closed.questions[0].other = false;
         assert!(closed.answer_problem(&one(vec![], Some("mine"))).is_some(), "no own words when turned off");
+    }
+
+    #[test]
+    fn a_step_takes_done_their_words_or_both() {
+        let mut f = form();
+        f.questions[0].kind = FormKind::Done;
+        assert!(f.problem().unwrap().contains("one option, Done"), "two options");
+        f.questions[0].options.truncate(1);
+        f.questions[0].recommended = None;
+        assert_eq!(f.problem(), None);
+        let one = |chosen: Vec<u32>, text: Option<&str>| vec![QuestionAnswer { chosen, text: text.map(str::to_owned) }];
+        assert_eq!(f.answer_problem(&one(vec![0], None)), None, "done");
+        assert_eq!(f.answer_problem(&one(vec![0], Some("and the key's in"))), None, "done, with words");
+        assert_eq!(f.answer_problem(&one(vec![], Some("I can't find the page"))), None, "words only");
+        assert!(f.answer_problem(&one(vec![], None)).is_some(), "nothing");
+        f.questions[0].other = false;
+        assert!(f.answer_problem(&one(vec![0], Some("mine"))).is_some(), "no own words when turned off");
+    }
+
+    #[test]
+    fn the_done_flag_asks_for_a_step_with_one_checkbox() {
+        let flags = AskFlags { question: Some("Create the key".into()), done: true, ..Default::default() };
+        let v = ask_form(&flags).unwrap();
+        assert_eq!(v["questions"][0]["kind"], "done");
+        assert_eq!(v["questions"][0]["options"], serde_json::json!([{"label": "Done"}]));
+        assert_eq!(v["questions"][0]["other"], true);
+        let form: Form = serde_json::from_value(serde_json::json!({
+            "id": "q_1", "version": 1, "askedAt": "2026-12-08T10:00:00Z", "questions": v["questions"]
+        }))
+        .unwrap();
+        assert_eq!(form.problem(), None);
+        let both = AskFlags { options: vec!["a".into(), "b".into()], ..flags };
+        assert!(ask_form(&both).unwrap_err().contains("one checkbox"));
     }
 
     #[test]
