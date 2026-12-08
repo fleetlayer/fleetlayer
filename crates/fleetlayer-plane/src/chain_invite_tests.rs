@@ -3,11 +3,11 @@ use crate::Key;
 use crate::chain::{By, Device, Draft, Kind, State};
 use crate::root::{Admin, Alg};
 
-const PLANE: &str = "fp_abcdefghijklmnopqrstuvwxyz";
-const NOW: i64 = 1_765_000_000;
+pub(crate) const PLANE: &str = "fp_abcdefghijklmnopqrstuvwxyz";
+pub(crate) const NOW: i64 = 1_765_000_000;
 const K: [u8; 32] = [42; 32];
 
-fn ed(seed: u8) -> (Key, Admin) {
+pub(crate) fn ed(seed: u8) -> (Key, Admin) {
     let k = Key::from_seed(&[seed; 32]);
     let a = Admin::new(Alg::EdDSA, &k.public()).unwrap();
     (k, a)
@@ -28,7 +28,7 @@ fn node(seed: u8) -> (Key, Node) {
 
 /// A root whose admin is `ed(1)`, and Lee's chain, started by that admin with its own key: the versions, the links
 /// and where they leave the chain.
-fn lee() -> (Vec<root::Version>, Vec<Link>, State) {
+pub(crate) fn lee() -> (Vec<root::Version>, Vec<Link>, State) {
     let (k, a) = ed(1);
     let v = root::first(PLANE, &a, &Key::from_seed(&[9; 32]).public(), NOW).sign(&k);
     let roots = chain::root_states(std::slice::from_ref(&v), None, NOW).unwrap();

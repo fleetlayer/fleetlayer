@@ -41,7 +41,7 @@ impl Sas {
     }
 
     /// From a fixed secret: for the vectors only.
-    pub fn from_secret(secret: [u8; 32]) -> Sas {
+    pub(crate) fn from_secret(secret: [u8; 32]) -> Sas {
         let secret = StaticSecret::from(secret);
         let public = PublicKey::from(&secret);
         Sas { secret, public }
