@@ -164,6 +164,19 @@ async function selectOpen(page, theme) {
   await page.keyboard.press("Escape");
 }
 
+// A lone step's "Can't do it yet" opened, with a note typed (sc-10984): a state no page loads in, so it's clicked to.
+// Send note must be on once there are words; the step's card is shot on its own, at the phone's width.
+async function stepNote(page, theme, width) {
+  await page.goto(base + "/questions", { waitUntil: "networkidle" });
+  await page.evaluate(() => document.fonts.ready);
+  const card = page.locator("section.q-form", { has: page.locator("form[data-one-click]") }).first();
+  await card.locator("[data-step-note]").click();
+  await card.locator("textarea").fill("The hosting console is down for maintenance until noon.");
+  if (!(await card.locator("[data-step-send]").isEnabled())) throw new Error(`step note, ${theme} ${width}px: Send note is off with words typed`);
+  await page.evaluate(() => document.activeElement?.blur());
+  await card.screenshot({ path: `${out}/questions-step-note-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
+}
+
 // The tab's icon with what waits on the person (crates/fleetlayer-tab-badge): the demo's page must draw it, and
 // tab-badge.png shows the icon for a few counts, four times its size and at a tab's 16 pixels.
 async function tabBadges(browser) {
@@ -235,6 +248,7 @@ try {
         await sessionWindow(page, theme, width, "/sessions/workers/44aa", "session-asked-end");
         if (width === 1440) await selectOpen(page, theme);
       }
+      if (!browserKeys && !firstRun && width === 390) await stepNote(page, theme, width);
       await context.close();
     }
     if (!browserKeys && !firstRun && theme === "light") await tabBadges(browser);
