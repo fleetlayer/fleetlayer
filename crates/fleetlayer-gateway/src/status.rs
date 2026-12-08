@@ -105,7 +105,8 @@ fn frozen() -> Option<jiff::Timestamp> {
 
 fn ago(t: Option<jiff::Timestamp>) -> String {
     match t {
-        None => "never".into(),
+        // Not answered yet: a dash, since "never" on a fresh page reads as broken.
+        None => "—".into(),
         Some(t) => {
             let now = frozen().unwrap_or_else(jiff::Timestamp::now);
             let s = now.duration_since(t).as_secs().max(0);
@@ -128,7 +129,8 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
     for r in &routes {
         let c = find(Kind::Service, &r.name);
         let addr = cfg.address(&r.name);
-        let state = if r.health.is_some() { state_cell(c) } else { "<small>no health check</small>".into() };
+        // A service without a health check has no state to show, rather than one that reads like a fault.
+        let state = if r.health.is_some() { state_cell(c) } else { String::new() };
         rows.push_str(&format!(
             "<tr><td><a href=\"{a}/\">{n}</a><br><small class=addr>{a}</small></td><td>{state}</td><td>{last}</td></tr>",
             a = esc(&addr),
@@ -196,15 +198,21 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
     } else {
         ("Fleetlayer is running on this machine", "")
     };
-    // The one thing to do next: open the dashboard, when this machine runs it.
+    // The one thing to do next: open the dashboard, when this machine runs it, and only once it answers (before then
+    // the link would land on an error; the page refreshes itself, so the button turns on by itself).
     let open = routes
         .iter()
         .find(|r| r.name == "dashboard")
         .map(|r| {
-            format!(
-                r#"<p class=next><a class="btn btn-primary" href="{}/">Open the dashboard</a></p>"#,
-                esc(&cfg.address(&r.name))
-            )
+            let answers = r.health.is_none() || find(Kind::Service, &r.name).and_then(|c| c.up) == Some(true);
+            if answers {
+                format!(
+                    r#"<p class=next><a class="btn btn-primary" href="{}/">Open the dashboard</a></p>"#,
+                    esc(&cfg.address(&r.name))
+                )
+            } else {
+                r#"<p class=next><button class="btn btn-primary" type="button" disabled>Open the dashboard</button> <small>The dashboard opens here once it answers.</small></p>"#.to_string()
+            }
         })
         .unwrap_or_default();
     let missing = unknown
@@ -227,9 +235,10 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
 {missing}
 <div class=card><table><thead><tr><th>Service</th><th>State</th><th>Last answered</th></tr></thead><tbody>{rows}</tbody></table></div>
 <div class=card><table><tbody>{others}</tbody></table></div>
-<p>When something goes down or comes back: {alerts}.</p>{queued}
-<p>Moving a piece to a server: see the guide “Start on your laptop” in Fleetlayer's docs.</p>
+{queued}
 <details><summary>Advanced</summary>
+<p>When something goes down or comes back: {alerts}.</p>
+<p>Moving a piece to a server: see the guide “Start on your laptop” in Fleetlayer's docs.</p>
 <p>Gateway on {listen} (this machine only), services at <code>&lt;name&gt;.{domain}</code>. Settings: <code>{cfgpath}</code>. State: <code>{state}</code>.</p>
 <div class=card><table><thead><tr><th>Name</th><th>Backend</th><th>Other hosts</th><th>From</th></tr></thead><tbody>{advanced}</tbody></table></div>
 <p>For a server's proxy and monitor: <code>fleetlayer-gateway emit traefik</code>, <code>fleetlayer-gateway emit gatus</code>. JSON: <a href="/api/status">/api/status</a>.</p>

@@ -150,7 +150,11 @@ mod tests {
         for want in ["Fleetlayer is starting on this machine", "checking", "Open the dashboard"] {
             assert!(html.contains(want), "{want:?} isn't on the page: {html}");
         }
-        for not in ["Heartbeat", "is running on this machine", "The node"] {
+        assert!(
+            html.contains("disabled>Open the dashboard</button>") && html.contains("opens here once it answers"),
+            "{html}"
+        );
+        for not in ["Heartbeat", "is running on this machine", "The node", "<td>never</td>", "no health check"] {
             assert!(!html.contains(not), "{not:?} is on the page: {html}");
         }
         fleetlayer_web::check_page(&html, None).unwrap();
