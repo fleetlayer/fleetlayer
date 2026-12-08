@@ -28,7 +28,7 @@ object Copy {
             fun command(name: String, machine: String): String = "the ${name} command on ${machine}"
             fun plugin(name: String, machine: String): String = "the ${name} plugin on ${machine}"
             fun tool(machine: String, name: String): String = "${machine}'s ${name}"
-            fun toolCall(what: String, machine: String, tool: String): String = "${what} on ${machine}'s ${tool}"
+            fun toolCall(what: String, tool: String, machine: String): String = "${what}, a tool of the ${tool} plugin on ${machine}"
         }
     }
     object Common {

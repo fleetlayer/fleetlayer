@@ -333,7 +333,7 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(text("For 10 minutes").waitForExistence(timeout: 5))
         try shot("approval")
         app.navigationBars.buttons.firstMatch.tap()
-        let proposal = text("docs@server proposes")
+        let proposal = text("docs on server proposes")
         XCTAssertTrue(proposal.waitForExistence(timeout: 8))
         proposal.tap()
         XCTAssertTrue(app.descendants(matching: .any)["approval.reason"].waitForExistence(timeout: 5))
@@ -368,7 +368,7 @@ final class ChatTests: XCTestCase {
         app.buttons["Approve"].tap()
         // A proposed change to the fleet's instructions: the control plane wrote its detail, so it's Fleetlayer's,
         // and only the agent's one line is its own words.
-        let proposal = text("docs@server proposes")
+        let proposal = text("docs on server proposes")
         XCTAssertTrue(proposal.waitForExistence(timeout: 8), "the proposal isn't listed")
         XCTAssertFalse(text("release on studio wants to call").exists, "the request stayed after it was approved")
         proposal.tap()

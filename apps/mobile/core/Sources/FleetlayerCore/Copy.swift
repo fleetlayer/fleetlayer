@@ -27,7 +27,7 @@ public enum Copy {
             public static func command(name: String, machine: String) -> String { "the \(name) command on \(machine)" }
             public static func plugin(name: String, machine: String) -> String { "the \(name) plugin on \(machine)" }
             public static func tool(machine: String, name: String) -> String { "\(machine)'s \(name)" }
-            public static func toolCall(what: String, machine: String, tool: String) -> String { "\(what) on \(machine)'s \(tool)" }
+            public static func toolCall(what: String, tool: String, machine: String) -> String { "\(what), a tool of the \(tool) plugin on \(machine)" }
         }
     }
     public enum Common {

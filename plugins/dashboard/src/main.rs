@@ -36,6 +36,7 @@ mod leases;
 mod live;
 mod managers;
 mod model;
+mod names;
 mod new_session;
 mod pictures;
 mod prompt;

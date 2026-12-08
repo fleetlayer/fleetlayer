@@ -329,7 +329,7 @@ mod tests {
         assert_eq!(principal("*@server"), "every session on server");
         assert_eq!(
             principal("tool:executor/call/tools.gmail.send@laptop"),
-            "\u{201C}call/tools.gmail.send\u{201D} on laptop's executor"
+            "\u{201C}call/tools.gmail.send\u{201D}, a tool of the executor plugin on laptop"
         );
     }
 

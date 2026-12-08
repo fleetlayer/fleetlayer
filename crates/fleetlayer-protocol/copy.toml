@@ -66,7 +66,7 @@ other = "wants to {verb} {what}"
 plugin = "the {name} plugin on {machine}"
 tool = "{machine}'s {name}"
 command = "the {name} command on {machine}"
-tool_call = "{what} on {machine}'s {tool}"
+tool_call = "{what}, a tool of the {tool} plugin on {machine}"
 
 # What a session waiting on its person is waiting for, after its name.
 [prompt]
