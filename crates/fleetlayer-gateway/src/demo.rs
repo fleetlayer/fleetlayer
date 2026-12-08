@@ -135,6 +135,10 @@ mod tests {
         ] {
             assert!(html.contains(want), "{want:?} isn't on the page");
         }
+        // State is one word; why a check failed sits under the name, and a service with no check says so (sc-11014).
+        assert!(html.contains("<small class=err>Connection refused"), "{html}");
+        assert!(html.contains("<td><span class=down>down</span></td>"), "{html}");
+        assert!(html.contains("<span class=wait>not checked</span>"), "{html}");
         fleetlayer_web::check_page(&html, None).unwrap();
     }
 

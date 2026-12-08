@@ -65,14 +65,20 @@ fn constant_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// One word: the reason a check failed goes under the name instead (`error_line`), so a row stays two lines.
 fn state_cell(c: Option<&Check>) -> String {
     match c.and_then(|c| c.up) {
         Some(true) => "<span class=up>up</span>".into(),
-        Some(false) => format!(
-            "<span class=down>down</span> <small>{}</small>",
-            esc(c.and_then(|c| c.last_error.as_deref()).unwrap_or(""))
-        ),
+        Some(false) => "<span class=down>down</span>".into(),
         None => "<span class=wait>checking</span>".into(),
+    }
+}
+
+/// Why a check that's down failed, as a line under the row's name; nothing when it's up or has no reason.
+fn error_line(c: Option<&Check>) -> String {
+    match c.filter(|c| c.up == Some(false)).and_then(|c| c.last_error.as_deref()) {
+        Some(e) if !e.is_empty() => format!("<small class=err>{}</small>", esc(e)),
+        _ => String::new(),
     }
 }
 
@@ -129,10 +135,11 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
     for r in &routes {
         let c = find(Kind::Service, &r.name);
         let addr = cfg.address(&r.name);
-        // A service without a health check has no state to show, rather than one that reads like a fault.
-        let state = if r.health.is_some() { state_cell(c) } else { String::new() };
+        // A service without a health check says so quietly, rather than showing a blank that reads like a fault.
+        let state = if r.health.is_some() { state_cell(c) } else { "<span class=wait>not checked</span>".into() };
         rows.push_str(&format!(
-            "<tr><td><a href=\"{a}/\">{n}</a><br><small class=addr>{a}</small></td><td>{state}</td><td>{last}</td></tr>",
+            "<tr><td><a href=\"{a}/\">{n}</a><small class=addr>{a}</small>{err}</td><td>{state}</td><td>{last}</td></tr>",
+            err = error_line(c),
             a = esc(&addr),
             n = esc(&r.name),
             last = ago(c.and_then(|c| c.last_ok)),
@@ -142,8 +149,9 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
     for (kind, name, c) in s.checks.values() {
         if *kind == Kind::Service && !routes.iter().any(|r| &r.name == name) {
             rows.push_str(&format!(
-                "<tr><td>{n}<br><small>gone from the registry</small></td><td>{st}</td><td>{last}</td></tr>",
+                "<tr><td>{n}<br><small>gone from the registry</small>{err}</td><td>{st}</td><td>{last}</td></tr>",
                 n = esc(name),
+                err = error_line(Some(c)),
                 st = state_cell(Some(c)),
                 last = ago(c.last_ok)
             ));
@@ -153,7 +161,8 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
     if cfg.node {
         let c = find(Kind::Node, "node");
         others.push_str(&format!(
-            "<tr><td>Connected to your fleet</td><td>{}</td><td>{}</td></tr>",
+            "<tr><td>Connected to your fleet{}</td><td>{}</td><td>{}</td></tr>",
+            error_line(c),
             state_cell(c),
             ago(c.and_then(|c| c.last_ok))
         ));
@@ -161,8 +170,9 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
     for name in cfg.heartbeats.keys() {
         let c = find(Kind::Heartbeat, name);
         others.push_str(&format!(
-            "<tr><td>Heartbeat {}</td><td>{}</td><td>{}</td></tr>",
+            "<tr><td>Heartbeat {}{}</td><td>{}</td><td>{}</td></tr>",
             esc(name),
+            error_line(c),
             state_cell(c),
             ago(c.and_then(|c| c.last_push))
         ));
@@ -291,10 +301,11 @@ const CSS: &str = r#".status main{max-width:52rem;margin:0 auto;padding:var(--sp
 .status small{color:var(--color-ink-3);font-size:var(--text-xs)}
 .status code{font-family:var(--font-mono);font-size:var(--text-xs)}
 .status .up{color:var(--color-ok);font-weight:600}.status .down{color:var(--color-bad);font-weight:600}.status .wait{color:var(--color-ink-3)}
+.status small.addr,.status small.err{display:block}.status small.err{color:color-mix(in oklch,var(--color-bad) 75%,var(--color-ink-3))}
 .status .note{padding:var(--space-xs);border-radius:var(--radius-md);background:var(--color-warn-soft);color:var(--color-warn-ink)}
-.status .next{margin:var(--space-sm) 0 var(--space-md)}.status .next .btn{color:var(--color-accent-ink)}
+.status .next{margin:var(--space-sm) 0 var(--space-md)}.status .next .btn:not(:disabled){color:var(--color-accent-ink)}
 .status details{margin-top:var(--space-lg)}.status summary{cursor:pointer;color:var(--color-ink-3);font-size:var(--text-sm)}
 .status th,.status td:last-child{white-space:nowrap}
 /* The services table and the row under it (the fleet link, heartbeats) share their State and Last answered columns. */
-.status table.cols{table-layout:fixed}.status .cols :is(td,th):nth-child(2){width:6.5rem}.status .cols :is(td,th):nth-child(3){width:7.5rem}
-@media (max-width:600px){.status .addr{display:none}.status td{overflow-wrap:break-word}}"#;
+.status table.cols{table-layout:fixed}.status .cols :is(td,th):nth-child(2){width:7.5rem}.status .up,.status .down,.status .wait{white-space:nowrap}.status .cols :is(td,th):nth-child(3){width:7.5rem}
+@media (max-width:600px){.status small.addr{display:none}.status td{overflow-wrap:break-word}}"#;
