@@ -38,7 +38,8 @@ static FAILING: std::sync::Mutex<Option<HashMap<String, i64>>> = std::sync::Mute
 /// Whether the last pass's lookups were refused because this node's own key isn't confirmed at the sign-in service:
 /// then no lookup can work, and the heartbeat says what to do instead of naming the nodes it looked up.
 static OWN_UNCONFIRMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The sign-in service's words when it refuses a node whose key no admin has confirmed (openbao.rs).
+/// The sign-in service's words when it refuses a node whose key no admin has confirmed (plugins/signin/src/workload.rs;
+/// a test below keeps the two in step).
 const NOT_CONFIRMED: &str = "this node's key isn't confirmed here";
 
 fn now_s() -> i64 {
@@ -130,9 +131,13 @@ async fn pass(node: &Node) -> Result<usize, String> {
     }
     *WHY.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
     let now = now_s();
-    note_failures(&todo, &failed, now);
+    note_failures(&failed, now);
     OWN_UNCONFIRMED.store(own_unconfirmed, Ordering::Relaxed);
-    LAST_PASS.store(now, Ordering::Relaxed);
+    // Every lookup failing means the sign-in service itself isn't answering (unless it's refusing this node's own
+    // key): the pass doesn't count, so the heartbeat asks whether the service is reachable instead of naming every node.
+    if pass_counts(todo.len(), failed.len(), own_unconfirmed) {
+        LAST_PASS.store(now, Ordering::Relaxed);
+    }
     if !failed.is_empty() {
         return Err(format!("the sign-in service didn't answer for {}", failed.join(", ")));
     }
@@ -141,14 +146,25 @@ async fn pass(node: &Node) -> Result<usize, String> {
 
 /// Keeps [`FAILING`]: a node that failed this pass keeps the time it first failed; one that answered, or wasn't looked
 /// up (anchored, refused, gone from the fleet), is forgotten.
-fn note_failures(looked: &[String], failed: &[String], now: i64) {
+fn note_failures(failed: &[String], now: i64) {
     let mut guard = FAILING.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
     map.retain(|t, _| failed.contains(t));
     for t in failed {
-        if looked.contains(t) {
-            map.entry(t.clone()).or_insert(now);
-        }
+        map.entry(t.clone()).or_insert(now);
+    }
+}
+
+/// Whether a pass that looked up `looked` nodes, of which `failed` didn't answer, counts as done for the heartbeat.
+fn pass_counts(looked: usize, failed: usize, own_unconfirmed: bool) -> bool {
+    own_unconfirmed || failed < looked || looked == 0
+}
+
+/// Names for a message: the first five, then how many more.
+fn some_names(names: &[String]) -> String {
+    match names.len() {
+        0..=5 => names.join(", "),
+        n => format!("{} and {} more", names[..5].join(", "), n - 5),
     }
 }
 
@@ -188,7 +204,7 @@ pub fn problem() -> Option<String> {
             format!(
                 "the sign-in service hasn't answered for {} for {minutes} minutes, so {} anchored here (the other \
                  nodes are checked; `fleetlayer identity status` says why)",
-                names.join(", "),
+                some_names(&names),
                 if names.len() == 1 { "it isn't" } else { "they aren't" }
             )
         });
@@ -306,13 +322,32 @@ mod tests {
 
     #[test]
     fn a_node_that_keeps_failing_is_named_after_two_hours_and_forgotten_once_it_answers() {
-        let looked = vec!["a".to_string(), "b".to_string()];
-        note_failures(&looked, &["b".to_string()], 1_000);
+        note_failures(&["b".to_string()], 1_000);
         assert_eq!(failing_long(1_000 + STALE_AFTER), None);
-        note_failures(&looked, &["b".to_string()], 1_000 + STALE_AFTER);
+        note_failures(&["b".to_string()], 1_000 + STALE_AFTER);
         assert_eq!(failing_long(1_001 + STALE_AFTER), Some((vec!["b".to_string()], (STALE_AFTER + 1) / 60)));
-        note_failures(&looked, &[], 1_002 + STALE_AFTER);
+        note_failures(&[], 1_002 + STALE_AFTER);
         assert_eq!(failing_long(1_003 + STALE_AFTER), None);
+    }
+
+    #[test]
+    fn a_pass_where_every_lookup_failed_doesnt_count_unless_this_nodes_key_is_unconfirmed() {
+        assert!(pass_counts(0, 0, false));
+        assert!(pass_counts(3, 1, false));
+        assert!(!pass_counts(3, 3, false), "the sign-in service isn't answering at all");
+        assert!(pass_counts(1, 1, true));
+    }
+
+    #[test]
+    fn a_long_list_of_names_is_cut_to_five() {
+        let names: Vec<String> = (1..=8).map(|i| format!("n{i}")).collect();
+        assert_eq!(some_names(&names[..2]), "n1, n2");
+        assert_eq!(some_names(&names), "n1, n2, n3, n4, n5 and 3 more");
+    }
+
+    #[test]
+    fn the_sign_in_service_still_refuses_an_unconfirmed_node_in_these_words() {
+        assert!(include_str!("../../../plugins/signin/src/workload.rs").contains(NOT_CONFIRMED));
     }
     use crate::pq::{Anchor, Refused};
 
