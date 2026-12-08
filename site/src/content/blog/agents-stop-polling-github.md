@@ -1,9 +1,9 @@
 ---
 title: My agents used up my GitHub API limit, so now CI comes to them
 description: A handful of coding agents watching their CI runs can use up a person's whole GitHub API allowance in an hour. Here's how it happens, how to find what used it, and how Fleetlayer delivers CI results, reviews and merges to the agent that's waiting for them.
-date: 2026-12-04
+date: 2026-12-08
 author: Nathan Broadbent
-draft: true
+draft: false
 ---
 
 One morning every agent in my fleet started failing at the same moment. Each one hit the same error from `gh`:
