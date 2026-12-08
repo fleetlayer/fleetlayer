@@ -51,8 +51,10 @@ fun ConnectScreen(adding: Boolean = false) {
     val onService = remember { FocusRequester() }
     val startPage = LocalStartPage.current
     var showsToken by remember { mutableStateOf(startPage == "signin.token") }
-    val join = remember { JoinForm(model) }
-    var joining by remember { mutableStateOf(false) }
+    // The pictures of joining a chain (`-demoPage signin.join`, `.asked`, `.numbers`): each step, with nothing sent.
+    val joinPicture = startPage?.takeIf { it.startsWith("signin.join") && !adding }
+    val join = remember { JoinForm(model).also { form -> joinPicture?.let(form::picture) } }
+    var joining by remember { mutableStateOf(joinPicture != null) }
     // The pictures of the sign-in service's field (`-demoPage signin.service`): an address typed, Sign in tapped.
     if (startPage == "signin.service" && !adding) {
         LaunchedEffect(Unit) {

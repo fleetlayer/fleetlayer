@@ -106,4 +106,18 @@ class JoinForm(private val model: AppModel) : JoinHost {
     override fun step(step: JoinStep) {
         stage = JoinStage.Working(step)
     }
+
+    /**
+     * The pictures (`-demoPage signin.join`, `signin.join.asked`, `signin.join.numbers`): a step as the person sees
+     * it, made up, with nothing sent. A tap on it goes nowhere.
+     */
+    fun picture(page: String) {
+        address = "fleet.example.com"
+        code = "K7QMP-4XR2D"
+        stage = when (page) {
+            "signin.join.asked" -> JoinStage.Asked("p_7c4f2a9e", "dana")
+            "signin.join.numbers" -> JoinStage.Numbers(listOf(4821, 6093, 2754).joinToString("  "))
+            else -> JoinStage.Code
+        }
+    }
 }
