@@ -511,6 +511,27 @@ again once it's in (asked again after a minute when the service had none). Once 
 its sessions shows a name in the clear for the app's run; one whose entry doesn't open is named by the start of its
 ID. A tab that reads as a person, team, role or plugin (`person:…`) isn't shown as one.
 
+## Joining your device chain with a code
+
+A phone joins your [device chain](../device-chains.md) as the new device in typed-code enrolment, the same protocol
+and the same relay as `fleetlayer plane chain join` (`core/Enrol.kt`, `core/EnrolRelay.kt`, `core/EnrolJoin.kt`).
+"Join with a code" on the first screen and "Add this phone with a code" in Settings both run `app/ChainJoin.kt`.
+
+- **The root comes from the fleet's address, so it starts unconfirmed.** The command line asks you for `--root`. The
+  phone instead reads the root the fleet serves, checks it from version 1 (and against any pin it already has), and
+  keeps nothing. The device that's already yours names its own root in the link it signs. The phone joins only if that
+  root is the one it read, and only then pins it (`PlaneRoots.served`, `pinJoined`). Before that, the only token is
+  the relay's, which is good for this enrolment alone. The person's name the fleet gives on the "Join this chain?" step
+  is labelled as the fleet's word.
+- **Two keys, made fresh for each try** (`app/ChainKeys.kt`). The chain key asks for Face ID or the fingerprint every
+  time, and signs the proof and approval decisions. The login key never asks, and only signs in for a device token
+  (`POST /v1/chains/verify`). A join that fails for any reason deletes both, including one whose link was proved but
+  whose chain couldn't be read: if your other device lists the phone, remove it there.
+- **The phone keeps its place per fleet** (`app/Chains.kt`): plane, root, chain, its key's ID and its device. Approvals
+  are signed from that, never from what the plane says, with the chain key and `fleetlayer-chain-key` and
+  `fleetlayer-chain-signature` (`core/Approvals.kt`, `ChainDecision`; `app/ChainApprover.kt`). Signing out forgets
+  the place, and removes the keys when no other fleet on the phone uses that plane.
+
 ## Approving with Touch ID or Face ID: what's read is what's signed
 
 A prompt that shows text handed to it by whoever launched it can be made to show one thing and approve another. So
