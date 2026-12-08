@@ -313,13 +313,13 @@ fn is_hash(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn is_id(s: &str, prefix: &str) -> bool {
+pub(crate) fn is_id(s: &str, prefix: &str) -> bool {
     s.len() == prefix.len() + 26
         && s.starts_with(prefix)
         && s[prefix.len()..].bytes().all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
 }
 
-fn is_person(s: &str) -> bool {
+pub(crate) fn is_person(s: &str) -> bool {
     s.len() > 2
         && s.len() <= 66
         && s.starts_with("p_")

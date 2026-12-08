@@ -63,7 +63,12 @@
         "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
       },
       "kind": "cli",
-      "label": "desktop"
+      "label": "Lee’s \"Büro\""
+    },
+    "target": {
+      "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+      "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+      "person": "p_lee"
     }
   },
   "existingDevice": {
@@ -78,6 +83,7 @@
     "new": "0303030303030303030303030303030303030303030303030303030303030303",
     "existing": "0404040404040404040404040404040404040404040404040404040404040404"
   },
+  "transactionId": "00112233445566778899aabbccddeeff",
   "messages": [
     {
       "type": "start",
@@ -103,7 +109,7 @@
           "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
         },
         "kind": "cli",
-        "label": "desktop"
+        "label": "Lee’s \"Büro\""
       }
     },
     {
@@ -117,7 +123,7 @@
       "short_authentication_string": [
         "decimal"
       ],
-      "commitment": "6N8IILJi5j+uzkRQOAFKEdUDYcoISxcWz96A6bYuJtQ",
+      "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
       "key": {
         "kid": "gr2q7gf5lh6pzfdn",
         "alg": "EdDSA",
@@ -173,7 +179,7 @@
               "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
             },
             "kind": "cli",
-            "label": "desktop"
+            "label": "Lee’s \"Büro\""
           }
         },
         "by": {
@@ -185,7 +191,7 @@
     {
       "type": "proof",
       "transaction_id": "00112233445566778899aabbccddeeff",
-      "proof": "GmAxMjGRoGUvGIYjWukrse1LDOfp8uu6cx1kX6d8URqXWIeNy5crUc2k7Jvgp3EO2EIiFyj8xwtdvZOBxQdNAA"
+      "proof": "L_105BbVK7wb8nC8KlAKf8G9rX4a-1tQF4wi5uHKD9FG1ajptxVNsSMyHwPJ60oXky_aTcbxDN4nU5xDnkgcDA"
     }
   ],
   "numbers": [
@@ -193,6 +199,361 @@
     6171,
     7743
   ],
+  "confirmation": 195869,
+  "scripts": {
+    "new": [
+      {
+        "input": {
+          "begin": {}
+        },
+        "output": {
+          "send": {
+            "type": "start",
+            "transaction_id": "00112233445566778899aabbccddeeff",
+            "from_device": "ni4ahvpqlgicuhdn",
+            "method": "m.sas.v1",
+            "key_agreement_protocols": [
+              "curve25519-hkdf-sha256"
+            ],
+            "hashes": [
+              "sha256"
+            ],
+            "message_authentication_codes": [
+              "hkdf-hmac-sha256.v2"
+            ],
+            "short_authentication_string": [
+              "decimal"
+            ],
+            "device": {
+              "key": {
+                "kid": "ni4ahvpqlgicuhdn",
+                "alg": "EdDSA",
+                "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+              },
+              "kind": "cli",
+              "label": "Lee’s \"Büro\""
+            }
+          }
+        }
+      },
+      {
+        "input": {
+          "receive": {
+            "type": "accept",
+            "transaction_id": "00112233445566778899aabbccddeeff",
+            "from_device": "gr2q7gf5lh6pzfdn",
+            "method": "m.sas.v1",
+            "key_agreement_protocol": "curve25519-hkdf-sha256",
+            "hash": "sha256",
+            "message_authentication_code": "hkdf-hmac-sha256.v2",
+            "short_authentication_string": [
+              "decimal"
+            ],
+            "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+            "key": {
+              "kid": "gr2q7gf5lh6pzfdn",
+              "alg": "EdDSA",
+              "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+            }
+          }
+        },
+        "output": {
+          "send": {
+            "type": "key",
+            "transaction_id": "00112233445566778899aabbccddeeff",
+            "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+          }
+        }
+      },
+      {
+        "input": {
+          "receive": {
+            "type": "key",
+            "transaction_id": "00112233445566778899aabbccddeeff",
+            "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+          }
+        },
+        "output": {
+          "show": {
+            "numbers": [
+              6236,
+              6171,
+              7743
+            ]
+          }
+        }
+      },
+      {
+        "input": {
+          "confirm": 195869
+        },
+        "output": {
+          "send": {
+            "type": "mac",
+            "transaction_id": "00112233445566778899aabbccddeeff",
+            "mac": {
+              "ed25519:ni4ahvpqlgicuhdn": "e4v2utx6B8xvUKr/pASceUD9Poii6/QpVSfuGLTWPVs"
+            },
+            "keys": "6fBiYijsEVvz3aUzXPJpHkLElM9iCcJQysqb/nMF2LY"
+          }
+        }
+      },
+      {
+        "input": {
+          "receive": {
+            "type": "mac",
+            "transaction_id": "00112233445566778899aabbccddeeff",
+            "mac": {
+              "ed25519:gr2q7gf5lh6pzfdn": "A+YWizZG7h6v3BOnTClSFpfEfpCxpVqGSDtvsr5BZFc"
+            },
+            "keys": "xdPNZtca9vAB+ofMF/QQXGXaCzJa8QYKWWRhjgXGucQ"
+          }
+        },
+        "output": {
+          "ok": true
+        }
+      },
+      {
+        "input": {
+          "receive": {
+            "type": "link",
+            "transaction_id": "00112233445566778899aabbccddeeff",
+            "link": {
+              "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+              "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+              "owner": {
+                "kind": "person",
+                "id": "p_lee"
+              },
+              "chain": "fc_ouro32o2a4tnq3cptqslqmct62",
+              "seq": 2,
+              "prev": "2ca03c1185e457ef6f68b78b3a7ed6089be29ba1bebb954bf9732d84d18d9cdf",
+              "at": 1765000000,
+              "op": {
+                "kind": "add",
+                "device": {
+                  "key": {
+                    "kid": "ni4ahvpqlgicuhdn",
+                    "alg": "EdDSA",
+                    "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                  },
+                  "kind": "cli",
+                  "label": "Lee’s \"Büro\""
+                }
+              },
+              "by": {
+                "kind": "device",
+                "kid": "gr2q7gf5lh6pzfdn"
+              }
+            }
+          }
+        },
+        "output": {
+          "send": {
+            "type": "proof",
+            "transaction_id": "00112233445566778899aabbccddeeff",
+            "proof": "L_105BbVK7wb8nC8KlAKf8G9rX4a-1tQF4wi5uHKD9FG1ajptxVNsSMyHwPJ60oXky_aTcbxDN4nU5xDnkgcDA"
+          }
+        }
+      }
+    ],
+    "existing": [
+      {
+        "input": {
+          "receive": {
+            "type": "start",
+            "transaction_id": "00112233445566778899aabbccddeeff",
+            "from_device": "ni4ahvpqlgicuhdn",
+            "method": "m.sas.v1",
+            "key_agreement_protocols": [
+              "curve25519-hkdf-sha256"
+            ],
+            "hashes": [
+              "sha256"
+            ],
+            "message_authentication_codes": [
+              "hkdf-hmac-sha256.v2"
+            ],
+            "short_authentication_string": [
+              "decimal"
+            ],
+            "device": {
+              "key": {
+                "kid": "ni4ahvpqlgicuhdn",
+                "alg": "EdDSA",
+                "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+              },
+              "kind": "cli",
+              "label": "Lee’s \"Büro\""
+            }
+          }
+        },
+        "output": {
+          "send": {
+            "type": "accept",
+            "transaction_id": "00112233445566778899aabbccddeeff",
+            "from_device": "gr2q7gf5lh6pzfdn",
+            "method": "m.sas.v1",
+            "key_agreement_protocol": "curve25519-hkdf-sha256",
+            "hash": "sha256",
+            "message_authentication_code": "hkdf-hmac-sha256.v2",
+            "short_authentication_string": [
+              "decimal"
+            ],
+            "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+            "key": {
+              "kid": "gr2q7gf5lh6pzfdn",
+              "alg": "EdDSA",
+              "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+            }
+          },
+          "asks": {
+            "key": {
+              "kid": "ni4ahvpqlgicuhdn",
+              "alg": "EdDSA",
+              "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+            },
+            "kind": "cli",
+            "label": "Lee’s \"Büro\""
+          }
+        }
+      },
+      {
+        "input": {
+          "receive": {
+            "type": "key",
+            "transaction_id": "00112233445566778899aabbccddeeff",
+            "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+          }
+        },
+        "output": {
+          "send": {
+            "type": "key",
+            "transaction_id": "00112233445566778899aabbccddeeff",
+            "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+          }
+        }
+      },
+      {
+        "input": {
+          "type": [
+            6236,
+            6171,
+            7743
+          ]
+        },
+        "output": {
+          "show": {
+            "confirmation": 195869
+          }
+        }
+      },
+      {
+        "input": {
+          "receive": {
+            "type": "mac",
+            "transaction_id": "00112233445566778899aabbccddeeff",
+            "mac": {
+              "ed25519:ni4ahvpqlgicuhdn": "e4v2utx6B8xvUKr/pASceUD9Poii6/QpVSfuGLTWPVs"
+            },
+            "keys": "6fBiYijsEVvz3aUzXPJpHkLElM9iCcJQysqb/nMF2LY"
+          }
+        },
+        "output": {
+          "send": {
+            "type": "mac",
+            "transaction_id": "00112233445566778899aabbccddeeff",
+            "mac": {
+              "ed25519:gr2q7gf5lh6pzfdn": "A+YWizZG7h6v3BOnTClSFpfEfpCxpVqGSDtvsr5BZFc"
+            },
+            "keys": "xdPNZtca9vAB+ofMF/QQXGXaCzJa8QYKWWRhjgXGucQ"
+          }
+        }
+      },
+      {
+        "input": {
+          "build_link": {}
+        },
+        "output": {
+          "send": {
+            "type": "link",
+            "transaction_id": "00112233445566778899aabbccddeeff",
+            "link": {
+              "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+              "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+              "owner": {
+                "kind": "person",
+                "id": "p_lee"
+              },
+              "chain": "fc_ouro32o2a4tnq3cptqslqmct62",
+              "seq": 2,
+              "prev": "2ca03c1185e457ef6f68b78b3a7ed6089be29ba1bebb954bf9732d84d18d9cdf",
+              "at": 1765000000,
+              "op": {
+                "kind": "add",
+                "device": {
+                  "key": {
+                    "kid": "ni4ahvpqlgicuhdn",
+                    "alg": "EdDSA",
+                    "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                  },
+                  "kind": "cli",
+                  "label": "Lee’s \"Büro\""
+                }
+              },
+              "by": {
+                "kind": "device",
+                "kid": "gr2q7gf5lh6pzfdn"
+              }
+            }
+          }
+        }
+      },
+      {
+        "input": {
+          "receive": {
+            "type": "proof",
+            "transaction_id": "00112233445566778899aabbccddeeff",
+            "proof": "L_105BbVK7wb8nC8KlAKf8G9rX4a-1tQF4wi5uHKD9FG1ajptxVNsSMyHwPJ60oXky_aTcbxDN4nU5xDnkgcDA"
+          }
+        },
+        "output": {
+          "link": {
+            "link": {
+              "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+              "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+              "owner": {
+                "kind": "person",
+                "id": "p_lee"
+              },
+              "chain": "fc_ouro32o2a4tnq3cptqslqmct62",
+              "seq": 2,
+              "prev": "2ca03c1185e457ef6f68b78b3a7ed6089be29ba1bebb954bf9732d84d18d9cdf",
+              "at": 1765000000,
+              "op": {
+                "kind": "add",
+                "device": {
+                  "key": {
+                    "kid": "ni4ahvpqlgicuhdn",
+                    "alg": "EdDSA",
+                    "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                  },
+                  "kind": "cli",
+                  "label": "Lee’s \"Büro\""
+                }
+              },
+              "by": {
+                "kind": "device",
+                "kid": "gr2q7gf5lh6pzfdn"
+              }
+            },
+            "sig": "a36DJ3BLU2ARmeoaWChBNbrfaF5IDAvZMqmxmeCm72iCD7h8gBvbuCez1p7sXMKvZ758Vnw71Tex6bB1xl2fAA",
+            "proof": "L_105BbVK7wb8nC8KlAKf8G9rX4a-1tQF4wi5uHKD9FG1ajptxVNsSMyHwPJ60oXky_aTcbxDN4nU5xDnkgcDA"
+          }
+        }
+      }
+    ]
+  },
   "link": {
     "link": {
       "plane": "fp_abcdefghijklmnopqrstuvwxyz",
@@ -214,7 +575,7 @@
             "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
           },
           "kind": "cli",
-          "label": "desktop"
+          "label": "Lee’s \"Büro\""
         }
       },
       "by": {
@@ -222,159 +583,3075 @@
         "kid": "gr2q7gf5lh6pzfdn"
       }
     },
-    "sig": "c5C9HWvu5qF6t3ra_BBQzjD-QGuYd-_eL-dDJAsfpQuDsDLUqwjB70UTJYTx8EAfwQyNTb7L12Qt7aWWIA19CQ",
-    "proof": "GmAxMjGRoGUvGIYjWukrse1LDOfp8uu6cx1kX6d8URqXWIeNy5crUc2k7Jvgp3EO2EIiFyj8xwtdvZOBxQdNAA"
+    "sig": "a36DJ3BLU2ARmeoaWChBNbrfaF5IDAvZMqmxmeCm72iCD7h8gBvbuCez1p7sXMKvZ758Vnw71Tex6bB1xl2fAA",
+    "proof": "L_105BbVK7wb8nC8KlAKf8G9rX4a-1tQF4wi5uHKD9FG1ajptxVNsSMyHwPJ60oXky_aTcbxDN4nU5xDnkgcDA"
   },
-  "linkHash": "5b5083f444878a10994bb15c3a0a306347c79c931c8f692bee256ef56a312a68",
-  "mismatch": {
-    "typed": [
-      6236,
-      6171,
-      7744
-    ],
-    "existingSends": {
-      "type": "cancel",
-      "transaction_id": "00112233445566778899aabbccddeeff",
-      "code": "m.mismatched_sas",
-      "reason": "the numbers didn't match: someone may have been in between the two devices. Nothing was added. Start again from add-device on the device that's already on the chain"
-    }
-  },
-  "downgrades": [
+  "linkHash": "6655fb381d3da6942577f7ce9f42af3492235520ac8e67aa2cd2d8d246b41790",
+  "refusals": [
     {
-      "to": "existing",
-      "message": {
-        "type": "start",
-        "transaction_id": "00112233445566778899aabbccddeeff",
-        "from_device": "ni4ahvpqlgicuhdn",
-        "method": "m.sas.v1",
-        "key_agreement_protocols": [
-          "curve25519-hkdf-sha256"
-        ],
-        "hashes": [
-          "sha256"
-        ],
-        "message_authentication_codes": [
-          "hkdf-hmac-sha256.v2"
-        ],
-        "short_authentication_string": [
-          "decimal",
-          "emoji"
-        ],
-        "device": {
-          "key": {
-            "kid": "ni4ahvpqlgicuhdn",
-            "alg": "EdDSA",
-            "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+      "name": "mismatched numbers",
+      "side": "existing",
+      "steps": [
+        {
+          "input": {
+            "receive": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
           },
-          "kind": "cli",
-          "label": "desktop"
+          "output": {
+            "send": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            },
+            "asks": {
+              "key": {
+                "kid": "ni4ahvpqlgicuhdn",
+                "alg": "EdDSA",
+                "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+              },
+              "kind": "cli",
+              "label": "Lee’s \"Büro\""
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+            }
+          }
+        },
+        {
+          "input": {
+            "type": [
+              6236,
+              6171,
+              7744
+            ]
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.mismatched_sas",
+              "reason": "the numbers didn't match: someone may have been in between the two devices. Nothing was added. Start again from add-device on the device that's already on the chain"
+            }
+          }
         }
-      },
-      "answer": {
-        "type": "cancel",
-        "transaction_id": "00112233445566778899aabbccddeeff",
-        "code": "m.unknown_method",
-        "reason": "the other device offered a method this one doesn't use: this enrolment has ended"
-      }
+      ]
     },
     {
-      "to": "existing",
-      "message": {
-        "type": "start",
-        "transaction_id": "00112233445566778899aabbccddeeff",
-        "from_device": "ni4ahvpqlgicuhdn",
-        "method": "m.sas.v1",
-        "key_agreement_protocols": [
-          "curve25519-hkdf-sha256"
-        ],
-        "hashes": [
-          "sha256"
-        ],
-        "message_authentication_codes": [
-          "hkdf-hmac-sha256"
-        ],
-        "short_authentication_string": [
-          "decimal"
-        ],
-        "device": {
-          "key": {
-            "kid": "ni4ahvpqlgicuhdn",
-            "alg": "EdDSA",
-            "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+      "name": "the right numbers after a mismatch",
+      "side": "existing",
+      "steps": [
+        {
+          "input": {
+            "receive": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
           },
-          "kind": "cli",
-          "label": "desktop"
+          "output": {
+            "send": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            },
+            "asks": {
+              "key": {
+                "kid": "ni4ahvpqlgicuhdn",
+                "alg": "EdDSA",
+                "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+              },
+              "kind": "cli",
+              "label": "Lee’s \"Büro\""
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+            }
+          }
+        },
+        {
+          "input": {
+            "type": [
+              6236,
+              6171,
+              7744
+            ]
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.mismatched_sas",
+              "reason": "the numbers didn't match: someone may have been in between the two devices. Nothing was added. Start again from add-device on the device that's already on the chain"
+            }
+          }
+        },
+        {
+          "input": {
+            "type": [
+              6236,
+              6171,
+              7743
+            ]
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.unexpected_message",
+              "reason": "a message after this enrolment ended: this enrolment has ended"
+            }
+          }
         }
-      },
-      "answer": {
-        "type": "cancel",
-        "transaction_id": "00112233445566778899aabbccddeeff",
-        "code": "m.unknown_method",
-        "reason": "the other device offered a method this one doesn't use: this enrolment has ended"
-      }
+      ]
     },
     {
-      "to": "existing",
-      "message": {
-        "type": "start",
-        "transaction_id": "00112233445566778899aabbccddeeff",
-        "from_device": "ni4ahvpqlgicuhdn",
-        "method": "m.sas.v1",
-        "key_agreement_protocols": [
-          "curve25519"
-        ],
-        "hashes": [
-          "sha256"
-        ],
-        "message_authentication_codes": [
-          "hkdf-hmac-sha256.v2"
-        ],
-        "short_authentication_string": [
-          "decimal"
-        ],
-        "device": {
-          "key": {
-            "kid": "ni4ahvpqlgicuhdn",
-            "alg": "EdDSA",
-            "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+      "name": "a wrong confirmation",
+      "side": "new",
+      "steps": [
+        {
+          "input": {
+            "begin": {}
           },
-          "kind": "cli",
-          "label": "desktop"
+          "output": {
+            "send": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+            }
+          },
+          "output": {
+            "show": {
+              "numbers": [
+                6236,
+                6171,
+                7743
+              ]
+            }
+          }
+        },
+        {
+          "input": {
+            "confirm": 195870
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "fleetlayer.mismatched_confirmation",
+              "reason": "that isn't the confirmation the other device would show: if it said the numbers didn't match, someone may have been in between. Nothing was added. Start again from add-device on the device that's already on the chain"
+            }
+          }
         }
-      },
-      "answer": {
-        "type": "cancel",
-        "transaction_id": "00112233445566778899aabbccddeeff",
-        "code": "m.unknown_method",
-        "reason": "the other device offered a method this one doesn't use: this enrolment has ended"
-      }
+      ]
     },
     {
-      "to": "new",
-      "message": {
-        "type": "accept",
-        "transaction_id": "00112233445566778899aabbccddeeff",
-        "from_device": "gr2q7gf5lh6pzfdn",
-        "method": "m.sas.v1",
-        "key_agreement_protocol": "curve25519-hkdf-sha256",
-        "hash": "sha256",
-        "message_authentication_code": "hkdf-hmac-sha256",
-        "short_authentication_string": [
-          "decimal"
-        ],
-        "commitment": "6N8IILJi5j+uzkRQOAFKEdUDYcoISxcWz96A6bYuJtQ",
-        "key": {
-          "kid": "gr2q7gf5lh6pzfdn",
-          "alg": "EdDSA",
-          "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+      "name": "MACs before the numbers were typed",
+      "side": "existing",
+      "steps": [
+        {
+          "input": {
+            "receive": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            },
+            "asks": {
+              "key": {
+                "kid": "ni4ahvpqlgicuhdn",
+                "alg": "EdDSA",
+                "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+              },
+              "kind": "cli",
+              "label": "Lee’s \"Büro\""
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:ni4ahvpqlgicuhdn": "e4v2utx6B8xvUKr/pASceUD9Poii6/QpVSfuGLTWPVs"
+              },
+              "keys": "6fBiYijsEVvz3aUzXPJpHkLElM9iCcJQysqb/nMF2LY"
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.unexpected_message",
+              "reason": "MACs out of turn: this enrolment has ended"
+            }
+          }
         }
-      },
-      "answer": {
-        "type": "cancel",
-        "transaction_id": "00112233445566778899aabbccddeeff",
-        "code": "m.unknown_method",
-        "reason": "the other device offered a method this one doesn't use: this enrolment has ended"
-      }
+      ]
+    },
+    {
+      "name": "MACs before the confirmation was typed",
+      "side": "new",
+      "steps": [
+        {
+          "input": {
+            "begin": {}
+          },
+          "output": {
+            "send": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+            }
+          },
+          "output": {
+            "show": {
+              "numbers": [
+                6236,
+                6171,
+                7743
+              ]
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:gr2q7gf5lh6pzfdn": "A+YWizZG7h6v3BOnTClSFpfEfpCxpVqGSDtvsr5BZFc"
+              },
+              "keys": "xdPNZtca9vAB+ofMF/QQXGXaCzJa8QYKWWRhjgXGucQ"
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.unexpected_message",
+              "reason": "MACs out of turn: this enrolment has ended"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a link before the confirmation",
+      "side": "new",
+      "steps": [
+        {
+          "input": {
+            "begin": {}
+          },
+          "output": {
+            "send": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+            }
+          },
+          "output": {
+            "show": {
+              "numbers": [
+                6236,
+                6171,
+                7743
+              ]
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "link",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "link": {
+                "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+                "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+                "owner": {
+                  "kind": "person",
+                  "id": "p_lee"
+                },
+                "chain": "fc_ouro32o2a4tnq3cptqslqmct62",
+                "seq": 2,
+                "prev": "2ca03c1185e457ef6f68b78b3a7ed6089be29ba1bebb954bf9732d84d18d9cdf",
+                "at": 1765000000,
+                "op": {
+                  "kind": "add",
+                  "device": {
+                    "key": {
+                      "kid": "ni4ahvpqlgicuhdn",
+                      "alg": "EdDSA",
+                      "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                    },
+                    "kind": "cli",
+                    "label": "Lee’s \"Büro\""
+                  }
+                },
+                "by": {
+                  "kind": "device",
+                  "kid": "gr2q7gf5lh6pzfdn"
+                }
+              }
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.unexpected_message",
+              "reason": "a link out of turn: this enrolment has ended"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a key before the accept",
+      "side": "new",
+      "steps": [
+        {
+          "input": {
+            "begin": {}
+          },
+          "output": {
+            "send": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.unexpected_message",
+              "reason": "a key before the accept: this enrolment has ended"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "an accept twice",
+      "side": "new",
+      "steps": [
+        {
+          "input": {
+            "begin": {}
+          },
+          "output": {
+            "send": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.unexpected_message",
+              "reason": "an accept out of turn: this enrolment has ended"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a start to the new device",
+      "side": "new",
+      "steps": [
+        {
+          "input": {
+            "begin": {}
+          },
+          "output": {
+            "send": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.unexpected_message",
+              "reason": "a message this device doesn't take: this enrolment has ended"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a key other than the one committed to",
+      "side": "new",
+      "steps": [
+        {
+          "input": {
+            "begin": {}
+          },
+          "output": {
+            "send": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "UKYUCbHd0DJemxa3AOcZ6XcsBwALG9d4bpB8ZT0gSV0"
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.mismatched_commitment",
+              "reason": "the other device's key isn't the one it committed to: someone may be in between. Nothing was added: start again"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a key of small order",
+      "side": "existing",
+      "steps": [
+        {
+          "input": {
+            "receive": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            },
+            "asks": {
+              "key": {
+                "kid": "ni4ahvpqlgicuhdn",
+                "alg": "EdDSA",
+                "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+              },
+              "kind": "cli",
+              "label": "Lee’s \"Büro\""
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.key_mismatch",
+              "reason": "the other device's key is one that makes no secret: refused"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "another transaction's key",
+      "side": "existing",
+      "steps": [
+        {
+          "input": {
+            "receive": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            },
+            "asks": {
+              "key": {
+                "kid": "ni4ahvpqlgicuhdn",
+                "alg": "EdDSA",
+                "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+              },
+              "kind": "cli",
+              "label": "Lee’s \"Büro\""
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "ffeeddccbbaa99887766554433221100",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.unexpected_message",
+              "reason": "a key out of turn: this enrolment has ended"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a MAC that doesn't check, to E",
+      "side": "existing",
+      "steps": [
+        {
+          "input": {
+            "receive": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            },
+            "asks": {
+              "key": {
+                "kid": "ni4ahvpqlgicuhdn",
+                "alg": "EdDSA",
+                "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+              },
+              "kind": "cli",
+              "label": "Lee’s \"Büro\""
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+            }
+          }
+        },
+        {
+          "input": {
+            "type": [
+              6236,
+              6171,
+              7743
+            ]
+          },
+          "output": {
+            "show": {
+              "confirmation": 195869
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:ni4ahvpqlgicuhdn": "6fBiYijsEVvz3aUzXPJpHkLElM9iCcJQysqb/nMF2LY"
+              },
+              "keys": "6fBiYijsEVvz3aUzXPJpHkLElM9iCcJQysqb/nMF2LY"
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.key_mismatch",
+              "reason": "the new device's MACs don't check: nothing was added. Start again"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a MAC too many, to E",
+      "side": "existing",
+      "steps": [
+        {
+          "input": {
+            "receive": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            },
+            "asks": {
+              "key": {
+                "kid": "ni4ahvpqlgicuhdn",
+                "alg": "EdDSA",
+                "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+              },
+              "kind": "cli",
+              "label": "Lee’s \"Büro\""
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+            }
+          }
+        },
+        {
+          "input": {
+            "type": [
+              6236,
+              6171,
+              7743
+            ]
+          },
+          "output": {
+            "show": {
+              "confirmation": 195869
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:ni4ahvpqlgicuhdn": "e4v2utx6B8xvUKr/pASceUD9Poii6/QpVSfuGLTWPVs",
+                "ed25519:ojcwoicbea32nmzz": "e4v2utx6B8xvUKr/pASceUD9Poii6/QpVSfuGLTWPVs"
+              },
+              "keys": "6fBiYijsEVvz3aUzXPJpHkLElM9iCcJQysqb/nMF2LY"
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.key_mismatch",
+              "reason": "the new device's MACs don't check: nothing was added. Start again"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a MAC that doesn't check, to N",
+      "side": "new",
+      "steps": [
+        {
+          "input": {
+            "begin": {}
+          },
+          "output": {
+            "send": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+            }
+          },
+          "output": {
+            "show": {
+              "numbers": [
+                6236,
+                6171,
+                7743
+              ]
+            }
+          }
+        },
+        {
+          "input": {
+            "confirm": 195869
+          },
+          "output": {
+            "send": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:ni4ahvpqlgicuhdn": "e4v2utx6B8xvUKr/pASceUD9Poii6/QpVSfuGLTWPVs"
+              },
+              "keys": "6fBiYijsEVvz3aUzXPJpHkLElM9iCcJQysqb/nMF2LY"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:gr2q7gf5lh6pzfdn": "xdPNZtca9vAB+ofMF/QQXGXaCzJa8QYKWWRhjgXGucQ"
+              },
+              "keys": "xdPNZtca9vAB+ofMF/QQXGXaCzJa8QYKWWRhjgXGucQ"
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.key_mismatch",
+              "reason": "the other device's MACs don't check: nothing was added. Start again"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a MAC too many, to N",
+      "side": "new",
+      "steps": [
+        {
+          "input": {
+            "begin": {}
+          },
+          "output": {
+            "send": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+            }
+          },
+          "output": {
+            "show": {
+              "numbers": [
+                6236,
+                6171,
+                7743
+              ]
+            }
+          }
+        },
+        {
+          "input": {
+            "confirm": 195869
+          },
+          "output": {
+            "send": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:ni4ahvpqlgicuhdn": "e4v2utx6B8xvUKr/pASceUD9Poii6/QpVSfuGLTWPVs"
+              },
+              "keys": "6fBiYijsEVvz3aUzXPJpHkLElM9iCcJQysqb/nMF2LY"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:gr2q7gf5lh6pzfdn": "A+YWizZG7h6v3BOnTClSFpfEfpCxpVqGSDtvsr5BZFc",
+                "ed25519:ojcwoicbea32nmzz": "A+YWizZG7h6v3BOnTClSFpfEfpCxpVqGSDtvsr5BZFc"
+              },
+              "keys": "xdPNZtca9vAB+ofMF/QQXGXaCzJa8QYKWWRhjgXGucQ"
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.key_mismatch",
+              "reason": "the other device's MACs don't check: nothing was added. Start again"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a proof by another key",
+      "side": "existing",
+      "steps": [
+        {
+          "input": {
+            "receive": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            },
+            "asks": {
+              "key": {
+                "kid": "ni4ahvpqlgicuhdn",
+                "alg": "EdDSA",
+                "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+              },
+              "kind": "cli",
+              "label": "Lee’s \"Büro\""
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+            }
+          }
+        },
+        {
+          "input": {
+            "type": [
+              6236,
+              6171,
+              7743
+            ]
+          },
+          "output": {
+            "show": {
+              "confirmation": 195869
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:ni4ahvpqlgicuhdn": "e4v2utx6B8xvUKr/pASceUD9Poii6/QpVSfuGLTWPVs"
+              },
+              "keys": "6fBiYijsEVvz3aUzXPJpHkLElM9iCcJQysqb/nMF2LY"
+            }
+          },
+          "output": {
+            "send": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:gr2q7gf5lh6pzfdn": "A+YWizZG7h6v3BOnTClSFpfEfpCxpVqGSDtvsr5BZFc"
+              },
+              "keys": "xdPNZtca9vAB+ofMF/QQXGXaCzJa8QYKWWRhjgXGucQ"
+            }
+          }
+        },
+        {
+          "input": {
+            "build_link": {}
+          },
+          "output": {
+            "send": {
+              "type": "link",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "link": {
+                "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+                "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+                "owner": {
+                  "kind": "person",
+                  "id": "p_lee"
+                },
+                "chain": "fc_ouro32o2a4tnq3cptqslqmct62",
+                "seq": 2,
+                "prev": "2ca03c1185e457ef6f68b78b3a7ed6089be29ba1bebb954bf9732d84d18d9cdf",
+                "at": 1765000000,
+                "op": {
+                  "kind": "add",
+                  "device": {
+                    "key": {
+                      "kid": "ni4ahvpqlgicuhdn",
+                      "alg": "EdDSA",
+                      "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                    },
+                    "kind": "cli",
+                    "label": "Lee’s \"Büro\""
+                  }
+                },
+                "by": {
+                  "kind": "device",
+                  "kid": "gr2q7gf5lh6pzfdn"
+                }
+              }
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "proof",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "proof": "DBq3QvBZrkBfV5K84uB13SekscG-FA9b-nvKWsv8GuyO8Ea8llFwkI2kOKZ955S5BZaz7AKo5i-veDbM4ne1BQ"
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "fleetlayer.bad_link",
+              "reason": "the new device's proof doesn't check: nothing was added. Start again"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a link adding another device",
+      "side": "new",
+      "steps": [
+        {
+          "input": {
+            "begin": {}
+          },
+          "output": {
+            "send": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+            }
+          },
+          "output": {
+            "show": {
+              "numbers": [
+                6236,
+                6171,
+                7743
+              ]
+            }
+          }
+        },
+        {
+          "input": {
+            "confirm": 195869
+          },
+          "output": {
+            "send": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:ni4ahvpqlgicuhdn": "e4v2utx6B8xvUKr/pASceUD9Poii6/QpVSfuGLTWPVs"
+              },
+              "keys": "6fBiYijsEVvz3aUzXPJpHkLElM9iCcJQysqb/nMF2LY"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:gr2q7gf5lh6pzfdn": "A+YWizZG7h6v3BOnTClSFpfEfpCxpVqGSDtvsr5BZFc"
+              },
+              "keys": "xdPNZtca9vAB+ofMF/QQXGXaCzJa8QYKWWRhjgXGucQ"
+            }
+          },
+          "output": {
+            "ok": true
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "link",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "link": {
+                "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+                "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+                "owner": {
+                  "kind": "person",
+                  "id": "p_lee"
+                },
+                "chain": "fc_ouro32o2a4tnq3cptqslqmct62",
+                "seq": 2,
+                "prev": "2ca03c1185e457ef6f68b78b3a7ed6089be29ba1bebb954bf9732d84d18d9cdf",
+                "at": 1765000000,
+                "op": {
+                  "kind": "add",
+                  "device": {
+                    "key": {
+                      "kid": "ni4ahvpqlgicuhdn",
+                      "alg": "EdDSA",
+                      "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                    },
+                    "kind": "cli",
+                    "label": "other"
+                  }
+                },
+                "by": {
+                  "kind": "device",
+                  "kid": "gr2q7gf5lh6pzfdn"
+                }
+              }
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "fleetlayer.bad_link",
+              "reason": "the link the other device sent doesn't add this device as it is: nothing was signed. Start again"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a link onto someone else's chain",
+      "side": "new",
+      "steps": [
+        {
+          "input": {
+            "begin": {}
+          },
+          "output": {
+            "send": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+            }
+          },
+          "output": {
+            "show": {
+              "numbers": [
+                6236,
+                6171,
+                7743
+              ]
+            }
+          }
+        },
+        {
+          "input": {
+            "confirm": 195869
+          },
+          "output": {
+            "send": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:ni4ahvpqlgicuhdn": "e4v2utx6B8xvUKr/pASceUD9Poii6/QpVSfuGLTWPVs"
+              },
+              "keys": "6fBiYijsEVvz3aUzXPJpHkLElM9iCcJQysqb/nMF2LY"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:gr2q7gf5lh6pzfdn": "A+YWizZG7h6v3BOnTClSFpfEfpCxpVqGSDtvsr5BZFc"
+              },
+              "keys": "xdPNZtca9vAB+ofMF/QQXGXaCzJa8QYKWWRhjgXGucQ"
+            }
+          },
+          "output": {
+            "ok": true
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "link",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "link": {
+                "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+                "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+                "owner": {
+                  "kind": "person",
+                  "id": "p_someone"
+                },
+                "chain": "fc_ouro32o2a4tnq3cptqslqmct62",
+                "seq": 2,
+                "prev": "2ca03c1185e457ef6f68b78b3a7ed6089be29ba1bebb954bf9732d84d18d9cdf",
+                "at": 1765000000,
+                "op": {
+                  "kind": "add",
+                  "device": {
+                    "key": {
+                      "kid": "ni4ahvpqlgicuhdn",
+                      "alg": "EdDSA",
+                      "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                    },
+                    "kind": "cli",
+                    "label": "Lee’s \"Büro\""
+                  }
+                },
+                "by": {
+                  "kind": "device",
+                  "kid": "gr2q7gf5lh6pzfdn"
+                }
+              }
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "fleetlayer.bad_link",
+              "reason": "that link is for someone else's chain: nothing was signed. Start again"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a link on another plane",
+      "side": "new",
+      "steps": [
+        {
+          "input": {
+            "begin": {}
+          },
+          "output": {
+            "send": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+            }
+          },
+          "output": {
+            "show": {
+              "numbers": [
+                6236,
+                6171,
+                7743
+              ]
+            }
+          }
+        },
+        {
+          "input": {
+            "confirm": 195869
+          },
+          "output": {
+            "send": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:ni4ahvpqlgicuhdn": "e4v2utx6B8xvUKr/pASceUD9Poii6/QpVSfuGLTWPVs"
+              },
+              "keys": "6fBiYijsEVvz3aUzXPJpHkLElM9iCcJQysqb/nMF2LY"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:gr2q7gf5lh6pzfdn": "A+YWizZG7h6v3BOnTClSFpfEfpCxpVqGSDtvsr5BZFc"
+              },
+              "keys": "xdPNZtca9vAB+ofMF/QQXGXaCzJa8QYKWWRhjgXGucQ"
+            }
+          },
+          "output": {
+            "ok": true
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "link",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "link": {
+                "plane": "fp_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+                "owner": {
+                  "kind": "person",
+                  "id": "p_lee"
+                },
+                "chain": "fc_ouro32o2a4tnq3cptqslqmct62",
+                "seq": 2,
+                "prev": "2ca03c1185e457ef6f68b78b3a7ed6089be29ba1bebb954bf9732d84d18d9cdf",
+                "at": 1765000000,
+                "op": {
+                  "kind": "add",
+                  "device": {
+                    "key": {
+                      "kid": "ni4ahvpqlgicuhdn",
+                      "alg": "EdDSA",
+                      "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                    },
+                    "kind": "cli",
+                    "label": "Lee’s \"Büro\""
+                  }
+                },
+                "by": {
+                  "kind": "device",
+                  "kid": "gr2q7gf5lh6pzfdn"
+                }
+              }
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "fleetlayer.bad_link",
+              "reason": "that link is for another plane or root than this device trusts: nothing was signed. Start again"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a link under another root",
+      "side": "new",
+      "steps": [
+        {
+          "input": {
+            "begin": {}
+          },
+          "output": {
+            "send": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+            }
+          },
+          "output": {
+            "show": {
+              "numbers": [
+                6236,
+                6171,
+                7743
+              ]
+            }
+          }
+        },
+        {
+          "input": {
+            "confirm": 195869
+          },
+          "output": {
+            "send": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:ni4ahvpqlgicuhdn": "e4v2utx6B8xvUKr/pASceUD9Poii6/QpVSfuGLTWPVs"
+              },
+              "keys": "6fBiYijsEVvz3aUzXPJpHkLElM9iCcJQysqb/nMF2LY"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:gr2q7gf5lh6pzfdn": "A+YWizZG7h6v3BOnTClSFpfEfpCxpVqGSDtvsr5BZFc"
+              },
+              "keys": "xdPNZtca9vAB+ofMF/QQXGXaCzJa8QYKWWRhjgXGucQ"
+            }
+          },
+          "output": {
+            "ok": true
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "link",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "link": {
+                "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+                "root": "fr_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "owner": {
+                  "kind": "person",
+                  "id": "p_lee"
+                },
+                "chain": "fc_ouro32o2a4tnq3cptqslqmct62",
+                "seq": 2,
+                "prev": "2ca03c1185e457ef6f68b78b3a7ed6089be29ba1bebb954bf9732d84d18d9cdf",
+                "at": 1765000000,
+                "op": {
+                  "kind": "add",
+                  "device": {
+                    "key": {
+                      "kid": "ni4ahvpqlgicuhdn",
+                      "alg": "EdDSA",
+                      "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                    },
+                    "kind": "cli",
+                    "label": "Lee’s \"Büro\""
+                  }
+                },
+                "by": {
+                  "kind": "device",
+                  "kid": "gr2q7gf5lh6pzfdn"
+                }
+              }
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "fleetlayer.bad_link",
+              "reason": "that link is for another plane or root than this device trusts: nothing was signed. Start again"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a link signed by another device",
+      "side": "new",
+      "steps": [
+        {
+          "input": {
+            "begin": {}
+          },
+          "output": {
+            "send": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+            }
+          },
+          "output": {
+            "show": {
+              "numbers": [
+                6236,
+                6171,
+                7743
+              ]
+            }
+          }
+        },
+        {
+          "input": {
+            "confirm": 195869
+          },
+          "output": {
+            "send": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:ni4ahvpqlgicuhdn": "e4v2utx6B8xvUKr/pASceUD9Poii6/QpVSfuGLTWPVs"
+              },
+              "keys": "6fBiYijsEVvz3aUzXPJpHkLElM9iCcJQysqb/nMF2LY"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:gr2q7gf5lh6pzfdn": "A+YWizZG7h6v3BOnTClSFpfEfpCxpVqGSDtvsr5BZFc"
+              },
+              "keys": "xdPNZtca9vAB+ofMF/QQXGXaCzJa8QYKWWRhjgXGucQ"
+            }
+          },
+          "output": {
+            "ok": true
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "link",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "link": {
+                "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+                "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+                "owner": {
+                  "kind": "person",
+                  "id": "p_lee"
+                },
+                "chain": "fc_ouro32o2a4tnq3cptqslqmct62",
+                "seq": 2,
+                "prev": "2ca03c1185e457ef6f68b78b3a7ed6089be29ba1bebb954bf9732d84d18d9cdf",
+                "at": 1765000000,
+                "op": {
+                  "kind": "add",
+                  "device": {
+                    "key": {
+                      "kid": "ni4ahvpqlgicuhdn",
+                      "alg": "EdDSA",
+                      "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                    },
+                    "kind": "cli",
+                    "label": "Lee’s \"Büro\""
+                  }
+                },
+                "by": {
+                  "kind": "device",
+                  "kid": "owmxo3bqqxr7twqn"
+                }
+              }
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "fleetlayer.bad_link",
+              "reason": "that link isn't signed by the device this one checked: nothing was signed. Start again"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a link that starts a chain",
+      "side": "new",
+      "steps": [
+        {
+          "input": {
+            "begin": {}
+          },
+          "output": {
+            "send": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            }
+          },
+          "output": {
+            "send": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "key",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+            }
+          },
+          "output": {
+            "show": {
+              "numbers": [
+                6236,
+                6171,
+                7743
+              ]
+            }
+          }
+        },
+        {
+          "input": {
+            "confirm": 195869
+          },
+          "output": {
+            "send": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:ni4ahvpqlgicuhdn": "e4v2utx6B8xvUKr/pASceUD9Poii6/QpVSfuGLTWPVs"
+              },
+              "keys": "6fBiYijsEVvz3aUzXPJpHkLElM9iCcJQysqb/nMF2LY"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "mac",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "mac": {
+                "ed25519:gr2q7gf5lh6pzfdn": "A+YWizZG7h6v3BOnTClSFpfEfpCxpVqGSDtvsr5BZFc"
+              },
+              "keys": "xdPNZtca9vAB+ofMF/QQXGXaCzJa8QYKWWRhjgXGucQ"
+            }
+          },
+          "output": {
+            "ok": true
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "link",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "link": {
+                "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+                "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+                "owner": {
+                  "kind": "person",
+                  "id": "p_lee"
+                },
+                "seq": 2,
+                "prev": "2ca03c1185e457ef6f68b78b3a7ed6089be29ba1bebb954bf9732d84d18d9cdf",
+                "at": 1765000000,
+                "op": {
+                  "kind": "add",
+                  "device": {
+                    "key": {
+                      "kid": "ni4ahvpqlgicuhdn",
+                      "alg": "EdDSA",
+                      "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                    },
+                    "kind": "cli",
+                    "label": "Lee’s \"Büro\""
+                  }
+                },
+                "by": {
+                  "kind": "device",
+                  "kid": "gr2q7gf5lh6pzfdn"
+                }
+              }
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "fleetlayer.bad_link",
+              "reason": "that link doesn't add to a chain that exists: nothing was signed. Start again"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a start offering emoji too",
+      "side": "existing",
+      "steps": [
+        {
+          "input": {
+            "receive": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal",
+                "emoji"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.unknown_method",
+              "reason": "the other device offered a method this one doesn't use: this enrolment has ended"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a start offering the old MAC",
+      "side": "existing",
+      "steps": [
+        {
+          "input": {
+            "receive": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.unknown_method",
+              "reason": "the other device offered a method this one doesn't use: this enrolment has ended"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a start offering the old key agreement",
+      "side": "existing",
+      "steps": [
+        {
+          "input": {
+            "receive": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.unknown_method",
+              "reason": "the other device offered a method this one doesn't use: this enrolment has ended"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "an accept picking the old MAC",
+      "side": "new",
+      "steps": [
+        {
+          "input": {
+            "begin": {}
+          },
+          "output": {
+            "send": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.unknown_method",
+              "reason": "the other device offered a method this one doesn't use: this enrolment has ended"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "the right accept after a wrong one",
+      "side": "new",
+      "steps": [
+        {
+          "input": {
+            "begin": {}
+          },
+          "output": {
+            "send": {
+              "type": "start",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "ni4ahvpqlgicuhdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocols": [
+                "curve25519-hkdf-sha256"
+              ],
+              "hashes": [
+                "sha256"
+              ],
+              "message_authentication_codes": [
+                "hkdf-hmac-sha256.v2"
+              ],
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "device": {
+                "key": {
+                  "kid": "ni4ahvpqlgicuhdn",
+                  "alg": "EdDSA",
+                  "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+                },
+                "kind": "cli",
+                "label": "Lee’s \"Büro\""
+              }
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.unknown_method",
+              "reason": "the other device offered a method this one doesn't use: this enrolment has ended"
+            }
+          }
+        },
+        {
+          "input": {
+            "receive": {
+              "type": "accept",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "from_device": "gr2q7gf5lh6pzfdn",
+              "method": "m.sas.v1",
+              "key_agreement_protocol": "curve25519-hkdf-sha256",
+              "hash": "sha256",
+              "message_authentication_code": "hkdf-hmac-sha256.v2",
+              "short_authentication_string": [
+                "decimal"
+              ],
+              "commitment": "vHcy9PUCn70zoJxWXNT4cWpilE5S5HO9ZJ29Ts3EnHQ",
+              "key": {
+                "kid": "gr2q7gf5lh6pzfdn",
+                "alg": "EdDSA",
+                "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+              }
+            }
+          },
+          "output": {
+            "cancel": {
+              "type": "cancel",
+              "transaction_id": "00112233445566778899aabbccddeeff",
+              "code": "m.unexpected_message",
+              "reason": "a message after this enrolment ended: this enrolment has ended"
+            }
+          }
+        }
+      ]
     }
   ]
 }

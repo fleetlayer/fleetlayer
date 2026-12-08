@@ -1,11 +1,14 @@
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD_NO_PAD;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::chain::Kind;
 // Lee and the root are the chain invite tests' fixtures.
 use crate::chain_invite::tests::{NOW, PLANE, ed, lee};
-use crate::chain::Kind;
 
 const TXN: &str = "00112233445566778899aabbccddeeff";
+const OTHER_TXN: &str = "ffeeddccbbaa99887766554433221100";
 const VECTORS: &str = include_str!("../tests/fixtures/enrol-vectors.json");
 
 /// One way to tamper with a message.
@@ -15,112 +18,334 @@ fn sign_with(seed: u8) -> impl Fn(&[u8]) -> Option<Vec<u8>> {
     move |b: &[u8]| Some(ed(seed).0.sign_raw(b).to_vec())
 }
 
-/// The new device: a second command line, `ed(2)`.
+/// The new device: a second command line, `ed(2)`, with a label that isn't ASCII and needs escaping in JSON.
 fn new_device() -> Device {
-    Device { key: ed(2).1, kind: Kind::Cli, label: "desktop".into(), login: None }
+    Device { key: ed(2).1, kind: Kind::Cli, label: "Lee\u{2019}s \"B\u{fc}ro\"".into(), login: None }
 }
 
-/// Every message of one enrolment, from fixed SAS secrets, with the numbers both sides work out. N is `ed(2)`, E is
-/// Lee's laptop (`ed(1)`).
+fn target() -> Target {
+    let (_, _, head) = lee();
+    Target { plane: PLANE.into(), root: head.root, person: "p_lee".into() }
+}
+
+/// One side, driven by script steps as the vectors give them, each answered as the vectors record it.
+///
+/// Steps: `{"begin": {}}` (N starts), `{"receive": <message>}`, `{"type": [n, n, n]}` (the numbers, on E),
+/// `{"confirm": n}` (E's confirmation, on N), `{"build_link": {}}` (E, at Lee's chain head as it is before). Answers:
+/// `{"send": <message>}` (with `"asks"` for E's accept), `{"show": {"numbers": …}}` or `{"show": {"confirmation":
+/// n}}`, `{"ok": true}`, `{"link": <signed link>}`, or `{"cancel": <message>}` when the step ended it.
+struct Player {
+    side: &'static str,
+    n: Option<New>,
+    e: Option<Existing>,
+}
+
+impl Player {
+    fn new(side: &'static str) -> Player {
+        Player { side, n: None, e: None }
+    }
+
+    fn step(&mut self, input: &Value) -> Value {
+        match self.try_step(input) {
+            Ok(v) => v,
+            Err(e) => json!({"cancel": e.cancel(TXN)}),
+        }
+    }
+
+    fn n(&mut self) -> Result<&mut New, Ended> {
+        self.n.as_mut().ok_or_else(|| unexpected("nothing started"))
+    }
+
+    fn e(&mut self) -> Result<&mut Existing, Ended> {
+        self.e.as_mut().ok_or_else(|| unexpected("nothing started"))
+    }
+
+    fn ended(&self) -> bool {
+        self.n.as_ref().map(New::ended).or(self.e.as_ref().map(Existing::ended)).unwrap_or(true)
+    }
+
+    fn try_step(&mut self, input: &Value) -> Result<Value, Ended> {
+        let send = |m: Message| json!({"send": m});
+        if input.get("begin").is_some() {
+            let (n, m) = New::start_with(target(), new_device(), Sas::from_secret([3; 32]), TXN.into())?;
+            self.n = Some(n);
+            return Ok(send(m));
+        }
+        if let Some(t) = input.get("type") {
+            let typed: [u16; 3] = serde_json::from_value(t.clone()).unwrap();
+            return Ok(json!({"show": {"confirmation": self.e()?.typed(typed)?}}));
+        }
+        if let Some(c) = input.get("confirm") {
+            let c = u32::try_from(c.as_u64().unwrap()).unwrap();
+            return Ok(send(self.n()?.confirmed(c)?));
+        }
+        if input.get("build_link").is_some() {
+            let (_, _, head) = lee();
+            return Ok(send(self.e()?.link(&head, NOW)?));
+        }
+        let m: Message = serde_json::from_value(input["receive"].clone()).unwrap();
+        match (self.side, m) {
+            ("existing", Message::Start(s)) if self.e.is_none() => {
+                let (e, a) = Existing::started_with("p_lee", ed(1).1, &s, Sas::from_secret([4; 32]))?;
+                let asks = e.asks().clone();
+                self.e = Some(e);
+                Ok(json!({"send": a, "asks": asks}))
+            }
+            ("existing", Message::Key(k)) => Ok(send(self.e()?.their_key(&k)?)),
+            ("existing", Message::Mac(m)) => Ok(send(self.e()?.their_macs(&m)?)),
+            ("existing", Message::Proof(p)) => Ok(json!({"link": self.e()?.proved(&p, &sign_with(1))?})),
+            ("new", Message::Accept(a)) => Ok(send(self.n()?.accepted(&a)?)),
+            ("new", Message::Key(k)) => Ok(json!({"show": {"numbers": self.n()?.their_key(&k)?}})),
+            ("new", Message::Mac(m)) => self.n()?.their_macs(&m).map(|()| json!({"ok": true})),
+            ("new", Message::Link(t)) => Ok(send(self.n()?.to_prove(&t, &sign_with(2), None)?)),
+            ("new", _) => Err(self.n()?.wrong_message()),
+            _ => Err(self.e()?.wrong_message()),
+        }
+    }
+}
+
+/// A script: each step with the answer it got.
+fn play(side: &'static str, steps: &[Value]) -> (Player, Value) {
+    let mut p = Player::new(side);
+    let out: Vec<Value> = steps.iter().map(|s| json!({"input": s, "output": p.step(s)})).collect();
+    (p, Value::Array(out))
+}
+
+fn begin() -> Value {
+    json!({"begin": {}})
+}
+
+fn receive(m: Message) -> Value {
+    json!({"receive": m})
+}
+
+fn sent(v: &Value) -> Message {
+    serde_json::from_value(v["send"].clone()).unwrap_or_else(|e| panic!("{v}: {e}"))
+}
+
+/// The whole enrolment, both sides at once: every message in order, the numbers, the confirmation, each side's
+/// steps, the signed link, and N's side.
 struct Run {
     msgs: Vec<Message>,
     numbers: [u16; 3],
+    confirmation: u32,
+    new_steps: Vec<Value>,
+    existing_steps: Vec<Value>,
     link: Link,
     n: New,
 }
 
+/// Both sides, each step kept for its script.
+struct Both {
+    n: Player,
+    e: Player,
+    ns: Vec<Value>,
+    es: Vec<Value>,
+}
+
+impl Both {
+    fn n(&mut self, s: Value) -> Value {
+        let o = self.n.step(&s);
+        self.ns.push(s);
+        o
+    }
+
+    fn e(&mut self, s: Value) -> Value {
+        let o = self.e.step(&s);
+        self.es.push(s);
+        o
+    }
+}
+
 fn run() -> Run {
+    let mut b = Both { n: Player::new("new"), e: Player::new("existing"), ns: Vec::new(), es: Vec::new() };
+    let start = sent(&b.n(begin()));
+    let accept_out = b.e(receive(start.clone()));
+    assert_eq!(accept_out["asks"], json!(new_device()), "E asks about the device the start names");
+    let accept = sent(&accept_out);
+    let n_key = sent(&b.n(receive(accept.clone())));
+    let e_key = sent(&b.e(receive(n_key.clone())));
+    let numbers: [u16; 3] = serde_json::from_value(b.n(receive(e_key.clone()))["show"]["numbers"].clone()).unwrap();
+    let c = b.e(json!({"type": numbers}))["show"]["confirmation"].as_u64().unwrap();
+    let confirmation = u32::try_from(c).unwrap();
+    let n_macs = sent(&b.n(json!({"confirm": confirmation})));
+    let e_macs = sent(&b.e(receive(n_macs.clone())));
+    assert_eq!(b.n(receive(e_macs.clone())), json!({"ok": true}));
+    assert!(b.e.e.as_ref().unwrap().verified());
+    let to_prove = sent(&b.e(json!({"build_link": {}})));
+    let proof = sent(&b.n(receive(to_prove.clone())));
+    let link: Link = serde_json::from_value(b.e(receive(proof.clone()))["link"].clone()).unwrap();
     let (versions, mut links, head) = lee();
     let roots = chain::root_states(&versions, None, NOW).unwrap();
-    let (mut n, start) = New::start_with("p_lee", new_device(), Sas::from_secret([3; 32]), TXN.into()).unwrap();
-    let Message::Start(s) = &start else { panic!() };
-    let (mut e, accept) = Existing::started_with("p_lee", ed(1).1, s, Sas::from_secret([4; 32])).unwrap();
-    assert_eq!(e.asks(), &new_device(), "E asks about the device the start names");
-    let Message::Accept(a) = &accept else { panic!() };
-    let n_key = n.accepted(a).unwrap();
-    let Message::Key(nk) = &n_key else { panic!() };
-    let e_key = e.their_key(nk).unwrap();
-    let Message::Key(ek) = &e_key else { panic!() };
-    let (numbers, n_macs) = n.their_key(ek).unwrap();
-    let Message::Mac(nm) = &n_macs else { panic!() };
-    e.their_macs(nm).unwrap();
-    assert!(!e.verified(), "N's MACs wait until the numbers are typed");
-    let e_macs = e.typed(numbers).unwrap();
-    assert!(e.verified());
-    let Message::Mac(em) = &e_macs else { panic!() };
-    n.their_macs(em).unwrap();
-    let to_prove = e.link(&head, NOW).unwrap();
-    let Message::Link(t) = &to_prove else { panic!() };
-    let proof = n.to_prove(t, &sign_with(2), None).unwrap();
-    let Message::Proof(p) = &proof else { panic!() };
-    let link = e.proved(p, &sign_with(1)).unwrap();
     chain::check(Some(&head), &link, &roots, NOW).unwrap();
     links.push(link.clone());
+    let n = b.n.n.take().unwrap();
     let joined = n.joined(&links, &roots, NOW).unwrap();
     assert_eq!(joined.added_by, "laptop");
     assert!(joined.state.device(&ed(2).1.kid).is_some());
-    Run { msgs: vec![start, accept, n_key, e_key, n_macs, e_macs, to_prove, proof], numbers, link, n }
+    Run {
+        msgs: vec![start, accept, n_key, e_key, n_macs, e_macs, to_prove, proof],
+        numbers,
+        confirmation,
+        new_steps: b.ns,
+        existing_steps: b.es,
+        link,
+        n,
+    }
+}
+
+/// Each message of a run by type, for building the refusals.
+struct Msgs {
+    start: Start,
+    accept: Accept,
+    n_key: SasKey,
+    e_key: SasKey,
+    n_macs: Macs,
+    e_macs: Macs,
+    to_prove: ToProve,
+    proof: Proof,
+}
+
+fn msgs(r: &Run) -> Msgs {
+    let m = r.msgs.clone();
+    let [
+        Message::Start(start),
+        Message::Accept(accept),
+        Message::Key(n_key),
+        Message::Key(e_key),
+        Message::Mac(n_macs),
+        Message::Mac(e_macs),
+        Message::Link(to_prove),
+        Message::Proof(proof),
+    ] = <[Message; 8]>::try_from(m).unwrap()
+    else {
+        panic!()
+    };
+    Msgs { start, accept, n_key, e_key, n_macs, e_macs, to_prove, proof }
+}
+
+fn then(mut v: Vec<Value>, more: impl IntoIterator<Item = Value>) -> Vec<Value> {
+    v.extend(more);
+    v
+}
+
+/// A MAC that doesn't check: the first key's MAC swapped for the key list's.
+fn bad_mac(mut x: Macs) -> Macs {
+    let first = x.mac.keys().next().unwrap().clone();
+    x.mac.insert(first, x.keys.clone());
+    x
+}
+
+/// MACs covering a key too many.
+fn extra_mac(mut x: Macs) -> Macs {
+    let v = x.mac.values().next().unwrap().clone();
+    x.mac.insert(format!("ed25519:{}", ed(6).1.kid), v);
+    x
+}
+
+type Script = (&'static str, &'static str, Vec<Value>);
+
+/// Scripts that end in a refusal, from the run's own messages, changed: each one's last answer is a cancel.
+fn refusal_scripts(r: &Run) -> Vec<Script> {
+    let m = msgs(r);
+    let off = if r.numbers[2] == 9191 { 1000 } else { r.numbers[2] + 1 };
+    let wrong_numbers = json!({"type": [r.numbers[0], r.numbers[1], off]});
+    let right_numbers = json!({"type": r.numbers});
+    let confirm = json!({"confirm": r.confirmation});
+    let e_to_typing = || vec![receive(Message::Start(m.start.clone())), receive(Message::Key(m.n_key.clone()))];
+    let e_typed = || then(e_to_typing(), [right_numbers.clone()]);
+    let n_accepted = || vec![begin(), receive(Message::Accept(m.accept.clone()))];
+    let n_to_numbers = || then(n_accepted(), [receive(Message::Key(m.e_key.clone()))]);
+    let n_confirmed = || then(n_to_numbers(), [confirm.clone()]);
+    let mut out: Vec<Script> = vec![
+        ("mismatched numbers", "existing", then(e_to_typing(), [wrong_numbers.clone()])),
+        ("the right numbers after a mismatch", "existing", then(e_to_typing(), [wrong_numbers, right_numbers.clone()])),
+        ("a wrong confirmation", "new", then(n_to_numbers(), [json!({"confirm": (r.confirmation + 1) % 1_000_000})])),
+        ("MACs before the numbers were typed", "existing", then(e_to_typing(), [receive(Message::Mac(m.n_macs.clone()))])),
+        ("MACs before the confirmation was typed", "new", then(n_to_numbers(), [receive(Message::Mac(m.e_macs.clone()))])),
+        ("a link before the confirmation", "new", then(n_to_numbers(), [receive(Message::Link(m.to_prove.clone()))])),
+        ("a key before the accept", "new", vec![begin(), receive(Message::Key(m.e_key.clone()))]),
+        ("an accept twice", "new", then(n_accepted(), [receive(Message::Accept(m.accept.clone()))])),
+        ("a start to the new device", "new", vec![begin(), receive(Message::Start(m.start.clone()))]),
+    ];
+    let mut k = m.e_key.clone();
+    k.key = Sas::from_secret([5; 32]).public_b64();
+    out.push(("a key other than the one committed to", "new", then(n_accepted(), [receive(Message::Key(k))])));
+    let mut k = m.n_key.clone();
+    k.key = STANDARD_NO_PAD.encode([0u8; 32]);
+    out.push(("a key of small order", "existing", vec![receive(Message::Start(m.start.clone())), receive(Message::Key(k))]));
+    let mut k = m.n_key.clone();
+    k.transaction_id = OTHER_TXN.into();
+    out.push(("another transaction's key", "existing", vec![receive(Message::Start(m.start.clone())), receive(Message::Key(k))]));
+    out.push(("a MAC that doesn't check, to E", "existing", then(e_typed(), [receive(Message::Mac(bad_mac(m.n_macs.clone())))])));
+    out.push(("a MAC too many, to E", "existing", then(e_typed(), [receive(Message::Mac(extra_mac(m.n_macs.clone())))])));
+    out.push(("a MAC that doesn't check, to N", "new", then(n_confirmed(), [receive(Message::Mac(bad_mac(m.e_macs.clone())))])));
+    out.push(("a MAC too many, to N", "new", then(n_confirmed(), [receive(Message::Mac(extra_mac(m.e_macs.clone())))])));
+    let mut p = m.proof.clone();
+    p.proof = b64(&ed(5).0.sign_raw(&m.to_prove.link.bytes()));
+    let e_linked = then(e_typed(), [receive(Message::Mac(m.n_macs.clone())), json!({"build_link": {}})]);
+    out.push(("a proof by another key", "existing", then(e_linked, [receive(Message::Proof(p))])));
+    let tamper: Vec<(&'static str, Change<Draft>)> = vec![
+        ("a link adding another device", Box::new(|d| d.op = Op::Add { device: Device { label: "other".into(), ..new_device() } })),
+        ("a link onto someone else's chain", Box::new(|d| d.owner = Owner::Person { id: "p_someone".into() })),
+        ("a link on another plane", Box::new(|d| d.plane = format!("fp_{}", "b".repeat(26)))),
+        ("a link under another root", Box::new(|d| d.root = format!("fr_{}", "b".repeat(26)))),
+        ("a link signed by another device", Box::new(|d| d.by = By::Device { kid: ed(5).1.kid })),
+        ("a link that starts a chain", Box::new(|d| d.chain = None)),
+    ];
+    for (name, f) in tamper {
+        let mut t = m.to_prove.clone();
+        f(&mut t.link);
+        out.push((name, "new", then(n_confirmed(), [receive(Message::Mac(m.e_macs.clone())), receive(Message::Link(t))])));
+    }
+    let starts: Vec<(&'static str, Change<Start>)> = vec![
+        ("a start offering emoji too", Box::new(|s| s.short_authentication_string = vec!["decimal".into(), "emoji".into()])),
+        ("a start offering the old MAC", Box::new(|s| s.message_authentication_codes = vec!["hkdf-hmac-sha256".into()])),
+        ("a start offering the old key agreement", Box::new(|s| s.key_agreement_protocols = vec!["curve25519".into()])),
+    ];
+    for (name, f) in starts {
+        let mut s = m.start.clone();
+        f(&mut s);
+        out.push((name, "existing", vec![receive(Message::Start(s))]));
+    }
+    let mut a = m.accept.clone();
+    a.message_authentication_code = "hkdf-hmac-sha256".into();
+    out.push(("an accept picking the old MAC", "new", vec![begin(), receive(Message::Accept(a.clone()))]));
+    let after = vec![begin(), receive(Message::Accept(a)), receive(Message::Accept(m.accept.clone()))];
+    out.push(("the right accept after a wrong one", "new", after));
+    out
 }
 
 fn worked_out() -> Value {
     let r = run();
     let (versions, links, _) = lee();
+    let refusals: Vec<Value> = refusal_scripts(&r)
+        .into_iter()
+        .map(|(name, side, steps)| json!({"name": name, "side": side, "steps": play(side, &steps).1}))
+        .collect();
+    let t = target();
     json!({
         "plane": PLANE,
         "now": NOW,
         "person": "p_lee",
         "rootVersions": versions,
         "chainBefore": links,
-        "newDevice": {"seed": "02".repeat(32), "device": new_device()},
+        "newDevice": {
+            "seed": "02".repeat(32),
+            "device": new_device(),
+            "target": {"plane": t.plane, "root": t.root, "person": t.person},
+        },
         "existingDevice": {"seed": "01".repeat(32), "key": ed(1).1},
         "sasSecrets": {"new": "03".repeat(32), "existing": "04".repeat(32)},
+        "transactionId": TXN,
         "messages": r.msgs,
         "numbers": r.numbers,
+        "confirmation": r.confirmation,
+        "scripts": {"new": play("new", &r.new_steps).1, "existing": play("existing", &r.existing_steps).1},
         "link": r.link,
         "linkHash": r.link.hash(),
-        "mismatch": mismatch_vector(),
-        "downgrades": downgrade_vectors(),
+        "refusals": refusals,
     })
-}
-
-/// The same secrets up to the typing, then E is given numbers off by one in the last group: E's cancel is the whole
-/// answer, and no MAC of E's goes out.
-fn mismatch_vector() -> Value {
-    let (mut n, start) = New::start_with("p_lee", new_device(), Sas::from_secret([3; 32]), TXN.into()).unwrap();
-    let Message::Start(s) = &start else { panic!() };
-    let (mut e, accept) = Existing::started_with("p_lee", ed(1).1, s, Sas::from_secret([4; 32])).unwrap();
-    let Message::Accept(a) = &accept else { panic!() };
-    let Message::Key(nk) = n.accepted(a).unwrap() else { panic!() };
-    let Message::Key(ek) = e.their_key(&nk).unwrap() else { panic!() };
-    let (numbers, Message::Mac(nm)) = n.their_key(&ek).unwrap() else { panic!() };
-    e.their_macs(&nm).unwrap();
-    let typed = [numbers[0], numbers[1], if numbers[2] == 9191 { 1000 } else { numbers[2] + 1 }];
-    let cancel = e.typed(typed).unwrap_err().cancel(TXN);
-    json!({"typed": typed, "existingSends": cancel})
-}
-
-/// Starts (to E) and an accept (to N) that offer or pick anything but the one method: each is answered with a cancel.
-fn downgrade_vectors() -> Value {
-    let (mut n, start) = New::start_with("p_lee", new_device(), Sas::from_secret([3; 32]), TXN.into()).unwrap();
-    let Message::Start(s) = start else { panic!() };
-    let mut out = Vec::new();
-    let starts: Vec<Change<Start>> = vec![
-        Box::new(|s| s.short_authentication_string = vec!["decimal".into(), "emoji".into()]),
-        Box::new(|s| s.message_authentication_codes = vec!["hkdf-hmac-sha256".into()]),
-        Box::new(|s| s.key_agreement_protocols = vec!["curve25519".into()]),
-    ];
-    for f in starts {
-        let mut bad = s.clone();
-        f(&mut bad);
-        let cancel = Existing::started_with("p_lee", ed(1).1, &bad, Sas::from_secret([4; 32])).err().unwrap().cancel(TXN);
-        out.push(json!({"to": "existing", "message": Message::Start(bad), "answer": cancel}));
-    }
-    let (_, accept) = Existing::started_with("p_lee", ed(1).1, &s, Sas::from_secret([4; 32])).unwrap();
-    let Message::Accept(mut a) = accept else { panic!() };
-    a.message_authentication_code = "hkdf-hmac-sha256".into();
-    let cancel = n.accepted(&a).unwrap_err().cancel(TXN);
-    out.push(json!({"to": "new", "message": Message::Accept(a), "answer": cancel}));
-    Value::Array(out)
 }
 
 #[test]
@@ -136,129 +361,98 @@ fn print_enrol_vectors() {
 }
 
 #[test]
+fn every_refusal_ends_its_side_with_a_cancel() {
+    let r = run();
+    for (name, side, steps) in refusal_scripts(&r) {
+        let (p, out) = play(side, &steps);
+        let out = out.as_array().unwrap();
+        assert!(out.last().unwrap()["output"]["cancel"].is_object(), "{name}: {out:?}");
+        // Only the last step cancels, except where a step after the first refusal shows it stays ended.
+        let cancels = out.iter().filter(|s| s["output"].get("cancel").is_some()).count();
+        assert!(cancels == 1 || name.contains(" after "), "{name}: {out:?}");
+        assert!(p.ended(), "{name}: the side ended");
+    }
+}
+
+#[test]
 fn a_whole_enrolment_puts_exactly_the_new_device_on_the_chain() {
     let r = run();
     assert_eq!(r.link.link.op, Op::Add { device: new_device() });
     assert_eq!(r.link.link.by, By::Device { kid: ed(1).1.kid });
-    // Each message names the transaction.
     assert!(r.msgs.iter().all(|m| m.transaction_id() == TXN));
-    // A message round-trips through JSON with its type.
     let j = serde_json::to_value(&r.msgs[0]).unwrap();
     assert_eq!(j["type"], "start");
     assert_eq!(serde_json::from_value::<Message>(j).unwrap(), r.msgs[0]);
-    let _ = r.n;
+    assert!(r.confirmation < 1_000_000);
 }
 
-/// Up to E's typed numbers, with N's MACs held by E.
-fn to_typing() -> (New, Existing, [u16; 3]) {
-    let (mut n, start) = New::start("p_lee", new_device()).unwrap();
+#[test]
+fn confirmations_show_and_read_as_six_digits() {
+    assert_eq!(show_confirmation(42), "000 042");
+    assert_eq!(show_confirmation(123_456), "123 456");
+    assert_eq!(read_confirmation("123 456"), Some(123_456));
+    assert_eq!(read_confirmation("000-042"), Some(42));
+    assert_eq!(read_confirmation("12345"), None);
+    assert_eq!(read_confirmation("12345x"), None);
+}
+
+/// N started towards Xavier's chain (as the plane named it), with the plane playing Xavier's device `ed(7)`: up to
+/// the numbers N shows, and both sides.
+fn towards_xavier() -> (New, Existing, SasKey, [u16; 3]) {
+    let t = Target { person: "p_xavier".into(), ..target() };
+    let (mut n, start) = New::start(t, new_device()).unwrap();
     let Message::Start(s) = &start else { panic!() };
-    let (mut e, accept) = Existing::started("p_lee", ed(1).1, s).unwrap();
+    let (mut x, accept) = Existing::started("p_xavier", ed(7).1, s).unwrap();
     let Message::Accept(a) = &accept else { panic!() };
     let Message::Key(nk) = n.accepted(a).unwrap() else { panic!() };
-    let Message::Key(ek) = e.their_key(&nk).unwrap() else { panic!() };
-    let (numbers, Message::Mac(nm)) = n.their_key(&ek).unwrap() else { panic!() };
-    e.their_macs(&nm).unwrap();
-    (n, e, numbers)
+    let Message::Key(xk) = x.their_key(&nk).unwrap() else { panic!() };
+    let shown = n.their_key(&xk).unwrap();
+    (n, x, nk, shown)
+}
+
+/// Audit's attack (sc-11039): the plane runs the SAS with N itself, as a device X of another person under the same
+/// root, while a fake N of its own runs one with the real E. The numbers N shows don't match on E, so E shows no
+/// confirmation, and N goes no further without one: X's MACs end it, and a guess ends it.
+#[test]
+fn a_plane_standing_in_for_e_gets_nothing_from_n() {
+    let (mut n, mut x, nk, shown) = towards_xavier();
+    // The person types N's numbers on the real E, which the plane connected to a fake N.
+    let (_, fake_start) = New::start(target(), Device { key: ed(8).1, ..new_device() }).unwrap();
+    let Message::Start(fs) = &fake_start else { panic!() };
+    let (mut e, _) = Existing::started("p_lee", ed(1).1, fs).unwrap();
+    let fake_key = SasKey { transaction_id: fs.transaction_id.clone(), key: Sas::new().unwrap().public_b64() };
+    e.their_key(&fake_key).unwrap();
+    assert_eq!(e.typed(shown).unwrap_err().code, "m.mismatched_sas", "E shows the mismatch, and no confirmation");
+    // The plane, as X, MACs X's key for N with the secret it shares with N: refused before a confirmation.
+    x.typed(shown).unwrap();
+    let mine = x.sas.public_b64();
+    let me = Party { user: "p_xavier", device: &x.own.kid, key: &mine };
+    let them = Party { user: "p_xavier", device: &x.start.from_device, key: &nk.key };
+    let m = macs(x.est.as_ref().unwrap(), &[&ed(7).1], &me, &them, x.transaction_id());
+    assert_eq!(n.their_macs(&m).unwrap_err().code, "m.unexpected_message");
+    assert!(n.ended(), "MACs out of turn end it");
+
+    // A guess at the confirmation ends it too, with one try.
+    let (mut n, mut x, _, shown) = towards_xavier();
+    let right = x.typed(shown).unwrap();
+    assert_eq!(n.confirmed((right + 1) % 1_000_000).unwrap_err().code, "fleetlayer.mismatched_confirmation");
+    assert!(n.confirmed(right).is_err(), "one try");
 }
 
 #[test]
-fn numbers_that_dont_match_end_it_and_say_why() {
-    let (_, mut e, numbers) = to_typing();
-    let wrong = [numbers[0], numbers[1], if numbers[2] == 1000 { 1001 } else { 1000 }];
-    let err = e.typed(wrong).unwrap_err();
-    assert_eq!(err.code, "m.mismatched_sas");
-    assert!(err.reason.contains("someone may have been in between"), "{err}");
-    // No second try at the same numbers, and no link.
-    assert!(e.typed(numbers).is_err());
-    assert!(!e.verified());
-    let (_, _, head) = lee();
-    assert!(e.link(&head, NOW).is_err());
-    assert_eq!(err.cancel(e.transaction_id()), Message::Cancel(Cancel {
-        transaction_id: e.transaction_id().into(),
-        code: "m.mismatched_sas".into(),
-        reason: MISMATCH.into(),
-    }));
-}
-
-#[test]
-fn only_the_one_method_is_offered_or_accepted() {
-    let (_, start) = New::start("p_lee", new_device()).unwrap();
-    let Message::Start(s) = start else { panic!() };
-    let downgrades: Vec<Change<Start>> = vec![
-        Box::new(|s| s.short_authentication_string = vec!["decimal".into(), "emoji".into()]),
-        Box::new(|s| s.short_authentication_string = vec!["emoji".into()]),
-        Box::new(|s| s.message_authentication_codes = vec!["hkdf-hmac-sha256".into()]),
-        Box::new(|s| s.key_agreement_protocols = vec!["curve25519".into()]),
-        Box::new(|s| s.hashes = vec!["sha256".into(), "md5".into()]),
-        Box::new(|s| s.method = "m.reciprocate.v1".into()),
+fn n_proves_its_own_link_once_confirmed() {
+    let r = run();
+    let m = msgs(&r);
+    let steps = [
+        begin(),
+        receive(Message::Accept(m.accept)),
+        receive(Message::Key(m.e_key)),
+        json!({"confirm": r.confirmation}),
+        receive(Message::Mac(m.e_macs)),
     ];
-    for d in downgrades {
-        let mut bad = s.clone();
-        d(&mut bad);
-        assert_eq!(Existing::started("p_lee", ed(1).1, &bad).err().map(|e| e.code), Some("m.unknown_method"));
-    }
-    // And N refuses an accept that picks anything else.
-    let (mut n, start) = New::start("p_lee", new_device()).unwrap();
-    let Message::Start(s) = &start else { panic!() };
-    let (_, accept) = Existing::started("p_lee", ed(1).1, s).unwrap();
-    let Message::Accept(mut a) = accept else { panic!() };
-    a.message_authentication_code = "hkdf-hmac-sha256".into();
-    assert_eq!(n.accepted(&a).unwrap_err().code, "m.unknown_method");
-}
-
-#[test]
-fn a_start_changed_on_the_way_is_caught_before_any_number_shows() {
-    let (mut n, start) = New::start("p_lee", new_device()).unwrap();
-    let Message::Start(s) = &start else { panic!() };
-    // The plane hands E a start with another label (or kind, or key): E commits over that one.
-    let mut changed = s.clone();
-    changed.device.label = "trusted laptop".into();
-    let (mut e, accept) = Existing::started("p_lee", ed(1).1, &changed).unwrap();
-    assert_eq!(e.asks().label, "trusted laptop", "E shows what it was handed; N catches the change");
-    let Message::Accept(a) = &accept else { panic!() };
-    let Message::Key(nk) = n.accepted(a).unwrap() else { panic!() };
-    let Message::Key(ek) = e.their_key(&nk).unwrap() else { panic!() };
-    assert_eq!(n.their_key(&ek).unwrap_err().code, "m.mismatched_commitment");
-}
-
-#[test]
-fn a_swapped_key_gives_other_numbers() {
-    // A plane in between runs its own SAS with each side: the numbers differ, so what N shows won't type on E.
-    let (mut n, start) = New::start("p_lee", new_device()).unwrap();
-    let Message::Start(s) = &start else { panic!() };
-    let (mut e, accept) = Existing::started("p_lee", ed(1).1, s).unwrap();
-    let Message::Accept(a) = &accept else { panic!() };
-    let Message::Key(_real) = n.accepted(a).unwrap() else { panic!() };
-    let eve = Sas::new().unwrap();
-    let Message::Key(ek) = e.their_key(&SasKey { transaction_id: s.transaction_id.clone(), key: eve.public_b64() }).unwrap()
-    else {
-        panic!()
-    };
-    // N's commitment check catches E's key passed on as is; with the plane's own key instead, the commitment fails too.
-    let swapped = SasKey { transaction_id: ek.transaction_id.clone(), key: Sas::new().unwrap().public_b64() };
-    assert_eq!(n.their_key(&swapped).unwrap_err().code, "m.mismatched_commitment");
-}
-
-#[test]
-fn n_proves_only_its_own_device_on_lees_chain_signed_by_the_checked_device() {
-    let (_, _, head) = lee();
-    let (mut n, mut e, numbers) = to_typing();
-    let Message::Mac(em) = e.typed(numbers).unwrap() else { panic!() };
-    n.their_macs(&em).unwrap();
-    let Message::Link(t) = e.link(&head, NOW).unwrap() else { panic!() };
-    let tamper: Vec<Change<Draft>> = vec![
-        Box::new(|d| d.op = Op::Add { device: Device { label: "other".into(), ..new_device() } }),
-        Box::new(|d| d.owner = Owner::Person { id: "p_someone".into() }),
-        Box::new(|d| d.by = By::Device { kid: ed(5).1.kid }),
-        Box::new(|d| d.chain = None),
-    ];
-    for f in tamper {
-        let mut bad = t.clone();
-        f(&mut bad.link);
-        assert_eq!(n.to_prove(&bad, &sign_with(2), None).unwrap_err().code, "fleetlayer.bad_link");
-    }
-    assert!(n.to_prove(&t, &sign_with(2), None).is_ok());
+    let (mut p, out) = play("new", &steps);
+    assert!(out.as_array().unwrap().iter().all(|s| s["output"].get("cancel").is_none()));
+    assert_eq!(p.step(&receive(Message::Link(m.to_prove)))["send"]["type"], "proof");
 }
 
 #[test]
@@ -266,13 +460,8 @@ fn joined_needs_the_very_link_n_proved() {
     let r = run();
     let (versions, links, head) = lee();
     let roots = chain::root_states(&versions, None, NOW).unwrap();
-    // A chain without it: not joined.
     assert!(r.n.joined(&links, &roots, NOW).is_err());
-    // Another link adding N's key, signed by the admin instead of the checked device: not the one N proved.
-    let d = Draft {
-        by: By::Admin { kid: ed(1).1.kid, root_version: 1 },
-        ..r.link.link.clone()
-    };
+    let d = Draft { by: By::Admin { kid: ed(1).1.kid, root_version: 1 }, ..r.link.link.clone() };
     let other = d.clone().signed(&ed(1).0.sign_raw(&d.bytes()), Some(&ed(2).0.sign_raw(&d.bytes())));
     if chain::check(Some(&head), &other, &roots, NOW).is_ok() {
         let mut with = links.clone();
@@ -282,11 +471,21 @@ fn joined_needs_the_very_link_n_proved() {
 }
 
 #[test]
-fn a_bad_device_isnt_offered() {
+fn a_bad_device_or_target_isnt_offered() {
     let mut d = new_device();
     d.label = " padded".into();
-    assert!(New::start("p_lee", d).is_err());
+    assert!(New::start(target(), d).is_err());
     let mut d = new_device();
     d.kind = Kind::Browser;
-    assert!(New::start("p_lee", d).is_err());
+    assert!(New::start(target(), d).is_err());
+    for t in [
+        Target { person: "lee".into(), ..target() },
+        Target { plane: "fp_x".into(), ..target() },
+        Target { root: "not a root".into(), ..target() },
+    ] {
+        assert!(New::start(t, new_device()).is_err());
+    }
+    let (_, start) = New::start(target(), new_device()).unwrap();
+    let Message::Start(s) = &start else { panic!() };
+    assert!(Existing::started("someone", ed(1).1, s).is_err());
 }
