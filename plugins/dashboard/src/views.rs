@@ -234,7 +234,7 @@ fn session_dot(s: &Session) -> String {
     dot(kind, status_word(st))
 }
 
-pub use crate::names::{addr, parts_html, session_title};
+pub use crate::names::{addr, session_title};
 use crate::names::{ask_sub, asker_title};
 
 fn approval_buttons(id: &str, verb: &str, strong: bool, may_decide: bool, c: &Ctx) -> String {
