@@ -1,0 +1,17 @@
+/* Fleetlayer's segmented control (DESIGN.md): pick one of up to about 6 options. Links (a tab, with aria-current) or
+   radios (a setting, the form value unchanged; the arrow keys move between segments, as radios do), one look for both.
+   Every service that shows one includes this file after its tokens, as it does web/select.css. */
+.segmented { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border: 1px solid var(--color-rule); border-radius: var(--radius-md); background: var(--color-surface-2); }
+.segmented > a, .segmented > label > span {
+  display: inline-flex; align-items: center; height: 1.75rem; padding: 0 0.75rem; border-radius: var(--radius-sm);
+  font-size: var(--text-sm); font-weight: 500; color: var(--color-ink-3); text-decoration: none; white-space: nowrap; cursor: pointer;
+  transition: color var(--dur-short) var(--ease-out), background-color var(--dur-short) var(--ease-out);
+}
+.segmented > label { position: relative; display: inline-flex; }
+.segmented > label > input { position: absolute; opacity: 0; pointer-events: none; }
+@media (hover: hover) { .segmented > a:hover, .segmented > label:hover > span { color: var(--color-ink); } }
+.segmented > a[aria-current="page"], .segmented > label > input:checked + span {
+  background: var(--color-surface); color: var(--color-ink); font-weight: 600; box-shadow: 0 0 0 1px var(--color-rule);
+}
+.segmented > a:focus-visible, .segmented > label > input:focus-visible + span { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+.segmented > label > input:disabled + span { opacity: 0.45; cursor: not-allowed; }

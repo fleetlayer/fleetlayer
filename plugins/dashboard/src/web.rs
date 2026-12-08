@@ -564,6 +564,7 @@ const ASSETS: &[(&str, &str, &str)] = &[
             include_str!("../../../web/fonts.css"),
             include_str!("../../../web/fleetlayer.css"),
             include_str!("../../../web/select.css"),
+            include_str!("../../../web/segmented.css"),
             include_str!("../web/dashboard.css"),
             include_str!("../web/architecture.css")
         ),

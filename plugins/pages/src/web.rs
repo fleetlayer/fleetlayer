@@ -217,7 +217,8 @@ const FILE_CSP: &str = "sandbox allow-same-origin; default-src 'self'; script-sr
 pub(crate) const PAGES_CSS: &str = concat!(
     include_str!("../../../web/fonts.css"),
     include_str!("../web/pages.css"),
-    include_str!("../../../web/select.css")
+    include_str!("../../../web/select.css"),
+    include_str!("../../../web/segmented.css")
 );
 
 const ASSETS: &[(&str, &str, &str)] = &[

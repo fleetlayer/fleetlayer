@@ -33,6 +33,8 @@ const fleetPages = [
   ["session", "/sessions/workers/d1f0"],
   // The same page with its Share pane open (sc-9063).
   ["session-share", "/sessions/workers/d1f0?share=1"],
+  // People: the invite form, its Role a segmented control (sc-11058).
+  ["people", "/people"],
   // Prompts answered on the page (sc-9814): a permission with its menu, and a form of two questions.
   ["session-prompt", "/sessions/workers/33c7"],
   ["session-question", "/sessions/workers/a7c2"],
@@ -249,6 +251,10 @@ try {
       if (!browserKeys && !firstRun) {
         await sessionWindow(page, theme, width);
         await sessionWindow(page, theme, width, "/sessions/workers/44aa", "session-asked-end");
+        // The Share form on its own: its "For" sits below the fold of the Details panel in session-share (sc-11058).
+        await page.goto(base + "/sessions/workers/d1f0?share=1", { waitUntil: "networkidle" });
+        await page.evaluate(() => document.fonts.ready);
+        await page.locator(".share-form").screenshot({ path: `${out}/session-share-form-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
         if (width === 1440) await selectOpen(page, theme);
       }
       if (!browserKeys && !firstRun && width === 390) await stepNote(page, theme, width);

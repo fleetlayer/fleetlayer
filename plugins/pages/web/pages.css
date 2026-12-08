@@ -18,6 +18,10 @@
   --color-accent: oklch(50% 0.2 266);
   --color-accent-hover: oklch(45% 0.2 266);
   --color-accent-ink: oklch(99% 0.003 266);
+  /* A fill of the accent (the primary button): text on it is --color-on-accent, white in both themes (DESIGN.md). */
+  --color-accent-fill: oklch(50% 0.2 266);
+  --color-accent-fill-hover: oklch(45% 0.2 266);
+  --color-on-accent: oklch(99% 0.003 266);
   --color-accent-soft: oklch(95% 0.03 266);
   --color-focus: oklch(58% 0.19 266);
   --color-ok: oklch(60% 0.15 152);
@@ -83,6 +87,10 @@
     --color-accent: oklch(72% 0.15 266);
     --color-accent-hover: oklch(77% 0.13 266);
     --color-accent-ink: oklch(15% 0.03 266);
+    /* A step deeper than the dark accent, so white on it reads (about 5:1). */
+    --color-accent-fill: oklch(53% 0.19 266);
+    --color-accent-fill-hover: oklch(57% 0.18 266);
+    --color-on-accent: oklch(99% 0.003 266);
     --color-accent-soft: oklch(27% 0.06 266);
     --color-focus: oklch(70% 0.16 266);
     --color-ok: oklch(72% 0.15 152);
@@ -143,11 +151,11 @@ code, pre, kbd, .mono { font-family: var(--font-mono); }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
 .btn-sm { height: var(--control-h-sm); padding: 0 var(--space-xs); }
 .btn-block { width: 100%; }
-.btn-primary { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-accent-ink); }
+.btn-primary { background: var(--color-accent-fill); border-color: var(--color-accent-fill); color: var(--color-on-accent); }
 .btn-ghost { background: transparent; border-color: transparent; color: var(--color-ink-2); }
 @media (hover: hover) {
   .btn:hover { background: var(--color-surface-2); border-color: var(--color-rule-2); color: var(--color-ink); }
-  .btn-primary:hover { background: var(--color-accent-hover); border-color: var(--color-accent-hover); color: var(--color-accent-ink); }
+  .btn-primary:hover { background: var(--color-accent-fill-hover); border-color: var(--color-accent-fill-hover); color: var(--color-on-accent); }
   .btn-ghost:hover { background: var(--color-surface-2); border-color: transparent; }
 }
 
@@ -710,8 +718,9 @@ mark.q { background: color-mix(in oklch, var(--color-accent) 22%, transparent); 
 .switch:checked::after { transform: translateX(1rem); }
 .switch:disabled { opacity: 0.5; cursor: not-allowed; }
 
-.share-expiry { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); font-size: var(--text-sm); }
-.input-sm { width: auto; height: var(--control-h-sm); font: inherit; color: inherit; }
+/* An end date: its label, then a segmented control (web/segmented.css) of the choices. */
+.share-expiry, .share-until { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2xs) var(--space-sm); font-size: var(--text-sm); }
+.share-until { flex-basis: 100%; }
 .share-on { display: grid; gap: var(--space-xs); }
 .link-row { display: flex; gap: var(--space-2xs); }
 .link-row .input { min-width: 0; flex: 1; font-size: var(--text-sm); }
@@ -719,8 +728,6 @@ mark.q { background: color-mix(in oklch, var(--color-accent) 22%, transparent); 
 .share-people:not([hidden]) + .share-link { border-top: 1px solid var(--color-rule); padding-top: var(--space-md); }
 .person-add { display: flex; flex-wrap: wrap; gap: var(--space-2xs); }
 .person-add .person-handle { min-width: 0; flex: 1; }
-/* The end date is as wide as its longest choice, the height of the field and the button beside it. */
-.person-add .person-days { width: auto; flex: none; }
 .person-list { display: grid; gap: var(--space-2xs); margin: 0; padding: 0; list-style: none; }
 .person-list:empty { display: none; }
 .person-item { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
@@ -731,8 +738,6 @@ mark.q { background: color-mix(in oklch, var(--color-accent) 22%, transparent); 
 @media (max-width: 40rem) {
   .share-pane { margin: auto auto 0; width: 100vw; max-width: 100vw; border-radius: var(--radius-lg) var(--radius-lg) 0 0; border-bottom: 0; }
   .share-pane .share-section { padding-bottom: calc(var(--space-md) + env(safe-area-inset-bottom)); }
-  .person-add { flex-wrap: wrap; }
-  .person-add .person-handle { flex-basis: 100%; }
 }
 
 /* a shared page, on the public site: no app bar */

@@ -109,6 +109,26 @@ pub(crate) fn button(s: &Snapshot, can_change: bool, open: bool) -> String {
     )
 }
 
+/// A form field that picks one of a few fixed choices (DESIGN.md: up to about 6), as a segmented control of radios:
+/// `(value, label)` each, `chosen` checked, `after` (markup) under it. The form's value is the same as a select's.
+pub(crate) fn segmented_field(name: &str, label: &str, choices: &[(&str, &str)], chosen: &str, after: &str) -> String {
+    let mut o = format!(
+        r#"<fieldset class="field seg-field"><legend class="label">{}</legend><div class="segmented">"#,
+        esc(label)
+    );
+    for (v, l) in choices {
+        let _ = write!(
+            o,
+            r#"<label><input type="radio" name="{}" value="{}"{}><span>{}</span></label>"#,
+            esc(name),
+            esc(v),
+            if *v == chosen { " checked" } else { "" },
+            esc(l)
+        );
+    }
+    o + "</div>" + after + "</fieldset>"
+}
+
 /// One setting as a segmented control, Keep first and chosen: `(value, label)` for the rest.
 fn setting(name: &str, label: &str, choices: &[(&str, &str)]) -> String {
     let mut o = format!(
