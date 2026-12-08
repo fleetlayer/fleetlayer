@@ -804,8 +804,8 @@ mod tests {
             form(json!({"question": "Which region?", "options": ["eu", "us"], "recommend": 1, "to": "alice"})).unwrap();
         assert_eq!(
             f,
-            json!({"questions": [{"question": "Which region?", "kind": "one", "options": [{"label": "eu"}, {"label": "us"}],
-                "other": true, "recommended": 0}], "to": "alice"})
+            json!({"questions": [{"question": "Which region?", "kind": "one",
+                "options": [{"label": "eu", "recommended": true}, {"label": "us"}], "other": true}], "to": "alice"})
         );
         assert_eq!(form(json!({"question": "Ship it?"})).unwrap()["questions"][0]["kind"], "yesNo");
         let step = form(json!({"question": "Create the key", "done": true})).unwrap();

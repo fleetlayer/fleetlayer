@@ -51,8 +51,8 @@ pub struct AskArgs {
     /// The ID of an open question of this session's that this one replaces.
     #[arg(long)]
     replaces: Option<String>,
-    /// The whole question as JSON (`-` reads stdin): {questions: [{question, kind, options, recommended, other,
-    /// header}], title?, priority?, to?, replaces?}.
+    /// The whole question as JSON (`-` reads stdin): {questions: [{question, kind, options: [{label, description?,
+    /// recommended?: true}], other, header}], title?, priority?, to?, replaces?}.
     #[arg(long, conflicts_with_all = ["question", "options", "many", "text", "done", "recommend", "no_other", "header", "title", "priority", "to", "replaces"])]
     form: Option<String>,
 }

@@ -469,7 +469,7 @@
     "name": "lease_list"
   },
   {
-    "description": "Ask the person something without stopping (instead of a question tool that blocks): one question from the fields, or up to four as form {questions: [{question, kind (one, many, text, yesNo, done), options: [{label, description?, preview?}], recommended?, other?, header?}], title?, priority?, to?, replaces?}. Answers at once with the question's ID; carry on or end your turn, and the answer arrives as a message.",
+    "description": "Ask the person something without stopping (instead of a question tool that blocks): one question from the fields, or up to four as form {questions: [{question, kind (one, many, text, yesNo, done), options: [{label, description?, preview?, recommended?: true on the one you recommend}], other?, header?}], title?, priority?, to?, replaces?}. Answers at once with the question's ID; carry on or end your turn, and the answer arrives as a message.",
     "inputSchema": {
       "properties": {
         "done": {
@@ -477,7 +477,7 @@
           "type": "boolean"
         },
         "form": {
-          "description": "The whole question as JSON (`-` reads stdin): {questions: [{question, kind, options, recommended, other, header}], title?, priority?, to?, replaces?}",
+          "description": "The whole question as JSON (`-` reads stdin): {questions: [{question, kind, options: [{label, description?, recommended?: true}], other, header}], title?, priority?, to?, replaces?}",
           "type": "object"
         },
         "header": {

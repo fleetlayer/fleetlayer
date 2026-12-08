@@ -226,6 +226,7 @@ impl Plugin {
         let now = Timestamp::now();
         match op {
             "ask" => {
+                let args = fleetlayer_protocol::forms::ask_input(args)?;
                 let a: Ask = serde_json::from_value(args).map_err(|e| format!("the question: {e}"))?;
                 let q = {
                     let mut store = self.store.lock().await;
@@ -397,9 +398,9 @@ fn tools() -> Value {
                     "kind": {"type": "string", "enum": ["one", "many", "yesNo", "text", "done"], "description": "done: a step for the person to do, answered with one Done (no options needed) or a note."},
                     "options": {"type": "array", "maxItems": 8, "items": {"type": "object", "properties": {
                         "label": {"type": "string"}, "description": {"type": "string"},
+                        "recommended": {"type": "boolean", "description": "true on the one option you recommend."},
                         "preview": {"type": "string", "description": "Text shown beside the option (monospace)."}
                     }, "required": ["label"]}},
-                    "recommended": {"type": "integer", "description": "The index of the option you recommend."},
                     "other": {"type": "boolean", "description": "They may answer in their own words (default true)."}
                 }, "required": ["question", "kind"]}},
                 "title": {"type": "string"},
