@@ -3346,7 +3346,7 @@ mod tests {
         let kim = format!("{}={}", auth::COOKIE, app.auth.start(Some(kim)).await);
         let page = get_page(&app, "/sessions/billing/s2", &kim).await;
         assert!(
-            page.contains(r#"invoices-tab<span class="session-node"> on billing</span>"#) && !page.contains("share-pane") && !page.contains("/share\""),
+            page.contains(r#"<h1><span class="named" title="invoices-tab@billing"><span class="nm">invoices-tab</span> <span class="on">on <span class="mach">billing</span></span></span></h1>"#) && !page.contains("share-pane") && !page.contains("/share\""),
             "{page}"
         );
         // Nor the login key's holder, who isn't a person.

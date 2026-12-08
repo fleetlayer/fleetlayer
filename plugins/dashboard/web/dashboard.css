@@ -506,7 +506,6 @@ main.wrap:has(> .session-top) {
 }
 .session-title { flex: 1; min-width: 0; display: grid; gap: 0.125rem; }
 .session-title h1 { font-size: var(--text-xl); line-height: 1.25; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.session-title .session-node { font-weight: 400; color: var(--color-ink-3); font-size: var(--text-md); letter-spacing: 0; }
 .session-title .summary { font-size: var(--text-sm); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .session-details { flex: none; }
 .session-details > summary { list-style: none; }
