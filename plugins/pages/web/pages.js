@@ -123,8 +123,9 @@
     if (title) badge.title = title;
   };
 
-  // What a reader sees of a page's content: its text and the versions of the files it shows.
-  const shownKey = (el) => `${el.textContent}\n${[...el.querySelectorAll("img[src], a[href]")].map((e) => e.getAttribute("src") || e.getAttribute("href")).join("\n")}`;
+  // The page's content as last rendered, serialised by the browser before markTall and markLoaded touch it: a live
+  // update swaps only when the new HTML differs, so a folder that merely looks changed reloads nothing.
+  let shown = content()?.innerHTML;
 
   async function refresh() {
     // While the page is being edited, a change on disk is the editor's to show (a banner to merge), not a reload.
@@ -166,15 +167,17 @@
         frame.contentWindow?.location.reload();
       }
     } else {
-      // Swap only when what's shown would change (its text or a file's version): a folder on a network share can look
-      // changed when nothing a reader sees did, and every swap reloads the images. Hold the page's height until the new
+      // Swap only when the page's HTML changed: a folder on a network share can look changed when nothing in it did,
+      // and every swap reloads the images. Hold the page's height until the new
       // images have loaded, so the reader's place doesn't jump while they're empty (Nathan, 8 Dec 2026, reading on a phone).
-      const tmp = document.createElement("div");
+      // A template parses without loading the images: only the swapped-in copy loads them.
+      const tmp = document.createElement("template");
       tmp.innerHTML = html;
-      if (shownKey(tmp) === shownKey(c)) return;
+      if (tmp.innerHTML === shown) return;
+      shown = tmp.innerHTML;
       const y = window.scrollY;
       c.style.minHeight = `${c.offsetHeight}px`;
-      c.replaceChildren(...tmp.childNodes);
+      c.replaceChildren(tmp.content);
       window.scrollTo(0, y);
       markTall(c);
       markLoaded(c);

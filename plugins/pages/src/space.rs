@@ -96,7 +96,13 @@ pub fn fingerprint(dir: &Path) -> String {
 /// [`fingerprint`], or `None` when part of the folder couldn't be read this time. A network share that fails a read
 /// now and then would otherwise make the fingerprint flip back and forth, and every open page reload, losing the
 /// reader's place.
+///
+/// A folder that's gone (the page was deleted or moved) is a change, not a failed read: it gets a fingerprint of its
+/// own, so an open page hears about it.
 pub fn fingerprint_if_read(dir: &Path) -> Option<String> {
+    if std::fs::symlink_metadata(dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Some("gone".into());
+    }
     let (fp, whole) = walk_fingerprint(dir);
     whole.then_some(fp)
 }
@@ -112,7 +118,13 @@ fn walk_fingerprint(dir: &Path) -> (String, bool) {
             whole = false;
             continue;
         };
-        let mut entries: Vec<_> = rd.flatten().collect();
+        let mut entries = vec![];
+        for e in rd {
+            match e {
+                Ok(e) => entries.push(e),
+                Err(_) => whole = false,
+            }
+        }
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
             let name = e.file_name();
@@ -343,11 +355,12 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_read_whole_has_the_same_fingerprint_and_a_missing_one_none() {
+    fn a_folder_read_whole_has_the_same_fingerprint_and_a_missing_one_is_gone() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("index.md"), "# A").unwrap();
         assert_eq!(fingerprint_if_read(d.path()), Some(fingerprint(d.path())));
-        assert_eq!(fingerprint_if_read(&d.path().join("gone")), None);
+        // A page folder that's gone is a change an open page must hear about, never a skipped pass.
+        assert_eq!(fingerprint_if_read(&d.path().join("gone")), Some("gone".into()));
     }
 
     #[test]
