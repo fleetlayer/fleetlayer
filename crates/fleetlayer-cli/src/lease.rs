@@ -52,7 +52,8 @@ pub enum LeaseCommand {
         /// What it's for, in one line: shown to whoever waits behind you, and to the person when it needs approval.
         #[arg(long)]
         reason: String,
-        /// What exactly is claimed, as a JSON object, for kinds that take one (`lease list` shows the values each kind's service takes): `{"account":"<account>","query":"from:x"}`.
+        /// What's claimed, as JSON, for kinds that take one (`lease list` shows the values each kind's service takes):
+        /// `{"account":"<account>","query":"from:x"}`.
         #[arg(long)]
         payload: Option<String>,
         /// Wait in line (and for approval) until it's held, instead of failing when every slot is taken.
@@ -97,7 +98,7 @@ pub enum LeaseCommand {
         /// Only the leases of this holder (`<tab>@<node>`; `*` matches any run of characters: `*@laptop`).
         #[arg(long)]
         holder: Option<String>,
-        /// Every lease that ended in the last day, not only the latest.
+        /// All leases that ended in the last day. Not only the latest.
         #[arg(long)]
         all: bool,
         #[command(flatten)]
@@ -142,8 +143,8 @@ pub enum LeaseCommand {
         /// What it's for, in one line (default: the command).
         #[arg(long)]
         reason: Option<String>,
-        /// What exactly is claimed, as a JSON object, for kinds that take one: a `per:` kind's lock names its thing
-        /// here (`{"repo":"fleetlayer/fleetlayer"}`).
+        /// What's claimed, as JSON, for kinds that take one: a `per:` kind's lock names its thing here
+        /// (`{"repo":"fleetlayer/fleetlayer"}`).
         #[arg(long)]
         payload: Option<String>,
         /// Another kind that would do as well (repeat for more).

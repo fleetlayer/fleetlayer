@@ -40,17 +40,22 @@ pub enum IconCommand {
     Set {
         #[command(flatten)]
         scope: Scope,
+        /// An icon from the library, by its name.
         #[arg(long, group = "kind", required = true)]
         icon: Option<String>,
+        /// One or two characters to show instead.
         #[arg(long, group = "kind")]
         text: Option<String>,
+        /// A website whose icon to show, by its host.
         #[arg(long, group = "kind")]
         site: Option<String>,
+        /// A picture to show, such as a logo, by its https URL.
         #[arg(long, group = "kind")]
         picture: Option<String>,
-        /// #rrggbb.
+        /// Its colour, as #rrggbb.
         #[arg(long)]
         colour: Option<String>,
+        /// Why, in one line, if the access rules ask.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
@@ -58,6 +63,7 @@ pub enum IconCommand {
     Clear {
         #[command(flatten)]
         scope: Scope,
+        /// Why, in one line, if the access rules ask.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
@@ -68,10 +74,13 @@ pub enum IconCommand {
 #[derive(Debug, Args)]
 #[group(required = true, multiple = false)]
 pub struct Scope {
+    /// One session, by its name.
     #[arg(long)]
     session: Option<String>,
+    /// Every session in a folder, as `<path>[@<node>]`.
     #[arg(long)]
     folder: Option<String>,
+    /// Every session of a project, by its name.
     #[arg(long)]
     project: Option<String>,
 }

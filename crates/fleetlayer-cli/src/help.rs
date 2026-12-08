@@ -139,8 +139,14 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
 
 /// Flags of a front-page command left out of its `-h`, being rarely used (`--help` still lists them).
 const RARE_FLAGS: &[(&str, &[&str])] = &[
+    // Joining with these follows a guide that names them.
+    ("up", &["root", "plane"]),
     ("ask", &["form", "replaces", "header", "title", "no_other"]),
     ("subscribe", &["remote", "target", "start", "cwd", "harness", "actions", "skip_authors", "subject"]),
+    (
+        "unsubscribe",
+        &["remote", "target", "start", "cwd", "harness", "actions", "skip_authors", "subject", "each", "within"],
+    ),
 ];
 
 /// The first sentence of a description: up to its first full stop, colon, semicolon or bracket.
@@ -175,7 +181,19 @@ fn shorten(cmd: Command) -> Command {
     for id in args {
         let hide = rare.contains(&id.as_str());
         cmd = cmd.mut_arg(id, |a| {
-            let long = a.get_long_help().or(a.get_help()).map(|h| h.to_string());
+            let mut long = a.get_long_help().or(a.get_help()).map(|h| h.to_string());
+            // The environment variable is said in words in the long help, not as clap's `[env: …]` on every line.
+            let env = a.get_env().map(|e| e.to_string_lossy().to_string());
+            if let (Some(text), Some(env)) = (long.as_mut(), env.as_ref())
+                && !text.contains(&format!("${env}"))
+            {
+                // Clap drops a one-sentence description's full stop.
+                if !text.ends_with('.') {
+                    text.push('.');
+                }
+                text.push_str(&format!(" Also read from ${env}."));
+            }
+            let a = if env.is_some() { a.hide_env(true) } else { a };
             let a = match long {
                 Some(long) => a.help(first_sentence(&long)).long_help(long),
                 None => a,
@@ -197,12 +215,79 @@ fn shorten(cmd: Command) -> Command {
     cmd
 }
 
+/// A usage line split between whole arguments (never inside `<…>` or `[…]`) so each row fits 80 columns after
+/// clap's `Usage: `; rows after the first are indented as its continuation.
+fn wrap_usage(usage: &str) -> Option<String> {
+    const WIDTH: usize = 80 - "Usage: ".len();
+    if usage.chars().count() <= WIDTH {
+        return None;
+    }
+    let (mut words, mut word, mut depth) = (vec![], String::new(), 0i32);
+    for ch in usage.chars() {
+        match ch {
+            '<' | '[' => depth += 1,
+            '>' | ']' => depth -= 1,
+            ' ' if depth == 0 => {
+                words.push(std::mem::take(&mut word));
+                continue;
+            }
+            _ => {}
+        }
+        word.push(ch);
+    }
+    words.push(word);
+    let mut rows = vec![String::new()];
+    for w in words {
+        let row = rows.last_mut().unwrap();
+        if !row.trim().is_empty() && row.chars().count() + 1 + w.chars().count() > WIDTH {
+            rows.push(format!("  {w}"));
+        } else {
+            if !row.is_empty() {
+                row.push(' ');
+            }
+            row.push_str(&w);
+        }
+    }
+    Some(rows.join("\n"))
+}
+
+/// Every command whose usage line is too wide, by its path under the root, with that line wrapped.
+fn wide_usages(cmd: &Command) -> Vec<(Vec<String>, String)> {
+    fn walk(c: &mut Command, path: Vec<String>, out: &mut Vec<(Vec<String>, String)>) {
+        let usage = c.render_usage().to_string();
+        if let Some(wrapped) = wrap_usage(usage.trim_start_matches("Usage: ").trim()) {
+            out.push((path.clone(), wrapped));
+        }
+        for sub in c.get_subcommands_mut() {
+            let mut p = path.clone();
+            p.push(sub.get_name().to_string());
+            walk(sub, p, out);
+        }
+    }
+    let mut built = cmd.clone();
+    built.build();
+    let mut out = vec![];
+    for sub in built.get_subcommands_mut().filter(|s| s.get_name() != "admin") {
+        let name = sub.get_name().to_string();
+        walk(sub, vec![name], &mut out);
+    }
+    out
+}
+
+/// `cmd` with `f` applied to the subcommand at `path`.
+fn mut_path(cmd: Command, path: &[String], f: &dyn Fn(Command) -> Command) -> Command {
+    match path.split_first() {
+        None => f(cmd),
+        Some((first, rest)) => cmd.mut_subcommand(first, |c| mut_path(c, rest, f)),
+    }
+}
+
 /// The command line with the grouped help: each command's one line as its short help (its doc comment kept as the
 /// long one), and the root's help replaced by the front page.
 pub fn command(cmd: Command) -> Command {
     // On every command, so `-h` leaves them out: `fleetlayer help --all` names them once.
     let mut cmd = cmd.mut_arg("socket", |a| a.hide_short_help(true)).mut_arg("json", |a| a.hide_short_help(true));
-    for (_, name, line, front) in COMMANDS {
+    for (_, name, line, _) in COMMANDS {
         cmd = cmd.mut_subcommand(*name, |c| {
             let long = c.get_long_about().or(c.get_about()).cloned();
             let c = c.about(*line);
@@ -210,8 +295,11 @@ pub fn command(cmd: Command) -> Command {
                 Some(long) => c.long_about(long),
                 None => c,
             };
-            if *front && *name != "admin" { shorten(c) } else { c }
+            if *name != "admin" { shorten(c) } else { c }
         });
+    }
+    for (path, usage) in wide_usages(&cmd) {
+        cmd = mut_path(cmd, &path, &|c| c.override_usage(usage.clone()));
     }
     let front = render(&cmd, false);
     cmd.override_help(front)
@@ -347,14 +435,30 @@ mod tests {
             std::println!("=== fleetlayer {name} -h\n{}", e.render());
         }
         std::println!("=== fleetlayer session -h\n{short}");
-        for (_, name, _, front) in COMMANDS {
-            if *front && *name != "admin" {
-                let page = cmd.try_get_matches_from_mut(["fleetlayer", name, "-h"]).unwrap_err().render().to_string();
-                for line in page.lines() {
-                    assert!(line.chars().count() <= 80, "fleetlayer {name} -h, past 80 columns: {line:?}");
-                }
+        // Every visible command's -h, the whole tree, within 80 columns (clap here doesn't wrap).
+        fn paths(c: &Command, path: Vec<String>, out: &mut Vec<Vec<String>>) {
+            for sub in c.get_subcommands().filter(|s| !s.is_hide_set() && s.get_name() != "admin") {
+                let mut p = path.clone();
+                p.push(sub.get_name().to_string());
+                out.push(p.clone());
+                paths(sub, p, out);
             }
         }
+        let mut all = vec![];
+        cmd.build();
+        paths(&cmd, vec![], &mut all);
+        let mut wide = vec![];
+        for path in &all {
+            let mut args = vec!["fleetlayer".to_string()];
+            args.extend(path.iter().cloned());
+            args.push("-h".to_string());
+            let page = cmd.try_get_matches_from_mut(args).unwrap_err().render().to_string();
+            for line in page.lines().filter(|l| l.chars().count() > 80) {
+                wide.push(format!("fleetlayer {} -h: {line}", path.join(" ")));
+            }
+        }
+        assert!(all.len() > 100, "only {} commands walked", all.len());
+        assert!(wide.is_empty(), "{} lines past 80 columns:\n{}", wide.len(), wide.join("\n"));
         assert!(short.find("Examples:").unwrap() < short.find("Commands:").unwrap(), "{short}");
         assert!(short.find("  resume").unwrap() < short.find("  tier").unwrap(), "{short}");
         assert!(!short.contains("--socket") && long.contains("--socket"), "{short}");

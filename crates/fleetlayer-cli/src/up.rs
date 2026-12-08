@@ -32,11 +32,12 @@ pub struct UpArgs {
     /// `untrusted: true` in node.yaml's control block (docs/access-control.md).
     #[arg(long, requires = "join")]
     pub untrusted: bool,
-    /// With --join: the fleet key ID (`fr_…`) as its owner gave it, pinned without asking (sc-11112).
+    /// The fleet key to trust when joining, by its ID (`fr_…`) as its owner gave it. It's pinned without asking
+    /// (sc-11112).
     #[arg(long, requires = "join")]
     pub root: Option<String>,
-    /// With --join: the control plane's ID (`fk_…` or `fp_…`) as its owner gave it. Up stops if the address serves
-    /// another control plane; a hosted control plane (`fk_…`) is then pinned on its kit proof without asking.
+    /// The control plane's ID to check when joining (`fk_…` or `fp_…`), as its owner gave it. Up stops if the address
+    /// serves another control plane; a hosted control plane (`fk_…`) is then pinned on its kit proof without asking.
     #[arg(long, requires = "join")]
     pub plane: Option<String>,
     /// Don't run the AI auth hub here.

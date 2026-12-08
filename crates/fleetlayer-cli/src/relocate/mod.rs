@@ -65,7 +65,7 @@ pub struct MoveArgs {
     /// `wss://control.example/v1/link`, `https://pages.example`.
     #[arg(long)]
     pub url: Option<String>,
-    /// Keep the old copy here, renamed `<name>.moved-<date>`, instead of deleting it.
+    /// Keep the old copy here instead of deleting it. It's renamed `<name>.moved-<date>`.
     #[arg(long)]
     pub keep_old: bool,
     /// How long it gets to be healthy there, in seconds.

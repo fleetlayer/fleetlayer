@@ -29,7 +29,7 @@ pub enum RootCommand {
         #[arg(long)]
         url: String,
         /// The control plane's admin token file.
-        #[arg(long)]
+        #[arg(long, value_name = "FILE")]
         admin_token_file: PathBuf,
     },
     /// Make the fleet key on this device: this device becomes its first admin, and a recovery kit is written to
@@ -46,11 +46,18 @@ pub enum RootCommand {
         /// device sets up, your account confirms the ID; for one set up already, you're asked to check the ID shown.
         #[arg(long)]
         plane: Option<String>,
-        /// The account service that gave the setup code, when it isn't Fleetlayer's hosted one (a staging one).
-        #[arg(long, env = "FLEETLAYER_ACCOUNT_URL", default_value = crate::plane_account::HOSTED_ACCOUNT_URL)]
+        /// Another account service that gave the setup code. Use it for a staging one; the default is Fleetlayer's
+        /// hosted one.
+        #[arg(
+            long,
+            env = "FLEETLAYER_ACCOUNT_URL",
+            default_value = crate::plane_account::HOSTED_ACCOUNT_URL,
+            value_name = "URL",
+            hide_default_value = true
+        )]
         account_url: String,
-        /// A self-hosted control plane that waits for its owner, with no account service behind its setup code: set it
-        /// up without checking its ID anywhere else. Use it only for a control plane you run, at an address you typed
+        /// A self-hosted control plane that waits for its owner. No account service is behind its setup code: set it up
+        /// without checking its ID anywhere else. Use it only for a control plane you run, at an address you typed
         /// yourself.
         #[arg(long)]
         self_hosted: bool,
@@ -58,8 +65,8 @@ pub enum RootCommand {
         /// then delete the file.
         #[arg(long)]
         kit_out: PathBuf,
-        /// This address showed another control plane before, and its operator replaced that control plane: pin the new
-        /// one here. Asks you to type the new control plane's ID.
+        /// Pin a new control plane at this address. It showed another before, which its operator replaced. Asks you to
+        /// type the new control plane's ID.
         #[arg(long)]
         repin: bool,
     },
@@ -71,9 +78,9 @@ pub enum RootCommand {
         /// trusting what the control plane serves the first time.
         #[arg(long)]
         root: Option<String>,
-        /// This address showed another control plane before, and its operator replaced that control plane (or this
-        /// control plane moved here): pin it at this address. Needs `--root`, and asks you to type the control plane's
-        /// ID. The old control plane's pin is kept, without this address.
+        /// Pin a new control plane at this address. It showed another before, which its operator replaced, or this
+        /// control plane moved here. Needs `--root`, and asks you to type the control plane's ID. The old control
+        /// plane's pin is kept, without this address.
         #[arg(long, requires = "root")]
         repin: bool,
     },
@@ -92,10 +99,10 @@ pub enum RootCommand {
         url: String,
         #[arg(long)]
         policy: std::path::PathBuf,
-        /// The tenant whose policy it is, by its ID (`fleetlayer admin tenant list`).
+        /// The policy's tenant ID (`fleetlayer admin tenant list`).
         #[arg(long, default_value = "default")]
         tenant: String,
-        /// The hash of the control plane's newest version, to sign on top of when this device didn't sign it.
+        /// The newest version's hash, to sign on top of. Needed when this device didn't sign it.
         #[arg(long)]
         on: Option<String>,
         /// Write the signed version to this file (JSON) instead of sending it, for a control plane that reads its
@@ -103,8 +110,8 @@ pub enum RootCommand {
         /// it.
         #[arg(long)]
         out: Option<PathBuf>,
-        /// Sign without asking when a version since the one this device checked was signed by someone who isn't an
-        /// admin now. For scripts only: check those versions with the other admins first.
+        /// Sign over versions by people no longer admins. Those are versions since the one this device checked, and
+        /// this signs without asking. For scripts only: check those versions with the other admins first.
         #[arg(long)]
         accept_removed_signers: bool,
     },

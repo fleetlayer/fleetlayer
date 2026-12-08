@@ -23,7 +23,7 @@ pub struct DrainArgs {
     /// Let the node take sessions again.
     #[arg(long, conflicts_with = "only")]
     pub undo: bool,
-    /// How long to wait for the sessions to move or close: 30m (the default), 2h; 0 asks them and returns.
+    /// How long sessions get to move or close: 30m (the default), 2h; 0 asks them and returns.
     #[arg(long, default_value = "30m")]
     pub wait: String,
     /// Why, in one line: it's in the message to each session and the audit log.
