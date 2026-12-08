@@ -109,18 +109,23 @@ pub async fn claim(relay: &str, key: &Key) -> anyhow::Result<Claimed> {
 /// timeout), so a relay can't flood the control plane with connections.
 const CARRIED: usize = 512;
 
-/// Relayed connections to the control plane's listener, by the local port they come from: the client the relay named
-/// for each (see [`relayed_client`]).
-static RELAYED: LazyLock<Mutex<HashMap<u16, IpAddr>>> = LazyLock::new(Default::default);
+/// Relayed connections to the control plane's listener, by the address they come from (this process's own end of
+/// each): the client the relay named for each (see [`relayed_client`]).
+static RELAYED: LazyLock<Mutex<HashMap<SocketAddr, IpAddr>>> = LazyLock::new(Default::default);
+
+fn canonical(a: SocketAddr) -> SocketAddr {
+    SocketAddr::new(a.ip().to_canonical(), a.port())
+}
 
 /// The client behind a connection to the control plane's listener from `peer`, when that's a connection this
-/// process opened for the relay. Anything else (another program on the machine) gets `None`.
+/// process opened for the relay (whatever address the listener is on). Anything else (another program on the
+/// machine) gets `None`.
 pub fn relayed_client(peer: SocketAddr) -> Option<IpAddr> {
-    if !peer.ip().is_loopback() {
-        return None;
-    }
-    RELAYED.lock().expect("relayed").get(&peer.port()).copied()
+    RELAYED.lock().expect("relayed").get(&canonical(peer)).copied()
 }
+
+/// How long the relay has to name a connection's client once its socket is open.
+const OPENED_WAIT: Duration = Duration::from_secs(10);
 
 /// Where the tunnel stands, for the control plane's `/healthz`. Times in Unix seconds.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -254,27 +259,38 @@ async fn next_frame(ws: &mut Ws) -> Result<Frame, Failure> {
 /// Opens this side of one connection and copies bytes between it and `target`.
 async fn carry(url: &str, target: SocketAddr) -> anyhow::Result<()> {
     let (mut ws, _) = tokio_tungstenite::connect_async(url).await?;
-    // The relay names the client first; the plane's limits and audit log count that address, not loopback.
-    let opened: Opened = loop {
-        match ws.next().await {
-            Some(Ok(Message::Text(t))) => break serde_json::from_str(&t)?,
-            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-            Some(Ok(other)) => anyhow::bail!("the relay sent {other:?} before naming the client"),
-            Some(Err(e)) => return Err(e.into()),
-            None => anyhow::bail!("the relay closed the connection before naming the client"),
+    // The relay names the client first; the plane's limits and audit log count that address, not loopback. A relay
+    // from before that sends the client's bytes straight away: those go on, with no client named.
+    let (client, first) = tokio::time::timeout(OPENED_WAIT, async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Text(t))) => break Ok((Some(serde_json::from_str::<Opened>(&t)?.client), None)),
+                Some(Ok(Message::Binary(b))) => break Ok((None, Some(b))),
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                Some(Ok(other)) => anyhow::bail!("the relay sent {other:?} before the client's bytes"),
+                Some(Err(e)) => return Err(e.into()),
+                None => anyhow::bail!("the relay closed the connection before the client's bytes"),
+            }
         }
-    };
-    let tcp = TcpStream::connect(target).await?;
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("the relay didn't name the client in time"))??;
+    let mut tcp = TcpStream::connect(target).await?;
     let _ = tcp.set_nodelay(true);
-    let port = tcp.local_addr()?.port();
-    RELAYED.lock().expect("relayed").insert(port, opened.client);
-    struct Forget(u16);
+    let local = canonical(tcp.local_addr()?);
+    struct Forget(SocketAddr);
     impl Drop for Forget {
         fn drop(&mut self) {
             RELAYED.lock().expect("relayed").remove(&self.0);
         }
     }
-    let _forget = Forget(port);
+    let _forget = client.map(|c| {
+        RELAYED.lock().expect("relayed").insert(local, c);
+        Forget(local)
+    });
+    if let Some(first) = first {
+        tcp.write_all(&first).await?;
+    }
     let (mut sink, mut stream) = ws.split();
     let (mut rd, mut wr) = tcp.into_split();
     let up = async {

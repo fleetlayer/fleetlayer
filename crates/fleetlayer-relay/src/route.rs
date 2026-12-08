@@ -56,6 +56,9 @@ async fn start(relay: &Relay, mut tcp: TcpStream, peer: IpAddr) -> anyhow::Resul
     } else {
         (peer, Vec::new())
     };
+    if relay.client_blocked(client) {
+        anyhow::bail!("{client} is blocked");
+    }
     // One client can hold only a few of the shared handshake slots, however many connections it opens.
     let Some(_slot) = relay.handshake(client) else {
         anyhow::bail!("{client} has its most handshakes in progress");

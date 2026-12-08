@@ -39,25 +39,27 @@ pub fn is_label(label: &str) -> bool {
     label.len() == NAME_LEN && label.bytes().all(|b| ALPHABET.contains(&b))
 }
 
-/// Who a limit counts a client as: an IPv4 address (an IPv4-mapped IPv6 one folded into it), or an IPv6 address's
-/// /64, since one machine gets a whole /64 and could otherwise count as billions of clients.
-pub fn client_key(ip: std::net::IpAddr) -> std::net::IpAddr {
+/// `ip` with an IPv4-mapped IPv6 address folded into IPv4, and an IPv6 address cut to its first `v6_bits`.
+fn prefix(ip: std::net::IpAddr, v6_bits: u32) -> std::net::IpAddr {
     use std::net::{IpAddr, Ipv6Addr};
-    match ip {
-        IpAddr::V4(_) => ip,
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => IpAddr::V4(v4),
-            None => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !u128::from(u64::MAX))),
-        },
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & (u128::MAX << (128 - v6_bits)))),
     }
 }
 
-/// What the daily limit counts by: the client's [`client_key`] hashed with a salt kept in the database's directory,
-/// so the table never holds an address.
+/// Who a client's share of a name counts as: an IPv4 address, or an IPv6 /56. A home or a small server gets a /56 or
+/// more of its own, so counting by /64 would let one person be hundreds of clients.
+pub fn client_key(ip: std::net::IpAddr) -> std::net::IpAddr {
+    prefix(ip, 56)
+}
+
+/// What the daily limit counts by: the IPv4 address or the IPv6 /48 (a tunnel broker hands out whole /48s), hashed
+/// with a salt kept in the database's directory, so the table never holds an address.
 pub fn address_hash(salt: &[u8], ip: std::net::IpAddr) -> String {
     let mut h = Sha256::new();
     h.update(salt);
-    h.update(client_key(ip).to_string().as_bytes());
+    h.update(prefix(ip, 48).to_string().as_bytes());
     hex::encode(&h.finalize()[..16])
 }
 
@@ -177,6 +179,70 @@ pub async fn sweep(db: &SqlitePool, cutoff: i64) -> anyhow::Result<u64> {
     Ok(done.rows_affected())
 }
 
+/// A blocked client: an address, or a prefix written `<address>/<bits>`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Blocked {
+    pub net: std::net::IpAddr,
+    pub bits: u32,
+}
+
+impl Blocked {
+    pub fn parse(text: &str) -> anyhow::Result<Self> {
+        let (addr, bits) = match text.split_once('/') {
+            Some((a, b)) => (a, Some(b.parse::<u32>()?)),
+            None => (text, None),
+        };
+        let net: std::net::IpAddr = addr.parse()?;
+        let net = net.to_canonical();
+        let max = if net.is_ipv4() { 32 } else { 128 };
+        let bits = bits.unwrap_or(max);
+        anyhow::ensure!(bits <= max && bits >= if net.is_ipv4() { 8 } else { 16 }, "{text}: a prefix too wide or long");
+        Ok(Self { net: Self::cut(net, bits), bits })
+    }
+
+    fn cut(ip: std::net::IpAddr, bits: u32) -> std::net::IpAddr {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        match ip {
+            IpAddr::V4(v4) => IpAddr::V4(Ipv4Addr::from(u32::from(v4) & u32::MAX.checked_shl(32 - bits).unwrap_or(0))),
+            IpAddr::V6(v6) => {
+                IpAddr::V6(Ipv6Addr::from(u128::from(v6) & u128::MAX.checked_shl(128 - bits).unwrap_or(0)))
+            }
+        }
+    }
+
+    pub fn contains(&self, ip: std::net::IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        ip.is_ipv4() == self.net.is_ipv4() && Self::cut(ip, self.bits) == self.net
+    }
+}
+
+impl std::fmt::Display for Blocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.net, self.bits)
+    }
+}
+
+pub async fn block_client(db: &SqlitePool, b: Blocked, why: &str, now: i64) -> anyhow::Result<()> {
+    sqlx::query("INSERT INTO blocked_clients (prefix, why, at) VALUES (?, ?, ?) ON CONFLICT (prefix) DO UPDATE SET why = excluded.why")
+        .bind(b.to_string())
+        .bind(why)
+        .bind(now)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// False when that prefix wasn't blocked.
+pub async fn unblock_client(db: &SqlitePool, b: Blocked) -> anyhow::Result<bool> {
+    let done = sqlx::query("DELETE FROM blocked_clients WHERE prefix = ?").bind(b.to_string()).execute(db).await?;
+    Ok(done.rows_affected() == 1)
+}
+
+pub async fn blocked_clients(db: &SqlitePool) -> anyhow::Result<Vec<Blocked>> {
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT prefix FROM blocked_clients").fetch_all(db).await?;
+    Ok(rows.iter().filter_map(|(p,)| Blocked::parse(p).ok()).collect())
+}
+
 /// The salt for [`address_hash`], made the first time and kept beside the database.
 pub fn salt(dir: &Path) -> anyhow::Result<Vec<u8>> {
     let path = dir.join("address-salt");
@@ -218,13 +284,34 @@ mod tests {
     }
 
     #[test]
-    fn a_64_and_a_mapped_address_count_as_one_client() {
+    fn a_56_and_a_mapped_address_count_as_one_client_and_a_48_as_one_claimant() {
         let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
-        assert_eq!(client_key(ip("2001:db8:1:2:aaaa::1")), client_key(ip("2001:db8:1:2:ffff::9")));
-        assert_ne!(client_key(ip("2001:db8:1:2::1")), client_key(ip("2001:db8:1:3::1")));
+        assert_eq!(client_key(ip("2001:db8:1:2:aaaa::1")), client_key(ip("2001:db8:1:ff:ffff::9")));
+        assert_ne!(client_key(ip("2001:db8:1:100::1")), client_key(ip("2001:db8:1:200::1")));
         assert_eq!(client_key(ip("::ffff:203.0.113.7")), ip("203.0.113.7"));
         let salt = [7u8; 32];
         assert_eq!(address_hash(&salt, ip("::ffff:203.0.113.7")), address_hash(&salt, ip("203.0.113.7")));
+        assert_eq!(address_hash(&salt, ip("2001:db8:1:100::1")), address_hash(&salt, ip("2001:db8:1:ff00::1")));
+        assert_ne!(address_hash(&salt, ip("2001:db8:1::1")), address_hash(&salt, ip("2001:db8:2::1")));
+    }
+
+    #[tokio::test]
+    async fn clients_are_blocked_by_address_or_prefix() {
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        let b = Blocked::parse("2001:db8:5::7/48").unwrap();
+        assert_eq!(b.to_string(), "2001:db8:5::/48");
+        assert!(b.contains(ip("2001:db8:5:ffff::1")) && !b.contains(ip("2001:db8:6::1")));
+        let one = Blocked::parse("198.51.100.7").unwrap();
+        assert!(one.contains(ip("::ffff:198.51.100.7")) && !one.contains(ip("198.51.100.8")));
+        assert!(Blocked::parse("0.0.0.0/0").is_err(), "not the whole internet");
+        assert!(Blocked::parse("::/0").is_err());
+        let db = memory().await.unwrap();
+        block_client(&db, b, "flooding", 1).await.unwrap();
+        block_client(&db, one, "flooding", 1).await.unwrap();
+        assert_eq!(blocked_clients(&db).await.unwrap().len(), 2);
+        assert!(unblock_client(&db, one).await.unwrap());
+        assert!(!unblock_client(&db, one).await.unwrap());
+        assert_eq!(blocked_clients(&db).await.unwrap(), vec![b]);
     }
 
     #[tokio::test]

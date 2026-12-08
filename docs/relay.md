@@ -51,11 +51,11 @@ acme_directory: https://acme-v02.api.letsencrypt.org/directory   # optional
 limits:                         # optional; these are the defaults
   names_per_address_per_day: 5
   idle_days: 90                 # a name nobody connected for this long is released
-  streams_per_name: 256         # connections open at once through one name
-  connections_per_second: 20    # new connections a second through one name
-  bytes_per_month: 107374182400 # 100 GiB a calendar month, both ways
+  streams_per_name: 1024        # connections open at once through one name
+  connections_per_second: 100   # new connections a second through one name
+  bytes_per_month: 107374182400 # 100 GiB a calendar month: past it the name is listed in /healthz, not refused
   open_timeout_secs: 10         # how long a control plane has to open its side of a new connection
-  client_streams_per_name: 32   # one client's share of a name (an IPv4 address or an IPv6 /64)...
+  client_streams_per_name: 32   # one client's share of a name (an IPv4 address or an IPv6 /56)...
   client_connections_per_second: 5
   client_bytes_per_month: 10737418240   # ...10 GiB a month
   handshakes_per_client: 16     # connections one client may have mid-handshake at once
@@ -63,10 +63,13 @@ limits:                         # optional; these are the defaults
 ```
 
 A name's address is public once its certificate is in the certificate transparency logs, so anyone can open
-connections to it. Each client (an IPv4 address, or an IPv6 /64, since one machine gets a whole /64) has its own share
-of a name's limits, checked before the name's own: a stranger who floods a name runs out of their share, and its
-owner's phone still gets through. Many addresses together can still reach a name's own limits; that's what `block`
-is for. The handshakes shared by every name (4,096 at once) are limited per client too.
+connections to it. Each client (an IPv4 address, or an IPv6 /56, since a home or a server gets that much of its own)
+has its own share of a name's limits, checked before the name's own: a stranger who floods a name runs out of their
+share, and its owner's phone still gets through. The name's own limits are many shares wide, and its monthly bytes
+only raise a flag (`namesPastMonthlyBytes` in `/healthz`, and a warning in the log), so it takes many addresses to
+reach them, and even then they never cut the owner off for the month. For those, `block-client` (below). The
+handshakes shared by every name (4,096 at once) are limited per client too. All of this needs the clients' real
+addresses: behind a load balancer that rewrites them (SNAT) without `proxy_protocol`, every client counts as one.
 
 - **DNS:** the relay's own name and a wildcard under it (`*.relay.example.com`) both point at the relay (or the
   load balancer in front of it). Nothing in front of it may end TLS: a proxied Cloudflare record or an HTTP ingress
@@ -74,8 +77,8 @@ is for. The handshakes shared by every name (4,096 at once) are limited per clie
 - **Its own certificate** covers only its own name, from Let's Encrypt with TLS-ALPN-01, kept in `dir/tls`
   (private to the relay's user) and `dir/certificates`. Until it arrives, the API doesn't answer.
 - **PROXY protocol:** turn `proxy_protocol` on only when nothing but the load balancer reaches `listen`: the header
-  carries the client's address, which every limit counts by. The daily limit on new names counts an IPv6 /64 (and an
-  IPv4-mapped address as its IPv4 one) as one address, and keeps it only as a salted hash. The relay tells the control
+  carries the client's address, which every limit counts by. The daily limit on new names counts an IPv6 /48 (a
+  tunnel broker hands out whole /48s; an IPv4-mapped address counts as its IPv4 one) as one address, and keeps it only as a salted hash. The relay tells the control
   plane each connection's client, so the plane's own limits per address (joins and the like) and its audit log see
   the real client rather than the tunnel.
 - **Certificates and cookies share one domain.** Every control plane's name is under the relay's, so Let's Encrypt
@@ -99,7 +102,11 @@ On the relay's own name:
 ## Abuse
 
 `fleetlayer-relay block <name> --why "..."` ends the name's tunnel within a minute and refuses it until
-`fleetlayer-relay unblock <name>`. Connections already open through the old tunnel run until they end. Its key can't claim another name while it's blocked, and a blocked name is never
+`fleetlayer-relay unblock <name>`. Connections already open through the old tunnel run until they end.
+
+`fleetlayer-relay block-client <address or prefix> --why "..."` (`198.51.100.7`, `2001:db8:5::/48`) refuses new
+connections from those clients to every name, and their claims, within a minute; `unblock-client` lets them in
+again. Use it for clients flooding someone's name, so its owner isn't the one blocked. Its key can't claim another name while it's blocked, and a blocked name is never
 released for being idle. The relay's page names the address abuse reports go to.
 
 ## Knowing it works

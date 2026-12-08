@@ -146,9 +146,10 @@ impl fleetlayer_tls::Store for DbStore {
 
 /// Where the TLS keys (and the relay's key) live: `tls.dir`, or `tls/` beside the database.
 /// On the HTTPS listener, which faces the internet (through the relay, or a router), `/healthz` answers only whether
-/// the plane is healthy, with the same status, for uptime checks: its warnings name nodes and people, and its version
-/// tells an attacker what to try. The full answer stays on the plain listener (`listen`), where `fleetlayer up`, a
-/// cell's manager and the gateway read it.
+/// the plane is healthy, with the same status, for uptime checks: its warnings name nodes and people, and the rest
+/// tells an attacker which nodes there are. The full answer stays on the plain listener (`listen`), where
+/// `fleetlayer up`, a cell's manager and the gateway read it. `/version` stays public: apps read it to know which API
+/// they're talking to.
 async fn public_healthz(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
     use axum::response::IntoResponse;
     if req.uri().path() != "/healthz" {
@@ -335,6 +336,28 @@ mod tests {
     fn parse(yaml: &str) -> anyhow::Result<TlsSettings> {
         let f: TlsFile = yaml_serde::from_str(yaml)?;
         f.resolve(|p: &str| PathBuf::from(p))
+    }
+
+    #[tokio::test]
+    async fn healthz_on_the_https_listener_says_only_whether_it_is_healthy() {
+        use axum::routing::get;
+        let full = || async {
+            (
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                axum::Json(serde_json::json!({"ok": false, "warnings": ["node laptop is down"], "version": "1.2.3"})),
+            )
+        };
+        let app = axum::Router::new()
+            .route("/healthz", get(full))
+            .route("/other", get(|| async { "untouched" }))
+            .layer(axum::middleware::from_fn(super::public_healthz));
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = tcp.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(tcp, app).await });
+        let res = reqwest::get(format!("http://{addr}/healthz")).await.unwrap();
+        assert_eq!(res.status(), 503, "the status stays, for uptime checks");
+        assert_eq!(res.text().await.unwrap(), r#"{"ok":false}"#);
+        assert_eq!(reqwest::get(format!("http://{addr}/other")).await.unwrap().text().await.unwrap(), "untouched");
     }
 
     #[test]

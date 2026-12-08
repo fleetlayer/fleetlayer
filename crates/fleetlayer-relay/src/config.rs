@@ -36,15 +36,16 @@ pub struct Limits {
     pub names_per_address_per_day: u32,
     /// A name nobody has connected for this many days is released.
     pub idle_days: u32,
-    /// Connections open at once through one name.
+    /// Connections open at once through one name: well above one client's share, so it takes many clients to reach.
     pub streams_per_name: usize,
     /// New connections a second through one name (a burst of as many is allowed).
     pub connections_per_second: u32,
-    /// Bytes a calendar month through one name, both ways. Past it, new connections are refused until the month ends.
+    /// Bytes a calendar month through one name, both ways. Past it the relay warns and `/healthz` lists the name; it
+    /// refuses nothing, since many clients together would otherwise cut its owner off for the month.
     pub bytes_per_month: u64,
     /// Seconds a control plane has to answer a new connection (open its side) before the client is dropped.
     pub open_timeout_secs: u64,
-    /// One client's share of a name (an IPv4 address or an IPv6 /64): connections open at once, new connections a
+    /// One client's share of a name (an IPv4 address or an IPv6 /56): connections open at once, new connections a
     /// second and bytes a month. A stranger who knows a name uses up only their own share, never its owner's.
     pub client_streams_per_name: usize,
     pub client_connections_per_second: u32,
@@ -61,8 +62,8 @@ impl Default for Limits {
         Self {
             names_per_address_per_day: 5,
             idle_days: 90,
-            streams_per_name: 256,
-            connections_per_second: 20,
+            streams_per_name: 1024,
+            connections_per_second: 100,
             bytes_per_month: 100 << 30,
             open_timeout_secs: 10,
             client_streams_per_name: 32,

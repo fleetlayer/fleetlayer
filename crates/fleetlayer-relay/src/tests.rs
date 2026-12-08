@@ -211,9 +211,12 @@ async fn limits_a_name_past_its_bytes_or_connections() {
     let ok = burst.iter().filter(|r| r.is_ok()).count();
     assert!((2..6).contains(&ok), "a burst of 2 a second gets through, not all 6: {ok}");
 
+    // Past the month's bytes the name is listed for a look, and still works: many clients together mustn't be able
+    // to cut its owner off.
     running.relay.tunnel(&label).unwrap().over_cap.store(true, std::sync::atomic::Ordering::Relaxed);
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    assert!(visit(running.public, &host, &cert).await.is_err(), "past the month's bytes");
+    assert!(visit(running.public, &host, &cert).await.is_ok(), "past the month's bytes, still served");
+    assert_eq!(running.relay.health()["namesPastMonthlyBytes"], serde_json::json!([label.clone()]));
 
     // The address's names for the day.
     client::claim(&api, &Key::load_or_create(&dir.path().join("k2")).unwrap()).await.unwrap();
@@ -314,4 +317,15 @@ async fn one_client_holds_only_a_few_handshake_slots() {
     // Everyone else still gets through.
     assert_eq!(visit_from(running.public, "203.0.113.9", &host, &cert).await.unwrap(), format!("hello from {host}"));
     drop(idle);
+}
+
+#[tokio::test]
+async fn a_blocked_client_is_closed_and_everyone_else_gets_through() {
+    let dir = tempfile::tempdir().unwrap();
+    let (running, host, cert, _) = relay_with_plane(dir.path(), Limits::default()).await;
+    let b = names::Blocked::parse("198.51.100.0/24").unwrap();
+    names::block_client(&running.relay.db, b, "flooding", 1).await.unwrap();
+    *running.relay.blocked_clients.write().unwrap() = names::blocked_clients(&running.relay.db).await.unwrap();
+    assert!(visit_from(running.public, "198.51.100.7", &host, &cert).await.is_err());
+    assert_eq!(visit_from(running.public, "203.0.113.9", &host, &cert).await.unwrap(), format!("hello from {host}"));
 }
