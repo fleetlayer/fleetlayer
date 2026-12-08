@@ -39,6 +39,16 @@ Up to four questions in one form, each one of:
   form of several questions, a step's Done is a box to tick, sent with the rest (and may carry words: `→ Done; in their
   own words: …`). An app from before this kind shows it as a choice of Done, or words instead.
 
+- **a page to look at** (`fleetlayer ask --page design/onboarding "Review the onboarding screens"`): a Done step that
+  carries a page (`<space>/<folder>`, one made with the `pages` skill), ticked once the person has looked.
+
+Each question can say **where the person can do it**: `--where anywhere`, `--where desk` (their computer, not the
+phone) or `--where machine:<node>`, and **what it needs**: `--needs touch-id,1password,passkey,browser` (any of them).
+Left out, both are read from the words: Touch ID, 1Password, a passkey and the browser are needs, and Touch ID, the
+browser, "your Mac", "your laptop" or a terminal mean the desk. 1Password and passkeys don't: the phone has both. It
+decides only what folds away while the person is away from their desk and what the filters show
+([Needs you](#needs-you)). `fleetlayer_protocol::forms::needs_of` and `place_of` read them, so every app shows the same.
+
 The person may answer any question in their own words too: every question has a box for them, and no agent can turn
 it off, since it's how the person redirects an agent. A form can have a title,
 a priority (low, normal, high) and `--to <handle>`, when only one person on a shared fleet may answer. Up to four
@@ -65,8 +75,8 @@ the node's plugin named `questions`, about a session that node has, named as the
 - **On the dashboard.** Questions, under Sessions in the sidebar with the number waiting, lists every question for
   you, high priority and stopped sessions first, then the oldest: each under its session, with when it was asked,
   its options (the recommended one chosen to start with) and a box for your own words, sent with Send, never on a
-  click. Sessions stopped on a harness prompt are there too, answered as on the session's page. What you answered on
-  the dashboard in the last day is under Answered recently. The dashboard answers with its delegate token, as you
+  click. Sessions stopped on a harness prompt are there too, answered as on the session's page. A question you answer
+  leaves the list. The dashboard answers with its delegate token, as you
   ([The dashboard](../dashboard.md)).
 - **The first answer wins.** Several devices may show the same question; the first answer taken is the answer, and
   every other device is told who answered and from where.
@@ -81,6 +91,8 @@ the node's plugin named `questions`, about a session that node has, named as the
   or the band's dismiss key in a Claude Code terminal. It leaves every screen, and the agent gets a message saying who
   dismissed it ("…: they won't answer it. Ask again if you still need it."). Withdrawing and dismissing are the only
   ways a question ends without an answer.
+- **A note.** The person can send the asking session a note on a question without answering it ("A note on your
+  question q_3 (…): …"): their words, deciding nothing. A session that has ended takes its answer, not a note.
 - **A question outlives its session.** When the asking session ends (its tab closed, `fleetlayer session close`, its
   agent exited) or its node restarts or deploys, the question stays open, on the session, marked "This session has
   ended: answering resumes it." The node keeps listing an ended session while it has a question, and lists one again,
@@ -102,6 +114,47 @@ the node's plugin named `questions`, about a session that node has, named as the
   it arrived, it isn't sent again (`fleetlayer ask status` still shows the answer). An answer the node refused for now
   is tried again every minute. A resume that carries an answer counts as its send, noted before it's asked, so a
   restart in between never resumes twice or sends it again.
+
+## Needs you
+
+The phone's Needs you tab and the dashboard's Needs you page are one list of everything waiting for the person: approvals
+they may decide, questions, `--done` tasks, pages to look at and sessions stopped on a harness prompt, in the order
+they were asked. It's the same list on every device, read from `GET /v1/todo`:
+
+```json
+{"rev": "…", "count": 3, "presence": "away",
+ "items": [{"id": "form:workers:9be4:q_3", "kind": "task", "title": "Rotate the webhook secret",
+            "from": {"session": "deploy@workers", "node": "workers", "sessionId": "9be4"},
+            "where": "desk", "needs": ["touch-id"], "askedAt": 1796700000000, "snooze": null, "ended": false, "done": "answer",
+            "form": {"id": "q_3", "version": 1, "…": "…"}}]}
+```
+
+- **kind** is `approval`, `question`, `task` (every question a Done step), `page` or `prompt`. The item carries its
+  `form`, `approval` or `prompt`, and a page its `page` (`{space, folder}`). `done` says what Done does: `answer`
+  (ticks the task's Done) or `looked` (a page), and is null where there's no Done.
+- **where** and **needs** are about doing the thing, not answering: an approval or a prompt is always `anywhere`, with
+  no needs, since a phone can decide it.
+- **title** is the asker's title, else the first question's header when it's longer than three characters, else the
+  first line, cut at about 90 characters on a word.
+- **presence** is `desk`, `away` or `unknown`, from the [presence](presence.md) authority's reading: present is the
+  desk, semi-present, away and asleep are away, and no reading, or one older than 15 minutes, is unknown. The apps fold
+  the desk items into one row only when it's `away`.
+- **count** is everything listed except items snoozed until a time: the one number for the phone's badge and the
+  dashboard's sidebar. It covers only what that caller sees: a phone lists approvals once it's set up to approve (it
+  signs the read with its approver key, `*`, as for `GET /v1/approvals`), and only those the person may decide.
+- `unless=<rev>&wait=<s>` answers once the list changes (a form, a prompt, an approval, a snooze), up to 60 seconds.
+
+The actions, each as the person, safe to repeat (Done on an item that's gone answers ok):
+
+| | |
+|---|---|
+| `POST /v1/todo/<id>/snooze` `{"until": <ms>}` or `{"desk": true}` | out of the way until then, or until they're at their desk (it moves to the desk row and still counts); the session is told nothing. `DELETE` the same path wakes it. |
+| `POST /v1/todo/<id>/note` `{"text", "key"}` | the person's words to the owning session, deciding nothing; a retry with the same `key` arrives once |
+| `POST /v1/todo/<id>/done` `{"text"?}` | a task's or a page's Done, with their words: the apps answer tasks here |
+
+Questions are answered through `POST /v1/sessions/form-answer`, approvals decided through `POST /v1/approvals/<id>`,
+prompts answered through the session's prompt route, as before. A snooze is the only state Needs you keeps (each person's,
+on the control plane), so an item leaves every device the moment its question, prompt or approval goes.
 
 These rules are checked by a model (`fleetlayer-models`, `questions`: one answer, taken stays taken, the right
 version, delivered once, ended unanswered only by the agent or a person, and an answer taken never dropped, even when

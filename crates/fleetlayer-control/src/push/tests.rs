@@ -84,7 +84,7 @@ fn a_blocked_session_says_what_it_waits_for() {
         (n.kind, n.title.as_str(), n.body.as_str()),
         ("blocked", "deploy · mac", "Wants to run terraform apply")
     );
-    assert_eq!(n.open, json!({"node": "mac", "sessionId": "s1"}));
+    assert_eq!(n.open, json!({"node": "mac", "sessionId": "s1", "todo": "prompt:mac:s1"}));
     assert_eq!(
         blocked(json!({"kind": "permission", "tool": {"name": "Edit", "file": "src/a.rs"}})).body,
         "Wants to change src/a.rs"
@@ -105,12 +105,19 @@ fn an_approval_uses_access_controls_own_words() {
     );
     let n = compose(&e).unwrap();
     assert_eq!((n.title.as_str(), n.body.as_str()), ("deploy@mac", "deploy@mac asks to read the prod secret"));
-    assert_eq!(n.open, json!({"approval": "apr_1"}));
+    assert_eq!(n.open, json!({"approval": "apr_1", "todo": "apr_1"}));
 }
 
 #[test]
 fn the_plaintext_stays_small_and_opens_with_the_phones_key() {
-    let n = Note { kind: "blocked", title: "t".into(), body: "word ".repeat(400), open: json!({}), collapse: None };
+    let n = Note {
+        kind: "blocked",
+        title: "t".into(),
+        body: "word ".repeat(400),
+        open: json!({}),
+        collapse: None,
+        count: None,
+    };
     let text = plaintext(&n, 1);
     assert!(text.len() <= MAX_PLAINTEXT, "{}", text.len());
     let id = age::pq::Identity::generate();
@@ -316,7 +323,7 @@ async fn a_question_is_taken_only_from_the_questions_plugin_about_its_own_nodes_
     assert!(!wanted(&e), "pushed only through question_from, never as any publisher's event");
     let n = compose(&e).unwrap();
     assert_eq!((n.kind, n.title.as_str(), n.body.as_str()), ("question", "deploy · mac", "Has 2 questions for you"));
-    assert_eq!(n.open, json!({"node": "mac", "sessionId": "s1"}));
+    assert_eq!(n.open, json!({"node": "mac", "sessionId": "s1", "todo": "form:mac:s1:q_1"}));
     let mut v2 = e.clone();
     v2.body["version"] = json!(2);
     assert_eq!(compose(&v2).unwrap().collapse, n.collapse);
@@ -354,4 +361,15 @@ async fn a_question_reaches_those_who_read_the_session_unless_its_for_someone_el
     assert!(concerns(&app, DEFAULT_TENANT, &ana, &e).await, "for her");
     e.body["priority"] = json!("low");
     assert!(!concerns(&app, DEFAULT_TENANT, &ana, &e).await, "low waits in the apps");
+}
+
+/// The person's Needs you count rides in the sealed payload, so the app icon's badge matches without the app open.
+#[test]
+fn the_plaintext_carries_the_to_do_count_when_there_is_one() {
+    let n =
+        Note { kind: "question", title: "t".into(), body: "b".into(), open: json!({}), collapse: None, count: None };
+    let v: Value = serde_json::from_slice(&plaintext(&n, 1)).unwrap();
+    assert!(v.get("count").is_none());
+    let v: Value = serde_json::from_slice(&plaintext(&Note { count: Some(4), ..n }, 1)).unwrap();
+    assert_eq!(v["count"], 4);
 }

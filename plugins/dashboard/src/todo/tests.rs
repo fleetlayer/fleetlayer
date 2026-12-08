@@ -36,7 +36,8 @@ fn everything_waiting_is_one_list_in_asked_order_with_the_chosen_one_open() {
     let step = form(json!({"id": "q_9", "version": 1, "askedAt": "2026-12-08T10:00:00Z",
         "questions": [{"header": "Token", "question": "Paste the staging token", "kind": "done", "options": [{"label": "Done"}]}]}));
     let at = |s: &str| chrono_ms(s);
-    let waiting = vec![Waiting { session: &x, item: Item::Form(step), at: at("2026-12-08T10:00:00Z"), first: false }];
+    let waiting =
+        vec![Waiting { session: &x, item: Item::Form(Box::new(step)), at: at("2026-12-08T10:00:00Z"), first: false }];
     let a: Approval = serde_json::from_value(json!({"id": "a1", "status": "pending", "from": "release@studio",
         "verb": "start", "to": "deploy@edge", "createdAt": at("2026-12-08T09:00:00Z"), "mayDecide": true}))
     .unwrap();
@@ -112,8 +113,8 @@ fn every_card_is_in_the_page_and_the_filter_hides_rows() {
     let ask = form(json!({"id": "q_8", "version": 1, "askedAt": "2026-12-08T11:00:00Z",
         "questions": [{"question": "Which region first?", "kind": "one", "options": [{"label": "eu"}, {"label": "us"}]}]}));
     let waiting = vec![
-        Waiting { session: &x, item: Item::Form(step), at: 1, first: false },
-        Waiting { session: &x, item: Item::Form(ask), at: 2, first: false },
+        Waiting { session: &x, item: Item::Form(Box::new(step)), at: 1, first: false },
+        Waiting { session: &x, item: Item::Form(Box::new(ask)), at: 2, first: false },
     ];
     let all = entries(&waiting, &[], &[]);
     assert_eq!((all[0].kind(), all[1].kind()), (Kind::Tasks, Kind::Questions));

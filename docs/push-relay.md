@@ -14,6 +14,18 @@ it a readable notification:
 The phone apps use the public relay at push.fleetlayer.ai. You only run your own if you build and sign the apps
 yourself.
 
+## What the phone opens
+
+Sealed inside each push is a small JSON note, which only the phone can open. Its fields:
+
+- `v`: 1.
+- `kind`: `blocked`, `question` or `approval`.
+- `title` and `body`: the notification's words.
+- `at`: when it was sent.
+- `count`: the person's [Needs you](plugins/questions.md#needs-you) count, for the app icon's badge.
+- `open`: what a tap opens. It holds the session (`node`, `sessionId`) or the approval (`approval`), and the item's
+  Needs you ID (`todo`).
+
 ## Running it
 
 `fleetlayer-push --config push.yaml` reads one settings file:

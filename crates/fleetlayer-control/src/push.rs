@@ -338,10 +338,13 @@ pub struct Note {
     pub kind: &'static str,
     pub title: String,
     pub body: String,
-    /// What the phone opens when it's tapped: the session (`node`, `sessionId`) or the approval (`approval`).
+    /// What the phone opens when it's tapped: the session (`node`, `sessionId`) or the approval (`approval`), and its
+    /// Needs you item (`todo`, its ID in `GET /v1/todo`).
     pub open: Value,
     /// Replaces the phone's earlier notification with the same value (a session's newer prompt).
     pub collapse: Option<String>,
+    /// The person's Needs you count, for the app icon's badge (sc-11405): set per person as it's sent.
+    pub count: Option<i64>,
 }
 
 fn clip(s: &str, n: usize) -> String {
@@ -375,8 +378,9 @@ pub fn compose(e: &Event) -> Option<Note> {
                 kind: "blocked",
                 title: clip(&format!("{name} · {node}"), 80),
                 body: clip(&body, 300),
-                open: json!({"node": node, "sessionId": id}),
+                open: json!({"node": node, "sessionId": id, "todo": format!("prompt:{node}:{id}")}),
                 collapse: Some(format!("s{collapse}")),
+                count: None,
             })
         }
         QUESTION_KIND => {
@@ -390,9 +394,10 @@ pub fn compose(e: &Event) -> Option<Note> {
                 kind: "question",
                 title: clip(&format!("{name} · {node}"), 80),
                 body,
-                open: json!({"node": node, "sessionId": id}),
+                open: json!({"node": node, "sessionId": id, "todo": format!("form:{node}:{id}:{form}")}),
                 // A new version of the same question replaces the notice.
                 collapse: Some(format!("q{}", hex8(&format!("{node}/{id}/{form}")))),
+                count: None,
             })
         }
         "access.ask" => {
@@ -403,8 +408,9 @@ pub fn compose(e: &Event) -> Option<Note> {
                 kind: "approval",
                 title: clip(b["from"].as_str().unwrap_or("Approval"), 80),
                 body: clip(line, 300),
-                open: json!({"approval": id}),
+                open: json!({"approval": id, "todo": id}),
                 collapse: None,
+                count: None,
             })
         }
         _ => None,
@@ -420,7 +426,10 @@ fn hex8(s: &str) -> String {
 pub fn plaintext(n: &Note, at_ms: i64) -> Vec<u8> {
     let mut body = n.body.clone();
     loop {
-        let v = json!({"v": 1, "kind": n.kind, "title": n.title, "body": body, "open": n.open, "at": at_ms});
+        let mut v = json!({"v": 1, "kind": n.kind, "title": n.title, "body": body, "open": n.open, "at": at_ms});
+        if let Some(c) = n.count {
+            v["count"] = json!(c);
+        }
         let bytes = serde_json::to_vec(&v).unwrap_or_default();
         if bytes.len() <= MAX_PLAINTEXT || body.is_empty() {
             return bytes;
@@ -569,7 +578,7 @@ async fn notify(app: &App, tenant: &str, e: &Event) {
         Err(err) => return tracing::warn!("reading devices for a push: {err}"),
     };
     let mut decided: std::collections::HashMap<String, bool> = Default::default();
-    let text = plaintext(&note, e.at.as_millisecond());
+    let mut texts: std::collections::HashMap<String, Vec<u8>> = Default::default();
     for (device, person, relay, stored, recipient) in list {
         let handle = match from_store(KEY.get(), tenant, &device, &stored) {
             Stored::Handle(h) => h,
@@ -596,7 +605,12 @@ async fn notify(app: &App, tenant: &str, e: &Event) {
         if !yes {
             continue;
         }
-        let sealed = match seal(&recipient, &text) {
+        if !texts.contains_key(&person) {
+            let count = crate::todo::count_for(app, &person).await;
+            texts.insert(person.clone(), plaintext(&Note { count, ..note.clone() }, e.at.as_millisecond()));
+        }
+        let text = &texts[&person];
+        let sealed = match seal(&recipient, text) {
             Ok(s) => s,
             Err(err) => {
                 tracing::warn!(%device, "sealing a push: {err}");

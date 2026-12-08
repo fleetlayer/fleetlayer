@@ -51,6 +51,17 @@ pub struct Form {
     /// After this it shows as old; what happens then is the plugin's (the questions plugin does nothing by default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Timestamp>,
+    /// Where the person can do it: `anywhere`, `desk` (their computer, not the phone) or `machine:<node>`. Absent:
+    /// read from `needs` and the words ([`place_of`]).
+    #[serde(rename = "where", default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    /// A page to look at, `<space>/<folder>`: the form is a review, ticked Done once the person has looked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+    /// What doing it takes, from [`NEEDS`]: `touch-id`, `1password`, `passkey`, `browser`. Absent: read from the
+    /// words ([`needs_of`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +214,15 @@ impl Form {
         if self.questions.is_empty() || self.questions.len() > MAX_QUESTIONS {
             return Some(format!("it must ask 1 to {MAX_QUESTIONS} questions"));
         }
+        if let Some(p) = self.place.as_deref().and_then(place_problem) {
+            return Some(p);
+        }
+        if let Some(p) = self.page.as_deref().and_then(page_problem) {
+            return Some(p);
+        }
+        if let Some(p) = needs_problem(&self.needs) {
+            return Some(p);
+        }
         if let Some(p) = [("the title", self.title.as_deref(), 200), ("the topic", self.topic.as_deref(), 40)]
             .into_iter()
             .find_map(|(what, s, max)| long(what, s?, max))
@@ -299,6 +319,81 @@ pub fn answers_problem(answers: &[QuestionAnswer]) -> Option<String> {
     None
 }
 
+/// Why a form's `where` isn't one Needs you knows: `anywhere`, `desk` or `machine:<node>`.
+pub fn place_problem(place: &str) -> Option<String> {
+    let node = place.strip_prefix("machine:");
+    let ok = match node {
+        Some(n) => !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)),
+        None => place == "anywhere" || place == "desk",
+    };
+    (!ok).then(|| format!("where must be anywhere, desk or machine:<node>, not {place:?}"))
+}
+
+/// What a step can need, for Needs you's filters: Touch ID, 1Password, a passkey, the Mac's browser.
+pub const NEEDS: [&str; 4] = ["touch-id", "1password", "passkey", "browser"];
+
+/// Why a form's `needs` won't do: one Needs you doesn't know, or one twice.
+pub fn needs_problem(needs: &[String]) -> Option<String> {
+    if let Some(n) = needs.iter().find(|n| !NEEDS.contains(&n.as_str())) {
+        return Some(format!("needs takes {}, not {n:?}", NEEDS.join(", ")));
+    }
+    let twice = needs.iter().enumerate().any(|(i, n)| needs[..i].contains(n));
+    twice.then(|| "needs names each one once".into())
+}
+
+/// What a form needs: what its agent said, or else what its words name (Touch ID, 1Password, a passkey, the Mac's
+/// browser). Every app shows the same, so this is the one place the words are read.
+pub fn needs_of(f: &Form) -> Vec<String> {
+    if !f.needs.is_empty() {
+        return f.needs.clone();
+    }
+    let text = words(f);
+    let named = |n: &str| match n {
+        "touch-id" => text.contains("touch id"),
+        "1password" => text.contains("1password"),
+        "passkey" => text.contains("passkey"),
+        _ => ["browser", "chrome", "safari"].iter().any(|w| text.contains(w)),
+    };
+    NEEDS.iter().filter(|n| named(n)).map(|n| n.to_string()).collect()
+}
+
+/// Where a form can be done: where its agent said, or else the desk when it needs Touch ID or the browser or its words
+/// name the computer, and otherwise anywhere. 1Password and passkeys don't make it the desk: the phone has both.
+pub fn place_of(f: &Form) -> String {
+    if let Some(p) = &f.place {
+        return p.clone();
+    }
+    const DESK: [&str; 7] =
+        ["your mac", "at your desk", "at the desk", "your laptop", "your computer", "terminal", "mac's"];
+    let needs = needs_of(f);
+    let text = words(f);
+    let desk = needs.iter().any(|n| n == "touch-id" || n == "browser") || DESK.iter().any(|w| text.contains(w));
+    if desk { "desk" } else { "anywhere" }.to_string()
+}
+
+/// A form's title, questions and options, lower-cased, for reading what it needs.
+fn words(f: &Form) -> String {
+    let mut text = f.title.clone().unwrap_or_default();
+    for q in &f.questions {
+        text.push('\n');
+        text.push_str(&q.question);
+        for o in &q.options {
+            text.push('\n');
+            text.push_str(&o.label);
+        }
+    }
+    text.to_lowercase().replace('\u{2019}', "'")
+}
+
+/// Why a form's `page` isn't a page's `<space>/<folder>`.
+pub fn page_problem(page: &str) -> Option<String> {
+    let ok = page.len() <= 200
+        && page.split('/').count() >= 2
+        && page.split('/').all(|p| !p.is_empty() && p != ".." && p != ".")
+        && page.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c));
+    (!ok).then(|| format!("page must be <space>/<folder>, not {page:?}"))
+}
+
 /// One question from `fleetlayer ask`'s flags (or the MCP `ask` tool's fields), as the questions plugin takes it.
 #[derive(Debug, Clone, Default)]
 pub struct AskFlags {
@@ -315,6 +410,12 @@ pub struct AskFlags {
     pub priority: Option<String>,
     pub to: Option<String>,
     pub replaces: Option<String>,
+    /// `anywhere`, `desk` or `machine:<node>`.
+    pub place: Option<String>,
+    /// A page to look at, `<space>/<folder>`: the question is a step ticked Done once they've looked.
+    pub page: Option<String>,
+    /// What doing it takes, from [`NEEDS`].
+    pub needs: Vec<String>,
 }
 
 /// The questions plugin's `ask` arguments for [`AskFlags`]: one question, its kind from the flags (no options: yes or
@@ -328,7 +429,8 @@ pub fn ask_form(a: &AskFlags) -> Result<serde_json::Value, String> {
     if a.done && (a.text || a.many || !a.options.is_empty() || a.recommend.is_some()) {
         return Err("done is a step with one checkbox: no options, many, text or recommend".into());
     }
-    let kind = match (a.done, a.text, a.options.is_empty(), a.many) {
+    let done = a.done || (a.page.is_some() && !a.text && !a.many && a.options.is_empty());
+    let kind = match (done, a.text, a.options.is_empty(), a.many) {
         (true, ..) => "done",
         (_, true, ..) => "text",
         (_, _, true, _) => "yesNo",
@@ -353,10 +455,20 @@ pub fn ask_form(a: &AskFlags) -> Result<serde_json::Value, String> {
         q["options"][(r - 1) as usize]["recommended"] = json!(true);
     }
     let mut v = json!({"questions": [q]});
-    for (k, val) in [("title", &a.title), ("priority", &a.priority), ("to", &a.to), ("replaces", &a.replaces)] {
+    for (k, val) in [
+        ("title", &a.title),
+        ("priority", &a.priority),
+        ("to", &a.to),
+        ("replaces", &a.replaces),
+        ("where", &a.place),
+        ("page", &a.page),
+    ] {
         if let Some(val) = val {
             v[k] = json!(val);
         }
+    }
+    if !a.needs.is_empty() {
+        v["needs"] = json!(a.needs);
     }
     Ok(v)
 }
@@ -427,7 +539,46 @@ mod tests {
             }],
             asked_at: Timestamp::UNIX_EPOCH,
             expires_at: None,
+            place: None,
+            page: None,
+            needs: vec![],
         }
+    }
+
+    #[test]
+    fn needs_and_where_come_from_the_agent_else_from_the_words() {
+        let said = |q: &str| Form {
+            title: None,
+            questions: vec![FormQuestion { question: q.into(), ..form().questions[0].clone() }],
+            ..form()
+        };
+        let f = said("Approve the deploy with Touch ID");
+        assert_eq!((needs_of(&f), place_of(&f)), (vec!["touch-id".to_string()], "desk".to_string()));
+        let f = said("Paste the token into 1Password");
+        assert_eq!(
+            (needs_of(&f), place_of(&f)),
+            (vec!["1password".to_string()], "anywhere".to_string()),
+            "the phone has it"
+        );
+        let f = said("Sign in to the registry in your Mac\u{2019}s browser");
+        assert_eq!((needs_of(&f), place_of(&f)), (vec!["browser".to_string()], "desk".to_string()));
+        let f = said("Run the migration in your terminal");
+        assert_eq!((needs_of(&f), place_of(&f)), (vec![], "desk".to_string()));
+        let f = said("Pick a name for the release");
+        assert_eq!((needs_of(&f), place_of(&f)), (vec![], "anywhere".to_string()));
+        let f = Form {
+            needs: vec!["passkey".into()],
+            place: Some("machine:mac".into()),
+            ..said("Approve it with Touch ID")
+        };
+        assert_eq!(
+            (needs_of(&f), place_of(&f)),
+            (vec!["passkey".to_string()], "machine:mac".to_string()),
+            "the agent's word wins"
+        );
+        assert!(Form { needs: vec!["face-id".into()], ..form() }.problem().is_some());
+        assert!(Form { needs: vec!["browser".into(), "browser".into()], ..form() }.problem().is_some());
+        assert_eq!(Form { needs: vec!["touch-id".into(), "browser".into()], ..form() }.problem(), None);
     }
 
     #[test]

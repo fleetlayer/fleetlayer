@@ -1358,14 +1358,24 @@ pub async fn get_approvals(
     headers: HeaderMap,
     Query(q): Query<ApprovalsQuery>,
 ) -> ApiResult {
-    let view = approvals_view(&app, &headers, "*").await?;
-    let viewing = scope_of(&app, &headers).await == Some(Scope::View);
+    Ok(Json(json!({"approvals": approvals_shown(&app, &headers, q.held).await?})))
+}
+
+/// The requests the caller reads (`GET /v1/approvals`, and Needs you's approvals), each with `mayDecide`: those
+/// waiting, or with `held` the approvals holding now.
+pub(crate) async fn approvals_shown(
+    app: &App,
+    headers: &HeaderMap,
+    held: bool,
+) -> Result<Vec<Value>, (StatusCode, String)> {
+    let view = approvals_view(app, headers, "*").await?;
+    let viewing = scope_of(app, headers).await == Some(Scope::View);
     // The approver key that signed this read, if one did (approvals_view checked its signature).
-    let reader = crate::approvers::presented(&headers)
+    let reader = crate::approvers::presented(headers)
         .then(|| headers.get(crate::approvers::KEY_HEADER).and_then(|v| v.to_str().ok()).map(str::to_string))
         .flatten();
     let mut shown = vec![];
-    let listed = if q.held {
+    let listed = if held {
         crate::approvals::held(&app.db, DEFAULT_TENANT).await
     } else {
         crate::approvals::list(&app.db, DEFAULT_TENANT, false).await
@@ -1389,10 +1399,10 @@ pub async fn get_approvals(
             owner: a["owner"].as_str().map(str::to_string),
             goes_to: a["goesTo"].as_str().map(str::to_string),
         };
-        let decides = decides_route(&app, &view, &route).await?;
+        let decides = decides_route(app, &view, &route).await?;
         if !decides
             && let Some(who) = view.person()
-            && !crate::approvals::theirs(&app, DEFAULT_TENANT, who, a["from"].as_str().unwrap_or_default()).await
+            && !crate::approvals::theirs(app, DEFAULT_TENANT, who, a["from"].as_str().unwrap_or_default()).await
         {
             continue;
         }
@@ -1400,7 +1410,28 @@ pub async fn get_approvals(
         a["mayDecide"] = json!(!viewing && view.may_decide() && decides);
         shown.push(a);
     }
-    Ok(Json(json!({"approvals": shown})))
+    Ok(shown)
+}
+
+/// The pending requests `person` may decide, read with no request (a push's badge count): as `GET /v1/approvals`
+/// shows their device, enrolments left out.
+pub(crate) async fn approvals_person_decides(app: &App, person: &str) -> Result<Vec<Value>, (StatusCode, String)> {
+    let view = person_view(app, person).await?;
+    let mut out = vec![];
+    for a in crate::approvals::list(&app.db, DEFAULT_TENANT, false).await.map_err(internal)? {
+        let (verb, to) = (a["verb"].as_str().unwrap_or_default(), a["to"].as_str().unwrap_or_default());
+        if crate::approvers::enrols(verb, to).is_some() {
+            continue;
+        }
+        let route = crate::stepup::Route {
+            owner: a["owner"].as_str().map(str::to_string),
+            goes_to: a["goesTo"].as_str().map(str::to_string),
+        };
+        if view.may_decide() && decides_route(app, &view, &route).await? {
+            out.push(a);
+        }
+    }
+    Ok(out)
 }
 
 #[derive(serde::Deserialize)]

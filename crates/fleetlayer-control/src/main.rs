@@ -97,6 +97,7 @@ mod summaries;
 mod support;
 mod tlog;
 mod tls;
+mod todo;
 mod unheard;
 mod usage;
 mod watches;
@@ -3068,6 +3069,10 @@ async fn serve(
         .route("/v1/usage/trend", get(api::get_usage_trend))
         .route("/v1/tools", get(api::get_tools))
         .route("/v1/approvals", get(api::get_approvals))
+        .route("/v1/todo", get(todo::get_todo))
+        .route("/v1/todo/{id}/snooze", axum::routing::post(todo::post_snooze).delete(todo::delete_snooze))
+        .route("/v1/todo/{id}/note", axum::routing::post(todo::post_note))
+        .route("/v1/todo/{id}/done", axum::routing::post(todo::post_done))
         .route("/v1/audit/verify", get(api::get_audit_verify))
         .route("/v1/messages", axum::routing::post(api::post_message))
         .route("/v1/approvals/{id}", get(api::get_approval).post(api::post_approval))
