@@ -135,7 +135,7 @@ admin (People, Teams, Rules, Access, Guests).
 - **Approvals**: requests waiting for a person's approval, with Approve and Deny ([Approvals](approvals.md)), and the
   devices that approve with Touch ID or Face ID, a new one removable while its first ten minutes run. Words an agent
   wrote into a request sit beside an orange bar. On a control plane whose approvals come only from people's devices
-  (`chain_approvals`, [Device chains](device-chains.md#planes-whose-approvals-come-only-from-chains)), the dashboard's
+  (`chain_approvals`, [Device chains](device-chains.md#control-planes-whose-approvals-come-only-from-chains)), the dashboard's
   Approve is refused.
 - **Access**: the signed-in person's [Notifications](#notifications) (Slack, email or both for shares and mentions),
   and the windowed roles (`docs/access-control.md`, "Windows"): which are open and until when, with Close now, and the
