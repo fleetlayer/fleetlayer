@@ -168,9 +168,17 @@ async function selectOpen(page, theme) {
 // A lone step's "Can't do it yet" opened, with a note typed (sc-10984): a state no page loads in, so it's clicked to.
 // Send note must be on once there are words; the step's card is shot on its own, at the phone's width.
 async function stepNote(page, theme, width) {
-  await page.goto(base + "/questions", { waitUntil: "networkidle" });
+  // To do opens one entry at a time: walk its rows to the first lone step.
+  await page.goto(base + "/todo", { waitUntil: "networkidle" });
+  const rows = await page.evaluate(() => [...document.querySelectorAll("a.todo-row")].map((a) => a.getAttribute("href")));
+  let found = false;
+  for (const href of rows) {
+    await page.goto(base + href, { waitUntil: "networkidle" });
+    if (await page.locator(".todo-pane form[data-one-click]").count()) { found = true; break; }
+  }
+  if (!found) throw new Error(`step note, ${theme} ${width}px: no lone step on /todo`);
   await page.evaluate(() => document.fonts.ready);
-  const card = page.locator("section.q-form", { has: page.locator("form[data-one-click]") }).first();
+  const card = page.locator(".todo-pane section.q-form", { has: page.locator("form[data-one-click]") }).first();
   await card.locator("[data-step-note]").click();
   await card.locator("textarea").fill("The hosting console is down for maintenance until noon.");
   if (!(await card.locator("[data-step-send]").isEnabled())) throw new Error(`step note, ${theme} ${width}px: Send note is off with words typed`);
