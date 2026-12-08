@@ -198,6 +198,26 @@ pub async fn file_strong(
     }
 }
 
+/// File a support window's request (`crate::support`): strong, with Fleetlayer's own detail built from what the plane
+/// checked, and the staff member's reason kept apart as their words.
+pub async fn file_support(
+    app: &App,
+    tenant: &str,
+    id: &str,
+    who: &str,
+    target: &str,
+    hold_ms: i64,
+    detail: &serde_json::Value,
+    reason: &str,
+) -> anyhow::Result<()> {
+    let filing =
+        Filing { strong: true, detail_by: Some("fleetlayer"), agent_detail: Some(reason), ..Default::default() };
+    match file_with_id(app, tenant, id, who, "open", target, hold_ms, Some(&detail.to_string()), filing).await? {
+        Status::Pending(_) => Ok(()),
+        _ => anyhow::bail!("a new request wasn't filed as pending"),
+    }
+}
+
 /// File a request with an ID chosen beforehand (an approver key's enrolment keeps it), and announce it. Always files:
 /// for requests that need the person whatever the policy says.
 pub async fn file_as(
@@ -515,16 +535,15 @@ pub async fn waiting(app: &App, tenant: &str, id: &str) -> String {
     let Ok(fleet) = app.authz.fleet(&app.db).await else { return head };
     let Some(t) = fleet.tenant(tenant) else { return head };
     let named = |o: &str| {
-        o.strip_prefix("person:")
-            .map(str::to_string)
-            .or_else(|| o.strip_prefix("team:").map(|tm| format!("team {tm}")))
+        o.strip_prefix("person:").map(str::to_string).or_else(|| o.strip_prefix("team:").map(|tm| format!("team {tm}")))
     };
     let mut who: Vec<String> = route.goes_to.iter().chain(route.owner.iter()).filter_map(|o| named(o)).collect();
     who.dedup();
     if route.goes_to.is_none() {
         who.push("the fleet's admins".into());
     }
-    let deciders = t.people.iter().filter(|(h, p)| route.decided_by(p.role == "admin", |o| crate::stepup::owns(t, h, o)));
+    let deciders =
+        t.people.iter().filter(|(h, p)| route.decided_by(p.role == "admin", |o| crate::stepup::owns(t, h, o)));
     let mut devices = 0i64;
     for (handle, _) in deciders {
         devices += sqlx::query_scalar::<_, i64>(
@@ -536,7 +555,11 @@ pub async fn waiting(app: &App, tenant: &str, id: &str) -> String {
         .await
         .unwrap_or(0);
     }
-    let decides = if who.is_empty() { "nobody here decides it".to_string() } else { format!("it's for {} to decide", who.join(" or ")) };
+    let decides = if who.is_empty() {
+        "nobody here decides it".to_string()
+    } else {
+        format!("it's for {} to decide", who.join(" or "))
+    };
     let passkey = crate::api::signin_issuer().map(|s| format!("{s}/stepup?tenant={tenant}&approval={id}"));
     format!("{head} ({decides}, {})", where_to(devices > 0, passkey.as_deref()))
 }
@@ -567,7 +590,10 @@ mod tests {
         assert_eq!(where_to(true, None), "in the Fleetlayer app's Approvals tab", "a hosted cell: the phone alone");
         assert!(where_to(true, Some(page)).ends_with(&format!("or with a passkey at {page}")));
         let none = where_to(false, None);
-        assert!(none.contains("has a device that can approve yet") && none.contains("Approve from this phone"), "{none}");
+        assert!(
+            none.contains("has a device that can approve yet") && none.contains("Approve from this phone"),
+            "{none}"
+        );
         assert!(where_to(false, Some(page)).ends_with(page), "a passkey needs no device");
     }
 

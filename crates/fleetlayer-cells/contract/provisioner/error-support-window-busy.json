@@ -1,0 +1,56 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/cells/acme/support-windows",
+    "body": {
+      "certificate": {
+        "payload": {
+          "staff": "6f1c2d3e-5a4b-4c3d-8e2f-1a2b3c4d5e6f",
+          "staff_name": "Sam Lee",
+          "agent": false,
+          "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+          "issued_at": 1796634000,
+          "not_after": 1799226000
+        },
+        "kid": "gr2q7gf5lh6pzfdn",
+        "sig": "ByQyly8z_7Z6S1UwP5wqhIwKbJ8blNoo6zbrJRbcllNRMrR8aG9RRbTF6awY3-xcpsl45k3rM2rnFUeya_p6Dw"
+      },
+      "ask": {
+        "payload": {
+          "plane_id": "fp_abcdefghijklmnopqrstuvwxyz",
+          "cell": "acme",
+          "nonce": "q2Fz7Rk1Yb0cXv9WmLp3sA",
+          "ticket": "sc-1234",
+          "reason": "The owner asked why their second node won't link.",
+          "minutes": 30,
+          "at": 1796720400
+        },
+        "kid": "ni4ahvpqlgicuhdn",
+        "sig": "hYL6H4cdWwzLDr289uJuAUaXoqPJsq0a1RtZvcYDCCos5xLjJ0aonmfcGbrxdxyam_FDvQCOqCet8S4_2NLLBA"
+      }
+    }
+  },
+  "status": 409,
+  "note": "One window at a time: the one there now. A retried ask finds its own window here.",
+  "body": {
+    "error": "a window is already open or waiting for this cell",
+    "window": {
+      "id": "sw_7h3k5m2p4qx5c6v7b2n4m6k3ja",
+      "state": "open",
+      "decides": null,
+      "staff": "6f1c2d3e-5a4b-4c3d-8e2f-1a2b3c4d5e6f",
+      "staff_name": "Sam Lee",
+      "agent": false,
+      "key_fingerprint": "SHA256:6a38 03d5 f059 902a 1c6d afbc 9ba4 7292 12f7 caac 0863 4cc3 ae76 b275 29f0 3827",
+      "ticket": "sc-1234",
+      "reason": "The owner asked why their second node won't link.",
+      "minutes": 30,
+      "asked_at": "2026-12-08T09:00:00Z",
+      "decided_at": "2026-12-08T09:02:00Z",
+      "opened_at": "2026-12-08T09:02:00Z",
+      "ends_at": "2026-12-08T09:32:00Z",
+      "closed_at": null,
+      "closed_by": null
+    }
+  }
+}

@@ -445,6 +445,70 @@ heartbeat:
 Nothing else holds a deleted cell's data, as long as the bucket keeps no versions and no lock (R2 has no versions).
 Outside the cluster, its backups stay sealed until their own retention passes, and its audit tiles until theirs.
 
+### Support access windows
+
+Off until it's turned on, and not to be turned on yet: whether support staff may read a customer's plane at all, and
+what they may read, is still being decided. A hosted plane's support staff read its metadata only in a window one of its
+owners approved on their phone. Every read goes into the plane's audit log, and staff can never change anything.
+
+- **Who may ask.** Each staff member has their own Ed25519 key, on their own machine, and a certificate for it from the
+  support CA, which lasts at most 30 days. An AI agent working for them has a certificate of its own, marked as one.
+  The plane believes a CA only once an owner's device approved it: `support.ca` in the plane's settings only proposes
+  one, and a different CA later needs a new approval. Revoked keys (`support.revoked`) stay revoked even if they're
+  taken off the list.
+- **Asking.** The staff member signs an ask with their key: this plane, a ticket, a reason, and up to 60 minutes. The
+  support service relays it through the provisioner. The plane checks the certificate and the ask, then files an
+  approval that only an owner's device can approve. Approving or refusing with a token never counts, the admin
+  token included. The prompt shows the staff member's name, their key's fingerprint, the minutes, the ticket and what a
+  window can read, and shows the reason as the staff member's own words. One window can be open or waiting per plane.
+- **The window** opens when an owner approves it and lasts the minutes asked, never past the certificate. An owner can
+  close it early, and so can the staff member (signed) or the support service (unsigned, recorded as such).
+- **Reading.** Each read is signed by the staff key for that window, that request and that moment, with a nonce that
+  works once, and is rate-limited. A window can read the plane's nodes, the sessions' states and times, the people and
+  their roles, approvals and health. It can never read messages, events, summaries, files, secrets, tokens or keys.
+  Only the `/v1/support/read/` routes take a staff signature, so no other route can be reached with one.
+- **What it doesn't limit.** A window limits support staff and the provider's own tools, which reach a plane only
+  through it. It doesn't protect a plane from the provider that runs the cluster, who can read a cell's volume
+  directly: against the provider, the audit log only shows what happened. Until approver keys on a hosted plane can
+  come only from its owners' own devices, the provider could also approve a window itself, so support windows stay
+  off on hosted planes until then.
+
+The plane's side:
+
+| Request | Who | Answer |
+|---|---|---|
+| `POST /v1/support/windows` `{certificate, ask}` | the provisioner (relay token) | 202 and the window, or 400, 403, 409 with the window already there, or 503 while the CA waits for an owner |
+| `GET /v1/support/windows/<id>` | the provisioner, or the staff member's signature | the window |
+| `POST /v1/support/windows/<id>/close` `{close}` or `{}` | the provisioner | the window, closed |
+| `GET /v1/support/windows` | an owner (admin, read or approve token, or an admin's device) | every window, newest first |
+| `DELETE /v1/support/windows/<id>` | an owner | the window, closed |
+| `GET /v1/support/read/<what>` | the staff member's signature, in an open window | `nodes`, `sessions`, `people`, `approvals` or `health` |
+
+A window's `decides` field is one of two fixed phrases ("an owner of the plane, in the Fleetlayer app on their phone",
+or "nobody who decides it has a device that can approve yet"). Staff see it, so it never names an owner. The provisioner's
+requests and answers are in `crates/fleetlayer-cells/contract/provisioner/` (`support-window-*`).
+
+The provisioner's side is the same requests under `/v1/cells/<name>/support-windows`, signed like every other request
+to it: an ask (`POST`), the list (`GET`, the windows asked through this provisioner, newest first, as the plane has each
+now), one window (`GET …/<id>`) and a close (`POST …/<id>/close`). It checks that an ask names this cell and its plane,
+then relays it with the cell's relay token. The settings, off by default:
+
+```yaml
+provisioner:
+  support:
+    windows: true
+    ca: <the support CA's public key, base64url>   # proposed to each plane: trusted once one of its owners approves it
+    revoked: ["SHA256:…"]                          # staff key fingerprints, refused by every plane from then on
+```
+
+Once support windows are on, the provisioner gives each cell two Secrets. `support-relay` holds the cell's relay token
+and no pod mounts it. `plane-settings` holds the plane's settings file, `support.json`: the three settings above and the relay
+token's hash. The provisioner writes the file again whenever it differs, at each renewal pass and before each request it
+relays. The plane reads it at each use (`support: { file: /secrets/plane/support.json }` in its settings), so a
+revoked key counts on every plane within one renewal interval, with no restart. A cell without the file has support
+windows off. A self-hosted plane can set the same fields itself, under `support:` in its settings, with no file and no
+relay.
+
 ## Testing it
 
 `scripts/cells-policy-test` checks the admission policies against a real API server (k3s in Docker): the rendered pod

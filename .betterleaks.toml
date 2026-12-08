@@ -12,6 +12,13 @@ description = "shared test vectors: public keys, signatures and hashes"
 targetRules = ["generic-api-key"]
 paths = ['''^crates/[^/]+/tests/fixtures/[^/]+-vectors\.json$''']
 
+# The cell provisioner's contract examples carry made-up keys and real signatures over them (fixed seeds in the cells
+# crate's tests), which generic-api-key reads as API keys. Only that rule is allowed there, as for the vectors.
+[[allowlists]]
+description = "provisioner contract examples: made-up public keys and signatures"
+targetRules = ["generic-api-key"]
+paths = ['''^crates/fleetlayer-cells/contract/provisioner/[^/]+\.json$''']
+
 # Fleetlayer's own tokens (node, join, invite, device, sign-in, dashboard: fln_, flj_, fli_, fld_, fls_, flt_ and any
 # fl?_ prefix to come). No default rule knows them, generic-api-key was the only one that would catch one, and the
 # allowlist above waives it in test vectors: this rule fails one everywhere. The same shape as the node's own redactor

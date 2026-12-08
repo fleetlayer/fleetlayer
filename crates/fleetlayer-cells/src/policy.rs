@@ -144,6 +144,8 @@ pub fn templates_policy() -> Value {
         || (v.name == 'cell-secrets' && has(v.secret) && v.secret.secretName == 'cell-secrets' \
             && !has(v.secret.items)) \
         || (v.name == 'setup' && has(v.secret) && v.secret.secretName == 'cell-setup' && !has(v.secret.items)) \
+        || (v.name == 'plane-settings' && has(v.secret) && v.secret.secretName == 'plane-settings' \
+            && !has(v.secret.items)) \
         || (v.name == 'tmp' && has(v.emptyDir))))";
     json!({
         "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy",
@@ -192,7 +194,7 @@ pub fn templates_policy() -> Value {
                       settings, runtime class, resource claims, pull secrets or node name of its own" },
                 { "expression": volumes,
                   "message": "a cell's pod mounts only its volume data-<n>, its cell-g<n> ConfigMap, cell-replica, \
-                      cell-secrets and an emptyDir, whole; a signer pod only signer-state, the Secret signer and an \
+                      cell-secrets, cell-setup, plane-settings and an emptyDir, whole; a signer pod only signer-state, the Secret signer and an \
                       emptyDir; a dashboard pod only the Secret dashboard" },
             ]
         }
@@ -363,7 +365,7 @@ pub fn provisioner_cluster_role() -> Value {
     })
 }
 
-/// Its rights inside one cell's namespace: that cell's five Secrets. Not listing, not deleting.
+/// Its rights inside one cell's namespace: that cell's seven Secrets. Not listing, not deleting.
 pub fn provisioner_cell_role() -> Value {
     json!({
         "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
@@ -371,19 +373,22 @@ pub fn provisioner_cell_role() -> Value {
         "rules": [
             { "apiGroups": [""], "resources": ["secrets"], "verbs": ["get"],
               "resourceNames": [crate::render::SECRETS, crate::render::REPLICA_SECRET, crate::render::SIGNER,
-                                crate::render::SETUP_SECRET, crate::render::DASHBOARD_SECRET] },
-            // Only the replica's credentials (renewed) and the setup code (a new one for the account service) change
-            // after a cell is made: the signer's join token and the control plane's Secret stay as they were written.
+                                crate::render::SETUP_SECRET, crate::render::DASHBOARD_SECRET,
+                                crate::render::PLANE_SETTINGS_SECRET, crate::render::SUPPORT_RELAY_SECRET] },
+            // Only the replica's credentials (renewed), the setup code (a new one for the account service) and the
+            // the plane's settings (kept in step with the provisioner's) change after a cell is made: the
+            // signer's join token, the control plane's Secret and the support relay token stay as they were written.
             { "apiGroups": [""], "resources": ["secrets"], "verbs": ["patch"],
-              "resourceNames": [crate::render::REPLICA_SECRET, crate::render::SETUP_SECRET] },
-            // RBAC can't limit a create by name: the provisioner's policy allows only those five.
+              "resourceNames": [crate::render::REPLICA_SECRET, crate::render::SETUP_SECRET,
+                                crate::render::PLANE_SETTINGS_SECRET] },
+            // RBAC can't limit a create by name: the provisioner's policy allows only those seven.
             { "apiGroups": [""], "resources": ["secrets"], "verbs": ["create"] },
         ]
     })
 }
 
 /// What the provisioner may write: cells' namespaces with their labels, the two bindings each holds (to exactly the
-/// manager and the provisioner), the cell's five Secrets, and new Cells.
+/// manager and the provisioner), the cell's seven Secrets, and new Cells.
 pub fn provisioner_policy(config: &Config) -> Value {
     let manager = format!(
         "object.roleRef.name == '{CELL_ROLE}' && object.subjects.size() == 1 \
@@ -412,7 +417,7 @@ pub fn provisioner_policy(config: &Config) -> Value {
               && (({manager}) || ({provisioner}))) \
          : request.resource.resource == 'secrets' \
            ? (request.namespace.startsWith('{NAMESPACE_PREFIX}') \
-              && object.metadata.name in ['{s1}', '{s2}', '{s3}', '{s4}', '{s5}'] \
+              && object.metadata.name in ['{s1}', '{s2}', '{s3}', '{s4}', '{s5}', '{s6}', '{s7}'] \
               && (!has(object.type) || object.type == 'Opaque') \
               && (!has(object.immutable) || !object.immutable)) \
          : request.resource.resource == 'cells' \
@@ -432,6 +437,8 @@ pub fn provisioner_policy(config: &Config) -> Value {
         s3 = crate::render::SIGNER,
         s4 = crate::render::SETUP_SECRET,
         s5 = crate::render::DASHBOARD_SECRET,
+        s6 = crate::render::PLANE_SETTINGS_SECRET,
+        s7 = crate::render::SUPPORT_RELAY_SECRET,
         same_but_suspended = same_but_suspended(),
     );
     json!({

@@ -81,6 +81,9 @@ pub struct Settings {
     /// is in the wrong hands or its clock went wrong, so past this it refuses them and its heartbeat fails.
     #[serde(default = "default_max_suspensions")]
     pub max_suspensions_per_hour: usize,
+    /// Support access windows (`crate::support`): off unless `support.windows` is on.
+    #[serde(default, skip_serializing_if = "crate::support::Settings::is_off_and_empty")]
+    pub support: crate::support::Settings,
 }
 
 fn default_max_suspensions() -> usize {
@@ -177,6 +180,7 @@ fn default_renew_interval() -> u64 {
 impl Settings {
     pub fn check(&self, config: &Config) -> anyhow::Result<()> {
         ensure!(!self.keys.is_empty(), "provisioner.keys is empty: no request could be accepted");
+        self.support.check()?;
         for k in &self.keys {
             public_key(&k.public_key).with_context(|| format!("provisioner.keys {}", k.id))?;
             ensure!(
@@ -394,7 +398,7 @@ fn exists(e: &kube::Error) -> bool {
     matches!(e, kube::Error::Api(a) if a.code == 409)
 }
 
-async fn create_or_keep<K>(api: &Api<K>, obj: &K) -> Result<(), kube::Error>
+pub(crate) async fn create_or_keep<K>(api: &Api<K>, obj: &K) -> Result<(), kube::Error>
 where
     K: kube::Resource + Clone + serde::de::DeserializeOwned + Serialize + std::fmt::Debug,
 {
@@ -1005,6 +1009,9 @@ pub async fn handle(server: Arc<Server>, method: Method, uri: Uri, headers: Head
         (Method::POST, ["v1", "cells", name, "resume"]) => suspend(&server, &keyid, name, false, &body).await,
         (Method::DELETE, ["v1", "cells", name]) => crate::deletion::delete(&server, &keyid, name, &body).await,
         (Method::POST, ["v1", "cells", name, "undelete"]) => crate::deletion::undelete(&server, &keyid, name).await,
+        (_, ["v1", "cells", name, "support-windows", rest @ ..]) => {
+            crate::support::relay(&server, &keyid, &method, name, rest, &body).await
+        }
         _ => answer(StatusCode::NOT_FOUND, json!({ "error": "no such endpoint" })),
     }
 }
@@ -1150,15 +1157,19 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
     let s = server.clone();
     tokio::spawn(async move {
         loop {
-            let renewal_error = match renew(&s.client, &s.config, &s.key, Some(&s.log)).await {
-                Ok(n) => {
+            let renewal = renew(&s.client, &s.config, &s.key, Some(&s.log)).await;
+            // Support windows' settings, kept in step at the same pace: a revoked key reaches every plane within a
+            // pass, and a failure fails the same heartbeat.
+            let support = crate::support::sync_all(&s.client, &s.settings.support).await;
+            let renewal_error = match (renewal, support) {
+                (Ok(n), Ok(_)) => {
                     if n > 0 {
                         tracing::info!("renewed {n} cells' credentials");
                     }
                     *s.renewed.lock().expect("renewed lock") = Some(std::time::Instant::now());
                     None
                 }
-                Err(e) => {
+                (Err(e), _) | (_, Err(e)) => {
                     tracing::error!("{e:#}");
                     Some(format!("{e:#}"))
                 }
@@ -1275,6 +1286,10 @@ mod tests {
                 continue;
             }
             let name = path.file_stem().unwrap().to_str().unwrap().to_string();
+            // Support windows' examples have their own test (support.rs): the plane makes those answers.
+            if name.contains("support-window") {
+                continue;
+            }
             let example: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             let body = &example["body"];
             let expected: Value = match name.as_str() {

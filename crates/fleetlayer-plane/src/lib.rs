@@ -25,6 +25,7 @@ pub mod link;
 pub mod policy;
 pub mod root;
 pub mod storage;
+pub mod support;
 pub mod view;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};

@@ -26,3 +26,11 @@ state is `purging` and undelete answers 409. Once the purge has finished, the ce
 resume refuse the reason `deleted`, which only delete and undelete set and lift. A 409 `error-changed` means the cell
 changed while the request was handled: nothing was done, so ask again. DELETE answers 409
 `error-delete-outside` for a cell the cluster's operator is deleting itself.
+
+**Support access windows** (`support-window-*`, `error-support-*`) are answered by the cell's plane: the provisioner
+relays them unchanged. The ask's body is `{"certificate", "ask"}` exactly as `fleetlayer support ask --print` prints it
+(the staff member's certificate from the support CA, and their ask signed by their own key); a close's body is
+`{"close"}` from `fleetlayer support close --print`, or `{}` for an unsigned close. Every answer is the same window
+object. `ends_at` is `opened_at` plus the minutes asked: the window's time starts when an owner approves it. The keys
+and signatures in these files are made up for the examples (fixed seeds in `src/support.rs`), but real: they check out.
+Answers 404 `support windows are off` while the setting is off.

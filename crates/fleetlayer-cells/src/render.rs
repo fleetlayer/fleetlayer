@@ -85,6 +85,15 @@ pub const DASHBOARD_URL_KEY: &str = "dashboard-url";
 pub const VIEW_TOKEN_HASH_KEY: &str = "view-token-hash";
 /// Where the dashboard's pod mounts its Secret.
 pub const DASHBOARD_SECRETS_DIR: &str = "/secrets/dashboard";
+/// Settings the provisioner writes for the plane and keeps in step with its own, in a Secret of their own mounted whole
+/// and optional: support access windows' (`support.json`, control's `support.file`; `crate::support`).
+pub const PLANE_SETTINGS_SECRET: &str = "plane-settings";
+pub const SUPPORT_SETTINGS_KEY: &str = "support.json";
+pub const PLANE_SETTINGS_DIR: &str = "/secrets/plane";
+/// The provisioner's relay token for the cell's support windows, in a Secret no pod mounts: the plane has only its
+/// hash, in the settings above.
+pub const SUPPORT_RELAY_SECRET: &str = "support-relay";
+pub const SUPPORT_RELAY_KEY: &str = "token";
 
 /// Everything the manager applies for a cell. Its namespace and secrets aren't here: `fleetlayer-cells create` makes
 /// those.
@@ -433,7 +442,8 @@ pub const KEY_LOG_KEY: &str = "key-log-key";
 
 /// The cell's control.yaml, built into the tools image so the release pins it: the plane signer, pinned from its
 /// first card, added at start with the join token whose hash is in `cell-secrets`; summaries and session names sealed;
-/// the key log keyed from `cell-secrets`, and the plane refusing to start without that key.
+/// the key log keyed from `cell-secrets`, and the plane refusing to start without that key; support windows from the
+/// file the provisioner writes (off while it isn't there).
 pub fn control_config() -> String {
     format!(
         "plane_signer: {{ node: {SIGNER}, plugin: plane-signer, id: first }}\n\
@@ -444,7 +454,8 @@ pub fn control_config() -> String {
          sealed_summaries: true\n\
          sealed_names: true\n\
          key_log_key_file: {CELL_SECRETS_DIR}/{KEY_LOG_KEY}\n\
-         key_log_required: true\n"
+         key_log_required: true\n\
+         support: {{ file: {PLANE_SETTINGS_DIR}/{SUPPORT_SETTINGS_KEY} }}\n"
     )
 }
 
@@ -555,6 +566,15 @@ fn pod_spec(release: &Release, generation: u64, volume: u64, node_selector: Valu
             .as_array_mut()
             .expect("volumes are a list")
             .push(json!({ "name": "setup", "secret": { "secretName": SETUP_SECRET, "optional": true } }));
+        // The settings the provisioner writes for the plane (support windows'), only once there are some: optional too.
+        spec["containers"][0]["volumeMounts"]
+            .as_array_mut()
+            .expect("mounts are a list")
+            .push(json!({ "name": PLANE_SETTINGS_SECRET, "mountPath": PLANE_SETTINGS_DIR, "readOnly": true }));
+        spec["volumes"]
+            .as_array_mut()
+            .expect("volumes are a list")
+            .push(json!({ "name": PLANE_SETTINGS_SECRET, "secret": { "secretName": PLANE_SETTINGS_SECRET, "optional": true } }));
     }
     if !node_selector.is_null() {
         spec["nodeSelector"] = node_selector;
@@ -900,6 +920,7 @@ mod tests {
         assert!(control_config().contains("sealed_summaries: true\nsealed_names: true"));
         assert!(control_config().contains("key_log_key_file: /secrets/cell/key-log-key\nkey_log_required: true"));
         assert!(control_config().contains("token_hash_file: /secrets/cell/view-token-hash"));
+        assert!(control_config().contains("support: { file: /secrets/plane/support.json }"));
     }
 
     #[test]

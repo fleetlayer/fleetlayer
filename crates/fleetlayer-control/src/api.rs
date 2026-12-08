@@ -1461,6 +1461,11 @@ pub async fn post_approval(
     // Enrolling an approver key is approved only by its own person's passkey on the sign-in page, after they confirm
     // the fingerprints match (`signin::post_enrol_confirm`): never by a token or a key, the admin token included.
     let enrols = crate::approvers::enrols(&verb, &to);
+    // Support access is approved only by an owner's signed device decision: never a token, the admin token included.
+    if let Some(why) = crate::support::approval_refusal(&verb, &to, body.approve, signed.is_some()) {
+        audit_refusal(&app, &by, &id, why.clone()).await;
+        return Err((StatusCode::FORBIDDEN, why));
+    }
     // An active key of the same person vouching for a new one, signed (Touch ID or Face ID on the device they already
     // have): one half of the enrolment. The other is their passkey and "These match" on the sign-in page.
     if body.approve
@@ -1894,6 +1899,26 @@ pub async fn get_windows(State(app): State<Arc<App>>, headers: HeaderMap) -> Api
         })
         .collect();
     Ok(Json(json!({"roles": roles, "windows": recent})))
+}
+
+/// Whether this request may see everything an owner sees (support windows' list): the admin, read or approve token, or
+/// an admin's device.
+pub(crate) async fn owner_reads(app: &App, headers: &HeaderMap) -> Result<(), (StatusCode, String)> {
+    match approvals_view(app, headers, "*").await? {
+        ApprovalsView::All { .. } => Ok(()),
+        ApprovalsView::Own { .. } => {
+            Err((StatusCode::FORBIDDEN, "only the plane's owners see its support windows".into()))
+        }
+    }
+}
+
+/// Who closes something an owner may close (a support window): the admin or approve token, or an admin's device.
+pub(crate) async fn owner_decides(
+    app: &App,
+    headers: &HeaderMap,
+    target: &str,
+) -> Result<String, (StatusCode, String)> {
+    Ok(approver(app, headers, "closing a support window", target, &Default::default()).await?.by)
 }
 
 /// `DELETE /v1/windows/<role>` (admin or approve token): close a role's window now. `{closed}`.

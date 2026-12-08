@@ -1615,7 +1615,8 @@ pub const MAX_NAME: usize = 128;
 /// Whether a name starts like a subject the access policy reads as something other than an agent: a person, a team,
 /// a role, a group, a service or an owner. `<name>@<node>` must never pass as one of those.
 pub fn reserved_name(name: &str) -> bool {
-    const RESERVED: [&str; 6] = ["person:", "team:", "role:", "group:", "service:", "owned-by:"];
+    // `support:` names a hosted plane's support staff in a window an owner approved (sc-10773).
+    const RESERVED: [&str; 7] = ["person:", "team:", "role:", "group:", "service:", "owned-by:", "support:"];
     let n = name.trim().to_ascii_lowercase();
     RESERVED.iter().any(|r| n.starts_with(r))
 }
