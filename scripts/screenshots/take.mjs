@@ -134,6 +134,36 @@ async function sessionWindow(page, theme, width, path = "/sessions/workers/d1f0"
   await page.screenshot({ path: `${out}/${name}-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
 }
 
+// Fleetlayer's select open (web/select.js, sc-11036): New session's Machine list, the chosen machine ticked and the
+// pointer on the next one, so the list, its tick and its hover row are in VisualCI too. Shot at 1440 around the field and
+// its list. Options are picked by role: Playwright's selectOption can't reach the drawn list.
+async function selectOpen(page, theme) {
+  await page.goto(base + "/sessions/new", { waitUntil: "networkidle" });
+  await page.evaluate(() => document.fonts.ready);
+  const field = page.getByRole("combobox", { name: "Machine" });
+  await field.click();
+  const list = page.getByRole("listbox", { name: "Machine" });
+  await list.waitFor();
+  const options = list.getByRole("option");
+  if ((await options.count()) < 2) throw new Error("New session's Machine list has fewer than two machines to show");
+  const chosen = await list.getByRole("option", { selected: true }).count();
+  if (chosen !== 1) throw new Error(`New session's Machine list ticks ${chosen} machines, not one`);
+  await options.nth(1).hover();
+  // Past the list's 140ms entrance, with animations off.
+  await page.waitForTimeout(200);
+  const a = await field.boundingBox();
+  const b = await list.boundingBox();
+  const x = Math.max(0, Math.min(a.x, b.x) - 24);
+  const y = Math.max(0, a.y - 24);
+  await page.screenshot({
+    path: `${out}/session-new-select-open-${theme}-1440.png`,
+    clip: { x, y, width: Math.max(a.x + a.width, b.x + b.width) + 24 - x, height: b.y + b.height + 24 - y },
+    animations: "disabled",
+    caret: "hide",
+  });
+  await page.keyboard.press("Escape");
+}
+
 // The tab's icon with what waits on the person (crates/fleetlayer-tab-badge): the demo's page must draw it, and
 // tab-badge.png shows the icon for a few counts, four times its size and at a tab's 16 pixels.
 async function tabBadges(browser) {
@@ -203,6 +233,7 @@ try {
       if (!browserKeys && !firstRun) {
         await sessionWindow(page, theme, width);
         await sessionWindow(page, theme, width, "/sessions/workers/44aa", "session-asked-end");
+        if (width === 1440) await selectOpen(page, theme);
       }
       await context.close();
     }
