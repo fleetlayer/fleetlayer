@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// Modified by Fleetlayer (2026): the button opens the chat panel; the panel's tab context.
+// Modified by Fleetlayer (2026): the button opens the chat panel; the panel's tab context and invitations.
 
 
 import { ChromeListeners } from './chromeListeners';
@@ -68,6 +68,10 @@ class Extension {
         return this._broker.disconnect(message.sessionId);
       case 'tabContext':
         return await this._sessions.context(message.tabId);
+      case 'inviteTab':
+        return await this._sessions.invite(message.tabId, message.url, message.session, this._broker.liveSession(message.session));
+      case 'invitedGroups':
+        return { groupIds: await this._sessions.invitedGroups(message.session) };
       case 'keepalive':
         // The message itself resets the idle timer of the service worker.
         return;

@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// Modified by Fleetlayer (2026): a session's name in its status, the session a connection is for, the panel's message.
+// Modified by Fleetlayer (2026): a session's name in its status, the session a connection is for, the panel's messages.
 
 
 export type GroupColor = `${chrome.tabGroups.Color}`;
@@ -61,4 +61,7 @@ export type PageMessage =
   | { type: 'getStatus' }
   | { type: 'disconnect', sessionId: number }
   // Fleetlayer: what the chat panel shows for a tab.
-  | { type: 'tabContext', tabId: number };
+  | { type: 'tabContext', tabId: number }
+  // Fleetlayer: the person invited a session to a tab from the panel; the connect page looks for its invited group.
+  | { type: 'inviteTab', tabId: number, session: string, url: string }
+  | { type: 'invitedGroups', session: string };

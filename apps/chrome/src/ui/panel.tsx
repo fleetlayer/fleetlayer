@@ -16,9 +16,10 @@
 
 // Fleetlayer's side panel (docs/chrome.md): beside an agent's tab, the agent's chat, which is the person's own
 // dashboard's page for that session, framed. The dashboard signs the person in and checks every message, as on its
-// own pages; the panel keeps only the dashboard's address.
+// own pages; the panel keeps only the dashboard's address. On a tab no agent has, the dashboard's invitation: pick an
+// agent, the dashboard tells it (as the person) that it has the tab, and the panel puts the tab in its group.
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import type { TabContext } from '../sessions';
@@ -48,12 +49,50 @@ export function dashboardOrigin(typed: string): string | undefined {
 // `panel.html?tab=<id>` is the panel for that one tab, opened as a page of its own (the end-to-end test does).
 const pinnedTab = Number(new URLSearchParams(location.search).get('tab')) || undefined;
 
-async function activeTabContext(): Promise<TabContext> {
+type ActiveTab = TabContext & { tabId?: number };
+
+async function activeTabContext(): Promise<ActiveTab> {
   const [tab] = pinnedTab ? [{ id: pinnedTab }] : await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   if (!tab?.id)
     return { connected: false };
-  return await chrome.runtime.sendMessage<PageMessage>({ type: 'tabContext', tabId: tab.id });
+  const context: TabContext = await chrome.runtime.sendMessage<PageMessage>({ type: 'tabContext', tabId: tab.id });
+  return { ...context, tabId: tab.id };
 }
+
+// A page an agent can use: Chrome's own pages and other extensions' can't be given to one.
+const isWebPage = (url?: string) => !!url && /^https?:\/\//.test(url);
+
+// The dashboard's invitation for this tab. Its page says which agent it invited, by a message only the dashboard's
+// own page in this frame can send.
+const Invite: React.FC<{ dashboard: string, tab: ActiveTab, onInvited: () => void }> = ({ dashboard, tab, onInvited }) => {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin !== dashboard || e.source !== frame.current?.contentWindow)
+        return;
+      const data = e.data as { type?: unknown, session?: unknown, tabId?: unknown, url?: unknown };
+      if (data?.type !== 'fleetlayer.invited' || typeof data.session !== 'string' || typeof data.url !== 'string')
+        return;
+      // Only the tab this invitation was for, still on the page the agent was told about.
+      if (tab.tabId === undefined || data.tabId !== tab.tabId) {
+        setError('The tab changed: invite it again.');
+        return;
+      }
+      void chrome.runtime.sendMessage<PageMessage>({ type: 'inviteTab', tabId: tab.tabId, session: data.session, url: data.url })
+          .then((r: { success: boolean, error?: string }) => r.success ? onInvited() : setError(r.error));
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [dashboard, tab.tabId, onInvited]);
+  const src = `${dashboard}/_/panel/invite?url=${encodeURIComponent(tab.url ?? '')}&title=${encodeURIComponent(tab.title ?? '')}&tab=${tab.tabId}`;
+  return (
+    <>
+      {error && <p className='notice is-bad' role='alert'>{error}</p>}
+      <iframe ref={frame} className='invite-frame' key={src} src={src} title='Invite an agent to this tab' />
+    </>
+  );
+};
 
 const Links: React.FC<{ onChangeDashboard?: () => void }> = ({ onChangeDashboard }) => (
   <div className='panel-links'>
@@ -83,7 +122,9 @@ const SetDashboard: React.FC<{ current?: string, onSet: (origin: string) => void
           placeholder='https://dashboard.example.com' value={typed} autoFocus
           aria-invalid={error ? 'true' : undefined} aria-describedby={error ? 'dashboard-error' : undefined}
           onChange={e => { setTyped(e.target.value); setError(undefined); }} />
-        {error && <p className='field-error' id='dashboard-error' role='alert'>{error}</p>}
+        {error
+          ? <p className='field-error' id='dashboard-error' role='alert'>{error}</p>
+          : <p className='field-hint'>The address you open your dashboard at.</p>}
         <button className='btn btn-primary btn-block' type='submit'>Connect</button>
       </form>
     </main>
@@ -93,7 +134,7 @@ const SetDashboard: React.FC<{ current?: string, onSet: (origin: string) => void
 const PanelApp: React.FC = () => {
   const [dashboard, setDashboard] = useState<string | null>();
   const [changing, setChanging] = useState(false);
-  const [context, setContext] = useState<TabContext>();
+  const [context, setContext] = useState<ActiveTab>();
 
   const refresh = useCallback(() => void activeTabContext().then(setContext, () => setContext({ connected: false })), []);
 
@@ -131,10 +172,18 @@ const PanelApp: React.FC = () => {
     return <iframe className='chat-frame' key={src} src={src} title='Chat with the agent'
       allow='clipboard-write' />;
   }
+  if (isWebPage(context.url)) {
+    return (
+      <main className='panel-invite'>
+        <Invite dashboard={dashboard} tab={context} onInvited={refresh} />
+        <Links onChangeDashboard={() => setChanging(true)} />
+      </main>
+    );
+  }
   return (
     <main className='panel-state'>
-      <h1>This tab isn't an agent's</h1>
-      <p>When one of your agents opens a tab, its chat shows here.</p>
+      <h1>Agents can't use this page</h1>
+      <p>Open a web page to invite an agent to it.</p>
       <Links onChangeDashboard={() => setChanging(true)} />
     </main>
   );

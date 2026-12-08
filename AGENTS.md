@@ -93,7 +93,8 @@ No default HTML select controls (Nathan, 8 Dec 2026): every `<select>` has `clas
 styles and `web/select.js` turns into Fleetlayer's listbox (the native select stays hidden in the form). A page with one
 loads `fleetlayer_web::SELECT_SCRIPT` (`style_errors` serves it at `/_/select.js`; the policy needs `script-src
 'self'`), and its stylesheet includes `web/select.css` (`fleetlayer_web::SELECT_CSS`). `scripts/lint selects` and
-`check_page` fail a select that doesn't. Tests pick an option by role (`getByRole('option', {name})`), since
+`check_page` fail a select that doesn't. A long list (sessions, people) adds `data-search="<placeholder>"`: its
+list gets a search field that keeps the options holding every word typed. Tests pick an option by role (`getByRole('option', {name})`), since
 Playwright's `selectOption` can't reach the drawn list.
 
 Every message a page shows (a banner, a note after a form, the line a script fills in after a request) names its kind:

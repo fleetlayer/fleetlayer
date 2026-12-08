@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// Modified by Fleetlayer (2026): Fleetlayer's wording, the agent named by its session.
+// Modified by Fleetlayer (2026): Fleetlayer's wording, the agent named by its session, the tabs it was invited to.
 
 
 import React, { useCallback, useEffect, useState } from 'react';
@@ -124,7 +124,13 @@ const ConnectApp: React.FC = () => {
       }
       let selection: Selection = {};
       const title = options.tabGroup?.title;
-      if (params.get('resumeSession') === 'true' && title) {
+      // Fleetlayer: tabs the person invited this session to while it wasn't connected wait in a grey group of its own.
+      const invited: { groupIds?: number[] } = options.fleetlayerSession
+        ? await chrome.runtime.sendMessage<PageMessage>({ type: 'invitedGroups', session: options.fleetlayerSession })
+        : {};
+      if (invited.groupIds?.length) {
+        selection = { groupId: invited.groupIds[0] };
+      } else if (params.get('resumeSession') === 'true' && title) {
         const { groups }: Candidates = await chrome.runtime.sendMessage<PageMessage>({ type: 'getCandidates' });
         const matches = groups.filter(group => group.color === 'grey' && group.title === title);
         if (matches.length === 1)

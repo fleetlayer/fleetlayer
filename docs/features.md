@@ -106,7 +106,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [An overflow account with extra usage, used only once every other account is spent](usage.md#an-overflow-account)
 - [An agent handed to Codex (or back) in its own tab when one plan runs low](usage.md#switching-a-session-to-another-agent)
 - [Your signed-in browser, for agents on any machine](guides/browser.md)
-- [Fleetlayer for Chrome: each agent's tabs in a group named after its session, and its chat in the side panel beside them](chrome.md)
+- [Fleetlayer for Chrome: each agent's tabs in a group named after its session, its chat in the side panel beside them, and your own tabs given to an agent](chrome.md)
 - [Your Mac's screenshots and downloads, for agents anywhere](guides/shared-folders.md)
 - [Approved commands that run on another machine](guides/shared-commands.md)
 - [Executor's MCP tools, with each call checked by your policy](guides/executor.md)
