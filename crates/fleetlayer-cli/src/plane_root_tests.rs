@@ -138,6 +138,11 @@ struct Fake {
     account: (u16, Value),
     /// The setup code hashes the account service was asked about.
     account_asked: Vec<String>,
+    /// The default tenant's signed policy versions, oldest first.
+    policies: Vec<fleetlayer_plane::policy::SignedPolicy>,
+    /// The admin proof the request being answered carried, and how many reads of the versions it took.
+    read_proof: Option<String>,
+    versions_read: usize,
 }
 
 async fn serve(fake: std::sync::Arc<std::sync::Mutex<Fake>>) -> String {
@@ -178,8 +183,13 @@ async fn serve(fake: std::sync::Arc<std::sync::Mutex<Fake>>) -> String {
                     let (name, value) = l.split_once(':')?;
                     name.eq_ignore_ascii_case(fleetlayer_plane::kit::HTTP_HEADER).then(|| value.trim().to_string())
                 });
+                let read_proof = head.lines().find_map(|l| {
+                    let (name, value) = l.split_once(':')?;
+                    name.eq_ignore_ascii_case(fleetlayer_plane::policy_read::HTTP_HEADER).then(|| value.trim().to_string())
+                });
                 let (status, answer) = {
                     let mut f = fake.lock().unwrap();
+                    f.read_proof = read_proof;
                     if first.starts_with("POST /v1/plane/root ") && f.versions.is_empty() {
                         f.proof = proof;
                     }
@@ -280,6 +290,7 @@ fn handle(f: &mut Fake, first: &str, bearer: Option<&str>, body: &[u8]) -> (u16,
             (200, "{}".into())
         }
         [method, path] if path.starts_with("/v1/chains") => chain_route(f, method, path, bearer, body, at),
+        [method, path] if path.starts_with("/v1/policy") => policy_route(f, method, path, body, at),
         _ => (404, "\"no\"".into()),
     }
 }
@@ -348,6 +359,48 @@ fn chain_route(f: &mut Fake, method: &str, path: &str, bearer: Option<&str>, bod
     }
 }
 
+/// The signed policy routes, as `fleetlayer-control`'s `signed_policy.rs` answers them, for the default tenant, one
+/// version to a page so that paging is used.
+fn policy_route(f: &mut Fake, method: &str, path: &str, body: &[u8], at: i64) -> (u16, String) {
+    let s = root::replay(&f.versions, None, at).unwrap();
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let arg = |name: &str| {
+        query.split('&').find_map(|kv| kv.strip_prefix(&format!("{name}=")).map(str::to_string)).unwrap_or_default()
+    };
+    match (method, path) {
+        ("GET", "/v1/policy/head") => match f.policies.last() {
+            None => (200, json!({"tenant": "default", "version": 0}).to_string()),
+            Some(p) => (200, json!({"tenant": "default", "version": p.version, "hash": p.hash(), "at": p.at}).to_string()),
+        },
+        ("GET", "/v1/policy/versions") => {
+            let proof = f.read_proof.as_deref().map(fleetlayer_plane::policy_read::ReadProof::from_header);
+            match proof {
+                Some(Ok(p)) if p.check(&arg("tenant"), &s, at).is_ok() => {}
+                _ => return (403, "\"an admin's proof\"".into()),
+            }
+            f.versions_read += 1;
+            let after: u64 = arg("after").parse().unwrap();
+            let left: Vec<_> = f.policies.iter().filter(|p| p.version > after).cloned().collect();
+            let more = left.len() > 1;
+            (200, json!({"tenant": "default", "versions": &left[..left.len().min(1)], "more": more}).to_string())
+        }
+        ("POST", "/v1/policy") => {
+            let p: fleetlayer_plane::policy::SignedPolicy = serde_json::from_slice(body).unwrap();
+            let head = f.policies.last();
+            let follows = p.version == head.map_or(1, |h| h.version + 1) && p.prev == head.map(|h| h.hash());
+            match p.check("default", &s, at) {
+                Ok(()) if follows => {
+                    f.policies.push(p);
+                    (200, "{}".into())
+                }
+                Ok(()) => (409, "\"not on top of the newest version\"".into()),
+                Err(e) => (403, json!(e).to_string()),
+            }
+        }
+        _ => (404, "\"no\"".into()),
+    }
+}
+
 fn fake_plane() -> (String, std::sync::Arc<std::sync::Mutex<Fake>>) {
     let (id, card) = fake_card(1, 2);
     let fake = Fake {
@@ -365,6 +418,9 @@ fn fake_plane() -> (String, std::sync::Arc<std::sync::Mutex<Fake>>) {
         cards: Default::default(),
         account: (404, json!({})),
         account_asked: vec![],
+        policies: vec![],
+        read_proof: None,
+        versions_read: 0,
     };
     (id, std::sync::Arc::new(std::sync::Mutex::new(fake)))
 }
@@ -1165,4 +1221,115 @@ async fn joining_a_plane_with_no_root_or_no_answer_pins_nothing() {
     assert_eq!(plane_base("ws://127.0.0.1:7600/v1/link").unwrap(), "http://127.0.0.1:7600");
     assert!(plane_base("ws://plane.example/v1/link").is_err(), "plain ws only on this machine");
     assert!(plane_base("ftp://plane.example").is_err());
+}
+
+/// sc-10978: sign-policy end to end. On top of its own version it signs at once, reading nothing; on top of another
+/// admin's it fetches and replays every version since the one it checked before it asks for `--on`; a signer removed
+/// from the root since needs the person's yes (or `--accept-removed-signers`); the pin moves on with the root, so a
+/// plane can't then show an older root; and a version that doesn't check out stops it.
+#[tokio::test]
+async fn sign_policy_replays_what_this_device_didnt_sign() {
+    let (id, fake) = fake_plane();
+    let url = serve(fake.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, kit, file) = (dir.path().join("cfg"), dir.path().join("kit.txt"), dir.path().join("policy.yaml"));
+    let inputs = || Inputs {
+        passphrase: Some(PASS.into()),
+        setup_code: Some("frs_good".into()),
+        repin: None,
+        account_wait: None,
+    };
+    let init = RootCommand::Init {
+        url: url.clone(),
+        plane: Some(id.clone()),
+        kit_out: kit,
+        repin: false,
+        account_url: NO_ACCOUNT.into(),
+        self_hosted: false,
+    };
+    run_in(&cfg, init, false, inputs()).await.unwrap();
+    std::fs::write(&file, "{}\n").unwrap();
+    let sign = |on: Option<String>, accept: bool| RootCommand::SignPolicy {
+        url: url.clone(),
+        policy: file.clone(),
+        tenant: "default".into(),
+        on,
+        out: None,
+        accept_removed_signers: accept,
+    };
+    let count = || {
+        let f = fake.lock().unwrap();
+        (f.policies.len(), f.versions_read)
+    };
+
+    // Versions 1 and 2, each on top of this device's own: nothing to replay.
+    run_in(&cfg, sign(None, false), false, inputs()).await.unwrap();
+    run_in(&cfg, sign(None, false), false, inputs()).await.unwrap();
+    assert_eq!(count(), (2, 0));
+
+    // Another admin, B, joins the root and signs version 3.
+    let sealed = std::fs::read(device_path(&cfg, &id)).unwrap();
+    let (keys, _) = open_device_key(&sealed, PASS).unwrap();
+    let a = Admin::new(Alg::EdDSA, &keys.sign.public()).unwrap();
+    let b_key = Key::from_seed(&[7; 32]);
+    let b = Admin::new(Alg::EdDSA, &b_key.public()).unwrap();
+    let now = jiff::Timestamp::now().as_second();
+    let add_root = |admins: Vec<Admin>| {
+        let mut f = fake.lock().unwrap();
+        let s = root::replay(&f.versions, None, now).unwrap();
+        let v = root::next_by_admin(&s, &a.kid, admins, now).sign(&keys.sign);
+        f.versions.push(v);
+    };
+    let next = |policy: &str, signer: &Borrowed| {
+        let f = fake.lock().unwrap();
+        let s = root::replay(&f.versions, None, now).unwrap();
+        let head = f.policies.last().unwrap();
+        let prev = head.hash();
+        let draft = fleetlayer_plane::policy::Draft {
+            root: &s.root,
+            tenant: "default",
+            version: head.version + 1,
+            prev: Some(&prev),
+            at: now,
+            root_version: s.version,
+            policy,
+        };
+        fleetlayer_plane::policy::SignedPolicy::make(&draft, signer).unwrap()
+    };
+    add_root(vec![a.clone(), b.clone()]);
+    let b3 = next("rules: [b]\n", &Borrowed { key: &b_key, admin: b.clone() });
+    fake.lock().unwrap().policies.push(b3.clone());
+
+    // Without --on it's refused, but only after the history was fetched (a page each for 2 and 3) and replayed.
+    let err = run_in(&cfg, sign(None, false), false, inputs()).await.unwrap_err().to_string();
+    assert!(err.contains("--on"), "{err}");
+    assert_eq!(count(), (3, 2));
+    // The pin moved on to the root's version 2.
+    assert_eq!(read_pins(&cfg).unwrap()[&id].version, 2);
+
+    // B is removed from the root: signing on top of B's version now needs a yes, which a script gives with the flag.
+    add_root(vec![a.clone()]);
+    if std::fs::File::open("/dev/tty").is_err() {
+        let err = run_in(&cfg, sign(Some(b3.hash()), false), false, inputs()).await.unwrap_err().to_string();
+        assert!(err.contains("terminal"), "{err}");
+        assert_eq!(count().0, 3);
+    }
+    run_in(&cfg, sign(Some(b3.hash()), true), false, inputs()).await.unwrap();
+    assert_eq!(count().0, 4);
+    assert_eq!(read_pins(&cfg).unwrap()[&id].version, 3);
+
+    // A plane that then serves the older root, in which B was still an admin, is caught by the pin.
+    let dropped = fake.lock().unwrap().versions.pop().unwrap();
+    let err = run_in(&cfg, sign(None, true), false, inputs()).await.unwrap_err().to_string();
+    assert!(err.contains("rolled-back"), "{err}");
+    fake.lock().unwrap().versions.push(dropped);
+
+    // A version this device didn't sign whose text was changed after signing stops it, whatever the flags.
+    let mut forged = next("rules: []\n", &Borrowed { key: &keys.sign, admin: a.clone() });
+    forged.policy = "rules: [everyone]\n".into();
+    let hash = forged.hash();
+    fake.lock().unwrap().policies.push(forged);
+    let err = run_in(&cfg, sign(Some(hash), true), false, inputs()).await.unwrap_err().to_string();
+    assert!(err.contains("doesn't check out"), "{err}");
+    assert_eq!(count().0, 5);
 }

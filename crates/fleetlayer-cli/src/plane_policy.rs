@@ -6,6 +6,10 @@
 //! `policy-heads.json` beside the root pins, or one the person confirms by hash (`--on`) after checking it with the
 //! admin who signed it. It never builds on whatever head a plane serves: a plane that showed it an invented version
 //! would get the device's signature on history the plane wrote.
+//!
+//! Before it signs on a head it didn't sign, it replays every version since the one it kept ([`fetch`], [`review`]),
+//! shows who signed each, and asks before building on one whose signer isn't an admin now (sc-10978): a removed
+//! admin's key can still sign a version dated back, and the next signer is who catches it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -127,6 +131,193 @@ pub fn base(tenant: &str, kept: Option<&Kept>, plane: &PlaneHead, on: Option<&st
     }
 }
 
+/// One version replayed before signing on top of it, as the person is shown it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub version: u64,
+    pub signer: String,
+    pub root_version: u64,
+    /// Lines added and removed since the version before (all lines added for version 1, or when the one before
+    /// wasn't fetched).
+    pub added: usize,
+    pub removed: usize,
+    /// When its signer isn't an admin of the root now: the root version that removed them, and when it was signed.
+    pub signer_removed: Option<(u64, i64)>,
+}
+
+/// Replay `versions` (fetched from the plane, oldest first) from the head this device kept, `kept`, against the
+/// root's history `roots` (oldest first, the last the root now), and describe each version after it. They must end at
+/// the head the plane named, `plane`. `kept`, when given, is the first of `versions`: the version this device checked,
+/// sent again so the next one's changes can be shown.
+pub fn review(
+    tenant: &str,
+    kept: Option<&Kept>,
+    plane: &PlaneHead,
+    versions: &[fleetlayer_plane::policy::SignedPolicy],
+    roots: &[fleetlayer_plane::root::State],
+    now: i64,
+) -> anyhow::Result<Vec<Row>> {
+    let (before, after) = match kept.filter(|k| k.version > 0) {
+        Some(k) => match versions.first() {
+            Some(f) if f.version == k.version && f.hash() == k.hash => (Some(f), &versions[1..]),
+            Some(f) => bail!(
+                "the plane's version {} of tenant {tenant}'s policy ({}) isn't the one this device checked ({}): its \
+                 history has been rewritten. Don't sign on top of it; tell the other admins",
+                f.version,
+                f.hash(),
+                k.hash
+            ),
+            None => bail!("the plane served none of tenant {tenant}'s policy versions"),
+        },
+        None => (None, versions),
+    };
+    let last = after.last().map(|v| (v.version, v.hash()));
+    if last.as_ref().map(|(v, h)| (*v, Some(h.as_str()))) != Some((plane.version, plane.hash.as_deref())) {
+        bail!(
+            "the plane named version {} as tenant {tenant}'s newest, but its history ends at {}: try again, and if it \
+             keeps happening tell the other admins",
+            plane.version,
+            last.map_or_else(|| "nothing".to_string(), |(v, h)| format!("version {v} ({h})"))
+        );
+    }
+    let head = before.map(fleetlayer_plane::policy::SignedPolicy::head);
+    // Not `replay`: its newest version may be signed by an admin removed since, which is shown and asked about below
+    // rather than refused. Signing on top is how such a version is put right.
+    fleetlayer_plane::policy::history(tenant, head.as_ref(), after, roots)
+        .map_err(|e| anyhow::anyhow!("tenant {tenant}'s policy history doesn't check out: {e}"))?;
+    if let Some(last) = after.last()
+        && last.at > now + fleetlayer_plane::policy::SKEW_S
+    {
+        bail!("tenant {tenant}'s newest policy version is dated in the future ({}): not signing on top of it", last.at);
+    }
+    let now_admins = roots.last().map(|s| s.admins.as_slice()).unwrap_or_default();
+    let mut prev_text = before.map(|b| b.policy.as_str());
+    let mut rows = Vec::with_capacity(after.len());
+    for v in after {
+        let (added, removed) = changed_lines(prev_text.unwrap_or(""), &v.policy);
+        let signer_removed = if now_admins.contains(&v.signer) {
+            None
+        } else {
+            // The first root version after the one it names without the signer.
+            let from = usize::try_from(v.root_version).unwrap_or(usize::MAX);
+            roots.iter().skip(from).find(|s| !s.admins.contains(&v.signer)).map(|s| (s.version, s.at))
+        };
+        rows.push(Row {
+            version: v.version,
+            signer: v.signer.kid.clone(),
+            root_version: v.root_version,
+            added,
+            removed,
+            signer_removed,
+        });
+        prev_text = Some(&v.policy);
+    }
+    Ok(rows)
+}
+
+/// The most versions fetched for one replay.
+const MAX_REPLAY: usize = 10_000;
+/// The largest page of versions read: 32 policies of 256 KiB, as JSON, with room to spare.
+const MAX_PAGE: usize = 16 << 20;
+
+/// Text a plane sent, as it's shown in a message: control characters escaped, at most 300 characters.
+pub fn shown(text: &str) -> String {
+    text.trim().chars().take(300).flat_map(char::escape_debug).collect()
+}
+
+/// `tenant`'s signed versions after `after` from the plane at `base`, oldest first, every page, reading as an admin
+/// device with `proof` (`GET /v1/policy/versions`).
+pub async fn fetch(
+    client: &reqwest::Client,
+    base: &str,
+    tenant: &str,
+    mut after: u64,
+    proof: impl Fn() -> anyhow::Result<fleetlayer_plane::policy_read::ReadProof>,
+) -> anyhow::Result<Vec<fleetlayer_plane::policy::SignedPolicy>> {
+    let mut out = vec![];
+    loop {
+        let mut url = reqwest::Url::parse(&format!("{base}/v1/policy/versions"))?;
+        url.query_pairs_mut().append_pair("tenant", tenant).append_pair("after", &after.to_string());
+        // A proof of its own for each page, so a slow history doesn't outlast one.
+        let mut r = client
+            .get(url.clone())
+            .header(fleetlayer_plane::policy_read::HTTP_HEADER, proof()?.to_header())
+            .send()
+            .await
+            .with_context(|| url.to_string())?;
+        let status = r.status();
+        let mut body = vec![];
+        while let Some(chunk) = r.chunk().await.with_context(|| url.to_string())? {
+            body.extend_from_slice(&chunk);
+            if body.len() > MAX_PAGE {
+                bail!("{url}: a page larger than {MAX_PAGE} bytes");
+            }
+        }
+        let text = String::from_utf8_lossy(&body);
+        if !status.is_success() {
+            bail!("{url}: {} {}", status.as_u16(), shown(&text));
+        }
+        #[derive(Deserialize)]
+        struct Page {
+            versions: Vec<fleetlayer_plane::policy::SignedPolicy>,
+            #[serde(default)]
+            more: bool,
+        }
+        let page: Page = serde_json::from_str(&text).with_context(|| format!("{url}: not a page of versions"))?;
+        let Some(last) = page.versions.last().map(|v| v.version) else { break };
+        if last <= after {
+            bail!("{url}: the plane went backwards");
+        }
+        after = last;
+        out.extend(page.versions);
+        if out.len() > MAX_REPLAY {
+            bail!("tenant {tenant}'s policy has more than {MAX_REPLAY} versions to replay");
+        }
+        if !page.more {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Lines added and removed from `old` to `new`.
+fn changed_lines(old: &str, new: &str) -> (usize, usize) {
+    let diff = similar::TextDiff::from_lines(old, new);
+    let mut out = (0, 0);
+    for c in diff.iter_all_changes() {
+        match c.tag() {
+            similar::ChangeTag::Insert => out.0 += 1,
+            similar::ChangeTag::Delete => out.1 += 1,
+            similar::ChangeTag::Equal => {}
+        }
+    }
+    out
+}
+
+/// The rows as the person reads them, `me` marking this device's own versions; and whether any signer isn't an admin
+/// now.
+pub fn describe(tenant: &str, rows: &[Row], me: &str) -> (String, bool) {
+    let mut out = format!("Tenant {tenant}'s policy versions since the one this device checked:\n");
+    let mut removed_any = false;
+    for r in rows {
+        let who = if r.signer == me { format!("{} (this device)", r.signer) } else { r.signer.clone() };
+        out.push_str(&format!(
+            "  version {}: signed by {who} in root version {}, +{} -{} lines\n",
+            r.version, r.root_version, r.added, r.removed
+        ));
+        if let Some((rv, at)) = r.signer_removed {
+            removed_any = true;
+            let when = jiff::Timestamp::from_second(at).map_or_else(|_| at.to_string(), |t| t.to_string());
+            out.push_str(&format!(
+                "    WARNING: {} stopped being an admin in root version {rv} ({when}). A removed admin's key can still \
+                 sign a version dated back: check this one with the other admins before signing on top of it.\n",
+                r.signer
+            ));
+        }
+    }
+    (out, removed_any)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,5 +391,96 @@ mod tests {
         let b2 = Kept { version: 4, hash: h('c'), ..b };
         keep(dir.path(), b2.clone()).unwrap();
         assert_eq!(kept(dir.path(), "fr_y", "t").unwrap(), Some(b2));
+    }
+
+    mod replay {
+        use fleetlayer_plane::envelope::{EdSigner, Signer};
+        use fleetlayer_plane::policy::{Draft, SignedPolicy};
+        use fleetlayer_plane::root::{Admin, State};
+
+        use super::super::*;
+
+        fn signer(n: u8) -> EdSigner {
+            EdSigner::new(fleetlayer_plane::Key::from_seed(&[n; 32]))
+        }
+
+        fn root(version: u64, at: i64, admins: Vec<Admin>) -> State {
+            State {
+                root: "fr_x".into(),
+                plane: "fp_x".into(),
+                version,
+                hash: format!("{version}"),
+                at,
+                recovery: "r".into(),
+                admins,
+                recovered: false,
+            }
+        }
+
+        fn chain(signers: &[(&EdSigner, u64)]) -> Vec<SignedPolicy> {
+            let mut out: Vec<SignedPolicy> = vec![];
+            for (i, (s, rv)) in signers.iter().enumerate() {
+                let version = i as u64 + 1;
+                let text = format!("version: 2\ndefault: allow\n# {version}\n");
+                let prev = out.last().map(SignedPolicy::hash);
+                let d = Draft {
+                    root: "fr_x",
+                    tenant: "t",
+                    version,
+                    prev: prev.as_deref(),
+                    at: 100 + version as i64,
+                    root_version: *rv,
+                    policy: &text,
+                };
+                out.push(SignedPolicy::make(&d, *s).unwrap());
+            }
+            out
+        }
+
+        fn head_of(p: &SignedPolicy) -> PlaneHead {
+            PlaneHead { version: p.version, hash: Some(p.hash()) }
+        }
+
+        #[test]
+        fn a_device_sees_every_version_since_its_own_and_who_signed_it() {
+            let (a, b) = (signer(1), signer(2));
+            // b was an admin in root version 1 and removed in version 2.
+            let roots = vec![
+                root(1, 10, vec![a.admin().clone(), b.admin().clone()]),
+                root(2, 20, vec![a.admin().clone()]),
+            ];
+            let versions = chain(&[(&a, 1), (&b, 1), (&a, 2)]);
+            let kept = Kept { root: "fr_x".into(), tenant: "t".into(), version: 1, hash: versions[0].hash(), pending: None };
+            let rows = review("t", Some(&kept), &head_of(&versions[2]), &versions, &roots, 200).unwrap();
+            assert_eq!(rows.iter().map(|r| r.version).collect::<Vec<_>>(), vec![2, 3]);
+            assert_eq!(rows[0].signer_removed, Some((2, 20)), "b, removed in root version 2");
+            assert_eq!(rows[1].signer_removed, None);
+            assert_eq!((rows[0].added, rows[0].removed), (1, 1));
+            let (text, warn) = describe("t", &rows, &a.admin().kid);
+            assert!(warn);
+            assert!(text.contains(&format!("{} stopped being an admin in root version 2", b.admin().kid)), "{text}");
+            assert!(text.contains("(this device)"), "{text}");
+            // From nothing: every version, the first all added.
+            let rows = review("t", None, &head_of(&versions[2]), &versions, &roots, 200).unwrap();
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0].added, 3);
+        }
+
+        #[test]
+        fn a_rewritten_or_short_history_is_refused() {
+            let a = signer(1);
+            let roots = vec![root(1, 10, vec![a.admin().clone()])];
+            let versions = chain(&[(&a, 1), (&a, 1)]);
+            let kept = Kept { root: "fr_x".into(), tenant: "t".into(), version: 1, hash: "e".repeat(64), pending: None };
+            let e = review("t", Some(&kept), &head_of(&versions[1]), &versions, &roots, 200).unwrap_err();
+            assert!(e.to_string().contains("rewritten"), "{e}");
+            let short = PlaneHead { version: 3, hash: Some("f".repeat(64)) };
+            let e = review("t", None, &short, &versions, &roots, 200).unwrap_err();
+            assert!(e.to_string().contains("ends at version 2"), "{e}");
+            // A signer who was never an admin.
+            let stranger = chain(&[(&a, 1), (&signer(9), 1)]);
+            let e = review("t", None, &head_of(&stranger[1]), &stranger, &roots, 200).unwrap_err();
+            assert!(e.to_string().contains("doesn't check out"), "{e}");
+        }
     }
 }

@@ -241,12 +241,31 @@ pub fn replay(
     now: i64,
 ) -> Result<Head, String> {
     let s = roots.last().ok_or("there's no plane root to check the policy against")?;
+    let Some(last) = history(tenant, head, versions, roots)? else {
+        return head.filter(|h| h.tenant == tenant).cloned().ok_or_else(|| "no signed policy to take".to_string());
+    };
+    last.check(tenant, s, now)?;
+    Ok(last.head())
+}
+
+/// The part of [`replay`] that holds for a history whose newest version a removed admin signed: each version follows
+/// the one before, for this tenant and root, signed by an admin of the root version it names, which never goes back.
+/// The newest one, or `None` when there's none after `head`. `sign-policy` uses it to show such a version and ask
+/// before signing on top of it; whatever takes a version to enforce uses [`replay`], which also checks the newest
+/// against the root now.
+pub fn history<'a>(
+    tenant: &str,
+    head: Option<&Head>,
+    versions: &'a [SignedPolicy],
+    roots: &[State],
+) -> Result<Option<&'a SignedPolicy>, String> {
+    let s = roots.last().ok_or("there's no plane root to check the policy against")?;
     let versions = match (head, versions.first()) {
         (Some(h), Some(f)) if f.version == h.version && f.tenant == h.tenant && f.hash() == h.hash => &versions[1..],
         _ => versions,
     };
     let Some(last) = versions.last() else {
-        return head.filter(|h| h.tenant == tenant).cloned().ok_or_else(|| "no signed policy to take".to_string());
+        return Ok(None);
     };
     let mut at = head.cloned();
     let mut root_version = 0;
@@ -278,8 +297,7 @@ pub fn replay(
         root_version = v.root_version;
         at = Some(v.head());
     }
-    last.check(tenant, s, now)?;
-    Ok(last.head())
+    Ok(Some(last))
 }
 
 /// What a checker that keeps one version per tenant does with a version it's sent ([`advance`]).

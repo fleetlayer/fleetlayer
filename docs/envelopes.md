@@ -371,7 +371,10 @@ plane sends the message again with version 4, which must follow on from the 3 th
 version from one admin can't have them sign a fork on an older one and pass it to nodes that saw the hidden one. Each
 version between must be signed by an admin of the root version it names, checked against the root's history from
 version 1, so a plane can't slip a key that was never an admin into the history; the root's own versions name the
-admins at each one. A node that keeps no version of a tenant's policy yet takes the newest one the plane sends,
+admins at each one. A removed admin's key could still sign a version dated back into the history; what keeps it
+out is whoever signs the next version: `sign-policy` replays every version since the one their device checked, shows
+who signed each and in which root version, and warns and asks before signing on top of one whose signer isn't an
+admin now ([signed policy](access-control.md#signed-policy)). A node that keeps no version of a tenant's policy yet takes the newest one the plane sends,
 signed by a current admin, without the versions before it: a node's first sight of a policy is the plane's word on
 which version is newest, which the key log below is for. It
 checks every message from another node's session, and anything that came by sealed address whatever kind the plane

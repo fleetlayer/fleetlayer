@@ -1304,6 +1304,25 @@ fleetlayer plane root sign-policy --url https://fleet.example.com --policy polic
   never the policy) once you've checked it with whoever signed it. A plane that shows fewer
   versions than this device signed, or another one at the same number, is refused outright: its history was rolled
   back or forked.
+- **It checks the history before signing on top.** Whenever it signs on a version this device didn't sign, it first
+  fetches every version since the one it checked (from version 1 the first time), replays them against the root's
+  history, and lists each: its number, who signed it (their device's key ID, "this device" for its own), in which root
+  version, and how many lines it added and removed. A version whose signer isn't an admin now gets a warning naming
+  them and the root version that removed them, and `sign-policy` asks before signing on top (`--accept-removed-signers`
+  skips the question, for scripts only): a removed admin's key could still sign a version dated back, and the next
+  signer is who catches it. It keeps the version it checked, so the next run starts there. The history comes from
+  `GET /v1/policy/versions?tenant=<id>&after=<n>` (32 versions a page), for the root's admin devices only: the request
+  carries a proof signed by an admin device of the root now, made afresh for each page: the `fleetlayer-admin-proof`
+  header, base64url JSON of the root's ID, the tenant, the signing device's key and the moment, signed as the lines of
+  `fleetlayer policy read v1` (`fleetlayer_plane::policy_read`), taken from 5 minutes before the plane's clock to 1
+  minute after. Only admins sign, so only they need the history; it can be widened later without breaking anyone,
+  whereas narrowing it later would. It keeps nothing secret from nodes: a node catching up is sent the versions it
+  missed ([envelopes](envelopes.md)).
+- **It checks against the newest root it has seen.** Who is an admin now comes from the root the plane serves, checked
+  against this device's pin, and `sign-policy` moves the pin on to that root and prints which root version it checked
+  against. So once a device has seen an admin removed, a plane can't show it an older root in which they still were
+  one. A plane can still keep a device that never saw the removal on the older root; the
+  [key log](#the-key-transparency-log) is for that.
 - `GET /v1/policy` and the dashboard's Access rules page show the version in force, who signed it (their device's key ID) and when.
 - **A policy kept in git can be signed too.** `sign-policy --out policy.json` writes the signed version to a file
   instead of sending it. Put that file where the plane reads its policy file (`--policy-file`, a folder's
