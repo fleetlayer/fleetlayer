@@ -1,12 +1,13 @@
 // Fails the build when a page of the built site is missing what search engines and link previews read (sc-9703):
 // one <title>, unique across the site; a meta description, unique too; one canonical link, its own address, listed
 // in the sitemap; one <h1>; the page's language; og:title, og:description and og:image. And the sitemap lists every
-// page, robots.txt allows crawling and names the sitemap, and no page says noindex. A title over 70 characters or a
+// page, robots.txt allows crawling and names the sitemap, and no page says noindex. A private page (site.config.mjs's
+// privatePages) is the other way round: it must say noindex and stay out of the sitemap. A title over 70 characters or a
 // description outside 50 to 170 gets cut or padded in search results: those only warn.
 import { readFile, readdir } from "node:fs/promises";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { site } from "../site.config.mjs";
+import { site, privatePages } from "../site.config.mjs";
 
 const dist = resolve(dirname(fileURLToPath(import.meta.url)), "../dist");
 const base = site.url.replace(/\/$/, "");
@@ -60,7 +61,13 @@ for (const file of await walk(dist)) {
     if (n > 170 || n < 50) warnings.push(`${path}: its description is ${n} characters (50 to 170 shows whole)`);
     if (!notFound) byDescription.set(descriptions[0], [...(byDescription.get(descriptions[0]) ?? []), path]);
   }
-  if (/<meta[^>]*name="robots"[^>]*content="[^"]*noindex/i.test(head) && !notFound) say("says noindex");
+  const noindex = /<meta[^>]*name="robots"[^>]*content="[^"]*noindex/i.test(head);
+  if (privatePages.includes(path)) {
+    if (!noindex) say("is private but doesn't say noindex");
+    if (listed.has(url)) say("is private but is in the sitemap");
+    continue;
+  }
+  if (noindex && !notFound) say("says noindex");
   if (!/<html[^>]*\slang="[a-z]/.test(html)) say("has no lang on <html>");
   for (const p of ["og:title", "og:description", "og:image"])
     if (meta(head, "property", p).filter(Boolean).length !== 1) say(`has no ${p}`);

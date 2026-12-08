@@ -8,6 +8,10 @@ export const appStore = "https://apps.apple.com/app/fleetlayer/id6841242922";
 // relative links don't change: docs/guides/laptop.md is /docs/guides/laptop/ and /docs/guides/laptop.md.
 export const docsBase = "docs";
 
+// Pages that must never be indexed or listed (they say noindex, stay out of the sitemap and carry no analytics):
+// /connect/ carries a one-time pairing code in its address.
+export const privatePages = ["/connect/"];
+
 export const site = {
   url: "https://fleetlayer.ai",
   title: "Fleetlayer",
