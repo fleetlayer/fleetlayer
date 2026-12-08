@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,8 +29,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 /**
@@ -52,8 +57,10 @@ fun ConnectScreen(adding: Boolean = false) {
         }
     }
     // The picture of a QR code from `fleetlayer up` just scanned (`-demoPage signin.pair`): the question it asks.
-    if (startPage == "signin.pair" && !adding) {
-        LaunchedEffect(Unit) { form.prefill(Invite("https://laptop.tail1234.ts.net", "flp_" + "a".repeat(32))) }
+    // `signin.pair.long`: the same with a host long enough to wrap, which drops the headline to the smaller size.
+    if ((startPage == "signin.pair" || startPage == "signin.pair.long") && !adding) {
+        val host = if (startPage == "signin.pair.long") "studio-workstation-2.tailnet-abc123.ts.net:8443" else "laptop.tail1234.ts.net"
+        LaunchedEffect(Unit) { form.prefill(Invite("https://$host", "flp_" + "a".repeat(32))) }
     }
     // A link that named a fleet (ConnectLink): its address in the field. Signing in stays the person's tap.
     LaunchedEffect(model.invited) { model.takeInvited()?.let(form::prefill) }
@@ -148,7 +155,7 @@ private fun PairingQuestion(form: ConnectForm, adding: Boolean) {
     ) {
         Spacer(Modifier.weight(1f))
         // The whole host, port and all: any page can open this link, so a short name ("my-bank") could be anyone's.
-        Txt("Connect to $host?", Type.largeTitle.size(Type.largeTitle.fontSize * (24f / 34f)), align = TextAlign.Center)
+        HostHeadline("Connect to ${form.pairingHostWrapped ?: host}?")
         Spacer(Modifier.height(18.dp))
         Txt(
             if (form.pairingAgain) "This adds this phone to that computer again, as a new device." else "You'll answer that computer's agents from this phone. Connect only to a computer of your own.",
@@ -172,6 +179,22 @@ private fun PairingQuestion(form: ConnectForm, adding: Boolean) {
             Txt("Cancel", Type.body, colours.accent, maxLines = 1)
         }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * The pairing question's headline: large while the host fits on two lines at this width, the smaller title size past
+ * that, so a long host never stands as a wall of large type.
+ */
+@Composable
+private fun HostHeadline(text: String) {
+    val large = Type.largeTitle.copy(fontSize = Type.largeTitle.fontSize * (24f / 34f), lineHeight = Type.largeTitle.lineHeight * (24f / 34f))
+    val small = Type.headline.copy(fontSize = 22.sp, lineHeight = 26.2.sp, letterSpacing = (-0.26f / 22f).em)
+    val measurer = rememberTextMeasurer(cacheSize = 2)
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val width = constraints.maxWidth
+        val lines = remember(text, width) { measurer.measure(text, large, constraints = Constraints(maxWidth = width)).lineCount }
+        Txt(text, if (lines > 2) small else large, align = TextAlign.Center)
     }
 }
 
