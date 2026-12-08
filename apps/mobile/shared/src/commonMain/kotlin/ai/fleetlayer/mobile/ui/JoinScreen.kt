@@ -13,9 +13,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -33,7 +39,7 @@ fun JoinSteps(form: JoinForm) {
             FormSection(header = "Fleet", gap = 13.dp) {
                 row { FieldRow(it, "fleet.example.com", form.address, { text -> form.address = text }, FieldKind.ADDRESS) }
             }
-            FormSection(header = "Code", footer = CODE_FOOTER) {
+            FormSection(header = "Code", footerContent = { CodeFooter() }) {
                 row { FieldRow(it, "ABCDE-FGHIJ", form.code, { text -> form.code = text.uppercase() }, FieldKind.TEXT) }
             }
             Spacer(Modifier.height(SECTION_GAP + 1.dp))
@@ -73,7 +79,7 @@ fun JoinSteps(form: JoinForm) {
                 Txt(stage.shown, Type.largeTitle.mono(), align = TextAlign.Center, maxLines = 1)
             }
             FormSection(header = "Confirmation", footer = "Your other device shows it once the numbers match.") {
-                row { FieldRow(it, "123 456", form.typed, { text -> form.typed = text }, FieldKind.TEXT) }
+                row { FieldRow(it, "6 digits", form.typed, { text -> form.typed = groupedConfirmation(text) }, FieldKind.TEXT) }
             }
             Spacer(Modifier.height(SECTION_GAP + 1.dp))
             BigButton(
@@ -105,4 +111,27 @@ private fun stepWords(step: JoinStep): String = when (step) {
     JoinStep.CHECKING -> "Checking your chain…"
 }
 
-private const val CODE_FOOTER = "On a device that's already yours: fleetlayer plane chain add-device."
+/** Where the code comes from: the command, in mono, with a button that copies it. */
+@Composable
+private fun CodeFooter() {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Txt("On a device that's already yours:", Type.footnote, colours.secondary)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Txt(ADD_DEVICE, Type.footnote.mono(), colours.label, Modifier.weight(1f, fill = false))
+            MiniButton(if (copied) "Copied" else "Copy") {
+                clipboard.setText(AnnotatedString(ADD_DEVICE))
+                copied = true
+            }
+        }
+    }
+}
+
+/** The confirmation as typed, digits only, grouped three and three ("123 456"). */
+internal fun groupedConfirmation(typed: String): String {
+    val d = typed.filter { it in '0'..'9' }.take(6)
+    return if (d.length > 3) d.take(3) + " " + d.drop(3) else d
+}
+
+private const val ADD_DEVICE = "fleetlayer plane chain add-device"

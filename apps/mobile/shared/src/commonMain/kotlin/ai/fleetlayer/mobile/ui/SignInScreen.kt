@@ -91,7 +91,7 @@ fun ConnectScreen(adding: Boolean = false) {
             Column(Modifier.padding(start = Measure.side + 0.6.dp, end = Measure.side, top = 58.dp)) {
                 Txt(SIGN_IN_TITLE, Type.largeTitle.size(Type.body.fontSize * (28f / 17f)).copy(lineHeight = Type.body.lineHeight * (33.4f / 20.3f)))
                 Spacer(Modifier.height(6.dp))
-                Txt(SIGN_IN_LINE, Type.body, colours.secondary)
+                Txt(if (joining) JOIN_LINE else SIGN_IN_LINE, Type.body, colours.secondary)
                 // The headline and the form read as two groups.
                 Spacer(Modifier.height(16.dp))
             }
@@ -160,6 +160,7 @@ private fun QuietLink(title: String, top: androidx.compose.ui.unit.Dp = 28.dp, b
 
 private const val SIGN_IN_TITLE = "Answer your agents from anywhere"
 private const val SIGN_IN_LINE = "Sign in to your fleet, or look around a demo fleet first."
+private const val JOIN_LINE = "Join with a code from your other device."
 private const val USE_TOKEN = "Use a device token"
 
 /**
