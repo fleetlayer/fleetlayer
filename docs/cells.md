@@ -56,10 +56,10 @@ none with the cell: the account service asks for one when the owner is ready, an
 written beside the hash, which the control plane checks. The cell's owner gives it to the phone or Mac app at their
 first sign-in (or to `fleetlayer plane root init`),
 and the app derives the control plane's recovery key from the fleet key's recovery kit and sends only its public half with the code
-(`POST /v1/plane/init`, [Control plane identity](plane-identity.md#a-plane-set-up-by-its-owners-app)). The signer makes the
+(`POST /v1/plane/init`, [Control plane identity](plane-identity.md#a-control-plane-set-up-by-its-owners-app)). The signer makes the
 control plane's keys around it, and the app makes the fleet key with the same code. So nobody hosting the cell ever holds the
 recovery key. The signer's volume isn't replicated: a cell that loses it loses the control plane's keys, and its owner
-replaces them with the recovery key ([Control plane identity](plane-identity.md#what-a-plane-has)). The signer pod therefore stays on the node it
+replaces them with the recovery key ([Control plane identity](plane-identity.md#what-a-control-plane-has)). The signer pod therefore stays on the node it
 first ran on, like any pod on a local volume; a move or failover moves only the control plane's pod.
 
 When the release has a dashboard image (the node image carries `fleetlayer-dashboard`), the cell also runs its own
