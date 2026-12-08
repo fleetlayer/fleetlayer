@@ -106,7 +106,7 @@ final class AppModel {
                 Files.save(self.drafts, "drafts")
             }
         }
-        if Demo.on {
+        if Demo.on && !Demo.fresh {
             accounts = [Account(id: "", address: Demo.address, handle: "sam")]
             if Demo.two { accounts.append(Account(id: "work", address: Demo.second, handle: "sam")) }
         } else if let saved = Files.load([Account].self, "accounts") {

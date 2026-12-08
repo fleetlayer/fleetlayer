@@ -215,7 +215,7 @@ struct ApprovalsView: View {
                     if approvals?.enrolment?.active == false {
                         ContentUnavailableView("Waiting to be confirmed", systemImage: "person.badge.key")
                     } else {
-                        ContentUnavailableView("Nothing waiting", systemImage: "checkmark.seal")
+                        ContentUnavailableView { Text("Nothing waiting for you") }
                     }
                 }
             }

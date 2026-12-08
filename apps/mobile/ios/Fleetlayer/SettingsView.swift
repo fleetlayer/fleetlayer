@@ -241,7 +241,11 @@ struct MachinesView: View {
                     }
                 }
             }
-            .overlay { if nodes.isEmpty { ContentUnavailableView("No machines", systemImage: "desktopcomputer") } }
+            .overlay { if nodes.isEmpty { ContentUnavailableView {
+                    Text("Your computers show up here")
+                } description: {
+                    Text("Run the installer on a computer to add it.")
+                } } }
             .listMeasures(compact: compact)
             .topTitle("Machines")
         }

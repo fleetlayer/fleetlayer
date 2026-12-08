@@ -111,6 +111,8 @@ data class DemoOptions(
      * puts a new session in its place in its tab.
      */
     val blip: Blip? = null,
+    /** A made-up fleet of one computer with no sessions yet (`-demoFleet one`), for the pictures of the first run. */
+    val one: Boolean = false,
 ) {
     /** Tuesday 1 December 2026, 9:41 in the morning in California. */
     val launched: Instant = if (frozen) Instant.fromEpochSeconds(1_796_146_860) else Clock.System.now()
@@ -140,6 +142,7 @@ data class DemoOptions(
                 share = "-demoShare" in arguments,
                 root = "-demoRoot" in arguments || after("-demoPage") in setOf("planeroot", "browsers", "pair"),
                 blip = after("-demoBlip")?.let { raw -> Blip.entries.firstOrNull { it.name.lowercase() == raw } },
+                one = after("-demoFleet") == "one",
             )
         }
     }
@@ -851,6 +854,14 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
     }
 
     private fun fleetNow(): JsonElement {
+        if (options.one) {
+            return obj(
+                "etag" to "e$rev",
+                "nodes" to JsonArray(listOf(obj("name" to "laptop", "machine" to "laptop", "user" to "sam", "version" to "0.4.15", "online" to true))),
+                "sessions" to JsonArray(emptyList()),
+                "view" to view, "viewRev" to viewRev,
+            )
+        }
         fun session(node: String, tab: String, status: String, order: Int, ago: Duration, unread: Boolean = false): MutableMap<String, JsonElement> {
             val queued = if (tab == "docs") JsonArray(docsQueue) else JsonArray(emptyList())
             return mutableMapOf(

@@ -37,7 +37,7 @@ fun QuestionsScreen(open: (String) -> Unit, back: () -> Unit) {
     val waiting = chats?.waitingForms(model.fleet.sessions).orEmpty()
     Pushed("Questions", back) {
         if (chats == null || waiting.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Txt("Nothing waiting", Type.body, colours.secondary) }
+            Box(Modifier.fillMaxSize()) { Empty("No questions for you") }
             return@Pushed
         }
         // The keyboard shortens the list, so the box being typed in scrolls up above it, and Send with it.

@@ -24,12 +24,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
@@ -261,6 +263,26 @@ fun BoxScope.Unavailable(
         if (action != null) {
             Spacer(Modifier.size(4.dp))
             MiniButton(action, action = go)
+        }
+    }
+}
+
+/**
+ * A list with nothing in it yet (DESIGN.md's empty states, sc-11014): what shows up here and, maybe, how, with no
+ * picture, in the top third of the screen. With no [detail], it's the one quiet line of "Nothing waiting for you".
+ */
+@Composable
+fun BoxScope.Empty(title: String, detail: String? = null) {
+    Column(
+        Modifier.align(BiasAlignment(0f, -0.45f)).padding(horizontal = 40.dp).widthIn(max = 420.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (detail == null) {
+            Txt(title, Type.body, colours.secondary, align = TextAlign.Center)
+        } else {
+            Txt(title, Type.headline, align = TextAlign.Center)
+            Txt(detail, Type.subheadline, colours.secondary, align = TextAlign.Center)
         }
     }
 }
