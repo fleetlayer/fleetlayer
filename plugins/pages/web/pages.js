@@ -945,7 +945,7 @@
       <section class="share-section share-people" hidden>
         <form class="person-add">
           <input class="input person-handle" list="share-people-list" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Handle, such as david" aria-label="Their handle">
-          <select class="input input-sm person-days" aria-label="Until">
+          <select class="input person-days" aria-label="Until">
             <option value="">No end</option><option value="1">A day</option><option value="7">A week</option><option value="30">30 days</option>
           </select>
           <button class="btn btn-primary person-share" type="submit">Share</button>

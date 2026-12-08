@@ -16,6 +16,12 @@
 //!   `/_/fonts/<name>.woff2` by [`style_errors`] itself, so every service that has the layer serves them and no page
 //!   falls back to the system's fonts. A service's policy needs `font-src 'self'`.
 //!
+//! - [`SELECT_CSS`], [`SELECT_SCRIPT`] and [`SELECT_PATH`]: Fleetlayer's one select. No page shows the browser's own
+//!   select control (Nathan, 8 Dec 2026): every `<select>` has the class `input`, which web/select.css styles even
+//!   without a script, and a page with one loads [`SELECT_SCRIPT`] (web/select.js, served by [`style_errors`] at
+//!   [`SELECT_PATH`]), which draws a designed listbox beside it. A service's policy needs `script-src 'self'`.
+//!   [`check_page`] fails a page with a `<select>` that isn't.
+//!
 //! - [`Kind`], [`notice`] and [`MESSAGE_SLOT`]: every message a page shows (a banner, a note under a form, the line
 //!   a page's script fills in after a request) names its kind: success, info, warning or error. There's no default
 //!   look that a message falls into, so good news is never painted red. [`check_page`] fails a page with a notice
@@ -42,12 +48,47 @@ pub const HEAD_STYLE: &str = "html{background:#f8f9fb;background:oklch(98.5% 0.0
 @media (prefers-color-scheme:dark){html{background:#101318;background:oklch(17.5% 0.012 260);color:#eef0f3}}";
 
 /// Fleetlayer's shared look and the pane's own styles, inline in every page this crate writes: the faces
-/// ([`FONT_FACES`]), web/fleetlayer.css, web/pane.css.
+/// ([`FONT_FACES`]), web/fleetlayer.css, the select ([`SELECT_CSS`]), web/pane.css.
 pub const CSS: &str = concat!(
     include_str!("../../../web/fonts.css"),
     include_str!("../../../web/fleetlayer.css"),
+    include_str!("../../../web/select.css"),
     include_str!("../../../web/pane.css")
 );
+
+/// The select's look (web/select.css): every service's stylesheet includes it, after its own tokens.
+pub const SELECT_CSS: &str = include_str!("../../../web/select.css");
+
+/// The select's script (web/select.js), served at [`SELECT_PATH`].
+pub const SELECT_JS: &str = include_str!("../../../web/select.js");
+
+/// Where every service with [`style_errors`] serves [`SELECT_JS`].
+pub const SELECT_PATH: &str = "/_/select.js";
+
+/// The tag that loads the select's script, for the `<head>` of a page that has (or may draw) a `<select>`. The
+/// script's hash is in the address, so it's cached for a year and a new build's script is a new address.
+pub static SELECT_SCRIPT: LazyLock<String> = LazyLock::new(|| {
+    let hash = Sha256::digest(SELECT_JS.as_bytes());
+    let v: String = hash.iter().take(6).map(|b| format!("{b:02x}")).collect();
+    format!("<script src=\"{SELECT_PATH}?v={v}\" defer></script>")
+});
+
+/// The answer for `GET` or `HEAD` of [`SELECT_PATH`].
+fn serve_select(method: &axum::http::Method, path: &str) -> Option<Response> {
+    if path != SELECT_PATH || (method != axum::http::Method::GET && method != axum::http::Method::HEAD) {
+        return None;
+    }
+    Some(
+        (
+            [
+                (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            ],
+            SELECT_JS,
+        )
+            .into_response(),
+    )
+}
 
 /// The `@font-face` rules for Fleetlayer's three faces (web/fonts.css), at [`FONTS_PATH`]. A service with its own
 /// stylesheet includes web/fonts.css before it (or puts this in front when serving it).
@@ -261,13 +302,48 @@ fn kindless_message(html: &str) -> Option<String> {
             return Some(format!("good news in an alert (<{tag}>): a success or information is role=\"status\""));
         }
         if attr("id") == Some("msg") && !tag.contains(" data-message") {
-            return Some(format!("a #msg with no kind (<{tag}>): use fleetlayer_web::MESSAGE_SLOT and showMessage(kind, text)"));
+            return Some(format!(
+                "a #msg with no kind (<{tag}>): use fleetlayer_web::MESSAGE_SLOT and showMessage(kind, text)"
+            ));
         }
     }
     let direct = ["getElementById('msg').textContent", "getElementById(\"msg\").textContent", "$('msg').textContent"];
     direct.iter().find(|d| html.contains(*d)).map(|d| {
         format!("a script writes #msg's text itself ({d}): call showMessage(kind, text), which names the kind")
     })
+}
+
+/// Why `html` would show the browser's own select control (Nathan, 8 Dec 2026: no default HTML selects in any of his
+/// products): a `<select>` without the class `input` (which web/select.css styles and web/select.js enhances), or a
+/// page with a `<select>` that doesn't load [`SELECT_SCRIPT`]. A fragment (no `<head>`) is checked only for the class:
+/// its page brings the script.
+pub fn bare_select(html: &str) -> Option<String> {
+    let mut any = false;
+    for (i, _) in html.match_indices("<select") {
+        // In backticks it's prose: web/select.css's own comment, inline in a page, names the element.
+        if html[..i].ends_with('`') {
+            continue;
+        }
+        let tag = &html[i..];
+        let tag = &tag[..tag.find('>').map_or(tag.len(), |e| e + 1)];
+        if !tag[7..].starts_with([' ', '>', '\n', '\t']) {
+            continue;
+        }
+        any = true;
+        let classes = tag.split_once(" class=\"").and_then(|(_, c)| c.split_once('"')).map(|(c, _)| c).unwrap_or("");
+        if !classes.split_whitespace().any(|c| c == "input") {
+            return Some(format!(
+                "a select without the class \"input\" ({tag}): it would show the browser's own control. Give it                  class=\"input\" (web/select.css, web/select.js)"
+            ));
+        }
+    }
+    // The script's tag, not just its address: an inline copy of web/select.css names the address in a comment.
+    if any && html.contains("</head>") && !html.contains(&format!("src=\"{SELECT_PATH}")) {
+        return Some(format!(
+            "a page with a select that doesn't load the select's script: put fleetlayer_web::SELECT_SCRIPT ({SELECT_PATH}) in its <head>"
+        ));
+    }
+    None
 }
 
 /// A status mark at the top of a pane's card.
@@ -452,9 +528,13 @@ pub fn is_navigation(h: &HeaderMap) -> bool {
 /// set (cookies, redirects' targets, cache rules) stay; the policy becomes [`PAGE_CSP`], since the body is now this
 /// crate's.
 ///
-/// It also serves Fleetlayer's faces at [`FONTS_PATH`] ([`serve_font`]), so every service with the layer has them.
+/// It also serves Fleetlayer's faces at [`FONTS_PATH`] ([`serve_font`]) and the select's script at [`SELECT_PATH`], so
+/// every service with the layer has them.
 pub async fn style_errors(req: Request, next: Next) -> Response {
     if let Some(res) = serve_font(req.method(), req.uri().path()) {
+        return res;
+    }
+    if let Some(res) = serve_select(req.method(), req.uri().path()) {
         return res;
     }
     let navigation = is_navigation(req.headers()) && req.method() != axum::http::Method::HEAD;
@@ -491,9 +571,12 @@ pub async fn restyle(navigation: bool, res: Response) -> Response {
 /// mode. Its `<head>` declares `color-scheme`, sets a background before anything loads, and brings Fleetlayer's
 /// look (inline, or the service's stylesheet when `stylesheet` names it). And it names no system font
 /// ([`SYSTEM_FONTS`]): text is in Fleetlayer's own faces, on every machine. And every message on it names its kind
-/// ([`Kind`]). The reason when it isn't.
+/// ([`Kind`]). And it shows no browser select control ([`bare_select`]). The reason when it isn't.
 pub fn check_page(html: &str, stylesheet: Option<&str>) -> Result<(), String> {
     if let Some(why) = kindless_message(html) {
+        return Err(why);
+    }
+    if let Some(why) = bare_select(html) {
         return Err(why);
     }
     if let Some(f) = system_font_in(html) {
@@ -561,7 +644,9 @@ mod tests {
             assert!(CSS.contains(&format!(".notice.{} {{", k.class())), "{k:?}");
         }
         assert!(!CSS.contains("#msg"), "no look for #msg itself: showMessage gives it its kind's");
-        for js_kind in ["success: 'is-ok'", "info: 'is-info'", "warning: 'is-warn'", "error: 'is-bad'", "throw new Error"] {
+        for js_kind in
+            ["success: 'is-ok'", "info: 'is-info'", "warning: 'is-warn'", "error: 'is-bad'", "throw new Error"]
+        {
             assert!(MESSAGE_SLOT.contains(js_kind), "{js_kind}");
         }
         for (bad, why) in [
@@ -704,5 +789,39 @@ mod tests {
         assert!(b.contains("Nothing here"));
         assert_eq!(go("/_/fonts/other.woff2", &[]).await.0, StatusCode::NOT_FOUND);
         assert!(PAGE_CSP.contains("font-src 'self'"));
+    }
+
+    #[tokio::test]
+    async fn every_service_with_the_layer_serves_the_select() {
+        let path = SELECT_SCRIPT.split('"').nth(1).unwrap().to_string();
+        assert!(path.starts_with("/_/select.js?v=") && SELECT_SCRIPT.ends_with(" defer></script>"));
+        let res = app().oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(res.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/javascript"));
+        let b = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&b[..], SELECT_JS.as_bytes());
+        assert!(CSS.contains(SELECT_CSS) && SELECT_CSS.contains("select.input"));
+        assert_eq!(system_font_in(SELECT_CSS), None);
+    }
+
+    #[test]
+    fn browser_selects_are_refused() {
+        let page =
+            |body: &str, head: &str| pane_page("T", None, "H", body).replace("</head>", &format!("{head}</head>"));
+        let good = r#"<label class="field"><span class="label">Role</span><select class="input" name="role"><option>a</option></select></label>"#;
+        check_page(&page(good, &SELECT_SCRIPT), None).unwrap();
+        let e = check_page(&page(good, ""), None).unwrap_err();
+        assert!(e.contains("SELECT_SCRIPT"), "{e}");
+        // Bare selects, built so scripts/check-selects doesn't take this test for a page.
+        let bare = |rest: &str| format!("<{}{rest}", "select");
+        for bad in [bare(r#" name="role"></select>"#), bare(r#" class="input-sm"></select>"#), bare(">")] {
+            let e = check_page(&page(&bad, &SELECT_SCRIPT), None).unwrap_err();
+            assert!(e.contains("class=\"input\""), "{bad}: {e}");
+        }
+        // A fragment is checked only for the class; a <selected> or <selectmenu> isn't a select.
+        assert_eq!(bare_select(good), None);
+        assert!(bare_select(&bare(r#" id="b"></select>"#)).is_some());
+        assert_eq!(bare_select(&format!("<style>{CSS}</style><p>`{}`</p>", bare(">"))), None, "prose");
+        assert_eq!(bare_select("<selected>x</selected>"), None);
     }
 }

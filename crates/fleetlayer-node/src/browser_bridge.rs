@@ -2625,7 +2625,7 @@ mod tests {
             return;
         };
         let page = format!(
-            r#"<!doctype html><html><body><form><input id="a"><select id="b"></select></form>
+            r#"<!doctype html><html><body><form><input id="a"><select id="b" class="input"></select></form>
 <script>{QUIET_AUTOFILL}</script>
 <script>
   const out = [];

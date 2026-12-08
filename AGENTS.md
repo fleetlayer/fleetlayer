@@ -89,6 +89,13 @@ Text is in Inter, JetBrains Mono for code and Space Grotesk for display, never a
 `style_errors` serves the faces at `/_/fonts/`, a stylesheet starts with `web/fonts.css` (`fleetlayer_web::FONT_FACES`),
 a policy allows `font-src 'self'`, and `check_page` fails a page that names a system font (`system-ui`, `Menlo`…).
 
+No default HTML select controls (Nathan, 8 Dec 2026): every `<select>` has `class="input"`, which `web/select.css`
+styles and `web/select.js` turns into Fleetlayer's listbox (the native select stays hidden in the form). A page with one
+loads `fleetlayer_web::SELECT_SCRIPT` (`style_errors` serves it at `/_/select.js`; the policy needs `script-src
+'self'`), and its stylesheet includes `web/select.css` (`fleetlayer_web::SELECT_CSS`). `scripts/lint selects` and
+`check_page` fail a select that doesn't. Tests pick an option by role (`getByRole('option', {name})`), since
+Playwright's `selectOption` can't reach the drawn list.
+
 Every message a page shows (a banner, a note after a form, the line a script fills in after a request) names its kind:
 success, info, warning or error (Nathan, 7 Dec 2026, after "Recorded 6." showed in red like an error). There's no
 default look for a message slot, and a red or `role="alert"` element is never reused for good news. Server-side, write

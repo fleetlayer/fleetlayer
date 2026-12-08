@@ -85,7 +85,7 @@ mod tests {
             r#"<main id="main" class="wrap"><form method="post" action="/_/approvals/a"><button>Approve</button></form>"#,
             r#"<form method="post" action="/_/logout"><button>Sign out</button></form>"#,
             r#"<form class="search" method="post" action="/_/search"><input name="q"></form>"#,
-            r#"<form method="get" action="/sessions"><select name="node"></select></form>"#,
+            r#"<form method="get" action="/sessions"><select class="input" name="node"></select></form>"#,
             r#"<a class="btn btn-sm btn-primary" href="/sessions/new?node=a">New session</a><p>kept</p></main>"#
         );
         let out = strip_writes(page, false);

@@ -523,6 +523,7 @@ const ASSETS: &[(&str, &str, &str)] = &[
         concat!(
             include_str!("../../../web/fonts.css"),
             include_str!("../../../web/fleetlayer.css"),
+            include_str!("../../../web/select.css"),
             include_str!("../web/dashboard.css"),
             include_str!("../web/architecture.css")
         ),
@@ -720,6 +721,7 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
     };
     let brand =
         r#"<a class="brand" href="/"><img src="/_/assets/mark.svg" alt="" width="26" height="26">Fleetlayer</a>"#;
+    let select = &*fleetlayer_web::SELECT_SCRIPT;
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -730,6 +732,7 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
 <link rel="icon" href="/_/assets/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/_/assets/dashboard.css">
 <script src="/_/assets/dashboard.js" defer></script>
+{select}
 </head>
 <body class="app" data-waiting="0">
 <header class="mobilebar">{brand}<button class="btn btn-sm btn-ghost menu-btn" type="button" aria-controls="side" aria-expanded="false">{menu}<span>Menu</span></button></header>
