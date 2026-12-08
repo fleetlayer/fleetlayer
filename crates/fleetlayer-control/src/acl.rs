@@ -25,7 +25,7 @@ pub fn glob(pattern: &str, text: &str) -> bool {
 }
 
 /// How long a session may answer a session that messaged it, whatever the rules say.
-pub const REPLY_WINDOW_MS: i64 = 24 * 3600 * 1000;
+pub const REPLY_WINDOW_MS: i64 = fleetlayer_protocol::session_rules::REPLY_WINDOW_MS;
 
 /// Record that `from` messaged `to`, each by its session ID when it is a session the plane knows
 /// ([`crate::db::session_subject`]), with the names it was written under beside them.

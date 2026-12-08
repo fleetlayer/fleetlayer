@@ -327,8 +327,9 @@ that isn't an agent, a rule with other verbs (split it in two: the message part,
    to be.
 2. **Whether an allow rule is needed.** For each tenant whose policy decides the message, the plane decides again with
    every pattern of an `allow` rule read the other way. If that refuses, only a rule for single sessions lets the
-   message through, and it tells the receiving node so (`needsAllow`, per tenant), with whether the message is a reply
-   within the reply window (`reply`), which lets it past an `only` list.
+   message through, and it tells the receiving node so (`needsAllow`, per tenant). It also says whether the message is
+   a reply within the reply window (`reply`), which lets it past an `only` list; a node takes that word only for a
+   message whose sender's node doesn't seal (below).
 3. **The receiving node, by tab.** It opens the sealed address, which gives it the target's tab (its own session) and
    the sender's (sealed and signed by the sender's node, which it trusts through its anchor). It refuses the message if
    a `deny` rule names both, or an `only` rule names the sender and not the target (unless it's a reply), and, where
@@ -370,9 +371,15 @@ plane sends the message again with version 4, which must follow on from the 3 th
 version from one admin can't have them sign a fork on an older one and pass it to nodes that saw the hidden one. It
 checks every message from another node's session, and anything that came by sealed address whatever kind the plane
 calls it, against the rules of every tenant it keeps, whatever the plane sends with it. So a plane can't change, drop
-or roll back a `deny` rule once a node has seen it. An `only` rule lets a reply through, and whether a message is a
-reply, like whether an `allow` rule is needed, is still the plane's word: a plane that lies about it gets past an
-`only` list (sc-10963 moves the reply check to the node). A model checks this
+or roll back a `deny` or `only` rule once a node has seen it. An `only` rule lets a reply through: the node keeps the
+reply window for its own sessions itself (sc-10963). Each time one of its sessions sends by sealed address, it notes
+the node it sealed the address to (by that node's key) and the name the session gave, a tab or a session ID, for 24
+hours. A message that came by sealed address is a reply when its target sent one to that node and that name, as the
+sender's node vouches for its session: never on the plane's word, nor the sender's node's. A tab the target messaged
+that's closed and taken by another session on that node within the 24 hours counts too. A sealed send always names its
+node (a bare tab is refused while names are sealed), so the node a reply is noted for is the one the session
+chose, never one the plane picked. For a message whose sender's
+node doesn't seal, the plane's word still counts. A model checks this
 with a plane that attaches any rules it holds or none, two messages at once and a restart
 ([internals](internals.md#rules-for-single-sessions-the-node-checks-what-the-plane-cant-read)).
 
@@ -392,10 +399,12 @@ that node's rules for single sessions.
 
 **What the plane takes on trust, and what it learns.**
 
-- The node takes two facts from the plane: `needsAllow` (that the rest of the policy doesn't already allow the message)
-  and `reply`. So against a plane that lies, an `allow` rule's tab part holds only as far as the plane's own decisions
-  do, and an `only` rule's holds except for a message the plane calls a reply. A `deny` rule's holds against any plane
-  once the node has seen the rules.
+- The node takes one fact from the plane: `needsAllow`, that the rest of the policy doesn't already allow the message.
+  The node holds the signed policy but not the plane's directory (groups, members, teams), so it can't work that out
+  itself. So against a plane that lies, an `allow` rule's tab part holds only as far as the plane's own decisions do.
+  A `deny` or `only` rule's holds against any plane once the node has seen the rules, for messages by sealed address
+  (the node keeps the reply window itself); for a message from a node that doesn't seal, `reply` is the plane's word
+  too.
 - A node learns new rules only from the plane, with a message. Until a node has seen a newer rule, a plane that
   withholds it can still deliver what only that rule refuses.
 - A plane that doesn't follow the rules can still deliver its own notices and services' messages, which come from no
@@ -412,8 +421,8 @@ that node's rules for single sessions.
   it always has ([who's calling](access-control.md#who-and-what)), and the receiving node enforces rules that protect
   its own sessions.
 
-**Not yet.** Signing from the phone app (its admin key is a root admin already), the reply window
-kept by the nodes themselves, and rules for single sessions on anything but messages.
+**Not yet.** Signing from the phone app (its admin key is a root admin already), and rules for single sessions on
+anything but messages.
 
 ### Blind tags (next)
 

@@ -911,7 +911,7 @@ impl Handler for FromControl {
                 // address came with whatever kind the plane calls it, since only a session messaging another seals one
                 // (sc-10962: a plane can't relabel a message as an event to skip them).
                 if r.kind == ext::DeliveryKind::Message || vouched {
-                    crate::session_rules::check(&self.node, &r, wire_name.as_deref(), &session, vouched).await?;
+                    crate::session_rules::check(&self.node, &r, wire_name.as_deref(), &session, (vouched, sealed)).await?;
                 }
                 // From a plane it doesn't trust, an event or a message no other node's session vouched for is the
                 // plane's own word: framed as outside data with this node's own token (a token the plane chose could

@@ -258,6 +258,11 @@ pub const GAP: &str = "policyGap";
 /// rules decide until its person re-pins or resets it (versions come one per change an admin signs, so it's far).
 pub const MAX_BETWEEN: usize = 256;
 
+/// How long after a session messages another a message back counts as a reply, which an `only` rule lets through: 24
+/// hours. The plane keeps its window by session ID (`acl::replying`); a node that checks rules for single sessions
+/// keeps its own for its sessions' sealed sends (sc-10963).
+pub const REPLY_WINDOW_MS: i64 = 24 * 3600 * 1000;
+
 /// The most tenants' policies one message may carry.
 pub const MAX_TENANTS: usize = 16;
 

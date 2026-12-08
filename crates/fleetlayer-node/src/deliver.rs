@@ -516,6 +516,8 @@ async fn send_as(
     let mut address = None;
     let mut sealed_text = false;
     let mut to = to.to_string();
+    // A sealed send by one of this node's sessions, kept for the reply window once it's sent (sc-10963).
+    let mut sent_by: Option<(String, String, String)> = None;
     if let Some(n) = target_node
         && n != node.name
         && within(deadline, crate::sealed_names::sealing(node)).await?
@@ -559,6 +561,9 @@ async fn send_as(
         }
         sealed_text = true;
         address = Some(within(deadline, crate::sealed_names::seal(node, n, &a)).await?);
+        if let Some(id) = &from.session_id {
+            sent_by = Some((id.clone(), n.to_string(), name.to_string()));
+        }
         to = format!("@{n}");
         if let Some((_, _, id)) = sealed_from {
             from.label = crate::sealed_names::wire_label(&id, &node.name);
@@ -583,7 +588,13 @@ async fn send_as(
             repeat_key: marks.repeat_key,
             address,
         };
-        return send_on(&peer, &req, deadline).await;
+        let out = send_on(&peer, &req, deadline).await;
+        if out.is_ok()
+            && let Some((session, target, name)) = &sent_by
+        {
+            crate::replies::note(node, session, target, name);
+        }
+        return out;
     }
     let session = match resolve_within(node, name, deadline).await {
         Ok(s) => s,
