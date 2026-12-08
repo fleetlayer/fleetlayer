@@ -298,16 +298,6 @@ final class ChatTests: XCTestCase {
         app.tabBars.buttons["Machines"].tap()
         XCTAssertTrue(text("laptop").waitForExistence(timeout: 5))
         try shot("first-machines")
-        // A lone step's "Can't do it yet" opened and a note typed (sc-11467): the box takes the keyboard as it opens.
-        app.terminate()
-        app.launchArguments = base + ["-demoExtras", "-demoForm", "step", "-place.sessions", "docs-1@server"]
-        app.launch()
-        let cant = text("Can't do it yet")
-        XCTAssertTrue(cant.waitForExistence(timeout: 10), "the step's \"Can't do it yet\" isn't shown")
-        cant.tap()
-        XCTAssertTrue(text("tell the agent why").waitForExistence(timeout: 5), "the step's note didn't open")
-        app.typeText("The hosting console is down for maintenance until noon.")
-        try shot("step-note")
         // The conversation as someone looking around sees it, without the numbers the tests find their place by, in
         // one language and time zone so the times read the same on every Mac.
         app.terminate()
@@ -350,6 +340,18 @@ final class ChatTests: XCTestCase {
         proposal.tap()
         XCTAssertTrue(app.descendants(matching: .any)["approval.reason"].waitForExistence(timeout: 5))
         try shot("proposal")
+        // A lone step's "Can't do it yet" opened and a note typed (sc-11467): the box takes the keyboard as it opens.
+        // Last, so a step here that fails costs no other picture.
+        app.terminate()
+        app.launchArguments = base + ["-demoExtras", "-demoForm", "step"]
+        app.launch()
+        open("docs")
+        let cant = text("Can't do it yet")
+        XCTAssertTrue(cant.waitForExistence(timeout: 15), "the step's \"Can't do it yet\" isn't shown")
+        cant.tap()
+        XCTAssertTrue(text("tell the agent why").waitForExistence(timeout: 5), "the step's note didn't open")
+        app.typeText("The hosting console is down for maintenance until noon.")
+        try shot("step-note")
     }
 
     func testThePhoneIsSetUpToApproveAndApprovesWhatAnAgentWaitsOn() {
