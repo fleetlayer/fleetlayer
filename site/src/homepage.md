@@ -5,7 +5,7 @@ Manage your agents across every machine.
 Fleetlayer connects the Claude Code and Codex sessions on your laptop, home server and VPS, under every Claude account
 you use. They can message each other and share your signed-in browser, and you can answer them from your phone.
 
-Free and open source (Apache 2.0): https://github.com/fleetlayer/fleetlayer. Works with herdr, tmux and Rex, and with
+Free and open source (Apache 2.0): https://github.com/fleetlayer/fleetlayer. Works with herdr, tmux, Rex and Orca, and with
 Claude Code, Codex, Gemini CLI, pi, OpenCode and Cursor's CLI. Many more coming soon.
 
 ## Claude Code is great until you add a second machine
@@ -114,7 +114,7 @@ https://fleetlayer.ai/screenshots/
 
 ## Keep everything you already use
 
-Fleetlayer works with the session manager you already run (herdr, tmux or Rex), and you keep using your terminal
+Fleetlayer works with the session manager you already run (herdr, tmux, Rex or Orca), and you keep using your terminal
 the way you do now. Your Claude sign-ins stay on your machines. Each piece is a separate program
 you can move to another machine or swap for something else. https://fleetlayer.ai/docs/concepts/
 
