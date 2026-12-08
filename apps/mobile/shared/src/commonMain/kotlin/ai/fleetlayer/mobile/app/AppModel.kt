@@ -241,9 +241,9 @@ class AppModel(
     val approvalsPending: Int get() = approvals?.pending?.size ?: 0
 
     /** How many Claude accounts the fleet reads, once asked: the Usage tab shows from the second (sc-11020). */
-    var accounts: Int by mutableStateOf(0)
+    var claudeAccounts: Int by mutableStateOf(0)
         private set
-    val usageShown: Boolean get() = accounts >= 2
+    val usageShown: Boolean get() = claudeAccounts >= 2
 
     /** The current fleet's client, for the screens still to come. */
     var client: Client<Transport>? = null
@@ -444,7 +444,7 @@ class AppModel(
         keysAsked.clear()
         fleet = Fleet()
         loaded = false
-        accounts = 0
+        claudeAccounts = 0
         sections = emptyList()
     }
 
@@ -861,7 +861,7 @@ class AppModel(
 
     /** Each Claude account's usage, or null when the fleet couldn't be asked. */
     suspend fun usage(): List<AccountUsage>? =
-        client?.let { runCatching { it.usage() }.getOrNull() }?.also { accounts = it.size }
+        client?.let { runCatching { it.usage() }.getOrNull() }?.also { claudeAccounts = it.size }
 
     /** Burn rates and forecasts, or null when the fleet has none to give or can't be asked. */
     suspend fun usageTrend(): UsageTrend? = client?.let { runCatching { it.usageTrend() }.getOrNull() }

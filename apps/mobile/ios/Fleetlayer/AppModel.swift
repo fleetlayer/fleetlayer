@@ -55,8 +55,8 @@ final class AppModel {
     /// What agents wait on the person for in this fleet, and this phone's key for answering.
     private(set) var approvals: Approvals?
     /// How many Claude accounts the fleet reads, once asked: the Usage tab shows from the second (sc-11020).
-    private(set) var accounts = 0
-    var usageShown: Bool { accounts >= 2 }
+    private(set) var claudeAccounts = 0
+    var usageShown: Bool { claudeAccounts >= 2 }
     private var sender: Sender<Network>?
     /// A change to the person's view that the control plane hasn't confirmed yet: shown at once, whatever the fleet's
     /// next answer still says.
@@ -221,7 +221,7 @@ final class AppModel {
         pendingView = nil
         viewProblem = nil
         (current, client, sender, fleet, loaded, outbox, sections) = (nil, nil, nil, Fleet(), false, Outbox(), [])
-        accounts = 0
+        claudeAccounts = 0
     }
 
     /// Brings a fleet's state out and starts following it.
@@ -476,7 +476,7 @@ final class AppModel {
     func usage() async -> [AccountUsage]? {
         guard let client else { return nil }
         let fresh = try? await client.usage()
-        if let fresh { accounts = fresh.count }
+        if let fresh { claudeAccounts = fresh.count }
         return fresh
     }
 

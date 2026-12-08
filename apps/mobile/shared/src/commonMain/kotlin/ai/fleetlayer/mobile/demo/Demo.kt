@@ -752,7 +752,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
 
     private fun readings(): JsonElement {
         // A newcomer's fleet has read no account yet, so its pictures have no Usage tab.
-        if (one) return obj("readings" to JsonArray(emptyList()))
+        if (options.one) return obj("readings" to JsonArray(emptyList()))
         val week = time(now + 4.days)
         val at = time(now)
         return obj(
