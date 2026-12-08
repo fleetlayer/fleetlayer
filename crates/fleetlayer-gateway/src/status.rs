@@ -233,8 +233,8 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
 <a class="pane-brand" href="/">{mark}<span>Fleetlayer</span></a>
 <h1>{headline}</h1>{lead}{open}
 {missing}
-<div class=card><table><thead><tr><th>Service</th><th>State</th><th>Last answered</th></tr></thead><tbody>{rows}</tbody></table></div>
-<div class=card><table><tbody>{others}</tbody></table></div>
+<div class=card><table class=cols><thead><tr><th>Service</th><th>State</th><th>Last answered</th></tr></thead><tbody>{rows}</tbody></table></div>
+<div class=card><table class=cols><tbody>{others}</tbody></table></div>
 {queued}
 <details><summary>Advanced</summary>
 <p>When something goes down or comes back: {alerts}.</p>
@@ -295,4 +295,6 @@ const CSS: &str = r#".status main{max-width:52rem;margin:0 auto;padding:var(--sp
 .status .next{margin:var(--space-sm) 0 var(--space-md)}.status .next .btn{color:var(--color-accent-ink)}
 .status details{margin-top:var(--space-lg)}.status summary{cursor:pointer;color:var(--color-ink-3);font-size:var(--text-sm)}
 .status th,.status td:last-child{white-space:nowrap}
+/* The services table and the row under it (the fleet link, heartbeats) share their State and Last answered columns. */
+.status table.cols{table-layout:fixed}.status .cols :is(td,th):nth-child(2){width:6.5rem}.status .cols :is(td,th):nth-child(3){width:7.5rem}
 @media (max-width:600px){.status .addr{display:none}.status td{overflow-wrap:break-word}}"#;
