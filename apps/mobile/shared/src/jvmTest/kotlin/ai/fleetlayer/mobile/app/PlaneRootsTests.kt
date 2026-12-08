@@ -6,6 +6,8 @@ import ai.fleetlayer.mobile.core.BrowserKeys
 import ai.fleetlayer.mobile.core.BrowserPerson
 import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.PlaneRoot
+import ai.fleetlayer.mobile.core.PlaneRootAlg
+import ai.fleetlayer.mobile.core.PlaneRootAdmin
 import ai.fleetlayer.mobile.core.PlaneRootProblem
 import ai.fleetlayer.mobile.core.PlaneRootState
 import ai.fleetlayer.mobile.core.PlaneRootVersion
@@ -26,11 +28,13 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -108,7 +112,15 @@ class PlaneRootsTests {
 
         val recoveryHash: ByteArray get() = initKey?.let { sha256(it) } ?: ByteArray(32) { 2 }
 
-        val id: String get() = PlaneRoot.planeId(ByteArray(32) { genesis }, recoveryHash)
+        /** A plane set up from its owner's kit shows a kit card (`fk_`); a lying host can show an `fp_` one instead. */
+        var kitCard: Boolean? = null
+        val kit: Boolean get() = kitCard ?: (initKey != null)
+
+        /** The kit proof version 1 came with, served beside the root; `proof` replaces it (null: none served). */
+        var kitProof: JsonElement? = null
+        var proof: (JsonElement?) -> JsonElement? = { it }
+
+        val id: String get() = PlaneRoot.planeId(ByteArray(32) { genesis }, recoveryHash, kit)
 
         override suspend fun send(request: APIRequest): TransportResponse = when (request.path) {
             ".well-known/fleetlayer-plane" -> if (waiting && initKey == null) {
@@ -117,13 +129,21 @@ class PlaneRootsTests {
                 ok(
                     """{"card":{"payload":{"v":1,"id":"$id",""" +
                         """"genesis":"${PlaneRoot.base64url(ByteArray(32) { genesis })}",""" +
-                        """"recovery_hash":"${PlaneRoot.base64url(recoveryHash)}","history":[],"keys":[],"issued":0,"expires":0},"kid":"k","sig":"s"}}""",
+                        """"recovery_hash":"${PlaneRoot.base64url(recoveryHash)}",""" + (if (kit) """"recovery":"kit",""" else "") +
+                        """"history":[],"keys":[],"issued":0,"expires":0},"kid":"k","sig":"s"}}""",
                 )
             }
             "v1/plane/init" -> init(request)
             ".well-known/fleetlayer-plane-root" ->
                 if (versions.isEmpty() || hideRoot) TransportResponse(404, ByteArray(0))
-                else ok(JsonObject(mapOf("versions" to JsonArray(versions.take(serve ?: versions.size).map { it.toJson() }))).toString())
+                else ok(
+                    JsonObject(
+                        listOfNotNull(
+                            "versions" to JsonArray(versions.take(serve ?: versions.size).map { it.toJson() }),
+                            proof(kitProof)?.let { "kit_proof" to it },
+                        ).toMap(),
+                    ).toString(),
+                )
             "v1/plane/root" -> take(request)
             else -> TransportResponse(404, ByteArray(0))
         }
@@ -158,6 +178,9 @@ class PlaneRootsTests {
             } catch (e: PlaneRootProblem) {
                 return TransportResponse(400, """{"error":"${e.message}"}""".encodeToByteArray())
             }
+            if (v.draft.version == 1L) {
+                kitProof = request.headers[PlaneRoot.KIT_PROOF_HEADER]?.let { readJson(PlaneRoot.unbase64url(it)!!.decodeToString()) { j -> j } }
+            }
             versions += v
             state = next
             if (loseAnswer) throw Exception("the connection dropped")
@@ -176,7 +199,7 @@ class PlaneRootsTests {
                 "plane" to v.draft.plane, "version" to PlaneRoot.hash(v.draft.bytes),
                 "root_recovery" to PlaneRoot.base64url(root), "plane_recovery" to PlaneRoot.base64url(plane),
             )
-            val signed = ("fleetlayer plane root kit v1\n" + lines.joinToString("") { (n, x) -> "$n ${x.length}:$x\n" }).encodeToByteArray()
+            val signed = ("fleetlayer plane root kit v1\n" + lines.joinToString("") { (n, x) -> "$n ${x.encodeToByteArray().size}:$x\n" }).encodeToByteArray()
             return crypto.ed25519Verify(root, signed, bytes("root_sig")) && crypto.ed25519Verify(plane, signed, bytes("plane_sig"))
         }
 
@@ -416,6 +439,56 @@ class PlaneRootsTests {
                 if (request.path == "v1/plane/init") TransportResponse(200, """{"plane_id":"${server.id}"}""".encodeToByteArray()) else server.send(request)
         }
         assertTrue("someone else set it up first" in problem { roots(lying, SoftHardware()).setUp("frs_good") })
+    }
+
+    @Test
+    fun aHostThatSetsUpAnOrdinaryPlaneAroundTheKitsKeyIsRefused() = runTest {
+        // sc-10930: an fp_ card around the owner's own recovery hash would let every other device skip the kit proof.
+        val server = FakePlane().apply { waiting = true; kitCard = false }
+        val prefs = MemoryPreferences()
+        val roots = roots(server, SoftHardware(), prefs)
+        assertTrue("didn't set itself up from your recovery kit" in problem { roots.setUp("frs_good") })
+        // Not remembered as the address's plane, and every later look still refuses it while the kit's seed is kept.
+        assertNull(prefs.string("planeRoot.fleet.https://fleet.example"))
+        assertTrue("didn't set itself up from your recovery kit" in problem { roots.standing() })
+        // And a kit seed kept from that setup doesn't go on to make a root there.
+        assertTrue("didn't set itself up from your recovery kit" in problem { roots.make(server.id, "frs_good") })
+        assertNull(server.state)
+        // A root the host makes there itself (around a recovery key of its own) isn't pinned either, and the seed stays.
+        val hostKey = ByteArray(32) { 4 }
+        val draft = PlaneRoot.first(server.id, PlaneRootAdmin.of(PlaneRootAlg.EdDSA, crypto.ed25519Public(hostKey)), crypto.ed25519Public(ByteArray(32) { 6 }), now)
+        val v = draft.signed(crypto.ed25519Sign(hostKey, draft.bytes))
+        server.versions += v
+        server.state = PlaneRoot.check(null, v, now, crypto)
+        assertTrue("didn't set itself up from your recovery kit" in problem { roots.standing() })
+        assertNull(prefs.string("planeRoot.${server.id}"))
+        assertNull(prefs.string("planeRoot.fleet.https://fleet.example"))
+    }
+
+    @Test
+    fun aKitPlanesRootCountsOnlyWithItsKitProof() = runTest {
+        val server = FakePlane().apply { waiting = true }
+        val roots = roots(server, SoftHardware())
+        val set = assertIs<RootStanding.None>(roots.setUp("frs_good"))
+        assertTrue(set.plane.startsWith("fk_"))
+        roots.make(set.plane, "frs_good")
+        assertNotNull(server.kitProof)
+        assertTrue(assertIs<RootStanding.Made>(roots.standing()).admin)
+
+        // A host that stops serving the proof, or serves another, could have swapped in a root of its own.
+        server.proof = { null }
+        assertTrue("serves no kit proof" in problem { roots.standing() })
+        val good = server.kitProof as JsonObject
+        for (field in listOf("root_sig", "plane_sig")) {
+            server.proof = { JsonObject(good + (field to JsonPrimitive(PlaneRoot.base64url(ByteArray(64) { 7 })))) }
+            assertTrue("doesn't verify" in problem { roots.standing() }, field)
+        }
+        server.proof = { JsonObject(good + ("plane_recovery" to JsonPrimitive(PlaneRoot.base64url(crypto.ed25519Public(ByteArray(32) { 5 }))))) }
+        assertTrue("isn't the one its signer was set up with" in problem { roots.standing() })
+        server.proof = { JsonObject(good + ("root_recovery" to JsonPrimitive(PlaneRoot.base64url(crypto.ed25519Public(ByteArray(32) { 5 }))))) }
+        assertTrue("isn't the one version 1 names" in problem { roots.standing() })
+        server.proof = { it }
+        assertTrue(assertIs<RootStanding.Made>(roots.standing()).admin)
     }
 
     @Test

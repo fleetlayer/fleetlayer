@@ -260,7 +260,9 @@ ID you give it (`--root`): do that from the command line.
   the proof version 1 came with beside the chain. `fleetlayer plane root show`, `init` and every other command that
   reads the root then take version 1 only with a proof that checks against the card's recovery hash, and refuse the
   root when it's missing or wrong: otherwise whoever hosts the plane could make the root around a recovery key of its
-  own. A card without the field (an `fp_` plane) was set up by hand, with nothing to check. A node takes the root only from a
+  own. The phone app does the same each time it reads the root, and after setting a plane up from its kit it refuses a
+  card that isn't a kit card (an `fp_` card around the kit's own recovery key would let every other device skip the
+  proof). A card without the field (an `fp_` plane) was set up by hand, with nothing to check. A node takes the root only from a
   pin its user made with `show`, which checked it. A card that later drops the field doesn't move a root a device has
   already pinned, since the pin holds version 1's chain. Signers set up before this change don't mark their card; nor do older
   clients read a card that carries the field (cards refuse fields they don't know), so update the command line and

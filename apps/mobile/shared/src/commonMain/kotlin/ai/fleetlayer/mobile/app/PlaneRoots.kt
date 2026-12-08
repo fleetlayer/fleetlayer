@@ -115,11 +115,15 @@ class PlaneRoots(
      * The plane's ID from its card (the same one this fleet's address showed before), its root's chain checked from
      * version 1 and against the pin; the pin moves on, and a version sent whose answer wasn't certain is settled.
      */
-    suspend fun standing(): RootStanding = card()?.let { standingOf(it.id) } ?: RootStanding.Waiting
+    suspend fun standing(): RootStanding = card()?.let { c -> standingOf(c).also { remember(c) } } ?: RootStanding.Waiting
 
-    private suspend fun standingOf(plane: String): RootStanding {
+    private suspend fun standingOf(card: PlaneRoot.Card): RootStanding {
+        val plane = card.id
+        // A plane this phone set up from its kit (the kept seed's key is the one the card was made around) must stay a
+        // kit card on every read, before anything is pinned or the seed, the only evidence of that setup, goes.
+        if (keptSeedMatches(card)) requireKitCard(card)
         val kept = kept(plane)
-        val versions = chain() ?: run {
+        val (versions, proof) = chain() ?: run {
             if (kept?.pin != null) {
                 throw PlaneRootProblem(
                     "This plane no longer serves its root, and this phone has seen root ${kept.pin.root}: don't make " +
@@ -132,6 +136,8 @@ class PlaneRoots(
         val state = PlaneRoot.replay(versions, kept?.pin?.root, now(), crypto)
         if (state.plane != plane) throw PlaneRootProblem("This address serves plane $plane, and its root names plane ${state.plane}.")
         PlaneRoot.checkPin(kept?.pin, versions, state)
+        // A plane its owner's app set up counts only with the kit proof that its root is the owner's (sc-10930).
+        PlaneRoot.checkKitServed(card, versions, proof, crypto)
         // A version sent without a certain answer: taken once the plane serves it, given up only once another version
         // holds its number (never because it isn't served yet: a plane can hold one back and publish it later).
         var name = kept?.keyName
@@ -221,7 +227,9 @@ class PlaneRoots(
         if (!card.recoveryHash.contentEquals(sha256(public))) {
             throw PlaneRootProblem("Plane $plane wasn't set up with this phone's recovery key: someone else set it up first. Don't use it.")
         }
-        return standingOf(plane)
+        requireKitCard(card)
+        remember(card)
+        return standingOf(card)
     }
 
     /** `POST v1/plane/init`: the plane's ID, or why not. */
@@ -260,15 +268,17 @@ class PlaneRoots(
         val now = now()
         val card = card() ?: throw PlaneRootProblem("This plane isn't set up yet.")
         if (card.id != plane) throw PlaneRootProblem("This address is now plane ${card.id}, not $plane: nothing was made.")
-        val standing = standingOf(plane)
+        val standing = standingOf(card)
         if (standing is RootStanding.Made) throw PlaneRootProblem("Plane $plane has a root already (${standing.state.root}).")
         // A plane set up here: the kit's seed is the one its recovery key came from, so the one kit recovers both, and
         // version 1 carries the kit's proof (the plane refuses it without). A kept seed that doesn't match is another
         // setup's: a fresh kit would be refused, so nothing is made.
         val kept = keptSeed()
-        if (kept != null && !card.recoveryHash.contentEquals(sha256(crypto.ed25519Public(PlaneRoot.signerRecoverySeed(kept))))) {
+        if (kept != null && !keptSeedMatches(card)) {
             throw PlaneRootProblem("This phone doesn't hold the kit plane $plane was set up with: nothing was made.")
         }
+        if (kept != null) requireKitCard(card)
+        remember(card)
         val seed = kept ?: crypto.random32()
         val name = keyName(plane, 1)
         val held = newKey(name)
@@ -361,7 +371,16 @@ class PlaneRoots(
             }
         }
 
-    /** The plane's card; null while it waits for its owner to set it up (503 `{"state": "waiting"}`). */
+    /** Whether the kit seed kept from setting a plane up here is the one this card's recovery key came from. */
+    private fun keptSeedMatches(card: PlaneRoot.Card): Boolean =
+        keptSeed()?.let { card.recoveryHash.contentEquals(sha256(crypto.ed25519Public(PlaneRoot.signerRecoverySeed(it)))) } == true
+
+    /**
+     * The plane's card; null while it waits for its owner to set it up (503 `{"state": "waiting"}`). Refused when the
+     * address shows another plane than the one it showed first; each caller [remember]s a new one only once the card
+     * has passed its own checks, so a card refused (a host's `fp_` card after a kit setup) is never taken as the
+     * address's plane.
+     */
     private suspend fun card(): PlaneRoot.Card? {
         val answer = try {
             client.transport.send(APIRequest(path = ".well-known/fleetlayer-plane"))
@@ -388,8 +407,12 @@ class PlaneRoots(
                     "may have been taken over. Don't act on it; check with your plane's other admins.",
             )
         }
-        if (seen == null) preferences.set(fleetKey, id)
         return card
+    }
+
+    /** Remembers the plane this fleet's address shows, the first time ([card] refuses another one after that). */
+    private fun remember(card: PlaneRoot.Card) {
+        if (preferences.string(fleetKey) == null) preferences.set(fleetKey, card.id)
     }
 
     private val fleetKey get() = "planeRoot.fleet.$address"
@@ -399,8 +422,17 @@ class PlaneRoots(
 
     private fun keptSeed(): ByteArray? = secrets.token(seedName)?.let(PlaneRoot::unbase64url)?.takeIf { it.size == 32 }
 
-    /** The served versions; null before a root is made. */
-    private suspend fun chain(): List<PlaneRootVersion>? {
+    /**
+     * A plane this phone set up from its kit must show a kit card (an `fk_` ID, `"recovery": "kit"`), or every other
+     * device would skip the kit proof: a host could answer with an `fp_` card around the owner's own recovery hash
+     * (sc-10930, as the command line's `plane_init::require_kit`).
+     */
+    private fun requireKitCard(card: PlaneRoot.Card) {
+        if (!card.kit || !card.id.startsWith("fk_")) throw PlaneRootProblem("The control plane didn't set itself up from your recovery kit: don't use it.")
+    }
+
+    /** The served versions and the kit proof served beside them; null before a root is made. */
+    private suspend fun chain(): Pair<List<PlaneRootVersion>, JsonElement?>? {
         val body = try {
             client.raw(APIRequest(path = ".well-known/fleetlayer-plane-root"))
         } catch (_: APIError.NotFound) {
@@ -408,7 +440,9 @@ class PlaneRoots(
         }
         return try {
             readJson(body.decodeToString()) { json ->
-                json.asObject()["versions"]?.asArray()?.map { PlaneRootVersion.fromJson(it) } ?: throw PlaneRootProblem("no versions")
+                val o = json.asObject()
+                val versions = o["versions"]?.asArray()?.map { PlaneRootVersion.fromJson(it) } ?: throw PlaneRootProblem("no versions")
+                versions to o["kit_proof"]
             }
         } catch (e: PlaneRootProblem) {
             throw e
