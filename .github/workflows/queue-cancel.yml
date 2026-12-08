@@ -5,7 +5,8 @@ name: Queue cancel
 # `concurrency: github.ref` never cancels the old group's runs: on 8 Dec 2026, 13 such runs held runners for up to two
 # hours and stalled the queue. A concurrency group keyed on the pull request can't be written either (expressions can't
 # strip the sha from the ref). So on every new group and every dequeue, this cancels each merge-group run that's still
-# queued or running for a commit that's no longer the head of any queue entry.
+# queued or running for a commit that's no longer the head of any queue entry. That includes a merged group's runs
+# still going (its commit is on main by then, and main's own push runs check it).
 on:
   merge_group:
   pull_request:
@@ -38,6 +39,12 @@ jobs:
           NAME: ${{ github.event.repository.name }}
         run: |
           set -euo pipefail
+          # The runs first, then the queue: a group the queue starts in between has runs this list doesn't hold, never
+          # runs missing from the queue it read. Runs younger than two minutes, and this workflow's own, are left alone.
+          runs=$(for status in queued in_progress waiting pending requested; do
+            gh api "repos/$REPO/actions/runs?event=merge_group&status=$status&per_page=100" \
+              --jq '.workflow_runs[] | "\(.id) \(.head_sha) \(.created_at) \(.head_branch) \(.name)"'
+          done | sort -u)
           # Fails (and cancels nothing) when the queue can't be read: an empty list must mean an empty queue.
           # shellcheck disable=SC2016 # $o and $n are GraphQL variables, not the shell's
           live=$(gh api graphql \
@@ -45,11 +52,12 @@ jobs:
             -f o="$OWNER" -f n="$NAME" \
             --jq '.data.repository.mergeQueue.entries.nodes | map(.headCommit.oid // empty) | join(" ")')
           echo "Groups the queue builds now: ${live:-none}"
-          for status in queued in_progress waiting pending requested; do
-            gh api "repos/$REPO/actions/runs?event=merge_group&status=$status&per_page=100" \
-              --jq '.workflow_runs[] | "\(.id) \(.head_sha) \(.head_branch) \(.name)"'
-          done | sort -u | while read -r id sha branch name; do
+          young=$(date -u -d '2 minutes ago' +%Y-%m-%dT%H:%M:%SZ)
+          while read -r id sha created branch name; do
+            [ -n "$id" ] || continue
             case " $live " in *" $sha "*) continue ;; esac
+            [ "$id" = "$GITHUB_RUN_ID" ] && continue
+            [[ "$created" > "$young" ]] && continue
             echo "Cancelling $name run $id for $branch: the queue no longer builds it"
             gh api -X POST "repos/$REPO/actions/runs/$id/cancel" >/dev/null || echo "Couldn't cancel run $id"
-          done
+          done <<< "$runs"
