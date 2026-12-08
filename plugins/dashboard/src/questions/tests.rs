@@ -152,12 +152,16 @@ fn a_lone_step_is_one_click_done_or_a_note_and_in_a_form_a_box_to_tick() {
     let card = form_card(&x, &step, "tok", Ok(()), 0);
     assert!(card.contains(r#"data-one-click"#), "{card}");
     assert!(
-        card.contains(r#"<button type="submit" name="q0" value="0" class="btn btn-sm btn-primary">Done</button>"#),
+        card.contains(
+            r#"<button type="submit" name="q0" value="0" class="btn btn-sm btn-primary" data-step-done>Done</button>"#
+        ),
         "{card}"
     );
     assert!(card.contains("Can't do it yet"), "{card}");
     assert!(
-        card.contains(r#"hidden><label class="prompt-other">"#) && card.contains("data-step-send>Send note"),
+        card.contains(r#"hidden><label class="prompt-other">"#)
+            && card.contains("Can't do it yet: tell the agent why</span>")
+            && card.contains("data-step-send>Send note"),
         "{card}"
     );
     assert!(!card.contains(r#"type="checkbox""#) && !card.contains(r#"type="radio""#), "{card}");

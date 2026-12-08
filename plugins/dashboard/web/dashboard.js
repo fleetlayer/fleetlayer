@@ -1027,10 +1027,16 @@ document.addEventListener("submit", (e) => {
 (() => {
   const ready = (f) => {
     if (f.classList.contains("is-sending")) return;
-    // A lone step (sc-10984): Done sends at once; its note's Send waits for words.
+    // A lone step (sc-10984): Done sends at once; its note's Send waits for words. Once there are words, the person has
+    // said they're not done, so Send note leads and Done steps back (Done still sends the words with it).
     if (f.matches("[data-one-click]")) {
       const note = f.querySelector("[data-step-send]");
-      if (note) note.disabled = !f.querySelector("textarea")?.value.trim();
+      const words = Boolean(f.querySelector("textarea")?.value.trim());
+      if (note) {
+        note.disabled = !words;
+        note.classList.toggle("btn-primary", words);
+      }
+      f.querySelector("[data-step-done]")?.classList.toggle("btn-primary", !words);
       return;
     }
     const send = f.querySelector(".prompt-send button");

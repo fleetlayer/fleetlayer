@@ -173,6 +173,9 @@ async function stepNote(page, theme, width) {
   await card.locator("[data-step-note]").click();
   await card.locator("textarea").fill("The hosting console is down for maintenance until noon.");
   if (!(await card.locator("[data-step-send]").isEnabled())) throw new Error(`step note, ${theme} ${width}px: Send note is off with words typed`);
+  // With words typed the person has said they're not done: Send note leads, Done steps back.
+  const leads = await card.evaluate((c) => [c.querySelector("[data-step-send]")?.classList.contains("btn-primary"), c.querySelector("[data-step-done]")?.classList.contains("btn-primary")]);
+  if (!leads[0] || leads[1]) throw new Error(`step note, ${theme} ${width}px: with words typed, Send note should be the primary button and Done not`);
   await page.evaluate(() => document.activeElement?.blur());
   await card.screenshot({ path: `${out}/questions-step-note-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
 }

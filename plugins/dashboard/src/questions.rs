@@ -268,11 +268,11 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
                 r#"<button type="button" class="btn btn-sm btn-ghost" data-step-note aria-expanded="false" aria-controls="{dom}-note">Can't do it yet</button>"#
             );
         }
-        o.push_str(r#"<button type="submit" name="q0" value="0" class="btn btn-sm btn-primary">Done</button></div>"#);
+        o.push_str(r#"<button type="submit" name="q0" value="0" class="btn btn-sm btn-primary" data-step-done>Done</button></div>"#);
         if f.questions[0].other {
             let _ = write!(
                 o,
-                r#"<div class="q-step-note" id="{dom}-note" hidden><label class="prompt-other"><span class="sr-only">What's in the way</span><textarea name="t0" rows="2" maxlength="8000" placeholder="What's in the way?"></textarea></label><div class="prompt-send"><button type="submit" class="btn btn-sm" data-step-send>Send note</button></div></div>"#
+                r#"<div class="q-step-note" id="{dom}-note" hidden><label class="prompt-other"><span class="q-step-label">Can't do it yet: tell the agent why</span><textarea name="t0" rows="2" maxlength="8000" placeholder="What's in the way?"></textarea></label><div class="prompt-send"><button type="submit" class="btn btn-sm" data-step-send>Send note</button></div></div>"#
             );
         }
         o.push_str("</form>");
