@@ -14,6 +14,7 @@ mod reconcile;
 mod render;
 mod rollout;
 mod s3;
+mod support;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

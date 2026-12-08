@@ -1,0 +1,66 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v1/cells/acme/support-windows"
+  },
+  "status": 200,
+  "note": "Newest first.",
+  "body": {
+    "windows": [
+      {
+        "id": "sw_7h3k5m2p4qx5c6v7b2n4m6k3ja",
+        "state": "closed",
+        "decides": null,
+        "staff": "6f1c2d3e-5a4b-4c3d-8e2f-1a2b3c4d5e6f",
+        "staff_name": "Sam Lee",
+        "agent": false,
+        "key_fingerprint": "SHA256:6a38 03d5 f059 902a 1c6d afbc 9ba4 7292 12f7 caac 0863 4cc3 ae76 b275 29f0 3827",
+        "ticket": "sc-1234",
+        "reason": "The owner asked why their second node won't link.",
+        "minutes": 30,
+        "asked_at": "2026-12-08T09:00:00Z",
+        "decided_at": "2026-12-08T09:02:00Z",
+        "opened_at": "2026-12-08T09:02:00Z",
+        "ends_at": "2026-12-08T09:32:00Z",
+        "closed_at": "2026-12-08T09:10:00Z",
+        "closed_by": "owner"
+      },
+      {
+        "id": "sw_2b6d3f7h3jq4r5s6t7u2v3w4xa",
+        "state": "denied",
+        "decides": null,
+        "staff": "6f1c2d3e-5a4b-4c3d-8e2f-1a2b3c4d5e6f",
+        "staff_name": "Sam Lee",
+        "agent": false,
+        "key_fingerprint": "SHA256:6a38 03d5 f059 902a 1c6d afbc 9ba4 7292 12f7 caac 0863 4cc3 ae76 b275 29f0 3827",
+        "ticket": "sc-1234",
+        "reason": "The owner asked why their second node won't link.",
+        "minutes": 30,
+        "asked_at": "2026-12-07T09:00:00Z",
+        "decided_at": "2026-12-07T09:05:00Z",
+        "opened_at": null,
+        "ends_at": null,
+        "closed_at": null,
+        "closed_by": null
+      },
+      {
+        "id": "sw_6c4e6g3k7mz2y3x4w5v6u7t2sa",
+        "state": "expired",
+        "decides": null,
+        "staff": "6f1c2d3e-5a4b-4c3d-8e2f-1a2b3c4d5e6f",
+        "staff_name": "Sam Lee",
+        "agent": false,
+        "key_fingerprint": "SHA256:6a38 03d5 f059 902a 1c6d afbc 9ba4 7292 12f7 caac 0863 4cc3 ae76 b275 29f0 3827",
+        "ticket": "sc-1234",
+        "reason": "The owner asked why their second node won't link.",
+        "minutes": 30,
+        "asked_at": "2026-12-05T09:00:00Z",
+        "decided_at": "2026-12-05T09:01:00Z",
+        "opened_at": "2026-12-05T09:01:00Z",
+        "ends_at": "2026-12-05T09:31:00Z",
+        "closed_at": null,
+        "closed_by": null
+      }
+    ]
+  }
+}

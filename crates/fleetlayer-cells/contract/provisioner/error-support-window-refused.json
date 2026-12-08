@@ -1,0 +1,38 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/v1/cells/acme/support-windows",
+    "body": {
+      "certificate": {
+        "payload": {
+          "staff": "6f1c2d3e-5a4b-4c3d-8e2f-1a2b3c4d5e6f",
+          "staff_name": "Sam Lee",
+          "agent": false,
+          "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+          "issued_at": 1796634000,
+          "not_after": 1799226000
+        },
+        "kid": "gr2q7gf5lh6pzfdn",
+        "sig": "ByQyly8z_7Z6S1UwP5wqhIwKbJ8blNoo6zbrJRbcllNRMrR8aG9RRbTF6awY3-xcpsl45k3rM2rnFUeya_p6Dw"
+      },
+      "ask": {
+        "payload": {
+          "plane_id": "fp_abcdefghijklmnopqrstuvwxyz",
+          "cell": "acme",
+          "nonce": "q2Fz7Rk1Yb0cXv9WmLp3sA",
+          "ticket": "sc-1234",
+          "reason": "The owner asked why their second node won't link.",
+          "minutes": 30,
+          "at": 1796720400
+        },
+        "kid": "ni4ahvpqlgicuhdn",
+        "sig": "hYL6H4cdWwzLDr289uJuAUaXoqPJsq0a1RtZvcYDCCos5xLjJ0aonmfcGbrxdxyam_FDvQCOqCet8S4_2NLLBA"
+      }
+    }
+  },
+  "status": 400,
+  "note": "The plane's reason, as it gave it: a bad certificate, signature, ticket, reason or length.",
+  "body": {
+    "error": "the certificate has run out"
+  }
+}

@@ -81,15 +81,16 @@ mod send_anyway;
 mod sends;
 mod sensitive;
 mod session_rules;
-mod signed_policy;
 mod settings;
 mod shares;
+mod signed_policy;
 mod signin;
 mod starts;
 mod status;
 mod stepup;
 mod streams;
 mod summaries;
+mod support;
 mod tlog;
 mod tls;
 mod unheard;
@@ -1075,6 +1076,7 @@ async fn main() -> anyhow::Result<()> {
     status::keep_events_for(settings.event_days.unwrap_or(status::DEFAULT_EVENT_DAYS));
     api::signin_is(settings.signin.clone());
     api::dashboard_is(settings.dashboard_address()?);
+    support::configure(settings.support.clone());
     api::other_names_are(settings.other_names.clone());
     pausing::configure(settings.pausing.clone());
     reconnecting::configure(settings.reconnect_minutes);
@@ -2960,6 +2962,10 @@ async fn serve(
             axum::routing::delete(browser_keys::delete)
                 .layer(axum::extract::DefaultBodyLimit::max(browser_keys::MAX_BODY)),
         )
+        .route("/v1/support/windows", get(support::get_windows).post(support::post_window))
+        .route("/v1/support/windows/{id}", get(support::get_window).delete(support::delete_window))
+        .route("/v1/support/windows/{id}/close", axum::routing::post(support::post_close))
+        .route("/v1/support/read/{what}", get(support::get_read))
         .route("/v1/windows", get(api::get_windows))
         .route("/v1/windows/{role}", axum::routing::delete(api::delete_window))
         .route("/v1/signin/person", axum::routing::post(signin::post_person))

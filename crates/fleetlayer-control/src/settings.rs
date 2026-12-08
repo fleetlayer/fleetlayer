@@ -39,6 +39,12 @@
 //! device_chains: true                    # optional: store people's device chains and sign devices in with them
 //! trouble_fallback: lead@laptop          # optional: where trouble nobody subscribes to goes (docs/events.md)
 //! tls: { names: [fleet.example.com], listen: 0.0.0.0:7443 }   # optional: serve HTTPS itself (`crate::tls`)
+//! support:                               # optional, off: support access windows on a hosted plane (`crate::support`)
+//!   windows: true
+//!   ca: <Ed25519 public key, base64url>  # proposed: trusted only once an owner's device approves it
+//!   revoked: ["SHA256:…"]                # staff key fingerprints; once seen, kept revoked
+//!   # or, on a hosted cell, only `file: /secrets/support/settings.json`: the same fields as JSON, plus the provisioner's
+//!   # relay token's hash (`relay_token_hash`), written by the provisioner and read again at each use
 //! ```
 
 use std::net::SocketAddr;
@@ -105,7 +111,32 @@ struct File {
     setup_code_hash_file: Option<String>,
     dashboard_file: Option<String>,
     view_token_at_start: Option<ViewTokenFile>,
+    #[serde(default)]
+    support: SupportFile,
     tls: Option<crate::tls::TlsFile>,
+}
+
+/// The `support:` section, checked: either its fields, or only `file` (read again at each use, `crate::support`).
+fn support_settings(f: &SupportFile, expand: &dyn Fn(&str) -> PathBuf) -> anyhow::Result<crate::support::Settings> {
+    if let Some(file) = &f.file {
+        anyhow::ensure!(
+            !f.windows && f.ca.is_none() && f.revoked.is_empty(),
+            "support: with `file`, the settings are all in the file: leave out windows, ca and revoked"
+        );
+        return Ok(crate::support::Settings { file: Some(expand(file)), ..Default::default() });
+    }
+    crate::support::checked(f.windows, f.ca.clone(), &f.revoked, None)
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct SupportFile {
+    #[serde(default)]
+    windows: bool,
+    ca: Option<String>,
+    #[serde(default)]
+    revoked: Vec<String>,
+    file: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -245,6 +276,9 @@ pub struct Settings {
     /// `view_token_at_start`: `(name, file holding the SHA-256 of a view token)`, added or updated at start
     /// (`crate::db::view_token_at_start`), for a view-only dashboard started beside the control plane.
     pub view_token_at_start: Option<(String, PathBuf)>,
+    /// `support`: support access windows (`crate::support`), off unless `windows` is set. The relay token's hash is
+    /// read from its file at start.
+    pub support: crate::support::Settings,
     /// `tls`: HTTPS served by the control plane itself, with a certificate of its own (`crate::tls`).
     pub tls: Option<crate::tls::TlsSettings>,
 }
@@ -421,6 +455,7 @@ impl Settings {
                 );
                 f.dashboard_file.as_deref().map(expand)
             },
+            support: support_settings(&f.support, &expand)?,
             view_token_at_start: f
                 .view_token_at_start
                 .map(|v| {

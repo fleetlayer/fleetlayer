@@ -179,8 +179,12 @@ variant controllabelled 'pod["metadata"]["labels"]["fleetlayer.dev/template"] = 
 refused "control's containers labelled signer" "$work/controllabelled.yaml" "approved release"
 variant controlstate 'spec["volumes"][0]["persistentVolumeClaim"]["claimName"] = "signer-state"'
 refused "the signer's volume in control's pod" "$work/controlstate.yaml" "signer-state"
-variant controlsetupsigner 'spec["volumes"][-1]["secret"]["secretName"] = "signer"'
+variant controlsetupsigner '[v for v in spec["volumes"] if v["name"] == "setup"][0]["secret"]["secretName"] = "signer"'
 refused "the signer's Secret behind control's setup volume" "$work/controlsetupsigner.yaml" "signer-state"
+variant controlrelay 'spec["volumes"].append({"name": "support-relay", "secret": {"secretName": "support-relay"}})'
+refused "the support relay token in control's pod" "$work/controlrelay.yaml" "a cell's pod mounts only"
+variant controlrelayswap '[v for v in spec["volumes"] if v["name"] == "support"][0]["secret"]["secretName"] = "support-relay"'
+refused "the support relay token behind control's support volume" "$work/controlrelayswap.yaml" "a cell's pod mounts only"
 variant controlsigner 'spec["volumes"][3]["secret"]["secretName"] = "signer"'
 refused "the signer's Secret in control's pod" "$work/controlsigner.yaml" "signer-state"
 FROM=signer variant signermixed 'spec["containers"][0]["image"] = "registry.example/fleetlayer/node@sha256:" + "6"*64'
@@ -273,7 +277,7 @@ else
   pass "manager: can't bind roles"
 fi
 
-# The provisioner's service account: cells' namespaces, their two bindings and five Secrets, new Cells; nothing else.
+# The provisioner's service account: cells' namespaces, their two bindings and seven Secrets, new Cells; nothing else.
 as=(--as=system:serviceaccount:fleetlayer-cells:provisioner)
 who=provisioner
 cat >"$work/ns-new.yaml" <<'EOF'
@@ -300,6 +304,8 @@ try allowed "cell-replica in cell-acme" create secret generic cell-replica -n ce
 try allowed "the Secret signer in cell-acme" create secret generic signer -n cell-acme --from-literal=a=b
 try allowed "the Secret cell-setup in cell-acme" create secret generic cell-setup -n cell-acme --from-literal=a=b
 try allowed "the Secret dashboard in cell-acme" create secret generic dashboard -n cell-acme --from-literal=token=flt_x
+try allowed "the Secret support in cell-acme" create secret generic support -n cell-acme --from-literal=settings.json={}
+try allowed "the Secret support-relay in cell-acme" create secret generic support-relay -n cell-acme --from-literal=token=flr_x
 try denied "another Secret in cell-acme" create secret generic other -n cell-acme --from-literal=a=b
 try denied "a Secret in default" create secret generic cell-replica -n default --from-literal=a=b
 try denied "a ConfigMap in cell-acme" create configmap x -n cell-acme
@@ -419,6 +425,8 @@ try denied "changing the dashboard's Secret" patch secret dashboard -n cell-acme
 try allowed "renewing cell-replica" patch secret cell-replica -n cell-acme -p '{"stringData":{"a":"c"}}'
 k create secret generic cell-setup -n cell-acme --from-literal=setup-code-hash=x >/dev/null
 try allowed "a new setup code in cell-setup" patch secret cell-setup -n cell-acme -p '{"stringData":{"setup-code-hash":"y"}}'
+try allowed "new support settings" patch secret support -n cell-acme -p '{"stringData":{"settings.json":"{\"windows\":false}"}}'
+try denied "changing the support relay token" patch secret support-relay -n cell-acme -p '{"stringData":{"token":"flr_mine"}}'
 if k "${as[@]}" get secrets -n kube-system >/dev/null 2>&1; then fail "provisioner: can read other Secrets"; else pass "provisioner: can't read other Secrets"; fi
 if k "${as[@]}" get secrets -n cell-acme >/dev/null 2>&1; then fail "provisioner: can list a cell's Secrets"; else pass "provisioner: can't list a cell's Secrets"; fi
 if k "${as[@]}" delete namespace cell-acme --dry-run=server >/dev/null 2>&1; then
