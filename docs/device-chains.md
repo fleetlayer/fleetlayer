@@ -135,7 +135,7 @@ says. The commands ask for the device's passphrase. `FLEETLAYER_DEVICE_PASSPHRAS
 `fleetlayer plane root`, and works only beside `FLEETLAYER_TEST_INSECURE_PASSPHRASE=1`, with a warning each time. Never
 set it where agents run: every program the shell starts can read it, and an agent that knows your passphrase can type
 it at a terminal too. `start`, `add-device` and `approve` never read it, since each puts a key that decides on a chain
-or approves with one: they always ask at the terminal.
+or approves with one, and neither does `fleetlayer plane root sign-policy`: they always ask at the terminal.
 
 ## A node joins your chain
 

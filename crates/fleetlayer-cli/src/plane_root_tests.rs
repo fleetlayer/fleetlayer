@@ -1376,3 +1376,17 @@ fn the_device_passphrase_variable_is_honoured_only_with_the_test_marker() {
         assert!(w.unwrap().contains("Ignoring FLEETLAYER_DEVICE_PASSPHRASE"));
     }
 }
+
+#[test]
+fn signing_the_policy_never_takes_the_passphrase_from_the_environment() {
+    let url = "https://plane.example".to_string();
+    let sign = RootCommand::SignPolicy {
+        url: url.clone(),
+        policy: "policy.yaml".into(),
+        tenant: "default".into(),
+        on: None,
+        out: None,
+    };
+    assert!(!env_passphrase_unlocks(&sign), "signing the policy widens what agents may do");
+    assert!(env_passphrase_unlocks(&RootCommand::Show { url, root: None, repin: false }));
+}

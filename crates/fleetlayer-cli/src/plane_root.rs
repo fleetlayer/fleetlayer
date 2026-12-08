@@ -782,9 +782,16 @@ fn today() -> String {
     jiff::Timestamp::now().strftime("%Y-%m-%d").to_string()
 }
 
+/// Whether `command` may unlock this device's key with the test-only passphrase from the environment. Signing the
+/// access policy never does: it widens what agents may do as much as adding a device that decides, so it asks at the
+/// terminal. `init` and `recover` make new keys, and `seal-key` only publishes one.
+fn env_passphrase_unlocks(command: &RootCommand) -> bool {
+    !matches!(command, RootCommand::SignPolicy { .. })
+}
+
 pub async fn run(command: RootCommand, json_out: bool) -> anyhow::Result<()> {
     let inputs = Inputs {
-        passphrase: env_passphrase(),
+        passphrase: env_passphrase().filter(|_| env_passphrase_unlocks(&command)),
         setup_code: std::env::var("FLEETLAYER_SETUP_CODE").ok(),
         repin: None,
         account_wait: None,
