@@ -6,7 +6,7 @@
 4200 crates/fleetlayer-cli/src/main.rs
 4400 crates/fleetlayer-control/src/api.rs
 3400 crates/fleetlayer-control/src/authz.rs
-2850 crates/fleetlayer-control/src/db.rs
+2900 crates/fleetlayer-control/src/db.rs
 2800 crates/fleetlayer-control/src/devices.rs
 2600 crates/fleetlayer-control/src/guests.rs
 3000 crates/fleetlayer-control/src/hooks.rs

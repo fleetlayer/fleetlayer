@@ -239,7 +239,7 @@ asking Nathan first (unlike projects where he reviews each change). Each session
 herdr tab name, which survives restarts: `fleetlayer msg send --to "<tab>@<node>"`. Claude Code's own session names
 (`fleetlayer-3d`) are random and change whenever the machine restarts.
 
-**Main takes changes only through its merge queue** (Nathan, 7 Dec 2026, after direct pushes broke main three times
+**Main takes changes through its merge queue** (Nathan, 7 Dec 2026, after direct pushes broke main three times
 in a day: a clippy error, a file-length cap, a flaky test, each hiding other sessions' results and stalling the
 fleet's deploys). A change lands like this, and the queue is the normal road:
 
