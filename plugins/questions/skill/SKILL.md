@@ -42,7 +42,9 @@ fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: a
   and each step on a line of its own (up to three): the dashboard numbers them. The answer reads `→ Done`, `→ Done; in
   their own words: …`, or `→ not ticked Done; in their own words: …` when they wrote instead (something's in the
   way: read it and act on it). In a form it's `"kind": "done"`, with no options.
-- Options are short labels; `--recommend` takes the option's number from 1. The person may also answer in their own
+- Options are short labels; `--recommend` takes the option's number from 1. In a form (`--form`, the MCP tool's
+  `form`), mark the option itself: `{"label": "eu", "recommended": true}`. A numbered `recommended` on the question is
+  refused. The person may also answer in their own
   words unless you pass `--no-other`.
 - `--to <handle>` when only one person may answer (on a fleet shared by several people).
 - `--title` names the whole form, and `--priority high` for something that holds up real work. Each question

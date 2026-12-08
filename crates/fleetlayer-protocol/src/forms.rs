@@ -335,15 +335,47 @@ pub fn ask_form(a: &AskFlags) -> Result<serde_json::Value, String> {
         q["header"] = json!(h);
     }
     if let Some(r) = a.recommend {
-        if r < 1 {
-            return Err("recommend counts from 1".into());
+        if r < 1 || r as usize > a.options.len() {
+            return Err(format!("recommend takes an option's number, 1 to {}", a.options.len()));
         }
-        q["recommended"] = json!(r - 1);
+        q["options"][(r - 1) as usize]["recommended"] = json!(true);
     }
     let mut v = json!({"questions": [q]});
     for (k, val) in [("title", &a.title), ("priority", &a.priority), ("to", &a.to), ("replaces", &a.replaces)] {
         if let Some(val) = val {
             v[k] = json!(val);
+        }
+    }
+    Ok(v)
+}
+
+/// A question as an agent asks it (`fleetlayer ask --form`, the MCP `ask` tool, the questions plugin's `ask`), made
+/// into the form's shape. The asker marks the option it recommends, `{"label": "…", "recommended": true}`, never by
+/// number: a question's `recommended` index counted from 0 where `--recommend` counts from 1, and an agent that wrote
+/// 1 for the first option put Recommended on the second (q_54, 8 Dec 2026). So a numbered `recommended` is refused,
+/// saying how to write it, and the marked option becomes the form's index.
+pub fn ask_input(mut v: serde_json::Value) -> Result<serde_json::Value, String> {
+    let Some(questions) = v.get_mut("questions").and_then(|q| q.as_array_mut()) else { return Ok(v) };
+    for (i, q) in questions.iter_mut().enumerate() {
+        let n = i + 1;
+        if q.get("recommended").is_some() {
+            return Err(format!(
+                "question {n}: mark the option you recommend instead of numbering it: \
+                 \"options\": [{{\"label\": \"…\", \"recommended\": true}}, …]"
+            ));
+        }
+        let mut marked = vec![];
+        for (j, o) in q.get_mut("options").and_then(|o| o.as_array_mut()).into_iter().flatten().enumerate() {
+            match o.as_object_mut().and_then(|o| o.remove("recommended")) {
+                None | Some(serde_json::Value::Bool(false)) => {}
+                Some(serde_json::Value::Bool(true)) => marked.push(j),
+                Some(_) => return Err(format!("question {n}: an option's recommended is true or false")),
+            }
+        }
+        match marked[..] {
+            [] => {}
+            [j] => q["recommended"] = serde_json::json!(j),
+            _ => return Err(format!("question {n}: recommend one option, not {}", marked.len())),
         }
     }
     Ok(v)
@@ -449,6 +481,33 @@ mod tests {
         assert_eq!(form.problem(), None);
         let both = AskFlags { options: vec!["a".into(), "b".into()], ..flags };
         assert!(ask_form(&both).unwrap_err().contains("one checkbox"));
+    }
+
+    #[test]
+    fn the_asker_marks_the_option_it_recommends_and_never_numbers_it() {
+        use serde_json::json;
+        let marked = json!({"questions": [{"question": "Which?", "kind": "one",
+            "options": [{"label": "a"}, {"label": "b", "recommended": true}]}]});
+        let v = ask_input(marked).unwrap();
+        assert_eq!(v["questions"][0]["recommended"], 1, "the form's index, from 0");
+        assert_eq!(v["questions"][0]["options"][1], json!({"label": "b"}), "the mark is taken off");
+        let numbered = json!({"questions": [{"question": "Which?", "kind": "one", "recommended": 1,
+            "options": [{"label": "a"}, {"label": "b"}]}]});
+        let e = ask_input(numbered).unwrap_err();
+        assert!(e.contains("question 1") && e.contains(r#""recommended": true"#), "{e}");
+        let two = json!({"questions": [{"question": "Which?", "kind": "one",
+            "options": [{"label": "a", "recommended": true}, {"label": "b", "recommended": true}]}]});
+        assert!(ask_input(two).unwrap_err().contains("one option"));
+        // The flag counts from 1, and marks that option.
+        let flags = AskFlags {
+            question: Some("Which?".into()),
+            options: vec!["a".into(), "b".into()],
+            recommend: Some(1),
+            ..Default::default()
+        };
+        let v = ask_input(ask_form(&flags).unwrap()).unwrap();
+        assert_eq!(v["questions"][0]["recommended"], 0, "--recommend 1 is the first option");
+        assert!(ask_form(&AskFlags { recommend: Some(3), ..flags }).unwrap_err().contains("1 to 2"));
     }
 
     #[test]

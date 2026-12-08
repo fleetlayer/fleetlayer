@@ -41,7 +41,9 @@ Up to four questions in one form, each one of:
 
 The person may answer a choice in their own words too, unless the agent passes `--no-other`. A form can have a title,
 a priority (low, normal, high) and `--to <handle>`, when only one person on a shared fleet may answer. Up to four
-questions at once go in as JSON (`--form`); `fleetlayer ask --help` has the shape. There's no secret field: answers are
+questions at once go in as JSON (`--form`); `fleetlayer ask --help` has the shape. There, the option the agent
+recommends is marked on the option itself (`{"label": "eu", "recommended": true}`), never numbered: a numbered
+`recommended` is refused, with how to write it. There's no secret field: answers are
 stored and shown on every device, so a question never asks for a password or a key.
 
 An agent with Fleetlayer's MCP tools can ask with the `ask` tool instead ([MCP](../mcp.md)): the same fields, or the
