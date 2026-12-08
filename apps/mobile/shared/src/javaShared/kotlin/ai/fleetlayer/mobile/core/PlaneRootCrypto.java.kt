@@ -11,6 +11,8 @@ import org.bouncycastle.crypto.params.ECDomainParameters
 import org.bouncycastle.crypto.params.ECPublicKeyParameters
 import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
 import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
+import org.bouncycastle.crypto.params.X25519PrivateKeyParameters
+import org.bouncycastle.crypto.params.X25519PublicKeyParameters
 import org.bouncycastle.crypto.signers.ECDSASigner
 import org.bouncycastle.crypto.signers.Ed25519Signer
 import org.bouncycastle.math.ec.rfc8032.Ed25519
@@ -20,6 +22,18 @@ object BouncyCastlePlaneRootCrypto : PlaneRootCrypto {
     private val curve = SECNamedCurves.getByName("secp256r1")
     private val domain = ECDomainParameters(curve.curve, curve.g, curve.n, curve.h)
     private val random = SecureRandom()
+
+    override fun x25519Public(secret: ByteArray): ByteArray = X25519PrivateKeyParameters(secret, 0).generatePublicKey().encoded
+
+    // BouncyCastle throws on an all-zero result (a small-order key on the other side): null, as the interface says.
+    override fun x25519Agree(secret: ByteArray, theirPublic: ByteArray): ByteArray? = try {
+        if (theirPublic.size != 32) null
+        else ByteArray(32).also { X25519PrivateKeyParameters(secret, 0).generateSecret(X25519PublicKeyParameters(theirPublic, 0), it, 0) }
+    } catch (_: IllegalStateException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    }
 
     override fun ed25519Public(seed: ByteArray): ByteArray = Ed25519PrivateKeyParameters(seed, 0).generatePublicKey().encoded
 

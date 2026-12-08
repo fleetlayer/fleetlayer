@@ -37,6 +37,15 @@ interface PlaneRootCrypto {
     /** Whether `publicKey` is an uncompressed P-256 point on the curve. */
     fun p256OnCurve(publicKey: ByteArray): Boolean
 
+    /** An X25519 key's 32-byte public half from its 32-byte secret (RFC 7748; the platform clamps it). */
+    fun x25519Public(secret: ByteArray): ByteArray
+
+    /**
+     * The X25519 shared secret of `secret` and the other side's 32-byte public key, or null when the platform refuses
+     * it. The core refuses an all-zero result itself ([Sas.agree]), whatever the platform does.
+     */
+    fun x25519Agree(secret: ByteArray, theirPublic: ByteArray): ByteArray?
+
     /** 32 random bytes from the platform's secure generator. */
     fun random32(): ByteArray
 }

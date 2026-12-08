@@ -16,6 +16,8 @@ object IosPlaneRootBridge {
     var p256Verify: ((NSData, NSData, NSData) -> Boolean)? = null
     var p256OnCurve: ((NSData) -> Boolean)? = null
     var random32: (() -> NSData?)? = null
+    var x25519Public: ((NSData) -> NSData?)? = null
+    var x25519Agree: ((NSData, NSData) -> NSData?)? = null
 }
 
 private class CryptoKitPlaneRootCrypto(
@@ -25,7 +27,12 @@ private class CryptoKitPlaneRootCrypto(
     val pVerify: (NSData, NSData, NSData) -> Boolean,
     val onCurve: (NSData) -> Boolean,
     val random: () -> NSData?,
+    val xPublic: (NSData) -> NSData?,
+    val xAgree: (NSData, NSData) -> NSData?,
 ) : PlaneRootCrypto {
+    override fun x25519Public(secret: ByteArray) = xPublic(secret.toNSData())?.toByteArray() ?: throw PlaneRootProblem("not an X25519 secret")
+    override fun x25519Agree(secret: ByteArray, theirPublic: ByteArray) =
+        xAgree(secret.toNSData(), theirPublic.toNSData())?.toByteArray()?.takeIf { it.size == 32 }
     override fun ed25519Public(seed: ByteArray) = edPublic(seed.toNSData())?.toByteArray() ?: throw PlaneRootProblem("not an Ed25519 seed")
     override fun ed25519Sign(seed: ByteArray, message: ByteArray) =
         edSign(seed.toNSData(), message.toNSData())?.toByteArray() ?: throw PlaneRootProblem("couldn't sign with the recovery key")
@@ -43,5 +50,6 @@ actual fun platformPlaneRootCrypto(): PlaneRootCrypto? = with(IosPlaneRootBridge
     CryptoKitPlaneRootCrypto(
         ed25519Public ?: return null, ed25519Sign ?: return null, ed25519Verify ?: return null,
         p256Verify ?: return null, p256OnCurve ?: return null, random32 ?: return null,
+        x25519Public ?: return null, x25519Agree ?: return null,
     )
 }
