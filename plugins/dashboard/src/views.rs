@@ -1514,6 +1514,9 @@ pub fn session_busy(x: &Session) -> bool {
 pub struct SessionParts<'a> {
     pub sharing: &'a str,
     pub details_open: bool,
+    /// What waits on the person at the end of the conversation (its questions and its prompt): cards in the chat's
+    /// flow, reached by scrolling like any message, never pinned over it.
+    pub waiting: &'a str,
     pub foot: &'a str,
 }
 
@@ -1531,7 +1534,7 @@ pub fn session_page(
     before: Option<u64>,
     parts: SessionParts,
 ) -> String {
-    let SessionParts { sharing, details_open, foot: composer } = parts;
+    let SessionParts { sharing, details_open, waiting, foot: composer } = parts;
     let mut o = String::new();
     let _ = write!(
         o,
@@ -1636,6 +1639,9 @@ pub fn session_page(
             let _ = write!(o, r#"<ol class="chat-rows">{}</ol>"#, crate::chat::rows_html(&rows, &w));
             if items.is_empty() {
                 o.push_str(r#"<p class="empty chat-empty">Nothing said yet.</p>"#);
+            }
+            if live {
+                o.push_str(waiting);
             }
             if !live {
                 let _ = write!(

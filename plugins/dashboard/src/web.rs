@@ -1434,10 +1434,15 @@ async fn page_session(
     };
     let forms = crate::questions::forms_for(x, handle(&v), &answered);
     let counts = Counts::of(crate::questions::waiting(&snap, handle(&v), &answered, now).len(), &snap, powers.act);
-    let foot = format!(
-        "{}{}{}{}",
+    // Its questions and its prompt end the conversation, in its flow; only the queue and the message box stay at the
+    // bottom of the window (Nathan, 8 Dec 2026: "no stuck question - make it just normal part of the scrolling chat").
+    let waiting = format!(
+        "{}{}",
         crate::questions::session_forms(x, &forms, &v.csrf, can, now),
-        crate::prompt::card(x, &base, &v.csrf, can),
+        crate::prompt::card(x, &base, &v.csrf, can)
+    );
+    let foot = format!(
+        "{}{}",
         views::session_queue(x, &base, &v.csrf, can.is_ok()),
         views::composer(x, &base, &v.csrf, person_id(&v).unwrap_or("you"), can, note)
     );
@@ -1449,7 +1454,7 @@ async fn page_session(
         transcript.as_ref().map_err(String::as_str),
         &handoffs,
         q.before,
-        views::SessionParts { sharing: &sharing, details_open, foot: &foot },
+        views::SessionParts { sharing: &sharing, details_open, waiting: &waiting, foot: &foot },
     );
     if let Some(t) = tier {
         // Under the page's head: what the person asked for that didn't happen.

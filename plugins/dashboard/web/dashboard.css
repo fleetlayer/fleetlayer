@@ -686,12 +686,13 @@ main.wrap:has(> .session-top) {
   .share-actions .btn { width: 100%; }
 }
 
-/* A blocked session's prompt (sc-9814, stage 3): above the queue and the message box, answered here as on the phone.
-   Kept to part of the window, so a long plan or form scrolls inside it and the box stays in reach. */
+/* A blocked session's prompt (sc-9814, stage 3), answered here as on the phone: a card at the end of the conversation,
+   in its flow, so a long plan or form scrolls with the page and never covers the chat (Nathan, 8 Dec 2026). Positioned,
+   so its visually hidden labels stay inside it. */
 .chat-prompt:empty { display: none; }
 .chat-prompt {
-  display: grid; gap: var(--space-xs); max-height: min(60vh, 34rem); overflow-y: auto; overscroll-behavior: contain;
-  margin-bottom: var(--space-xs); padding: var(--space-sm); border: 1px solid var(--color-rule-2);
+  position: relative; display: grid; gap: var(--space-xs);
+  margin-top: var(--space-md); padding: var(--space-sm); border: 1px solid var(--color-rule-2);
   border-left: 3px solid var(--color-warn); border-radius: var(--radius-md); background: var(--color-surface); box-shadow: var(--shadow-card);
 }
 .prompt-head { margin: 0; font-weight: 600; color: var(--color-ink); overflow-wrap: anywhere; }
@@ -748,9 +749,10 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 .prompt-off { margin: 0; }
 
 /* Questions agents ask without stopping (sc-10503): a card of their own tint, as on the phone, since the session
-   carries on while one waits. On a session's page they sit above its prompt; on Questions each is under its session. */
+   carries on while one waits. On a session's page they end the conversation, above its prompt, each a card in the
+   chat's flow; on Questions each is under its session. */
 .chat-forms:empty { display: none; }
-.chat-forms { display: grid; gap: var(--space-xs); margin-bottom: var(--space-xs); max-height: min(50vh, 30rem); overflow-y: auto; overscroll-behavior: contain; }
+.chat-forms { display: grid; gap: var(--space-sm); margin-top: var(--space-md); }
 .chat-forms .chat-prompt { margin: 0; }
 .q-form { background: color-mix(in oklch, var(--color-warn-soft) 55%, var(--color-surface)); }
 .q-marks { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs); }
@@ -759,7 +761,7 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 .prompt-send button:disabled { cursor: not-allowed; opacity: 0.55; }
 .q-list { display: grid; gap: var(--space-lg); }
 .q-item { display: grid; gap: var(--space-2xs); min-width: 0; }
-.q-item .chat-prompt { max-height: none; overflow: visible; margin: 0; }
+.q-item .chat-prompt { margin: 0; }
 .btn.is-busy { position: relative; color: transparent; pointer-events: none; }
 .btn.is-busy::after {
   content: ""; position: absolute; inset: 0; margin: auto; width: 1em; height: 1em; border-radius: 50%;

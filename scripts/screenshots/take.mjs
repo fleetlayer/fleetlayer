@@ -85,9 +85,12 @@ const widths = [
 
 // A session's page as a reader sees it in the window, at the newest message: its head stays at the top (under the
 // phone's bar) with Details at its right, and the message box stays at the bottom, all the way to the end of the
-// conversation (sc-9814). Checked halfway down and at the end, and the end is shot: a break fails the run.
-async function sessionWindow(page, theme, width) {
-  await page.goto(base + "/sessions/workers/d1f0", { waitUntil: "networkidle" });
+// conversation (sc-9814). Checked halfway down and at the end, and the end is shot: a break fails the run. On a page
+// with questions, every question is a card at the end of the conversation, reached by scrolling, never pinned over it,
+// and the page ends where its content does (Nathan, 8 Dec 2026: a question stuck over the chat, a second one out of
+// reach, and the page scrolling into empty space below everything).
+async function sessionWindow(page, theme, width, path = "/sessions/workers/d1f0", name = "session-end") {
+  await page.goto(base + path, { waitUntil: "networkidle" });
   await page.evaluate(() => document.fonts.ready);
   for (const at of ["middle", "end"]) {
     const got = await page.evaluate((at) => {
@@ -103,17 +106,29 @@ async function sessionWindow(page, theme, width) {
         detailsRight: Math.round(box(".session-details > summary").right),
         headRight: Math.round(box(".session-top").right),
         footBottom: Math.round(box(".chat-foot").bottom),
+        footTop: Math.round(box(".chat-foot").top),
         window: innerHeight,
+        past: Math.round(doc.scrollHeight - (document.body.getBoundingClientRect().bottom + scrollY)),
+        cards: [...document.querySelectorAll(".q-form, #chat-prompt:not(:empty)")].map((c) => ({
+          inFlow: Boolean(c.closest(".chat-scroll")),
+          bottom: Math.round(c.getBoundingClientRect().bottom),
+        })),
       };
     }, at);
     const broken = [];
-    if (got.end < 200) broken.push(`the conversation is too short to scroll (${got.end}px)`);
+    if (name === "session-end" && got.end < 200) broken.push(`the conversation is too short to scroll (${got.end}px)`);
     if (got.top !== got.under) broken.push(`the head is at ${got.top}px, not ${got.under}px`);
     if (got.headRight - got.detailsRight > 32) broken.push(`Details ends ${got.headRight - got.detailsRight}px left of the head's right`);
     if (Math.abs(got.footBottom - got.window) > 1) broken.push(`the message box ends at ${got.footBottom}px, not the window's ${got.window}px`);
+    if (got.past > 1) broken.push(`the page goes on ${got.past}px past its content`);
+    got.cards.forEach((c, i) => {
+      if (!c.inFlow) broken.push(`card ${i + 1} isn't in the conversation's flow`);
+    });
+    const last = got.cards.at(-1);
+    if (at === "end" && last && last.bottom > got.footTop + 1) broken.push(`the last card ends at ${last.bottom}px, under the message box at ${got.footTop}px`);
     if (broken.length) throw new Error(`session page, ${theme} ${width}px, scrolled to the ${at}: ${broken.join("; ")}`);
   }
-  await page.screenshot({ path: `${out}/session-end-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
+  await page.screenshot({ path: `${out}/${name}-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
 }
 
 // The tab's icon with what waits on the person (crates/fleetlayer-tab-badge): the demo's page must draw it, and
@@ -182,7 +197,10 @@ try {
           caret: "hide",
         });
       }
-      if (!browserKeys && !firstRun) await sessionWindow(page, theme, width);
+      if (!browserKeys && !firstRun) {
+        await sessionWindow(page, theme, width);
+        await sessionWindow(page, theme, width, "/sessions/workers/44aa", "session-asked-end");
+      }
       await context.close();
     }
     if (!browserKeys && !firstRun && theme === "light") await tabBadges(browser);
