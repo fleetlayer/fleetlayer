@@ -141,6 +141,9 @@ try {
               })
             : r.continue(),
         );
+        // The pane reads its state as the page loads.
+        await p.reload({ waitUntil: "load" });
+        await p.waitForSelector('#live[data-state="on"]');
         await p.click(".share-toggle");
         await p.waitForSelector(".share-pane[open]");
         await p.evaluate(() => document.activeElement?.blur());

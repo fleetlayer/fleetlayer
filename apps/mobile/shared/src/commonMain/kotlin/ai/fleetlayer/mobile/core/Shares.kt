@@ -23,7 +23,7 @@ enum class ShareLength(val title: String, val length: Duration?) {
     HOUR("An hour", 1.hours),
     DAY("A day", 1.days),
     WEEK("A week", 7.days),
-    STOPPED("Until you stop it", null),
+    STOPPED("No end", null),
     ;
 
     /** When a share made `now` ends; null: when it's stopped. */

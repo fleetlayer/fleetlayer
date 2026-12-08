@@ -253,13 +253,13 @@ pub fn pane(node: &str, id: &str, s: &Sharing, csrf: &str, now: i64) -> String {
 <label class="choice"><input type="radio" name="verb" value="chat"><span><span class="choice-title">Chat</span><span class="sub">Chat lets them talk to this session and approve its prompts, as if they were you. It asks for your passkey first.</span></span></label>
 </fieldset>
 <label class="choice choice-agents"><input type="checkbox" name="agents" value="1"><span><span class="choice-title">Also their agents</span><span class="sub">Their agents can read the transcript too. With Read only.</span></span></label>
-<div class="form-fields">{for_field}
+{for_field}<div class="form-fields">
 <label class="field"><span class="label">Why <span class="sub">(optional)</span></span><input class="input" name="why" maxlength="300" placeholder="Pairing on the review" autocomplete="off"></label></div>
 <div class="share-actions"><button class="btn btn-primary">Share</button></div></form></details>"#,
         for_field = crate::settings::segmented_field(
             "for",
             "For",
-            &[("hour", "An hour"), ("day", "A day"), ("week", "A week"), ("stopped", "Until you stop it")],
+            &[("hour", "An hour"), ("day", "A day"), ("week", "A week"), ("stopped", "No end")],
             "day",
             ""
         ),
