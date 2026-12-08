@@ -89,7 +89,7 @@ pub enum LeaseCommand {
         #[command(flatten)]
         at: At,
     },
-    /// Every kind of lease, who holds and who waits, and the leases that ended lately.
+    /// Every kind of lease, who holds and who waits. The leases that ended lately come too.
     List {
         /// Only this kind's.
         #[arg(long)]
@@ -133,9 +133,9 @@ pub enum LeaseCommand {
         #[command(flatten)]
         at: At,
     },
-    /// Run a command holding a lease, and release it when the command ends, however it ends (its exit, a failure, a
-    /// signal), passing its exit code through: `fleetlayer lease run build-server -- cargo test`. The way to take a
-    /// lease for one-shot work: nothing to release, and no lease left held after it.
+    /// Run a command holding a lease, released however the command ends (its exit, a failure, a signal), passing its
+    /// exit code through: `fleetlayer lease run build-server -- cargo test`. The way to take a lease for one-shot
+    /// work: nothing to release, and no lease left held after it.
     Run {
         /// The kind of lease.
         kind: String,

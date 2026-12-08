@@ -75,7 +75,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         &[
             (
                 "Start a session on another machine, with its first prompt",
-                "fleetlayer session start --on server --tab review --cwd /srv/app --prompt \"Review PR 12\"",
+                "fleetlayer session start --on server --tab ci --cwd /srv --prompt \"Fix CI\"",
             ),
             (
                 "Hand your work to a new session on another machine",
@@ -95,7 +95,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
             ("A yes-or-no question", "fleetlayer ask \"Ship it today?\""),
             (
                 "Choices, with the one you recommend",
-                "fleetlayer ask \"Which database?\" --option SQLite --option Postgres --recommend 1",
+                "fleetlayer ask \"Which one?\" --option SQLite --option Postgres --recommend 1",
             ),
             ("A step only they can do", "fleetlayer ask \"Approve the sign-in on your phone\" --done"),
         ],
@@ -111,7 +111,10 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         "subscribe",
         &[
             ("This commit's CI results, then it ends", "fleetlayer subscribe ci --commit"),
-            ("This branch's CI failures and its pull request's reviews", "fleetlayer subscribe ci --branch --failures"),
+            (
+                "Only this branch's failed CI runs, and its pull request's reviews",
+                "fleetlayer subscribe ci --branch --failures",
+            ),
             ("Stop", "fleetlayer unsubscribe ci --branch"),
         ],
     ),
@@ -131,6 +134,12 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     ),
     ("find", &[("Sessions that worked on something, ended ones too", "fleetlayer find \"cli help\" --since 3d")]),
     ("pages", &[("Show your person a report", "fleetlayer pages push ./2026-12-08-report --space personal")]),
+];
+
+/// Flags of a front-page command left out of its `-h`, being rarely used (`--help` still lists them).
+const RARE_FLAGS: &[(&str, &[&str])] = &[
+    ("ask", &["form", "replaces", "header", "title", "no_other"]),
+    ("subscribe", &["remote", "target", "start", "cwd", "harness", "actions", "skip_authors", "subject"]),
 ];
 
 /// The first sentence of a description: up to its first full stop, colon, semicolon or bracket.
@@ -160,14 +169,17 @@ fn shorten(cmd: Command) -> Command {
             shorten(c)
         });
     }
+    let rare = RARE_FLAGS.iter().find(|r| r.0 == cmd.get_name()).map(|r| r.1).unwrap_or(&[]);
     let args: Vec<_> = cmd.get_arguments().map(|a| a.get_id().clone()).collect();
     for id in args {
+        let hide = rare.contains(&id.as_str());
         cmd = cmd.mut_arg(id, |a| {
             let long = a.get_long_help().or(a.get_help()).map(|h| h.to_string());
-            match long {
+            let a = match long {
                 Some(long) => a.help(first_sentence(&long)).long_help(long),
                 None => a,
-            }
+            };
+            if hide { a.hide_short_help(true) } else { a }
         });
     }
     if let Some((_, examples)) = EXAMPLES.iter().find(|e| e.0 == cmd.get_name()) {
@@ -334,7 +346,16 @@ mod tests {
             std::println!("=== fleetlayer {name} -h\n{}", e.render());
         }
         std::println!("=== fleetlayer session -h\n{short}");
+        for (_, name, _, front) in COMMANDS {
+            if *front && *name != "admin" {
+                let page = cmd.try_get_matches_from_mut(["fleetlayer", name, "-h"]).unwrap_err().render().to_string();
+                for line in page.lines() {
+                    assert!(line.chars().count() <= 80, "fleetlayer {name} -h, past 80 columns: {line:?}");
+                }
+            }
+        }
         assert!(short.find("Examples:").unwrap() < short.find("Commands:").unwrap(), "{short}");
+        assert!(short.find("  resume").unwrap() < short.find("  tier").unwrap(), "{short}");
         assert!(!short.contains("--socket") && long.contains("--socket"), "{short}");
         let send_now = cmd.try_get_matches_from_mut(["fleetlayer", "session", "send-now", "--help"]).unwrap_err();
         assert!(!short.contains("ctrl+x") && send_now.render().to_string().contains("ctrl+x"), "{short}");

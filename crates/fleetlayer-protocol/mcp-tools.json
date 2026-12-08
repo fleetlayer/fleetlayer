@@ -48,7 +48,7 @@
           "type": "string"
         },
         "raw": {
-          "description": "The node's or control plane's own view, as JSON, instead of the flat records",
+          "description": "The node's or control plane's own JSON. Without it, flat records",
           "type": "boolean"
         },
         "since": {
@@ -81,7 +81,7 @@
           "type": "string"
         },
         "raw": {
-          "description": "The node's or control plane's own view, as JSON, instead of the flat records",
+          "description": "The node's or control plane's own JSON. Without it, flat records",
           "type": "boolean"
         },
         "since": {
@@ -171,7 +171,7 @@
         },
         "duration": {
           "default": "1d",
-          "description": "How long to wait before giving up with a message: 30m, 2h, 7d (at most 30d)",
+          "description": "How long to wait before giving up. Then you're told nothing came: 30m, 2h, 7d (at most 30d)",
           "type": "string"
         },
         "kinds": {
@@ -444,7 +444,7 @@
     "name": "lease_release"
   },
   {
-    "description": "Every kind of lease, who holds and who waits, and the leases that ended lately",
+    "description": "Every kind of lease, who holds and who waits. The leases that ended lately come too",
     "inputSchema": {
       "properties": {
         "all": {
