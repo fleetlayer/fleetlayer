@@ -91,6 +91,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -754,7 +755,10 @@ private fun StepView(form: SessionForm, open: Boolean, busy: Boolean, go: (List<
         noting -> {
             // The placeholder goes once there are words, so the box says what it's for above it (as the dashboard does).
             Txt("Can't do it yet: tell the agent why", Type.caption, colours.secondary)
-            WordsField("What's in the way?", note, true, open, lines = WORDS_LINES) { note = it }
+            // Opened to write in: the box takes the keyboard at once, as the dashboard's does.
+            val focus = remember { FocusRequester() }
+            WordsField("What's in the way?", note, true, open, lines = WORDS_LINES, focus = focus) { note = it }
+            LaunchedEffect(Unit) { focus.requestFocus() }
             SendButton("Send note", open && note.isNotBlank(), busy) { go(form.stepAnswers(note)) }
             StepLink("Never mind") { noting = false }
         }
@@ -827,14 +831,22 @@ private fun OptionCard(
 
 /** A field for a prompt's typed answer, lit while it's the one chosen. */
 @Composable
-private fun WordsField(placeholder: String, text: String, chosen: Boolean, enabled: Boolean, lines: Int = 1, change: (String) -> Unit) {
+private fun WordsField(
+    placeholder: String,
+    text: String,
+    chosen: Boolean,
+    enabled: Boolean,
+    lines: Int = 1,
+    focus: FocusRequester? = null,
+    change: (String) -> Unit,
+) {
     Box(
         Modifier
             .fillMaxWidth()
             .background(if (chosen && text.isNotBlank()) colours.accent.copy(alpha = 0.15f) else colours.fillTertiary, RoundedCornerShape(12.dp))
             .padding(horizontal = 12.dp, vertical = 12.dp),
     ) {
-        Field(placeholder, text, { if (enabled) change(it) }, FieldKind.MESSAGE, style = Type.subheadline, lines = lines)
+        Field(placeholder, text, { if (enabled) change(it) }, FieldKind.MESSAGE, focus = focus, style = Type.subheadline, lines = lines)
     }
 }
 

@@ -95,6 +95,11 @@ data class DemoOptions(
      */
     val prompt: String? = null,
     /**
+     * With `-demoExtras`, what `docs` asks without stopping (`-demoForm step`): `step`, one step for the person to do
+     * (a Done button, or "Can't do it yet" and a note). Without it, a choice with a recommendation, and words.
+     */
+    val form: String? = null,
+    /**
      * The share sheet sends to the made-up fleet too (`-demoShare`), for the simulator's checks of sharing from other
      * apps: the app leaves the made-up fleet in the share sheet's handoff, which it otherwise never does. Debug builds only,
      * as all of `-demo` is.
@@ -141,6 +146,7 @@ data class DemoOptions(
                 approver = "-demoApprover" in arguments,
                 page = after("-demoPage"),
                 prompt = after("-demoPrompt"),
+                form = after("-demoForm"),
                 share = "-demoShare" in arguments,
                 root = "-demoRoot" in arguments || after("-demoPage") in setOf("planeroot", "planeroot.new", "planeroot.kit", "browsers", "pair"),
                 blip = after("-demoBlip")?.let { raw -> Blip.entries.firstOrNull { it.name.lowercase() == raw } },
@@ -822,8 +828,8 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         return obj("hits" to JsonArray(hits), "missing" to JsonArray(listOf(obj("node" to "laptop", "why" to "offline"))))
     }
 
-    /** What `docs` asks without stopping, with `-demoExtras`: a choice with a recommendation, and words. */
-    private fun docsForm(): JsonObject = obj(
+    /** What `docs` asks without stopping, with `-demoExtras`: a choice with a recommendation, and words; or a step. */
+    private fun docsForm(): JsonObject = if (options.form == "step") docsStep() else obj(
         "id" to "f-1", "version" to 1, "plugin" to "questions", "title" to "Before I publish the install guide", "topic" to "docs",
         "askedAt" to time(launched - 300.seconds),
         "questions" to JsonArray(
@@ -839,6 +845,20 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                     ),
                 ),
                 obj("header" to "Leave out", "question" to "Anything the guide should leave out?", "kind" to "text", "options" to JsonArray(emptyList())),
+            ),
+        ),
+    )
+
+    /** A lone step for the person to do (`-demoForm step`), as the dashboard's demo asks it. */
+    private fun docsStep(): JsonObject = obj(
+        "id" to "f-1", "version" to 1, "plugin" to "questions", "topic" to "docs",
+        "askedAt" to time(launched - 300.seconds),
+        "questions" to JsonArray(
+            listOf(
+                obj(
+                    "question" to "The new VPS needs a deploy key before the rollout:\n1. Create a deploy key in the hosting console\n2. Paste it into the empty \"VPS deploy key\" item in the Deploy vault",
+                    "kind" to "done", "other" to true, "options" to JsonArray(listOf(obj("label" to "Done"))),
+                ),
             ),
         ),
     )
