@@ -47,7 +47,7 @@ fn post(link: Link, new_person: Option<&str>) -> PostLink {
 }
 
 /// A plane whose root admin `ed(1)` started its own chain, as the owner: the chain's state.
-async fn started() -> (Arc<App>, String, chain::State) {
+pub(crate) async fn started() -> (Arc<App>, String, chain::State) {
     configure(true);
     let (app, root) = planted().await;
     let first = signed(
@@ -60,7 +60,7 @@ async fn started() -> (Arc<App>, String, chain::State) {
 }
 
 /// Sign `kid`'s key `ed(n)` in on the chain: its device token.
-async fn sign_in(app: &App, s: &chain::State, n: u8, label: &str) -> Result<String, Refusal> {
+pub(crate) async fn sign_in(app: &App, s: &chain::State, n: u8, label: &str) -> Result<String, Refusal> {
     let kid = ed(n).1.kid;
     let Json(c) = challenge_for(&app.db, &s.chain, &kid).await?;
     let ch = c["challenge"].as_str().unwrap();

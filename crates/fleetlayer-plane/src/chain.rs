@@ -319,7 +319,8 @@ pub(crate) fn is_id(s: &str, prefix: &str) -> bool {
         && s[prefix.len()..].bytes().all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
 }
 
-pub(crate) fn is_person(s: &str) -> bool {
+/// Whether `s` is a person ID as chains name them: `p_` and up to 64 lowercase letters, digits or `_`.
+pub fn is_person(s: &str) -> bool {
     s.len() > 2
         && s.len() <= 66
         && s.starts_with("p_")

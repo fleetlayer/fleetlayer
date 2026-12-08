@@ -18,6 +18,7 @@ mod browser_keys;
 mod browser_login;
 mod browser_view;
 mod chain_cards;
+mod chain_enrolments;
 mod chains;
 mod commit_summary;
 mod db;
@@ -1200,6 +1201,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(room::run(app.clone()));
             tokio::spawn(approvers::run(app.clone()));
             tokio::spawn(devices::run(app.clone()));
+            tokio::spawn(chain_enrolments::run(app.clone()));
             plane::load_pinned(&app.db).await?;
             plane_root::load_standing(settings.setup_code_hash_file.as_deref())?;
             for node in node_tokens::join_at_start(&app, db::DEFAULT_TENANT, &settings.join_at_start).await? {
@@ -2869,6 +2871,10 @@ async fn serve(
             axum::routing::post(chains::post_verify).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)),
         )
         .route("/v1/chains/cards/{invite}", get(chain_cards::get))
+        .route("/v1/chains/enrolments", axum::routing::post(chain_enrolments::create))
+        .route("/v1/chains/enrolments/join", axum::routing::post(chain_enrolments::join))
+        .route("/v1/chains/enrolments/{id}", axum::routing::delete(chain_enrolments::delete))
+        .route("/v1/chains/enrolments/{id}/messages", get(chain_enrolments::get).post(chain_enrolments::post).layer(axum::extract::DefaultBodyLimit::max(chain_enrolments::MAX_MESSAGE)))
         .route(
             "/v1/chains/pending",
             axum::routing::post(chain_cards::post).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)),

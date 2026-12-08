@@ -120,6 +120,8 @@ A device that made the plane's root (`fleetlayer plane root init`) holds a root 
 - `fleetlayer plane chain revoke --url <plane> <key ID>` removes a device from your chain. Its sign-ins end at once,
   and the command checks the chain shows it gone. Revoking this device's own key needs `--self`.
 - `fleetlayer plane chain invite-node` and `add-node` put a node on your chain ([below](#a-node-joins-your-chain)).
+- `fleetlayer plane chain add-device` and, on the new device, `join` put another device on your chain
+  ([below](#add-a-device)).
 
 Reading a chain needs a token, so the command signs in with this device's chain key each time and keeps the token
 only while it runs. Every chain it reads is checked from its first link against the root pinned on this device, then
@@ -168,6 +170,51 @@ onto it. Everything the person's device and the node rely on travels outside the
 The node joins only the chain its invite names, and the device signs only a card the invited node tagged. What the
 plane can still do is refuse or delay: withhold the card, or never ask for the proof. A node added this way isn't
 marked, since the person's own device signed its link.
+
+## Add a device
+
+A device already on your chain (E) adds a new one (N) with a code you type on N. The plane relays their messages and
+decides nothing: N's key goes on your chain only in a link E signs, after you've compared numbers between the two
+screens, and N proves that link with its own key. The protocol is Matrix's SAS verification, `m.sas.v1`
+(`fleetlayer_plane::enrol`), with the decimal numbers only.
+
+1. **On E:** `fleetlayer plane chain add-device --url <plane>`. It prints the `join` command to run on N, with your
+   root's ID, and a code like `ABCDE-FGHIJ` (ten base32 characters) to type when N asks. The code works once, for ten
+   minutes.
+2. **On N:** `fleetlayer plane chain join --url <plane> --root <fr_…> [--label <name>]`. N trusts only the root you
+   give it. It checks its label and asks for a passphrase for its new key first, then for the code (`--code` gives it
+   instead, but then it's in your shell's history), then whose chain it's joining (the plane names the person).
+3. **E asks** "Add <label> (<kind>) to your chain?", from the start message N sent. E's answer commits to its key over
+   that start, so a plane that changed the label, the kind or a key on the way is caught before any number shows.
+4. **N shows three numbers; you type them on E.** E compares them with its own and never shows its own. If they
+   match, E says "Numbers match. Type this on the new device:" and shows a six-digit confirmation, which you type on
+   N. If they don't, E stops: someone may be in between, and N gets no confirmation. Each side gives one try.
+5. **The keys.** N sends a MAC over its key only after the confirmation; E checks it and sends a MAC over its own; N
+   checks that. E builds the link adding exactly N's device, N checks it (its own device, on the plane and root it
+   pinned, on that person's chain, signed by the key E's MAC covered) and signs its proof, and E sends the link to
+   `POST /v1/chains`. N signs in with its own key and checks the chain from its first link, finding the very link it
+   proved. What the relay says doesn't decide that: N keeps its key unless the chain it reads lacks the link, and
+   when it can't reach the plane it keeps the key and says so.
+
+The confirmation is why a plane can't stand in for E: one that ran the SAS with N itself, as a device on someone
+else's chain, has no screen to show you a confirmation on. Only E shows one, and only after the numbers match.
+
+At the plane (`device_chains: true`):
+
+- `POST /v1/chains/enrolments`, with E's device token, gives `{id, code, expires}`. A person has at most three codes
+  open. After two mismatches in a quarter of an hour, add-device waits five minutes. The plane keeps a code only as an
+  HMAC under a key it makes when it starts, so a restart voids the codes waiting.
+- `POST /v1/chains/enrolments/join` `{code}` gives N `{id, token, person, handle}`, for the first device to send the
+  code. A second device sending it ends the enrolment for everyone: "someone else used this code: start again".
+- `POST` and `GET /v1/chains/enrolments/<id>/messages?after=<n>` carry the messages: twelve at most, 8 KiB each, from
+  the two sides only. A `GET` waits up to 30 seconds for the other side, and says how the enrolment ended once it has.
+  `DELETE /v1/chains/enrolments/<id>` ends it, and either command does so whenever it stops. A cancel's reason is at
+  most 300 characters, and the commands show their own words for the reasons they know.
+- An enrolment ends ten minutes after its code was made. Reading one that has lapsed ends it there, and a sweep every
+  minute ends the rest (`/healthz` reports any it missed). When an enrolment ends, its messages are deleted.
+- Each address gets 120 calls and ten tries at a code a minute, and each block (a /24, or an IPv6 /48) 600 calls and
+  30 tries. There's no limit across all addresses, so nobody can use one up to block real joins: a code is 50 random
+  bits, so guessing one live for ten minutes is hopeless at any rate.
 
 ## Why this format and not COSE
 

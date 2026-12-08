@@ -91,3 +91,26 @@ fn chain_pins_round_trip_and_start_empty() {
     write_chain_pins(dir.path(), &all).unwrap();
     assert_eq!(read_chain_pins(dir.path()).unwrap(), all);
 }
+
+#[test]
+fn numbers_are_read_as_three_groups_of_the_sas_range() {
+    use super::enrol::read_numbers;
+    assert_eq!(read_numbers("1234 5678 9012"), Some([1234, 5678, 9012]));
+    assert_eq!(read_numbers(" 1000-9191, 4000 "), Some([1000, 9191, 4000]));
+    assert_eq!(read_numbers("1234 5678"), None);
+    assert_eq!(read_numbers("1234 5678 9192"), None, "9191 is the highest");
+    assert_eq!(read_numbers("0999 5678 9012"), None);
+    assert_eq!(read_numbers("12345678 9012"), None);
+}
+
+#[test]
+fn an_ending_is_told_in_this_devices_words() {
+    use super::enrol::ending;
+    assert_eq!(ending("m.mismatched_sas", "anything the other side wrote"), fleetlayer_plane::enrol::MISMATCH);
+    assert!(ending("fleetlayer.raced", "").starts_with("someone else used this code"));
+    assert_eq!(ending("m.user", "stopped"), "the other device ended the enrolment (m.user): stopped");
+    // Text that could hide or reorder what's shown, or a long one, isn't shown at all.
+    assert_eq!(ending("m.user", "ok\u{202e}gnorw"), "the other device ended the enrolment (m.user): start again");
+    assert_eq!(ending("m.user", &"x".repeat(301)), "the other device ended the enrolment (m.user): start again");
+    assert_eq!(ending("M U", "x"), "the other device ended the enrolment (?): x");
+}
