@@ -278,6 +278,27 @@ data class ChainDraft(
     }
 
     private fun keyLine(a: PlaneRootAdmin) = "${a.kid} ${a.alg.name} ${a.key}"
+
+    companion object {
+        /** A draft as written: every field the Rust side has and none it doesn't. Anything else is malformed. */
+        fun fromJson(json: JsonElement): ChainDraft = try {
+            fromObject(json.asObject().only("plane", "root", "owner", "chain", "seq", "prev", "at", "op", "by"))
+        } catch (e: JsonShapeException) {
+            refuse(ChainErrorKind.MALFORMED, e.message ?: "a link isn't shaped as the format says")
+        }
+
+        internal fun fromObject(d: kotlinx.serialization.json.JsonObject) = ChainDraft(
+            plane = d.required("plane") { it.asString() },
+            root = d.required("root") { it.asString() },
+            owner = d.required("owner") { ChainOwner.fromJson(it) },
+            chain = d.optional("chain") { it.asString() },
+            seq = d.required("seq") { v -> v.asInteger().also { if (it < 0) notShaped("a link's number isn't negative") } },
+            prev = d.optional("prev") { it.asString() },
+            at = d.required("at") { it.asInteger() },
+            op = d.required("op") { ChainOp.fromJson(it) },
+            by = d.required("by") { ChainBy.fromJson(it) },
+        )
+    }
 }
 
 /** A signed link, as the plane stores and serves it. */
@@ -293,17 +314,7 @@ data class ChainLink(val link: ChainDraft, val sig: String, val proof: String? =
             val o = json.asObject().only("link", "sig", "proof", "login_proof")
             val d = o.required("link") { it.asObject().only("plane", "root", "owner", "chain", "seq", "prev", "at", "op", "by") }
             ChainLink(
-                ChainDraft(
-                    plane = d.required("plane") { it.asString() },
-                    root = d.required("root") { it.asString() },
-                    owner = d.required("owner") { ChainOwner.fromJson(it) },
-                    chain = d.optional("chain") { it.asString() },
-                    seq = d.required("seq") { v -> v.asInteger().also { if (it < 0) notShaped("a link's number isn't negative") } },
-                    prev = d.optional("prev") { it.asString() },
-                    at = d.required("at") { it.asInteger() },
-                    op = d.required("op") { ChainOp.fromJson(it) },
-                    by = d.required("by") { ChainBy.fromJson(it) },
-                ),
+                ChainDraft.fromObject(d),
                 sig = o.required("sig") { it.asString() },
                 proof = o.optional("proof") { it.asString() },
                 loginProof = o.optional("login_proof") { it.asString() },
