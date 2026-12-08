@@ -266,6 +266,8 @@ async function invite(path, when) {
   await frame.getByRole('combobox', { name: 'Agent' }).click();
   // The list opens with the focus in its search: typing keeps the sessions that match.
   await frame.locator('.select-search:focus').waitFor();
+  if (when === 'connected')
+    await shoot(panel, 'panel-invite-open', false);
   await panel.keyboard.type('edge dep');
   const listed = await frame.locator('.select-option:not([hidden])').allTextContents();
   check(listed.length === 1 && listed[0] === 'deploy on edge', `searching the sessions keeps the ones that match (${listed.join(', ')})`);

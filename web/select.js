@@ -75,7 +75,11 @@
       none.className = "select-none";
       none.textContent = "Nothing matches.";
       none.hidden = true;
-      list.append(search, opts, none);
+      // The field sits in a box that draws a search glyph at its start, so it reads as a field, not an option.
+      const field = document.createElement("div");
+      field.className = "select-search-field";
+      field.append(search);
+      list.append(field, opts, none);
     }
     if (POPOVER) list.popover = "manual";
     else list.hidden = true;
