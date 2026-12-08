@@ -3,7 +3,8 @@
 # settings and each file's crate edition. Uses this machine's rustfmt when there is one (rustup: the version
 # rust-toolchain.toml pins). Without one (the small agents VM), each file goes through rustfmt on the build server
 # over one SSH connection, reading stdin, so nothing is copied and no build slot is taken: the host is
-# $FLEETLAYER_DEV_HOST or the first host line of .dev-host (scripts/on-dev). Without either, it says so and leaves
+# $FLEETLAYER_DEV_HOST or the first host line of .dev-host, else of the machine's shared
+# ~/.config/fleetlayer/dev-hosts (scripts/on-dev). Without either, it says so and leaves
 # the files as they are: formatting never blocks a commit, and nothing in CI checks it.
 set -euo pipefail
 root=$(git rev-parse --show-toplevel)
@@ -47,12 +48,15 @@ if command -v rustfmt > /dev/null; then
   exit 0
 fi
 
+# The first host line of .dev-host, else of the machine's shared list, as scripts/on-dev picks them.
+shared_hosts=${XDG_CONFIG_HOME:-$HOME/.config}/fleetlayer/dev-hosts
 host=${FLEETLAYER_DEV_HOST:-}
-if [ -z "$host" ] && [ -f .dev-host ]; then
-  host=$(grep -vE '^\s*(#|$|pool\b)' .dev-host | head -1 | awk '{print $1}')
-fi
+for list in .dev-host "$shared_hosts"; do
+  if [ -n "$host" ] || [ ! -f "$list" ]; then continue; fi
+  host=$(grep -vE '^\s*(#|$|pool\b)' "$list" | head -1 | awk '{print $1}')
+done
 if [ -z "$host" ]; then
-  echo "format-rust: no rustfmt here and no build server (.dev-host), so ${#files[@]} file(s) stay unformatted" >&2
+  echo "format-rust: no rustfmt here and no build server (.dev-host or $shared_hosts), so ${#files[@]} file(s) stay unformatted" >&2
   exit 0
 fi
 

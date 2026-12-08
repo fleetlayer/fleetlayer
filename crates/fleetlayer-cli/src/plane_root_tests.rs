@@ -1100,7 +1100,10 @@ async fn joining_a_hand_set_up_plane_pins_its_root_only_on_the_root_id() {
     let at = |name: &str| dir.path().join(name);
 
     let plane_only = Given { plane: Some(&id), root: None };
-    assert_eq!(pin_on_join(&at("a"), &link, plane_only, None).await.unwrap(), Joined::NotConfirmed { plane: id.clone() });
+    assert_eq!(
+        pin_on_join(&at("a"), &link, plane_only, None).await.unwrap(),
+        Joined::NotConfirmed { plane: id.clone() }
+    );
     let typed_id = pin_on_join(&at("a"), &link, plane_only, Some(&id)).await.unwrap_err().to_string();
     assert!(typed_id.contains("not joined") && typed_id.contains("--root fr_"), "{typed_id}");
     let wrong = Given { plane: None, root: Some("fr_aaaaaaaaaaaaaaaaaaaaaaaaaa") };
@@ -1131,7 +1134,9 @@ async fn always_503() -> String {
         while let Ok((mut s, _)) = listener.accept().await {
             let mut buf = [0u8; 4096];
             let _ = s.read(&mut buf).await;
-            let _ = s.write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+            let _ = s
+                .write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .await;
         }
     });
     url
