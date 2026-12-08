@@ -16,19 +16,32 @@ pub(crate) struct TurnsForm {
 /// What the card says about the machine's builds.
 #[derive(Debug, PartialEq)]
 enum Turns {
-    /// This many sessions work on a machine short of room, and nothing makes them take turns.
-    Offer(usize),
+    /// This many sessions work on a machine short of this (CPU, memory, disk), and nothing makes them take turns.
+    Offer(usize, &'static str),
     /// The machine's builds take turns, kept by the leases plugin on this node.
     On,
 }
 
-/// The machine's newest fresh `capacity.host` reading says it's short of room.
-fn short_of_room(s: &Snapshot, machine: &str, nodes: &[&Node], now: i64) -> bool {
-    crate::capacity::newest(s, "capacity.host")
+/// What the machine is short of, when its newest fresh `capacity.host` reading says it's short of room: the resource
+/// tasks waited on most in the last 10 s, else memory when it's nearly all used, else CPU.
+fn short_of(s: &Snapshot, machine: &str, nodes: &[&Node], now: i64) -> Option<&'static str> {
+    let r = crate::capacity::newest(s, "capacity.host")
         .into_iter()
         .filter(|r| !crate::capacity::is_stale(r, now))
         .find(|r| r.key == machine || nodes.iter().any(|n| n.name == r.node))
-        .is_some_and(|r| matches!(r.data["state"].as_str(), Some("strained" | "critical")))
+        .filter(|r| matches!(r.data["state"].as_str(), Some("strained" | "critical")))?;
+    let d = &r.data;
+    let waited = |k: &str| d["pressure"][k]["some10"].as_f64().unwrap_or(0.0);
+    let (cpu, mem, io) = (waited("cpu"), waited("memory"), waited("io"));
+    let total = d["memTotal"].as_f64().unwrap_or(0.0);
+    let nearly_full = total > 0.0 && d["memAvailable"].as_f64().unwrap_or(total) / total < 0.1;
+    Some(if (mem > 0.0 && mem >= cpu && mem >= io) || (mem == 0.0 && cpu == 0.0 && io == 0.0 && nearly_full) {
+        "memory"
+    } else if io > cpu {
+        "disk time"
+    } else {
+        "CPU"
+    })
 }
 
 fn turns(s: &Snapshot, machine: &str, nodes: &[&Node], now: i64) -> Option<Turns> {
@@ -42,11 +55,12 @@ fn turns(s: &Snapshot, machine: &str, nodes: &[&Node], now: i64) -> Option<Turns
     if covering.iter().any(|r| r.key == machine && r.data["turns"] == true) {
         return Some(Turns::On);
     }
-    if !covering.is_empty() || !nodes.iter().any(|n| n.online) || !short_of_room(s, machine, nodes, now) {
+    if !covering.is_empty() || !nodes.iter().any(|n| n.online) {
         return None;
     }
+    let short = short_of(s, machine, nodes, now)?;
     let working = nodes.iter().flat_map(|n| s.sessions_on(&n.name)).filter(|x| x.status() == "working").count();
-    (working >= 2).then_some(Turns::Offer(working))
+    (working >= 2).then_some(Turns::Offer(working, short))
 }
 
 /// The leases plugin to ask: the one keeping the machine's turns, else one on the machine, else the fleet's first.
@@ -66,8 +80,8 @@ fn plugin_for(s: &Snapshot, machine: &str) -> Option<(String, String)> {
 pub(crate) fn row(s: &Snapshot, machine: &str, nodes: &[&Node], c: &crate::views::Ctx) -> String {
     let Some(t) = turns(s, machine, nodes, c.now).filter(|_| c.can_act) else { return String::new() };
     let (line, button) = match t {
-        Turns::Offer(n) => (
-            format!("{n} sessions are working on {machine} at once."),
+        Turns::Offer(n, short) => (
+            format!("{machine} is short of {short} with {n} sessions working on it."),
             r#"<input type="hidden" name="on" value="1"><button class="btn btn-sm btn-primary">Let them take turns</button>"#,
         ),
         Turns::On => {
@@ -143,12 +157,16 @@ mod tests {
             |s: &Snapshot, m: &str| -> Vec<Node> { s.nodes.iter().filter(|n| n.machine() == m).cloned().collect() };
         let nodes = group(&s, "agent-box");
         let refs: Vec<&Node> = nodes.iter().collect();
-        assert_eq!(turns(&s, "agent-box", &refs, at), Some(Turns::Offer(2)), "two working, short of room");
+        assert_eq!(
+            turns(&s, "agent-box", &refs, at),
+            Some(Turns::Offer(2, "CPU")),
+            "two working, tasks waiting on CPU"
+        );
         // The build server has a kind of its own: nothing to offer.
         let build = group(&s, "build-server");
         assert_eq!(turns(&s, "build-server", &build.iter().collect::<Vec<_>>(), at), None);
         let c = crate::views::Ctx { can_act: true, csrf: "tok", now: at, stepup: &|_: &str| None, here: "/machines" };
-        assert!(row(&s, "agent-box", &refs, &c).contains("2 sessions are working on agent-box at once."));
+        assert!(row(&s, "agent-box", &refs, &c).contains("agent-box is short of CPU with 2 sessions working on it."));
         let quiet = crate::views::Ctx { can_act: false, ..c };
         assert!(row(&s, "agent-box", &refs, &quiet).is_empty(), "nothing for a viewer who can't act");
         // Once its builds take turns, the card says so, with Stop.
