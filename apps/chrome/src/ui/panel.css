@@ -13,3 +13,5 @@ body.panel-body { overflow: hidden; }
 .invite-frame { flex: 1; width: 100%; border: 0; background: var(--color-paper); }
 .panel-invite .panel-links { padding: var(--space-sm); border-top: 1px solid var(--color-rule); }
 .panel-invite > .notice { margin: var(--space-sm); }
+.panel-state .field-hint { color: var(--color-ink-3); }
+.panel-state .field-error { color: var(--color-bad); }

@@ -196,8 +196,15 @@ fn invite_page(
     let mut live: Vec<&crate::model::Session> = snap.sessions.iter().filter(|s| s.is_live()).collect();
     live.sort_by_key(|s| (s.name().to_lowercase(), s.node.clone()));
     let mut o = String::from(r#"<section class="invite"><h1 class="invite-head">Invite an agent to this tab</h1>"#);
-    let shown = if title.is_empty() { url } else { title };
-    o.push_str(&format!(r#"<p class="invite-tab" title="{}">{}</p>"#, esc(url), esc(shown)));
+    // This tab, as a labelled line: its title, then its site muted.
+    let host = url.split_once("://").map_or(url, |(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(rest));
+    let shown = if title.is_empty() { host } else { title };
+    o.push_str(&format!(
+        r#"<p class="invite-tab" title="{}"><span class="label">This tab</span><span>{}<span class="invite-tab-host"> · {}</span></span></p>"#,
+        esc(url),
+        esc(shown),
+        esc(host)
+    ));
     if let Some((kind, words)) = note {
         o.push_str(&fleetlayer_web::notice(kind, &esc(words)));
     }
@@ -209,14 +216,14 @@ fn invite_page(
         let mut options = String::new();
         for s in &live {
             options.push_str(&format!(
-                r#"<option value="{}">{} · {}</option>"#,
+                r#"<option value="{}">{} on {}</option>"#,
                 esc(&format!("{}@{}", s.session_id, s.node)),
                 esc(&s.name()),
                 esc(&s.node)
             ));
         }
         o.push_str(&format!(
-            r#"<form class="invite-form" method="post" action="/_/panel/invited"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="url" value="{url}"><input type="hidden" name="title" value="{title}"><input type="hidden" name="tab" value="{tab}"><label class="field"><span class="label">Agent</span><select class="input" name="to" required>{options}</select></label><p class="hint">It gets this tab in its tab group, and a message from you with the tab's address and title.</p><button type="submit" class="btn btn-primary btn-block">Invite</button></form>"#,
+            r#"<form class="invite-form" method="post" action="/_/panel/invited"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="url" value="{url}"><input type="hidden" name="title" value="{title}"><input type="hidden" name="tab" value="{tab}"><label class="field"><span class="label">Agent</span><select class="input" name="to" required>{options}</select></label><p class="hint">It can use this tab, and gets a message from you with the tab's address and title.</p><button type="submit" class="btn btn-primary btn-block">Invite</button></form>"#,
             csrf = esc(&v.csrf),
             url = esc(url),
             title = esc(title),
@@ -535,8 +542,9 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{page}");
         assert!(framing(&h).1.is_none(), "the panel may frame it");
         assert!(page.contains("Invite an agent to this tab") && page.contains("Payment method"), "{page}");
+        assert!(page.contains(r#"Payment method<span class="invite-tab-host"> · shop.example</span>"#), "{page}");
         assert!(page.contains(r#"<select class="input" name="to" required>"#), "Fleetlayer's select: {page}");
-        assert!(page.contains(r#"<option value="a7c2@workers">docs-site · workers</option>"#), "{page}");
+        assert!(page.contains(r#"<option value="a7c2@workers">docs-site on workers</option>"#), "{page}");
         assert!(page.contains(r#"action="/_/panel/invited""#) && page.contains(r#"name="tab" value="7""#));
         let (status, _, _) = get(&app, "/_/panel/invite?url=https%3A%2F%2Fshop.example%2F", true).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "an invitation is for one tab");

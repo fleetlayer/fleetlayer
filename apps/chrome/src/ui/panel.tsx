@@ -122,7 +122,9 @@ const SetDashboard: React.FC<{ current?: string, onSet: (origin: string) => void
           placeholder='https://dashboard.example.com' value={typed} autoFocus
           aria-invalid={error ? 'true' : undefined} aria-describedby={error ? 'dashboard-error' : undefined}
           onChange={e => { setTyped(e.target.value); setError(undefined); }} />
-        {error && <p className='field-error' id='dashboard-error' role='alert'>{error}</p>}
+        {error
+          ? <p className='field-error' id='dashboard-error' role='alert'>{error}</p>
+          : <p className='field-hint'>The address you open your dashboard at.</p>}
         <button className='btn btn-primary btn-block' type='submit'>Connect</button>
       </form>
     </main>
@@ -180,8 +182,8 @@ const PanelApp: React.FC = () => {
   }
   return (
     <main className='panel-state'>
-      <h1>This tab isn't an agent's</h1>
-      <p>Agents use web pages. Open one to invite an agent to it, or see the tabs your agents have opened.</p>
+      <h1>Agents can't use this page</h1>
+      <p>Open a web page to invite an agent to it.</p>
       <Links onChangeDashboard={() => setChanging(true)} />
     </main>
   );

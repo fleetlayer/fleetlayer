@@ -205,6 +205,7 @@ if (DASHBOARD) {
   await first.getByLabel("Your Fleetlayer dashboard's address").fill('my dashboard');
   await first.getByRole('button', { name: 'Connect' }).click();
   await first.getByRole('alert').waitFor();
+  await shoot(first, 'panel-first-run-error', false);
   await first.getByLabel("Your Fleetlayer dashboard's address").fill(DASHBOARD + '/sessions');
   await first.getByRole('button', { name: 'Connect' }).click();
   const stored = await first.evaluate(() => chrome.storage.local.get('dashboardUrl'));
@@ -224,7 +225,7 @@ if (DASHBOARD) {
 
   // A tab that isn't an agent's.
   const other = await extensionPage(`panel.html?tab=${manageTab.id}`, PANEL);
-  await other.getByText("This tab isn't an agent's").waitFor();
+  await other.getByText("Agents can't use this page").waitFor();
   await shoot(other, 'panel-not-an-agent', false);
   await other.close();
 
@@ -259,11 +260,11 @@ async function invite(path, when) {
     await sleep(100);
   check(!!frame, `the panel beside a page of the person's own offers the invitation (${when}: ${JSON.stringify(await ask(tab.id))})`);
   await frame.getByText('Invite an agent to this tab').waitFor();
-  check(await frame.locator('.invite-tab', { hasText: 'Checkout' }).isVisible(), "the invitation names the tab by its title");
+  check(await frame.locator('.invite-tab', { hasText: 'Checkout · 127.0.0.1:8123' }).isVisible(), "the invitation names the tab by its title");
   if (when === 'connected')
     await shoot(panel, 'panel-invite', false);
   await frame.getByRole('combobox', { name: 'Agent' }).click();
-  await frame.getByRole('option', { name: 'deploy · edge' }).click();
+  await frame.getByRole('option', { name: 'deploy on edge' }).click();
   if (when === 'connected')
     await shoot(panel, 'panel-invite-picked', false);
   await frame.getByRole('button', { name: 'Invite' }).click();
