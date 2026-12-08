@@ -1,0 +1,34 @@
+---
+// "Every computer, one list": four machines, each with its sessions, and each session's state as a word and a dot.
+// Made-up names. Only the Working cells move (a slow shimmer on the word); reduced motion keeps them still.
+type State = "working" | "needs" | "done";
+const label: Record<State, string> = { working: "Working", needs: "Needs you", done: "Done" };
+const machines: { name: string; sessions: [string, State][] }[] = [
+  { name: "laptop", sessions: [["api-refactor", "working"], ["docs-site", "needs"], ["release-notes", "done"], ["perf-bench", "working"], ["changelog", "working"]] },
+  { name: "home server", sessions: [["deploy", "working"], ["flaky-tests", "working"], ["backups", "done"], ["photo-import", "working"]] },
+  { name: "vps", sessions: [["status-page", "working"], ["invoices", "needs"], ["uptime-check", "done"], ["search-index", "working"]] },
+  { name: "build box", sessions: [["ci-cache", "working"], ["android-build", "working"], ["ios-build", "done"], ["lint-sweep", "working"]] },
+];
+const all = machines.flatMap((m) => m.sessions.map(([, s]) => s));
+const count = (s: State) => all.filter((x) => x === s).length;
+const totals = `${count("working")} working · ${count("needs")} need you · ${count("done")} done`;
+---
+
+<figure class="fleet">
+  <figcaption class="fleet__totals">{totals}</figcaption>
+  <div class="fleet__rows">
+    {machines.map((m) => (
+      <div class="fleet__row">
+        <p class="fleet__machine">{m.name}</p>
+        <ul class="fleet__cells">
+          {m.sessions.map(([name, state]) => (
+            <li class="fleet__cell">
+              <span class="fleet__name">{name}</span>
+              <span class={`state state--${state}`}><span class="state__dot"></span><span class="state__word">{label[state]}</span></span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    ))}
+  </div>
+</figure>

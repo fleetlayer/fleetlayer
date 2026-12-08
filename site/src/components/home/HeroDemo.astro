@@ -1,0 +1,70 @@
+---
+// The hero's picture: one session on two surfaces, the dashboard's session view and the phone app's conversation,
+// built from the site's tokens so it can play. The markup is the final frame (the question answered from the phone),
+// which is what loads without JavaScript, under reduced motion and for screenshots. The script below plays the errand
+// once, about 6 s: each [data-step] rises 8px out of a 3px blur as its moment comes. Names are made up.
+// Nothing in it is clickable: the buttons are pictures of buttons.
+---
+
+<figure class="demo" id="hero-demo" aria-labelledby="hero-demo-caption">
+  <figcaption id="hero-demo-caption" class="sr-only">
+    The session billing-bugfix on the machine workers asks "Run the migration on staging?". The question shows in the
+    dashboard and on the phone at once; it is answered "Run it" from the phone, and the agent reports "Migration done on
+    staging. 1,204 invoices updated."
+  </figcaption>
+
+  <div class="demo__panel" aria-hidden="true">
+    <div class="demo__bar" data-step="1">
+      <span class="demo__name">billing-bugfix</span>
+      <span class="demo__on">on workers</span>
+      <span class="state state--working"><span class="state__dot"></span><span class="state__word">Working</span></span>
+    </div>
+    <div class="demo__log">
+      <p class="demo__line" data-step="2">Fixed the rounding bug in invoices. Tests pass.</p>
+      <p class="demo__line" data-step="3">Next: run the migration on staging.</p>
+      <div class="ask" data-step="4">
+        <p class="ask__q">Run the migration on staging?</p>
+        <p class="ask__answers"><span class="ask__btn ask__btn--yes">Run it</span><span class="ask__btn">Not yet</span></p>
+        <p class="ask__done"><span class="ask__tick"></span>Answered from your phone · Run it</p>
+      </div>
+      <p class="demo__line" data-step="7">Migration done on staging. 1,204 invoices updated.</p>
+    </div>
+  </div>
+
+  <div class="demo__phone" aria-hidden="true">
+    <div class="demo__head" data-step="1">
+      <span class="state__dot state__dot--working"></span>
+      <span class="demo__name">billing-bugfix</span>
+      <span class="demo__on">workers</span>
+    </div>
+    <div class="demo__chat">
+      <p class="demo__line" data-step="3">Next: run the migration on staging.</p>
+      <div class="ask ask--phone" data-step="4">
+        <p class="ask__q">Run the migration on staging?</p>
+        <p class="ask__answers"><span class="ask__btn ask__btn--yes" data-press>Run it</span><span class="ask__btn">Not yet</span></p>
+        <p class="ask__done"><span class="ask__tick"></span>Answered from your phone · Run it</p>
+      </div>
+      <p class="demo__line" data-step="7">Migration done on staging. 1,204 invoices updated.</p>
+    </div>
+    <p class="demo__composer">Message</p>
+  </div>
+</figure>
+
+<script is:inline>
+  // Play once on load. Skipped under reduced motion, and for automated browsers (screenshots get the final frame);
+  // ?play forces it, to review the motion.
+  (() => {
+    const demo = document.getElementById("hero-demo");
+    const forced = new URLSearchParams(location.search).has("play");
+    if (!demo || (!forced && (navigator.webdriver || matchMedia("(prefers-reduced-motion: reduce)").matches))) return;
+    demo.classList.add("is-playing");
+    // When each step arrives (ms). 5 is the press on the phone, 6 the answer landing on both surfaces.
+    const at = { 1: 150, 2: 650, 3: 1250, 4: 1950, 5: 3500, 6: 3950, 7: 4600 };
+    const show = (n) => {
+      demo.dataset.at = String(n);
+      for (const el of demo.querySelectorAll(`[data-step="${n}"]`)) el.classList.add("is-on");
+    };
+    for (const [n, ms] of Object.entries(at)) setTimeout(() => show(Number(n)), ms);
+    setTimeout(() => demo.classList.replace("is-playing", "is-played"), 5400);
+  })();
+</script>

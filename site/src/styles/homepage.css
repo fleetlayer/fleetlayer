@@ -1,0 +1,795 @@
+/* Hallmark · genre: modern-minimal · macrostructure: split hero → full-width system grid → sticky claim with
+ * scrolling proof → card + list → a row → centred close · theme: Cobalt (DESIGN.md) · enrichment: live HTML demo
+ * (one session on two surfaces) · nav: N1b · footer: Ft2 · tone: technical, calm · anchor hue: cobalt 256
+ * Material: one low-chroma cobalt wash behind the hero's picture (the lit stage); a blueprint frame (the column's
+ * vertical hairlines, a hairline atop each section with a mark where they meet); flat surfaces one tone off the paper;
+ * only the product pictures are lifted. Space Grotesk for H1/H2, Inter for the rest, JetBrains Mono for commands.
+ * Hallmark · pre-emit critique: P5 H5 E4 S5 R5 V5 */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The blueprint frame: the content column between two hairlines that run the page's height. */
+.hp {
+  --hp-pad: clamp(1.25rem, 4vw, 3.5rem);
+  /* As wide as the nav and the footer, so their edges line up with the frame. */
+  max-width: var(--page-max-wide);
+  margin: 0 auto;
+  border-inline: var(--rule-hair) solid var(--color-frame);
+}
+.hp > section {
+  position: relative;
+  padding: clamp(var(--space-2xl), 6vw, 4.25rem) var(--hp-pad);
+}
+/* A hairline across the whole width atop each section after the hero, with a mark where it meets the frame. */
+.hp > section + section::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 50%;
+  width: 100vw;
+  translate: -50% 0;
+  border-top: var(--rule-hair) solid var(--color-frame);
+  pointer-events: none;
+}
+.hp > section + section::after {
+  content: "";
+  position: absolute;
+  top: -4px;
+  left: -4px;
+  right: -4px;
+  height: 7px;
+  background:
+    linear-gradient(var(--color-frame-mark), var(--color-frame-mark)) left / 7px 7px no-repeat,
+    linear-gradient(var(--color-frame-mark), var(--color-frame-mark)) right / 7px 7px no-repeat;
+  pointer-events: none;
+}
+
+.hp h2 {
+  font-size: var(--text-section);
+  font-weight: 600;
+  line-height: 1.12;
+  letter-spacing: -0.03em;
+}
+.hp-head {
+  max-width: 40rem;
+}
+.hp-head p,
+.hp-reach__claim p,
+.hp-safe__copy > p {
+  margin-top: var(--space-md);
+  font-size: var(--text-lg);
+}
+
+/* Buttons and the text link beside them. */
+.hp-btn {
+  min-height: 3rem;
+  padding: 0 var(--space-xl);
+  font-size: var(--text-base);
+}
+.hp-link {
+  color: var(--color-ink);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.hp-link:hover {
+  color: var(--color-accent);
+  text-decoration: underline;
+}
+
+/* 1. Hero: the promise on the left, one session on two surfaces on the right, in a pool of cobalt light. */
+.hp-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2xl);
+  align-items: center;
+  isolation: isolate;
+}
+.hp > .hp-hero {
+  /* Room under the phone, so its shadow settles before the next section's hairline. */
+  padding-block: var(--space-2xl) var(--space-4xl);
+}
+.hp-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: radial-gradient(60% 70% at 72% 62%, var(--color-stage), transparent 75%);
+  /* The light falls off to paper by the end of the hero. */
+  mask-image: linear-gradient(to bottom, #000 55%, transparent);
+  pointer-events: none;
+}
+.hp-hero h1 {
+  font-size: var(--text-hero);
+  font-weight: 600;
+  line-height: 1.04;
+  letter-spacing: -0.035em;
+}
+.hp-hero__line {
+  margin-top: var(--space-lg);
+  font-size: var(--text-xl);
+  line-height: 1.5;
+  max-width: 32rem;
+}
+.hp-actions {
+  margin-top: var(--space-xl);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-md) var(--space-xl);
+}
+.hp-hero__proof {
+  margin-top: var(--space-lg);
+  color: var(--color-muted);
+  max-width: 32rem;
+}
+
+/* The demo: a panel (the dashboard's session view) and a phone (the app's conversation) overlapping its lower right.
+ * Sizes are fractions of the demo's width, so the picture scales as one. */
+.demo {
+  margin: 0;
+  position: relative;
+  container-type: inline-size;
+  min-width: 0;
+}
+.demo__panel {
+  width: 86cqw;
+  min-height: 58cqw;
+  margin-bottom: 24cqw;
+  background: var(--color-surface);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lift);
+  font-size: clamp(0.75rem, 2.35cqw, 0.9375rem);
+  overflow: hidden;
+}
+.demo__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: 3.2cqw 3.8cqw;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+}
+.demo__bar .state {
+  margin-left: auto;
+}
+.demo__name {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+.demo__on {
+  color: var(--color-muted);
+}
+.demo__log {
+  display: grid;
+  gap: 2.4cqw;
+  padding: 3.6cqw 3.8cqw 4cqw;
+  color: var(--color-ink-2);
+  max-width: 62cqw;
+}
+.demo__phone {
+  position: absolute;
+  right: 0;
+  top: 24cqw;
+  width: 35cqw;
+  aspect-ratio: 9 / 18;
+  display: flex;
+  flex-direction: column;
+  gap: 2.4cqw;
+  padding: 3.6cqw 3cqw 3cqw;
+  background: var(--color-surface);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: 6cqw;
+  box-shadow: var(--shadow-lift);
+  font-size: clamp(0.625rem, 1.95cqw, 0.8125rem);
+  line-height: 1.45;
+  color: var(--color-ink-2);
+}
+.demo__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0 1.4cqw;
+  padding-bottom: 2.4cqw;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+}
+.demo__head .state__dot {
+  align-self: center;
+}
+.demo__chat {
+  display: grid;
+  gap: 2.2cqw;
+}
+.demo__composer {
+  margin-top: auto;
+  padding: 1.6cqw 3cqw;
+  border-radius: 999px;
+  background: var(--color-paper-2);
+  border: var(--rule-hair) solid var(--color-rule);
+  color: var(--color-muted);
+}
+
+/* A question from a session, the same on both surfaces: the question, then its answers, then who answered. */
+.ask {
+  display: grid;
+  gap: 1.8cqw;
+  padding: 2.8cqw 3cqw;
+  background: var(--color-paper-2);
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-md);
+}
+.ask--phone {
+  gap: 1.6cqw;
+  padding: 2.2cqw;
+}
+.ask__q {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+.ask__answers,
+.hp-approval__answers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+.ask__btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.35em 0.9em;
+  border-radius: var(--radius-sm);
+  border: var(--rule-hair) solid var(--color-rule-2);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out);
+}
+.ask__btn--yes {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-accent-ink);
+}
+.ask__done {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  color: var(--color-muted);
+}
+.ask__tick::before {
+  content: "✓";
+  color: var(--color-ok);
+  font-weight: 700;
+}
+
+/* A session's state: a dot and a word. Working is the accent, Needs you amber (waiting on you), Done green. */
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  font-size: 0.875em;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.state__dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  flex: none;
+  background: var(--color-accent);
+}
+.state--needs .state__dot {
+  background: var(--color-busy);
+}
+.state--done .state__dot {
+  background: var(--color-ok);
+}
+.state--working {
+  color: var(--color-accent-strong);
+}
+.state--needs {
+  color: var(--color-warn-ink);
+}
+.state--done {
+  color: var(--color-muted);
+}
+
+/* The script: the final frame is the markup; while it plays, each step waits, then rises out of a blur. */
+.demo .ask__answers {
+  display: none;
+}
+.demo.is-playing .ask__answers {
+  display: flex;
+}
+.demo.is-playing .ask__done,
+.demo.is-playing[data-at="6"] .ask__answers,
+.demo.is-playing[data-at="7"] .ask__answers {
+  display: none;
+}
+.demo.is-playing[data-at="6"] .ask__done,
+.demo.is-playing[data-at="7"] .ask__done {
+  display: flex;
+  animation: hp-rise 540ms var(--ease-out) both;
+}
+.demo.is-playing [data-step] {
+  opacity: 0;
+}
+.demo.is-playing [data-step].is-on {
+  animation: hp-rise 540ms var(--ease-out) both;
+}
+.demo.is-playing[data-at="5"] [data-press] {
+  transform: scale(0.94);
+  background: var(--color-accent-strong);
+}
+@keyframes hp-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+    filter: blur(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+
+/* 2. Every computer, one list: the fleet as a grid, a row per machine. */
+.fleet {
+  margin: var(--space-2xl) 0 0;
+  padding: var(--space-lg);
+  background: var(--color-paper-2);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-lg);
+}
+.fleet__totals {
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+  padding-bottom: var(--space-md);
+}
+.fleet__rows {
+  display: grid;
+}
+.fleet__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-xs);
+  padding-block: var(--space-sm);
+  border-top: var(--rule-hair) solid var(--color-rule);
+}
+.fleet__machine {
+  color: var(--color-ink);
+  font-weight: 500;
+  font-size: var(--text-sm);
+}
+.fleet__cells {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-xs);
+}
+.fleet__cell {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+  padding: var(--space-xs) var(--space-sm);
+  background: var(--color-surface);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+}
+.fleet__name {
+  color: var(--color-ink);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fleet .state {
+  font-size: var(--text-xs);
+}
+/* Only what's live moves: a slow band of light through each Working word. */
+.fleet .state--working .state__word {
+  background: linear-gradient(90deg, var(--color-accent-strong) 35%, var(--color-ink) 50%, var(--color-accent-strong) 65%) 0 0 / 300% 100%;
+  background-clip: text;
+  color: transparent;
+  animation: hp-shimmer 3.2s linear infinite;
+}
+@keyframes hp-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+
+/* 3. Your agents can reach each other: the claim stays put while three proofs scroll past. */
+.hp-reach {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2xl);
+  align-items: start;
+}
+.hp-proofs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-xl);
+}
+.hp-proof h3 {
+  font-size: var(--text-lg);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.hp-transcript {
+  margin-top: var(--space-sm);
+  display: grid;
+  gap: var(--space-xs);
+  padding: var(--space-md) var(--space-lg);
+  background: var(--color-paper-2);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-md);
+  color: var(--color-ink-2);
+}
+.hp-cmd code {
+  font-size: var(--text-sm);
+  color: var(--color-ink);
+  background: none;
+  border: 0;
+  padding: 0;
+  white-space: pre-wrap;
+  /* Wraps at spaces first; only a word longer than the line (the install URL) breaks inside. */
+  overflow-wrap: break-word;
+}
+.hp-reply,
+.hp-event {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-xs);
+}
+.hp-tick::before {
+  content: "✓";
+  color: var(--color-ok);
+  font-weight: 700;
+}
+.hp-cross::before {
+  content: "✕";
+  color: var(--color-fail);
+  font-weight: 700;
+}
+.hp-event {
+  color: var(--color-ink);
+}
+.hp-who {
+  font-size: var(--text-sm);
+}
+.hp-who__name {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+.hp-who__on {
+  color: var(--color-muted);
+}
+
+/* 4. Safe enough to leave running: one approval card, lifted, beside the claim and three plain promises. */
+.hp-safe {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2xl);
+  align-items: center;
+}
+.hp-approval {
+  margin: 0;
+  padding: var(--space-2xl) var(--space-lg);
+  display: grid;
+  place-items: center;
+  background: var(--color-paper-2);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-xl);
+}
+.hp-approval__card {
+  width: min(100%, 26rem);
+  display: grid;
+  gap: var(--space-sm);
+  padding: var(--space-lg);
+  background: var(--color-surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lift);
+}
+.hp-approval__title {
+  color: var(--color-ink);
+  font-weight: 600;
+  font-size: var(--text-lg);
+  line-height: 1.35;
+}
+.hp-approval__answers {
+  margin-top: var(--space-xs);
+  justify-content: flex-end;
+}
+.hp-approval__answers .ask__btn {
+  padding: 0.5em 1.1em;
+  font-size: var(--text-sm);
+}
+.hp-promises {
+  list-style: none;
+  margin: var(--space-xl) 0 0;
+  padding: 0;
+  max-width: 32rem;
+}
+.hp-promises li {
+  padding-block: var(--space-sm);
+  border-top: var(--rule-hair) solid var(--color-rule);
+  color: var(--color-ink);
+}
+
+/* 5. Keep what you already use: the tools' names in a hairline row. */
+.hp-names {
+  list-style: none;
+  margin: var(--space-2xl) 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--rule-hair);
+  background: var(--color-rule);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+.hp-names li {
+  display: grid;
+  place-items: center;
+  padding: var(--space-md) var(--space-xs);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.hp-keep__more {
+  margin-top: var(--space-lg);
+  color: var(--color-muted);
+}
+
+/* 6. Set it up in one message: the close, centred, ending on the primary action again. */
+.hp-start {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+}
+.hp-start__line {
+  margin-top: var(--space-md);
+  font-size: var(--text-lg);
+  max-width: 34rem;
+}
+.hp-code {
+  position: relative;
+  width: min(100%, 48rem);
+  margin-top: var(--space-xl);
+  text-align: left;
+  background: var(--color-paper-2);
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-md);
+}
+.hp-code pre {
+  margin: 0;
+  padding: var(--space-md) 5.5rem var(--space-md) var(--space-lg);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.65;
+  color: var(--color-ink);
+  white-space: pre-wrap;
+  /* Wraps at spaces first; only a word longer than the line (the install URL) breaks inside. */
+  overflow-wrap: break-word;
+}
+.hp-code code {
+  font-size: inherit;
+}
+.hp-code--small {
+  margin-top: var(--space-xs);
+}
+.hp-code--small pre {
+  font-size: var(--text-xs);
+}
+.hp-copy {
+  position: absolute;
+  top: var(--space-sm);
+  right: var(--space-sm);
+  min-height: 1.875rem;
+  padding: 0 var(--space-sm);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--color-ink);
+  background: var(--color-paper);
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
+.hp-copy:hover {
+  border-color: var(--color-accent);
+}
+.hp-copy:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.hp-yourself {
+  width: min(100%, 48rem);
+  margin-top: var(--space-lg);
+  text-align: left;
+}
+.hp-yourself__label {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--color-muted);
+}
+.hp-start > .hp-btn {
+  margin-top: var(--space-xl);
+}
+.hp-start__links {
+  margin-top: var(--space-lg);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-xs) var(--space-xl);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.hp-waitlist {
+  margin-top: var(--space-sm);
+  font-size: var(--text-sm);
+}
+.hp-waitlist summary {
+  display: inline;
+  list-style: none;
+  color: var(--color-accent);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+.hp-waitlist summary::-webkit-details-marker {
+  display: none;
+}
+.hp-waitlist summary:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+  border-radius: var(--radius-sm);
+}
+.hp-waitlist__form {
+  margin-top: var(--space-md);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-xs);
+}
+.hp-waitlist__form input[type="email"] {
+  flex: 1 1 14rem;
+  max-width: 20rem;
+  min-height: 2.75rem;
+  font: inherit;
+  color: var(--color-ink);
+  background: var(--color-paper);
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-sm);
+  padding: 0 var(--space-md);
+}
+.hp-waitlist__form input[type="email"]:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+.hp-waitlist__form fieldset {
+  flex-basis: 100%;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  justify-content: center;
+  gap: var(--space-lg);
+  color: var(--color-muted);
+}
+.hp-waitlist__form input[type="radio"] {
+  accent-color: var(--color-accent);
+}
+
+/* On a phone: the frame's side lines go (they'd sit on the screen's edge), and the hero shows the phone alone, at a
+ * size that reads: it carries the whole errand. */
+@media (max-width: 39.99rem) {
+  .hp {
+    border-inline: 0;
+  }
+  .hp > section + section::after {
+    display: none;
+  }
+  .demo {
+    max-width: 17rem;
+    margin-inline: auto;
+    width: 100%;
+  }
+  .demo__panel {
+    display: none;
+  }
+  .demo__phone {
+    position: relative;
+    top: 0;
+    width: 100cqw;
+    gap: 3.6cqw;
+    padding: 6cqw 5cqw 5cqw;
+    aspect-ratio: 9 / 15;
+    border-radius: 12cqw;
+    font-size: 0.8125rem;
+  }
+  .demo__head {
+    gap: 0 3cqw;
+    padding-bottom: 4cqw;
+  }
+  .demo__chat,
+  .ask--phone {
+    gap: 3.4cqw;
+  }
+  .ask--phone {
+    padding: 4cqw;
+  }
+  .demo__composer {
+    padding: 3cqw 5cqw;
+  }
+}
+
+@media (min-width: 40rem) {
+  .fleet__cells {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 64rem) {
+  .hp-hero {
+    grid-template-columns: minmax(0, 1.04fr) minmax(0, 1fr);
+    gap: var(--space-2xl);
+  }
+  .fleet {
+    padding: var(--space-lg) var(--space-xl);
+  }
+  .fleet__row {
+    grid-template-columns: 8rem minmax(0, 1fr);
+    align-items: center;
+    gap: var(--space-lg);
+  }
+  .fleet__cells {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .hp-reach {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+    gap: var(--space-3xl);
+  }
+  .hp-reach__claim {
+    position: sticky;
+    top: 7rem;
+  }
+  .hp-safe {
+    grid-template-columns: minmax(0, 6fr) minmax(0, 5fr);
+    gap: var(--space-3xl);
+  }
+  .hp-names {
+    grid-template-columns: repeat(9, minmax(0, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fleet .state--working .state__word {
+    animation: none;
+    background: none;
+    color: var(--color-accent-strong);
+  }
+}

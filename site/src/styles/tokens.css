@@ -7,9 +7,10 @@
 @import "@fontsource-variable/jetbrains-mono";
 
 :root {
-  --font-display: "Space Grotesk Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-body: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
+  /* Never a system font stack (AGENTS.md): the faces are bundled, so the fallback is only the generic family. */
+  --font-display: "Space Grotesk Variable", sans-serif;
+  --font-body: "Inter Variable", sans-serif;
+  --font-mono: "JetBrains Mono Variable", monospace;
 
   /* Light: cool engineered paper, cool charcoal ink, one cobalt signal. */
   --color-paper: oklch(98.5% 0.004 250);
@@ -55,6 +56,9 @@
   --text-2xl: clamp(1.5rem, 1.2rem + 1.2vw, 2rem);
   --text-3xl: clamp(1.875rem, 1.4rem + 2vw, 2.75rem);
   --text-display: clamp(2.375rem, 1.5rem + 3.6vw, 4rem);
+  /* The homepage's H1 and H2: two lines at most at 1440. */
+  --text-hero: clamp(2.375rem, 1.7rem + 1.6vw, 3rem);
+  --text-section: clamp(1.875rem, 1.4rem + 1.5vw, 2.625rem);
 
   --radius-sm: 6px;
   --radius-md: 10px;
@@ -79,6 +83,16 @@
   --color-bezel: oklch(12% 0 0);
   --shadow-phone: 0 30px 60px -24px oklch(15% 0.04 256 / 0.55);
   --radius-lg: 16px;
+  --radius-xl: 24px;
+
+  /* The homepage's material: the blueprint frame's hairlines, the product pictures' surface and lift, the hero's
+     lit stage, and the state words (Working, Needs you, Done). */
+  --color-frame: oklch(24% 0.02 258 / 0.09);
+  --color-frame-mark: oklch(24% 0.02 258 / 0.3);
+  --color-surface: oklch(100% 0 0);
+  --color-stage: oklch(91% 0.045 256);
+  --color-warn-ink: oklch(50% 0.11 62);
+  --shadow-lift: 0 25px 50px -12px oklch(20% 0.04 256 / 0.2), 0 0 0 1px oklch(24% 0.02 258 / 0.06);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -100,6 +114,14 @@
     --color-graphite: oklch(13.5% 0.012 260);
     --color-graphite-2: oklch(19% 0.014 260);
     --color-graphite-rule: oklch(30% 0.018 260);
+    /* The homepage's material (above). Only here: the marketing pages follow the reader's setting and have no
+       theme switch, so the [data-theme] block below needn't repeat them. */
+    --color-frame: oklch(95% 0.006 255 / 0.09);
+    --color-frame-mark: oklch(95% 0.006 255 / 0.3);
+    --color-surface: oklch(20.5% 0.013 260);
+    --color-stage: oklch(27% 0.06 258);
+    --color-warn-ink: oklch(82% 0.12 80);
+    --shadow-lift: 0 25px 50px -12px oklch(0% 0 0 / 0.55), 0 0 0 1px oklch(100% 0 0 / 0.08);
   }
 }
 
