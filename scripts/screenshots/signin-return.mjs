@@ -102,6 +102,9 @@ if (out) {
     await page.setViewportSize({ width, height: 900 });
     for (const theme of ["light", "dark"]) {
       await page.emulateMedia({ colorScheme: theme });
+      await page.evaluate(() => { document.activeElement?.blur(); window.scrollTo(0, 0); });
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      check(wide <= 0, `the page scrolls sideways by ${wide}px at ${width} with the notice up`);
       await page.screenshot({ path: `${out}/signed-out-${theme}-${width}.png` });
     }
   }

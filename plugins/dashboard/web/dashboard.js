@@ -58,9 +58,8 @@ const signin = (() => {
   let lastPressed = null;
   const notice = () => {
     if (shown) return;
-    const main = document.getElementById("main");
     const wrap = document.createElement("div");
-    wrap.className = "wrap signed-out-wrap";
+    wrap.className = "signed-out-wrap";
     const box = document.createElement("div");
     box.className = "notice is-warn signed-out";
     box.setAttribute("role", "alert");
@@ -77,7 +76,7 @@ const signin = (() => {
     a.addEventListener("click", () => { save(lastPressed && { ...lastPressed, resend: false }); drop(TRIP); });
     box.append(p, a);
     wrap.append(box);
-    if (main) main.before(wrap); else document.body.prepend(wrap);
+    document.body.append(wrap);
     shown = wrap;
   };
 
@@ -1070,9 +1069,11 @@ document.addEventListener("submit", (e) => {
     pressed?.classList.add("is-busy");
     show(true, "");
     let ok = false;
+    let out = false;
     try {
       const res = await fetch(f.getAttribute("action"), { method: "POST", body, credentials: "same-origin", headers: { Accept: "application/json" } });
       if (signin.out(res)) {
+        out = true;
         // The controls are still off here (the form is sending): back on first, so what's typed is read and kept.
         controls.forEach((el) => { el.disabled = false; });
         if (signin.lost({ form: f, submitter: e.submitter, resend: true }) === "notice") show(false, "You're signed out: sign in again above. Your answer is still here.");
@@ -1102,7 +1103,7 @@ document.addEventListener("submit", (e) => {
         if (left) setCounts({ questions: Math.max(0, Number(left.textContent || 0) - 1) });
       } else {
         controls.forEach((el) => { el.disabled = false; });
-        if (pressed && pressed.textContent.trim() === "Send") pressed.textContent = "Send again";
+        if (!out && pressed && pressed.textContent.trim() === "Send") pressed.textContent = "Send again";
         ready(f);
       }
     }
