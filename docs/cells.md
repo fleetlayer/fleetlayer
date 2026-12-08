@@ -502,9 +502,9 @@ provisioner:
 ```
 
 Once support windows are on, the provisioner gives each cell two Secrets. `support-relay` holds the cell's relay token
-and no pod mounts it. `support` holds the plane's settings file, `settings.json`: the three settings above and the relay
+and no pod mounts it. `plane-settings` holds the plane's settings file, `support.json`: the three settings above and the relay
 token's hash. The provisioner writes the file again whenever it differs, at each renewal pass and before each request it
-relays. The plane reads it at each use (`support: { file: /secrets/support/settings.json }` in its settings), so a
+relays. The plane reads it at each use (`support: { file: /secrets/plane/support.json }` in its settings), so a
 revoked key counts on every plane within one renewal interval, with no restart. A cell without the file has support
 windows off. A self-hosted plane can set the same fields itself, under `support:` in its settings, with no file and no
 relay.

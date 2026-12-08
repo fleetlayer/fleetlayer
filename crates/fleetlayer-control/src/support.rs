@@ -19,7 +19,7 @@
 //! the settings file the provisioner writes, `support.file`) or the staff member's signature.
 //!
 //! On a hosted cell the section is one line, `support: { file: … }`: the provisioner writes the file (into the cell's
-//! `support` Secret), and the plane reads it again at each use, so a revoked key or a new relay token counts at once,
+//! `plane-settings` Secret, `support.json`), and the plane reads it again at each use, so a revoked key or a new relay token counts at once,
 //! without a restart. A file that isn't there means off; one that doesn't parse means off, with a warning.
 
 use std::sync::{Arc, OnceLock};

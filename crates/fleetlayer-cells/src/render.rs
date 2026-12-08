@@ -85,11 +85,11 @@ pub const DASHBOARD_URL_KEY: &str = "dashboard-url";
 pub const VIEW_TOKEN_HASH_KEY: &str = "view-token-hash";
 /// Where the dashboard's pod mounts its Secret.
 pub const DASHBOARD_SECRETS_DIR: &str = "/secrets/dashboard";
-/// Support access windows' settings for the plane (`support.file` in control's settings), which the provisioner writes
-/// and keeps in step with its own (`crate::support`): alone in a Secret of their own, mounted whole and optional.
-pub const SUPPORT_SECRET: &str = "support";
-pub const SUPPORT_SETTINGS_KEY: &str = "settings.json";
-pub const SUPPORT_DIR: &str = "/secrets/support";
+/// Settings the provisioner writes for the plane and keeps in step with its own, in a Secret of their own mounted whole
+/// and optional: support access windows' (`support.json`, control's `support.file`; `crate::support`).
+pub const PLANE_SETTINGS_SECRET: &str = "plane-settings";
+pub const SUPPORT_SETTINGS_KEY: &str = "support.json";
+pub const PLANE_SETTINGS_DIR: &str = "/secrets/plane";
 /// The provisioner's relay token for the cell's support windows, in a Secret no pod mounts: the plane has only its
 /// hash, in the settings above.
 pub const SUPPORT_RELAY_SECRET: &str = "support-relay";
@@ -455,7 +455,7 @@ pub fn control_config() -> String {
          sealed_names: true\n\
          key_log_key_file: {CELL_SECRETS_DIR}/{KEY_LOG_KEY}\n\
          key_log_required: true\n\
-         support: {{ file: {SUPPORT_DIR}/{SUPPORT_SETTINGS_KEY} }}\n"
+         support: {{ file: {PLANE_SETTINGS_DIR}/{SUPPORT_SETTINGS_KEY} }}\n"
     )
 }
 
@@ -566,15 +566,15 @@ fn pod_spec(release: &Release, generation: u64, volume: u64, node_selector: Valu
             .as_array_mut()
             .expect("volumes are a list")
             .push(json!({ "name": "setup", "secret": { "secretName": SETUP_SECRET, "optional": true } }));
-        // Support windows' settings, which the provisioner writes only once they're turned on: optional too.
+        // The settings the provisioner writes for the plane (support windows'), only once there are some: optional too.
         spec["containers"][0]["volumeMounts"]
             .as_array_mut()
             .expect("mounts are a list")
-            .push(json!({ "name": "support", "mountPath": SUPPORT_DIR, "readOnly": true }));
+            .push(json!({ "name": PLANE_SETTINGS_SECRET, "mountPath": PLANE_SETTINGS_DIR, "readOnly": true }));
         spec["volumes"]
             .as_array_mut()
             .expect("volumes are a list")
-            .push(json!({ "name": "support", "secret": { "secretName": SUPPORT_SECRET, "optional": true } }));
+            .push(json!({ "name": PLANE_SETTINGS_SECRET, "secret": { "secretName": PLANE_SETTINGS_SECRET, "optional": true } }));
     }
     if !node_selector.is_null() {
         spec["nodeSelector"] = node_selector;
@@ -920,7 +920,7 @@ mod tests {
         assert!(control_config().contains("sealed_summaries: true\nsealed_names: true"));
         assert!(control_config().contains("key_log_key_file: /secrets/cell/key-log-key\nkey_log_required: true"));
         assert!(control_config().contains("token_hash_file: /secrets/cell/view-token-hash"));
-        assert!(control_config().contains("support: { file: /secrets/support/settings.json }"));
+        assert!(control_config().contains("support: { file: /secrets/plane/support.json }"));
     }
 
     #[test]

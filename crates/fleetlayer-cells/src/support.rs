@@ -4,7 +4,7 @@
 //! act in one.
 //!
 //! What the provisioner keeps for each cell: a relay token (`support-relay`, which no pod mounts) and the plane's
-//! support settings (`support`, `settings.json`: its own settings below and the token's hash), which it writes again
+//! support settings (`plane-settings`, `support.json`: its own settings below and the token's hash), which it writes again
 //! whenever they differ, at each renewal pass and before each relayed request. The plane reads that file at each use.
 //! A cell gets neither Secret until support windows are turned on.
 
@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::config::{self, namespace};
 use crate::crd::Cell;
 use crate::provision::{Server, answer, create_or_keep, random_bytes};
-use crate::render::{API_PORT, SUPPORT_RELAY_KEY, SUPPORT_RELAY_SECRET, SUPPORT_SECRET, SUPPORT_SETTINGS_KEY};
+use crate::render::{API_PORT, SUPPORT_RELAY_KEY, PLANE_SETTINGS_SECRET, SUPPORT_RELAY_SECRET, SUPPORT_SETTINGS_KEY};
 
 /// The provisioner's `support:` settings. Off unless `windows` is on.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
@@ -95,20 +95,21 @@ pub async fn sync(client: &Client, cell: &str, s: &Settings) -> anyhow::Result<S
         .filter(|t| t.starts_with("flr_"))
         .ok_or_else(|| anyhow::anyhow!("the cell's Secret {SUPPORT_RELAY_SECRET} holds no token"))?;
     let want = s.file(&hex::encode(Sha256::digest(token.as_bytes())));
-    let current = match secrets.get_opt(SUPPORT_SECRET).await? {
+    // Only this key is ours here: the Secret may hold the plane's other settings.
+    let current = match secrets.get_opt(PLANE_SETTINGS_SECRET).await? {
         Some(secret) => read_key(&secret, SUPPORT_SETTINGS_KEY),
         None => {
             let secret: Secret = serde_json::from_value(json!({
-                "metadata": { "name": SUPPORT_SECRET }, "stringData": { SUPPORT_SETTINGS_KEY: want }
+                "metadata": { "name": PLANE_SETTINGS_SECRET }, "stringData": { SUPPORT_SETTINGS_KEY: want }
             }))?;
             create_or_keep(&secrets, &secret).await?;
-            read_key(&secrets.get(SUPPORT_SECRET).await?, SUPPORT_SETTINGS_KEY)
+            read_key(&secrets.get(PLANE_SETTINGS_SECRET).await?, SUPPORT_SETTINGS_KEY)
         }
     };
     if current.as_deref() != Some(want.as_str()) {
         secrets
             .patch(
-                SUPPORT_SECRET,
+                PLANE_SETTINGS_SECRET,
                 &PatchParams::default(),
                 &Patch::Merge(json!({ "stringData": { SUPPORT_SETTINGS_KEY: want } })),
             )
@@ -131,7 +132,8 @@ pub async fn sync_all(client: &Client, s: &Settings) -> anyhow::Result<usize> {
         let result: anyhow::Result<bool> = async {
             if !s.windows {
                 let secrets: Api<Secret> = Api::namespaced(client.clone(), &namespace(&name));
-                if secrets.get_opt(SUPPORT_SECRET).await?.is_none() {
+                let written = secrets.get_opt(PLANE_SETTINGS_SECRET).await?.and_then(|s| read_key(&s, SUPPORT_SETTINGS_KEY));
+                if written.is_none() {
                     return Ok(false);
                 }
             }

@@ -43,7 +43,7 @@
 //!   windows: true
 //!   ca: <Ed25519 public key, base64url>  # proposed: trusted only once an owner's device approves it
 //!   revoked: ["SHA256:…"]                # staff key fingerprints; once seen, kept revoked
-//!   # or, on a hosted cell, only `file: /secrets/support/settings.json`: the same fields as JSON, plus the provisioner's
+//!   # or, on a hosted cell, only `file: /secrets/plane/support.json`: the same fields as JSON, plus the provisioner's
 //!   # relay token's hash (`relay_token_hash`), written by the provisioner and read again at each use
 //! ```
 
