@@ -12,6 +12,7 @@ const GROUPS: [&str; 4] = ["Start here", "Everyday", "Your fleet", "Admin"];
 const COMMANDS: &[(usize, &str, &str, bool)] = &[
     (0, "up", "Start Fleetlayer on this machine (`down` stops it)", true),
     (0, "status", "Whether Fleetlayer is running here, and its parts", true),
+    (0, "phone", "Connect your phone: a QR code to scan", false),
     (0, "down", "Stop what `up` started; every file stays", false),
     (0, "help", "This list; `help --all` for every command", false),
     (1, "session", "Start, resume, hand off or close a session", true),

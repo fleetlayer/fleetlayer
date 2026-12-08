@@ -99,6 +99,7 @@ enum Command {
         #[arg(long)]
         all: bool,
         command: Vec<String>,
+    },
     /// A new QR code for your phone: scan it with the camera to answer your agents from there.
     Phone {
         /// Print the address and a device token to paste into the app instead (today's App Store app, until its next
