@@ -29,21 +29,56 @@ fn bin_dir() -> PathBuf {
     ])
 }
 
+/// A free port the kernel never hands out by itself: from below its ephemeral range (`ip_local_port_range`, 32768 and
+/// up on Linux), which both `bind(0)` and outgoing connections draw from. A port from `bind(0)` is in that range, so
+/// while a control plane is down during a move, another test's listener (or, less often, a connection) could be given
+/// its port, the control plane put back here couldn't listen again, and the node had nothing to link to (sc-11263).
+/// Each port is handed out once per test binary.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
-/// A free port whose next port is free too: a moved control plane listens on `--port` and takes the next one for its
-/// hooks. `free_port() + 1` isn't enough: the kernel hands out odd ports to `bind(0)` and even ones to outgoing
-/// connections, so under load the port after a free one is often a connection's.
-fn free_port_pair() -> u16 {
     loop {
-        let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = first.local_addr().unwrap().port();
-        if port < u16::MAX && std::net::TcpListener::bind(("127.0.0.1", port + 1)).is_ok() {
+        let port = candidate_port();
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() && claim(port) {
             return port;
         }
     }
+}
+
+/// A free port whose next port is free too, both below the ephemeral range: a moved control plane listens on
+/// `--port` and takes the next one for its hooks.
+fn free_port_pair() -> u16 {
+    loop {
+        let port = candidate_port();
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+            && std::net::TcpListener::bind(("127.0.0.1", port + 1)).is_ok()
+            && claim(port)
+            && claim(port + 1)
+        {
+            return port;
+        }
+    }
+}
+
+/// A port between 10000 and the start of the kernel's ephemeral range, picked at random.
+fn candidate_port() -> u16 {
+    use std::hash::BuildHasher;
+    let low: u16 = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .ok()
+        .and_then(|r| r.split_whitespace().next()?.parse().ok())
+        .filter(|&l: &u16| l > 12_000)
+        .unwrap_or(32_768);
+    let r = std::collections::hash_map::RandomState::new().hash_one((std::process::id(), Instant::now()));
+    10_000 + u16::try_from(r % u64::from(low - 1 - 10_000)).unwrap()
+}
+
+/// Whether `port` wasn't handed out yet in this test binary (its tests run side by side).
+fn claim(port: u16) -> bool {
+    static TAKEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    let mut taken = TAKEN.lock().unwrap();
+    if taken.contains(&port) {
+        return false;
+    }
+    taken.push(port);
+    true
 }
 
 /// How long a node may take to link to a control plane that's back after being down for a while: its reconnect backoff
@@ -156,6 +191,31 @@ impl Machine {
 
     fn linked(&self) -> bool {
         self.status().is_some_and(|s| s["control"]["connected"] == true)
+    }
+
+    /// Wait for the node to link again after a move was undone, and if it never does, say why: the node's and the
+    /// control plane's logs.
+    fn relinked(&self) {
+        let until = Instant::now() + Duration::from_secs(RELINK_SECS);
+        while Instant::now() < until {
+            if self.linked() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let tail = |name: &str| {
+            let log = String::from_utf8_lossy(
+                &std::fs::read(self.path(&format!(".local/state/fleetlayer/run/{name}.log"))).unwrap_or_default(),
+            )
+            .into_owned();
+            let lines: Vec<&str> = log.lines().collect();
+            lines[lines.len().saturating_sub(80)..].join("\n")
+        };
+        panic!(
+            "timed out waiting for the node to link here again\n--- node.log ---\n{}\n--- control.log ---\n{}",
+            tail("node"),
+            tail("control")
+        );
     }
 
     /// A control plane here on `port` with its settings file, the way `fleetlayer up` writes it.
@@ -565,7 +625,7 @@ fn a_move_that_cant_finish_puts_everything_back() {
     assert!(f.a.path(".config/fleetlayer/control.yaml").exists());
     assert!(!f.a.path(".local/state/fleetlayer/control/moved-to").exists());
     assert!(std::fs::read(f.a.path(".local/state/fleetlayer/control/control.db")).unwrap().len() >= db);
-    wait_until("the node to link here again", RELINK_SECS, || f.a.linked());
+    f.a.relinked();
     assert!(f.a.read(".config/fleetlayer/node.yaml").contains(&format!("ws://127.0.0.1:{old}/v1/link")));
 }
 
@@ -601,7 +661,7 @@ fn nodes_keep_the_old_address_until_the_move_is_confirmed() {
         log.contains(&format!("linked to the control plane url=ws://127.0.0.1:{new}/v1/link")),
         "the node reached the new copy first:\n{log}"
     );
-    wait_until("the node to link here again", RELINK_SECS, || f.a.linked());
+    f.a.relinked();
     let y = f.a.read(".config/fleetlayer/node.yaml");
     assert!(y.contains(&format!("ws://127.0.0.1:{old}/v1/link")), "{y}");
     assert!(!f.a.path(".local/state/fleetlayer/control/move-proof").exists());
@@ -628,7 +688,7 @@ fn a_destination_that_cant_be_confirmed_stopped_isnt_restarted_here() {
     let out = f.a.fleetlayer_with(&fail, &["move", "control", &f.dest(), "--rollback"]);
     assert!(!out.status.success());
     f.a.ok(&["move", "control", &f.dest(), "--rollback", "--force"]);
-    wait_until("the node to link here again", RELINK_SECS, || f.a.linked());
+    f.a.relinked();
 }
 
 #[test]
