@@ -125,27 +125,25 @@ fun ConnectScreen(adding: Boolean = false) {
 }
 
 /**
- * "Connect to laptop?": what a QR code from `fleetlayer up` asks (sc-11018). The host is shown exactly as it will be
- * used, its port too; Connect trades the link's one-time code for this phone's place in the fleet, and Cancel forgets
+ * "Connect to laptop.tail1234.ts.net?": what a QR code from `fleetlayer up` asks (sc-11018). The host is the headline,
+ * exactly as it will be used, its port too; Connect trades the link's one-time code for this phone's place in the fleet, and Cancel forgets
  * the code.
  */
 @Composable
 private fun PairingQuestion(form: ConnectForm, adding: Boolean) {
     val scope = rememberCoroutineScope()
     val host = form.pairingHost ?: return
-    val machine = host.substringBefore('.').substringBefore(':')
     Column(
         Modifier.fillMaxSize().background(colours.background).then(if (adding) Modifier else Modifier.statusBarsPadding())
             .padding(horizontal = Measure.cardSide),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.weight(1f))
-        Txt("Connect to $machine?", Type.largeTitle.size(Type.largeTitle.fontSize * (28f / 34f)), align = TextAlign.Center)
-        Spacer(Modifier.height(10.dp))
-        Txt(host, Type.footnote, colours.secondary, align = TextAlign.Center)
+        // The whole host, port and all: any page can open this link, so a short name ("my-bank") could be anyone's.
+        Txt("Connect to $host?", Type.largeTitle.size(Type.largeTitle.fontSize * (24f / 34f)), align = TextAlign.Center)
         Spacer(Modifier.height(18.dp))
         Txt(
-            if (form.pairingAgain) "This adds this phone to $machine again, as a new device." else "You'll answer $machine's agents from this phone.",
+            if (form.pairingAgain) "This adds this phone to that computer again, as a new device." else "You'll answer that computer's agents from this phone. Connect only to a computer of your own.",
             Type.body,
             colours.secondary,
             align = TextAlign.Center,

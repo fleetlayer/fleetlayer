@@ -57,7 +57,7 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "browsers" to Screen(listOf("-demoPage", "browsers"), "Chrome on MacBook"),
             "pair" to Screen(listOf("-demoPage", "pair"), "Paste it from Copy code on the dashboard."),
             // A QR code from `fleetlayer up` just scanned (sc-11018): the one question before the phone connects.
-            "connect" to Screen(listOf("-fresh", "-demoPage", "signin.pair"), "Connect to laptop?"),
+            "connect" to Screen(listOf("-fresh", "-demoPage", "signin.pair"), "Connect to laptop.tail1234.ts.net?"),
         )
 
         @JvmStatic

@@ -306,5 +306,10 @@ class SignInTests {
         assertEquals("ab", deviceLabel("a\u0000b\u200B"))
         assertEquals("x".repeat(60), deviceLabel("x".repeat(80)))
         assertEquals("Phone", deviceLabel(" \t "))
+        // An emoji across the 60th character is kept whole or left out, never split.
+        val emoji = "\uD83D\uDE00"
+        assertEquals("x".repeat(59) + emoji, deviceLabel("x".repeat(59) + emoji + "yy"))
+        assertEquals("x".repeat(60), deviceLabel("x".repeat(60) + emoji))
+        assertEquals("ab", deviceLabel("a\uD83Db"), "a lone surrogate is dropped")
     }
 }

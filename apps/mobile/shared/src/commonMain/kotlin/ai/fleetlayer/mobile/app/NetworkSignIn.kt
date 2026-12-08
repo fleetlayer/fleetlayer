@@ -147,8 +147,9 @@ class NetworkSignIn(
             } catch (_: Exception) {
                 throw PairProblem("That address didn't answer as a Fleetlayer fleet.", final = false)
             }
-            403 -> throw PairProblem("That code was already used or has expired. Run fleetlayer phone on your computer for a new one.", final = true)
-            409 -> throw PairProblem(text.trim().take(200).ifEmpty { "This fleet has too many devices for you: remove one first." }, final = true)
+            403 -> throw PairProblem("That code is wrong, used or expired. Run fleetlayer phone on your computer for a new one.", final = true)
+            // Fixed words: the link chose this fleet, so it doesn't get to write the app's text.
+            409 -> throw PairProblem("You have 20 devices on this computer's fleet already. Remove one, then scan again.", final = true)
             404, 405 -> throw PairProblem("This fleet doesn't pair phones with a code yet: update Fleetlayer on your computer.", final = true)
             else -> throw PairProblem("That address didn't answer as a Fleetlayer fleet.", final = false)
         }

@@ -13,13 +13,33 @@ class SignInProblem(val text: String) : Exception(text)
 /** Why pairing with a code stopped, in words for the screen; `final` when the code is spent and asking again won't help. */
 class PairProblem(val text: String, val final: Boolean) : Exception(text)
 
+/** `text` without any surrogate that isn't half of a pair. */
+private fun loneSurrogatesOut(text: String): String = buildString {
+    var i = 0
+    while (i < text.length) {
+        val c = text[i]
+        when {
+            c.isHighSurrogate() && i + 1 < text.length && text[i + 1].isLowSurrogate() -> { append(c); append(text[i + 1]); i += 2 }
+            c.isSurrogate() -> i++
+            else -> { append(c); i++ }
+        }
+    }
+}
+
 /**
  * The phone's name as a device label the control plane takes: one line, no control characters, at most 60 characters,
  * no spaces at either end; `Phone` when nothing's left.
  */
 fun deviceLabel(name: String): String {
-    val line = name.lineSequence().firstOrNull().orEmpty().filter { !it.isISOControl() && it.category != CharCategory.FORMAT }.trim()
-    val cut = if (line.length > 60) line.take(60).trimEnd() else line
+    val line = loneSurrogatesOut(name.lineSequence().firstOrNull().orEmpty()).filter { !it.isISOControl() && it.category != CharCategory.FORMAT }.trim()
+    // 60 characters as the control plane counts them (code points), never splitting a surrogate pair.
+    var units = 0
+    var points = 0
+    while (units < line.length && points < 60) {
+        units += if (line[units].isHighSurrogate() && units + 1 < line.length && line[units + 1].isLowSurrogate()) 2 else 1
+        points++
+    }
+    val cut = line.substring(0, units).trimEnd()
     return cut.ifEmpty { "Phone" }
 }
 
