@@ -298,7 +298,7 @@ mod tests {
         assert!(fable.contains("71%"), "{o}");
         // Running low is amber here, never red.
         assert!(o.contains("is-warn") && !o.contains("is-bad"), "{o}");
-        assert!(o.contains(&format!(r#"href="/sessions?settings=1&amp;model=opus">Change settings</a>"#)), "{o}");
+        assert!(o.contains(r#"href="/sessions?settings=1&amp;model=opus">Change settings</a>"#), "{o}");
         // Someone who can't change sessions sees the counts and the allowances, and no way to change them.
         let o = models_page(&s, &accounts, &c, false);
         assert!(o.contains("92%") && !o.contains("Change settings"), "{o}");
