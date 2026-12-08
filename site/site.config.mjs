@@ -130,6 +130,7 @@ export const pages = [
   { file: "claude-code", group: "Comparisons", label: "Beyond Claude Code", description: "What Claude Code's own messaging, Remote Control, cloud sessions, routines and artifacts do, where they stop, and what Fleetlayer adds past them (and when you don't need it)." },
   { file: "openclaw", group: "Comparisons",
     label: "OpenClaw", description: "Compare Fleetlayer with OpenClaw feature by feature, and build your own OpenClaw from Fleetlayer's pieces with Claude Code or Codex." },
+  { file: "orca", group: "Comparisons", label: "Orca", description: "Compare Fleetlayer with Orca, the agent IDE, feature by feature: when each is the better fit, how each lets agents message each other, and using both." },
   { file: "paseo", group: "Comparisons", label: "Paseo", description: "Compare Fleetlayer with Paseo, an app for coding with agents, feature by feature, including how each lets agents message each other, and when each is the better fit." },
   { file: "guides/recommended-tools", group: "Comparisons", label: "Tools we recommend", description: "The tools around Fleetlayer we chose and why, fair to the ones we didn't: uptime checks, the browser agents use, secrets for agents." },
   { file: "credentials", group: "Reference", label: "Credentials", description: "How Fleetlayer keeps secrets: delivery encrypted end to end, per-role grants, using a secret without seeing it, scrubbing, and what none of it covers." },
