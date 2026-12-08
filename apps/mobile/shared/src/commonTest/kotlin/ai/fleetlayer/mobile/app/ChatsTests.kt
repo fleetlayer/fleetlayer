@@ -421,8 +421,13 @@ class ChatsTests {
 
         val answers = listOf(FormAnswer(chosen = listOf(0)), FormAnswer(text = "Pricing"))
         assertNull(chats.answerForm(docs, form, answers))
-        // Another device's answer, or a second one from here, is told who answered first.
+        // Answered here, it leaves the lists at once, before the session stops carrying it.
+        assertEquals(emptyList(), chats.forms(docs))
+        assertTrue(chats.entries(docs).none { it.kind is ChatEntry.Kind.Form }, "no card in the chat")
+        // Another device's answer, or a second one from here, is told who answered first, and the card is back.
         assertEquals("Answered by dana from Dana's iPhone.", chats.answerForm(docs, form, answers))
+        assertEquals(listOf(form.id), chats.forms(docs).map { it.id })
+        assertEquals("Answered by dana from Dana's iPhone.", chats.formProblem(docs, form))
     }
 
     @Test
@@ -444,9 +449,10 @@ class ChatsTests {
         val docs = first.tab("docs")
         val form = chats.forms(docs).single()
         val answers = listOf(FormAnswer(chosen = listOf(0)), FormAnswer(text = "Pricing"))
-        // No problem to show: it's kept, and the card says it's waiting.
+        // No problem to show: it's kept.
         assertNull(chats.answerForm(docs, form, answers))
         assertTrue(chats.queuedForm(docs, form))
+        assertEquals(emptyList(), chats.forms(docs), "kept to send, it's gone from the lists")
         assertNotNull(store.read("form-answers"))
         advanceTimeBy(20.seconds)
         assertTrue(chats.queuedForm(docs, form), "still kept while there's no connection")
@@ -486,6 +492,7 @@ class ChatsTests {
         runCurrent()
         assertFalse(chats.queuedForm(docs, form))
         assertEquals("Answered by dana from Dana's iPhone.", chats.formProblem(docs, form))
+        assertEquals(listOf(form.id), chats.forms(docs).map { it.id }, "refused once sent, it's back to answer again")
     }
 
     @Test

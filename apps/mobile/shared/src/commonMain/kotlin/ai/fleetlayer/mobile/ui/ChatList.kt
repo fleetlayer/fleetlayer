@@ -663,13 +663,11 @@ private fun PromptView(session: Session, prompt: BlockedPrompt, chats: Chats) {
 internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
     var problem by remember(form.id, form.version) { mutableStateOf<String?>(null) }
     var sending by remember(form.id, form.version) { mutableStateOf(false) }
-    var sent by remember(form.id, form.version) { mutableStateOf(false) }
     val answers = remember(form) { PromptForm(form.asPrompt()) }
     val scope = rememberCoroutineScope()
-    // Kept on the phone until there's a connection; or sent from there and refused, so it can be answered again.
-    val queued = chats.queuedForm(session, form)
+    // Sent from here and refused, so it can be answered again. (Answered, it leaves the list at once.)
     val later = chats.formProblem(session, form)
-    val open = !sending && !queued && (!sent || later != null)
+    val open = !sending
     var folded by rememberSaveable(form.id) { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().background(colours.orange.copy(alpha = 0.1f), RoundedCornerShape(14.dp)).padding(14.dp),
@@ -679,10 +677,7 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
         FoldRow(folded, summary, colours.secondary, toggle = { folded = !folded }) {
             form.topic?.let { Txt(it.uppercase(), Type.caption.weight(FontWeight.SemiBold), colours.orange, Modifier.weight(1f)) } ?: Spacer(Modifier.weight(1f))
         }
-        if (folded) {
-            if (queued) Txt("Waiting to send", Type.caption, colours.secondary)
-            return@Column
-        }
+        if (folded) return@Column
         form.title?.let { Txt(it, Type.headline) }
         val several = form.questions.size > 1
         form.questions.forEachIndexed { q, question ->
@@ -706,19 +701,12 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
                 }
             }
         }
-        if (queued) {
-            Txt("Waiting to send", Type.caption, colours.secondary)
-        } else if (sent && later == null) {
-            Txt("Sent", Type.caption, colours.secondary)
-        } else {
-            SendButton("Send", answers.complete && open) {
-                val given = answers.answers() ?: return@SendButton
-                sending = true
-                scope.launch {
-                    problem = chats.answerForm(session, form, form.answers(given))
-                    sent = problem == null
-                    sending = false
-                }
+        SendButton("Send", answers.complete && open) {
+            val given = answers.answers() ?: return@SendButton
+            sending = true
+            scope.launch {
+                problem = chats.answerForm(session, form, form.answers(given))
+                sending = false
             }
         }
         (problem ?: later)?.let { Txt(it, Type.caption, colours.red) }

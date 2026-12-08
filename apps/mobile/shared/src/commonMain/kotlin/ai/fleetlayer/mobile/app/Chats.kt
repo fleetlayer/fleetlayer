@@ -180,6 +180,9 @@ class Chats(
 
     /** Why kept answers weren't taken once they were sent, by their form's key ([formKey]). */
     private var formProblems: Map<String, String> by mutableStateOf(emptyMap())
+
+    /** Questions answered from this phone, by key ([formKey]): they leave the lists the moment Send is pressed. */
+    private var answeredForms: Set<String> by mutableStateOf(emptySet())
     private var sendingForms: Job? = null
 
     /** Messages said to a session while it was working. */
@@ -488,7 +491,12 @@ class Chats(
     }
 
     /** The questions on a session this person may answer, oldest first: one addressed to someone else is left out. */
-    fun forms(session: Session): List<SessionForm> = session.forms.orEmpty().filter { it.forPerson(me) }
+    fun forms(session: Session): List<SessionForm> = session.forms.orEmpty().filter { form ->
+        val key = formKey(session.address, form.id, form.version)
+        // Answered here (sent, or kept to send), unless it was refused: then it's back, with why.
+        val answered = key in answeredForms || queuedFormAnswers.any { it.key == key }
+        form.forPerson(me) && (!answered || key in formProblems)
+    }
 
     /** Every question waiting for this person across these sessions: high priority first, then the oldest. */
     fun waitingForms(sessions: List<Session>): List<Pair<Session, SessionForm>> =
@@ -503,15 +511,23 @@ class Chats(
      * Answers a question the agent asked without stopping: null once it's taken or kept to send (no connection: see
      * [queuedForm]), else why not (someone answered first, the agent changed or withdrew it).
      */
-    suspend fun answerForm(session: Session, form: SessionForm, answers: List<FormAnswer>): String? =
-        when (val sent = sendForm(session.address, form.id, form.version, answers)) {
+    suspend fun answerForm(session: Session, form: SessionForm, answers: List<FormAnswer>): String? {
+        val key = formKey(session.address, form.id, form.version)
+        answeredForms = answeredForms + key
+        formProblems = formProblems - key
+        return when (val sent = sendForm(session.address, form.id, form.version, answers)) {
             FormSent.Taken -> null
-            is FormSent.Refused -> sent.why
+            is FormSent.Refused -> {
+                answeredForms = answeredForms - key
+                formProblems = formProblems + (key to sent.why)
+                sent.why
+            }
             FormSent.NoConnection -> {
                 queueForm(QueuedFormAnswer(session.address, form.id, form.version, answers))
                 null
             }
         }
+    }
 
     /** Whether this version of a question has an answer kept on the phone, waiting for a connection. */
     fun queuedForm(session: Session, form: SessionForm): Boolean {
@@ -736,10 +752,12 @@ class Chats(
         val all: Boolean,
         val mine: List<SentMessage>,
         val pending: List<OutboxMessage>,
+        // The questions still shown: one answered here goes before the session stops carrying it.
+        val forms: List<SessionForm>,
     ) {
         fun same(other: EntriesFor): Boolean =
             other.timeline === timeline && other.session == session && other.agent == agent && other.open == open && other.all == all &&
-                other.mine == mine && other.pending == pending
+                other.mine == mine && other.pending == pending && other.forms == forms
     }
 
     private var lastEntries: Pair<EntriesFor, List<ChatEntry>>? = null
@@ -752,7 +770,7 @@ class Chats(
         val conversation = conversation(session, agent)
         val made = EntriesFor(
             session, agent, conversation.timeline, conversation.open, settings().expandTools, sent.filter { it.to == session.address },
-            outbox.pending(session.address),
+            outbox.pending(session.address), forms(session),
         )
         lastEntries?.let { (from, entries) -> if (from.same(made)) return entries }
         val entries = makeEntries(session, agent, conversation)
