@@ -1,8 +1,8 @@
 # Fleetlayer
 
-Your agents keep working when you leave your desk.
+Run more agents than you can watch.
 
-Fleetlayer connects the coding agents on all your computers, so you can answer any of them from your phone.
+One list shows what every agent on every computer is doing, and your phone answers the ones waiting for you.
 
 Get started: https://fleetlayer.ai/docs/getting-started/ · View on GitHub: https://github.com/fleetlayer/fleetlayer
 
