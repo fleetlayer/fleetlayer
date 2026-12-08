@@ -122,6 +122,8 @@ A device that made the plane's root (`fleetlayer plane root init`) holds a root 
 - `fleetlayer plane chain invite-node` and `add-node` put a node on your chain ([below](#a-node-joins-your-chain)).
 - `fleetlayer plane chain add-device` and, on the new device, `join` put another device on your chain
   ([below](#add-a-device)).
+- `fleetlayer plane chain approve --url <plane> <request ID>` and `deny` decide a request with this device
+  ([below](#approve-from-a-device-on-your-chain)).
 
 Reading a chain needs a token, so the command signs in with this device's chain key each time and keeps the token
 only while it runs. Every chain it reads is checked from its first link against the root pinned on this device, then
@@ -215,6 +217,108 @@ At the plane (`device_chains: true`):
 - Each address gets 120 calls and ten tries at a code a minute, and each block (a /24, or an IPv6 /48) 600 calls and
   30 tries. There's no limit across all addresses, so nobody can use one up to block real joins: a code is 50 random
   bits, so guessing one live for ten minutes is hopeless at any rate.
+
+## Approve from a device on your chain
+
+A device on your chain decides your requests by signing them with its key. Today that's the command line (its
+passphrase, typed each time); the Fleetlayer apps on a phone or Mac (Face ID, Touch ID or the passcode at each use)
+follow, and until they ship they can't approve on a plane whose approvals come only from chains. The plane
+counts the decision when the device is on your chain at that moment, you decide that request (it goes to you, or to the
+fleet's admins and you're one, or it's from a tool you own), you're still a member, and the signature covers the
+request as the plane stored it. Revoke the device and its decisions stop at once: one it signed but the plane hadn't
+recorded yet doesn't count, and what it approved ends with the revoke. A browser never decides.
+
+A request that takes more than a click (an 'ask each time' secret, a support window) takes a decision from any of
+these devices. On a phone or Mac that shows you were there: the key asks for your face, your fingerprint or the
+passcode. On the command line it shows only that whoever approved holds the device's key and typed its passphrase.
+The audit entry and the request's record name the kind of device that decided ("chain cli device"), so you can tell
+which it was.
+
+From the command line:
+
+```sh
+fleetlayer plane chain approve --url https://fleet.example.com ap_8f2k1
+```
+
+It shows the request as the plane stored it (who asked, what, on what, for how long, and the detail, marked with who
+wrote it) and asks you to type `yes`. It signs exactly those fields, so a plane that showed one thing and kept another
+gets a signature that doesn't check. Every line of the detail is signed, so every line is shown; a detail longer than
+200 lines is decided on another device. Approving always asks for the passphrase at the terminal, ignoring
+`FLEETLAYER_DEVICE_PASSPHRASE`, so an agent running as you can't approve with it. A test or a scripted walk-through that
+has to approve drives the command through a pseudo-terminal, as a person would type. `deny` refuses the same way, and
+may use the variable, since refusing only narrows what an agent may do.
+
+The signed bytes are one line per field, each its name, the value's length in bytes, a colon and the value
+(`fleetlayer_plane::approval`; vectors in `crates/fleetlayer-plane/tests/fixtures/approval-vectors.json`):
+
+```
+fleetlayer chain approval decision v1
+plane <len>:<the plane's ID, as this device pinned it>
+root <len>:<the root's ID>
+chain <len>:<this device's chain>
+key <len>:<this device's key ID>
+tenant <len>:<the tenant's ID>
+id <len>:<the request's ID>
+decision <len>:approve or refuse
+from <len>:<who asked>
+verb <len>:<verb>
+to <len>:<target>
+detail-sha256 <len>:<SHA-256 of the detail, lower-case hex, or - when there's none>
+hold-ms <len>:<holdMs>
+created-at <len>:<createdAt>
+```
+
+The device sends it on `POST /v1/approvals/<id>` `{approve}` with `Fleetlayer-Chain-Key` (its key ID) and
+`Fleetlayer-Chain-Signature` (base64url: ES256 in ASN.1 DER, at most 72 bytes, or EdDSA's 64). The decision holds for
+what the request asked. The plane keeps the signature with the request, and the audit entry names the chain, the
+device, the link that added it, and the chain's head when it decided.
+
+### Planes whose approvals come only from chains
+
+With `chain_approvals: true` in control.yaml (it needs `device_chains: true`; hosted planes have both), a decision
+signed on a chain device is the only way to approve anything:
+
+- The admin token, approve and delegate tokens, a device's sign-in token, the dashboard's button, approver keys and
+  `fleetlayer-control approvals approve` only refuse. Refusing stays open to all of them. `fleetlayer-control role
+  activate` refuses too: a role's window opens only once its request is approved on a chain device.
+- What tokens and approver keys approved before the setting went on ends when it goes on, and the approver keys are
+  removed.
+- Each request is decided on its own person's chain: a request that goes to Lee, or comes from a tool Lee owns, is
+  decided on a device on Lee's chain, never with another member's device. A root admin can add a device to Lee's chain
+  (it's marked as added by an admin, and Lee's own devices show it), and that device decides as Lee: admins are trusted
+  ([Plane root](plane-root.md)).
+- The access policy changes only by versions a root admin signs ([signed policy](access-control.md)): unsigned
+  changes (`acl apply`, policy files) are refused, so nobody running the plane can drop an `ask:` rule to make an
+  approval unnecessary. Until a root admin signs the first version, the built-in default decides. It's part of the
+  release, so nobody running the plane can change it, and it allows ordinary actions (messaging, starting sessions,
+  syncing): only each first use of a shared tool,
+  each run of a shared command, and the tools that always ask (sensitive tools, 'ask each time' secrets, support
+  windows) wait for an approval. Sign your own policy to ask about more. Once a version is signed, the plane never
+  falls back: if the key log records a version the plane's database no longer holds, it refuses to decide.
+- The plane takes no sign-in service: its tokens stop working, and `fleetlayer-control signin token add` refuses.
+- Approve and delegate tokens handed to an agent or a script stop approving. To let an agent go ahead without asking,
+  change the policy: allow it (`allow: - { who: "deploy@*", can: call, to: "tool:deploy@*" }`), or remove the `ask:`
+  rule for that role. The refusal says so.
+- Until someone who decides a request has a device on their chain, it waits. The agent is told nobody who decides it
+  has a device yet.
+- Recovery needs no approval: the [recovery kit](plane-root.md) replaces the root's admins, a new admin adds a new
+  device to your chain, and that device approves. Revoke the lost devices then: until they're revoked, they still
+  decide.
+- Once on, the setting is kept in the plane's database. Take it out of control.yaml and the plane won't start; it can't
+  be turned off.
+
+On a plane someone else runs for you, this binds their staff and their tools: no tool of theirs can approve a request
+or change your policy. It doesn't stop a provider who runs other code or edits the plane's database directly from
+acting as if a request were approved, or from deciding with a policy you didn't sign: everything enforced only on the
+plane holds against their tools, not against that. What would hold against it is nodes checking the signed policy and
+each decision themselves, and that's still to come. What it gives you is a way to find out: every approval carries a signature from one of your devices, checked
+against your chain at the head the audit entry records, so your devices can find any approval they didn't sign. The
+plane checks these signatures; the nodes that act on an approval don't check them yet. Nodes do check the tenant's
+signed policy against the root they pinned, keep its newest version and refuse older, forked or unsigned replacements,
+but they enforce only its rules for single sessions themselves: every other decision, `ask:` rules included, is still
+the plane's.
+
+Until the Fleetlayer apps can sign these decisions, approving on such a plane is done from the command line.
 
 ## Why this format and not COSE
 

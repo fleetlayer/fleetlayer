@@ -440,6 +440,31 @@ pub async fn decide(
     hold_ms: Option<i64>,
     by: &str,
 ) -> anyhow::Result<Option<Decided>> {
+    decide_with(db, tenant, id, approve, hold_ms, by, None).await
+}
+
+/// [`decide`], counting only while `key` (a chain and a device's key ID) is still live on that chain, checked in the
+/// statement that records the decision: a device revoked since its signature was checked decides nothing (sc-10981).
+pub async fn decide_signed(
+    db: &Db,
+    tenant: &str,
+    id: &str,
+    approve: bool,
+    by: &str,
+    key: (&str, &str),
+) -> anyhow::Result<Option<Decided>> {
+    decide_with(db, tenant, id, approve, None, by, Some(key)).await
+}
+
+async fn decide_with(
+    db: &Db,
+    tenant: &str,
+    id: &str,
+    approve: bool,
+    hold_ms: Option<i64>,
+    by: &str,
+    key: Option<(&str, &str)>,
+) -> anyhow::Result<Option<Decided>> {
     let now = now_ms();
     let r = sqlx::query(
         "SELECT hold_ms, subject, verb, target, owner, goes_to FROM approvals
@@ -467,8 +492,12 @@ pub async fn decide(
         (true, _) => now + hold,
         (false, _) => now + 3_600_000,
     };
-    sqlx::query(
-        "UPDATE approvals SET status = ?, decided_at = ?, expires_at = ?, hold_ms = ?, decided_by = ? WHERE tenant = ? AND id = ?",
+    // Only a request still pending is decided, so two decisions at once can't both count.
+    let (chain, kid) = key.unwrap_or_default();
+    let done = sqlx::query(
+        "UPDATE approvals SET status = ?, decided_at = ?, expires_at = ?, hold_ms = ?, decided_by = ?
+         WHERE tenant = ? AND id = ? AND status = 'pending'
+           AND (?8 = 0 OR EXISTS (SELECT 1 FROM chain_keys WHERE chain = ?9 AND kid = ?10))",
     )
     .bind(if approve { "approved" } else { "denied" })
     .bind(now)
@@ -477,9 +506,13 @@ pub async fn decide(
     .bind(by)
     .bind(tenant)
     .bind(id)
+    .bind(i64::from(key.is_some()))
+    .bind(chain)
+    .bind(kid)
     .execute(db)
-    .await?;
-    Ok(Some(decided))
+    .await?
+    .rows_affected();
+    Ok((done == 1).then_some(decided))
 }
 
 /// Whether a request filed by `from` is `who`'s own (`person:<handle>`), to read: one about them (their approver key's
@@ -545,8 +578,13 @@ pub async fn waiting(app: &App, tenant: &str, id: &str) -> String {
     }
     let deciders =
         t.people.iter().filter(|(h, p)| route.decided_by(p.role == "admin", |o| crate::stepup::owns(t, h, o)));
+    let chained = crate::chain_approvals::on(&app.db).await.unwrap_or(true);
     let mut devices = 0i64;
-    for (handle, _) in deciders {
+    for (handle, p) in deciders {
+        if chained {
+            devices += crate::chain_approvals::devices_of(&app.db, &p.id).await;
+            continue;
+        }
         devices += sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM approver_keys WHERE tenant = ? AND handle = ? AND status = 'active'",
         )
@@ -561,6 +599,9 @@ pub async fn waiting(app: &App, tenant: &str, id: &str) -> String {
     } else {
         format!("it's for {} to decide", who.join(" or "))
     };
+    if chained {
+        return format!("{head} ({decides}, {})", where_on_chain(devices > 0, id));
+    }
     let passkey = crate::api::signin_issuer().map(|s| format!("{s}/stepup?tenant={tenant}&approval={id}"));
     format!("{head} ({decides}, {})", where_to(devices > 0, passkey.as_deref()))
 }
@@ -579,11 +620,33 @@ fn where_to(devices: bool, passkey: Option<&str>) -> String {
     }
 }
 
+/// Where a request can be approved on a plane whose approvals come from chains (sc-10981): a device on the chain of
+/// someone who decides it, with the command line (the apps don't approve on such a plane yet). Until they have one,
+/// it waits.
+fn where_on_chain(devices: bool, id: &str) -> String {
+    if devices {
+        format!("from a device on their own chain, with fleetlayer plane chain approve {id}")
+    } else {
+        "and nobody who decides it has a device on their chain yet: set one up with fleetlayer plane chain start; \
+         until then it waits"
+            .to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const DAY: i64 = 86_400_000;
+
+    #[test]
+    fn a_waiting_request_on_a_chain_plane_names_chain_devices() {
+        assert!(where_on_chain(true, "ap_1").contains("fleetlayer plane chain approve ap_1"));
+        assert!(!where_on_chain(true, "ap_1").contains("the app"), "the apps don't approve on such a plane yet");
+        let none = where_on_chain(false, "ap_1");
+        assert!(none.contains("nobody who decides it has a device on their chain yet") && none.contains("waits"));
+        assert!(!none.contains("passkey"), "a chain plane has no passkey page");
+    }
 
     #[test]
     fn a_waiting_request_names_the_places_this_plane_has() {

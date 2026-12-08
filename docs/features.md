@@ -130,6 +130,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 ### Safety
 
 - [Access rules, approvals and a tamper-evident audit log](access-control.md)
+- [Approve from a device on your own chain (the command line today); on a hosted plane, only your devices approve, never a token or the operator](device-chains.md#approve-from-a-device-on-your-chain)
 - [Agents that read strangers' text, kept in a Unix user of their own](guides/untrusted-input.md)
 - [Secrets per role from 1Password, scrubbed from what leaves a machine](credentials.md)
 - [Hand an agent a key without pasting it into the chat: encrypted on your machine, your phone or any browser (signed with your passkey), kept only on the agent's](credentials.md#handing-a-secret-to-a-session)

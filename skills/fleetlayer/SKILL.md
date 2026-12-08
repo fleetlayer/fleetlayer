@@ -574,7 +574,9 @@ The control plane checks every message, tool use, start and sync against the per
   request ID, what you were trying to do, who decides it and where (the brackets say; when they say nobody who decides
   it has a device that can approve yet, pass on how to add one), then wait. Once they
   approve, run the same command again; it passes without asking for a while (30 days for a tool, renewed while you
-  use it; 10 minutes for start and attach). Don't retry in a loop.
+  use it; 10 minutes for start and attach). Don't retry in a loop. Never approve a request yourself: `fleetlayer plane
+  chain approve` is the person's, typed at their terminal, and on a plane whose approvals come from people's chains
+  (a hosted plane) a token approves nothing, so don't look for one.
 - **"… the person refused request <id>"**: they said no. It stands for an hour. Don't ask again in other words.
 - **"… may not <verb> <target> (access control: <rule>). If this stops you doing your job, report it to your
   person"**: a rule forbids it. Tell your person which rule stopped which task. Never work around it (another route,
@@ -648,7 +650,7 @@ terminal, and keep the kit where no agent can read it. You may run `fleetlayer p
 admins; if it says the root changed, was rolled back, or that the address now shows another plane, stop and tell the
 person. Never run it with `--repin`: re-pinning is the person's call, made at their terminal. `fleetlayer plane root seal-key` asks
 for the device's passphrase too: it's the person's to run, like `init`, and so is `fleetlayer plane root sign-policy`,
-which signs the access policy. The same goes for `fleetlayer plane chain` (`start`, `show`, `revoke`, `add-node`, `add-device`, `join`: a person's
+which signs the access policy. The same goes for `fleetlayer plane chain` (`start`, `show`, `revoke`, `add-node`, `add-device`, `join`, `approve`, `deny`: a person's
 [device chain](https://fleetlayer.ai/docs/device-chains/)), which opens that key with its passphrase: suggest the
 command, and let the person run it. `invite-node` needs no passphrase, and its output is a join token: put it
 only in the node's token file. Once a tenant's policy is signed, `acl apply` is refused for it, and while names are

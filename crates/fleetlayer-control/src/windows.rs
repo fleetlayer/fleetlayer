@@ -762,6 +762,15 @@ pub async fn history(db: &Db, tenant: &str, limit: i64) -> anyhow::Result<Vec<se
 
 /// Open a window as the person (`fleetlayer admin role activate`): filed and approved at once.
 pub async fn open_now(db: &Db, tenant: &str, p: &Compiled, role: &str, hold: &str, by: &str) -> anyhow::Result<i64> {
+    // Opening a window is approving it: on a plane whose approvals come from chains, only a device on the deciding
+    // person's chain does that, through the request the window files (sc-10981).
+    if crate::chain_approvals::on(db).await? {
+        anyhow::bail!(
+            "this plane's approvals come from people's device chains, so a role's window opens only once its request \
+             is approved on a device on the deciding person's chain (fleetlayer plane chain approve <id>), never from \
+             this command line"
+        );
+    }
     let def = p
         .file
         .roles
