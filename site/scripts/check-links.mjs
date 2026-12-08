@@ -27,6 +27,15 @@ async function exists(urlPath) {
   return false;
 }
 
+// Addresses public/_redirects sends elsewhere (/install, /pricing) are links that work, though no file is behind them.
+const redirects = new Set();
+try {
+  for (const line of (await readFile(join(dist, "_redirects"), "utf8")).split("\n")) {
+    const from = line.trim().split(/\s+/)[0];
+    if (from && !from.startsWith("#")) redirects.add(from);
+  }
+} catch {}
+
 const files = await walk(dist);
 const broken = [];
 for (const file of files) {
@@ -53,7 +62,7 @@ for (const file of files) {
     }
   }
   for (const l of new Set(links)) {
-    if (l === "" || l.startsWith("/_astro/") || l.startsWith("/pagefind/")) continue;
+    if (l === "" || l.startsWith("/_astro/") || l.startsWith("/pagefind/") || redirects.has(l.split(/[?#]/)[0])) continue;
     if (!(await exists(l))) broken.push(`${rel} -> ${l}`);
   }
   // Anchors: a link to /page/#section needs an element with that id on the page.
