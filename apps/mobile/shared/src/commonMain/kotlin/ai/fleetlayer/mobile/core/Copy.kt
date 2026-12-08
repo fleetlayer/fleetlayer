@@ -5,8 +5,10 @@ package ai.fleetlayer.mobile.core
 object Copy {
     object Approval {
         const val approve: String = "Approve"
+        fun approved(line: String, id: String): String = "Approved: ${line}. (${id})"
         fun call(what: String): String = "wants to call ${what}"
         fun connect(host: String): String = "wants to connect to ${host}"
+        fun denied(line: String, id: String): String = "Denied: ${line}. (${id})"
         const val deny: String = "Deny"
         const val everyone: String = "everyone"
         fun message(whom: String): String = "wants to message ${whom}"
@@ -24,6 +26,7 @@ object Copy {
         fun typeInto(what: String): String = "wants to type into ${what}"
         fun useTool(what: String): String = "wants to use ${what}"
         fun write(what: String): String = "wants to write to ${what}"
+        fun writtenBy(who: String): String = "written by ${who}"
         object Subject {
             fun command(name: String, machine: String): String = "the ${name} command on ${machine}"
             fun machine(machine: String): String = "the machine ${machine}"

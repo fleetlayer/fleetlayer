@@ -276,6 +276,15 @@ pub fn asker(who: &str) -> String {
     }))
 }
 
+/// [`asker`] inside a sentence ("written by the machine build"): the deck's "The …" lowercased, a name as it is.
+pub fn asker_in_sentence(who: &str) -> String {
+    let a = asker(who);
+    match a.strip_prefix("The ") {
+        Some(rest) => format!("the {rest}"),
+        None => a,
+    }
+}
+
 /// One line for a request to do `verb` to `to`, as `who`: "The cookies-from-browser plugin on laptop wants to send
 /// its “x” set to server", "planning on server wants to use laptop's browser".
 pub fn ask_line(who: &str, verb: &str, to: &str) -> String {
@@ -408,6 +417,18 @@ mod tests {
     }
 
     /// Each surface styles the same parts: names, computers and code apart from the deck's words.
+    #[test]
+    fn the_command_line_says_who_and_what_in_the_decks_words() {
+        assert_eq!(asker_in_sentence("-@build"), "the machine build");
+        assert_eq!(asker_in_sentence("release@studio"), "release on studio");
+        let line = ask_line("release@studio", "call", "tool:1password/reveal@secrets");
+        assert_eq!(
+            crate::copy::approval::denied(&line, "ap_1"),
+            "Denied: release on studio wants to call “reveal”, a tool of the 1password plugin on secrets. (ap_1)"
+        );
+        assert_eq!(crate::copy::approval::written_by("the machine build"), "written by the machine build");
+    }
+
     #[test]
     fn a_name_ending_in_s_takes_an_apostrophe() {
         assert_eq!(principal("tool:1password@secrets"), "secrets' 1password");
