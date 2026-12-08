@@ -13,7 +13,8 @@ On your computer:
 3. In the app, enter the address the page shows.
 4. On the same screen, turn on Device token and paste what `fleetlayer phone --token` prints on your computer.
 
-The token from `fleetlayer phone --token` signs in as you and is shown only once. Keep it to yourself and paste it only
+The token from `fleetlayer phone --token` signs in as the person it names (you, the fleet's first admin) and is shown
+only once. Keep it to yourself and paste it only
 into the app.
 
 ## How your phone reaches your computer
