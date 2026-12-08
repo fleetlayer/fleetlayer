@@ -145,7 +145,26 @@ fun Menu(items: List<MenuItem>, dismiss: () -> Unit, place: MenuPlace? = null) {
 /** An alert with a title, a message and one button. */
 @Composable
 fun Alert(title: String, message: String, dismiss: () -> Unit) {
-    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    AlertCard(title, message, dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
+        AlertButton("OK", colours.fillTertiary, colours.label, dismiss)
+    }
+}
+
+/**
+ * A question with two answers, as [Alert] looks: `yes` in the accent, `no` under it. Only an answer closes it (the back
+ * gesture is `no`): a stray tap outside never answers for the person.
+ */
+@Composable
+fun Ask(title: String, message: String, yes: String, no: String, onYes: () -> Unit, onNo: () -> Unit) {
+    AlertCard(title, message, onNo, DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
+        AlertButton(yes, colours.accent, Color.White, onYes)
+        AlertButton(no, Color.Transparent, colours.accent, onNo)
+    }
+}
+
+@Composable
+private fun AlertCard(title: String, message: String, dismiss: () -> Unit, properties: DialogProperties, buttons: @Composable () -> Unit) {
+    Dialog(onDismissRequest = dismiss, properties = properties) {
         Column(
             Modifier.width(300.dp).background(if (colours.dark) Color(0xFF2C2C2E) else Color(0xFFF7F7F7), RoundedCornerShape(30.dp)).padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -154,12 +173,17 @@ fun Alert(title: String, message: String, dismiss: () -> Unit) {
             Txt(title, Type.headline, align = TextAlign.Center)
             Txt(message, Type.subheadline, colours.label, align = TextAlign.Center)
             Spacer(Modifier.height(10.dp))
-            Box(
-                Modifier.fillMaxWidth().height(48.dp).background(colours.fillTertiary, RoundedCornerShape(50)).clickable(onClick = dismiss),
-                contentAlignment = Alignment.Center,
-            ) { Txt("OK", Type.headline, colours.label) }
+            buttons()
         }
     }
+}
+
+@Composable
+private fun AlertButton(title: String, fill: Color, ink: Color, go: () -> Unit) {
+    Box(
+        Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(50)).background(fill).clickable(onClick = go),
+        contentAlignment = Alignment.Center,
+    ) { Txt(title, Type.headline, ink) }
 }
 
 /** A button in a sheet's bar: a symbol in a round button (✕, ✓), or words. */

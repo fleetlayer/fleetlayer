@@ -72,6 +72,9 @@ interface Preferences {
 
         /** Whether crash reports are sent: the switch in Settings (the iPhone app's `CrashReports.key`). */
         const val CRASH_REPORTS = "crashReports"
+
+        /** The person said Not now to the app's question about notifications: it's asked again only from Settings. */
+        const val PUSH_LATER = "push.later"
     }
 }
 

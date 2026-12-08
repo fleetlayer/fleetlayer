@@ -172,6 +172,16 @@ holds its kind (`done`, `message`) and `devices` holds this kind of device, and 
 `PUT /v1/me/notify`. A session's `icon` comes from the plane's icon rules; the person's own icon for it (their view)
 still wins.
 
+## Asking for notifications
+
+Ask with the reason first, and only when there's something to notify about. The app reads what the system says
+without asking (`PushPlatform.permission`) and asks the system (`token()`, whose first call brings up its question)
+only after the person says yes to its own question: "Turn on notifications? So your agents can reach you when they
+need you." It asks once a fleet offers a push relay (`push.relays` in `GET /v1/me`), never on a fleet that doesn't
+push. "Not now" is kept (`push.later` in its preferences), and from then on Settings offers "Turn on notifications"
+instead. A refusal at the system's question leaves only the system's settings, which Settings opens. The system asks
+only once, so asking with no reason spends that one chance (sc-11101).
+
 ## Starting a session from the phone
 
 The New Session pane (the + on Sessions) is filled from `GET /v1/sessions/start` ([protocol](../protocol.md)), never

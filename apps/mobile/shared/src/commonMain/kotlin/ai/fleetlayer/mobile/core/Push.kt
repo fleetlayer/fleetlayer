@@ -75,6 +75,9 @@ data class PushRegistration(
 }
 
 /** What the platform gives push: its token, the key's recipient, and where the registration is kept. */
+/** What the system says about this app's notifications. */
+enum class PushPermission { NOT_ASKED, ALLOWED, REFUSED }
+
 interface PushPlatform {
     /** The app's ID, as the relay knows it (the bundle ID, or Android's application ID). */
     val app: String
@@ -84,6 +87,15 @@ interface PushPlatform {
 
     /** The system's push token, after asking the person the first time; null when refused or not to be had. */
     suspend fun token(): String?
+
+    /**
+     * Whether the system has asked the person yet, and what they said, without asking: [token] asks, so the app calls it
+     * only once they're allowed, or once the person has said yes to the app's own question first (sc-11101).
+     */
+    suspend fun permission(): PushPermission = PushPermission.ALLOWED
+
+    /** Opens the system's settings for this app, where notifications a person refused are turned back on. */
+    fun openSettings() {}
 
     /** 32 random bytes, a new identity's seed. */
     fun newSeed(): ByteArray
