@@ -2247,12 +2247,12 @@ async fn guest_promote(
         Ok(r) if r.get("filed").is_some() || r.get("waiting").is_some() => {
             tracing::info!(who = %v.label(), guest = %name, "asked to promote a guest from the dashboard");
             format!(
-                "Approve {name}'s promotion on your approver device. It shows the plane signer's own words about the \
+                "Approve {name}'s promotion on your approver device. It shows the control plane signer's own words about the \
                  guest: check its read-back code with the guest's operator first."
             )
         }
         Ok(r) => format!(
-            "The plane signer won't take it from a device: {}. On its machine, as its Unix user, run: {}",
+            "The control plane signer won't take it from a device: {}. On its machine, as its Unix user, run: {}",
             r["refused"].as_str().unwrap_or("no reason given"),
             r["command"].as_str().unwrap_or("fleetlayer-plane-signer promote")
         ),

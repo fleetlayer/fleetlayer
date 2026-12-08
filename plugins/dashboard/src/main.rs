@@ -373,7 +373,7 @@ fn waiting_router() -> axum::Router {
                 "Dashboard",
                 None,
                 WAITING_HEADING,
-                "<p>This dashboard opens once your plane's devices can sign in to it.</p>",
+                "<p>This dashboard opens once your fleet's admin devices can sign in to it.</p>",
             )
         })
         .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
