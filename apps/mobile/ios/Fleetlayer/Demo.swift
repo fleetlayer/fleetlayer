@@ -166,10 +166,10 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
             let waiting = Self.locked { Self.approving }
             var list: [[String: Any]] = []
             if waiting {
-                list.append(["id": "ap_1", "line": Self.approvalLine, "parts": Self.approvalParts, "from": "release@studio", "verb": "call", "to": "tool:1password/reveal/deploy@secrets", "status": "pending", "strong": true])
+                list.append(["id": "ap_1", "line": Self.approvalLine, "parts": Self.approvalParts, "askedBy": "release on studio", "from": "release@studio", "verb": "call", "to": "tool:1password/reveal/deploy@secrets", "status": "pending", "strong": true])
             }
             if Self.locked({ Self.proposing }) {
-                list.append(["id": "ap_2", "line": Self.proposalLine, "parts": Self.proposalParts, "from": "docs@server", "verb": "update", "to": "instructions:everyone", "status": "pending", "strong": true, "detailBy": "fleetlayer"])
+                list.append(["id": "ap_2", "line": Self.proposalLine, "parts": Self.proposalParts, "askedBy": "docs on server", "from": "docs@server", "verb": "update", "to": "instructions:everyone", "status": "pending", "strong": true, "detailBy": "fleetlayer"])
             }
             return (200, ["approvals": list])
         case ("GET", "/v1/approvals/ap_2"):
@@ -180,7 +180,7 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
                     "request": [
                         "id": "ap_2", "from": "docs@server", "verb": "update", "to": "instructions:everyone",
                         "detail": Self.proposal, "detailBy": "fleetlayer", "holdMs": 0, "createdAt": 1_796_000_000_000, "status": "pending",
-                    ] as [String: Any], "line": Self.proposalLine, "parts": Self.proposalParts, "fleet": Self.approverFleet,
+                    ] as [String: Any], "line": Self.proposalLine, "parts": Self.proposalParts, "askedBy": "docs on server", "fleet": Self.approverFleet,
                 ]
             )
         case ("POST", "/v1/approvals/ap_2"):
@@ -196,7 +196,7 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
                     "request": [
                         "id": "ap_1", "from": "release@studio", "verb": "call", "to": "tool:1password/reveal/deploy@secrets",
                         "detail": detail, "holdMs": 600_000, "createdAt": 1_796_000_000_000, "status": "pending",
-                    ] as [String: Any], "line": Self.approvalLine, "parts": Self.approvalParts, "fleet": Self.approverFleet,
+                    ] as [String: Any], "line": Self.approvalLine, "parts": Self.approvalParts, "askedBy": "release on studio", "fleet": Self.approverFleet,
                 ]
             )
         case ("POST", "/v1/approvals/ap_1"):

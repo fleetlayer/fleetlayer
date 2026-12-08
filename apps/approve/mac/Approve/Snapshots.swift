@@ -51,8 +51,13 @@
         /// The screens, each a fresh view (a window owns its view).
         static func screens() -> [(String, () -> AnyView)] {
             let asked = Int64((moment.timeIntervalSince1970 - 120) * 1000)
-            func approval(_ request: Approval, _ line: String, _ parts: [LinePart]? = nil) -> () -> AnyView {
-                { AnyView(ApprovalWindow(model: ApprovalModel(still: ApprovalAnswer(request: request, line: line, parts: parts, fleet: fleet), fleet: fleet))) }
+            // As the control plane sends it: who asks in words (plain::asker), the line and its parts.
+            func approval(_ request: Approval, _ line: String, _ parts: [LinePart]? = nil, askedBy: String? = nil) -> () -> AnyView {
+                {
+                    AnyView(ApprovalWindow(model: ApprovalModel(
+                        still: ApprovalAnswer(request: request, line: line, askedBy: askedBy, parts: parts, fleet: fleet), fleet: fleet
+                    )))
+                }
             }
             let reveal = Approval(
                 id: "ap_1", from: "release@studio", verb: "call", to: "tool:1password/reveal/deploy@secrets",
@@ -80,11 +85,13 @@
                     reveal, "release on studio wants to call “reveal/deploy”, a tool of the 1password plugin on secrets",
                     [.init(.name, "release"), .init(.text, " on "), .init(.machine, "studio"), .init(.text, " wants to call "),
                      .init(.code, "“reveal/deploy”"), .init(.text, ", a tool of the "), .init(.name, "1password"),
-                     .init(.text, " plugin on "), .init(.machine, "secrets")])),
+                     .init(.text, " plugin on "), .init(.machine, "secrets")],
+                    askedBy: "release on studio")),
                 ("proposal", approval(
                     proposal, "docs on server proposes new fleet instructions for everyone",
                     [.init(.name, "docs"), .init(.text, " on "), .init(.machine, "server"),
-                     .init(.text, " proposes new fleet instructions for everyone")])),
+                     .init(.text, " proposes new fleet instructions for everyone")],
+                    askedBy: "docs on server")),
                 ("enrol", approval(enrol, "Sam's iPad asks to approve requests as sam")),
                 ("setup", setup(nil)),
                 ("confirm", setup(mac)),
