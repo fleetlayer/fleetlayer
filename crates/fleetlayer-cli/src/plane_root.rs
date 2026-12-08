@@ -925,7 +925,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             let pin = pin_for(&s, &base_url, pins.get(&id).and_then(|p| p.device.clone()));
             write_pins(&dir, &place(pins.clone(), &base_url, &id, pin, false))?;
             if !json_out {
-                eprintln!("Checked against version {} of plane root {}.", s.version, s.root);
+                eprintln!("Checked against version {} of fleet key {}.", s.version, s.root);
             }
             let text = std::fs::read_to_string(&policy).with_context(|| policy.display().to_string())?;
             rules_in(&policy)?;
@@ -970,10 +970,12 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             if plane.version > 0 && !checked {
                 let after = mine.as_ref().map_or(0, |k| k.version.saturating_sub(1));
                 let proof = || {
-                    fleetlayer_plane::policy_read::ReadProof::make(&s.root, &tenant, &signer, now()).map_err(|e| anyhow!(e))
+                    fleetlayer_plane::policy_read::ReadProof::make(&s.root, &tenant, &signer, now())
+                        .map_err(|e| anyhow!(e))
                 };
                 let fetched = crate::plane_policy::fetch(&client, &base_url, &tenant, after, proof).await?;
-                let roots = fleetlayer_plane::chain::root_states(&versions, Some(&s.root), now()).map_err(|e| anyhow!(e))?;
+                let roots =
+                    fleetlayer_plane::chain::root_states(&versions, Some(&s.root), now()).map_err(|e| anyhow!(e))?;
                 let rows = crate::plane_policy::review(&tenant, mine.as_ref(), &plane, &fetched, &roots, now())?;
                 let (shown, any_removed) = crate::plane_policy::describe(&tenant, &rows, &signer.admin.kid);
                 eprint!("{shown}");
@@ -992,7 +994,10 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             }
             if plane.version > 0 && !checked {
                 let hash = plane.hash.clone().unwrap_or_default();
-                keep(&dir, Kept { root: s.root.clone(), tenant: tenant.clone(), version: plane.version, hash, pending: None })?;
+                keep(
+                    &dir,
+                    Kept { root: s.root.clone(), tenant: tenant.clone(), version: plane.version, hash, pending: None },
+                )?;
             }
             let at = now().max(plane_at);
             let draft = fleetlayer_plane::policy::Draft {

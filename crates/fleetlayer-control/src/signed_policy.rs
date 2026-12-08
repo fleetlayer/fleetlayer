@@ -230,17 +230,18 @@ pub async fn get_versions(
     axum::extract::Query(q): axum::extract::Query<VersionsQuery>,
 ) -> Result<Json<Value>, Refusal> {
     let unauthorized = |why: String| (StatusCode::UNAUTHORIZED, why);
-    let header = headers
-        .get(fleetlayer_plane::policy_read::HTTP_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| unauthorized("an admin device's proof is needed (fleetlayer plane root sign-policy sends one)".into()))?;
+    let header =
+        headers.get(fleetlayer_plane::policy_read::HTTP_HEADER).and_then(|v| v.to_str().ok()).ok_or_else(|| {
+            unauthorized("an admin device's proof is needed (fleetlayer plane root sign-policy sends one)".into())
+        })?;
     let proof = ReadProof::from_header(header).map_err(unauthorized)?;
     let s = crate::plane_root::state(&app.db)
         .await
         .map_err(internal)?
-        .ok_or((StatusCode::CONFLICT, "this plane has no root yet".to_string()))?;
+        .ok_or((StatusCode::CONFLICT, "this control plane has no fleet key yet".to_string()))?;
     proof.check(&q.tenant, &s, jiff::Timestamp::now().as_second()).map_err(|e| (StatusCode::FORBIDDEN, e))?;
-    let mut versions = between(&app.db, &q.tenant, q.after, u64::MAX >> 1, VERSIONS_PAGE + 1).await.map_err(internal)?;
+    let mut versions =
+        between(&app.db, &q.tenant, q.after, u64::MAX >> 1, VERSIONS_PAGE + 1).await.map_err(internal)?;
     let more = versions.len() > VERSIONS_PAGE;
     versions.truncate(VERSIONS_PAGE);
     Ok(Json(json!({"tenant": q.tenant, "versions": versions, "more": more})))
