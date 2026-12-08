@@ -136,7 +136,7 @@ pre-push hook runs it on every branch you push (the secret scan over the commits
   **cargo-shear** (dependencies no code uses, both workspaces; one kept only for a feature is listed in its crate's
   `[package.metadata.cargo-shear] ignored`, with why). **File length**: no source file past 2,000 lines
   (`scripts/check-file-length`); the ones already longer are listed in `.file-lengths`, each with a cap. Past a cap,
-  split the file, or raise its cap in the same commit. **jscpd** (copied code: a block of 100 tokens and 15 lines or more that's
+  split the file, or raise its cap in the same commit, to a multiple of 100 at least 50 lines above the length (so parallel PRs don't collide there). **jscpd** (copied code: a block of 100 tokens and 15 lines or more that's
   also elsewhere; the copies already on main are in `.jscpd-baseline.json`, so only a new one fails). Share the code;
   where a copy is meant, `scripts/lint dup --update` adds it to the baseline in the same commit.
   **changelog** (`scripts/changelog check`: the fragments in `docs/changelog.d/` are well formed, and nothing sits
