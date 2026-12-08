@@ -526,7 +526,7 @@ and the same relay as `fleetlayer plane chain join` (`core/Enrol.kt`, `core/Enro
   phone instead reads the root the fleet serves, checks it from version 1 (and against any pin it already has), and
   keeps nothing. The device that's already yours names its own root in the link it signs. The phone joins only if that
   root is the one it read, and only then pins it (`PlaneRoots.served`, `pinJoined`). Before that, the only token is
-  the relay's, which is good for this enrolment alone. The person's name the fleet gives on the "Join this chain?" step
+  the relay's, which is good for this enrolment alone. The person's name the fleet gives on the "Add this phone to …'s devices?" step
   is labelled as the fleet's word.
 - **Two keys, made fresh for each try** (`app/ChainKeys.kt`). The chain key asks for Face ID or the fingerprint every
   time, and signs the proof and approval decisions. The login key never asks, and only signs in for a device token

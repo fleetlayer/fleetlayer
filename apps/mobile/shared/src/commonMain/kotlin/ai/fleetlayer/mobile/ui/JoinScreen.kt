@@ -40,7 +40,7 @@ fun JoinSteps(form: JoinForm) {
                 row { FieldRow(it, "fleet.example.com", form.address, { text -> form.address = text }, FieldKind.ADDRESS) }
             }
             FormSection(header = "Code", footerContent = { CodeFooter() }) {
-                row { FieldRow(it, "ABCDE-FGHIJ", form.code, { text -> form.code = text.uppercase() }, FieldKind.TEXT) }
+                row { FieldRow(it, "From your other device", form.code, { text -> form.code = text.uppercase() }, FieldKind.TEXT) }
             }
             Spacer(Modifier.height(SECTION_GAP + 1.dp))
             BigButton(
@@ -54,10 +54,22 @@ fun JoinSteps(form: JoinForm) {
             form.problem?.let { problem -> SectionFooter { Txt(problem, Type.footnote, colours.red, Modifier.padding(top = 6.dp)) } }
         }
         is JoinStage.Asked -> {
-            // The fleet names the person; nothing has confirmed it yet, so it reads as the fleet's word.
-            FormSection(header = "Join this chain?", footer = "As the fleet names it. Your other device confirms it next.", gap = 13.dp) {
-                row { ValueRow(it, "Person", stage.handle ?: stage.person, mono = stage.handle == null) }
+            // The fleet names the person; nothing has confirmed it yet, so it reads as the fleet's word. A person with no
+            // name shows by their ID, on a row of its own.
+            val named = stage.handle
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = Measure.cardSide, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Txt(
+                    if (named != null) "Add this phone to $named's devices?" else "Add this phone to this person's devices?",
+                    Type.headline,
+                    align = TextAlign.Center,
+                )
+                Txt("As the fleet names it. Your other device confirms it next.", Type.footnote, colours.secondary, align = TextAlign.Center)
             }
+            if (named == null) FormSection(gap = 0.dp) { row { ValueRow(it, "Person", stage.person, mono = true) } }
             Spacer(Modifier.height(SECTION_GAP + 1.dp))
             BigButton(
                 enabled = true,
@@ -89,7 +101,7 @@ fun JoinSteps(form: JoinForm) {
                 go = { form.confirm() },
             ) { ink -> Txt("Confirm", Type.headline, ink, maxLines = 1) }
             FormSection(gap = 16.dp) {
-                row { ButtonRow(it, "Stop", colours.red, centred = true) { form.stop() } }
+                row { ButtonRow(it, "Cancel", centred = true) { form.stop() } }
             }
         }
         is JoinStage.Working -> {
