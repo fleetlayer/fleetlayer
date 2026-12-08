@@ -656,8 +656,9 @@ A control plane's admins are device keys made and signed on the person's own dev
 person, never ask for or read their recovery kit or code, and never store one: they run those themselves, in a
 terminal, and keep the kit where no agent can read it. You may run `fleetlayer plane root show --url <plane>` to see the
 admins; if it says the fleet key changed, was rolled back, or that the address now shows another control plane, stop and tell the
-person. Never run it with `--repin`: re-pinning is the person's call, made at their terminal. `fleetlayer plane root seal-key` asks
-for the device's passphrase too: it's the person's to run, like `init`, and so is `fleetlayer plane root sign-policy`,
+person. Never run it with `--repin`: re-pinning is the person's call, made at their terminal. `fleetlayer plane root seal-key` and
+`fleetlayer plane root key-log` (vouching for the control plane's key transparency log key) ask for the device's passphrase
+too: they're the person's to run, like `init`, and so is `fleetlayer plane root sign-policy`,
 which signs the access policy. The same goes for `fleetlayer plane chain` (`start`, `show`, `revoke`, `add-node`, `add-device`, `join`, `approve`, `deny`: a person's
 [device chain](https://fleetlayer.ai/docs/device-chains/)), which opens that key with its passphrase: suggest the
 command, and let the person run it. `invite-node` needs no passphrase, and its output is a join token: put it

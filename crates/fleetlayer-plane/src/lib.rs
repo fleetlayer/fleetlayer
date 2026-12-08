@@ -20,6 +20,7 @@ pub mod envelope;
 pub mod guest;
 pub mod hosted;
 pub mod join;
+pub mod key_log;
 pub mod kit;
 pub mod link;
 pub mod policy;

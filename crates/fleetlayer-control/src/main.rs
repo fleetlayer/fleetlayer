@@ -39,6 +39,7 @@ mod icon_rules;
 mod instructions;
 mod interviews;
 mod key_log;
+mod key_proof;
 mod link;
 mod link_alerts;
 mod me;
@@ -2911,6 +2912,9 @@ async fn serve(
         .route("/v1/plane/root/setup", axum::routing::post(plane_root::post_setup))
         .route("/v1/plane/init", axum::routing::post(plane::post_init))
         .route("/v1/seal-keys", get(plane_root::get_seal_keys).post(plane_root::post_seal_key))
+        .route("/.well-known/fleetlayer-key-log", get(key_proof::get))
+        .route("/v1/key-log/bindings", axum::routing::post(key_proof::post))
+        .route("/v1/key-log/root-proof", axum::routing::post(key_proof::root_proof))
         .route(
             "/v1/chains",
             get(chains::get_by_owner).post(chains::post).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)),

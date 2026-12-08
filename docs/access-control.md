@@ -1108,6 +1108,19 @@ the log.
   need `key_log_key_file`, as they need `audit_key_file`. Without a key file the control plane starts with a warning,
   since its checkpoints are then signed with a key anyone could derive; `key_log_required: true` makes it refuse to
   start instead, and every [hosted cell](cells.md) sets it.
+- **Its key, vouched for by an admin.** An admin device signs a binding of the key log's key to the plane root
+  (`fleetlayer plane root key-log`, also run by `init` and `recover`), served at `GET /.well-known/fleetlayer-key-log`
+  (`{key, bindings}`) and taken at `POST /v1/key-log/bindings` from an admin of the root now, for this plane's key
+  only (no token: 10 posts a minute per address). A binding counts only while its signer is an admin: once they leave the root, an admin signs one again. So a
+  node never takes the log's key from the plane's word.
+- **Proofs for nodes.** `link/key_proof` ([link](link.md)) answers, for each record a node asks about (at most 256),
+  its leaf index and inclusion proof in the checkpoint the node checks against: the latest one its quorum of the
+  log's witnesses cosigned, or the latest the log signed. With it come the consistency proof from the tree the node
+  last saw, the log's key and the admins' bindings. A record logged after that checkpoint has no proof yet. Root
+  heads, which are public, are also proven at `POST /v1/key-log/root-proof` (same request and answer, root records
+  only, no token: 30 a minute per address), for a node checking the root before its link is up. The plane
+  asks its witnesses to cosign a few seconds after each record it logs, rather than at the next minute, so a new
+  record is provable soon after it's taken. Nodes checking these proofs come next.
 - **It stops rather than writes past tampering.** The audit log reports a stored tree that no longer matches what it
   signed and keeps recording decisions. The key log refuses: while its tree doesn't match, it takes no record (no
   new root version), and `/healthz` reports it degraded.
