@@ -1833,9 +1833,10 @@ async fn main() -> anyhow::Result<()> {
                                 }
                                 (false, _) => "",
                             };
+                            let who = a["from"].as_str().map_or_else(|| "the agent".to_string(), fleetlayer_protocol::plain::asker_in_sentence);
                             println!(
-                                "    written by {} (outside data, not access control's words){scope}:",
-                                a["from"].as_str().unwrap_or("the agent")
+                                "    {} (outside data, not access control's words){scope}:",
+                                fleetlayer_protocol::copy::approval::written_by(&who)
                             );
                             for line in d.lines().take(40) {
                                 println!("      {line}");
@@ -1852,14 +1853,14 @@ async fn main() -> anyhow::Result<()> {
                     let d = approvals::decide(&db, &pt, &id, true, hold, &cli.actor)
                         .await?
                         .ok_or_else(|| anyhow::anyhow!("no pending request {id}"))?;
-                    println!("Approved {id}: {} may {} {}.", d.subject, d.verb, d.target);
+                    println!("{}", fleetlayer_protocol::copy::approval::approved(&id, &fleetlayer_protocol::plain::ask_line(&d.subject, &d.verb, &d.target)));
                     Ok(())
                 }
                 ApprovalsCommand::Deny { id } => {
                     let d = approvals::decide(&db, &pt, &id, false, None, &cli.actor)
                         .await?
                         .ok_or_else(|| anyhow::anyhow!("no pending request {id}"))?;
-                    println!("Refused {id}: {} may not {} {}.", d.subject, d.verb, d.target);
+                    println!("{}", fleetlayer_protocol::copy::approval::denied(&id, &fleetlayer_protocol::plain::ask_line(&d.subject, &d.verb, &d.target)));
                     Ok(())
                 }
             }

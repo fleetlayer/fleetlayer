@@ -4,8 +4,10 @@
 public enum Copy {
     public enum Approval {
         public static let approve = "Approve"
+        public static func approved(id: String, line: String) -> String { "Approved \(id): \(line)." }
         public static func call(what: String) -> String { "wants to call \(what)" }
         public static func connect(host: String) -> String { "wants to connect to \(host)" }
+        public static func denied(id: String, line: String) -> String { "Denied \(id): \(line)." }
         public static let deny = "Deny"
         public static let everyone = "everyone"
         public static func message(whom: String) -> String { "wants to message \(whom)" }
@@ -23,6 +25,7 @@ public enum Copy {
         public static func typeInto(what: String) -> String { "wants to type into \(what)" }
         public static func useTool(what: String) -> String { "wants to use \(what)" }
         public static func write(what: String) -> String { "wants to write to \(what)" }
+        public static func writtenBy(who: String) -> String { "written by \(who)" }
         public enum Subject {
             public static func command(name: String, machine: String) -> String { "the \(name) command on \(machine)" }
             public static func plugin(name: String, machine: String) -> String { "the \(name) plugin on \(machine)" }

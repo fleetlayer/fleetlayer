@@ -43,6 +43,11 @@ every_on_machine = "every session on {machine}"
 approve = "Approve"
 deny = "Deny"
 someone_else_decides = "Someone else decides"
+# The command line's answer once an admin decides: the request's own sentence after it.
+approved = "Approved {id}: {line}."
+denied = "Denied {id}: {line}."
+# Before the agent's own words in `fleetlayer admin approvals list`.
+written_by = "written by {who}"
 sentence = "{who} {ask}"
 use_tool = "wants to use {what}"
 message = "wants to message {whom}"
