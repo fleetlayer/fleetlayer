@@ -145,6 +145,22 @@ impl fleetlayer_tls::Store for DbStore {
 }
 
 /// Where the TLS keys (and the relay's key) live: `tls.dir`, or `tls/` beside the database.
+/// On the HTTPS listener, which faces the internet (through the relay, or a router), `/healthz` answers only whether
+/// the plane is healthy, with the same status, for uptime checks: its warnings name nodes and people, and its version
+/// tells an attacker what to try. The full answer stays on the plain listener (`listen`), where `fleetlayer up`, a
+/// cell's manager and the gateway read it.
+async fn public_healthz(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if req.uri().path() != "/healthz" {
+        return next.run(req).await;
+    }
+    let res = next.run(req).await;
+    let status = res.status();
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap_or_default();
+    let ok = serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v["ok"].as_bool()).unwrap_or(false);
+    (status, axum::Json(serde_json::json!({ "ok": ok }))).into_response()
+}
+
 pub fn key_dir(settings: Option<&TlsSettings>, db_path: Option<&Path>) -> anyhow::Result<PathBuf> {
     match (settings.and_then(|s| s.dir.as_ref()), db_path.and_then(Path::parent)) {
         (Some(d), _) => Ok(d.clone()),
@@ -282,6 +298,8 @@ impl Started {
         let config = self.tls.server_config();
         let api_listener = fleetlayer_tls::TlsListener::new(self.api, config.clone())?;
         let api = api
+            .layer(axum::middleware::from_fn(public_healthz))
+            .layer(axum::middleware::from_fn(crate::relay::client_address))
             .layer(axum::middleware::from_fn(fleetlayer_tls::plain_connect_info))
             .into_make_service_with_connect_info::<fleetlayer_tls::TlsAddr>();
         let stop = |app: Arc<App>| async move { app.links.closed().await };

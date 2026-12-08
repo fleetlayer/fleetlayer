@@ -61,11 +61,11 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn the_name_comes_out_and_every_byte_is_kept() {
-        let hello = client_hello("K7M2QX9FPA.Fleetlayer.Link");
+        let hello = client_hello("K7M2QX4FPA.Fleetlayer.Link");
         let input = [hello.as_slice(), b"after"].concat();
         let mut buf = Vec::new();
         let name = read_sni(&mut input.as_slice(), &mut buf).await.unwrap();
-        assert_eq!(name.as_deref(), Some("k7m2qx9fpa.fleetlayer.link"));
+        assert_eq!(name.as_deref(), Some("k7m2qx4fpa.fleetlayer.link"));
         assert!(input.starts_with(&buf), "kept bytes are the stream's own, in order");
         assert!(buf.len() >= hello.len());
     }

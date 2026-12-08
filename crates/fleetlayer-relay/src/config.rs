@@ -11,7 +11,7 @@ pub struct Config {
     #[serde(default = "default_listen")]
     pub listen: String,
     /// The relay's own name (`fleetlayer.link`): it answers its API there, with a certificate of its own. Every
-    /// control plane's name is one label under it (`k7m2qx9fpa.fleetlayer.link`).
+    /// control plane's name is one label under it (`k7m2qx4fpa.fleetlayer.link`).
     pub name: String,
     /// The relay's only state: the names' database and its own TLS key and ACME account (`tls/`, private to it).
     pub dir: PathBuf,
@@ -44,6 +44,16 @@ pub struct Limits {
     pub bytes_per_month: u64,
     /// Seconds a control plane has to answer a new connection (open its side) before the client is dropped.
     pub open_timeout_secs: u64,
+    /// One client's share of a name (an IPv4 address or an IPv6 /64): connections open at once, new connections a
+    /// second and bytes a month. A stranger who knows a name uses up only their own share, never its owner's.
+    pub client_streams_per_name: usize,
+    pub client_connections_per_second: u32,
+    pub client_bytes_per_month: u64,
+    /// Connections one client may have in their handshake (PROXY header and ClientHello) at once.
+    pub handshakes_per_client: u32,
+    /// Seconds a connection to the relay's own API may pass no bytes either way before it's closed. The tunnel's
+    /// pings (every 30 seconds) keep it open.
+    pub api_idle_secs: u64,
 }
 
 impl Default for Limits {
@@ -55,6 +65,11 @@ impl Default for Limits {
             connections_per_second: 20,
             bytes_per_month: 100 << 30,
             open_timeout_secs: 10,
+            client_streams_per_name: 32,
+            client_connections_per_second: 5,
+            client_bytes_per_month: 10 << 30,
+            handshakes_per_client: 16,
+            api_idle_secs: 300,
         }
     }
 }
