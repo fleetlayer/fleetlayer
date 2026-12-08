@@ -18,7 +18,7 @@ You answer in whichever place you see it first:
 The first answer wins, and the others close. Every request and every answer goes into the audit log.
 
 While a request waits, the agent that asked is told its ID, who decides it, and where they can: the app's Approvals
-tab, and the passkey page on a plane with a sign-in service. When nobody who decides it has a device that can approve
+tab, and the passkey page on a control plane with a sign-in service. When nobody who decides it has a device that can approve
 yet, it's told that too, and passes it on.
 
 A request goes to whoever owns what it's about: the person or team that owns its target, or the fleet's admins for
@@ -33,7 +33,7 @@ Touch ID or Face ID approves those, or your passkey on that very request. A butt
 token or the admin token never does, so an agent that can reach your browser or a token can't approve its own
 request. The dashboard shows "Approve with passkey" for them. A few take your device alone, because the machine that
 acts checks its signature itself: a change to your own instruction file, and promoting a guest
-([connected fleets](connected-fleets.md#promoting-a-guest)), where the plane signer builds the text your device shows.
+([connected fleets](connected-fleets.md#promoting-a-guest)), where the control plane signer builds the text your device shows.
 
 ## What a request shows
 
@@ -193,7 +193,7 @@ decide (an admin's agents also get the requests that go to nobody in particular)
 them, nor their agents' words. The `secrets` channel works the same way: a redacted secret reaches the agents of its
 machine's owner, and the admins' agents when nobody owns the machine. A tenant's own machine counts as the admins'.
 
-On a plane whose approvals come only from people's device chains (hosted planes, `chain_approvals`), only a device on
+On a control plane whose approvals come only from people's device chains (hosted control planes, `chain_approvals`), only a device on
 your own chain approves (from the command line, until the apps follow), tokens and the dashboard only refuse, and each
 request is decided on its own person's chain: see
 [Approve from a device on your chain](device-chains.md#approve-from-a-device-on-your-chain).

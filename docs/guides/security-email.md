@@ -21,7 +21,7 @@ The mail plugin holds a password and hears people's addresses, so it runs on a n
 your agents. Add a Unix user for it (`sudo useradd --create-home agents-mail`) and set a node up under that user as
 in [A second Unix user on the same machine](node-services.md#a-second-unix-user-on-the-same-machine), with its own
 node token (`fleetlayer admin node add agents-mail`). Its token and key stay readable only by that user. Run it
-against a control plane you run yourself: a node that marks its plane `untrusted` gives the mail plugin no events
+against a control plane you run yourself: a node that marks its control plane `untrusted` gives the mail plugin no events
 from it until events are signed, so no email goes out ([Mail](../plugins/mail.md)).
 
 **Check:** `fleetlayer fleet` lists `agents-mail` as online.

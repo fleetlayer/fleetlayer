@@ -19,7 +19,7 @@ Resend or Amazon SES.
 On a node of its own Unix user, such as `agents-mail`: it holds the provider's password or token and hears people's
 addresses, which agents on other nodes must not read. The control plane holds no mail credentials: it publishes the
 events, and the plugin turns them into emails. On a node whose control plane it doesn't trust (`control.untrusted`),
-it gets no events from that plane until events are signed, since forged ones would send mail from your sender.
+it gets no events from that control plane until events are signed, since forged ones would send mail from your sender.
 
 ## What it hears
 

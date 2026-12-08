@@ -349,7 +349,7 @@ An agent can do the same with the `turns` tool.
 ### What another person's agents see
 
 Every agent may see the queue: which kinds are held, by whom, who waits and in what order. What a lease claims is
-the holder's. On a plane with more than one person, `lease list` and `lease show` give a lease's payload, reason and
+the holder's. On a control plane with more than one person, `lease list` and `lease show` give a lease's payload, reason and
 how it ended (`detail`) only to:
 
 - its holder and other callers on the holder's machine;

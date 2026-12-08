@@ -145,7 +145,7 @@ yours. A line you both changed is marked `<<<<<<< yours` … `>>>>>>> the page's
 Saving a page that changed since you started is refused until you merge.
 
 **Who may edit:** the space's owner, and anyone the policy lets `write` on `page:<space>/<folder>`, asked of the control
-plane (and so audited) when they start and each time they save. A share can grant it for one page: tick **Can change
+control plane (and so audited) when they start and each time they save. A share can grant it for one page: tick **Can change
 the page themselves** when [sharing it with someone](#sharing-a-page-with-people). Editing needs a person signed in,
 never the login key. Requests carry a token from the sign-in's cookie and must come from the page itself, as the
 chat's and the Share pane's do.

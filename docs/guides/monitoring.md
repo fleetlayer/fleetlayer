@@ -14,7 +14,7 @@ The shape:
 - **Every background thing gets a check in the same change that adds it.** Something always on gets a health check;
   something that runs on a schedule pushes a heartbeat when it finishes.
 - **The check looks at the work, not only the process.** A node that's running but has lost its link to the control
-  plane reports itself unhealthy. A backup reports failure when restic fails, not only when the script didn't start.
+  control plane reports itself unhealthy. A backup reports failure when restic fails, not only when the script didn't start.
 - **On a laptop, Fleetlayer's gateway is the monitor.** On a server, [Gatus](https://gatus.io) is, with its config
   written from the same list of services.
 - **Alerts go to a session.** One message per change, in plain words, to the agent that owns the service.

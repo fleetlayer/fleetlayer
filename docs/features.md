@@ -132,7 +132,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 ### Safety
 
 - [Access rules, approvals and a tamper-evident audit log](access-control.md)
-- [Approve from a device on your own chain (the command line today); on a hosted plane, only your devices approve, never a token or the operator](device-chains.md#approve-from-a-device-on-your-chain)
+- [Approve from a device on your own chain (the command line today); on a hosted control plane, only your devices approve, never a token or the operator](device-chains.md#approve-from-a-device-on-your-chain)
 - [Agents that read strangers' text, kept in a Unix user of their own](guides/untrusted-input.md)
 - [Secrets per role from 1Password, scrubbed from what leaves a machine](credentials.md)
 - [Hand an agent a key without pasting it into the chat: encrypted on your machine, your phone or any browser (signed with your passkey), kept only on the agent's](credentials.md#handing-a-secret-to-a-session)
@@ -142,9 +142,9 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [OpenBao with no token on the machine: nodes prove who they are for a token that lasts minutes](guides/openbao.md)
 - [Network access per role, with approvals for new hosts (Linux)](guides/egress.md)
 - [An admin role that's off until you start a timed window](guides/admin-window.md)
-- [A plane's admins made and changed only on your own devices, with a recovery kit](plane-root.md)
-- [Browsers signed in to a view-only dashboard by the plane's owner, from the phone app](browser-keys.md)
-- [End-to-end encryption to each reader's own post-quantum key, so a plane stores what it can't read](envelopes.md)
+- [A control plane's admins made and changed only on your own devices, with a recovery kit](plane-root.md)
+- [Browsers signed in to a view-only dashboard by the control plane's owner, from the phone app](browser-keys.md)
+- [End-to-end encryption to each reader's own post-quantum key, so a control plane stores what it can't read](envelopes.md)
 - [Summaries encrypted end to end to your nodes, so the control plane neither reads nor forges them](plugins/summaries.md#sealed-summaries)
 - [Session names encrypted end to end, so the control plane routes messages without reading who they're for](envelopes.md#sealed-session-names)
 - [Message rules for single sessions keep working with names encrypted: the machine each message goes to checks them, signed by an admin](envelopes.md#rules-for-single-sessions)
@@ -170,7 +170,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Signed releases that update every node themselves](releasing.md)
 - [Every green commit of main as a signed build, for fleets that follow main: nodes take it after their control plane does and roll back by themselves if it fails](releasing.md#following-main)
 - [Heartbeats and health checks for everything in the background](guides/monitoring.md)
-- [Many control planes on one Kubernetes cluster, one per team or customer, each started only from releases you approved and upgraded in waves that roll back by themselves, made on signed requests from your account service, each holding its plane key in a signer pod of its own, and purged after a delete by a separate purger that can reach only cells marked deleted](cells.md)
+- [Many control planes on one Kubernetes cluster, one per team or customer, each started only from releases you approved and upgraded in waves that roll back by themselves, made on signed requests from your account service, each holding its control plane key in a signer pod of its own, and purged after a delete by a separate purger that can reach only cells marked deleted](cells.md)
 - [A production-grade server set up by an agent, from an example](guides/server-setup.md)
 
 ### Coming soon

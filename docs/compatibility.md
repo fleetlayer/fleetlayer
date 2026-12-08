@@ -99,39 +99,39 @@ A side remembers what it agreed with each other side, and refuses a later handsh
 talk the two down to an older handshake, or out of a protection, without it showing:
 
 - **A node** keeps, per control plane address, the highest `link` version it agreed and the protections agreed, in
-  `~/.local/state/fleetlayer/link-pins.json`. A plane that later agrees a lower version, or drops a protection, is
+  `~/.local/state/fleetlayer/link-pins.json`. A control plane that later agrees a lower version, or drops a protection, is
   refused: a warning in the log, and a problem on the node's heartbeat, so its health check fails and an agent hears.
   If you rolled a control plane back past either on purpose, take its entry out of the file. The pin is keyed by the
-  plane's address, so a plane that moves starts unpinned.
+  control plane's address, so a control plane that moves starts unpinned.
 - **Rollbacks still link.** A version or protection is enforced only once it has held for a day, so rolling a control
-  plane back from a bad build that first brought one (a failed health check) still links, and the pin follows it down.
+  control plane back from a bad build that first brought one (a failed health check) still links, and the pin follows it down.
   The day counts from when the version was first agreed, so rolling back again and again never keeps a pin from
   settling. And a node is held only to what its own build speaks, so a node rolled back to an older build keeps linking;
   its pin stays for when it's upgraded again.
 - **A protection** is a capability marked `pinned = true` in `contracts.toml` (`sealed-names` today). An ordinary
-  feature isn't pinned: a plane rolled back to a build without one still links, and the feature is simply off.
+  feature isn't pinned: a control plane rolled back to a build without one still links, and the feature is simply off.
 - **`GET /v1/contracts` is for features, never protections.** It's public and unauthenticated, so anyone between an app
-  and a plane can change it. An app may use it to show or hide a button; anything that protects (sealing, signatures,
+  and a control plane can change it. An app may use it to show or hide a button; anything that protects (sealing, signatures,
   what it refuses) must come from an authenticated handshake or a pin.
 
 ### Between control planes
 
-The peer link has two more rules, because an attacker between two planes could otherwise strip the offer and push
+The peer link has two more rules, because an attacker between two control planes could otherwise strip the offer and push
 them back to an older handshake:
 
 - **The offer and the answer are bound into the link's proof.** Both sides hash them, with the handshake's
   transcript, before signing it, so a link whose offer or answer was changed on the way fails its proof.
-- **Once two planes have agreed a version, neither goes back.** Each plane keeps a pin per peer, as a node does for its
+- **Once two control planes have agreed a version, neither goes back.** Each control plane keeps a pin per peer, as a node does for its
   control plane (the version, when it was first agreed, and the protections), and refuses a plain hello (one with no
   offer), or one that agrees a lower version or drops a protection, from that peer. The same rollback rules hold: the
   pin is enforced only once it has held for a day, so a peer rolled back from a bad build soon after an upgrade still
-  links and the pin follows it down (a plain hello within the day leaves it as it was), and a plane is held only to what
+  links and the pin follows it down (a plain hello within the day leaves it as it was), and a control plane is held only to what
   its own build speaks. Each refusal is logged as a warning and sent as `peer.downgrade` on `access`. A peer
   rolled back on purpose after its pin settled links again once an admin runs `fleetlayer admin peer unpin <name>`
-  on the plane that refuses it (logged as `peer.unpin`); the next handshake pins again from then.
+  on the control plane that refuses it (logged as `peer.unpin`); the next handshake pins again from then.
 
-Before dialling, a plane reads the other's `GET /v1/contracts`, and offers only when it lists `peer-link` (or when it
-has agreed a version with that peer before), so a plane from before contracts still links in the old way the first
+Before dialling, a control plane reads the other's `GET /v1/contracts`, and offers only when it lists `peer-link` (or when it
+has agreed a version with that peer before), so a control plane from before contracts still links in the old way the first
 time.
 
 ### On HTTP

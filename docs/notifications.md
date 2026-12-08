@@ -2,7 +2,7 @@
 
 Each person's notification settings live on the control plane, so their phone, the web chat and the desktop app all
 follow one set: which events notify them, on which of their devices, and which sessions they muted. Sessions' icons
-are on the plane too, set by rule, so a project's sessions look the same everywhere. Agents can set both within the
+are on the control plane too, set by rule, so a project's sessions look the same everywhere. Agents can set both within the
 rules below: an agent setting up a project for a family or a team does the whole setup itself instead of asking each
 person to tap through their settings.
 
@@ -19,7 +19,7 @@ person to tap through their settings.
 There are no quiet hours: the phone's own focus modes (Sleep, Do Not Disturb) keep nights quiet, and Fleetlayer always
 sends, so the notifications are waiting in the morning.
 
-Today the plane's phone pushes follow `needs-you` and `question`; the apps that notify of `done` and `message` read
+Today the control plane's phone pushes follow `needs-you` and `question`; the apps that notify of `done` and `message` read
 the same settings and apply them themselves. Each session in a device's `GET /v1/fleet` carries `notify`: what reaches
 that person from it, all settings applied (`{events, devices, muted, byAgent}`).
 
@@ -70,14 +70,14 @@ A session's icon is the most specific rule that matches it:
 An icon is one of `--icon <name>` (from the icon set the apps share), `--text <one or two characters>`, `--site
 <host>` (the site's own icon) or `--picture <https address>` (a logo), with `--colour #rrggbb` if wanted.
 
-**The plane fetches pictures, never the viewers.** When a rule names a picture or a site, the control plane fetches it
-once, as the rule is set, and the rule then names the plane's copy (`picture: /v1/icons/<hash>`). An agent that sets
+**The control plane fetches pictures, never the viewers.** When a rule names a picture or a site, the control plane fetches it
+once, as the rule is set, and the rule then names the control plane's copy (`picture: /v1/icons/<hash>`). An agent that sets
 a picture so learns nothing about who opens the fleet or when, and can't show each viewer a different one. The fetch
 is https only, from a host name (never an IP address, never credentials), and is refused when the host resolves to a
 private, loopback or link-local address, checked again on every redirect (5 at most). It reads 1 MiB at most, takes
 PNG, JPEG, GIF, WebP, ICO or BMP up to 2048 pixels a side (not SVG), and keeps a fresh PNG of 256 pixels at most,
-with none of the source's metadata. The plane fetches three at once at most, and gives one rule 20 seconds. A fetch
-that fails says only that it failed (or what the site answered), never why the plane's network refused it. A site's icon is found the way the phone app finds one ([its guide](guides/phone-app.md)): the front page's
+with none of the source's metadata. The control plane fetches three at once at most, and gives one rule 20 seconds. A fetch
+that fails says only that it failed (or what the site answered), never why the control plane's network refused it. A site's icon is found the way the phone app finds one ([its guide](guides/phone-app.md)): the front page's
 icon links, PNG and the largest first, then the usual paths. A fetch that fails refuses the rule and says why; to
 pick up a changed logo, set the rule again. The address it came from is kept in the audit log and shown to the agent
 that set it (`fleetlayer icon list`), never in the fleet.
@@ -91,7 +91,7 @@ fleetlayer icon list
 ```
 
 A new project usually starts with a library icon; once it has a logo, its agent moves the project's rule to the logo
-and every session of the project follows. Each session in `GET /v1/fleet` carries its `icon`; a `picture` there is a path on the plane, loaded with the same
+and every session of the project follows. Each session in `GET /v1/fleet` carries its `icon`; a `picture` there is a path on the control plane, loaded with the same
 token (`GET /v1/icons/<hash>`, only for someone whose fleet shows it, and cacheable for good); a person's own icon for a
 session (their view, `GET /v1/me/view`) still wins on their devices.
 

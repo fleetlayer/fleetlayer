@@ -246,7 +246,7 @@ Three things to know before relying on groups:
 ## 8. Keep it running
 
 - **Watch it.** The heartbeat from step 2 fails whenever `/healthz` would: the folder can't be written, the control
-  plane doesn't answer, a sign-out has waited over an hour, or groups can't be read. Add it to your
+  control plane doesn't answer, a sign-out has waited over an hour, or groups can't be read. Add it to your
   [monitoring](monitoring.md).
 - **Back it up.** Losing the folder means everyone makes new passkeys and every service gets a new secret. Back up
   `people.json`, `keys/` and `logouts.json` (sign-outs not yet delivered) from it ([Backups](backups.md)).

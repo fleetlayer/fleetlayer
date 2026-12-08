@@ -24,7 +24,7 @@ Fleetlayer runs the public relay at fleetlayer.link. Run your own to use a domai
 ## From a control plane
 
 `fleetlayer up` sets this up by itself on a computer where Tailscale isn't installed (one with Tailscale stopped or
-signed out is told to start it, so a plane meant for the tailnet never lands on the internet): it claims a name, adds
+signed out is told to start it, so a control plane meant for the tailnet never lands on the internet): it claims a name, adds
 the `tls:` block below to `control.yaml` (unless that file has TLS settings of its own), waits until the certificate
 has arrived and prints the QR code for the phone with the new address. It writes its choice to `relay-choice` beside
 `control.yaml` and never claims again, so removing the block stops the relay for good; `fleetlayer up --no-relay`
@@ -88,7 +88,7 @@ addresses: behind a load balancer that rewrites them (SNAT) without `proxy_proto
 - **PROXY protocol:** turn `proxy_protocol` on only when nothing but the load balancer reaches `listen`: the header
   carries the client's address, which every limit counts by. The daily limit on new names counts an IPv6 /48 (a
   tunnel broker hands out whole /48s; an IPv4-mapped address counts as its IPv4 one) as one address, and keeps it only as a salted hash. The relay tells the control
-  plane each connection's client, so the plane's own limits per address (joins and the like) and its audit log see
+  control plane each connection's client, so the control plane's own limits per address (joins and the like) and its audit log see
   the real client rather than the tunnel.
 - **Certificates and cookies share one domain.** Every control plane's name is under the relay's, so Let's Encrypt
   counts them all against one limit (50 new certificates a week for a registered domain) and browsers treat them all

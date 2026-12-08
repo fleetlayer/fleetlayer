@@ -98,7 +98,7 @@ the same loop and report, in one call ([protocol](../protocol.md)).
 
 Who may drain: any session or shell on the node itself; anyone else needs `close` on that node's sessions
 (`-@<node>`) in the [access policy](../access-control.md). A drain stays across restarts of the node and the control
-plane, until it's undone.
+control plane, until it's undone.
 
 ## 4. When room turns up
 

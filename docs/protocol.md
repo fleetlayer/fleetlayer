@@ -217,7 +217,7 @@ decides what that person may do, asking the access policy with `access.check` (t
 `"events_informational": true` (a flag beside the roles) says the events it's handed (`_fleetlayer.dev/event/deliver`)
 only inform it: it shows them, and spends no money and acts for nobody on them (pages updates a page's chat,
 approve-mac shows an approval window the person still signs). A node whose control plane it doesn't trust
-(`control.untrusted`) hands that plane's events only to such plugins, since events from the plane aren't signed yet:
+(`control.untrusted`) hands that control plane's events only to such plugins, since events from the control plane aren't signed yet:
 the machines, mail and Slack plugins, and any plugin that doesn't set the flag, get none.
 
 One plugin may take several roles. A plugin whose answer has no `fleetlayer.dev/plugin` key is a plain ACP agent:
@@ -589,7 +589,7 @@ fable for this session`). An agent moves one with `fleetlayer session model <to>
 another node through `link/session_model`, checked as `close` on the session, like a restart, since it changes how
 the session runs without saying anything in it. So a session's starter (`children`) and whoever may close it may move
 its model, and the default policy asks first. It answers `SessionActed` with `done` `model_set` or `unchanged` (it
-was on that model) and `model`, the one it uses now. The plane sends it only to a node that agreed the link's
+was on that model) and `model`, the one it uses now. The control plane sends it only to a node that agreed the link's
 `set-model`.
 
 The node does it through Claude Code's own model menu, as the person would: it types `/model` (at an empty input
@@ -714,7 +714,7 @@ via?}` on the say, or on a start's spec for its first prompt) and keeps that wit
 2,000, `named-says.json` in its state folder); a timeline it builds marks a `user` item whose text is one:
 `speaker: {person, name, via, line}`, inside the seal when it seals, for the app to show the name from data (and leave
 the line out of the bubble). The control plane keeps them too, and fills `speaker` in only where the node didn't (an
-older node). A speaker is only ever the plane's word for the signed-in person who said it: one a node or an agent
+older node). A speaker is only ever the control plane's word for the signed-in person who said it: one a node or an agent
 sends is dropped. A line that only looks like one, typed at the
 terminal, names nobody.
 
@@ -737,7 +737,7 @@ shows), so it never leaves text that blocks the next say.
 **A say whose answer never came.** The node writes down every say the control plane gives it with an ID, before
 anything of it is typed, and how it ended: its answer or its refusal (`says-seen.json` in its state folder, mode
 0600, IDs and outcomes only, kept eight days). When a say's link closes before its answer comes back, the control
-plane asks the node with `link/say_outcome` ([The link](link.md)) on the next try of the same ID and when the node
+control plane asks the node with `link/say_outcome` ([The link](link.md)) on the next try of the same ID and when the node
 links again. The node answers `done` (the answer or refusal, which the control plane records as if it had heard it:
 a retry gets the answer with `repeat: true`, or goes again after a refusal that typed nothing), `none` (it never
 arrived, so the ID is freed and a retry types it), `pending` (it's being typed now) or `unknown` (it began and was
@@ -895,7 +895,7 @@ enrolled with its token) are removed with it, however it goes. With it:
 - `POST /v1/nodes/restart` `{node, needed?, reason?}` restarts a linked node's running Claude Code and Codex sessions
   one at a time (Restart sessions on a node, sc-10469), only those whose `meta.restartNeeded` names a reason when
   `needed`. Each is restarted as above, as the person (their `close`, so one they may not close is passed over), and
-  the next starts once the plane's view shows the last back. Answers 200 `{node, sessions}` at once; 409 when the node
+  the next starts once the control plane's view shows the last back. Answers 200 `{node, sessions}` at once; 409 when the node
   isn't linked, has none to restart, or is being restarted already; never from a page's speak token. While it runs
   and for ten minutes after, the node's entry in the fleet has `restarting` `{of, done, current?, skipped, failed?,
   ended}`: counts and session IDs only (`skipped` a list of them), since anyone who may see the node sees it. Who
@@ -916,7 +916,7 @@ enrolled with its token) are removed with it, however it goes. With it:
 - `POST /v1/sessions/command` `{to, command}` types one of the session's `capabilities.commandList` into it
   (`/compact`), as the person. Checked as their `attach`; never from a page's speak token. 200 with `done` `typed`;
   409 while it works, waits on a prompt or has unsent text in its input line; 403 for a command not in its list. A
-  plane lists the `app-api` capability `set-model` in `GET /v1/contracts` when it has these two routes.
+  control plane lists the `app-api` capability `set-model` in `GET /v1/contracts` when it has these two routes.
 - `POST /v1/secrets/put` `{target, name, action, sealed}` (the same shape as `link/secret_put`) puts or removes a
   secret on a node from a person's own device, and only with a device token: sealed to the target's keys and signed
   with the device's approver key on the device ([credentials](credentials.md)). Checked as the person's `put_secret`
@@ -1053,7 +1053,7 @@ enrolled with its token) are removed with it, however it goes. With it:
   say. A mute here or at `/v1/sessions/mark` is theirs from then on. Theirs alone, as `/v1/me/notifications` below.
   In a device's `GET /v1/fleet` each session carries `notify` (`{events, devices, muted, byAgent}`), and every reader's
   fleet carries each session's `icon` from its icon rules.
-- `GET /v1/icons/<hash>` → `image/png`: an icon's picture, fetched and re-encoded by the plane when its rule was
+- `GET /v1/icons/<hash>` → `image/png`: an icon's picture, fetched and re-encoded by the control plane when its rule was
   set (a session's `icon.picture` names it). Only for a token whose fleet shows a session using it, else 404;
   cacheable for good, since a new picture has a new hash ([Notifications](notifications.md#session-icons)).
 - `GET /v1/me/notifications` → `{kinds: {shared: {chosen, routes}, mentioned: {chosen, routes}}, routes: ["slack",
@@ -1141,13 +1141,13 @@ or a desktop app. The plugin keeps each question; the node only shows it and pas
   device or an app's delegate token naming them (a page's chat can't). One answer per question,
   `{chosen?: [option indexes], text?}`. It's checked as their `answer` on the session (shares included); the node
   refuses it when the form has a `to` naming someone else. An agent, a node or a service sending a form's answer by any
-  other route than these two is refused, whatever it says about who answered. The plane names the person
+  other route than these two is refused, whatever it says about who answered. The control plane names the person
   (`by: {person, from, at}`, `from` their device's name or the app's token name) and sends it to the session's node
   (`SessionAction` `form_answer`), which asks the form's plugin with `_fleetlayer.dev/form/answer`
   `{sessionId, formId, version, answers, by}` (20 seconds to answer).
 - **From a terminal.** A session's node may send an answer typed in that session's terminal (Claude Code's Fleetlayer
   plugin, [Questions in Claude Code's terminal](plugins/claude-code-terminal.md)): local `node/form_answer` `{caller,
-  to, formId, version, answers}` → `link/form_answer` with `caller` the session's wire name → `SessionActed`. The plane
+  to, formId, version, answers}` → `link/form_answer` with `caller` the session's wire name → `SessionActed`. The control plane
   checks it as that session's `message` on the asking one, records it in the audit log, and names it `by: {person:
   <the node owner's handle, or "someone">, from: "this session's terminal" | "the terminal of <tab>@<node>"}`. A
   question isn't a security event (the agent asking could skip it), so this needs no more than a message; what needs
@@ -1155,7 +1155,7 @@ or a desktop app. The plugin keeps each question; the node only shows it and pas
 - **Waiting for questions.** `link/fleet` (local `node/fleet`) takes `{forms: true}` for the questions' view: only the
   sessions with forms, each as `{sessionId, node, meta: {tab, title, forms, cwd}}` (and its sealed `directory`), with
   no nodes or summaries; and `{unless: <etag>, wait: <seconds, at most 20>}` waits until the view differs from the one
-  `etag` named, woken by the plane's change signal, answering with the new `etag` (the same one when nothing changed
+  `etag` named, woken by the control plane's change signal, answering with the new `etag` (the same one when nothing changed
   in time). `fleetlayer ask pending --follow` asks again with each answer's etag.
 - **The plugin decides.** It answers `{taken, reason?, answeredBy?}`: the first answer to the version that's open is
   taken; an answer to an older version, a form already answered (`answeredBy` says by whom) or one withdrawn is
@@ -1516,7 +1516,7 @@ still being built).
   copies frames unread.
 - **The seal.** The device and the node
   seal everything between them, so the control plane never reads a frame or what the person types
-  (`fleetlayer_plane::view`), in the pattern of the plane link: the device's hello carries a nonce, an ephemeral
+  (`fleetlayer_plane::view`), in the pattern of the control plane link: the device's hello carries a nonce, an ephemeral
   X25519 key, an ephemeral ML-KEM-768 key and its approver key; the node answers with its own nonce, ephemeral key and
   ML-KEM ciphertext, and proves first, signing the transcript with its workload key, which the device checks against
   the node's binding at the sign-in service and pins, never taking the control plane's copy; the device proves second
@@ -1866,7 +1866,7 @@ changed key, and a post-quantum key that's missing once it was pinned. Before an
 target **proves** it holds its post-quantum key: the source sends a probe (`SyncPublishSealed.probe`: a challenge and
 both names, sealed with both layers, checked by access control as the bundle is; for an offline target the bundle is owed, so the source probes again when it's back), and
 the target answers `{proof}` with a hash over the names, its key's fingerprint and the challenge, which the control
-plane passes back (`TargetResult.proof`). Nothing is sealed to a target without a post-quantum key. A target unproven
+control plane passes back (`TargetResult.proof`). Nothing is sealed to a target without a post-quantum key. A target unproven
 six hours after its key was pinned fails the heartbeat too ([Post-quantum sealing](credentials.md#post-quantum-sealing)).
 
 ### Bundles
@@ -1896,7 +1896,7 @@ A `sync_source` plugin publishes through its node:
   the body (base64url), since sealing alone doesn't say who sealed. For now a node sends that form only when its
   node.yaml marks its control plane `untrusted`, and the bare array of items otherwise, since nodes on older builds
   read only the array; every node reads both. The control
-  plane relays ciphertext it can't read and **never stores it**. It keeps only who owes whom which version, so a target
+  control plane relays ciphertext it can't read and **never stores it**. It keeps only who owes whom which version, so a target
   that was offline gets the latest version when it's back and its source is online: whichever of the two links last,
   the control plane asks the source's node to seal a fresh copy (`link/sync_wanted`). While the source is offline, the
   target waits. (Bundles the control plane may keep, so a target catches up while the source sleeps, are an open
@@ -1917,8 +1917,8 @@ registered as `sync_target` for that bundle name, with `_fleetlayer.dev/sync/app
 where `from` is the node that published it. The node refuses a body naming another sender, bundle or version than the
 delivery. A node whose node.yaml marks its control plane `untrusted` takes a bundle only signed with a key anchored at
 the sign-in service for `from` (or its own), and only from itself or a node the sign-in service shows with its owner,
-so the plane can't hand it files or secrets as from any node ([untrusted
-planes](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)); elsewhere an unsigned copy, a bare
+so the control plane can't hand it files or secrets as from any node ([untrusted
+control planes](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)); elsewhere an unsigned copy, a bare
 array of items from a node before signatures, is still taken. Any node can run a plugin of the same name and publish a bundle of the
 same name, so a plugin applying secrets checks `from` against the one source it trusts (its config's, or the first it
 saw: `fleetlayer_secrets::pin`) and refuses the rest. The
@@ -1956,7 +1956,7 @@ applied, so the next delivery of the same version is applied again.
 A control plane that lied about a node's key could read secrets meant for it. So the sending node pins each target's
 key the first time it seals to it (in `~/.local/state/fleetlayer/known-keys.json`), and refuses a changed key until
 the person removes the old pin by hand. That's trust on first use: for a node nothing has sealed to yet, a control
-plane that lied could hand over a key of its own, and the first bundle would be sealed to it. Compare the key's
+control plane that lied could hand over a key of its own, and the first bundle would be sealed to it. Compare the key's
 fingerprint (`keyFingerprint` in `fleetlayer status --json` on the target) with the one the sender logs when it pins
 the key ("pinned a node's key") before trusting a new node with secrets.
 
@@ -2002,7 +2002,7 @@ Numbers, never secrets, flow with readings: account usage and reset times, healt
 | `_fleetlayer.dev/event/publish` | [Section 6](#6-events-the-event-source-role) (grant `event.publish`) |
 | `_fleetlayer.dev/event/subscribe`, `/unsubscribe`, `/missed` | [Section 6](#receiving-events-plugins-as-subscribers) (grant `event.subscribe`) |
 | `_fleetlayer.dev/sync/publish` | [Section 8](#8-sync-and-sealed-secrets) (grant `sync.publish`) |
-| `_fleetlayer.dev/sync/seal` `{target, items}` | `{sealed}`: the items sealed to one node's key, pinned as for bundles, for a plugin that hands a secret back in an answer rather than a bundle (the 1Password plugin's `reveal`). Only that node can open it (its CLI asks its node, `node/secrets_open` `{sealed, source, plugin}` → `{items, untrusted}`, `source` the node asked; where `untrusted`, the CLI also refuses an answer whose `readAt` is before its ask began). A node whose control plane is `untrusted` seals `{body, sig}`, the body `{from, plugin, target, items}` signed under `fleetlayer-reveal/1`, and the asking node, if its plane is untrusted too, opens only that, signed with `source`'s anchored key ([untrusted planes](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)). Grant `sync.publish` |
+| `_fleetlayer.dev/sync/seal` `{target, items}` | `{sealed}`: the items sealed to one node's key, pinned as for bundles, for a plugin that hands a secret back in an answer rather than a bundle (the 1Password plugin's `reveal`). Only that node can open it (its CLI asks its node, `node/secrets_open` `{sealed, source, plugin}` → `{items, untrusted}`, `source` the node asked; where `untrusted`, the CLI also refuses an answer whose `readAt` is before its ask began). A node whose control plane is `untrusted` seals `{body, sig}`, the body `{from, plugin, target, items}` signed under `fleetlayer-reveal/1`, and the asking node, if its control plane is untrusted too, opens only that, signed with `source`'s anchored key ([untrusted control planes](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)). Grant `sync.publish` |
 | `_fleetlayer.dev/reading/publish`, `/reading/subscribe` | [Section 9](#9-readings) (grants `reading.publish`, `reading.subscribe`) |
 | `_fleetlayer.dev/sessions/query` `{}` | `{sessions}`: every session on this node (grant `sessions.query`) |
 | `_fleetlayer.dev/sessions/subscribe` `{}` | `{sessions, ownMessages}`: this node's sessions now, and the messages session managers type in by themselves (an auto-continue), which aren't the person's. Changes follow as `_fleetlayer.dev/sessions/update` notifications, or `{change: "reset", sessions}` after a gap (grant `sessions.watch`) |
@@ -2024,7 +2024,7 @@ Numbers, never secrets, flow with readings: account usage and reset times, healt
 | `_fleetlayer.dev/session/command` `{to, command, why?}` | Type an allowlisted slash command into an idle session, here or on another node (grant `session.command`) |
 
 Each is allowed only if the node's config grants it to that plugin (`grants:` in its plugin section), and the control
-plane's ACLs decide who may message whom. `service/listening`, `pages/spaces` and `plugin/status` need no grant: they
+control plane's ACLs decide who may message whom. `service/listening`, `pages/spaces` and `plugin/status` need no grant: they
 only say what the plugin serves or how it's doing.
 
 ### Saying whether it does its job: `_fleetlayer.dev/plugin/status`
@@ -2116,8 +2116,8 @@ Not part of the plugin protocol, summarised here for context; [link.md](link.md)
 - Up: session snapshots and changes, events, readings, sealed bundles and their status, summaries.
 - Down: messages to deliver, sealed bundles, readings it subscribed to, requests to start, close, answer or type into
   a session. With names sealed, a message comes with `sessionRules` (`{tenants: [{rules, needsAllow}], reply}`): each
-  deciding tenant's rules for single sessions, signed by a plane root admin, which the node checks before delivering
-  and keeps. A node says it does with `checksSessionRules: true` in its hello; the plane decides strictly for one that
+  deciding tenant's rules for single sessions, signed by a fleet key admin, which the node checks before delivering
+  and keeps. A node says it does with `checksSessionRules: true` in its hello; the control plane decides strictly for one that
   doesn't ([Rules for single sessions](envelopes.md#rules-for-single-sessions)).
 - Streams the control plane pairs between two nodes: a shared tool (`link/tool_open`, `link/tool_serve`, and
   `link/tool_call` for the MCP gate), a terminal, and a shared command (`link/command_open`, `link/command_serve`, and

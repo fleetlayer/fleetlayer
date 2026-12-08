@@ -19,9 +19,9 @@ Each cell is a namespace `cell-<name>` holding one pod with three containers, al
 - **control**: `fleetlayer-control`, with its admin token, audit key and key log key from the cell's own Secret. Its
   settings require the key log's key, so a cell never starts with a key log anyone could sign for.
 
-When the release has a node image, the cell also runs its **plane signer**: a second pod (the Deployment `signer`)
-running `fleetlayer-node` with the [plane signer](plane-identity.md) as its only plugin, under its own service account,
-on its own volume (`signer-state`), reaching nothing but the control plane's port. It holds the plane's key, so the
+When the release has a node image, the cell also runs its **control plane signer**: a second pod (the Deployment `signer`)
+running `fleetlayer-node` with the [control plane signer](plane-identity.md) as its only plugin, under its own service account,
+on its own volume (`signer-state`), reaching nothing but the control plane's port. It holds the control plane's key, so the
 control plane never does. The two meet without anyone enrolling a node by hand:
 
 - `create` writes a one-time join token into the Secret `signer`, and the token's hash into the cell's Secret.
@@ -32,29 +32,29 @@ control plane never does. The two meet without anyone enrolling a node by hand:
   for a day.
 - The signer pod's first step (`fleetlayer-cells signer-init`) puts the join token on its volume, where its node
   trades it for a token of its own.
-- The control plane takes the plane ID from the first card the signer sends and pins it (`plane_signer.id: first`).
+- The control plane takes the control plane ID from the first card the signer sends and pins it (`plane_signer.id: first`).
   Until then the cell counts as healthy and waiting for setup.
 - Every cell runs with [summaries and session names sealed](envelopes.md) (`sealed_summaries`, `sealed_names`): its
   nodes seal what they publish to each other, so the cell's database and backups never hold summaries' text or the
   names of the sessions messages go to. A cell's access policy names sessions by node (`*@home`), not one by one.
-  The plane's operator chooses those settings; a customer who doesn't want to rely on them sets
+  The control plane's operator chooses those settings; a customer who doesn't want to rely on them sets
   `summaries: {sealed: true}` and `names: {sealed: true}` in every one of their nodes' node.yaml, so their nodes seal
-  whatever the plane says (a node seals names only to nodes that do too), and, on a
-  plane with several people, only machines with the same owner read them. Their nodes can also mark the plane
+  whatever the control plane says (a node seals names only to nodes that do too), and, on a
+  control plane with several people, only machines with the same owner read them. Their nodes can also mark the control plane
   untrusted (`untrusted: true` under `control:`, the default for addresses under `fleetlayer.cloud`), and then refuse
-  what a plane someone else runs could abuse ([What an untrusted control plane can't make a node
+  what a control plane someone else runs could abuse ([What an untrusted control plane can't make a node
   do](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)).
 
-The signer starts with no keys. The plane's **setup code** is shown once, and only its hash is kept, in a Secret of its
-own (`cell-setup`). `create` makes one with the cell, which works until the plane is set up. The provisioner makes
+The signer starts with no keys. The control plane's **setup code** is shown once, and only its hash is kept, in a Secret of its
+own (`cell-setup`). `create` makes one with the cell, which works until the control plane is set up. The provisioner makes
 none with the cell: the account service asks for one when the owner is ready, and it works for 15 minutes, its expiry
 written beside the hash, which the control plane checks. The cell's owner gives it to the phone or Mac app at their
 first sign-in (or to `fleetlayer plane root init`),
-and the app derives the plane's recovery key from the root's recovery kit and sends only its public half with the code
-(`POST /v1/plane/init`, [Plane identity](plane-identity.md#a-plane-set-up-by-its-owners-app)). The signer makes the
-plane's keys around it, and the app makes the root with the same code. So nobody hosting the cell ever holds the
-recovery key. The signer's volume isn't replicated: a cell that loses it loses the plane's keys, and its owner
-replaces them with the recovery key ([Plane identity](plane-identity.md#what-a-plane-has)). The signer pod therefore stays on the node it
+and the app derives the control plane's recovery key from the fleet key's recovery kit and sends only its public half with the code
+(`POST /v1/plane/init`, [Control plane identity](plane-identity.md#a-plane-set-up-by-its-owners-app)). The signer makes the
+control plane's keys around it, and the app makes the fleet key with the same code. So nobody hosting the cell ever holds the
+recovery key. The signer's volume isn't replicated: a cell that loses it loses the control plane's keys, and its owner
+replaces them with the recovery key ([Control plane identity](plane-identity.md#what-a-plane-has)). The signer pod therefore stays on the node it
 first ran on, like any pod on a local volume; a move or failover moves only the control plane's pod.
 
 When the release has a dashboard image (the node image carries `fleetlayer-dashboard`), the cell also runs its own
@@ -62,7 +62,7 @@ When the release has a dashboard image (the node image carries `fleetlayer-dashb
 under its own service account, mounting only its own Secret `dashboard`. It reaches nothing but the control plane's
 port, and only `network.ingress_namespaces` reach it, so your ingress routes the cell's dashboard hostname to it as it
 does the hooks. Its settings are in its pod spec, the same for every cell on a release, and a cell moved to a release
-without a dashboard image loses it. People sign in to it with [browser keys](browser-keys.md): the plane's owner pairs
+without a dashboard image loses it. People sign in to it with [browser keys](browser-keys.md): the control plane's owner pairs
 each browser from the Fleetlayer app, and no login key is shared.
 
 - The provisioner makes the Secret `dashboard` with a `view` token (`token`) and, when `provisioner.public.dashboard_url`
@@ -147,7 +147,7 @@ The manager runs unattended, so the cluster limits it to running approved releas
   files and a fixed template, so a manager can't point a cell's replica at a bucket of its own.
 - **No say over what the signer holds or runs.** The signer's settings come from the approved release, its volume
   claim only from the manager's template: the manager can't delete it, and no claim it makes can be cloned from
-  another or a snapshot, so the plane's keys can't be copied into another pod.
+  another or a snapshot, so the control plane's keys can't be copied into another pod.
 
 What a manager could still do, if someone took it over: stop cells, move them, roll one back to an older generation of
 its own replica (losing the writes since), and change cells' NetworkPolicies. Inside the cluster the signer links to
@@ -162,7 +162,7 @@ default), an S3-compatible store, and the cells image (`deploy/Dockerfile.cells`
 `fleetlayer-cells` binary and an unmodified Litestream release). Each release publishes it, signed, as
 `ghcr.io/fleetlayer/fleetlayer-cells` for x86-64 and ARM, listed by digest in the release's `IMAGES`
 ([Releases](releasing.md#container-images)), beside the control plane's image and, from v0.4.30 on,
-`ghcr.io/fleetlayer/fleetlayer-node`, which runs each cell's plane signer and dashboard (one image for both `node:` and
+`ghcr.io/fleetlayer/fleetlayer-node`, which runs each cell's control plane signer and dashboard (one image for both `node:` and
 `dashboard:`; leave both out for a release without it).
 
 Make the bucket first (`cells` below): nothing creates it for you. Then write the settings (`cells.yaml`):
@@ -408,9 +408,9 @@ for trying it out.
 
 | Request | Answer |
 | --- | --- |
-| `POST /v1/cells` with `{"name", "region", "plane"}` | 202 and the cell's state. No setup code is made yet: ask for one (`setup-code`, below) when the owner is about to set the plane up. Asking again for the same name and plane gives the same answer, and finishes a cell an earlier request started; another plane gives 409, another region 422. |
-| `GET /v1/cells/<name>` | 200 with `name`, `state` (`creating`, `ready`, `suspended`, `failed`, or `purging` once the purger has begun on a deleted cell), `phase`, `message` (the manager's words on what went wrong, or null), `healthy`, `address` (the cell's Service, once ready), `hooks_address` (where the ingress sends the cell's webhooks, once ready), `dashboard_address` (its dashboard, once ready, when its release runs one), `api_url` (with `tls`: `https://<cell>.<zone>`, once ready; else null), `hooks_url` and `dashboard_url` (the public addresses from `public` in the settings, or with `tls` the zone's for `hooks_url`, with the same conditions; null when unset), `release`, `updated_at`, `plane_id` (once the owner's app set the plane up), `waiting_for` (`"owner"` while the plane's signer waits for it, else null), `plane_root` (the owner made the root), `suspended_reasons` (every reason it's suspended for; `operator` when the cluster's operator suspended it with `fleetlayer-cells suspend`), `suspended_at` (when the earliest of the account service's suspensions began, or null) and `purge_at` (the earliest a deleted cell is purged, or null), or 404. The plane's fields come from the manager's health checks, so they trail by up to one interval. |
-| `POST /v1/cells/<name>/setup-code` | 200 `{"setup_code", "expires_at"}`: a setup code that works for 15 minutes (`expires_at`, RFC 3339), replacing any before it. The cell's control plane reads it from its mounted Secret, which Kubernetes updates within about a minute: until then the old code still works and the new one doesn't, so the owner has about 14 minutes. 409 once the plane is set up (its keys, or its root): its root takes only the code that made its keys. |
+| `POST /v1/cells` with `{"name", "region", "plane"}` | 202 and the cell's state. No setup code is made yet: ask for one (`setup-code`, below) when the owner is about to set the control plane up. Asking again for the same name and control plane gives the same answer, and finishes a cell an earlier request started; another control plane gives 409, another region 422. |
+| `GET /v1/cells/<name>` | 200 with `name`, `state` (`creating`, `ready`, `suspended`, `failed`, or `purging` once the purger has begun on a deleted cell), `phase`, `message` (the manager's words on what went wrong, or null), `healthy`, `address` (the cell's Service, once ready), `hooks_address` (where the ingress sends the cell's webhooks, once ready), `dashboard_address` (its dashboard, once ready, when its release runs one), `api_url` (with `tls`: `https://<cell>.<zone>`, once ready; else null), `hooks_url` and `dashboard_url` (the public addresses from `public` in the settings, or with `tls` the zone's for `hooks_url`, with the same conditions; null when unset), `release`, `updated_at`, `plane_id` (once the owner's app set the control plane up), `waiting_for` (`"owner"` while the control plane's signer waits for it, else null), `plane_root` (the owner made the fleet key), `suspended_reasons` (every reason it's suspended for; `operator` when the cluster's operator suspended it with `fleetlayer-cells suspend`), `suspended_at` (when the earliest of the account service's suspensions began, or null) and `purge_at` (the earliest a deleted cell is purged, or null), or 404. The control plane's fields come from the manager's health checks, so they trail by up to one interval. |
+| `POST /v1/cells/<name>/setup-code` | 200 `{"setup_code", "expires_at"}`: a setup code that works for 15 minutes (`expires_at`, RFC 3339), replacing any before it. The cell's control plane reads it from its mounted Secret, which Kubernetes updates within about a minute: until then the old code still works and the new one doesn't, so the owner has about 14 minutes. 409 once the control plane is set up (its keys, or its fleet key): its fleet key takes only the code that made its keys. |
 | `POST /v1/cells/<name>/suspend` with `{"reason"}` | 200 with the cell's state. No pod runs (the control plane, its signer and its dashboard stop), and the volume, the replica and the signer's keys stay. `reason` is `unpaid`, `owner` or `support`: each is a suspension of its own (`deleted` is the delete's, below). `state` turns `suspended` once the manager has acted, within one health interval. Asking again changes nothing and answers the same. Past `max_suspensions_per_hour` (5) in any hour it answers 429, logs the refusal and fails its heartbeat (`heartbeat.provisioner_url`) at once and for the next hour, since a burst means the account service's key is in the wrong hands. |
 | `POST /v1/cells/<name>/resume` with `{"reason"}` | 200 with the cell's state. It lifts that reason's suspension only: the cell starts again, on the same volume and generation, when no reason is left (`ready` once healthy). Lifting a reason the cell doesn't have changes nothing. |
 | `DELETE /v1/cells/<name>` with `{"reason"}` | 202 with the cell's state. `reason` is `unpaid` or `owner`. The cell stops at once (the suspension `deleted`, counted against `max_suspensions_per_hour` like any other) and `purge_at` is set: 30 days after the earliest suspension still standing, this one included, and never sooner than a day after the delete. So a cell deleted with no earlier suspension is purged 30 days later, and one suspended as unpaid more than 30 days ago a day later. The request is signed only by the account service's key, so a stolen key buys a visible suspension, never a wipe. The purger then deletes the cell ([Deleting a cell](#deleting-a-cell)). Asking again changes nothing and answers the same. |
@@ -485,18 +485,18 @@ Outside the cluster, its backups stay sealed until their own retention passes, a
 
 ### The key log's witnesses
 
-Each cell's [key log](access-control.md) can have its checkpoints cosigned by witnesses, as any plane's can. A cell's
+Each cell's [key log](access-control.md) can have its checkpoints cosigned by witnesses, as any control plane's can. A cell's
 control.yaml is fixed by its release, so the list comes from the provisioner instead: `provisioner.key_log_witnesses`,
 each witness's submission prefix and its cosignature key, as control.yaml's `key_log_witnesses` takes them. The
 provisioner writes the list into the cell's Secret `plane-settings`, as `witnesses.json`, when it makes the cell, before
 its pod starts, and writes it again whenever it differs, at each renewal pass (a failure fails the same heartbeat). The
-plane reads it from `key_log_witnesses_file: /secrets/plane/witnesses.json` in its settings.
+control plane reads it from `key_log_witnesses_file: /secrets/plane/witnesses.json` in its settings.
 
-- **A change needs a restart.** The plane reads its witnesses only when it starts, so a running cell takes a new list
+- **A change needs a restart.** The control plane reads its witnesses only when it starts, so a running cell takes a new list
   at its next restart (an upgrade, a move, or deleting its pod).
-- **A wrong list only weakens.** The plane's list is never what a client trusts: once nodes check the key log, they'll
-  check its checkpoints against the witnesses in their own settings, never against the plane's, so a list with a witness taken out or a stranger's added can make a checkpoint fail to reach
-  the cosignatures nodes want, but can't make one pass. The provisioner and the plane both refuse a list with a
+- **A wrong list only weakens.** The control plane's list is never what a client trusts: once nodes check the key log, they'll
+  check its checkpoints against the witnesses in their own settings, never against the control plane's, so a list with a witness taken out or a stranger's added can make a checkpoint fail to reach
+  the cosignatures nodes want, but can't make one pass. The provisioner and the control plane both refuse a list with a
   witness that isn't an http(s) address and a cosignature key, or that's listed twice.
 - **Witnesses must be reachable.** `network.egress` must let the cells reach each witness's address, or every cell's
   key log stays without cosignatures and reports itself degraded.
@@ -505,33 +505,33 @@ plane reads it from `key_log_witnesses_file: /secrets/plane/witnesses.json` in i
 
 ### Support access windows
 
-Off until it's turned on, and not to be turned on yet: whether support staff may read a customer's plane at all, and
-what they may read, is still being decided. A hosted plane's support staff read its metadata only in a window one of its
-owners approved on their phone. Every read goes into the plane's audit log, and staff can never change anything.
+Off until it's turned on, and not to be turned on yet: whether support staff may read a customer's control plane at all, and
+what they may read, is still being decided. A hosted control plane's support staff read its metadata only in a window one of its
+owners approved on their phone. Every read goes into the control plane's audit log, and staff can never change anything.
 
 - **Who may ask.** Each staff member has their own Ed25519 key, on their own machine, and a certificate for it from the
   support CA, which lasts at most 30 days. An AI agent working for them has a certificate of its own, marked as one.
-  The plane believes a CA only once an owner's device approved it: `support.ca` in the plane's settings only proposes
+  The control plane believes a CA only once an owner's device approved it: `support.ca` in the control plane's settings only proposes
   one, and a different CA later needs a new approval. Revoked keys (`support.revoked`) stay revoked even if they're
   taken off the list.
-- **Asking.** The staff member signs an ask with their key: this plane, a ticket, a reason, and up to 60 minutes. The
-  support service relays it through the provisioner. The plane checks the certificate and the ask, then files an
+- **Asking.** The staff member signs an ask with their key: this control plane, a ticket, a reason, and up to 60 minutes. The
+  support service relays it through the provisioner. The control plane checks the certificate and the ask, then files an
   approval that only an owner's device can approve. Approving or refusing with a token never counts, the admin
   token included. The prompt shows the staff member's name, their key's fingerprint, the minutes, the ticket and what a
-  window can read, and shows the reason as the staff member's own words. One window can be open or waiting per plane.
+  window can read, and shows the reason as the staff member's own words. One window can be open or waiting per control plane.
 - **The window** opens when an owner approves it and lasts the minutes asked, never past the certificate. An owner can
   close it early, and so can the staff member (signed) or the support service (unsigned, recorded as such).
 - **Reading.** Each read is signed by the staff key for that window, that request and that moment, with a nonce that
-  works once, and is rate-limited. A window can read the plane's nodes, the sessions' states and times, the people and
+  works once, and is rate-limited. A window can read the control plane's nodes, the sessions' states and times, the people and
   their roles, approvals and health. It can never read messages, events, summaries, files, secrets, tokens or keys.
   Only the `/v1/support/read/` routes take a staff signature, so no other route can be reached with one.
-- **What it doesn't limit.** A window limits support staff and the provider's own tools, which reach a plane only
-  through it. It doesn't protect a plane from the provider that runs the cluster, who can read a cell's volume
-  directly: against the provider, the audit log only shows what happened. Until approver keys on a hosted plane can
+- **What it doesn't limit.** A window limits support staff and the provider's own tools, which reach a control plane only
+  through it. It doesn't protect a control plane from the provider that runs the cluster, who can read a cell's volume
+  directly: against the provider, the audit log only shows what happened. Until approver keys on a hosted control plane can
   come only from its owners' own devices, the provider could also approve a window itself, so support windows stay
-  off on hosted planes until then.
+  off on hosted control planes until then.
 
-The plane's side:
+The control plane's side:
 
 | Request | Who | Answer |
 |---|---|---|
@@ -542,13 +542,13 @@ The plane's side:
 | `DELETE /v1/support/windows/<id>` | an owner | the window, closed |
 | `GET /v1/support/read/<what>` | the staff member's signature, in an open window | `nodes`, `sessions`, `people`, `approvals` or `health` |
 
-A window's `decides` field is one of two fixed phrases ("an owner of the plane, in the Fleetlayer app on their phone",
+A window's `decides` field is one of two fixed phrases ("an owner of the control plane, in the Fleetlayer app on their phone",
 or "nobody who decides it has a device that can approve yet"). Staff see it, so it never names an owner. The provisioner's
 requests and answers are in `crates/fleetlayer-cells/contract/provisioner/` (`support-window-*`).
 
 The provisioner's side is the same requests under `/v1/cells/<name>/support-windows`, signed like every other request
-to it: an ask (`POST`), the list (`GET`, the windows asked through this provisioner, newest first, as the plane has each
-now), one window (`GET …/<id>`) and a close (`POST …/<id>/close`). It checks that an ask names this cell and its plane,
+to it: an ask (`POST`), the list (`GET`, the windows asked through this provisioner, newest first, as the control plane has each
+now), one window (`GET …/<id>`) and a close (`POST …/<id>/close`). It checks that an ask names this cell and its control plane,
 then relays it with the cell's relay token. The settings, off by default:
 
 ```yaml
@@ -560,11 +560,11 @@ provisioner:
 ```
 
 Once support windows are on, the provisioner gives each cell two Secrets. `support-relay` holds the cell's relay token
-and no pod mounts it. `plane-settings` (shared with the key log's witnesses) holds the plane's settings file, `support.json`: the three settings above and the relay
+and no pod mounts it. `plane-settings` (shared with the key log's witnesses) holds the control plane's settings file, `support.json`: the three settings above and the relay
 token's hash. The provisioner writes the file again whenever it differs, at each renewal pass and before each request it
-relays. The plane reads it at each use (`support: { file: /secrets/plane/support.json }` in its settings), so a
-revoked key counts on every plane within one renewal interval, with no restart. A cell without the file has support
-windows off. A self-hosted plane can set the same fields itself, under `support:` in its settings, with no file and no
+relays. The control plane reads it at each use (`support: { file: /secrets/plane/support.json }` in its settings), so a
+revoked key counts on every control plane within one renewal interval, with no restart. A cell without the file has support
+windows off. A self-hosted control plane can set the same fields itself, under `support:` in its settings, with no file and no
 relay.
 
 ## Testing it

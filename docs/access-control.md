@@ -266,7 +266,7 @@ subscribed to: names only, never their events.
 ## What an agent reaches under `default: allow`
 
 `default: allow` lets an agent do what no rule refuses, **within what its node's owner reaches** (sc-9040). On a fleet
-of one person that's everything, as it always was. With several people on one plane, one person's agents never see,
+of one person that's everything, as it always was. With several people on one control plane, one person's agents never see,
 message, attach to, start in or use the tools of another person's sessions, not even their names in `fleetlayer fleet`,
 until a rule allows it or the session is shared:
 
@@ -306,14 +306,14 @@ signs in, the sign-in service gives one by default only to the tenant's machines
 owns (the admins', as above). A member's machine, and a team's (machines rented through the machines plugin
 included), needs a rule naming the audience (`{who: "*@anas-mac", can: read, to: "service:workload/ana-vault"}`).
 Don't give `service:workload/*` an owner with `owners:`: as the tenant's, every agent may `read` it again.
-A plane of one person is unchanged (sc-10307).
+A control plane of one person is unchanged (sc-10307).
 
 **Sensitive tools are left out of the default.** With more than one person who signs in, the default never gives a
 [sensitive tool](#sensitive-tools) (a shared browser, writable shared folders) to someone else's agents: not on the
 tenant's node, not on a node nobody owns, and not even to the tenant's own agents for a person's tool. Only the
 tool node's own agents (and its owner's) keep it. Anyone else needs a rule with `confirm_sensitive: true`, or a strong
 approval where an `ask:` rule asks; `acl explain` says so ("a sensitive tool on the tenant's node needs a rule with
-confirm_sensitive: true"). No built-in service opens another node's shared tool, so none needs such a rule. A plane of
+confirm_sensitive: true"). No built-in service opens another node's shared tool, so none needs such a rule. A control plane of
 one person keeps the default as it was.
 
 **A channel nobody owns is for admins' agents.** Channels carry whatever their source sends: a repository's CI with
@@ -329,7 +329,7 @@ can: subscribe, to: "channel:ci"}`). `session.status`, `access` and `secrets` st
 when they're its own (the sessions it may read; its owner's requests and machines). A subscription that stops being allowed stops at its next event, and is said, once: an
 `access.subscription_stopped` event goes to the agent itself and its owner, and to the admins when the agent's machine
 is nobody's (never another person's agent), and an `access.subscription_resumed` follows when it's allowed again
-(sc-10305). A watch rests on the same grant but isn't said: it ends when it fires. A plane of one
+(sc-10305). A watch rests on the same grant but isn't said: it ends when it fires. A control plane of one
 person is unchanged.
 
 **A webhook endpoint is its owner node's owner's.** Its settings and parser show what a sender delivers (a parser
@@ -338,7 +338,7 @@ sees every raw payload), so once the tenant has more than one person who signs i
 is in the team that does, or the endpoint is the tenant's); one no node owns (or whose node isn't this tenant's) is for
 admins' agents and agents on machines nobody owns, like what's on a machine nobody owns (sc-10308). In the dashboard,
 a person who isn't an admin sees only the endpoints they may read. `owners:` can name an endpoint's owner instead
-(`"endpoint:sentry": team:eng`). On a plane of one person, an endpoint on a team's machine is the team's, like its
+(`"endpoint:sentry": team:eng`). On a control plane of one person, an endpoint on a team's machine is the team's, like its
 sessions; everything else is unchanged.
 
 **Who owns what isn't a node's:**
@@ -350,22 +350,22 @@ sessions; everything else is unchanged.
   replaces the list (`[]` for none).
 - **A page or app space** named after one of the tenant's people (`page:sam/…`, `app:sam/…`) is that person's. Other
   spaces belong to nobody unless `owners:` says, and `owners:` always wins (`"page:sam/*": team:eng`). The control
-  plane knows which node hosts each space, but not who owns it: the tenant's pages node hosts everyone's spaces. An
+  control plane knows which node hosts each space, but not who owns it: the tenant's pages node hosts everyone's spaces. An
   invite, a new person or a domain join can't take a handle that names a space `owners:` gives someone else
   (`page:handbook/*` owned by a team refuses the handle `handbook`; a join takes `handbook-2`).
 - **What's on a node, by `owners:`**, goes by the node alone: `"*@<node>"` or `"-@<node>"` (its sessions, shell,
   plugins, tools and commands). A pattern naming a tab (`ci@*`, `tool:browser@laptop`) is refused, since agents name
   their own tabs and any session called `ci` could otherwise claim the owner.
 
-A message to a person (`person:<handle>`) always reaches them. So on a company's plane, enrol the machines that run
+A message to a person (`person:<handle>`) always reaches them. So on a company's control plane, enrol the machines that run
 shared services with `--owner tenant`, the machines that run shared agent sessions with `--owner team:<name>`, and each
 person's own machines as theirs. `acl explain` names `default` or `default_team_message` when one of them decides. A
 member who doesn't want a team's agents messaging their sessions asks an admin for a `deny` rule (`{who:
 "owned-by:team:eng", can: message, to: ["owned-by:person:sam"]}`).
 
-Streams are decided when they open. A tool or command stream, or a terminal, opened while the plane had one person
+Streams are decided when they open. A tool or command stream, or a terminal, opened while the control plane had one person
 stays open when a second person joins, until it closes; the next one is decided under the new reach. Close long-lived
-streams (or restart the nodes) when a plane gains its second person.
+streams (or restart the nodes) when a control plane gains its second person.
 
 `link/access_check`, how a service asks the control plane about someone (the sign-in service, pages, the dashboard),
 answers any node that's a member of the tenant, about any person in it: those services exist to check people who
@@ -570,8 +570,8 @@ tools:
 ```
 
 The warning matters only when the tool reaches **someone else's agents**: an agent on another person's node, a team's
-node or the tenant's node. On a plane with more than one person who signs in, a tool on a node nobody owns is someone
-else's for every agent; on a plane of one person, it's that person's. The owner's own agents never see any of this. For
+node or the tenant's node. On a control plane with more than one person who signs in, a tool on a node nobody owns is someone
+else's for every agent; on a control plane of one person, it's that person's. The owner's own agents never see any of this. For
 the others, giving the tool is never banned, but always confirmed with the warning in front of whoever gives it:
 
 - **A rule grants it only when it says so.** An `allow` that would let someone else's agents `use_tool` or `call` a
@@ -856,7 +856,7 @@ isn't one of the tenant's people, is refused, and so are the routes that don't f
 subscriptions, endpoints, links, a handoff by ID), as for a read token scoped to one. The control plane refuses it every change, whoever it names, an admin
 included: deciding or closing anything, saying, stopping or resuming in a session, starting one, sharing, people,
 links, guests, notification settings, approver keys and policy. So a dashboard's view-only mode doesn't rest on the
-dashboard alone: a compromised view-only dashboard still can't change anything. Without a sign-in service, the plane's owner signs a browser in to it
+dashboard alone: a compromised view-only dashboard still can't change anything. Without a sign-in service, the control plane's owner signs a browser in to it
 with a [browser key](browser-keys.md).
 
 **A read token for one person.** A service that shows one person their fleet and events (a deck, a bridge) gets a read
@@ -971,8 +971,8 @@ still checks.
 
 ### Statements nodes sign
 
-A node signs what it does for others into the audit log, so the log holds the plane to what the node said, not only
-to what the plane says happened. Two kinds, by how often they happen:
+A node signs what it does for others into the audit log, so the log holds the control plane to what the node said, not only
+to what the control plane says happened. Two kinds, by how often they happen:
 
 | Waits for its receipt, and doesn't happen without one | Signed in batches, every twenty seconds |
 | --- | --- |
@@ -990,7 +990,7 @@ detail is its first part and the SHA-256 of the whole, and the node keeps the wh
 leaves the journal only once it has a receipt (after a crash between the two it's sent again, so an action can appear
 twice, never not at all). Actions waiting more than 15 minutes are a problem in the node's health; actions that
 couldn't be journaled (a full journal, 64 MiB, or a disk error) are one too, until a statement (`dropped`) has told
-the log how many and when. Nothing in a statement carries a secret's value or a hash the plane could test guesses
+the log how many and when. Nothing in a statement carries a secret's value or a hash the control plane could test guesses
 against: tool calls' arguments are hashed with the node's own key (`audit/args-key`), and secrets are named only by
 their references.
 
@@ -1006,18 +1006,18 @@ their references.
   an inclusion proof and a consistency proof from the last tree the node checked. The node checks all of it: its own
   bytes and words in the entry, the log's key (pinned by its first receipt), and that the new tree contains the old
   one. It keeps each receipt in `~/.local/state/fleetlayer/audit/receipts.jsonl`. If the receipt doesn't hold, or a
-  plane that gave receipts stops taking statements, the command (or the secret, the password or the handoff) doesn't
+  control plane that gave receipts stops taking statements, the command (or the secret, the password or the handoff) doesn't
   go ahead.
 - **Checked while it runs.** Every ten minutes the node checks the log's latest checkpoint still contains the last
   one it saw. A log that got smaller, changed key or was rewritten is a problem in the node's health until it
   restarts. It shows in `fleetlayer status` on that machine and fails the node's own heartbeat check, if it has one
   (`heartbeat:` in node.yaml), which doesn't go through the control plane.
 
-What this proves: someone holding a node's receipts and its public key (taken from the node, not from the plane) can
-show that the plane dropped or rewrote one of its statements, and the plane can't write a statement in the node's
-name that passes that check. For batched actions it proves the same once the batch has its receipt; one the plane
+What this proves: someone holding a node's receipts and its public key (taken from the node, not from the control plane) can
+show that the control plane dropped or rewrote one of its statements, and the control plane can't write a statement in the node's
+name that passes that check. For batched actions it proves the same once the batch has its receipt; one the control plane
 never takes stays in the node's journal and in its health. Before the node's first receipt there's no log to hold a
-plane to: a control plane that doesn't take statements yet gets none, and the journal is let go, as commands run. On its own, it doesn't prove that the plane shows everyone the same log: it could show
+control plane to: a control plane that doesn't take statements yet gets none, and the journal is let go, as commands run. On its own, it doesn't prove that the control plane shows everyone the same log: it could show
 the node one tree and an auditor another. Witnesses (below) close that gap. A statement records that the node was
 about to act, not that it finished.
 
@@ -1047,13 +1047,13 @@ witness that follows it works, including the public witness networks.
   witness last cosigned (its own stored cosignatures say where that is, or the witness's 409 when they're behind),
   keeps the cosignatures it gets back (in `audit_cosignatures`, which can't be changed or
   deleted) and adds them to the checkpoint it publishes in `audit_anchor_dir`. A witness behind the log for 15 minutes
-  (unreachable, refusing, or not cosigning; only a cosignature the plane holds counts) makes the control plane report
+  (unreachable, refusing, or not cosigning; only a cosignature the control plane holds counts) makes the control plane report
   itself degraded. Witnesses need `audit_key_file`: without its own key, anyone could sign checkpoints for the log and
   give a witness another history first, so the control plane won't start with one and not the other. Cosignatures are
   Ed25519 (C2SP tlog-cosignature's type 0x04); witnesses that sign only with ML-DSA don't work yet. `audit verify` checks every stored
   cosignature against the tree it names and reports how much of the log each witness has cosigned; a cosignature
   that doesn't check out is a problem.
-- **Nodes hold the plane to them.** List the same keys in node.yaml:
+- **Nodes hold the control plane to them.** List the same keys in node.yaml:
 
   ```yaml
   audit:
@@ -1062,30 +1062,30 @@ witness that follows it works, including the public witness networks.
     max_lag: 3600      # seconds a receipt may wait for a cosigned tree that contains it
   ```
 
-  When the node checks the log, the plane also gives it the latest checkpoint at least `quorum` of its configured
+  When the node checks the log, the control plane also gives it the latest checkpoint at least `quorum` of its configured
   witnesses cosigned, and a consistency proof to the latest tree. The node checks the cosignatures itself, against the keys in its own config, and that the
   latest tree it was shown contains the cosigned one. A cosigned tree that isn't contained, or is larger than the
   latest, is evidence of a second history and a problem in the node's health. So is a receipt that no cosigned tree
-  has covered after `max_lag` (60 seconds to a week), whether or not the plane answers: a plane that shows the node a
+  has covered after `max_lag` (60 seconds to a week), whether or not the control plane answers: a control plane that shows the node a
   tree it never shows the witnesses can't get it cosigned. Each witness may be listed once.
 
 What this adds: with a quorum of honest witnesses, every tree a node holds a receipt for is one the witnesses saw, and
 the witnesses saw one history, so an auditor checking against the same witnesses sees the node's statements too. The
-node trusts the witness keys in its own node.yaml, never ones the plane sends.
+node trusts the witness keys in its own node.yaml, never ones the control plane sends.
 
 ## The key transparency log
 
 The records that say who may speak for whom are logged as well, in a second log beside the audit log: each version of
-the [plane root](plane-root.md), each version of a tenant's signed policy and each link of a person's
-[device chain](device-chains.md). A plane that showed two people two different versions of one record would have to log both
+the [fleet key](plane-root.md), each version of a tenant's signed policy and each link of a person's
+[device chain](device-chains.md). A control plane that showed two people two different versions of one record would have to log both
 under one tree, and witnesses cosign only one history, so a client that checks a record against a witnessed
-checkpoint sees the record everyone else sees. Clients checking it come next; for now the plane keeps and publishes
+checkpoint sees the record everyone else sees. Clients checking it come next; for now the control plane keeps and publishes
 the log.
 
-- **A leaf per record.** Each leaf names the record's kind (`root`, `policy`, `chain-link`), whose it is (the root's
+- **A leaf per record.** Each leaf names the record's kind (`root`, `policy`, `chain-link`), whose it is (the fleet key's
   ID, the tenant, the chain's ID), which one (its version or link number) and the record's own hash. The record
   itself stays where its own API serves it. A leaf is written in the transaction that takes its record, so a record
-  is taken only if it's logged, and the log takes one leaf per record: a second version 3 of one root, or of one
+  is taken only if it's logged, and the log takes one leaf per record: a second version 3 of one fleet key, or of one
   tenant's policy, is refused.
 - **Its own key, tables and witnesses.** The settings mirror the audit log's:
 
@@ -1097,13 +1097,13 @@ the log.
       key: witness.example+1234abcd+BO…
   ```
 
-  A plane whose settings are written for it can take its witnesses from a file instead, read at start:
+  A control plane whose settings are written for it can take its witnesses from a file instead, read at start:
   `key_log_witnesses_file`, holding them as JSON (`[{"url": …, "key": …}]`), with none while it isn't there. Give one
   or the other. [Hosted cells](cells.md) do, from their provisioner.
 
   Its key comes from a different derivation than the audit log's, so even one secret in both files gives two keys,
   and its checkpoints' origin starts `fleetlayer-keys/`: neither log's checkpoint can pass for the other's. Witnesses
-  need `key_log_key_file`, as they need `audit_key_file`. Without a key file the plane starts with a warning,
+  need `key_log_key_file`, as they need `audit_key_file`. Without a key file the control plane starts with a warning,
   since its checkpoints are then signed with a key anyone could derive; `key_log_required: true` makes it refuse to
   start instead, and every [hosted cell](cells.md) sets it.
 - **It stops rather than writes past tampering.** The audit log reports a stored tree that no longer matches what it
@@ -1286,87 +1286,86 @@ the log and under `warnings` on `/healthz`; it grants that only with `confirm_se
 
 ## Signed policy
 
-A tenant's policy can be signed by an admin of the [plane root](plane-root.md) on their own device, version by
+A tenant's policy can be signed by an admin of the [fleet key](plane-root.md) on their own device, version by
 version, so the control plane stores and serves it but can't write, change or roll it back:
 
 ```sh
 fleetlayer plane root sign-policy --url https://fleet.example.com --policy policy.yaml   # --tenant <id> on a plane with several
 ```
 
-- **Each version names the one before it** by hash (`fleetlayer policy v1`, the same signed-line format as the plane
-  root). The plane takes a version only if it's the next one after the newest it has, signed by one of the root's
+- **Each version names the one before it** by hash (`fleetlayer policy v1`, the same signed-line format as the fleet key). The control plane takes a version only if it's the next one after the newest it has, signed by one of the fleet key's
   admins now, and refuses anything else, naming the newest version. Every version is kept.
 - **It's one way.** From a tenant's first signed version on, its newest signed version is the policy that decides,
   and `acl apply`, `acl unapply` and policy files are refused for it: changes go through `sign-policy`. With
-  `signed_policy: true` in `control.yaml` (hosted planes) every tenant is like that from the start, deciding with the
+  `signed_policy: true` in `control.yaml` (hosted control planes) every tenant is like that from the start, deciding with the
   built-in default until an admin signs version 1.
 - **The device builds on a version it checked.** `sign-policy` signs on top of the version this device signed last
-  for that tenant, kept beside its root pins. If another admin has signed since, or this device never has, it asks
-  for `--on <hash>`, naming the plane's newest version (from `GET /v1/policy/head?tenant=<id>`, which needs no token
+  for that tenant, kept beside its fleet key pins. If another admin has signed since, or this device never has, it asks
+  for `--on <hash>`, naming the control plane's newest version (from `GET /v1/policy/head?tenant=<id>`, which needs no token
   and shows anyone who knows the tenant's ID how many versions it has, the newest one's hash and when it was signed,
-  never the policy) once you've checked it with whoever signed it. A plane that shows fewer
+  never the policy) once you've checked it with whoever signed it. A control plane that shows fewer
   versions than this device signed, or another one at the same number, is refused outright: its history was rolled
   back or forked.
 - **It checks the history before signing on top.** Whenever it signs on a version this device didn't sign, it first
-  fetches every version since the one it checked (from version 1 the first time), replays them against the root's
+  fetches every version since the one it checked (from version 1 the first time), replays them against the fleet key's
   history, and lists each: its number, who signed it (their device's key ID, "this device" for its own), in which root
   version, and how many lines it added and removed. A version whose signer isn't an admin now gets a warning naming
-  them and the root version that removed them, and `sign-policy` asks before signing on top (`--accept-removed-signers`
+  them and the fleet key version that removed them, and `sign-policy` asks before signing on top (`--accept-removed-signers`
   skips the question, for scripts only): a removed admin's key could still sign a version dated back, and the next
   signer is who catches it. It keeps the version it checked, so the next run starts there. The history comes from
-  `GET /v1/policy/versions?tenant=<id>&after=<n>` (32 versions a page), for the root's admin devices only: the request
-  carries a proof signed by an admin device of the root now, made afresh for each page: the `fleetlayer-admin-proof`
-  header, base64url JSON of the root's ID, the tenant, the signing device's key and the moment, signed as the lines of
-  `fleetlayer policy read v1` (`fleetlayer_plane::policy_read`), taken from 5 minutes before the plane's clock to 1
+  `GET /v1/policy/versions?tenant=<id>&after=<n>` (32 versions a page), for the fleet key's admin devices only: the request
+  carries a proof signed by an admin device of the fleet key now, made afresh for each page: the `fleetlayer-admin-proof`
+  header, base64url JSON of the fleet key's ID, the tenant, the signing device's key and the moment, signed as the lines of
+  `fleetlayer policy read v1` (`fleetlayer_plane::policy_read`), taken from 5 minutes before the control plane's clock to 1
   minute after. Only admins sign, so only they need the history; it can be widened later without breaking anyone,
   whereas narrowing it later would. It keeps nothing secret from nodes: a node catching up is sent the versions it
   missed ([envelopes](envelopes.md)).
-- **It checks against the newest root it has seen.** Who is an admin now comes from the root the plane serves, checked
-  against this device's pin, and `sign-policy` moves the pin on to that root and prints which root version it checked
-  against. So once a device has seen an admin removed, a plane can't show it an older root in which they still were
-  one. A plane can still keep a device that never saw the removal on the older root; the
+- **It checks against the newest root it has seen.** Who is an admin now comes from the fleet key the control plane serves, checked
+  against this device's pin, and `sign-policy` moves the pin on to that fleet key and prints which fleet key version it checked
+  against. So once a device has seen an admin removed, a control plane can't show it an older root in which they still were
+  one. A control plane can still keep a device that never saw the removal on the older root; the
   [key log](#the-key-transparency-log) is for that.
 - `GET /v1/policy` and the dashboard's Access rules page show the version in force, who signed it (their device's key ID) and when.
 - **A policy kept in git can be signed too.** `sign-policy --out policy.json` writes the signed version to a file
-  instead of sending it. Put that file where the plane reads its policy file (`--policy-file`, a folder's
-  `<tenant>.json`), and the plane checks and takes it as it would from `sign-policy` itself, within 10 seconds. An
+  instead of sending it. Put that file where the control plane reads its policy file (`--policy-file`, a folder's
+  `<tenant>.json`), and the control plane checks and takes it as it would from `sign-policy` itself, within 10 seconds. An
   older version, one that doesn't follow, or a plain YAML file for a signed tenant is refused, and the newest signed
-  version keeps deciding. A plane that reads YAML and has never had a signed version works as it always has. A signed
+  version keeps deciding. A control plane that reads YAML and has never had a signed version works as it always has. A signed
   file is a change anyone holding it can apply for as long as the version it follows is the newest, so treat one that
   isn't applied yet like the change itself: commit it when you mean it to apply.
-- After an admin is removed from the root, the policy they signed keeps deciding, but the next version must come from
+- After an admin is removed from the fleet key, the policy they signed keeps deciding, but the next version must come from
   a current admin.
 
 Nodes get the newest version with each message their tenant decides, keep it per tenant and refuse older or forked
 versions, and with names sealed they check the policy's [rules for single
 sessions](#rules-for-single-sessions-when-names-are-sealed) against it. Everything else is still decided by the
-plane alone, so a plane run by someone else could decide against the policy it holds; and a plane can always hold back
+control plane alone, so a control plane run by someone else could decide against the policy it holds; and a control plane can always hold back
 a newer version, which the transparency log's witnessed checkpoints are there to catch.
 
 ## Rules for single sessions when names are sealed
 
 With [sealed names](envelopes.md#sealed-session-names) the control plane never reads a session's tab, so it can't
 check a rule such as `only: [{who: "worker@build", can: message, to: ["review@home"]}]` by itself. Message rules like
-that one still hold: the plane checks the nodes they name, and the node a message goes to checks both sessions' tabs
+that one still hold: the control plane checks the nodes they name, and the node a message goes to checks both sessions' tabs
 before delivering, against the tenant's [signed policy](#signed-policy).
-How it's split, what each side trusts and what the plane can still learn: [Rules for single
-sessions](envelopes.md#rules-for-single-sessions). In short: a `deny` or `only` rule holds against a plane that
-doesn't follow the rules once the node has seen them, and an `allow` rule's tab part only as far as the plane's own
+How it's split, what each side trusts and what the control plane can still learn: [Rules for single
+sessions](envelopes.md#rules-for-single-sessions). In short: a `deny` or `only` rule holds against a control plane that
+doesn't follow the rules once the node has seen them, and an `allow` rule's tab part only as far as the control plane's own
 decisions do.
 
 It changes nothing about who's trusted. A node already says what its own sessions are called, and the receiving node
 checks the rules that protect its own sessions, so a rule for one session is as strong as it was with clear names:
-reliable between nodes, a convenience inside one. Pin the plane root on every node (`fleetlayer plane root show --root
+reliable between nodes, a convenience inside one. Pin the fleet key on every node (`fleetlayer plane root show --root
 fr_…`) so it can check the signature: where a node can't, or is older, and for messages to and from a connected
-fleet, the plane decides strictly, refusing whatever such a rule might refuse. Anything else that names single sessions (`read`, `start`,
+fleet, the control plane decides strictly, refusing whatever such a rule might refuse. Anything else that names single sessions (`read`, `start`,
 `untrusted`, `limits`, a rule that also names people) still needs the agents in question on a node of their own
 before names can be sealed.
 
 ## What an untrusted control plane can't make a node do
 
-Everything above is decided by the control plane, which is right when you run it yourself. A plane someone else runs
+Everything above is decided by the control plane, which is right when you run it yourself. A control plane someone else runs
 (a hosted one), or someone who breaks into it, mustn't be able to make your machines act on its word alone. So a node
-can be told not to trust its plane, and then it refuses what such a plane could abuse:
+can be told not to trust its control plane, and then it refuses what such a control plane could abuse:
 
 ```yaml
 control:
@@ -1376,60 +1375,60 @@ control:
 ```
 
 - **The setting is what counts, not the address.** `fleetlayer up --join <url> --token-file <file> --untrusted` writes
-  it. Left out, it's `true` for an address under `fleetlayer.cloud` and `false` for every other, so a plane you run
-  yourself works as before. Only node.yaml sets it: nothing the plane sends turns it off, and a move never does.
+  it. Left out, it's `true` for an address under `fleetlayer.cloud` and `false` for every other, so a control plane you run
+  yourself works as before. Only node.yaml sets it: nothing the control plane sends turns it off, and a move never does.
 - **What it refuses today:**
   - **Fleet instructions** (`link/instructions`): neither written nor removed, so the agents' global instructions stay
     exactly as they are.
   - **Opening a role window** (`link/window`): the role's `on_start` hook doesn't run. Closing one is still taken,
     since it only takes things away (the sessions, what was delivered), and the audit journal records it as the
-    plane's, unsigned. A window the node saved as open before it was marked untrusted closes when it starts.
+    control plane's, unsigned. A window the node saved as open before it was marked untrusted closes when it starts.
   - **A lasting move** (`link/moved`): the node follows the new address until it restarts, and never writes it into
     node.yaml.
   - **Catch-ups past an hourly limit** (`link/catchup`): each one is a summary written on your AI account, so such a
-    plane gets at most `summaries: {catchups_per_hour: 6}` an hour (set it in node.yaml; 0 for none).
-  - **Holding back updates for long**: on the main channel the node waits for its plane's build at most three days,
-    then takes the newest signed build without it; and a build that only failed to link to that plane is tried again
+    control plane gets at most `summaries: {catchups_per_hour: 6}` an hour (set it in node.yaml; 0 for none).
+  - **Holding back updates for long**: on the main channel the node waits for its control plane's build at most three days,
+    then takes the newest signed build without it; and a build that only failed to link to that control plane is tried again
     the next day, never held for good. Builds are checked as always.
   - **Events for plugins that may act on them** (`link/event_deliver`): until events are signed, only plugins whose
-    events merely inform them get that plane's events (pages' chat, the Mac's approval windows). The machines, mail and
+    events merely inform them get that control plane's events (pages' chat, the Mac's approval windows). The machines, mail and
     Slack plugins, and any plugin that doesn't say so, get none.
-  - **Keys only the plane vouches for:** it seals bundles, put secrets and reveals only to nodes anchored at the
+  - **Keys only the control plane vouches for:** it seals bundles, put secrets and reveals only to nodes anchored at the
     sign-in service, takes a bundle (file sync's skills and settings, 1Password's and the AI auth hub's secrets) only
     signed by an anchored node with its own owner, and takes a node's secret put only from an anchored node, never pinning a key the
-    plane lists on first use. Until a person confirms a node at the sign-in service, nothing secret goes to it or comes
+    control plane lists on first use. Until a person confirms a node at the sign-in service, nothing secret goes to it or comes
     from it. A revealed secret (1Password's `reveal`) comes signed by the node that revealed it, and is opened only if
-    that's the node and the plugin asked, and only if it was read after the ask began (the plane could otherwise hand
+    that's the node and the plugin asked, and only if it was read after the ask began (the control plane could otherwise hand
     back an older answer, such as a value from before a rotation).
-  - **The plane's own words:** an event, or a message no other node's session vouched for (a "person" or a service the
-    plane names, or a session's name the plane wrote without the sealed address that session's own node signs), is
+  - **The control plane's own words:** an event, or a message no other node's session vouched for (a "person" or a service the
+    control plane names, or a session's name the control plane wrote without the sealed address that session's own node signs), is
     framed for the agent as outside data with the node's own marker, is never queued past a
     session waiting on its person, and meets every rule for single sessions as if it came from anyone. A person's words
     typed in from the dashboard or the phone start with "(via the control plane, not signed by the person)" until
     they come signed by the person's device. A child's notice comes without its last message.
   - **Trusting a folder for a session it starts** (`link/session_serve`): the node never marks a folder trusted for
-    Claude Code (or another harness) on such a plane's word, since that would load the folder's hooks and MCP servers
+    Claude Code (or another harness) on such a control plane's word, since that would load the folder's hooks and MCP servers
     in every later session there too. It starts only where a harness plugin says the agent already trusts the folder
     (never for OpenCode, which doesn't ask, nor a harness no plugin speaks for), and only in a folder that, with every
     folder above it, only the node's user or root can write, so nobody else on the machine can plant settings there.
     Elsewhere it refuses and says to start one session there on the machine itself first.
-  - **Going past the node's own `capacity:`**: a start the plane says has room is still refused when the node's own
+  - **Going past the node's own `capacity:`**: a start the control plane says has room is still refused when the node's own
     cap says it's full.
   - **Transcripts in the clear**: the node always seals its transcripts (as `transcripts: {sealed: true}` does,
-    whatever node.yaml says of them), so a page opens only for the reader the node seals it to, whoever the plane
+    whatever node.yaml says of them), so a page opens only for the reader the node seals it to, whoever the control plane
     says asked. ([Sealed transcripts](envelopes.md#sealed-transcripts))
   - **Your own instructions file** (`link/own_file_read`, the `own_instructions:` grant): never read, so it can't be
     proposed to from elsewhere.
   - **Terminals on its sessions** (`link/terminal_serve`), watching or driving: a terminal's stream isn't sealed to
     its reader, so the node can't hold it to the transcript's readers. Terminals on the machine itself work as before.
-- **Where you see it:** `fleetlayer status` says when a node doesn't trust its plane (and `--json` has
+- **Where you see it:** `fleetlayer status` says when a node doesn't trust its control plane (and `--json` has
   `control.untrusted`), so you can tell which mode each machine is in. Each refusal is the caller's error, a line in the node's log and audit journal, and a problem in
   the node's health for a day (or until the node restarts), which `fleetlayer status` and the node's heartbeat show. The node reports that
-  itself, so the plane can't hide it. Nothing it refuses changes a setting of yours: bypass mode and approvals stay as
+  itself, so the control plane can't hide it. Nothing it refuses changes a setting of yours: bypass mode and approvals stay as
   you set them.
 - **Still to come:** shared tools, commands, session starts and
   a person's words decided on the node from the signed policy and the person's signed requests. Until those land, a
-  hosted plane is trusted for them.
+  hosted control plane is trusted for them.
 
 ## How it's built
 

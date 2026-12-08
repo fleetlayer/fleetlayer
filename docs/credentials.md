@@ -137,13 +137,13 @@ fleetlayer secrets put openai --node laptop --env OPENAI_API_KEY --session app-b
   (pinned, anchored and post-quantum-proven the same way as for any sealed bundle) and signs it with its own key
   inside. The control plane relays only that ciphertext: it sees the name, who put it and where, and nothing else, and
   keeps none of it.
-- **The plane can't forge one.** The target checks the signature with the key it holds for the putting node (the one
+- **The control plane can't forge one.** The target checks the signature with the key it holds for the putting node (the one
   confirmed at the sign-in service, or else the one it saw the first time that node put something, in
   `~/.local/state/fleetlayer/put-senders.json`), and checks that what's signed names this node, this name and the node
-  the plane says sent it. A rebuilt putting node gets a new key: the target refuses it until its entry there is
+  the control plane says sent it. A rebuilt putting node gets a new key: the target refuses it until its entry there is
   removed.
 - **Proof it arrived.** The target answers with a receipt only it could make (a hash of a nonce sealed inside), and the
-  command fails if the receipt is missing: a plane can't say "done" for a put it dropped.
+  command fails if the receipt is missing: a control plane can't say "done" for a put it dropped.
 - **The target must be online.** A put to a node that's offline is refused ("laptop is offline; try again when it's
   back"): nothing waits anywhere to be sent later.
 - **Kept on the node, for its role.** The node keeps it with every other secret delivered to it, in its secrets
@@ -168,7 +168,7 @@ fleetlayer secrets put openai --node laptop --env OPENAI_API_KEY --session app-b
 
 - **From a person's device.** A phone or laptop app puts a secret the same way, sealed and signed on the device, with
   the device's approver key (the one it signs approvals with) in place of a node's. The target checks that signature
-  with the key the sign-in service pinned for that person, asked live (never a key the plane hands it), in its own
+  with the key the sign-in service pinned for that person, asked live (never a key the control plane hands it), in its own
   tenant, and takes the put only from the node's owner as an admin confirmed it there (`fleetlayer identity status`
   shows it), or from a person listed in node.yaml (`identity: {put_secrets_from: [p_…]}`, by ID). A name a person put
   stays theirs: a node can't replace it, nor a person a name a node put, and not even the owner replaces a name a
@@ -320,7 +320,7 @@ anything, since the outer layer still needs the node's own X25519 key.
   control plane refuses anchors nothing. So faking a node's keys takes both the control plane and the sign-in
   service, and pins anchored before elliptic curves fall stay trustworthy after. Every ten minutes, an enrolled node
   also checks each node the fleet lists that it hasn't anchored yet, and pins one it never pinned only when its
-  binding names both keys the plane lists, anchored at once: the plane's listing alone never pins a node, and a
+  binding names both keys the control plane lists, anchored at once: the control plane's listing alone never pins a node, and a
   pin's keys never change. Such a node reads this node's sealed summaries and session names, and still proves its
   post-quantum key before the first secret goes to it. A node not enrolled yet stays unanchored but still has to prove
   its key; enrol each node to anchor it.
@@ -343,7 +343,7 @@ exchange first, and a test fails if that changes; what a server accepts is its o
 control plane may still choose X25519 alone). The link between [connected fleets](connected-fleets.md) adds its own
 hybrid X25519 and ML-KEM-768 encryption inside TLS, with no classical fallback. Not covered yet: the other TLS stacks
 in the fleet, and signatures
-(Ed25519 plane keys, node signatures, WebAuthn). After an elliptic-curve break, forged signatures could take over key
+(Ed25519 control plane keys, node signatures, WebAuthn). After an elliptic-curve break, forged signatures could take over key
 pins, so post-quantum signatures are planned too.
 
 ## What's coming

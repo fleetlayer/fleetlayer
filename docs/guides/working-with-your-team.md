@@ -71,7 +71,7 @@ team, [share a link](pages.md) instead.
 
 ## Share a session
 
-Your sessions are private: on a plane with several people, nobody else sees them, not even their names. To let a
+Your sessions are private: on a control plane with several people, nobody else sees them, not even their names. To let a
 teammate follow one, share it.
 
 **From the dashboard:** open the session's page and press **Share**. Choose a person or a team, **Read** or **Chat**,

@@ -188,7 +188,7 @@ fn the_internals_page_shows_the_models() {
             "plane",
             "Control plane",
             "Rules for single sessions",
-            "Rules for single sessions: the node checks what the plane can't read",
+            "Rules for single sessions: the node checks what the control plane can't read",
         ),
         (
             "dashboard",

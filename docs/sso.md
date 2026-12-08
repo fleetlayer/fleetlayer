@@ -110,7 +110,7 @@ Two kinds of information, kept apart:
   audit log that records its changes. Admins manage it there (CLI, API, and the dashboard's People and Teams pages).
 - **Credentials** (passkey registrations, links to upstream accounts, upstream client secrets, people's sessions, and
   above all the **token-signing key**: whoever holds it can sign in as anyone to every service): **never on the control
-  plane**, which holds no credentials and may be hosted by someone else. Emails stay out of it too.
+  control plane**, which holds no credentials and may be hosted by someone else. Emails stay out of it too.
 
 **Decision: sign-in is its own component, `fleetlayer-signin`**, one per deployment, serving all its tenants, on
 machines whoever runs the deployment controls: for a self-hoster, an always-on machine of theirs (run by a node as a
