@@ -8,7 +8,7 @@ to others, and the node's heartbeat. It's what `fleetlayer up` writes for you, a
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/fleetlayer/fleetlayer/main/install.sh | sh
+curl -fsSL https://fleetlayer.ai/install | sh
 ```
 
 It installs the latest release's binaries for Linux or macOS into `~/.local/lib/fleetlayer/`, checked against the
