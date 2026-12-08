@@ -425,6 +425,8 @@ try denied "changing the dashboard's Secret" patch secret dashboard -n cell-acme
 try allowed "renewing cell-replica" patch secret cell-replica -n cell-acme -p '{"stringData":{"a":"c"}}'
 k create secret generic cell-setup -n cell-acme --from-literal=setup-code-hash=x >/dev/null
 try allowed "a new setup code in cell-setup" patch secret cell-setup -n cell-acme -p '{"stringData":{"setup-code-hash":"y"}}'
+k create secret generic support -n cell-acme --from-literal=settings.json={} >/dev/null
+k create secret generic support-relay -n cell-acme --from-literal=token=flr_x >/dev/null
 try allowed "new support settings" patch secret support -n cell-acme -p '{"stringData":{"settings.json":"{\"windows\":false}"}}'
 try denied "changing the support relay token" patch secret support-relay -n cell-acme -p '{"stringData":{"token":"flr_mine"}}'
 if k "${as[@]}" get secrets -n kube-system >/dev/null 2>&1; then fail "provisioner: can read other Secrets"; else pass "provisioner: can't read other Secrets"; fi
