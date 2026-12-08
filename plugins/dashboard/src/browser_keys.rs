@@ -187,7 +187,7 @@ async fn plane(app: &App) -> Result<String, String> {
             .get("plane")
             .and_then(Value::as_str)
             .map(str::to_string)
-            .ok_or_else(|| "the control plane's root names no plane".to_string()),
+            .ok_or_else(|| "the fleet key doesn't name a control plane".to_string()),
         Source::Demo(_) => Ok(DEMO_PLANE.into()),
     }
 }
@@ -225,7 +225,7 @@ pub async fn page(State(app): State<Arc<App>>, axum::extract::Query(q): axum::ex
 <p class="hint" id="pair-status" role="status">{status}</p>
 <button class="btn btn-primary btn-block" type="button" id="pair-again" hidden>Sign in with this browser</button>
 <div class="pair-code" id="pair-code"{hidden}>
-<p>Pair this browser from the Fleetlayer app: open this plane there, then <b>Settings</b>, <b>Plane root</b>, <b>Browsers</b>, <b>Pair a browser</b>, and scan this code. On the phone itself, copy the code and paste it there.</p>
+<p>Pair this browser from the Fleetlayer app: open this control plane there, then <b>Settings</b>, <b>Recovery kit</b>, <b>Browsers</b>, <b>Pair a browser</b>, and scan this code. On the phone itself, copy the code and paste it there.</p>
 <div class="pair-qr-box" id="pair-qr">{svg}</div>
 <p class="pair-fp">Fingerprint <span class="mono" id="pair-fp">{fp}</span></p>
 <p class="hint">The app shows the same fingerprint. Pair only if they match.</p>
@@ -269,7 +269,7 @@ pub async fn code_for(
     let plane = match plane(&app).await {
         Ok(p) => p,
         Err(e) => {
-            tracing::warn!("reading the plane's ID for a browser's code: {e}");
+            tracing::warn!("reading the control plane's ID for a browser's code: {e}");
             return answer(StatusCode::SERVICE_UNAVAILABLE, json!({"error": "the control plane can't be reached"}));
         }
     };
