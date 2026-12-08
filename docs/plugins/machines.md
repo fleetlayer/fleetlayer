@@ -36,7 +36,7 @@ no load balancers, no containers.
 ## Set it up
 
 1. **A Unix user for the provisioner** on an always-on machine (a home server, a small VPS), with a node of its own
-   (`fleetlayer-control node add machines`, then [install the node](../guides/node-services.md)). No harness, no sessions.
+   (`fleetlayer admin node add machines`, then [install the node](../guides/node-services.md)). No harness, no sessions.
 2. **The provider's token.** In the Hetzner console, make a project for your agents' machines and an API token with
    read and write access. Put it in a file only this user can read:
 

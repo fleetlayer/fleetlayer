@@ -24,7 +24,7 @@ agents they limit can't change.
    app-builds. If you need it, ask one of this place's admins"); the rule behind it is in the audit log and
    `acl explain`.
 3. **Least privilege is learned, then enforced.** New rules can run in audit mode first: they record what they would
-   refuse without refusing it. `fleetlayer-control acl suggest` writes the smallest rules that allow what agents
+   refuse without refusing it. `fleetlayer admin acl suggest` writes the smallest rules that allow what agents
    actually did.
 4. **Untrusted input stays marked.** A message from an agent in an untrusted group arrives labelled as outside data,
    so the agent that receives it treats it as it would treat the email itself.
@@ -62,7 +62,7 @@ pairs both admins make; whether a peer's agent may write to yours is decided by 
 
 An endpoint's settings decide what its deliveries become, and a parser attached to it reads every raw delivery and can
 drop them, so `write` on `endpoint:<label>` is never enough alone: the agent must also run on the endpoint's owner
-node (`fleetlayer-control endpoint owner <endpoint> <node>`). With the built-in `default: allow`, that makes the
+node (`fleetlayer admin endpoint owner <endpoint> <node>`). With the built-in `default: allow`, that makes the
 owner's role the only one that can change an endpoint; a rule can narrow it further, to one of that node's sessions.
 Changing an endpoint's subject template can also make its events reach other sessions' subscriptions, which is one
 more reason to keep it with its owner.
@@ -89,7 +89,7 @@ the agents can't read. Put a runner of approved actions beside an agent that rea
 own, and name that node in the rule.
 
 A service that isn't on any agent's Unix user (a deck in a container, a bot) sends messages as `service:<name>` with a
-`send` token (`fleetlayer-control token add <name> --scope send`, then `POST /v1/messages`). It's a member of the
+`send` token (`fleetlayer admin token add <name> --scope send`, then `POST /v1/messages`). It's a member of the
 token's tenant, rules name it like anyone else (`who: service:deck`), and its messages are delivered as from that
 service, marked untrusted only if `untrusted:` lists it. The same token closes a session, answers its prompt or types
 an allowlisted slash command into it with `POST /v1/sessions/act` `{to, action: "close" | "answer" | "command", …,
@@ -122,11 +122,11 @@ it read its queued messages now (`POST /v1/sessions/send-now`), empty its input 
 default (the person sees `press Esc in review@home to stop its turn`), and the node presses nothing while a prompt
 or menu shows, or (in Claude Code) someone is typing.
 
-People who never sign in, for test rigs and automations: `fleetlayer-control person add <handle> [--name <text>]`
+People who never sign in, for test rigs and automations: `fleetlayer admin person add <handle> [--name <text>]`
 adds a member with no way to sign in at all (no invite, passkey or sign-in device can give them one), role
 `automation`, in no team: no role rule and no default for people or admins applies to them, and their role can't be
 changed. What does apply: rules that name `person:<handle>`, rules for everyone (`who: "*"`), and a team's rules if
-an admin adds them to that team by hand, so keep those in mind. Only a device token an admin issues (`fleetlayer-control device add <handle> --label <what
+an admin adds them to that team by hand, so keep those in mind. Only a device token an admin issues (`fleetlayer admin device add <handle> --label <what
 it's for>`) acts as them; keep it where no agent can read it (another Unix user). `person list` marks them. Use one
 for a rig that speaks in its own sessions, never a delegate or speak token, which can name any member.
 
@@ -202,7 +202,7 @@ provisioners:
   (and the person approved, where they ask), in the audit log.
 - **Owned by the profile's team,** with the caller of that call shared in. A machine the plugin wakes by itself is the
   team's alone.
-- **Its names are its own.** `fleetlayer-control node add` and `node join-token` refuse a name under a provisioner's
+- **Its names are its own.** `fleetlayer admin node add` and `node join-token` refuse a name under a provisioner's
   patterns, so nothing else can take `build-9`.
 - Every node it makes, suspends (a paused machine: its token stops working, its key stays) or removes is published on
   `access` (`node.provisioned`, `node.suspended`, `node.deprovisioned`, `node.join_token`) and audited.
@@ -519,7 +519,7 @@ that names owners (`owner_paths:`) that names nobody. Give every machine an owne
 each such space to whoever it belongs to in `owners:` (`"page:personal/*": person:sam`; a handle with `.` or `_` can't
 name a space, so it always needs this). A space given to a team or the tenant is read by everyone's agents there, and
 written by theirs only with an `allow` rule that names `write`. The tenant's first admin becomes the owner of every node nobody
-owned when they joined, so requests about those go to them alone, not to every admin: give a node to the tenant (`fleetlayer-control node owner <node> tenant`) to share its
+owned when they joined, so requests about those go to them alone, not to every admin: give a node to the tenant (`fleetlayer admin node owner <node> tenant`) to share its
 requests among the admins.
 
 Sealed summaries follow the same owners, as an admin confirmed them at the [sign-in service](plugins/signin.md): the
@@ -649,7 +649,7 @@ is shared: from the page's Share pane, or an agent with `fleetlayer pages share 
   minute (the pages service remembers a decision for a minute; ending one from its Share pane forgets it there and
   then).
 - **Recorded:** each share and each end is in the audit log, with the sharer's reason, and published as a
-  `share.created` or `share.ended` event on the `access` channel. `fleetlayer-control shares list` shows them, `shares remove <id>`
+  `share.created` or `share.ended` event on the `access` channel. `fleetlayer admin shares list` shows them, `shares remove <id>`
   ends one (a page's `read` share with the chat and edit shares beside it, as every other way of ending it does). The sharer, the person it's shared with and anyone who may share the page can end it too.
 
 **Asking a page's agent.** A share can also let the person ask the page's agent for changes, through that page's
@@ -727,7 +727,7 @@ and it lasts while its sharer may still share the session, until it's ended or i
 - **Recorded:** each share and each end is in the audit log and published as `share.created` or `share.ended` on the
   `access` channel; the grantee is told with `person.shared` on `people` (the session's tab and node, and whether
   they may chat). `fleetlayer session shares [<tab>]` lists them, `fleetlayer session unshare <tab> --with …` ends
-  one, as do `POST /v1/shares/<id>/end` and `fleetlayer-control shares remove <id>`.
+  one, as do `POST /v1/shares/<id>/end` and `fleetlayer admin shares remove <id>`.
 
 The API: `POST /v1/shares {target, to, verb?, agents?, until?, why?}` (`target`: `session:<id>@<node>` or `<tab>@<node>`;
 `to`: a handle or `team:<name>`; `verb`: `read` or `chat`), `GET /v1/shares?target=…` and `?with=me` (shares to them
@@ -764,7 +764,7 @@ allow:                           # what the role may do while its window is open
 - **Open:** once approved, the role's rules decide as for any agent, and its `ask:` rules don't ask again: the window
   is the approval. Every decision in the window is written to the audit log with the window's ID. Bundles held back
   while it was off are sent at once. `fleetlayer me` and `fleetlayer role list` show when it ends.
-- **The end** (its time, `fleetlayer role deactivate admin`, `fleetlayer-control role deactivate admin` or `DELETE
+- **The end** (its time, `fleetlayer role deactivate admin`, `fleetlayer admin role deactivate admin` or `DELETE
   /v1/windows/admin`): the role is off again at once, and its node closes every session it has, removes everything
   delivered to it (`fleetlayer secrets forget`, [Credentials](credentials.md#using-a-secret-without-seeing-it)), runs its `on_end` hook, and confirms. The node
   keeps the window's end on disk and closes it by itself at that time, linked to the control plane or not, and after a
@@ -804,7 +804,7 @@ each request, a card for each open window with its end time, and a Close button.
 **Its token.** Give it an `approve` token, never the admin token:
 
 ```sh
-fleetlayer-control token add deck --scope approve --owner sam
+fleetlayer admin token add deck --scope approve --owner sam
 ```
 
 An approve token reads approvals and windows, approves and refuses requests, and closes windows. Nothing else: no
@@ -831,7 +831,7 @@ The admin token needs none either: it's the operator's, and stays on the server.
 Its token has the `delegate` scope:
 
 ```sh
-fleetlayer-control token add dashboard --scope delegate
+fleetlayer admin token add dashboard --scope delegate
 ```
 
 A delegate token reads the fleet like a read token, and like one it reads every event's body on every channel
@@ -849,7 +849,7 @@ false), their own:
 - their own approver keys, which they may also remove.
 
 **A view-only dashboard.** A [view-only dashboard](dashboard.md) gets a token with the `view` scope instead
-(`fleetlayer-control token add dashboard-view --scope view`). It reads what the person named in `Fleetlayer-Person`
+(`fleetlayer admin token add dashboard-view --scope view`). It reads what the person named in `Fleetlayer-Person`
 may read (the fleet, events, handoffs, summaries, readings, search, transcripts and their approvals, every one with
 `mayDecide` and `mayClose` false), and never anything with its own rights: a request naming nobody, or someone who
 isn't one of the tenant's people, is refused, and so are the routes that don't filter to a person (tools,
@@ -860,7 +860,7 @@ dashboard alone: a compromised view-only dashboard still can't change anything. 
 with a [browser key](browser-keys.md).
 
 **A read token for one person.** A service that shows one person their fleet and events (a deck, a bridge) gets a read
-token scoped to them, not one that reads everything: `fleetlayer-control token add deck --scope read --owner sam
+token scoped to them, not one that reads everything: `fleetlayer admin token add deck --scope read --owner sam
 [--channel 'rooms.*,session.status']`. It reads `GET /v1/fleet` and `/v1/events` as Sam may (the sessions he may read;
 an event about a session only if he may read it; any other channel only if he's an admin or a rule lets him
 `subscribe` to it), on its channels only ([Events](events.md#reading-events-from-a-service)). It also reads, as Sam:
@@ -964,7 +964,7 @@ The log is an append-only Merkle tree, the structure Certificate Transparency us
   one the last entry signed. If it isn't, it reports itself degraded, writes a signed `mismatch` entry saying which
   rows were changed, and stops publishing until someone runs `audit verify`.
 
-`fleetlayer-control audit verify` rebuilds the tree from the entries and checks it against the stored hashes, every
+`fleetlayer admin audit verify` rebuilds the tree from the entries and checks it against the stored hashes, every
 entry's signature and every published checkpoint. The server does the same for a scheduled check at
 `GET /v1/audit/verify`. Entries written before the log became a tree keep their HMAC chain, which `audit verify`
 still checks.
@@ -1184,7 +1184,7 @@ ask:
 
 - **Allowed** calls go to the server; **denied** ones are answered by the node with an MCP error result naming the
   rule.
-- **Asked** calls wait: the person gets an `access.ask` event (and `fleetlayer-control approvals list` shows the call,
+- **Asked** calls wait: the person gets an `access.ask` event (and `fleetlayer admin approvals list` shows the call,
   its arguments scrubbed of delivered secrets, with characters that hide themselves, such as bidirectional overrides
   and zero-width spaces, written out as `<U+202E>`), and the node holds the call for up to
   `approval_wait` seconds (120 by default) while it looks at the request every five seconds without writing to the

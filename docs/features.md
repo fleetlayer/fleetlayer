@@ -30,7 +30,7 @@ the page that explains each. What changed in each release is in the [changelog](
 - ![A build server's CPU, memory, swap and disk, marked strained](/img/docs/capacity-light.webp)
   ![A build server's CPU, memory, swap and disk, marked strained](/img/docs/capacity-dark.webp)
   **[Room on every computer](plugins/capacity.md).** Which computers are busy, and builds that queue instead of fighting.
-- <span class="fl-cmd"><code><span class="fl-prompt" aria-hidden="true">$ </span>fleetlayer-control invite add --handle sam --role member</code><span class="fl-out"># prints a link for sam, good once, for 7 days</span></span>
+- <span class="fl-cmd"><code><span class="fl-prompt" aria-hidden="true">$ </span>fleetlayer admin invite add --handle sam --role member</code><span class="fl-out"># prints a link for sam, good once, for 7 days</span></span>
   **[Your family or your team](guides/working-with-your-team.md).** Each person's agents stay their own until they share one.
 - <span class="fl-cmd"><code><span class="fl-prompt" aria-hidden="true">$ </span>fleetlayer move pages server</code><span class="fl-out"># pages now runs on server, with its keys and data</span></span>
   **[Move any piece to another machine](guides/moving.md).** Start on your laptop and move to a server later, keeping everything.
@@ -158,6 +158,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Several session managers side by side, and sessions moved between them with their names and messages](guides/session-managers.md)
 - [Claude Code, Codex, pi, OpenCode, Gemini CLI and Cursor's CLI as agents](harnesses.md)
 - [Everything on one laptop with fleetlayer up](guides/laptop.md)
+- [One command line, `fleetlayer`, whose help fits one screen, with the admin commands under `fleetlayer admin`](manual-setup.md#a-control-plane-for-several-machines)
 - [Any piece moved to another machine with one command](guides/moving.md)
 - [A control plane behind your own certificate authority (your company's or a home lab's)](manual-setup.md#a-control-plane-for-several-machines)
 - [Machines recreated from cloud-init, joined with a one-time token](guides/recreated-machines.md)

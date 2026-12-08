@@ -155,6 +155,11 @@ pub fn check(cmd: &clap::Command, args: &[String]) -> Option<String> {
     let mut walking = true;
     let mut value_next = false;
     for a in args {
+        // A command that hands every word to another program (`fleetlayer admin`, which runs `fleetlayer-control`)
+        // takes them all, its own --help included: that program's test checks them.
+        if at.is_disable_help_flag_set() && at.get_positionals().any(|p| p.is_trailing_var_arg_set()) {
+            break;
+        }
         if std::mem::take(&mut value_next) && !a.starts_with('-') {
             // The value of the flag before it (`--tenant acme`).
             continue;
@@ -202,12 +207,24 @@ pub fn check(cmd: &clap::Command, args: &[String]) -> Option<String> {
 /// Every `<program> …` command in the files agents read under `root`, checked against `cmd`: how many there were, and
 /// what's wrong with them.
 pub fn problems(root: &Path, program: &str, cmd: &clap::Command) -> (usize, Vec<String>) {
+    problems_under(root, program, None, cmd)
+}
+
+/// As `problems`, for the commands under one subcommand that another binary runs (`fleetlayer admin …` is
+/// `fleetlayer-control …`): only `<program> <sub> …`, checked from after `<sub>`.
+pub fn problems_under(root: &Path, program: &str, sub: Option<&str>, cmd: &clap::Command) -> (usize, Vec<String>) {
     let mut problems = vec![];
     let mut seen = 0;
     for file in agent_docs(root) {
         let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
         for (n, line) in code(&text) {
-            for args in invocations(&line, program) {
+            for mut args in invocations(&line, program) {
+                if let Some(sub) = sub {
+                    if args.first().map(String::as_str) != Some(sub) {
+                        continue;
+                    }
+                    args.remove(0);
+                }
                 seen += 1;
                 if let Some(p) = check(cmd, &args) {
                     let shown = file.strip_prefix(root).unwrap_or(&file).display().to_string();

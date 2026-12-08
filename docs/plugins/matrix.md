@@ -68,7 +68,7 @@ with end-to-end encrypted rooms.
 
    ```sh
    fleetlayer subscribe infrastructure-alerts --subject backup     # in the session that owns backups
-   fleetlayer-control fallback infrastructure-alerts infra@server  # everything nobody else subscribed to
+   fleetlayer admin fallback infrastructure-alerts infra@server    # everything nobody else subscribed to
    ```
 
    A session subscribed without `--subject` hears every message in the room. The fallback hears a message only when

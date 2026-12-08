@@ -119,7 +119,7 @@ heartbeat); for a hosted deployment, the operator's sign-in servers, kept apart 
 proves who someone is, maps that to a global person ID, asks the control plane which tenants and teams that person is
 in, and issues tokens for one tenant at a time.
 
-It reaches the control plane with a **sign-in token** of its own (`fleetlayer-control signin token`), separate from
+It reaches the control plane with a **sign-in token** of its own (`fleetlayer admin signin token`), separate from
 node tokens and from tenants' admin tokens: it may read memberships, redeem invites, record sign-ins and ask checks,
 for every tenant, and nothing else. No node can claim to be it.
 
@@ -228,7 +228,7 @@ One deployment, its control plane run by person A on their home server. Two tena
 
 | Situation | What happens | Why |
 |---|---|---|
-| C connects `c-vm` | `fleetlayer-control node add c-vm --owner c`; Acme's admins admit `*@c-vm` | A node belongs to its owner. The tenant admits its agents; the control plane can be run by someone outside the tenant. |
+| C connects `c-vm` | `fleetlayer admin node add c-vm --owner c`; Acme's admins admit `*@c-vm` | A node belongs to its owner. The tenant admits its agents; the control plane can be run by someone outside the tenant. |
 | A's agents on one node | Acme admits `billing@laptop` and `finances@laptop`; Home admits `recipes@laptop` and `finances@laptop` | Agents are members, admitted per tenant. |
 | `finances@laptop` reads Acme's ledger, then Home's budget | Each read is decided in its own tenant (Acme's policy, then Home's) and audited there | Decided in the tenant that owns the data. |
 | `recipes@laptop` asks for Acme's ledger | Refused: not a member of Acme | Membership comes before any rule. |
@@ -340,10 +340,10 @@ tenant per request. No dynamic registration.
 - **Managing people** is on the [dashboard](dashboard.md) (People and Teams), through the control plane's API as the
   signed-in person (`GET /v1/people`, `POST /v1/people/<action>`, for the tenant's admins or `admin` on
   `service:dashboard`). The sign-in service keeps only signing in, invites, passkey confirmation and "no access".
-- **CLI:** `fleetlayer-control tenant add`, `member list|role|remove`, `team add|remove|list|member`, `invite
+- **CLI:** `fleetlayer admin tenant add`, `member list|role|remove`, `team add|remove|list|member`, `invite
   add|list|revoke`, `node add --tenant --owner`, run where it can open the control plane's database (`--db`);
-  `fleetlayer-control signin token` makes the sign-in service's token. The first admin of a deployment:
-  `fleetlayer-control --tenant home invite add --handle a --role admin` prints their link.
+  `fleetlayer admin signin token` makes the sign-in service's token. The first admin of a deployment:
+  `fleetlayer admin --tenant home invite add --handle a --role admin` prints their link.
 - **The control plane's side**, `POST` with the sign-in token as a bearer token; no node, API or admin
   token reaches these, and the sign-in token reaches nothing else:
   - `/v1/signin/person {person}` → `{id, display_name, tenants: [{tenant, slug, name, handle, role, teams, groups}]}`:
@@ -376,7 +376,7 @@ tenant per request. No dynamic registration.
   - The others (`invite_check`, `join`, `teams_sync`, `workload_check`, `enrol_confirm`, `approver_key`,
     `approval_view`, `stepup` and `secrets/put`) serve the sign-in service's invites, domain joins, upstream teams,
     workload tokens, approvals, step-ups and secrets put from a browser ([sign-in plugin](plugins/signin.md)).
-  - `fleetlayer-control signin token [--name signin]` makes (or replaces) the token and prints it once; `signin
+  - `fleetlayer admin signin token [--name signin]` makes (or replaces) the token and prints it once; `signin
     tokens` lists them; `signin revoke <name>` stops the service using it at once.
 
   Every membership change (invited, joined, removed, role or team changed) is written to that tenant's audit log,
@@ -542,7 +542,7 @@ Every table is per tenant except `people`, and nothing here is a credential.
 
 Commands, with `--tenant <slug>` (default: the deployment's first tenant):
 
-- `fleetlayer-control tenant add <slug> [--name …]`, `tenant list`, `tenant rename <slug> <new-slug> [--name …]`
+- `fleetlayer admin tenant add <slug> [--name …]`, `tenant list`, `tenant rename <slug> <new-slug> [--name …]`
 - `member list`, `member role <handle> admin|member`, `member remove <handle>`
 - `team add <name> [--parent <team>]`, `team remove <name>`, `team list`, `team member <team> <handle>
   [--maintainer] [--remove]`
@@ -581,9 +581,9 @@ built-in default (agents `default: allow`, people `default_people: own`).
 
 A deployment starts with one tenant, `default`, which holds its nodes, policy, audit log, summaries and readings.
 
-- **Naming it** is `fleetlayer-control tenant rename default home --name "Home"`: one row, while the control plane
+- **Naming it** is `fleetlayer admin tenant rename default home --name "Home"`: one row, while the control plane
   runs. Every row keeps `tenant = 'default'` (the ID), so no data moves and every audit entry's hash still verifies.
-- **The first admin:** `fleetlayer-control --tenant home invite add --handle a --role admin`, then nodes' owners with
+- **The first admin:** `fleetlayer admin --tenant home invite add --handle a --role admin`, then nodes' owners with
   `node owner`, and the tenant admits the agents (`agent admit "*@laptop"`). A node with no owner belongs to nobody:
   owner-scoped rules don't match it, and `node list` says so.
 - **Adding a second tenant** (a company next to a personal one): make it, admit the agents that work for it, give it

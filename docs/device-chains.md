@@ -133,7 +133,7 @@ for `fleetlayer plane root`: every program the shell starts can read it.
 A node goes on a person's chain by invite, so the plane, which may be someone else's, can't slip another machine's keys
 onto it. Everything the person's device and the node rely on travels outside the plane:
 
-1. **The invite.** Make a join token for the node as usual (`fleetlayer-control node add --join-token`), then turn
+1. **The invite.** Make a join token for the node as usual (`fleetlayer admin node add --join-token`), then turn
    it into an invite to your own chain: `fleetlayer plane chain invite-node --url <plane> < token.txt` (or `--token-file`). It prints
    `flj_<secret>.<chain>.<root>.<expiry>.<key>` once: the join token, your chain and root, an expiry a day away, and a
    fresh 32-byte key only this device and the node will know. This device keeps the key in `device-chains.json` under

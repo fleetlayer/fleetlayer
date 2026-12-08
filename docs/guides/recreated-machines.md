@@ -18,7 +18,7 @@ you say otherwise, and the machine trades it for its own token the first time it
 On the control plane's machine, add the node and print a join token instead of its token:
 
 ```sh
-fleetlayer-control node add build-1 --owner team:infra --join-token --for 1h
+fleetlayer admin node add build-1 --owner team:infra --join-token --for 1h
 ```
 
 Cloud-init (or the image) installs Fleetlayer and writes `node.yaml`, which names the control plane and the token file
@@ -36,13 +36,13 @@ control:
 1. Make a join token on the control plane's machine (one minute to 24 hours; a newer one replaces one that wasn't used):
 
    ```sh
-   fleetlayer-control node join-token build-1 --for 30m
+   fleetlayer admin node join-token build-1 --for 30m
    ```
 
 2. Put it in the machine's token file over SSH, without it touching a disk anywhere else:
 
    ```sh
-   fleetlayer-control node join-token build-1 --for 30m |
+   fleetlayer admin node join-token build-1 --for 30m |
      ssh build-1 'umask 077; mkdir -p ~/.config/fleetlayer; cat > ~/.config/fleetlayer/node-token'
    ```
 
@@ -63,14 +63,14 @@ made the join token, and the address it came from) and written to the audit log,
 If a node's token may have leaked, or you rotate them on a schedule:
 
 ```sh
-fleetlayer-control node rotate-token build-1
+fleetlayer admin node rotate-token build-1
 ```
 
 - **A linked node** is sent its new token over its link. It writes the token over the old one and confirms, and only
   then does the old one stop working. Nobody sees the token. The command waits up to a minute and says how it ended.
 - **A node that isn't linked** gets its new token when it next links. Its old token keeps working meanwhile.
 - **A node that never confirms** keeps working with whichever token it links with next. The rotation times out after
-  five minutes, and `fleetlayer-control node list` says so under the node.
+  five minutes, and `fleetlayer admin node list` says so under the node.
 - **`--print`** replaces the token at once and prints the new one, for a node you'll update by hand. A node still
   holding the old token is cut off at that moment.
 
@@ -95,7 +95,7 @@ confirmation as part of bringing it up.
 
 ## Things to know
 
-- Only the operator makes join tokens (`fleetlayer-control` on the control plane's machine). Nothing that reads the
+- Only the operator makes join tokens (`fleetlayer admin` on the control plane's machine). Nothing that reads the
   fleet over the API can make one.
 - The join goes to the same address as the link: `https://` when the link is `wss://`. A link over `ws://` joins over
   `http://`, and both send a token in the clear, so the node allows them only when the host resolves to loopback or

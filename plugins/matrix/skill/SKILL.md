@@ -54,7 +54,7 @@ an always-on machine:
    the rooms; `tool: matrix` and a `tools:` entry running `fleetlayer-matrix mcp` to let agents post.
 3. `fleetlayer-matrix check` (with the node stopped, or before adding the plugin) signs in and lists each room and
    whether the bot is in it.
-4. Subscriptions for the agents that act on the room, or a fallback: `fleetlayer-control fallback
+4. Subscriptions for the agents that act on the room, or a fallback: `fleetlayer admin fallback
    infrastructure-alerts <tab>@<node>`.
 
 `fleetlayer status` shows the plugin as failing when the sync stalls, the bot isn't in a room, or messages wait to be

@@ -92,7 +92,7 @@ join_at_start:
   is still waiting for setup isn't taken for a broken one.
 - **`join_at_start`** adds each listed node at start if it doesn't exist yet, with no owner and a one-time join
   token whose SHA-256 (64 hex digits) is in the file, valid for 24 hours. The node trades the token, kept in its token
-  file, for its own (as with `fleetlayer-control node join-token`). A node that has joined is left as it is; one that
+  file, for its own (as with `fleetlayer admin node join-token`). A node that has joined is left as it is; one that
   hasn't yet gets its unused token renewed for another day at each start. A token adds its node once: if the node is
   removed later, the same token doesn't bring it back. A missing file adds nothing (the control plane logs a warning
   and runs).

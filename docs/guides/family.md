@@ -44,10 +44,10 @@ In `control.yaml`, `signin:` set to the sign-in service's address makes `invite 
 Give your place a name, or their invite says "You're invited" with no name:
 
 ```sh
-fleetlayer-control tenant rename home home --name "Broadbent home"
+fleetlayer admin tenant rename home home --name "Broadbent home"
 ```
 
-Give every machine you already have an owner (`fleetlayer-control node list` shows them): yours with
+Give every machine you already have an owner (`fleetlayer admin node list` shows them): yours with
 `node owner <machine> <you>`, shared ones (the sign-in service, the hub) with `node owner <machine> tenant`. A machine
 nobody owns is the admins' alone once a second person joins, so nothing of yours is left in between. Do the same for
 your pages and app spaces in the policy's `owners:` (`"page:personal/*": person:<you>`): a space not named after
@@ -65,12 +65,12 @@ doesn't, every session exits as soon as it starts.
 ## 3. Invite them
 
 ```sh
-fleetlayer-control --tenant home invite add --handle sam --role member --node sams-machine
+fleetlayer admin --tenant home invite add --handle sam --role member --node sams-machine
 ```
 
 - It prints the link to send them. The link works once, for 7 days, and isn't shown again.
 - `--node` hands that machine to them when they accept. Until then it's yours. A machine you enrol later is handed
-  over with `fleetlayer-control --tenant home node owner <machine> sam`.
+  over with `fleetlayer admin --tenant home node owner <machine> sam`.
 - `--team <name>` puts them in a team at once (step 5).
 
 **What they see:**
@@ -86,7 +86,7 @@ Then the app asks to send notifications. Tell them to allow it: it's how their a
 
 ### Confirm their machine is theirs
 
-Once they've accepted (so the control plane names them as its owner: `fleetlayer-control --tenant home node list`
+Once they've accepted (so the control plane names them as its owner: `fleetlayer admin --tenant home node list`
 shows it), confirm each of their machines at the sign-in service. That's where machines learn whose machine is whose,
 never from the control plane:
 
@@ -130,10 +130,10 @@ new ones there; answering their prompts, interrupting and closing still take a r
 ([Working with your team](working-with-your-team.md)).
 
 ```sh
-fleetlayer-control --tenant home team add family-app
-fleetlayer-control --tenant home team member family-app sam
-fleetlayer-control --tenant home team member family-app you
-fleetlayer-control --tenant home node owner app-builds team:family-app
+fleetlayer admin --tenant home team add family-app
+fleetlayer admin --tenant home team member family-app sam
+fleetlayer admin --tenant home team member family-app you
+fleetlayer admin --tenant home node owner app-builds team:family-app
 ```
 
 Every message in a shared session starts with who sent it (`From Sam (the Fleetlayer app): …`), so the agent knows
@@ -168,7 +168,7 @@ Sam may tap something the policy doesn't allow. The app tells them in plain word
 your-machine. If you need it, ask one of this place's admins". You see why, with the rule, in the audit log or with:
 
 ```sh
-fleetlayer-control --tenant home acl explain --from person:sam --can attach --to assistant@your-machine
+fleetlayer admin --tenant home acl explain --from person:sam --can attach --to assistant@your-machine
 ```
 
 Approval requests about Sam's things go to Sam, not to you
@@ -182,5 +182,5 @@ Approval requests about Sam's things go to Sam, not to you
 - **Your laptop reads their summaries, or `fleetlayer identity status` names nobody as owner**: their machine was
   confirmed before it was theirs. Run `fleetlayer identity enrol` on it again and confirm it.
 - **Their invite expired or was used**: `invite revoke sam`, then `invite add` again.
-- **A lost phone**: `fleetlayer-control --tenant home invite add --handle sam --person <their person ID>` gets the same
+- **A lost phone**: `fleetlayer admin --tenant home invite add --handle sam --person <their person ID>` gets the same
   person back in with a new passkey.

@@ -798,8 +798,8 @@ shared session has ended refuses rather than acting on a newer session in the sa
 can't name another member, so a phone can hold it. The sign-in service adds one for someone who has just signed in
 (`POST /v1/signin/device {tenant, person, label, sid}` → `{id, token}`, shown once; `sid` is the sign-in session
 that said yes, whose passkey freshness the device's requests count), or an admin does on the control plane's
-machine (`fleetlayer-control device add <handle> --label "…"`, with `device list <handle>` and `device remove <id>`).
-A phone can also pair itself from a QR code: `fleetlayer-control device pair [<handle>]` (what `fleetlayer up` will show as a QR
+machine (`fleetlayer admin device add <handle> --label "…"`, with `device list <handle>` and `device remove <id>`).
+A phone can also pair itself from a QR code: `fleetlayer admin device pair [<handle>]` (what `fleetlayer up` will show as a QR
 code) prints a one-time code, `flp_` and 32 base32 characters, for that person, or for the fleet's
 first admin when none is named. On a fleet nobody has joined yet, it first makes that admin, called `--owner`. The code
 works once, for 10 minutes, and only its hash is kept. The app trades it with no token:
@@ -1382,7 +1382,7 @@ out; another is refused at once). The caller is checked as a start's is (no `@`,
 hold no hidden characters (`plain::is_hidden`, a lone carriage return, U+2028 or U+2029), and `why` is one line of
 plain text of at most 500 characters. One that reads outside data (the policy's `untrusted:`, a subscription or watch
 targeting it, a channel's fallback naming it, or a start made by a subscription's event) is refused unless a
-person allowed it (`fleetlayer-control instructions proposers allow`). It files a strong approval request (verb `set`,
+person allowed it (`fleetlayer admin instructions proposers allow`). It files a strong approval request (verb `set`,
 target `instructions:<part>#<proposal>`, for once) whose detail the control plane builds from the stored texts; the
 server's loop applies an approval by one of the tenant's admins as the next version (none if the part changed since
 `base`: `stale`), and tells the proposer each outcome (applied, refused, stale, lapsed after 7 days, withdrawn when its
@@ -1776,7 +1776,7 @@ sender ──POST──▶ control plane: path secret, signature, rate limit, fi
 - **Where it lives:** `~/.local/state/fleetlayer/parsers/<endpoint id>/parser` on that node, executable by its Unix
   user only, in a folder of its own (its working directory). `fleetlayer endpoint parser set <endpoint> <file>`
   copies it there and sets the endpoint's `parser: {node}`. It moves with the node's state.
-- **Who may attach one:** a session on the endpoint's owner node (`fleetlayer-control endpoint owner <endpoint>
+- **Who may attach one:** a session on the endpoint's owner node (`fleetlayer admin endpoint owner <endpoint>
   <node>`) whose `write` on `endpoint:<label>` the access policy allows; the parser always runs on the node that
   attaches it. A parser reads raw payloads and can drop them, so only the endpoint's own role can point it anywhere.
 - **The sender's answer comes first.** The control plane answers 200 once the path secret, signature and filters
@@ -1823,7 +1823,7 @@ sender ──POST──▶ control plane: path secret, signature, rate limit, fi
 - **Order and limits:** an endpoint's deliveries are parsed one at a time, in the order they came, so an alert and
   its recovery never swap; four parsers run at once on each node (one that hangs holds only its own), so a burst can't
   start dozens of processes on a small node. Sixteen deliveries wait per endpoint; past that each gets a `webhook.parser_failed` event.
-- **A new owner** (`fleetlayer-control endpoint owner`) takes the parser off: the old owner's node would go on
+- **A new owner** (`fleetlayer admin endpoint owner`) takes the parser off: the old owner's node would go on
   reading every delivery.
 - **Health:** the control plane's `/healthz` reports degraded while an endpoint's parser failed within the last hour,
   or when it has had deliveries for a day and dropped every one (a parser that prints nothing silences its alerts).

@@ -181,7 +181,7 @@ miss, so the server compares the file's content instead.
 
 A file that isn't a valid policy is refused: the policy already applied keeps deciding, the error is logged, and
 `/healthz?strict` answers 503 until the file is fixed. Check a change in CI before it's merged, with
-`fleetlayer-control acl apply <file> --check` and `acl test` ([Access control](../access-control.md)).
+`fleetlayer admin acl apply <file> --check` and `acl test` ([Access control](../access-control.md)).
 
 ## Admin commands
 

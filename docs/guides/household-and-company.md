@@ -28,7 +28,7 @@ This guide sets up a household tenant and a company tenant beside it. The model 
 A fleet starts with one tenant, `default`. Name it for the household:
 
 ```sh
-fleetlayer-control tenant rename default home --name "Home"
+fleetlayer admin tenant rename default home --name "Home"
 ```
 
 Renaming changes its slug and name, never its ID: every audit entry is chained with the tenant's ID in it, so a new
@@ -39,7 +39,7 @@ ID would break the chain. Rename by slug, as here, and the log still verifies.
 The person setting this up does the technical part. The person they invite only opens a link, makes a passkey and
 signs in to the phone app: nothing on this page is theirs to do.
 
-**Give every machine an owner first** (`fleetlayer-control --tenant home node list`): yours with `node owner
+**Give every machine an owner first** (`fleetlayer admin --tenant home node list`): yours with `node owner
 <machine> <you>`, shared ones with `node owner <machine> tenant`. Once a second person joins, a machine nobody owns is
 the admins' alone, and so is a pages or app space not named after someone's handle: give yours to you in the policy's
 `owners:` (`"page:personal/*": person:sam`).
@@ -52,8 +52,8 @@ plane's public address, so the page they land on after their passkey tells them 
 7 days (before a sign-in service is set up, it's a code for `invite redeem`):
 
 ```sh
-fleetlayer-control --tenant home invite add --handle sam --role admin
-fleetlayer-control --tenant home invite add --handle alex --role member --team family-app --node alex-laptop
+fleetlayer admin --tenant home invite add --handle sam --role admin
+fleetlayer admin --tenant home invite add --handle alex --role member --team family-app --node alex-laptop
 ```
 
 They open the link on their phone, type their name and make a passkey. The page then tells them to install the
@@ -61,13 +61,13 @@ Fleetlayer app and open it on your fleet (a button, a QR code, or the address to
 
 **Their machines become theirs when they join:** each `--node` the invite names. Until then, every machine you
 enrolled is yours, theirs included. A machine you enrol later is given to them with
-`fleetlayer-control --tenant home node owner <machine> <handle>` (only once they've joined).
+`fleetlayer admin --tenant home node owner <machine> <handle>` (only once they've joined).
 
 **A machine changes hands with nothing else.** Its owner moves; what its earlier sessions left in its home (their
 transcripts, sign-ins to Claude, Codex and GitHub, secrets, files) stays, its token stays the same, and those sessions
 now count as the new owner's. Both commands say so when the machine has a previous owner or sessions recorded. Before
 handing over a machine you've used, clean up that home (or give them a Unix user of their own) and rotate its token
-with `fleetlayer-control --tenant home node rotate-token <machine>`. And invite yourself first: until an admin has
+with `fleetlayer admin --tenant home node rotate-token <machine>`. And invite yourself first: until an admin has
 signed up, whoever redeems the first admin invite owns every machine without an owner, which `invite add` warns about.
 
 **Their summaries are theirs** once summaries are encrypted end to end
@@ -104,43 +104,43 @@ theirs alone: you see neither the machine nor its sessions, admin or not, and ca
 there by default:
 
 ```sh
-fleetlayer-control --tenant home team add family-app
-fleetlayer-control --tenant home team member family-app sam
-fleetlayer-control --tenant home node owner app-builds team:family-app
+fleetlayer admin --tenant home team add family-app
+fleetlayer admin --tenant home team member family-app sam
+fleetlayer admin --tenant home node owner app-builds team:family-app
 ```
 
 Each message in that session starts with who sent it (`From Alex (the Fleetlayer app): …`), so the agent knows who
 asked. To reach your own laptop's agents, give your devices owners, so their agents count as yours:
 
 ```sh
-fleetlayer-control --tenant home node owner laptop sam
-fleetlayer-control --tenant home agent admit "*@laptop"
+fleetlayer admin --tenant home node owner laptop sam
+fleetlayer admin --tenant home agent admit "*@laptop"
 ```
 
 ## 3. The company beside it
 
 Make the company's tenant, and invite its people. You already have an account, so your invite names your person ID
-(`fleetlayer-control person list` shows it) and adds the tenant to the account you have:
+(`fleetlayer admin person list` shows it) and adds the tenant to the account you have:
 
 ```sh
-fleetlayer-control tenant add acme --name "Acme"
-fleetlayer-control --tenant acme team add engineering
-fleetlayer-control --tenant acme invite add --handle sbrown --role admin --person <your person ID>
-fleetlayer-control --tenant acme invite add --handle david --role member --team engineering
+fleetlayer admin tenant add acme --name "Acme"
+fleetlayer admin --tenant acme team add engineering
+fleetlayer admin --tenant acme invite add --handle sbrown --role admin --person <your person ID>
+fleetlayer admin --tenant acme invite add --handle david --role member --team engineering
 ```
 
 The company's own machines belong to the company, or to one of its teams:
 
 ```sh
-fleetlayer-control --tenant acme node add build-vm --owner team:engineering
+fleetlayer admin --tenant acme node add build-vm --owner team:engineering
 ```
 
 Which of your laptop's agents work for the company is the company's choice: it admits them by name, not every agent on
 your laptop.
 
 ```sh
-fleetlayer-control --tenant acme agent admit "work@laptop"
-fleetlayer-control --tenant acme agent admit "work-*@laptop"
+fleetlayer admin --tenant acme agent admit "work@laptop"
+fleetlayer admin --tenant acme agent admit "work-*@laptop"
 ```
 
 ## 4. An agent that works for both
@@ -148,8 +148,8 @@ fleetlayer-control --tenant acme agent admit "work-*@laptop"
 A finances agent might file the household's receipts and also draft the company's expense reports. Admit it to both:
 
 ```sh
-fleetlayer-control --tenant home agent admit "finances@laptop"
-fleetlayer-control --tenant acme agent admit "finances@laptop"
+fleetlayer admin --tenant home agent admit "finances@laptop"
+fleetlayer admin --tenant acme agent admit "finances@laptop"
 ```
 
 Each tenant then decides what it may do there, with its own policy. Each sees that the agent is also a member somewhere

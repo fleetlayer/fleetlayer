@@ -51,4 +51,7 @@ fn the_check_catches_what_it_should() {
     // A command's own parameters after its target pass through; its flags before the target are still checked.
     assert_eq!(check(&w("fleetlayer run deploy@laptop --app web --why x")), None);
     assert!(check(&w("fleetlayer run --bogus deploy@laptop")).unwrap().contains("no flag --bogus"));
+    // `fleetlayer admin` passes everything on; fleetlayer-control's own test checks those words.
+    assert_eq!(check(&w("fleetlayer admin --db x.db node add server")), None);
+    assert_eq!(check(&w("fleetlayer admin --help")), None);
 }

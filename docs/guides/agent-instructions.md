@@ -21,12 +21,12 @@ The control plane keeps one text for every agent in the fleet, and each node wri
 admin sets it from a file:
 
 ```sh
-fleetlayer-control instructions set fleet.md                     # everyone
-fleetlayer-control instructions set build.md --for 'node:build-*'  # only nodes whose name matches
-fleetlayer-control instructions show                             # the parts, their size, each node's version
-fleetlayer-control instructions show --node build-1              # exactly what that node gets
-fleetlayer-control instructions history                          # who changed what, newest first
-fleetlayer-control instructions clear --for 'node:build-*'
+fleetlayer admin instructions set fleet.md                       # everyone
+fleetlayer admin instructions set build.md --for 'node:build-*'    # only nodes whose name matches
+fleetlayer admin instructions show                               # the parts, their size, each node's version
+fleetlayer admin instructions show --node build-1                # exactly what that node gets
+fleetlayer admin instructions history                            # who changed what, newest first
+fleetlayer admin instructions clear --for 'node:build-*'
 ```
 
 Nodes online get a change within seconds; a node that was off gets it when it connects. A node gets `everyone` first
@@ -89,7 +89,7 @@ line for line, with the change's added and removed lines marked.
 
 Approving applies exactly that text as the next version, unless the part changed after the agent read it: then nothing
 applies, and the agent is told to propose again against the new text. Only one of the tenant's admins can approve one.
-The agent hears the outcome either way. `fleetlayer-control instructions proposals` lists what's waiting (`--all` for
+The agent hears the outcome either way. `fleetlayer admin instructions proposals` lists what's waiting (`--all` for
 every one, with what came of it).
 
 Limits: an agent proposes for `everyone` or its own node only; a newer proposal from it for the same part replaces its
@@ -100,9 +100,9 @@ That's any of the ways listed for the banner above, so an agent subscribed to CI
 Allow one deliberately, by pattern:
 
 ```sh
-fleetlayer-control instructions proposers allow 'inbox@mail-agent'   # or a policy term: role:triage
-fleetlayer-control instructions proposers list
-fleetlayer-control instructions proposers remove 'inbox@mail-agent'
+fleetlayer admin instructions proposers allow 'inbox@mail-agent'     # or a policy term: role:triage
+fleetlayer admin instructions proposers list
+fleetlayer admin instructions proposers remove 'inbox@mail-agent'
 ```
 
 Their proposals still carry the outside-data banner.
@@ -118,8 +118,8 @@ identity: {issuer: https://signin.example.com}   # your sign-in service, where y
 own_instructions:
   - name: claude-global
     path: ~/.claude/CLAUDE.md
-    person: <your person ID>                     # fleetlayer-control person list
-    tenant: <your fleet's tenant ID>             # fleetlayer-control tenant list (the ID, not the slug)
+    person: <your person ID>                     # fleetlayer admin person list
+    tenant: <your fleet's tenant ID>             # fleetlayer admin tenant list (the ID, not the slug)
 ```
 
 An agent proposes the whole new text with `fleetlayer instructions propose --own claude-global@<node> --file new.md

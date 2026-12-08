@@ -38,17 +38,17 @@ plane's machine:
 
 ```sh
 openssl rand -hex 32 > github-secret
-fleetlayer-control endpoint add --label github --channel ci --secret-file github-secret
+fleetlayer admin endpoint add --label github --channel ci --secret-file github-secret
 # prints /hooks/<id>/<secret>, once
 ```
 
 The path includes a secret, so treat the whole URL like a password; keep it and the signing secret in your password
 manager. With `--secret-file`, a request must also carry GitHub's signature of its body
-(`X-Hub-Signature-256`) made with that secret, or it's refused. `fleetlayer-control endpoint secret <id>
+(`X-Hub-Signature-256`) made with that secret, or it's refused. `fleetlayer admin endpoint secret <id>
 --secret-file …` adds one to an endpoint you already have.
 
 **If the URL leaks** (it ended up in a log, a screenshot or a chat), give the endpoint a new one. 
-`fleetlayer-control endpoint list` shows each endpoint's ID, and `endpoint rotate <id>` prints a new
+`fleetlayer admin endpoint list` shows each endpoint's ID, and `endpoint rotate <id>` prints a new
 `/hooks/<id>/<secret>` once. The old URL answers 404 at once, and the label, channel, signing secret and settings stay.
 Deliveries fail until GitHub has the new URL; its Recent Deliveries tab can send them again. For no gap at all, add a
 second endpoint with the same `--secret-file`, repoint GitHub to it, then `endpoint remove <old id>`.
@@ -240,7 +240,7 @@ subscriber that may not read it: the fallback still gets only failures on a defa
 it's usually a newer push taking over:
 
 ```sh
-fleetlayer-control fallback ci planning@laptop
+fleetlayer admin fallback ci planning@laptop
 ```
 
 When several projects share a channel, give each organisation or repository its own home, so its failures reach the
@@ -249,9 +249,9 @@ whole repository, then the longest prefix), before the channel's own fallback, a
 fallback:
 
 ```sh
-fleetlayer-control fallback ci visualci@agents --subject 'your-org/*'     # every repository of the organisation
-fleetlayer-control fallback ci docs@agents --subject your-org/docs        # one repository, ahead of the prefix
-fleetlayer-control fallback ci --subject 'your-org/*' --none              # remove it
+fleetlayer admin fallback ci visualci@agents --subject 'your-org/*'       # every repository of the organisation
+fleetlayer admin fallback ci docs@agents --subject your-org/docs          # one repository, ahead of the prefix
+fleetlayer admin fallback ci --subject 'your-org/*' --none                # remove it
 ```
 
 A repository with a session of its own (one that answers its issues, or owns its releases) needs no setting: that
@@ -278,7 +278,7 @@ never delivered has no code yet; treat that as fine only until the first push.
 ## CircleCI
 
 CircleCI's own webhooks (`workflow-completed`, `job-completed`) are read the same way: put the CircleCI endpoint on the
-same channel as GitHub's (`fleetlayer-control endpoint add --label circleci --channel ci --secret-file …`), and the
+same channel as GitHub's (`fleetlayer admin endpoint add --label circleci --channel ci --secret-file …`), and the
 agent that pushed hears its workflows' results through the same `fleetlayer subscribe ci --commit`: a failure at once,
 the rest in the commit's summary. CircleCI says nothing when a workflow starts, so the subscription can't know how many
 are coming: after a workflow's result it waits 15 minutes for the pipeline's others, then sends the summary and ends. A

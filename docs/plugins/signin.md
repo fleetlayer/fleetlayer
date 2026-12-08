@@ -16,14 +16,14 @@ SAML providers aren't supported yet.
    only:
 
    ```sh
-   fleetlayer-control signin token > ~/.config/fleetlayer/signin-token
+   fleetlayer admin signin token > ~/.config/fleetlayer/signin-token
    chmod 600 ~/.config/fleetlayer/signin-token
    ```
 
    It may look up who belongs where, use invites, ask access checks and record sign-ins. It also reports a person's
    passkey use (which lets them change people on the dashboard for ten minutes), confirms an admin's passkey for a
    request ([below](#confirming-a-request-with-a-passkey)), adds someone an upstream provider vouches for as a member
-   (`join`) and sets teams from a provider's groups. `fleetlayer-control signin revoke signin` stops it at once.
+   (`join`) and sets teams from a provider's groups. `fleetlayer admin signin revoke signin` stops it at once.
 
 2. **Add the plugin** to a node of its own, under its own Unix user (or in a container), on an always-on machine,
    behind your HTTPS proxy. No agent may be able to read its folder or its token. Its signing keys are worth a
@@ -53,7 +53,7 @@ SAML providers aren't supported yet.
            token_file: ~/.config/fleetlayer/signin-heartbeat-token
    ```
 
-3. **Invite yourself:** `fleetlayer-control invite add --handle you --role admin` prints a code. Open
+3. **Invite yourself:** `fleetlayer admin invite add --handle you --role admin` prints a code. Open
    `https://signin.example.com/invite?code=<code>`, choose your name and make a passkey on your device.
 
 4. **Let people in to each service.** Admins can sign in to every service from the start. Anyone else needs a rule
@@ -215,8 +215,8 @@ with its client ID (the `name`) and secret.
 - **Email:** a service that asks for the `email` scope gets `email` and `email_verified: true` when the person has an
   address someone vouched for. Many apps need one: some to sign anyone in at all, others to allow only addresses at
   your domain. The address comes from one of two places:
-  - **An operator set it** on the control plane: `fleetlayer-control person email <person id> <address>`
-    (`fleetlayer-control person list` shows the IDs; `--clear` removes it). The address is trusted as verified, so
+  - **An operator set it** on the control plane: `fleetlayer admin person email <person id> <address>`
+    (`fleetlayer admin person list` shows the IDs; `--clear` removes it). The address is trusted as verified, so
     set only one you know is theirs. It's what a passkey-only account needs, and it comes first.
   - **A provider verified it**: the address from the person's last sign-in through a linked upstream, if it said
     `email_verified`.
@@ -306,7 +306,7 @@ deny:
 - A label longer than 60 characters is cut. If the control plane can't be reached when the app trades its code, the
   token request answers 503 `temporarily_unavailable` and the app starts again.
 - Signing out here doesn't remove the device: the person removes it from another device, or an admin does
-  (`fleetlayer-control device remove <id>`).
+  (`fleetlayer admin device remove <id>`).
 - The app needs only the control plane's address: set `signin: https://<this service's address>` in the control
   plane's `control.yaml`, and the app reads it from `/.well-known/fleetlayer` there. Without the setting, the person
   types this service's address into the app too.

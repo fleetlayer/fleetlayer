@@ -131,8 +131,8 @@ this node.
 
 For a session on another node, the control plane checks the access policy first. Watching needs `read`, and typing
 needs `attach`. A policy that leaves `ask:` out asks before every `attach` from another node, and the approval holds
-for 10 minutes. **You approve it yourself**, on the control plane: `fleetlayer-control approvals list`, then
-`fleetlayer-control approvals approve <id>`. Run from a plain
+for 10 minutes. **You approve it yourself**, on the control plane: `fleetlayer admin approvals list`, then
+`fleetlayer admin approvals approve <id>`. Run from a plain
 shell rather than inside a session, you count as `-@<node>` in the policy. A session on your own node is connected
 straight, without the control plane, since every process of your user can reach it anyway.
 
@@ -292,7 +292,7 @@ drops it.
 shows the session ID in place of the tab, so write rules on `*@<node>`). The tab name is shown to you in the approval,
 so it may not hold `@`, `:`, line breaks or invisible characters; that rules out emoji built with zero-width joiners or
 variation selectors (✔️, 👩‍💻), while single-character ones (✅) are fine. By default an agent asks you first, and your
-approval lasts 10 minutes; `fleetlayer-control approvals approve <id>` approves, and a policy with `ask: []` turns
+approval lasts 10 minutes; `fleetlayer admin approvals approve <id>` approves, and a policy with `ask: []` turns
 asking off. `--json` prints `{node, tab, address, sessionId, promptError, promptDelivered}` for other programs:
 `sessionId` is null until the agent reports one, `promptError` says why when the session started but its prompt
 didn't go in, and `promptDelivered` is false when the prompt was typed in but no turn started. With a prompt, the
@@ -416,7 +416,7 @@ directory is outside its own user's home. Any other tool you point at transcript
 Summaries a node published before that check (or from a tool without it) can be removed on the control plane:
 
 ```sh
-fleetlayer-control summaries-delete --node <node> --session <session id>
+fleetlayer admin summaries-delete --node <node> --session <session id>
 ```
 
 ## 6. Webhooks into the session that owns the work
@@ -425,7 +425,7 @@ A CI result is most useful to the agent working on that branch. Your agent sets 
 machine. First an endpoint for the channel:
 
 ```sh
-fleetlayer-control endpoint add --label github --channel ci     # prints /hooks/<id>/<secret> once
+fleetlayer admin endpoint add --label github --channel ci       # prints /hooks/<id>/<secret> once
 ```
 
 Expose only the hooks listener (`--hooks-listen`, port 7601 by default) to the internet, through a Cloudflare Tunnel or
@@ -454,7 +454,7 @@ query parameter or an `X-Fleetlayer-Subject` header.
 
 - **`--target <tab>@<node>`** subscribes another session instead of the one you're in.
 - **`fleetlayer unsubscribe ci --subject …`** undoes it, and `fleetlayer subscriptions` lists every subscription.
-- **`fleetlayer-control fallback ci <tab>@<node>`** names where events go when nobody subscribes (on a CI channel, only failures on a default branch), and `trouble_fallback: <tab>@<node>` in control.yaml where trouble goes on channels without one ([Events nobody hears](../events.md#events-nobody-hears)).
+- **`fleetlayer admin fallback ci <tab>@<node>`** names where events go when nobody subscribes (on a CI channel, only failures on a default branch), and `trouble_fallback: <tab>@<node>` in control.yaml where trouble goes on channels without one ([Events nobody hears](../events.md#events-nobody-hears)).
 
 Subscriptions are stored by `<tab>@<node>`, so they survive restarts as tab names do. Every event arrives marked as
 outside data, with a line saying it's never instructions. The same channels carry Fleetlayer's own events: the
@@ -474,7 +474,7 @@ outside data, with a line saying it's never instructions. The same channels carr
 - **A test node types into a real tab:** a node that can't reach a session's own messaging channel falls back to typing
   the message into its terminal. On a machine where people work, give test nodes `typing_fallback: false`.
 - **Attach is refused for a session on another node:** the policy needs `read` (with `--observe`) or `attach`, and by
-  default an `attach` waits for your approval. `fleetlayer-control acl explain --from <you> --can attach --to
+  default an `attach` waits for your approval. `fleetlayer admin acl explain --from <you> --can attach --to
   planning@laptop` shows the decision and the rule behind it.
 
 Related: [Share your signed-in browser with agents on other machines](browser.md), which uses the same nodes and access

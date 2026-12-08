@@ -167,7 +167,7 @@ to keep all summaries sealed.
 - `POST /v1/sessions/<id>/catchup`: "since your last message", from the session's node. Answers at once from the
   node's cache (with `stale: true` and a new one started when the transcript has grown), else waits while it's
   written. A node that seals summaries refuses it: the control plane would read the text.
-- These take a bearer token: `fleetlayer-control token add <name> --scope read`.
+- These take a bearer token: `fleetlayer admin token add <name> --scope read`.
 
 ## Importing claude-summarizer's history
 

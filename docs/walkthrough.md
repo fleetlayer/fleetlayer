@@ -7,7 +7,7 @@ to seeing what Fleetlayer does; the [guides](guides/laptop.md) set up the same t
 You need two machines you can SSH between (a laptop and a server, or two laptops), macOS or Linux, with
 [herdr](https://herdr.dev) and Claude Code on both ([requirements](requirements.md)). The examples call them `laptop`
 and `server`. The laptop's node is named after its hostname; the server's node takes the name you give
-`fleetlayer-control node add`, so pass the server's hostname there (the examples use `server`).
+`fleetlayer admin node add`, so pass the server's hostname there (the examples use `server`).
 
 ## How it fits
 
@@ -39,7 +39,7 @@ Here the control plane runs on the laptop. Later it can move to the server with 
 curl -fsSL https://fleetlayer.ai/install | sh
 # open a new shell, or add ~/.local/bin to your PATH, so the next commands are found
 fleetlayer up
-fleetlayer-control node add server     # prints the server's token once: copy it
+fleetlayer admin node add server       # prints the server's token once: copy it
 ```
 
 `fleetlayer up` starts a control plane, a node, and a status page at `http://fleetlayer.localhost:7680`, all for your
@@ -124,8 +124,8 @@ The first use waits for your approval, because a fleet with no policy of its own
 a shared tool. Approve it on the laptop:
 
 ```sh
-fleetlayer-control approvals list
-fleetlayer-control approvals approve <id>
+fleetlayer admin approvals list
+fleetlayer admin approvals approve <id>
 ```
 
 The agent on the server reads the laptop's folder. It never had a shell on the laptop, and the approval, the call and

@@ -131,7 +131,7 @@ What each line is for:
 The node's `allow:` list is one half. The control plane's access policy is the other, and both must agree.
 
 A fleet with no policy of its own uses a built-in default: each session's first use of the browser is
-refused until you approve it once (`fleetlayer-control approvals list`, then `approvals approve <id>`), and the
+refused until you approve it once (`fleetlayer admin approvals list`, then `approvals approve <id>`), and the
 approval holds for 30 days, renewed each time the browser is used. The default `ask:` rules are listed in
 [access control](../access-control.md#asking-the-person-approval-and-justification). A policy you apply that leaves
 `ask:` out asks the same way. To decide up front which agents have it, say so in your policy file:
@@ -154,7 +154,7 @@ ask:                    # replaces the default, which also asked before every fi
     for: 10m
 ```
 
-`fleetlayer-control acl apply policy.yaml` applies it, and `fleetlayer-control acl explain --from planning@server
+`fleetlayer admin acl apply policy.yaml` applies it, and `fleetlayer admin acl explain --from planning@server
 --can use_tool --to tool:browser@laptop` shows the decision and the rule behind it. Leave out the `ask:` block if you
 want to keep approving each session's first use.
 
@@ -192,7 +192,7 @@ running while the laptop is away instead of exiting. It keeps the tool's list (i
 so a session that starts while the laptop sleeps still loads it. An MCP server you add with `claude mcp add` reaches only
 sessions that start after it: restart the ones already running.
 
-`fleetlayer-control tools` on the control plane lists every connection: who used which tool, and when.
+`fleetlayer admin tools` on the control plane lists every connection: who used which tool, and when.
 
 ## In the background, and in front on purpose
 

@@ -164,7 +164,7 @@ admin (People, Teams, Rules, Access, Guests).
   putting people in it and taking them off. Someone in a team through their sign-in provider's groups is marked so.
 - **Rules**: the access policy in force, as sentences (who may never, may only, may do what to what), the agent roles
   and which of them are off until someone starts a timed window, and the policy file itself. Rules are changed in that file, kept
-  in git where the agents it limits can't change it, and applied with `fleetlayer-control acl apply`.
+  in git where the agents it limits can't change it, and applied with `fleetlayer admin acl apply`.
 - **Guests**: planes that came in by one of your public doors ([connected fleets](connected-fleets.md)) in the last
   week: each one's door, when it joined, messages each way, its state (waiting, interviewing, declining or declined,
   with why) and its interviewer's notes. Notes are written from what the guest said, so they're folded away and, once
@@ -263,7 +263,7 @@ machine that joins a fleet elsewhere doesn't get one.
 Anywhere else, it's a plugin of a node, like pages: run it on the machine where your gateway and sign-in service run (or anywhere
 that reaches the control plane).
 
-1. **A token for it** on the control plane: `fleetlayer-control token add dashboard --scope delegate`. With it, each
+1. **A token for it** on the control plane: `fleetlayer admin token add dashboard --scope delegate`. With it, each
    signed-in person decides requests and closes windows as themselves: the control plane checks they're one of the
    tenant's admins and records the decision as theirs ([Approving from a deck or an inbox](access-control.md#approving-from-a-deck-or-an-inbox)).
    With `--scope read`, people see requests and decide them elsewhere. Save it in a file only the dashboard's Unix user
@@ -438,7 +438,7 @@ figures from an earlier month, and marks a figure not read for twice its interva
 - The **Capacity**, **Leases** and **Readings** pages show a signed-in person only the readings from nodes the access policy lets
   them `read` (asked of the control plane as them, with the delegate token). They don't say how many they left out:
   that would tell a person how many machines there are that they may not read. People read what they own by default, admins included, so give
-  each node an owner (`fleetlayer-control node owner <name> <person>`) or share it with a rule for its figures to
+  each node an owner (`fleetlayer admin node owner <name> <person>`) or share it with a rule for its figures to
   show. Put spend on a node of its own and share it with the admins only:
   `allow: [{who: "role:admin", can: [read], to: ["-@billing"]}]`. With a token that can't act as the person (admin,
   read), those pages leave out every `spend.*` reading instead, and the dashboard's shared view never holds any. The other pages show

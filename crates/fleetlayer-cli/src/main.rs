@@ -10,12 +10,14 @@ macro_rules! print {
     ($($arg:tt)*) => { $crate::to_stdout(format_args!($($arg)*)) };
 }
 
+mod admin;
 mod ask;
 mod ask_hook;
 mod ask_pending;
 mod browser_upload;
 mod chat;
 mod drain;
+mod help;
 mod identity;
 mod lease;
 mod machines;
@@ -52,7 +54,13 @@ use fleetlayer_protocol::rpc::RpcError;
 use serde_json::{Value, json};
 
 #[derive(Parser)]
-#[command(name = "fleetlayer", version = fleetlayer_protocol::build::VERSION_LINE, about = "Fleetlayer: every agent session on every machine, connected")]
+#[command(
+    name = "fleetlayer",
+    version = fleetlayer_protocol::build::VERSION_LINE,
+    about = "Fleetlayer: every agent session on every machine, connected",
+    disable_help_subcommand = true,
+    arg_required_else_help = true
+)]
 struct Cli {
     /// The node's socket. Default: $FLEETLAYER_SOCKET, else the node's default.
     #[arg(long, global = true)]
@@ -64,6 +72,7 @@ struct Cli {
     command: Command,
 }
 
+/// Each command's one line for `fleetlayer --help` is in `help.rs`; its doc comment here is its whole description.
 #[derive(Subcommand)]
 enum Command {
     /// Start everything on this machine as user services: the control plane (or --join one elsewhere), the node with
@@ -71,6 +80,22 @@ enum Command {
     Up(up::UpArgs),
     /// Stop what `up` started. Every file stays.
     Down,
+    /// The control plane's own commands, run by `fleetlayer-control`: people, teams, invites, machines, access rules,
+    /// webhook endpoints, approvals, connected fleets. Everything after `admin` passes to it unchanged
+    /// (`fleetlayer admin acl show`); `fleetlayer admin --help` lists them.
+    #[command(disable_help_flag = true)]
+    Admin {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// The commands in groups, one line each; `--all` for every command, or a command's whole help
+    /// (`fleetlayer help session start`).
+    Help {
+        /// Every command, not only the everyday ones.
+        #[arg(long)]
+        all: bool,
+        command: Vec<String>,
+    },
     /// Move one piece (control, node, gateway, hub, pages, sign-in, any plugin) to another machine over SSH, keeping
     /// its identity, keys and data: stop it here, copy it sealed and checked, start it there, point everything at it,
     /// then remove the copy here. `--dry-run` prints the plan. docs/guides/moving.md.
@@ -2290,7 +2315,8 @@ pub(crate) fn to_stdout(args: std::fmt::Arguments) {
 
 #[tokio::main]
 async fn main() {
-    let cli = Cli::parse();
+    let matches = help::command(<Cli as clap::CommandFactory>::command()).get_matches();
+    let cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     if let Err(e) = run(cli).await {
         eprintln!("fleetlayer: {e}");
         std::process::exit(1);
@@ -2323,6 +2349,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             return up::up(a).await;
         }
         Command::Down => return up::down(),
+        Command::Admin { args } => return admin::run(args),
+        Command::Help { all, command } => return help::help(*all, command),
         Command::Contracts => return contracts(cli.json),
         Command::Plane { .. } => {
             let Command::Plane { command } = cli.command else { unreachable!() };
@@ -2437,6 +2465,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
         Command::Up(_)
         | Command::Down
+        | Command::Admin { .. }
+        | Command::Help { .. }
         | Command::Services { .. }
         | Command::Move(_)
         | Command::MoveReceive { .. }
