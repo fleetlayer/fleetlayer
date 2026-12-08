@@ -21,6 +21,9 @@ a time, nothing a newcomer has to learn before it's useful, and depth that's the
 6. **The first run and the empty states are designed**, not left to fall out of the full demo.
 7. **The reader's words.** The vocabulary below, on every screen a new person sees.
 8. **One string, every surface.** The same thing reads the same on the web, both apps and the CLI.
+9. **No explaining lines.** No subtitle under a heading saying what the list below is or how it's sorted, and no
+    caption saying whose words something is when its place already says it (Nathan, 8 Dec 2026: "I just really hate
+    this wordy stuff you keep sprinkling all over my UI").
 
 ## Words
 

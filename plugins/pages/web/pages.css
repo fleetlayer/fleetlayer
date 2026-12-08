@@ -296,8 +296,8 @@ a.crumb:hover { color: var(--color-ink); }
 
 .problems {
   max-width: var(--measure); margin-bottom: var(--space-md);
-  padding: var(--space-sm) var(--space-sm) var(--space-sm) calc(var(--space-sm) + 3px);
-  background: var(--color-warn-soft); border-left: 3px solid var(--color-warn); border-radius: var(--radius-sm);
+  padding: var(--space-sm);
+  background: var(--color-warn-soft); border: 1px solid var(--color-warn); border-radius: var(--radius-sm);
 }
 .problems-title { font-weight: 600; color: var(--color-warn-ink); margin-bottom: var(--space-3xs); }
 .problems ul { margin: 0; padding-left: 1.1rem; }
