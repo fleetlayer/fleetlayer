@@ -5,7 +5,7 @@
 //! which opens the sealed address and so knows both: the target's (its own session) and the sender's (sealed and
 //! signed by the sender's node). The rules come with the message, in the tenant's newest signed policy (sc-9495,
 //! [`fleetlayer_plane::policy`]); this node checks its signature against the root its Unix user pinned
-//! (`crate::seal_devices::root_state`), keeps the newest version it has seen for each tenant in `policy.json` in its
+//! (`crate::seal_devices::root_states`), keeps the newest version it has seen for each tenant in `policy.json` in its
 //! state folder, refuses older and forked versions and never skips one ([`fleetlayer_plane::policy::advance`]; it asks
 //! for the versions between, [`rules::GAP`]), and checks every message from another node's session against the rules
 //! for single sessions in what it keeps, whatever the plane sends with it. So a plane can't change, drop or roll back
@@ -151,7 +151,7 @@ pub async fn check(
     (vouched, sealed): (bool, bool),
 ) -> Result<(), RpcError> {
     let to = target(node, session);
-    let root = || crate::seal_devices::root_state(node);
+    let root = || crate::seal_devices::root_states(node);
     let unvouched = crate::hosted::untrusted(node) && !(vouched && from_session(node, &r.from));
     // Whether it's a reply: for a message that came by a sealed address this node checked (its sender's node and
     // session bound to it, `sealed`), this node's own record of what the target sent (sc-10963), never the plane's
@@ -186,7 +186,7 @@ async fn decide_with<F, Fut>(
 ) -> Result<(), RpcError>
 where
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<State, String>>,
+    Fut: std::future::Future<Output = Result<Vec<State>, String>>,
 {
     if carried.is_none() && !from_session(node, sent_by) && !unvouched {
         return Ok(());
@@ -202,12 +202,13 @@ where
         if reply_here.is_none() {
             reply = c.reply;
         }
-        let state = root().await.map_err(|why| {
+        let roots = root().await.map_err(|why| {
             RpcError::refused(format!(
                 "this node can't check the rules for single sessions that come with the message, so it doesn't take \
                  it: {why}"
             ))
         })?;
+        let state = roots.last().ok_or_else(|| RpcError::refused("this node has no plane root to check the policies against"))?;
         if c.tenants.len() > rules::MAX_TENANTS {
             return Err(RpcError::refused(format!(
                 "a message that carries more than {} tenants' policies isn't taken",
@@ -241,7 +242,7 @@ where
             {
                 return Err(gap(&signed.tenant, h.version));
             }
-            match advance(&signed.tenant, kept.as_ref(), &between, &signed, &state, now / 1000) {
+            match advance(&signed.tenant, kept.as_ref(), &between, &signed, &roots, now / 1000) {
                 Ok(Step::Same) => {}
                 Ok(Step::Newer) => {
                     rules_of(&signed)?;
@@ -325,7 +326,7 @@ mod tests {
     }
 
     async fn run(node: &Node, from: &From, c: Option<Carried>, to: &[String], st: &State) -> Result<(), RpcError> {
-        decide_with(node, (from, Some("1")), c.as_ref(), to, (false, None), || async { Ok(st.clone()) }).await
+        decide_with(node, (from, Some("1")), c.as_ref(), to, (false, None), || async { Ok(vec![st.clone()]) }).await
     }
 
     #[tokio::test]
@@ -481,16 +482,16 @@ mod tests {
         run(&node, &worker, carried, &review, &st).await.unwrap();
         // The plane writing as a person, or as nobody: as from anyone where it doesn't trust its plane.
         let plane = From { label: "Nathan".into(), name: Some("person:nathan".into()), ..Default::default() };
-        let e = decide_with(&node, (&plane, None), None, &secret, (true, None), || async { Ok(st.clone()) }).await.unwrap_err();
+        let e = decide_with(&node, (&plane, None), None, &secret, (true, None), || async { Ok(vec![st.clone()]) }).await.unwrap_err();
         assert_eq!(e.data.unwrap()["sessionRule"], "deny[0]");
-        decide_with(&node, (&plane, None), None, &review, (true, None), || async { Ok(st.clone()) }).await.unwrap();
+        decide_with(&node, (&plane, None), None, &review, (true, None), || async { Ok(vec![st.clone()]) }).await.unwrap();
         // Trusted: not checked, as before.
-        decide_with(&node, (&plane, None), None, &secret, (false, None), || async { Ok(st.clone()) }).await.unwrap();
+        decide_with(&node, (&plane, None), None, &secret, (false, None), || async { Ok(vec![st.clone()]) }).await.unwrap();
         // A session's name the plane wrote with no sealed address behind it (sc-10854): as from anyone, so the deny for
         // worker@build refuses it too, where read as other@build it would pass.
         let forged = From { label: "o".into(), name: Some("other".into()), node: Some("build".into()), session_id: Some("2".into()) };
-        decide_with(&node, (&forged, None), None, &secret, (false, None), || async { Ok(st.clone()) }).await.unwrap();
-        let e = decide_with(&node, (&forged, None), None, &secret, (true, None), || async { Ok(st.clone()) }).await.unwrap_err();
+        decide_with(&node, (&forged, None), None, &secret, (false, None), || async { Ok(vec![st.clone()]) }).await.unwrap();
+        let e = decide_with(&node, (&forged, None), None, &secret, (true, None), || async { Ok(vec![st.clone()]) }).await.unwrap_err();
         assert_eq!(e.data.unwrap()["sessionRule"], "deny[0]");
     }
 }

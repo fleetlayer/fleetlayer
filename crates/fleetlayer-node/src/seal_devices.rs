@@ -128,7 +128,8 @@ fn bad_root(why: String) -> Failed {
 }
 
 async fn learn(node: &Node, places: &[PathBuf]) -> Result<Vec<Reader>, Failed> {
-    let (s, client, base) = checked_root(node, places).await?;
+    let (states, client, base) = checked_root(node, places).await?;
+    let s = states.last().ok_or("there's no root yet")?;
     let state = crate::sync::state_dir(node);
     let keys = get(&client, &format!("{base}/v1/seal-keys")).await?;
     let bindings: Vec<Binding> =
@@ -136,7 +137,7 @@ async fn learn(node: &Node, places: &[PathBuf]) -> Result<Vec<Reader>, Failed> {
     let newest_path = state.join("seal-key-newest.json");
     let mut newest: BTreeMap<String, i64> = read_json(&newest_path)?.unwrap_or_default();
     let before = newest.clone();
-    let readers = admit(&s, &bindings, &mut newest);
+    let readers = admit(s, &bindings, &mut newest);
     if newest != before {
         write_json(&newest_path, &newest)?;
     }
@@ -144,8 +145,9 @@ async fn learn(node: &Node, places: &[PathBuf]) -> Result<Vec<Reader>, Failed> {
 }
 
 /// The plane root this node's user pinned for its plane, checked from version 1 against that pin and against how far
-/// this node has checked it before (rules for single sessions are checked against it too, `crate::session_rules`).
-pub(crate) async fn root_state(node: &Node) -> Result<State, String> {
+/// this node has checked it before: its state after each version, oldest first, the last the root now. Signed
+/// policies are checked against it too (`crate::session_rules`), each against the root version it names.
+pub(crate) async fn root_states(node: &Node) -> Result<Vec<State>, String> {
     checked_root(node, &pin_places(&node.home)).await.map(|(s, ..)| s).map_err(|f| f.why)
 }
 
@@ -155,7 +157,7 @@ pub(crate) fn pinned(node: &Node) -> bool {
     read_pins(&pin_places(&node.home)).is_ok_and(|(_, pins)| pin_at(&pins, &first).is_some())
 }
 
-async fn checked_root(node: &Node, places: &[PathBuf]) -> Result<(State, reqwest::Client, String), Failed> {
+async fn checked_root(node: &Node, places: &[PathBuf]) -> Result<(Vec<State>, reqwest::Client, String), Failed> {
     let link = match node.link.url().await {
         Some(u) => u,
         None => node.control.as_ref().map(|c| c.url.clone()).ok_or("this node has no control plane")?,
@@ -197,7 +199,8 @@ async fn checked_root(node: &Node, places: &[PathBuf]) -> Result<(State, reqwest
     let versions: Vec<Version> =
         serde_json::from_value(chain["versions"].clone()).map_err(|e| format!("the plane's root: {e}"))?;
     let now = jiff::Timestamp::now().as_second();
-    let s = root::replay(&versions, Some(&pin.root), now).map_err(bad_root)?;
+    let states = fleetlayer_plane::chain::root_states(&versions, Some(&pin.root), now).map_err(bad_root)?;
+    let s = states.last().ok_or("there's no root yet")?.clone();
     root::check_pin((&pin.root, pin.version, &pin.hash), &versions, &s).map_err(bad_root)?;
     if let Some(seen) = &seen {
         root::check_pin((&seen.root, seen.version, &seen.hash), &versions, &s).map_err(bad_root)?;
@@ -206,7 +209,7 @@ async fn checked_root(node: &Node, places: &[PathBuf]) -> Result<(State, reqwest
     if seen.as_ref() != Some(&mark) {
         write_json(&seen_path, &mark)?;
     }
-    Ok((s, client, base))
+    Ok((states, client, base))
 }
 
 /// One reader per admin of the root: its binding with the latest `at` among those that check out, never older than
