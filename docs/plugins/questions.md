@@ -73,6 +73,9 @@ the node's plugin named `questions`, about a session that node has, named as the
   is refused, and the device shows the new one.
 - **Withdrawn.** The agent can withdraw a question it no longer needs (`fleetlayer ask cancel q_3`); it leaves the
   person's screens.
+- **Never a stray word.** `fleetlayer ask` refuses a question that's one word with no question mark, which is
+  almost always a mistyped subcommand (`fleetlayer ask ls`), and names the real ones instead of asking it. `fleetlayer
+  ask list` is the same as `fleetlayer ask status`.
 - **In a Claude Code terminal.** The question shows above the prompt of this session's terminal, and every other
   session's are a line away ([Questions in Claude Code's terminal](claude-code-terminal.md)). An answer there is taken
   as a message from that terminal's session: it goes through where that session may `message` the asking one, named

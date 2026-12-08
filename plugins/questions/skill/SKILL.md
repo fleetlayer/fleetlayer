@@ -27,7 +27,7 @@ fleetlayer ask "Which checks?" --option lint --option tests --option e2e --many
 fleetlayer ask "What should the banner say?" --text
 fleetlayer ask --done "Create the deploy key in the hosting console and paste it into …"   # a step for them to do
 fleetlayer ask --form - < question.json                          # up to four questions at once
-fleetlayer ask status                                            # your questions: open, answered, withdrawn
+fleetlayer ask status                                            # your questions: open, answered, withdrawn (or ask list)
 fleetlayer ask cancel q_3                                        # you don't need it any more
 fleetlayer ask pending                                           # every question waiting, this session's first
 fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: answers to the old one are refused
@@ -46,6 +46,8 @@ fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: a
   `form`), mark the option itself: `{"label": "eu", "recommended": true}`. A numbered `recommended` on the question is
   refused. The person may also answer in their own
   words unless you pass `--no-other`.
+- The CLI refuses a question that's one word with no "?" (`fleetlayer ask ls`): that's a mistyped subcommand, and
+  nothing is asked. Ask in a full sentence; `ask list` is `ask status`.
 - `--to <handle>` when only one person may answer (on a fleet shared by several people).
 - `--title` names the whole form, and `--priority high` for something that holds up real work. Each question
   notifies the person's phone; `--priority low` doesn't (it waits in their apps), for things that can wait.
