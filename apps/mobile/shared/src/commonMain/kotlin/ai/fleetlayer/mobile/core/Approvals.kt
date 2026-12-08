@@ -729,8 +729,14 @@ suspend fun <T : Transport> Client<T>.approval(id: String, signature: ApproverSi
     return get(request) { ApprovalAnswer.fromJson(it) }
 }
 
-suspend fun <T : Transport> Client<T>.decide(id: String, approve: Boolean, signature: ApproverSignature): Decided {
-    val request = APIRequest.decide(id, approve, signature) ?: throw APIError.NotFound
+suspend fun <T : Transport> Client<T>.decide(id: String, approve: Boolean, signature: ApproverSignature): Decided =
+    decided(APIRequest.decide(id, approve, signature) ?: throw APIError.NotFound)
+
+/** A decision signed with this device's chain key (sc-11243). */
+suspend fun <T : Transport> Client<T>.decide(id: String, approve: Boolean, signature: ChainSignature): Decided =
+    decided(APIRequest.decide(id, approve, signature) ?: throw APIError.NotFound)
+
+private suspend fun <T : Transport> Client<T>.decided(request: APIRequest): Decided {
     val body = try {
         raw(request)
     } catch (_: APIError.NotFound) {

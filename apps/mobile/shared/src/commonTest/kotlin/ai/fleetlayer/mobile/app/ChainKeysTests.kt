@@ -25,7 +25,7 @@ class ChainKeysTests {
 
         assertNotNull(keys.signer("Join Lee’s chain")(byteArrayOf(1)))
         assertNotNull(keys.loginSigner(byteArrayOf(2)))
-        assertEquals(listOf("ai.fleetlayer.chain.fp_x.key" to "Join Lee’s chain", "ai.fleetlayer.chain.fp_x.login" to null), hardware.signed)
+        assertEquals(listOf<Pair<String, String?>>("ai.fleetlayer.chain.fp_x.key" to "Join Lee’s chain", "ai.fleetlayer.chain.fp_x.login" to null), hardware.signed)
     }
 
     @Test
