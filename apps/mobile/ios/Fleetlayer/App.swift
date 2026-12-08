@@ -119,7 +119,7 @@ struct ConnectView: View {
                             Text("Answer your agents from anywhere").font(.title.bold())
                             Text("Sign in to your fleet, or look around a demo fleet first.").foregroundStyle(.secondary)
                         }
-                        .listRowInsets(EdgeInsets())
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 16, trailing: 0))
                         .listRowBackground(Color.clear)
                     }
                 }

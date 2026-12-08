@@ -68,6 +68,8 @@ fun ConnectScreen(adding: Boolean = false) {
                 Txt(SIGN_IN_TITLE, Type.largeTitle.size(Type.body.fontSize * (28f / 17f)).copy(lineHeight = Type.body.lineHeight * (33.4f / 20.3f)))
                 Spacer(Modifier.height(6.dp))
                 Txt(SIGN_IN_LINE, Type.body, colours.secondary)
+                // The headline and the form read as two groups.
+                Spacer(Modifier.height(16.dp))
             }
         }
         FormScroll {
