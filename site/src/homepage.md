@@ -56,7 +56,7 @@ Set up Fleetlayer on this machine. The docs are at https://fleetlayer.ai/llms.tx
 Or run it yourself:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/fleetlayer/fleetlayer/main/install.sh | sh
+curl -fsSL https://fleetlayer.ai/install | sh
 fleetlayer up
 ```
 
