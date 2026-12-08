@@ -188,15 +188,27 @@ impl Demo {
     /// The handoffs in the demo: one session's work moved to the workers machine.
     /// An answer given a little while ago, for the Questions page's "Answered recently".
     pub fn answered(&self, now: i64) -> Vec<crate::questions::Answered> {
-        vec![crate::questions::Answered {
-            key: "reviewer/c310/q_pr9a/1".into(),
-            node: "reviewer".into(),
-            session_id: "c310".into(),
-            session: "pr-review@reviewer".into(),
-            what: "Should the review block on the missing tests for the retry path?".into(),
-            lines: vec!["Yes".into()],
-            at: now - 41 * 60_000,
-        }]
+        vec![
+            crate::questions::Answered {
+                key: "reviewer/c310/q_pr9a/1".into(),
+                node: "reviewer".into(),
+                session_id: "c310".into(),
+                session: "pr-review@reviewer".into(),
+                what: "Should the review block on the missing tests for the retry path?".into(),
+                lines: vec!["Yes".into()],
+                at: now - 41 * 60_000,
+            },
+            crate::questions::Answered {
+                // A step done, with a note (sc-10984).
+                key: "edge/f4e2/q_wh2c/1".into(),
+                node: "edge".into(),
+                session_id: "f4e2".into(),
+                session: "deploy@edge".into(),
+                what: "Rotate the webhook secret in the payments dashboard".into(),
+                lines: vec!["Done, “and the old one is revoked”".into()],
+                at: now - 2 * 60 * 60_000,
+            },
+        ]
     }
 
     pub fn handoffs(&self) -> Vec<Value> {
@@ -460,7 +472,7 @@ impl Demo {
         if let Some(x) = sessions.iter_mut().find(|x| x["sessionId"] == "f4e2") {
             x["meta"]["forms"] = json!([{"id": "q_dk3p", "version": 1, "plugin": "questions",
                 "askedAt": iso(now - 18 * min), "questions": [{"header": "Deploy key", "kind": "done", "other": true,
-                "question": "Create a deploy key for the new VPS in the hosting console and paste it into the empty \"VPS deploy key\" item in the Deploy vault.",
+                "question": "The new VPS needs a deploy key before the rollout:\n1. Create a deploy key in the hosting console\n2. Paste it into the empty \"VPS deploy key\" item in the Deploy vault",
                 "options": [{"label": "Done"}]}]}]);
         }
         // Shared with the viewer by a teammate, on a node they can't see.

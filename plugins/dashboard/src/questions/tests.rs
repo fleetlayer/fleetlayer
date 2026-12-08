@@ -164,3 +164,18 @@ fn a_step_is_one_done_checkbox_sent_ticked_with_words_or_both() {
     assert_eq!(words, vec![QuestionAnswer { chosen: vec![], text: Some("the console is down".into()) }]);
     assert_eq!(answers(&step, &fields(&[])).unwrap_err(), "Choose an answer first.");
 }
+
+#[test]
+fn a_steps_lines_after_the_first_are_numbered_steps() {
+    assert_eq!(step_lines("Create the key"), ("Create the key", vec![]));
+    assert_eq!(
+        step_lines("Set up the key:\n1. Create it\n  2) Paste it\n\n- Save\n2024 budget"),
+        ("Set up the key:", vec!["Create it", "Paste it", "Save", "2024 budget"])
+    );
+    let step = form(json!({"id": "q_3", "version": 1, "askedAt": "2026-12-07T10:00:00Z", "questions": [
+        {"question": "Set up the key:\n1. Create it\n2. Paste it", "kind": "done", "options": [{"label": "Done"}]}]}));
+    let x = Session { session_id: "s1".into(), node: "laptop".into(), ..Default::default() };
+    let card = form_card(&x, &step, "tok", Ok(()), 0);
+    assert!(card.contains(r#"<span class="prompt-q prompt-q-step">Set up the key:</span>"#), "{card}");
+    assert!(card.contains(r#"<ol class="prompt-steps"><li>Create it</li><li>Paste it</li></ol>"#), "{card}");
+}

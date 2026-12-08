@@ -189,17 +189,28 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
         let multi = q.kind == FormKind::Many;
         // A step to do: its one Done is a checkbox, never a Yes/No (Nathan, 8 Dec), with their words beside it.
         let step = q.kind == FormKind::Done;
+        // A step's first line leads in normal weight, and its other lines are the steps, numbered (design review,
+        // 8 Dec): one bold paragraph read as a wall.
+        let (lead, steps) = if step { step_lines(&q.question) } else { (q.question.trim(), vec![]) };
         let _ = write!(
             o,
-            r#"<fieldset class="prompt-question" data-q="{i}"><legend>{}<span class="prompt-q">{}</span>{}</legend>"#,
+            r#"<fieldset class="prompt-question" data-q="{i}"><legend>{}<span class="prompt-q{}">{}</span>{}</legend>"#,
             if several && !q.header.is_empty() {
                 format!(r#"<span class="prompt-q-head">{}</span>"#, esc(&q.header))
             } else {
                 String::new()
             },
-            linked(&q.question),
+            if step { " prompt-q-step" } else { "" },
+            linked(lead),
             if multi { r#"<span class="prompt-q-hint">Pick any</span>"# } else { "" }
         );
+        if !steps.is_empty() {
+            o.push_str(r#"<ol class="prompt-steps">"#);
+            for s in steps {
+                let _ = write!(o, "<li>{}</li>", linked(s));
+            }
+            o.push_str("</ol>");
+        }
         for (n, opt) in q.options.iter().enumerate() {
             let recommended = q.recommended == Some(n as u32);
             let mut body = format!(r#"<span class="prompt-label">{}</span>"#, esc(&opt.label));
@@ -248,6 +259,21 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
     }
     o.push_str(r#"<p class="prompt-note" role="status" aria-live="polite"></p></section>"#);
     o
+}
+
+/// A step question's lead line and its steps: the lines after the first, without the numbers or bullets an agent
+/// may have written before them. One line: the lead alone.
+fn step_lines(text: &str) -> (&str, Vec<&str>) {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let lead = lines.next().unwrap_or("");
+    let steps = lines
+        .map(|l| {
+            let bare = l.trim_start_matches(|c: char| c.is_ascii_digit());
+            let bare = if bare.len() < l.len() { bare.strip_prefix(['.', ')']).unwrap_or(l) } else { bare };
+            bare.strip_prefix(['-', '*', '•']).unwrap_or(bare).trim()
+        })
+        .collect();
+    (lead, steps)
 }
 
 /// Text with its bare web addresses as links (a question naming a page to open, Nathan 7 Dec), escaped otherwise.
