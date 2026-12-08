@@ -18,11 +18,12 @@ fleetlayer up
 ```
 
 `fleetlayer up` finds the agents already running on this computer and starts everything else in the background. It
-starts again whenever you log in.
+starts again whenever you log in. It ends with a QR code for answering your agents from the Fleetlayer phone app. The App
+Store app scans it from its next update; until then, `fleetlayer phone --token` prints what to paste into it.
 
 ## 2. Open the dashboard
 
-Go to http://dashboard.localhost:7680. The first time, it asks for a login key: `fleetlayer up` shows where it is.
+Go to http://dashboard.localhost:7680. The first time, it asks for a login key: `fleetlayer status` shows where it is.
 Every agent on this computer is listed, with what it's doing and whether it's waiting for you.
 
 ![The dashboard: what needs you, a question, a request to run a command and one to use a browser](/img/docs/overview-light.webp)

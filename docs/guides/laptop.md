@@ -11,17 +11,18 @@ curl -fsSL https://fleetlayer.ai/install | sh
 fleetlayer up
 ```
 
-`fleetlayer up` prints where everything is:
+`fleetlayer up` ends with a QR code for your phone ([the relay](../relay.md) gives a laptop without Tailscale its
+address), and `fleetlayer status` prints where everything is:
 
 ```
-Fleetlayer is running. Status: http://fleetlayer.localhost:7680
-  ai-auth-hub   http://ai-auth-hub.localhost:7680
-  control      http://control.localhost:7680
-  dashboard    http://dashboard.localhost:7680
-  pages        http://pages.localhost:7680
-Hub login key: ~/.local/state/fleetlayer/ai-auth-hub-login
-Pages login key: ~/.local/state/fleetlayer/pages/login  Pages go in ~/Fleetlayer/personal/pages/
-Dashboard login key: ~/.local/state/fleetlayer/dashboard/login
+addresses (status page: http://fleetlayer.localhost:7680)
+  ai-auth-hub      http://ai-auth-hub.localhost:7680
+  control          http://control.localhost:7680
+  dashboard        http://dashboard.localhost:7680
+  pages            http://pages.localhost:7680
+  hub login key: ~/.local/state/fleetlayer/ai-auth-hub-login
+  pages login key: ~/.local/state/fleetlayer/pages/login
+  dashboard login key: ~/.local/state/fleetlayer/dashboard/login
 ```
 
 It also adds your sessions to the fleet: the herdr plugin when [herdr](https://herdr.dev) is installed, the

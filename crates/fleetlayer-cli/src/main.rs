@@ -27,12 +27,14 @@ mod mcp_bridge;
 mod mcp_tools;
 mod op_link;
 mod pages;
+mod phone;
 mod plane_account;
 mod plane_chain;
 mod plane_init;
 mod plane_policy;
 mod plane_root;
 mod presence;
+mod qr;
 mod relocate;
 mod restart;
 mod run;
@@ -43,6 +45,7 @@ mod settings_cmd;
 mod skill_check;
 #[cfg(test)]
 mod skill_commands;
+mod tailnet;
 mod up;
 
 use std::path::PathBuf;
@@ -96,6 +99,12 @@ enum Command {
         #[arg(long)]
         all: bool,
         command: Vec<String>,
+    /// A new QR code for your phone: scan it with the camera to answer your agents from there.
+    Phone {
+        /// Print the address and a device token to paste into the app instead (today's App Store app, until its next
+        /// update pairs by code). The token is shown once.
+        #[arg(long)]
+        token: bool,
     },
     /// Move one piece (control, node, gateway, hub, pages, sign-in, any plugin) to another machine over SSH, keeping
     /// its identity, keys and data: stop it here, copy it sealed and checked, start it there, point everything at it,
@@ -2352,6 +2361,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Down => return up::down(),
         Command::Admin { args } => return admin::run(args),
         Command::Help { all, command } => return help::help(*all, command),
+        Command::Phone { token } => return phone::phone(*token),
         Command::Contracts => return contracts(cli.json),
         Command::Plane { .. } => {
             let Command::Plane { command } = cli.command else { unreachable!() };
@@ -2468,6 +2478,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         | Command::Down
         | Command::Admin { .. }
         | Command::Help { .. }
+        | Command::Phone { .. }
         | Command::Services { .. }
         | Command::Move(_)
         | Command::MoveReceive { .. }
@@ -2516,6 +2527,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 }
                 println!("{line}");
             }
+            up::print_addresses().await;
             let skills = &v["skills"];
             if let Some(n) = skills["note"].as_str() {
                 println!("  skills: {n}");

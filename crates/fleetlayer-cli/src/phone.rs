@@ -1,0 +1,307 @@
+//! The phone's way in (sc-11018): the end of `fleetlayer up`, and `fleetlayer phone`, which prints a fresh code. The
+//! control plane is served on the machine's tailnet name ([`crate::tailnet`]) or, without Tailscale, at a name the
+//! relay gives it (docs/relay.md), and a QR code carries that address and a one-time pairing code
+//! (`fleetlayer-control device pair`) to the phone's camera. Scanning it opens the app on "Connect to <machine>?", or
+//! the App Store when the app isn't there yet.
+
+use std::path::Path;
+use std::process::Command;
+
+use crate::tailnet::{self, NotHere, Tailnet};
+use crate::up;
+
+/// How a phone reaches this machine's control plane.
+pub enum Reach {
+    /// Served on the tailnet at this address; and whether a phone is on the tailnet already.
+    Tailnet(String, bool),
+    /// Served at this address through the relay.
+    Relay(String),
+    /// Not reachable from a phone yet: what to do, in the reader's words.
+    Not(String),
+}
+
+const TAILSCALE: &str = "https://tailscale.com/download";
+
+/// Serve the control plane on the tailnet when Tailscale is here, and say how a phone reaches it.
+pub fn reach(control_port: u16, serve: bool) -> Reach {
+    match tailnet::detect() {
+        Err(NotHere::Missing) => Reach::Not(format!(
+            "To answer your agents from your phone, install Tailscale on this computer and on your phone, then run \
+             fleetlayer up again: {TAILSCALE}"
+        )),
+        Err(NotHere::NotRunning) => {
+            Reach::Not("Tailscale is installed but not signed in. Run tailscale up, then fleetlayer up again.".into())
+        }
+        Err(NotHere::NoName) => Reach::Not(
+            "Turn on MagicDNS for your tailnet (in Tailscale's admin console, under DNS), then run fleetlayer up \
+             again."
+                .into(),
+        ),
+        Ok(t) if serve => match tailnet::serve(&t, control_port) {
+            Ok(addr) => Reach::Tailnet(addr, t.phone),
+            Err(e) => Reach::Not(certificates_first(&t, &e.to_string())),
+        },
+        Ok(t) => match served(&t, control_port) {
+            Some(addr) => Reach::Tailnet(addr, t.phone),
+            None => Reach::Not("Your phone can't reach this computer yet: run fleetlayer up first.".into()),
+        },
+    }
+}
+
+fn certificates_first(t: &Tailnet, err: &str) -> String {
+    if !t.certificates && !err.contains("https://") {
+        return "Turn on HTTPS certificates for your tailnet (in Tailscale's admin console, under DNS), then run \
+                fleetlayer up again."
+            .into();
+    }
+    err.to_string()
+}
+
+/// The address the control plane is already served at on the tailnet, if it is.
+fn served(t: &Tailnet, control_port: u16) -> Option<String> {
+    let out = Command::new("tailscale").args(["serve", "status", "--json"]).output().ok()?;
+    match tailnet::pick_port(&String::from_utf8_lossy(&out.stdout), &t.name, control_port)? {
+        (port, true) => Some(tailnet::address(&t.name, port)),
+        _ => None,
+    }
+}
+
+/// Fleetlayer's public relay.
+pub const RELAY: &str = "https://fleetlayer.link";
+
+/// The relay address `control.yaml` serves (`tls.relay`, and the name under it in `tls.names`), if it has one.
+pub fn relay_address(control_yaml: &str) -> Option<String> {
+    let v: serde_json::Value = yaml_serde::from_str(control_yaml).ok()?;
+    let relay = v["tls"]["relay"].as_str()?;
+    let host = relay.trim_start_matches("https://").trim_end_matches('/');
+    let name =
+        v["tls"]["names"].as_array()?.iter().filter_map(|n| n.as_str()).find(|n| n.ends_with(&format!(".{host}")))?;
+    Some(format!("https://{name}"))
+}
+
+fn has_tls(control_yaml: &str) -> bool {
+    yaml_serde::from_str::<serde_json::Value>(control_yaml).is_ok_and(|v| !v["tls"].is_null())
+}
+
+/// The block `up` adds to `control.yaml` for the relay: the name, a TLS listener only the tunnel reaches, the relay.
+pub fn relay_block(host: &str, tls_port: u16) -> String {
+    format!(
+        "\n# The relay gives this computer an https address for your phone, and passes connections through without\n\
+         # reading them (fleetlayer.ai/docs/relay). Remove this block to stop using it.\n\
+         tls:\n  names: [{host}]\n  listen: 127.0.0.1:{tls_port}\n  relay: {RELAY}\n"
+    )
+}
+
+/// Without Tailscale: gets this computer's name from the relay and adds it to `control.yaml`, so the control plane
+/// serves it when it (re)starts. The address, or none when `control.yaml` has TLS settings of its own.
+pub fn use_relay(
+    control_bin: &Path,
+    db: &Path,
+    control_yaml: &Path,
+    control_port: u16,
+) -> anyhow::Result<Option<String>> {
+    let text = std::fs::read_to_string(control_yaml)?;
+    if let Some(addr) = relay_address(&text) {
+        return Ok(Some(addr));
+    }
+    if has_tls(&text) {
+        return Ok(None);
+    }
+    let out = up::run(Command::new(control_bin).arg("--db").arg(db).args(["relay", "claim", "--url", RELAY]))?;
+    let addr = out.trim().to_string();
+    anyhow::ensure!(addr.starts_with("https://"), "fleetlayer-control relay claim printed no address");
+    let host = addr.trim_start_matches("https://");
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().append(true).open(control_yaml)?;
+    f.write_all(relay_block(host, control_port.saturating_add(2)).as_bytes())?;
+    Ok(Some(addr))
+}
+
+/// Waits (up to two and a half minutes) until the control plane's tunnel is open and it has its certificate.
+pub async fn wait_for_relay(control_port: u16, addr: &str) -> Reach {
+    let host = addr.trim_start_matches("https://");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(150);
+    while std::time::Instant::now() < deadline {
+        if let Some(body) = up::local_get(control_port, "127.0.0.1", "/healthz").await
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&body)
+            && v["relay"]["connected"] == true
+            && v["tls"]["state"] == "ready"
+        {
+            return Reach::Relay(addr.to_owned());
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+    Reach::Not(format!(
+        "{host} isn't ready yet: its certificate is still on its way. Run fleetlayer phone in a minute for the code."
+    ))
+}
+
+/// A new one-time code that pairs a phone with this fleet's owner, made by the control plane's own command next to its
+/// database. On a fleet nobody has joined yet, the owner is made first, named after this Unix user.
+pub fn pair_code(control_bin: &Path, db: &Path) -> anyhow::Result<String> {
+    let owner = owner_handle(&std::env::var("USER").unwrap_or_default());
+    let out = up::run(Command::new(control_bin).arg("--db").arg(db).args(["device", "pair", "--owner", &owner]))?;
+    let code = out.trim();
+    anyhow::ensure!(code.starts_with("flp_"), "fleetlayer-control device pair printed no code");
+    Ok(code.to_string())
+}
+
+/// A handle from a Unix user name: lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit.
+pub fn owner_handle(user: &str) -> String {
+    let h: String = user
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
+        .take(64)
+        .collect();
+    let h = h.trim_start_matches(['.', '_', '-']).to_string();
+    if h.is_empty() { "owner".into() } else { h }
+}
+
+/// The link in the QR code. An https link, so a phone without the app lands on a page with the App Store, and the
+/// code rides in the fragment, which never reaches fleetlayer.ai's server.
+pub fn connect_link(address: &str, code: &str) -> String {
+    let host = address.trim_start_matches("https://").trim_end_matches('/');
+    format!("https://fleetlayer.ai/connect#fleet={host}&pair={code}")
+}
+
+/// The last thing `up` and `phone` print: the machine, its address, the QR code and what to do with it.
+pub fn print(machine: &str, reach: &Reach, code: Option<&str>) -> anyhow::Result<()> {
+    println!("Fleetlayer is running on {machine}.");
+    match (reach, code) {
+        (Reach::Tailnet(addr, _) | Reach::Relay(addr), Some(code)) => {
+            println!("{addr}");
+            if let Reach::Relay(_) = reach {
+                println!("(through Fleetlayer's relay, which passes the connection on without reading it)");
+            }
+            println!();
+            if let Reach::Tailnet(_, false) = reach {
+                println!("First, install Tailscale on your phone and sign in with the same account.");
+            }
+            let tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
+            for line in crate::qr::render(&connect_link(addr, code))? {
+                println!("  {}", if tty { crate::qr::colour(&line) } else { line });
+            }
+            println!();
+            println!("Scan this with your phone's camera to connect your phone.");
+            println!("The code works once, for 10 minutes. `fleetlayer phone` makes a new one.");
+        }
+        (Reach::Tailnet(addr, _) | Reach::Relay(addr), None) => println!("{addr}"),
+        (Reach::Not(what), _) => {
+            println!();
+            println!("{what}");
+        }
+    }
+    println!();
+    println!("See what's running: fleetlayer status");
+    Ok(())
+}
+
+/// `fleetlayer phone`: a new code for the phone, on the machine whose control plane `up` started.
+pub fn phone(token: bool) -> anyhow::Result<()> {
+    let db = up::state_dir().join("control/control.db");
+    anyhow::ensure!(
+        db.exists(),
+        "This computer doesn't run your fleet. Run fleetlayer phone on the computer where you ran fleetlayer up."
+    );
+    let control_bin = up::find_bin("fleetlayer-control")?;
+    let control_port = if fleetlayer_protocol::local::instance().is_some() { 7700 } else { 7600 };
+    let yaml = std::fs::read_to_string(up::config_dir().join("control.yaml")).unwrap_or_default();
+    let reach = match relay_address(&yaml) {
+        Some(addr) => Reach::Relay(addr),
+        None => reach(control_port, false),
+    };
+    if token {
+        return print_token(&reach, &control_bin, &db);
+    }
+    let code = match &reach {
+        Reach::Tailnet(..) | Reach::Relay(_) => Some(pair_code(&control_bin, &db)?),
+        Reach::Not(_) => None,
+    };
+    print(&machine_name(), &reach, code.as_deref())
+}
+
+/// `fleetlayer phone --token`: the address and a device token for the owner, typed into today's App Store app (its
+/// first screen, then "Device token"). Goes once the app that pairs by code is out (sc-11310).
+fn print_token(reach: &Reach, control_bin: &Path, db: &Path) -> anyhow::Result<()> {
+    let addr = match reach {
+        Reach::Tailnet(addr, _) | Reach::Relay(addr) => addr,
+        Reach::Not(what) => {
+            println!("{what}");
+            return Ok(());
+        }
+    };
+    let owner = owner_handle(&std::env::var("USER").unwrap_or_default());
+    let out = up::run(
+        Command::new(control_bin).arg("--db").arg(db).args(["device", "add", "--owner", &owner, "--label", "Phone"]),
+    )?;
+    let token = out.trim();
+    anyhow::ensure!(token.starts_with("fld_"), "fleetlayer-control device add printed no token");
+    println!("In the Fleetlayer app on your phone, enter this address:");
+    println!();
+    println!("  {addr}");
+    println!();
+    println!("Then, on the same screen, turn on Device token and paste this. It's shown only once, and it signs in as");
+    println!("you, so keep it to yourself:");
+    println!();
+    println!("  {token}");
+    println!();
+    Ok(())
+}
+
+/// This computer's name as people know it (its host name, without a domain).
+pub fn machine_name() -> String {
+    let out = Command::new("hostname").output().ok();
+    let name = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let name = name.split('.').next().unwrap_or("").to_string();
+    if name.is_empty() { "this computer".into() } else { name }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_relay_block_round_trips_and_existing_tls_is_left_alone() {
+        let base = "db: x\nlisten: 127.0.0.1:7600\n";
+        let with = format!("{base}{}", relay_block("k7m2qx9fpa.fleetlayer.link", 7602));
+        assert_eq!(relay_address(&with).as_deref(), Some("https://k7m2qx9fpa.fleetlayer.link"));
+        assert!(has_tls(&with));
+        assert_eq!(relay_address(base), None);
+        assert!(!has_tls(base));
+        let own = format!("{base}tls:\n  names: [fleet.example.com]\n  listen: 0.0.0.0:7443\n");
+        assert!(has_tls(&own) && relay_address(&own).is_none());
+    }
+
+    /// Prints what `up` ends with, for a person to look at: `cargo test -p fleetlayer-cli show_the_end -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore = "prints output for review"]
+    fn show_the_end() {
+        let code = "flp_abcdefghijklmnopqrstuvwxyz234567";
+        print("studio", &Reach::Relay("https://k7m2qx9fpa.fleetlayer.link".into()), Some(code)).unwrap();
+        println!("----");
+        print("studio", &Reach::Tailnet("https://studio.tail1234.ts.net".into(), false), Some(code)).unwrap();
+    }
+
+    #[test]
+    fn the_owner_is_named_after_the_unix_user() {
+        assert_eq!(owner_handle("nathan"), "nathan");
+        assert_eq!(owner_handle("Sam.Lee"), "sam.lee");
+        assert_eq!(owner_handle("_svc"), "svc");
+        assert_eq!(owner_handle("名前"), "owner");
+        assert_eq!(owner_handle(""), "owner");
+    }
+
+    #[test]
+    fn the_link_carries_the_address_and_code_in_its_fragment() {
+        assert_eq!(
+            connect_link("https://laptop.tail1234.ts.net:8443", "flp_abc"),
+            "https://fleetlayer.ai/connect#fleet=laptop.tail1234.ts.net:8443&pair=flp_abc"
+        );
+        assert_eq!(
+            connect_link("https://laptop.tail1234.ts.net", "flp_abc"),
+            "https://fleetlayer.ai/connect#fleet=laptop.tail1234.ts.net&pair=flp_abc"
+        );
+    }
+}
