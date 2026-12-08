@@ -293,8 +293,10 @@ mod tests {
         let o = models_page(&s, &accounts, &c, true);
         assert!(o.contains(&format!("{n} sessions running")), "{o}");
         assert!(o.contains(r#"<a href="/sessions?tab=models" aria-current="page">Models</a>"#), "{o}");
-        // The accounts' Opus weeks, never their Fable ones, beside the sessions on Opus.
-        assert!(o.contains("92%") && o.contains("64%") && !o.contains("71%"), "{o}");
+        // The accounts' Opus weeks, never their Fable ones, beside the sessions on Opus; Fable's beside Fable's.
+        let (opus, fable) = o.split_once(r#"id="model-fable""#).expect("a group for the session on Fable");
+        assert!(opus.contains("92%") && opus.contains("64%") && !opus.contains("71%"), "{o}");
+        assert!(fable.contains("71%"), "{o}");
         // Running low is amber here, never red.
         assert!(o.contains("is-warn") && !o.contains("is-bad"), "{o}");
         assert!(o.contains(&format!(r#"href="/sessions?settings=1&amp;model=opus">Change these {n}</a>"#)), "{o}");
