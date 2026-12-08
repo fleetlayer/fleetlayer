@@ -10,6 +10,7 @@ rust-version.workspace = true
 [dependencies]
 fleetlayer-web = { path = "../../crates/fleetlayer-web" }
 fleetlayer-plane = { path = "../../crates/fleetlayer-plane" }
+fleetlayer-tlog = { path = "../../crates/fleetlayer-tlog" }
 fleetlayer-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true

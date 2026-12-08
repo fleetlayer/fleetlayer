@@ -14,6 +14,9 @@
 //! key_log_key_file: ~/.local/state/fleetlayer/control/key-log-key   # the key transparency log's, likewise
 //! key_log_anchor_dir: ~/key-log-anchors  # optional
 //! key_log_witnesses: []                  # optional: witnesses that cosign the key log's checkpoints
+//! key_log_witnesses_file: /secrets/plane/witnesses.json   # optional, in place of key_log_witnesses: a file holding
+//!                                        # them as JSON ([{"url": …, "key": …}]), read at start (none while it isn't
+//!                                        # there)
 //! key_log_required: true                 # optional: refuse to start without key_log_key_file (hosted cells)
 //! policy_files: [~/fleet/policy.yaml]    # optional, as --policy-file
 //! handoff_days: 30                       # optional: how long handoffs and their notes are kept
@@ -80,6 +83,7 @@ struct File {
     key_log_anchor_dir: Option<String>,
     #[serde(default)]
     key_log_witnesses: Vec<WitnessFile>,
+    key_log_witnesses_file: Option<String>,
     #[serde(default)]
     key_log_required: bool,
     #[serde(default)]
@@ -222,6 +226,9 @@ pub struct Settings {
     pub key_log_key_file: Option<PathBuf>,
     pub key_log_anchor_dir: Option<PathBuf>,
     pub key_log_witnesses: Vec<crate::audit::Witness>,
+    /// `key_log_witnesses_file`: a file holding the key log's witnesses, read at start in place of
+    /// `key_log_witnesses` (a hosted cell's, which its provisioner writes).
+    pub key_log_witnesses_file: Option<PathBuf>,
     /// `key_log_required`: the plane refuses to start without `key_log_key_file`, where an unkeyed key log would
     /// only warn. A hosted cell's control.yaml sets it, so a cell can never run a key log anyone could sign for.
     pub key_log_required: bool,
@@ -292,6 +299,23 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// The key log's witnesses: `key_log_witnesses`, or what `key_log_witnesses_file` holds (none while the file isn't
+    /// there). A file that's there but wrong is refused, as the same list in control.yaml would be.
+    pub fn key_log_witnesses(&self) -> anyhow::Result<Vec<crate::audit::Witness>> {
+        let Some(f) = &self.key_log_witnesses_file else {
+            return Ok(self.key_log_witnesses.clone());
+        };
+        match std::fs::read_to_string(f) {
+            Ok(text) => {
+                let list: Vec<WitnessFile> = serde_json::from_str(&text)
+                    .map_err(|e| anyhow::anyhow!("key_log_witnesses_file: reading {}: {e}", f.display()))?;
+                witnesses("key_log_witnesses_file", &list)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+            Err(e) => anyhow::bail!("key_log_witnesses_file: reading {}: {e}", f.display()),
+        }
+    }
+
     /// The dashboard's address: `dashboard`, or what `dashboard_file` holds (None while the file isn't there).
     pub fn dashboard_address(&self) -> anyhow::Result<Option<String>> {
         let Some(f) = &self.dashboard_file else {
@@ -362,6 +386,13 @@ impl Settings {
             signed_policy: f.signed_policy,
             audit_witnesses: witnesses("audit_witnesses", &f.audit_witnesses)?,
             key_log_witnesses: witnesses("key_log_witnesses", &f.key_log_witnesses)?,
+            key_log_witnesses_file: {
+                anyhow::ensure!(
+                    f.key_log_witnesses.is_empty() || f.key_log_witnesses_file.is_none(),
+                    "key_log_witnesses and key_log_witnesses_file: give one or the other"
+                );
+                f.key_log_witnesses_file.as_deref().map(expand)
+            },
             key_log_key_file: f.key_log_key_file.as_deref().map(expand),
             key_log_anchor_dir: f.key_log_anchor_dir.as_deref().map(expand),
             key_log_required: f.key_log_required,
@@ -598,6 +629,32 @@ fn witnesses(field: &str, list: &[WitnessFile]) -> anyhow::Result<Vec<crate::aud
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_key_logs_witnesses_can_come_from_a_file_read_at_start() {
+        let key = fleetlayer_tlog::CosignerKey::from_seed("w1.example", &[1; 32]).unwrap().cosigner().to_string();
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("witnesses.json");
+        let s = Settings::parse(&format!("key_log_witnesses_file: {}\n", f.display())).unwrap();
+        assert!(s.key_log_witnesses().unwrap().is_empty(), "no file yet: no witnesses");
+        std::fs::write(&f, format!(r#"[{{"url": "https://w1.example/", "key": "{key}"}}]"#)).unwrap();
+        let ws = s.key_log_witnesses().unwrap();
+        assert_eq!((ws.len(), ws[0].url.as_str(), ws[0].key.name.as_str()), (1, "https://w1.example/", "w1.example"));
+        std::fs::write(&f, "[]").unwrap();
+        assert!(s.key_log_witnesses().unwrap().is_empty());
+        for bad in [r#"[{"url": "ftp://w1.example/", "key": "KEY"}]"#, r#"{"url": "https://w1.example/"}"#, "[{"] {
+            std::fs::write(&f, bad.replace("KEY", &key)).unwrap();
+            let e = s.key_log_witnesses().unwrap_err().to_string();
+            assert!(e.starts_with("key_log_witnesses_file"), "{e}");
+        }
+        let both =
+            format!("key_log_witnesses: [{{url: https://w1.example/, key: \"{key}\"}}]\nkey_log_witnesses_file: /f\n");
+        let e = Settings::parse(&both).unwrap_err().to_string();
+        assert!(e.contains("one or the other"), "{e}");
+        let listed =
+            Settings::parse(&format!("key_log_witnesses: [{{url: https://w1.example/, key: \"{key}\"}}]\n")).unwrap();
+        assert_eq!(listed.key_log_witnesses().unwrap().len(), 1);
+    }
 
     #[test]
     fn push_relays_are_https_addresses_or_this_machine() {

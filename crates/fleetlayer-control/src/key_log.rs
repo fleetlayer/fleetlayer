@@ -98,28 +98,29 @@ pub async fn append_to(log: &Log, conn: &mut SqliteConnection, leaf: &KeyLeaf) -
 /// its loop: refused with witnesses but no key file, since without its own key anyone could sign checkpoints for this
 /// log and send witnesses another history first, and with no key file when `key_log_required` is set (hosted cells).
 pub fn start(key: Option<Vec<u8>>, settings: &crate::settings::Settings, db: crate::db::Db) -> anyhow::Result<()> {
-    check_key(key.is_some(), settings)?;
+    let witnesses = settings.key_log_witnesses()?;
+    check_key(key.is_some(), settings, &witnesses)?;
     if key.is_none() {
         tracing::warn!("no key_log_key_file: the key log's checkpoints are signed with a public key, not a secret one");
     }
-    configure(
-        new(key.as_deref())
-            .with_anchors(settings.key_log_anchor_dir.clone())
-            .with_witnesses(settings.key_log_witnesses.clone()),
-    )?;
+    configure(new(key.as_deref()).with_anchors(settings.key_log_anchor_dir.clone()).with_witnesses(witnesses))?;
     tokio::spawn(run(db));
     Ok(())
 }
 
 /// Refuse a key log with no key of its own where that can't be allowed: with witnesses, or with `key_log_required`.
-fn check_key(keyed: bool, settings: &crate::settings::Settings) -> anyhow::Result<()> {
+fn check_key(
+    keyed: bool,
+    settings: &crate::settings::Settings,
+    witnesses: &[crate::audit::Witness],
+) -> anyhow::Result<()> {
     anyhow::ensure!(
         keyed || !settings.key_log_required,
         "key_log_required is set but there's no key_log_key_file: without its own key, anyone could sign checkpoints \
          for the key log"
     );
     anyhow::ensure!(
-        keyed || settings.key_log_witnesses.is_empty(),
+        keyed || witnesses.is_empty(),
         "key_log_witnesses needs key_log_key_file: without its own key, anyone can sign checkpoints for this log and \
          send witnesses another history first"
     );
@@ -200,11 +201,11 @@ mod tests {
     #[test]
     fn a_plane_that_requires_a_keyed_key_log_wont_start_without_one() {
         let mut s = crate::settings::Settings::default();
-        check_key(false, &s).unwrap();
+        check_key(false, &s, &[]).unwrap();
         s.key_log_required = true;
-        let e = check_key(false, &s).unwrap_err().to_string();
+        let e = check_key(false, &s, &[]).unwrap_err().to_string();
         assert!(e.contains("key_log_required"), "{e}");
-        check_key(true, &s).unwrap();
+        check_key(true, &s, &[]).unwrap();
     }
 
     #[test]

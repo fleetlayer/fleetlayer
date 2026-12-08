@@ -84,6 +84,10 @@ pub struct Settings {
     /// Support access windows (`crate::support`): off unless `support.windows` is on.
     #[serde(default, skip_serializing_if = "crate::support::Settings::is_off_and_empty")]
     pub support: crate::support::Settings,
+    /// The witnesses every cell's key log asks to cosign its checkpoints (`crate::witnesses`), as control.yaml's
+    /// `key_log_witnesses`: `{url, key}` each. A running cell takes a change at its next restart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_log_witnesses: Vec<crate::witnesses::Witness>,
 }
 
 fn default_max_suspensions() -> usize {
@@ -181,6 +185,7 @@ impl Settings {
     pub fn check(&self, config: &Config) -> anyhow::Result<()> {
         ensure!(!self.keys.is_empty(), "provisioner.keys is empty: no request could be accepted");
         self.support.check()?;
+        crate::witnesses::check(&self.key_log_witnesses)?;
         for k in &self.keys {
             public_key(&k.public_key).with_context(|| format!("provisioner.keys {}", k.id))?;
             ensure!(
@@ -531,6 +536,10 @@ pub async fn create_cell(
             Err(e) if exists(&e) => {}
             Err(e) => return Err(e.into()),
         }
+    }
+    // The key log's witnesses before the pod starts, since the plane reads them only then.
+    if let Some(p) = &config.provisioner {
+        crate::witnesses::sync(client, &new.name, &p.key_log_witnesses).await?;
     }
     let mut key_used = false;
     if secrets.get_opt(render::REPLICA_SECRET).await?.is_none() {
@@ -1192,9 +1201,12 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
     tokio::spawn(async move {
         loop {
             let renewal = renew(&s.client, &s.config, &s.key, Some(&s.log)).await;
-            // Support windows' settings, kept in step at the same pace: a revoked key reaches every plane within a
-            // pass, and a failure fails the same heartbeat.
-            let support = crate::support::sync_all(&s.client, &s.settings.support).await;
+            // Support windows' settings and the key log's witnesses, kept in step at the same pace: a revoked key
+            // reaches every plane within a pass, and a failure fails the same heartbeat.
+            let support = match crate::support::sync_all(&s.client, &s.settings.support).await {
+                Ok(_) => crate::witnesses::sync_all(&s.client, &s.settings.key_log_witnesses).await,
+                Err(e) => Err(e),
+            };
             let renewal_error = match (renewal, support) {
                 (Ok(n), Ok(_)) => {
                     if n > 0 {

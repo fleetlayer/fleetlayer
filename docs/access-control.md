@@ -1098,6 +1098,10 @@ the log.
       key: witness.example+1234abcd+BO…
   ```
 
+  A plane whose settings are written for it can take its witnesses from a file instead, read at start:
+  `key_log_witnesses_file`, holding them as JSON (`[{"url": …, "key": …}]`), with none while it isn't there. Give one
+  or the other. [Hosted cells](cells.md) do, from their provisioner.
+
   Its key comes from a different derivation than the audit log's, so even one secret in both files gives two keys,
   and its checkpoints' origin starts `fleetlayer-keys/`: neither log's checkpoint can pass for the other's. Witnesses
   need `key_log_key_file`, as they need `audit_key_file`. Without a key file the plane starts with a warning,

@@ -6,7 +6,7 @@
 //! What the provisioner keeps for each cell: a relay token (`support-relay`, which no pod mounts) and the plane's
 //! support settings (`plane-settings`, `support.json`: its own settings below and the token's hash), which it writes again
 //! whenever they differ, at each renewal pass and before each relayed request. The plane reads that file at each use.
-//! A cell gets neither Secret until support windows are turned on.
+//! A cell gets neither until support windows are turned on (`plane-settings` may hold the key log's witnesses before).
 
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::config::{self, namespace};
 use crate::crd::Cell;
 use crate::provision::{Server, answer, create_or_keep, random_bytes};
-use crate::render::{API_PORT, SUPPORT_RELAY_KEY, PLANE_SETTINGS_SECRET, SUPPORT_RELAY_SECRET, SUPPORT_SETTINGS_KEY};
+use crate::render::{API_PORT, PLANE_SETTINGS_SECRET, SUPPORT_RELAY_KEY, SUPPORT_RELAY_SECRET, SUPPORT_SETTINGS_KEY};
 
 /// The provisioner's `support:` settings. Off unless `windows` is on.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
@@ -94,28 +94,38 @@ pub async fn sync(client: &Client, cell: &str, s: &Settings) -> anyhow::Result<S
     let token = read_key(&secrets.get(SUPPORT_RELAY_SECRET).await?, SUPPORT_RELAY_KEY)
         .filter(|t| t.starts_with("flr_"))
         .ok_or_else(|| anyhow::anyhow!("the cell's Secret {SUPPORT_RELAY_SECRET} holds no token"))?;
-    let want = s.file(&hex::encode(Sha256::digest(token.as_bytes())));
-    // Only this key is ours here: the Secret may hold the plane's other settings.
+    put_plane_setting(&secrets, SUPPORT_SETTINGS_KEY, &s.file(&hex::encode(Sha256::digest(token.as_bytes())))).await?;
+    Ok(token)
+}
+
+/// One of the cell's `plane-settings`, if it has that Secret and that key.
+pub(crate) async fn plane_setting(secrets: &Api<Secret>, key: &str) -> anyhow::Result<Option<String>> {
+    Ok(secrets.get_opt(PLANE_SETTINGS_SECRET).await?.and_then(|s| read_key(&s, key)))
+}
+
+/// Writes one of the cell's `plane-settings` if it differs from `want`, making the Secret if there's none. Only that
+/// key is touched: the Secret holds the plane's other settings too.
+pub(crate) async fn put_plane_setting(secrets: &Api<Secret>, key: &str, want: &str) -> anyhow::Result<()> {
     let current = match secrets.get_opt(PLANE_SETTINGS_SECRET).await? {
-        Some(secret) => read_key(&secret, SUPPORT_SETTINGS_KEY),
+        Some(secret) => read_key(&secret, key),
         None => {
             let secret: Secret = serde_json::from_value(json!({
-                "metadata": { "name": PLANE_SETTINGS_SECRET }, "stringData": { SUPPORT_SETTINGS_KEY: want }
+                "metadata": { "name": PLANE_SETTINGS_SECRET }, "stringData": { key: want }
             }))?;
-            create_or_keep(&secrets, &secret).await?;
-            read_key(&secrets.get(PLANE_SETTINGS_SECRET).await?, SUPPORT_SETTINGS_KEY)
+            create_or_keep(secrets, &secret).await?;
+            plane_setting(secrets, key).await?
         }
     };
-    if current.as_deref() != Some(want.as_str()) {
+    if current.as_deref() != Some(want) {
         secrets
             .patch(
                 PLANE_SETTINGS_SECRET,
                 &PatchParams::default(),
-                &Patch::Merge(json!({ "stringData": { SUPPORT_SETTINGS_KEY: want } })),
+                &Patch::Merge(json!({ "stringData": { key: want } })),
             )
             .await?;
     }
-    Ok(token)
+    Ok(())
 }
 
 /// Keeps every cell's support settings in step with the provisioner's: at each renewal pass. A cell without them is
@@ -132,8 +142,7 @@ pub async fn sync_all(client: &Client, s: &Settings) -> anyhow::Result<usize> {
         let result: anyhow::Result<bool> = async {
             if !s.windows {
                 let secrets: Api<Secret> = Api::namespaced(client.clone(), &namespace(&name));
-                let written = secrets.get_opt(PLANE_SETTINGS_SECRET).await?.and_then(|s| read_key(&s, SUPPORT_SETTINGS_KEY));
-                if written.is_none() {
+                if plane_setting(&secrets, SUPPORT_SETTINGS_KEY).await?.is_none() {
                     return Ok(false);
                 }
             }

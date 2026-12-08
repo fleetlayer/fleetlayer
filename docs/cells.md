@@ -356,6 +356,8 @@ provisioner:
   escrow_recipients: [age1pq…] # each new cell's replica key, sealed to these, in the provisioner's log
   ingress_namespaces: [accounts] # only pods in these namespaces may reach it (a NetworkPolicy)
   max_suspensions_per_hour: 5 # past this, it refuses suspensions for an hour and its heartbeat fails
+  key_log_witnesses:          # optional: the witnesses every cell's key log asks to cosign (below)
+    - { url: https://witness.example/, key: witness.example+1234abcd+BO… }
   public:                     # optional: where your ingress publishes each cell, {cell} for its name
     hooks_url: https://hooks-{cell}.example.com
     dashboard_url: https://{cell}.dash.example.com
@@ -481,6 +483,24 @@ heartbeat:
 Nothing else holds a deleted cell's data, as long as the bucket keeps no versions and no lock (R2 has no versions).
 Outside the cluster, its backups stay sealed until their own retention passes, and its audit tiles until theirs.
 
+### The key log's witnesses
+
+Each cell's [key log](access-control.md) can have its checkpoints cosigned by witnesses, as any plane's can. A cell's
+control.yaml is fixed by its release, so the list comes from the provisioner instead: `provisioner.key_log_witnesses`,
+each witness's submission prefix and its cosignature key, as control.yaml's `key_log_witnesses` takes them. The
+provisioner writes the list into the cell's Secret `plane-settings`, as `witnesses.json`, when it makes the cell, before
+its pod starts, and writes it again whenever it differs, at each renewal pass (a failure fails the same heartbeat). The
+plane reads it from `key_log_witnesses_file: /secrets/plane/witnesses.json` in its settings.
+
+- **A change needs a restart.** The plane reads its witnesses only when it starts, so a running cell takes a new list
+  at its next restart (an upgrade, a move, or deleting its pod).
+- **A wrong list only weakens.** Nodes check a plane's checkpoints against the witnesses in their own settings, never
+  against the plane's, so a list with a witness taken out or a stranger's added can make a checkpoint fail to reach
+  the cosignatures nodes want, but can't make one pass. The provisioner and the plane both refuse a list with a
+  witness that isn't an http(s) address and a cosignature key, or that's listed twice.
+- **No witnesses, no file.** Without `key_log_witnesses` a new cell gets no file, and a cell without one has a key log
+  with no witnesses. Taking the list away writes an empty one (`[]`) to the cells that had one.
+
 ### Support access windows
 
 Off until it's turned on, and not to be turned on yet: whether support staff may read a customer's plane at all, and
@@ -538,7 +558,7 @@ provisioner:
 ```
 
 Once support windows are on, the provisioner gives each cell two Secrets. `support-relay` holds the cell's relay token
-and no pod mounts it. `plane-settings` holds the plane's settings file, `support.json`: the three settings above and the relay
+and no pod mounts it. `plane-settings` (shared with the key log's witnesses) holds the plane's settings file, `support.json`: the three settings above and the relay
 token's hash. The provisioner writes the file again whenever it differs, at each renewal pass and before each request it
 relays. The plane reads it at each use (`support: { file: /secrets/plane/support.json }` in its settings), so a
 revoked key counts on every plane within one renewal interval, with no restart. A cell without the file has support

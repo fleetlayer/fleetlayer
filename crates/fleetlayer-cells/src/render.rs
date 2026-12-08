@@ -103,6 +103,8 @@ pub const DASHBOARD_SECRETS_DIR: &str = "/secrets/dashboard";
 /// and optional: support access windows' (`support.json`, control's `support.file`; `crate::support`).
 pub const PLANE_SETTINGS_SECRET: &str = "plane-settings";
 pub const SUPPORT_SETTINGS_KEY: &str = "support.json";
+/// The key log's witnesses, in `plane-settings` (`crate::witnesses`).
+pub const WITNESSES_KEY: &str = "witnesses.json";
 pub const PLANE_SETTINGS_DIR: &str = "/secrets/plane";
 /// The provisioner's relay token for the cell's support windows, in a Secret no pod mounts: the plane has only its
 /// hash, in the settings above.
@@ -458,11 +460,11 @@ pub const KEY_LOG_KEY: &str = "key-log-key";
 
 /// The cell's control.yaml, built into the tools image so the release pins it: the plane signer, pinned from its
 /// first card, added at start with the join token whose hash is in `cell-secrets`; summaries and session names sealed;
-/// the key log keyed from `cell-secrets`, and the plane refusing to start without that key; support windows from the
-/// file the provisioner writes (off while it isn't there); people's device chains kept, and approvals only from a device
-/// on the deciding person's chain, never the cell's admin token or command line (sc-10981; kept in the database once
-/// on, so a cell can't run without it again), under an access policy only a root admin signs, so nobody running the
-/// cell can drop an `ask:` rule.
+/// the key log keyed from `cell-secrets`, and the plane refusing to start without that key; the key log's witnesses and
+/// support windows from the files the provisioner writes (none and off while they aren't there); people's device chains
+/// kept, and approvals only from a device on the deciding person's chain, never the cell's admin token or command line
+/// (sc-10981; kept in the database once on, so a cell can't run without it again), under an access policy only a root
+/// admin signs, so nobody running the cell can drop an `ask:` rule.
 pub fn control_config() -> String {
     format!(
         "plane_signer: {{ node: {SIGNER}, plugin: plane-signer, id: first }}\n\
@@ -477,6 +479,7 @@ pub fn control_config() -> String {
          sealed_names: true\n\
          key_log_key_file: {CELL_SECRETS_DIR}/{KEY_LOG_KEY}\n\
          key_log_required: true\n\
+         key_log_witnesses_file: {PLANE_SETTINGS_DIR}/{WITNESSES_KEY}\n\
          support: {{ file: {PLANE_SETTINGS_DIR}/{SUPPORT_SETTINGS_KEY} }}\n\
          signed_policy: true\n\
          device_chains: true\n\
@@ -615,7 +618,8 @@ fn pod_spec(release: &Release, generation: u64, volume: u64, node_selector: Valu
             .as_array_mut()
             .expect("volumes are a list")
             .push(json!({ "name": "setup", "secret": { "secretName": SETUP_SECRET, "optional": true } }));
-        // The settings the provisioner writes for the plane (support windows'), only once there are some: optional too.
+        // The settings the provisioner writes for the plane (the key log's witnesses, support windows'), only once there
+        // are some: optional too.
         spec["containers"][0]["volumeMounts"]
             .as_array_mut()
             .expect("mounts are a list")
@@ -970,7 +974,10 @@ mod tests {
         assert!(control_config().contains("setup_code_hash_file: /secrets/setup/setup-code-hash"));
         assert!(control_config().contains("dashboard_file: /secrets/cell/dashboard-url"));
         assert!(control_config().contains("sealed_summaries: true\nsealed_names: true"));
-        assert!(control_config().contains("key_log_key_file: /secrets/cell/key-log-key\nkey_log_required: true"));
+        assert!(control_config().contains(
+            "key_log_key_file: /secrets/cell/key-log-key\nkey_log_required: true\n\
+             key_log_witnesses_file: /secrets/plane/witnesses.json\n"
+        ));
         assert!(control_config().contains("token_hash_file: /secrets/cell/view-token-hash"));
         assert!(control_config().contains("support: { file: /secrets/plane/support.json }"));
         assert!(
