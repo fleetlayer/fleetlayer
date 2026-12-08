@@ -258,8 +258,14 @@ struct MachinesView: View {
                 .frame(width: Measure.mark(compact), height: Measure.mark(compact))
             VStack(alignment: .leading, spacing: Measure.lineGap(compact)) {
                 Text(node.name).font(Measure.name(compact))
-                Text([node.user, node.version.map { "v\($0)" }].compactMap { $0 }.joined(separator: " · "))
-                    .font(Measure.detail(compact)).foregroundStyle(.secondary)
+                // Before the first session, what to know is that there's none yet; the account and version wait until
+                // there's more to tell machines apart (as on the web's first run).
+                Text(
+                    model.fleet.sessions.isEmpty && node.online != false
+                        ? "No sessions yet"
+                        : [node.user, node.version.map { "v\($0)" }].compactMap { $0 }.joined(separator: " · ")
+                )
+                .font(Measure.detail(compact)).foregroundStyle(.secondary)
             }
             Spacer()
             if node.online == false {
