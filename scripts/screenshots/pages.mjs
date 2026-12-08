@@ -141,11 +141,10 @@ try {
               })
             : r.continue(),
         );
-        // The pane reads its state as the page loads.
-        await p.reload({ waitUntil: "load" });
-        await p.waitForSelector('#live[data-state="on"]');
         await p.click(".share-toggle");
         await p.waitForSelector(".share-pane[open]");
+        // The pane reads its state as it opens: wait for the made-up person, or the shot can beat the answer.
+        await p.waitForSelector(".person-list .person-item");
         await p.evaluate(() => document.activeElement?.blur());
         await shot(p, "share", theme, width, false);
         await p.click(".share-close");
