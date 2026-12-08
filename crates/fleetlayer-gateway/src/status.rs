@@ -77,7 +77,7 @@ fn state_cell(c: Option<&Check>) -> String {
 /// Why a check that's down failed, as a line under the row's name; nothing when it's up or has no reason.
 fn error_line(c: Option<&Check>) -> String {
     match c.filter(|c| c.up == Some(false)).and_then(|c| c.last_error.as_deref()) {
-        Some(e) if !e.is_empty() => format!("<br><small class=err>{}</small>", esc(e)),
+        Some(e) if !e.is_empty() => format!("<small class=err>{}</small>", esc(e)),
         _ => String::new(),
     }
 }
@@ -138,7 +138,7 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
         // A service without a health check says so quietly, rather than showing a blank that reads like a fault.
         let state = if r.health.is_some() { state_cell(c) } else { "<span class=wait>not checked</span>".into() };
         rows.push_str(&format!(
-            "<tr><td><a href=\"{a}/\">{n}</a><br><small class=addr>{a}</small>{err}</td><td>{state}</td><td>{last}</td></tr>",
+            "<tr><td><a href=\"{a}/\">{n}</a><small class=addr>{a}</small>{err}</td><td>{state}</td><td>{last}</td></tr>",
             err = error_line(c),
             a = esc(&addr),
             n = esc(&r.name),
@@ -301,11 +301,11 @@ const CSS: &str = r#".status main{max-width:52rem;margin:0 auto;padding:var(--sp
 .status small{color:var(--color-ink-3);font-size:var(--text-xs)}
 .status code{font-family:var(--font-mono);font-size:var(--text-xs)}
 .status .up{color:var(--color-ok);font-weight:600}.status .down{color:var(--color-bad);font-weight:600}.status .wait{color:var(--color-ink-3)}
-.status small.err{color:color-mix(in oklch,var(--color-bad) 75%,var(--color-ink-3))}
+.status small.addr,.status small.err{display:block}.status small.err{color:color-mix(in oklch,var(--color-bad) 75%,var(--color-ink-3))}
 .status .note{padding:var(--space-xs);border-radius:var(--radius-md);background:var(--color-warn-soft);color:var(--color-warn-ink)}
-.status .next{margin:var(--space-sm) 0 var(--space-md)}.status .next .btn{color:var(--color-accent-ink)}
+.status .next{margin:var(--space-sm) 0 var(--space-md)}.status .next .btn:not(:disabled){color:var(--color-accent-ink)}
 .status details{margin-top:var(--space-lg)}.status summary{cursor:pointer;color:var(--color-ink-3);font-size:var(--text-sm)}
 .status th,.status td:last-child{white-space:nowrap}
 /* The services table and the row under it (the fleet link, heartbeats) share their State and Last answered columns. */
-.status table.cols{table-layout:fixed}.status .cols :is(td,th):nth-child(2){width:6.5rem}.status .cols :is(td,th):nth-child(3){width:7.5rem}
-@media (max-width:600px){.status .addr{display:none}.status td{overflow-wrap:break-word}}"#;
+.status table.cols{table-layout:fixed}.status .cols :is(td,th):nth-child(2){width:7.5rem}.status .up,.status .down,.status .wait{white-space:nowrap}.status .cols :is(td,th):nth-child(3){width:7.5rem}
+@media (max-width:600px){.status small.addr{display:none}.status td{overflow-wrap:break-word}}"#;
