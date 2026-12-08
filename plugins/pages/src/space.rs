@@ -90,15 +90,41 @@ pub fn day(secs: u64) -> String {
 
 /// A fingerprint of everything under `dir` that's served (names, sizes, change times): it changes when a file does.
 pub fn fingerprint(dir: &Path) -> String {
+    walk_fingerprint(dir).0
+}
+
+/// [`fingerprint`], or `None` when part of the folder couldn't be read this time. A network share that fails a read
+/// now and then would otherwise make the fingerprint flip back and forth, and every open page reload, losing the
+/// reader's place.
+///
+/// A folder that's gone (the page was deleted or moved) is a change, not a failed read: it gets a fingerprint of its
+/// own, so an open page hears about it.
+pub fn fingerprint_if_read(dir: &Path) -> Option<String> {
+    if std::fs::symlink_metadata(dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Some("gone".into());
+    }
+    let (fp, whole) = walk_fingerprint(dir);
+    whole.then_some(fp)
+}
+
+fn walk_fingerprint(dir: &Path) -> (String, bool) {
+    let mut whole = true;
     let mut h = Sha256::new();
     let mut stack = vec![dir.to_path_buf()];
     let mut n = 0;
     while let Some(d) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else {
             h.update(b"!");
+            whole = false;
             continue;
         };
-        let mut entries: Vec<_> = rd.flatten().collect();
+        let mut entries = vec![];
+        for e in rd {
+            match e {
+                Ok(e) => entries.push(e),
+                Err(_) => whole = false,
+            }
+        }
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
             let name = e.file_name();
@@ -108,9 +134,12 @@ pub fn fingerprint(dir: &Path) -> String {
             }
             n += 1;
             if n > MAX_WALK {
-                return hex::encode(h.finalize());
+                return (hex::encode(h.finalize()), whole);
             }
-            let Ok(m) = e.metadata() else { continue };
+            let Ok(m) = e.metadata() else {
+                whole = false;
+                continue;
+            };
             h.update(e.path().strip_prefix(dir).unwrap_or(&e.path()).to_string_lossy().as_bytes());
             h.update(m.len().to_le_bytes());
             let nanos = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
@@ -120,7 +149,7 @@ pub fn fingerprint(dir: &Path) -> String {
             }
         }
     }
-    hex::encode(h.finalize())
+    (hex::encode(h.finalize()), whole)
 }
 
 /// The newest change time of anything in a page's folder.
@@ -323,6 +352,15 @@ mod tests {
         assert!(check("s", &cfg(d.path())).unwrap_err().contains(MARKER));
         std::fs::write(d.path().join(MARKER), "").unwrap();
         assert!(check("s", &cfg(d.path())).is_ok());
+    }
+
+    #[test]
+    fn a_folder_read_whole_has_the_same_fingerprint_and_a_missing_one_is_gone() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("index.md"), "# A").unwrap();
+        assert_eq!(fingerprint_if_read(d.path()), Some(fingerprint(d.path())));
+        // A page folder that's gone is a change an open page must hear about, never a skipped pass.
+        assert_eq!(fingerprint_if_read(&d.path().join("gone")), Some("gone".into()));
     }
 
     #[test]

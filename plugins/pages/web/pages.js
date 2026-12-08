@@ -6,6 +6,18 @@
 
   // ---------------------------------------------------------------- galleries of phone screenshots
 
+  // A figure's spinner shows until its image has loaded (or failed): pages.css.
+  function markLoaded(root) {
+    for (const img of root.querySelectorAll("figure a.lb img")) {
+      const done = () => img.parentElement.classList.add("loaded");
+      if (img.complete) done();
+      else {
+        img.addEventListener("load", done, { once: true });
+        img.addEventListener("error", done, { once: true });
+      }
+    }
+  }
+
   function markTall(root) {
     for (const g of root.querySelectorAll(".gallery")) {
       const imgs = [...g.querySelectorAll("img")];
@@ -111,6 +123,10 @@
     if (title) badge.title = title;
   };
 
+  // The page's content as last rendered, serialised by the browser before markTall and markLoaded touch it: a live
+  // update swaps only when the new HTML differs, so a folder that merely looks changed reloads nothing.
+  let shown = content()?.innerHTML;
+
   async function refresh() {
     // While the page is being edited, a change on disk is the editor's to show (a banner to merge), not a reload.
     if (document.body.classList.contains("editing")) {
@@ -151,10 +167,28 @@
         frame.contentWindow?.location.reload();
       }
     } else {
+      // Swap only when the page's HTML changed: a folder on a network share can look changed when nothing in it did,
+      // and every swap reloads the images. Hold the page's height until the new
+      // images have loaded, so the reader's place doesn't jump while they're empty (Nathan, 8 Dec 2026, reading on a phone).
+      // A template parses without loading the images: only the swapped-in copy loads them.
+      const tmp = document.createElement("template");
+      tmp.innerHTML = html;
+      if (tmp.innerHTML === shown) return;
+      shown = tmp.innerHTML;
       const y = window.scrollY;
-      c.innerHTML = html;
+      c.style.minHeight = `${c.offsetHeight}px`;
+      c.replaceChildren(tmp.content);
       window.scrollTo(0, y);
       markTall(c);
+      markLoaded(c);
+      const pending = [...c.querySelectorAll("img")].filter((i) => !i.complete);
+      const release = () => { c.style.minHeight = ""; };
+      if (!pending.length) release();
+      else {
+        Promise.all(pending.map((i) => new Promise((ok) => { i.addEventListener("load", ok, { once: true }); i.addEventListener("error", ok, { once: true }); })))
+          .then(release);
+        setTimeout(release, 5000);
+      }
     }
     const t = c.querySelector("h1");
     if (t && !document.title.startsWith(t.textContent)) {
@@ -184,6 +218,7 @@
   }
 
   markTall(document);
+  markLoaded(document);
 
   // ---------------------------------------------------------------- chat with the page's agent
 

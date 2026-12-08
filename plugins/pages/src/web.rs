@@ -2417,7 +2417,11 @@ pub(crate) fn watch(dir: std::path::PathBuf, every: Duration) -> impl Stream<Ite
         let mut last = last;
         loop {
             let d = dir.clone();
-            let fp = tokio::task::spawn_blocking(move || space::fingerprint(&d)).await.unwrap_or_default();
+            let Some(fp) = tokio::task::spawn_blocking(move || space::fingerprint_if_read(&d)).await.ok().flatten()
+            else {
+                tokio::time::sleep(every).await;
+                continue;
+            };
             match &last {
                 None => {
                     last = Some(fp.clone());

@@ -8,6 +8,7 @@
 //! a file replaced under the same name gets a new URL: a browser never shows the old copy from its image cache, on the
 //! first load or on a live refresh.
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 use pulldown_cmark::{CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd, TextMergeWithOffset};
@@ -254,12 +255,13 @@ fn only_images(events: &[Event]) -> Option<Vec<Img>> {
     (!imgs.is_empty()).then_some(imgs)
 }
 
-fn figure(img: &Img, class: &str) -> String {
+fn figure(img: &Img, class: &str, sizes: &HashMap<String, (usize, usize)>) -> String {
     let title = if img.title.is_empty() { String::new() } else { format!(r#" title="{}""#, esc(&img.title)) };
+    let size = sizes.get(&img.src).map_or(String::new(), |(w, h)| format!(r#" width="{w}" height="{h}""#));
     let caption =
         if img.alt.is_empty() { String::new() } else { format!("<figcaption>{}</figcaption>", esc(&img.alt)) };
     format!(
-        r#"<figure class="{class}"><a class="lb" href="{src}"><img src="{src}" alt="{alt}" loading="lazy" decoding="async"{title}></a>{caption}</figure>"#,
+        r#"<figure class="{class}"><a class="lb" href="{src}"><img src="{src}" alt="{alt}"{size} loading="lazy" decoding="async"{title}></a>{caption}</figure>"#,
         src = esc(&img.src),
         alt = esc(&img.alt),
     )
@@ -323,6 +325,8 @@ pub fn markdown(src: &str, space: &Path, page: &Path) -> Rendered {
     let mut ranges: Vec<std::ops::Range<usize>> = vec![];
     // Inside a link, an image's alt text or a code block, a bare address stays text.
     let mut no_autolink = 0usize;
+    // Each local image's width and height, by the address the page uses for it, so the page reserves its space.
+    let mut sizes: HashMap<String, (usize, usize)> = HashMap::new();
     for (ev, range) in TextMergeWithOffset::new(Parser::new_ext(body_src, options()).into_offset_iter()) {
         no_autolink =
             (no_autolink + usize::from(opens_no_autolink(&ev))).saturating_sub(usize::from(closes_no_autolink(&ev)));
@@ -361,7 +365,11 @@ pub fn markdown(src: &str, space: &Path, page: &Path) -> Rendered {
                 match classify(&dest_url, page) {
                     Dest::Local(rel) => {
                         let meta = check_local(space, &rel, "image", &dest_url, true, &mut problems);
+                        let file = meta.as_ref().is_some_and(std::fs::Metadata::is_file);
                         let dest_url = versioned(dest_url, meta);
+                        if file && let Ok(d) = imagesize::size(space.join(&rel)) {
+                            sizes.insert(dest_url.to_string(), (d.width, d.height));
+                        }
                         events.push(Event::Start(Tag::Image { link_type, dest_url, title, id }));
                         ranges.push(range);
                         continue;
@@ -442,7 +450,7 @@ pub fn markdown(src: &str, space: &Path, page: &Path) -> Rendered {
     let mut i = start;
     while i < events.len() {
         let j = block_end(&events, i);
-        let html = block_html(&events[i..j]);
+        let html = block_html(&events[i..j], &sizes);
         let (a, b) = (off + ranges[i].start, off + ranges[i].end.max(ranges[j - 1].end));
         body.push_str(&with_src(&html, a, b));
         i = j;
@@ -474,7 +482,7 @@ fn block_end(events: &[Event], i: usize) -> usize {
 }
 
 /// One block's HTML, with image-only paragraphs as figures and galleries, and every image opening in the lightbox.
-fn block_html(rest: &[Event]) -> String {
+fn block_html(rest: &[Event], sizes: &HashMap<String, (usize, usize)>) -> String {
     let mut body = String::new();
     let mut i = 0;
     let mut pending: Vec<Event> = vec![];
@@ -485,11 +493,11 @@ fn block_html(rest: &[Event]) -> String {
         {
             pulldown_cmark::html::push_html(&mut body, pending.drain(..));
             if imgs.len() == 1 {
-                body.push_str(&figure(&imgs[0], "single"));
+                body.push_str(&figure(&imgs[0], "single", sizes));
             } else {
                 body.push_str(r#"<div class="gallery">"#);
                 for img in &imgs {
-                    body.push_str(&figure(img, "shot"));
+                    body.push_str(&figure(img, "shot", sizes));
                 }
                 body.push_str("</div>");
             }
@@ -954,6 +962,23 @@ mod tests {
         assert!(r.body.contains("<figcaption>Light</figcaption>"));
         assert!(r.body.contains(r#"<a class="lb" href="img/a.jpg?v="#), "{}", r.body);
         assert!(r.problems.is_empty(), "{:?}", r.problems);
+    }
+
+    #[test]
+    fn a_figure_carries_its_image_size_so_its_space_is_kept_while_it_loads() {
+        let d = space();
+        // A PNG's signature and header chunk: 390 wide, 844 high.
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&390u32.to_be_bytes());
+        png.extend_from_slice(&844u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        std::fs::write(d.path().join("p/img/phone.png"), png).unwrap();
+        let r = markdown("# T\n\nS.\n\n![Phone](img/phone.png)\n", d.path(), Path::new("p"));
+        assert!(r.body.contains(r#" width="390" height="844" "#), "{}", r.body);
+        // An image whose size can't be read is shown as before, without one.
+        let r = markdown("# T\n\nS.\n\n![One](img/a.jpg)\n", d.path(), Path::new("p"));
+        assert!(!r.body.contains(" width="), "{}", r.body);
     }
 
     #[test]
