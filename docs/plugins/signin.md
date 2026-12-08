@@ -248,16 +248,11 @@ with its client ID (the `name`) and secret.
 A phone app signs its person in like any service (the code flow with PKCE), in the system's sign-in sheet, and gets
 one more thing in the token response: a device token for the control plane (`fleetlayer_device_token`, with
 `fleetlayer_device_id`), which acts as that person only and lasts until the device is removed
-([protocol](../protocol.md), section 4). Register the app as a client with `device: true`. Fleetlayer's own phone
-app signs in as `mobile` and comes back to `ai.fleetlayer.mobile:/signin`, so for it the client is exactly:
+([protocol](../protocol.md), section 4). Register the app as a client with `device: true`.
 
-```yaml
-clients:
-  - name: mobile
-    label: Fleetlayer app
-    device: true
-    redirect_uris: ["ai.fleetlayer.mobile:/signin"]
-```
+Fleetlayer's own phone app needs no entry: the service always offers it as the client `mobile` (label "Fleetlayer
+app", `device: true`, coming back to `ai.fleetlayer.mobile:/signin`). List a client named `mobile` yourself only to
+change it, a label say, and yours takes its place whole.
 
 Set `fleet:` to the control plane's public address too: someone who has just accepted an invite is then told, on the
 page they land on, to install the app and type that address.

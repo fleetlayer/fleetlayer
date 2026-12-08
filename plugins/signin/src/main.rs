@@ -83,6 +83,23 @@ struct ClientConfig {
     label: Option<String>,
 }
 
+/// The Fleetlayer phone app's client, built in (sc-11018): nobody writes it by hand. A `clients:` entry named `mobile`
+/// takes its place; who may sign in from it is still the policy's `sign_in` on `service:mobile`.
+fn with_mobile(mut clients: Vec<ClientConfig>) -> Vec<ClientConfig> {
+    if !clients.iter().any(|c| c.name == "mobile") {
+        clients.push(ClientConfig {
+            name: "mobile".into(),
+            redirect_uris: vec!["ai.fleetlayer.mobile:/signin".into()],
+            secret_file: None,
+            post_logout_redirect_uris: vec![],
+            backchannel_logout_uri: None,
+            device: true,
+            label: Some("Fleetlayer app".into()),
+        });
+    }
+    clients
+}
+
 /// A provider people may sign in with (`docs/sso.md`, "Upstream providers").
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -338,7 +355,7 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
     );
     let (passkey_domain, passkeys_fixed) = domain::passkey_domain(&issuer, cfg.passkey_domain.as_deref())?;
     let mut clients = vec![];
-    for c in cfg.clients {
+    for c in with_mobile(cfg.clients) {
         anyhow::ensure!(valid_client_name(&c.name), "client {:?}: lower-case letters, digits and hyphens", c.name);
         anyhow::ensure!(!c.redirect_uris.is_empty(), "client {} has no redirect_uris", c.name);
         anyhow::ensure!(

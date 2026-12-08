@@ -56,9 +56,8 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
    - a sign-out hasn't reached a service for an hour
    - reading Google groups has failed for over an hour, or no daily read has worked for a day
 
-   For the phone app, add the client `mobile` (`device: true`, `redirect_uris: ["ai.fleetlayer.mobile:/signin"]`)
-   and set `fleet:` to the control plane's public address: the page someone lands on after accepting an invite then
-   tells them to get the app and what to type in it.
+   The phone app's client (`mobile`) is built in: don't add it. Set `fleet:` to the control plane's public address:
+   the page someone lands on after accepting an invite then tells them to get the app and what to type in it.
 3. The first admin's invite: `fleetlayer admin invite add --handle <them> --role admin` prints the code, and the
    link to send when `control.yaml` sets `signin:` (otherwise give them `https://<sign-in address>/invite?code=<code>`).
    They choose their name and make a passkey.

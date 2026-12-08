@@ -44,9 +44,9 @@ signs in to the phone app: nothing on this page is theirs to do.
 the admins' alone, and so is a pages or app space not named after someone's handle: give yours to you in the policy's
 `owners:` (`"page:personal/*": person:sam`).
 
-Everyone you invite may use the phone app from the start. The sign-in service needs the app registered as a client
-(`name: mobile`, [Sign-in](../plugins/signin.md#an-app-on-a-persons-own-device)), and `fleet:` set to your control
-plane's public address, so the page they land on after their passkey tells them to get the app and what to type in it.
+Everyone you invite may use the phone app from the start: the sign-in service has the app's client built in
+([Sign-in](../plugins/signin.md#an-app-on-a-persons-own-device)). Set its `fleet:` to your control plane's public
+address, so the page they land on after their passkey tells them to get the app and what to type in it.
 
 **Invite each person.** With `signin:` set in `control.yaml`, the command prints the link to send; it works once, for
 7 days (before a sign-in service is set up, it's a code for `invite redeem`):
