@@ -96,21 +96,6 @@ check((await notice.textContent()).includes("You're signed out."), "the notice s
 check(await page.locator(`form[action="${second}"] textarea`).first().inputValue() === "kept for the notice", "the words are still in the box");
 const note = await page.locator(`form[action="${second}"]`).locator("xpath=ancestor::*[contains(@class,'chat-prompt')]").locator(".prompt-note").textContent();
 check(!note.includes("didn't go through"), `the card doesn't say "didn't go through": ${note}`);
-if (out) {
-  mkdirSync(out, { recursive: true });
-  for (const width of [1440, 390]) {
-    await page.setViewportSize({ width, height: 900 });
-    for (const theme of ["light", "dark"]) {
-      await page.emulateMedia({ colorScheme: theme });
-      await page.evaluate(() => { document.activeElement?.blur(); window.scrollTo(0, 0); });
-      const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-      check(wide <= 0, `the page scrolls sideways by ${wide}px at ${width} with the notice up`);
-      await page.screenshot({ path: `${out}/signed-out-${theme}-${width}.png` });
-    }
-  }
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.emulateMedia({ colorScheme: "light" });
-}
 const before = posts.length;
 await notice.getByRole("link", { name: "Sign in again" }).click();
 await page.waitForURL(`${base}/questions`, { waitUntil: "load" });
@@ -121,6 +106,24 @@ const box = page.locator(`form[action="${second}"] textarea`).first();
 check(await box.inputValue() === "kept for the notice", "the words came back");
 const restored = await page.locator(`form[action="${second}"]`).locator("xpath=ancestor::*[contains(@class,'chat-prompt')]").locator(".prompt-note").textContent();
 check(restored.includes("press Send"), `it says to press Send: ${restored}`);
+
+// The notice for VisualCI, each width in a page of its own (a page shrunk from 1440 keeps its old scroll offset).
+if (out) {
+  mkdirSync(out, { recursive: true });
+  for (const width of [1440, 390]) {
+    const shot = await browser.newPage({ viewport: { width, height: 900 } });
+    await shot.goto(`${base}/questions`);
+    await shot.evaluate(() => signin.notice());
+    await shot.locator(".signed-out").waitFor({ state: "visible" });
+    const wide = await shot.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    check(wide <= 0, `the page scrolls sideways by ${wide}px at ${width} with the notice up`);
+    for (const theme of ["light", "dark"]) {
+      await shot.emulateMedia({ colorScheme: theme });
+      await shot.screenshot({ path: `${out}/signed-out-${theme}-${width}.png` });
+    }
+    await shot.close();
+  }
+}
 
 await browser.close();
 console.log("signin-return: ok");
