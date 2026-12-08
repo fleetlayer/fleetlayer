@@ -66,6 +66,16 @@ hostnames, tokens, private repo names, customer data or anything from Nathan's p
 - Check a project's licence before taking anything from it, and ask Nathan about anything else: LGPL with no
   permissive choice, and licences that aren't open source (SSPL, BUSL, "source available").
 
+## Design
+
+Every screen (fleetlayer.ai and its docs, the dashboard and other web pages, both phone apps, the CLI's help and
+output) follows `DESIGN.md` at the root: its words, tokens, components, limits and first-run rules (Nathan, 8 Dec 2026).
+Before calling a screen done, run its checklist and say so in the commit. Then send the commit and its VisualCI build to
+the design reviewer, `fleetlayer craftsman@agents` on Nathan's fleet, which approves the build or answers with a punch
+list. The homepage has one owner, the same session. A new feature never adds a homepage section: it updates its docs page
+and the Features page, and a change to a claim the homepage makes goes to that owner. When Nathan asked for a control or
+a wording himself, his words stand over DESIGN.md: point out the conflict instead of changing it.
+
 ## Browser pages
 
 Nothing a browser can land on may be unstyled or flash white in dark mode (Nathan, 4 Dec 2026). Every HTML page's
@@ -169,8 +179,9 @@ When a feature ships, everything people and agents read about it is updated in t
 - **Its docs page** in `docs/`, and every other page it changes, so no page describes how things worked before.
 - **The guides** it affects (`docs/guides/`), and a file in `docs/guides-to-write.d/` for each setup step or footgun
   found while building it.
-- **The Features page** (`docs/features.md`), and the homepage (`site/src/pages/index.astro` and its twin
-  `site/src/homepage.md`) only when the change alters a claim it makes. The homepage sells: it isn't a feature list.
+- **The Features page** (`docs/features.md`). Never the homepage (`site/src/pages/index.astro` and its twin
+  `site/src/homepage.md`): it sells, it isn't a feature list, and it has one owner (see Design). When a change alters a
+  claim the homepage makes, tell that owner.
 - **The changelog**, as a file of its own in `docs/changelog.d/` named `<YYYY-MM-DD>-<slug>.md` (today's date, a few
   words), holding the entries as they'll read: `- **What changed.** …`. Never write under Unreleased in
   `docs/changelog.md`: every change did, so any two conflicted. The site stitches the files into Unreleased, and
