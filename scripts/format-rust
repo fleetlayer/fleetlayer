@@ -53,7 +53,7 @@ shared_hosts=${XDG_CONFIG_HOME:-$HOME/.config}/fleetlayer/dev-hosts
 host=${FLEETLAYER_DEV_HOST:-}
 for list in .dev-host "$shared_hosts"; do
   if [ -n "$host" ] || [ ! -f "$list" ]; then continue; fi
-  host=$(grep -vE '^\s*(#|$|pool\b)' "$list" | head -1 | awk '{print $1}')
+  host=$(grep -vE '^\s*(#|$|pool\b)' "$list" | head -1 | awk '{print $1}' || true)
 done
 if [ -z "$host" ]; then
   echo "format-rust: no rustfmt here and no build server (.dev-host or $shared_hosts), so ${#files[@]} file(s) stay unformatted" >&2
