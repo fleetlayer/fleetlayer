@@ -527,10 +527,10 @@ and the same relay as `fleetlayer plane chain join` (`core/Enrol.kt`, `core/Enro
   time, and signs the proof and approval decisions. The login key never asks, and only signs in for a device token
   (`POST /v1/chains/verify`). A join that fails for any reason deletes both, including one whose link was proved but
   whose chain couldn't be read: if your other device lists the phone, remove it there.
-- **The phone keeps its place per fleet** (`app/Chains.kt`): plane, root, chain, its key's ID and its device. Approvals
-  are signed from that, never from what the plane says, with the chain key and `fleetlayer-chain-key` and
+- **The phone keeps its place per fleet** (`app/Chains.kt`): control plane, root key, chain, its key's ID and its device. Approvals
+  are signed from that, never from what the control plane says, with the chain key and `fleetlayer-chain-key` and
   `fleetlayer-chain-signature` (`core/Approvals.kt`, `ChainDecision`; `app/ChainApprover.kt`). Signing out forgets
-  the place, and removes the keys when no other fleet on the phone uses that plane.
+  the place, and removes the keys when no other fleet on the phone uses that control plane.
 
 ## Approving with Touch ID or Face ID: what's read is what's signed
 

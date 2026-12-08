@@ -4,6 +4,6 @@
   key stays in the Secure Enclave or the Android Keystore, behind Face ID or the fingerprint, and its login key signs it
   in without a prompt. It trusts the root the fleet serves only once your other device has named that root in the link
   it signed. Until then nothing is kept, and a join that fails leaves no keys behind.
-- **The phone approves on hosted planes.** On a phone that's on your chain, Approve and Refuse are signed with its chain
-  key, which hosted planes require; elsewhere the phone still uses its approver key. The Mac app follows later; until
+- **The phone approves on hosted control planes.** On a phone that's on your chain, Approve and Refuse are signed with its chain
+  key, which hosted control planes require; elsewhere the phone still uses its approver key. The Mac app follows later; until
   then use the phone or `fleetlayer plane chain approve`.
