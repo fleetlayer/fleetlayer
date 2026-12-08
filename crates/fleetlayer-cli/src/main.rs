@@ -618,8 +618,8 @@ enum SessionCommand {
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
-    /// Have a working session read the messages it queued now, as Claude Code's send-now key (ctrl+x ctrl+s,
-    /// ctrl+enter) does: what it's running carries on in the background. Claude Code only; refused when nothing is
+    /// Have a working session read its queued messages now. It's Claude Code's send-now key (ctrl+x ctrl+s,
+    /// ctrl+enter): what it's running carries on in the background. Claude Code only; refused when nothing is
     /// queued, a prompt or menu shows, or someone is typing in it. From another node it's `interrupt` on the session,
     /// asked each time by default.
     SendNow {
@@ -838,7 +838,7 @@ struct ListArgs {
     /// Only sessions active since then: a duration back from now (30m, 2h, 3d) or a time.
     #[arg(long)]
     since: Option<String>,
-    /// The node's or control plane's own view, as JSON, instead of the flat records.
+    /// The node's or control plane's own JSON, instead of the flat records.
     #[arg(long)]
     raw: bool,
     /// One line per session from a template: `{tab}\t{status}` (fields: sessionId, node, tab, cwd, status,
@@ -943,7 +943,7 @@ struct SubscribeArgs {
     /// most 1d. Past it, you're told no result came (it may have been lost) and the subscription ends.
     #[arg(long, requires = "commit", value_name = "DURATION")]
     within: Option<String>,
-    /// Every result of a commit as a message of its own, successes too, in place of one summary.
+    /// Each of a commit's results as its own message, successes too. Without it, one summary.
     #[arg(long, requires = "commit")]
     each: bool,
     /// The session to subscribe, `<tab>@<node>`. Default: the session this runs in.
@@ -953,7 +953,7 @@ struct SubscribeArgs {
     /// newest session, or start one in --cwd, with the event as its first prompt. At most once in ten minutes.
     #[arg(long, conflicts_with = "commit")]
     start: bool,
-    /// The folder to start it in with --start, and the only folder a resumed session may have worked in.
+    /// The folder to start it in with --start. A session it resumes must have worked in this folder too.
     #[arg(long, requires = "start")]
     cwd: Option<PathBuf>,
     /// Which agent a fresh start with --start runs: claude by default, or codex.

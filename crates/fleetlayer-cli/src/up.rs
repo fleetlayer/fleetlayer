@@ -20,15 +20,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(clap::Args, Debug)]
 pub struct UpArgs {
-    /// Join a fleet whose control plane runs elsewhere, at its link address (`wss://control.example/v1/link`),
-    /// instead of running one here. Needs --token-file: the node token from `fleetlayer admin node add <name>` on
+    /// Join a fleet that runs elsewhere, by its link address (`wss://control.example/v1/link`), instead of running
+    /// its control plane here. Needs --token-file: the node token from `fleetlayer admin node add <name>` on
     /// that machine.
     #[arg(long, requires = "token_file")]
     pub join: Option<String>,
     /// The node's token for --join (a file, mode 0600).
     #[arg(long)]
     pub token_file: Option<PathBuf>,
-    /// Don't let a fleet someone else runs decide for this machine, with --join (a hosted control plane). Writes
+    /// Don't trust the joined fleet to decide for this machine (one someone else runs, such as a hosted one). Writes
     /// `untrusted: true` in node.yaml's control block (docs/access-control.md).
     #[arg(long, requires = "join")]
     pub untrusted: bool,
@@ -44,7 +44,7 @@ pub struct UpArgs {
     /// Also summarise this machine's sessions (it runs Claude Code for each summary, so it spends tokens).
     #[arg(long)]
     pub summaries: bool,
-    /// The session that hears about anything going down, `tab` or `tab@node`.
+    /// The session to tell when anything goes down (`tab` or `tab@node`).
     #[arg(long)]
     pub alerts_to: Option<String>,
     /// The gateway's port. Default 7680, or 7690 for a second instance (`$FLEETLAYER_INSTANCE`).

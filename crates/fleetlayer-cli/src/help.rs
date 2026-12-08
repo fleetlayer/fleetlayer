@@ -329,7 +329,7 @@ mod tests {
         let short = cmd.try_get_matches_from_mut(["fleetlayer", "session", "-h"]).unwrap_err().render().to_string();
         let long = cmd.try_get_matches_from_mut(["fleetlayer", "session", "--help"]).unwrap_err().render().to_string();
         // Shown with --nocapture, to look at.
-        for name in ["up", "subscribe", "lease"] {
+        for name in ["up", "msg", "ask", "watch", "subscribe", "lease", "fleet", "find", "pages"] {
             let e = cmd.try_get_matches_from_mut(["fleetlayer", name, "-h"]).unwrap_err();
             std::println!("=== fleetlayer {name} -h\n{}", e.render());
         }
