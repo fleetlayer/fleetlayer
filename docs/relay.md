@@ -1,0 +1,76 @@
+# The relay
+
+A phone can reach a control plane only at an https address. A control plane on a laptop or a home machine often has
+none: no Tailscale, no domain, behind NAT. The relay, `fleetlayer-relay`, gives it one, such as
+`k7m2qx9fpa.fleetlayer.link`, and passes each connection through to it without opening it:
+
+- **The relay can't read the traffic.** It reads only the name a connection asks for (the ClientHello's SNI) and
+  copies every byte on to the control plane. The control plane ends TLS with a certificate of its own, which it gets
+  from Let's Encrypt with the TLS-ALPN-01 check ([HTTPS from the control plane itself](tls.md)). The check passes
+  through the relay like any other connection, so the relay never holds a key for anyone's name.
+- **A name belongs to a key.** A control plane claims its name with an Ed25519 key it keeps, and only a tunnel signed
+  by that key carries the name's connections. There are no accounts. Names are 10 random letters and digits, so they
+  never pass for anyone's brand.
+- **The control plane dials out.** It keeps one WebSocket open to the relay (the tunnel). For each connection the
+  relay announces on it, the control plane opens one more WebSocket to carry that connection. Nothing listens on the
+  control plane's machine.
+
+Fleetlayer runs the public relay at fleetlayer.link. Run your own to use a domain of your own.
+
+## Running it
+
+`fleetlayer-relay --config relay.yaml` reads one settings file:
+
+```yaml
+listen: 0.0.0.0:8443            # where port 443 of every name arrives
+name: relay.example.com         # the relay's own name; control planes get <label>.relay.example.com
+dir: /var/lib/fleetlayer-relay  # the names' database and the relay's own TLS key and ACME account
+proxy_protocol: true            # a TCP load balancer in front sends PROXY headers (v1 or v2)
+acme_directory: https://acme-v02.api.letsencrypt.org/directory   # optional
+limits:                         # optional; these are the defaults
+  names_per_address_per_day: 5
+  idle_days: 90                 # a name nobody connected for this long is released
+  streams_per_name: 256         # connections open at once through one name
+  connections_per_second: 20    # new connections a second through one name
+  bytes_per_month: 107374182400 # 100 GiB a calendar month, both ways
+  open_timeout_secs: 10         # how long a control plane has to open its side of a new connection
+```
+
+- **DNS:** the relay's own name and a wildcard under it (`*.relay.example.com`) both point at the relay (or the
+  load balancer in front of it). Nothing in front of it may end TLS: a proxied Cloudflare record or an HTTP ingress
+  breaks it. A TCP load balancer, or an ingress that passes connections through by name, works.
+- **Its own certificate** covers only its own name, from Let's Encrypt with TLS-ALPN-01, kept in `dir/tls`
+  (private to the relay's user) and `dir/certificates`. Until it arrives, the API doesn't answer.
+- **PROXY protocol:** turn `proxy_protocol` on only when nothing but the load balancer reaches `listen`: the header
+  carries the client's address, which the daily limit on new names counts by. The address is kept only as a salted
+  hash.
+- The image is `ghcr.io/fleetlayer/fleetlayer-relay` (deploy/Dockerfile.relay), built and signed by the Relay image
+  workflow. It runs with a read-only root filesystem and writes only to `dir`.
+
+## The API
+
+On the relay's own name:
+
+| Request | Answer |
+|---|---|
+| `POST /v1/names` with `{"key": "<Ed25519 public key, base64>"}` | 201 `{"label", "address"}` for a new name, 200 with the same for a key that has one already, 429 past the address's names for the day, 403 when the key's name is blocked. |
+| `GET /v1/tunnel` (WebSocket) | The relay sends `{"type":"hello","nonce"}`. The control plane answers `{"type":"auth","name":"<label>","sig"}`, its Ed25519 signature over `fleetlayer-relay tunnel v1\n<label>\n<nonce>`, in base64. Then `{"type":"ready","address"}`, and `{"type":"open","id"}` for each connection. A refusal closes with code 4003 and the reason ("unknown name", "bad signature", "this name is blocked"). A newer tunnel for the same name replaces the older one. |
+| `GET /v1/accept/<id>` (WebSocket) | Carries the connection announced as `id`: the client's bytes arrive as binary messages, the ClientHello first, and the control plane's go back the same way. An id works once and only for 10 seconds. |
+| `GET /healthz` | 200 when healthy, otherwise 503 with the `problems` (see below). |
+
+## Abuse
+
+`fleetlayer-relay block <name> --why "..."` ends the name's tunnel within a minute and refuses it until
+`fleetlayer-relay unblock <name>`. Its key can't claim another name while it's blocked, and a blocked name is never
+released for being idle. The relay's page names the address abuse reports go to.
+
+## Knowing it works
+
+- **`GET /healthz` on the relay's own name** reports the relay's own certificate and how many tunnels are open. It
+  answers 503 when there's still no certificate a day after starting, or when the certificate ends within a week
+  (renewal starts a month before). It's served on the relay's own name over TLS, so a relay that can't get its
+  certificate doesn't answer at all: the uptime check fails either way.
+- **An end-to-end check through a control plane.** A control plane that uses the relay serves its own `/healthz` at
+  its relay address. An uptime check on that address fails when the relay runs but routes nothing: a broken
+  wildcard record, a load balancer that lost its backend, tunnels that stopped opening.
+- A container check that only opens a TCP connection to `listen` shows the process is up, not that it routes.

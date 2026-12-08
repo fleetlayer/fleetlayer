@@ -1,0 +1,110 @@
+name: Relay image
+
+# The relay's image (crates/fleetlayer-relay, deploy/Dockerfile.relay): built on every push to main that touches
+# it, and pushed to ghcr.io/fleetlayer/fleetlayer-relay as :<commit> and :main, so a fix ships without waiting for a
+# release. The digest is in the run's summary; a cluster pins it by digest. Signed with cosign (keyless: the
+# certificate names this workflow on main) and with a build provenance attestation, as the demo's image is.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/fleetlayer-relay/**"
+      - "crates/fleetlayer-tls/**"
+      - "crates/fleetlayer-web/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
+      - "deploy/Dockerfile.relay"
+      - ".github/workflows/relay.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: relay-image
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/Dockerfile.relay
+          push: true
+          provenance: false
+          tags: |
+            ghcr.io/fleetlayer/fleetlayer-relay:${{ github.sha }}
+            ghcr.io/fleetlayer/fleetlayer-relay:main
+          cache-from: type=gha,scope=relay
+          cache-to: type=gha,scope=relay,mode=max
+      # The image starts as a deployment runs it (read-only root, settings mounted, state on a volume), says it's
+      # running, and closes a connection for a name it doesn't serve. Its own certificate can't be had here (no
+      # public name), so its API isn't reached.
+      - name: Smoke test
+        run: |
+          mkdir -p smoke/etc smoke/state
+          cat > smoke/etc/relay.yaml <<'YAML'
+          listen: 0.0.0.0:8443
+          name: relay.example
+          dir: /var/lib/fleetlayer-relay
+          acme_directory: https://acme-staging-v02.api.letsencrypt.org/directory
+          YAML
+          chmod 644 smoke/etc/*
+          chmod 777 smoke/state
+          docker run -d --name relay --read-only -p 127.0.0.1:8443:8443 \
+            -v "$PWD/smoke/etc:/etc/fleetlayer-relay:ro" -v "$PWD/smoke/state:/var/lib/fleetlayer-relay" \
+            "ghcr.io/fleetlayer/fleetlayer-relay@${STEPS_BUILD_OUTPUTS_DIGEST}"
+          for _ in $(seq 1 30); do docker logs relay 2>&1 | grep -q "relay running" && break; sleep 1; done
+          docker logs relay 2>&1 | grep -q "relay running" || { docker logs relay; exit 1; }
+          if timeout 10 openssl s_client -connect 127.0.0.1:8443 -servername aaaaaaaaaa.relay.example < /dev/null; then
+            echo "a name nobody claimed got a TLS session"; docker logs relay; exit 1
+          fi
+          docker stats --no-stream relay
+          docker logs relay
+        env:
+          STEPS_BUILD_OUTPUTS_DIGEST: ${{ steps.build.outputs.digest }}
+      # Trivy, at mise.toml's version, for scripts/scan-image. No cache: this job publishes.
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          install_args: aqua:aquasecurity/trivy
+          cache: false
+      # Fixable HIGH and CRITICAL vulnerabilities fail the run before the image is signed (exceptions:
+      # .trivyignore.yaml).
+      - name: Scan the image
+        env:
+          IMAGE: ghcr.io/fleetlayer/fleetlayer-relay@${{ steps.build.outputs.digest }}
+        run: scripts/scan-image "$IMAGE"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign
+        env:
+          IMAGE: ghcr.io/fleetlayer/fleetlayer-relay@${{ steps.build.outputs.digest }}
+        run: |
+          cosign sign --yes "$IMAGE"
+          cosign verify "$IMAGE" --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/relay.yml@${GITHUB_REF}" > /dev/null
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/fleetlayer/fleetlayer-relay
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - name: Summary
+        run: echo "ghcr.io/fleetlayer/fleetlayer-relay@${STEPS_BUILD_OUTPUTS_DIGEST}" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          STEPS_BUILD_OUTPUTS_DIGEST: ${{ steps.build.outputs.digest }}

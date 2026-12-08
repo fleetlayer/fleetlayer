@@ -2651,6 +2651,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleetlayer-relay"
+version = "0.4.29"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.23.1",
+ "clap",
+ "fleetlayer-tls",
+ "fleetlayer-web",
+ "futures",
+ "hex",
+ "jiff 1.0.3",
+ "rand 0.10.4",
+ "rcgen",
+ "reqwest",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+ "tracing-subscriber",
+ "yaml_serde",
+]
+
+[[package]]
 name = "fleetlayer-rex"
 version = "0.4.29"
 dependencies = [

@@ -1,0 +1,73 @@
+//! The relay's settings, one YAML file.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Where connections arrive (port 443 of every name, through a TCP load balancer or straight).
+    #[serde(default = "default_listen")]
+    pub listen: String,
+    /// The relay's own name (`fleetlayer.link`): it answers its API there, with a certificate of its own. Every
+    /// control plane's name is one label under it (`k7m2qx9fpa.fleetlayer.link`).
+    pub name: String,
+    /// The relay's only state: the names' database and its own TLS key and ACME account (`tls/`, private to it).
+    pub dir: PathBuf,
+    /// The ACME directory for its own certificate (Let's Encrypt's by default).
+    #[serde(default)]
+    pub acme_directory: Option<String>,
+    /// A CA root to trust for the ACME server, for a test CA.
+    #[serde(default)]
+    pub acme_root: Option<PathBuf>,
+    /// Every connection starts with a PROXY protocol header (v1 or v2) from the load balancer, carrying the
+    /// client's address. Turn it on only when nothing but the load balancer can reach `listen`.
+    #[serde(default)]
+    pub proxy_protocol: bool,
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Limits {
+    /// New names one address may claim a day.
+    pub names_per_address_per_day: u32,
+    /// A name nobody has connected for this many days is released.
+    pub idle_days: u32,
+    /// Connections open at once through one name.
+    pub streams_per_name: usize,
+    /// New connections a second through one name (a burst of as many is allowed).
+    pub connections_per_second: u32,
+    /// Bytes a calendar month through one name, both ways. Past it, new connections are refused until the month ends.
+    pub bytes_per_month: u64,
+    /// Seconds a control plane has to answer a new connection (open its side) before the client is dropped.
+    pub open_timeout_secs: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            names_per_address_per_day: 5,
+            idle_days: 90,
+            streams_per_name: 256,
+            connections_per_second: 20,
+            bytes_per_month: 100 << 30,
+            open_timeout_secs: 10,
+        }
+    }
+}
+
+fn default_listen() -> String {
+    "0.0.0.0:8443".to_owned()
+}
+
+impl Config {
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        let text = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("reading {}: {e}", path.display()))?;
+        let mut c: Config = yaml_serde::from_str(&text).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+        c.name = fleetlayer_tls::normalise(&c.name)?;
+        Ok(c)
+    }
+}
