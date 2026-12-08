@@ -99,12 +99,20 @@ class SasTests {
         assertFailsWith<SasProblem> { Sas.macInfo(alicePhone, aliceMac, "txn-1", "ed25519 KEY") }
         // A start message outside what canonical JSON here takes is refused, not guessed at.
         assertFailsWith<SasProblem> { Sas.canonicalJson(Json.parseToJsonElement("""{"a":1.5}""")) }
-        assertFailsWith<SasProblem> { Sas.canonicalJson(Json.parseToJsonElement("""{"a":"é"}""")) }
+        // Text as fleetlayer-plane's canonical writes it (serde_json): UTF-8 as it is, control characters escaped.
+        assertEquals("{\"a\":\"Lee’s é\\u0001\\n\"}", Sas.canonicalJson(Json.parseToJsonElement("{\"a\":\"Lee’s é\\u0001\\n\"}")))
+        assertFailsWith<SasProblem> { Sas.canonicalJson(Json.parseToJsonElement("{\"a\":\"\\ud800\"}")) }
         assertEquals("""{"a":[1,true,"x\"y"],"b":null}""", Sas.canonicalJson(Json.parseToJsonElement("""{ "b": null, "a": [1, true, "x\"y"] }""")))
     }
 
     @Test
-    fun eachAttemptHasFreshKeys() {
+    fun eachAttemptHasFreshKeysAndAgreesOnce() {
         assertFalse(Sas.fresh(crypto).publicB64 == Sas.fresh(crypto).publicB64)
+        // One key pair can't be agreed with two keys (hosted audit, #92), and an ended one can't be agreed at all.
+        val alice = sas("alice")
+        alice.agree(sas("bob").publicB64)
+        assertFailsWith<SasProblem> { alice.agree(sas("bob").publicB64) }
+        val ended = sas("alice").also { it.wipe() }
+        assertFailsWith<SasProblem> { ended.agree(sas("bob").publicB64) }
     }
 }

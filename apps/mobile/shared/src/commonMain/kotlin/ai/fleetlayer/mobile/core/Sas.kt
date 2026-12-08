@@ -39,12 +39,33 @@ class SasDevice(val user: String, val device: String) {
 class Sas private constructor(private val secret: ByteArray, private val crypto: PlaneRootCrypto) {
     val publicKey: ByteArray = crypto.x25519Public(secret)
 
+    // One agreement per key pair (hosted audit, #92): the secret is wiped once it's agreed, or the attempt ends.
+    private var spent = false
+
     /** The public key as the messages carry it: unpadded base64. */
     val publicB64: String get() = b64(publicKey)
 
     /** Agrees with the other side's public key (unpadded base64), refusing one that makes no secret. */
     fun agree(theirs: String): SasEstablished {
-        val bytes = unb64(theirs)?.takeIf { it.size == 32 } ?: throw SasProblem("the other device's key isn't 32 bytes of base64")
+        if (spent) throw SasProblem("this key has been used: every attempt starts with a fresh one")
+        spent = true
+        try {
+            return agreeOnce(theirs)
+        } finally {
+            wipe()
+        }
+    }
+
+    /** Ends this key pair without agreeing: its secret is wiped and it can't be used again. */
+    fun wipe() {
+        spent = true
+        secret.fill(0)
+    }
+
+    private fun agreeOnce(theirs: String): SasEstablished {
+        // The same words as sas.rs, which the enrolment vectors' cancels carry.
+        val decoded = unb64(theirs) ?: throw SasProblem("the other device's key isn't base64")
+        val bytes = decoded.takeIf { it.size == 32 } ?: throw SasProblem("the other device's key isn't 32 bytes")
         val shared = crypto.x25519Agree(secret, bytes)?.takeIf { s -> s.size == 32 && s.any { it != 0.toByte() } }
             ?: throw SasProblem("the other device's key is one that makes no secret: refused")
         return SasEstablished(shared)
@@ -99,11 +120,13 @@ class Sas private constructor(private val secret: ByteArray, private val crypto:
         }
 
         /**
-         * Canonical JSON (Matrix's: keys sorted, no white space) of a start message. Only what a start message holds is
-         * taken (ASCII strings, integers, booleans, arrays and objects); anything else is refused rather than guessed at.
+         * Canonical JSON of a start message, written exactly as fleetlayer-plane's `canonical` writes it (serde_json's
+         * output with keys sorted by their UTF-8 bytes and no white space): text as UTF-8 with only `"`, `\\` and
+         * control characters escaped, as serde_json escapes them. Only what a start message holds is taken (strings,
+         * whole numbers, booleans, null, arrays and objects): anything else is refused rather than guessed at.
          */
         fun canonicalJson(e: JsonElement): String = when (e) {
-            is JsonObject -> e.keys.sorted().joinToString(",", "{", "}") { quote(it) + ":" + canonicalJson(e.getValue(it)) }
+            is JsonObject -> e.keys.sortedWith(UTF8_ORDER).joinToString(",", "{", "}") { quote(it) + ":" + canonicalJson(e.getValue(it)) }
             is JsonArray -> e.joinToString(",", "[", "]") { canonicalJson(it) }
             JsonNull -> "null"
             is JsonPrimitive -> when {
@@ -114,9 +137,35 @@ class Sas private constructor(private val secret: ByteArray, private val crypto:
             }
         }
 
-        private fun quote(s: String): String {
-            if (s.any { it.code < 0x20 || it.code > 0x7e }) throw SasProblem("a start message holds only plain ASCII text")
-            return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+        private val UTF8_ORDER = Comparator<String> { a, b ->
+            val x = a.encodeToByteArray()
+            val y = b.encodeToByteArray()
+            (0 until minOf(x.size, y.size)).firstOrNull { x[it] != y[it] }
+                ?.let { (x[it].toInt() and 0xff) - (y[it].toInt() and 0xff) } ?: (x.size - y.size)
+        }
+
+        // serde_json's escapes: the short ones it has, \u00xx (lower-case hex) for other control characters, nothing else.
+        private fun quote(s: String): String = buildString {
+            append('"')
+            var i = 0
+            while (i < s.length) {
+                val c = s[i]
+                if (c.isHighSurrogate() && (i + 1 >= s.length || !s[i + 1].isLowSurrogate())) throw SasProblem("a start message's text isn't valid Unicode")
+                if (c.isLowSurrogate() && (i == 0 || !s[i - 1].isHighSurrogate())) throw SasProblem("a start message's text isn't valid Unicode")
+                when {
+                    c == '"' -> append("\\\"")
+                    c == '\\' -> append("\\\\")
+                    c == '\b' -> append("\\b")
+                    c == '\u000c' -> append("\\f")
+                    c == '\n' -> append("\\n")
+                    c == '\r' -> append("\\r")
+                    c == '\t' -> append("\\t")
+                    c.code < 0x20 -> append("\\u00").append(c.code.toString(16).padStart(2, '0'))
+                    else -> append(c)
+                }
+                i++
+            }
+            append('"')
         }
 
         /** IDs the info strings may name: 1 to 128 visible ASCII characters, none of them '|'. */
