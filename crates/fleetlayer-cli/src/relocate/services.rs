@@ -103,6 +103,9 @@ pub fn exited(kind: &Kind) -> Option<String> {
         return None;
     }
     let pid: i32 = std::fs::read_to_string(run_dir().join(format!("{unit}.pid"))).ok()?.trim().parse().ok()?;
+    // Reap it if it's this process's child (started here again after a move was undone): until then it stays a
+    // zombie, which counts as alive.
+    let _ = nix::sys::wait::waitpid(nix::unistd::Pid::from_raw(pid), Some(nix::sys::wait::WaitPidFlag::WNOHANG));
     if alive(pid) {
         return None;
     }

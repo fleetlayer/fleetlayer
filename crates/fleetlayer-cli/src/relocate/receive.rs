@@ -446,14 +446,19 @@ pub async fn health(id: &str) -> anyhow::Result<()> {
     std::io::stdin().read_to_string(&mut input)?;
     let req: HealthRequest = serde_json::from_str(&input)?;
     let kind = session_kind(id)?;
+    wait_healthy(&kind, &req, "there").await?;
+    print(&json!({"healthy": true}))
+}
+
+/// Wait until what runs `kind` on this machine is healthy, up to the request's timeout; an error says why not, with
+/// the end of its log when it has stopped. `place` names this machine in that error ("there", "here").
+pub async fn wait_healthy(kind: &Kind, req: &HealthRequest, place: &str) -> anyhow::Result<()> {
     let until = Instant::now() + Duration::from_secs(req.timeout_secs.max(1));
     loop {
-        match unhealthy(&kind, &req).await {
-            None => {
-                return print(&json!({"healthy": true}));
-            }
-            Some(why) if let Some(log) = services::exited(&kind) => {
-                anyhow::bail!("it stopped there ({why}); the end of its log:\n{log}")
+        match unhealthy(kind, req).await {
+            None => return Ok(()),
+            Some(why) if let Some(log) = services::exited(kind) => {
+                anyhow::bail!("it stopped {place} ({why}); the end of its log:\n{log}")
             }
             Some(why) if Instant::now() >= until => anyhow::bail!("not healthy after {}s: {why}", req.timeout_secs),
             Some(_) => tokio::time::sleep(Duration::from_millis(500)).await,

@@ -87,6 +87,8 @@ pub struct Inspected {
     pub plugin_block: Option<String>,
     /// The port it listens on now, when it has a fixed one.
     pub port: Option<u16>,
+    /// Where it listens now, as its settings say (`listen:`), when it has a fixed port.
+    pub listen: Option<String>,
     /// Whether it serves anything over the network (a plugin with a `listen:`).
     pub listens: bool,
     pub route: Option<Route>,
@@ -380,10 +382,12 @@ pub fn inspect_plugin(here: &Here, name: &str, announced: &[Value]) -> anyhow::R
         }
     }
     i.listens = block.lines().any(|l| l.trim_start().starts_with("listen:"));
-    i.port = block
+    let listen = block
         .lines()
         .find_map(|l| l.trim_start().strip_prefix("listen:"))
-        .and_then(|l| port_of(l.split('#').next().unwrap_or("").trim()));
+        .map(|l| l.split('#').next().unwrap_or("").trim().trim_matches('"').to_string());
+    i.port = listen.as_deref().and_then(port_of);
+    i.listen = listen.filter(|_| i.port.is_some());
     let mine: Vec<&Value> = announced.iter().filter(|s| s["plugin"] == name).collect();
     i.route = match mine.first() {
         Some(s) => Some(Route {
@@ -464,6 +468,7 @@ pub fn inspect(here: &Here, kind: &Kind, announced: &[Value]) -> anyhow::Result<
                 ));
             }
             i.port = v["listen"].as_str().and_then(port_of);
+            i.listen = v["listen"].as_str().filter(|_| i.port.is_some()).map(String::from);
             i.route = Some(Route { name: "control".into(), health: Some("/healthz".into()), hosts: vec![] });
             Ok(i)
         }
@@ -482,6 +487,8 @@ pub fn inspect(here: &Here, kind: &Kind, announced: &[Value]) -> anyhow::Result<
                 i.state.push(state);
             }
             i.port = v["listen"].as_str().and_then(port_of).or(Some(7680));
+            i.listen =
+                Some(v["listen"].as_str().filter(|l| port_of(l).is_some()).unwrap_or("127.0.0.1:7680").to_string());
             for (name, s) in v["services"].as_object().into_iter().flatten() {
                 if s["url"].as_str().is_some_and(|u| u.contains("://127.0.0.1") || u.contains("://localhost")) {
                     i.notes.push(format!(
