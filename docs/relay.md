@@ -21,7 +21,7 @@ Fleetlayer runs the public relay at fleetlayer.link. Run your own to use a domai
 
 `fleetlayer up` sets this up by itself on a computer without Tailscale. By hand:
 
-1. `fleetlayer-control relay claim` makes the control plane's key (`relay-key` in its TLS keys' directory) and prints
+1. `fleetlayer admin relay claim` makes the control plane's key (`relay-key` in its TLS keys' directory) and prints
    its address, `https://k7m2qx9fpa.fleetlayer.link`. Run it again any time: it prints the same address. Pass `--url`
    for another relay.
 2. Add the name and the relay to `tls:` in `control.yaml`, and restart the control plane:

@@ -62,7 +62,7 @@ tls:
 - The plain listeners (`listen`, `hooks_listen` at the top level) keep working beside the TLS ones. Keep them for the
   machine or the cluster's own traffic (health checks, a plane signer in the same cell), and don't route outside
   traffic to them.
-- `relay` makes the name under the relay's (`k7m2qx9fpa.fleetlayer.link`, from `fleetlayer-control relay claim`)
+- `relay` makes the name under the relay's (`k7m2qx9fpa.fleetlayer.link`, from `fleetlayer admin relay claim`)
   reach the control plane through [the relay](relay.md), for a control plane with no public address: `listen` can
   then stay on `127.0.0.1`.
 - To try it without using up Let's Encrypt's limits, set `acme_directory` to its staging directory,
