@@ -15,6 +15,7 @@ mod render;
 mod rollout;
 mod s3;
 mod support;
+mod witnesses;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
