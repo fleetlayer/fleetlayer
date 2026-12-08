@@ -69,8 +69,9 @@ do there is what you'd do on the dashboard, as you.
   right session even when two machines each have a session with the same name. A tab group's title alone never
   decides it. The extension remembers each group's session until Chrome closes, so the chat stays after the agent
   disconnects.
-- **Only this extension can show the dashboard in a frame.** The dashboard allows framing by this extension's own
-  origin and nothing else, so no website can put your dashboard's forms inside its page.
+- **Only this extension can show the dashboard in a frame, and only the chat.** No website can put your dashboard's
+  forms inside its page, and approvals, sharing, restarts and the rest of the dashboard never show in the panel: a
+  permission to approve opens in a tab of its own ([details](dashboard.md#in-chromes-side-panel)).
 - **An invitation (coming next) is a message from you** to the session you picked, saying which tab it now has
   (address and title), sent the same way. The extension puts the tab in that session's group: straight away when the
   session is connected, or in a grey group with its name that it picks up at its next connection.

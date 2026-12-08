@@ -4,8 +4,12 @@
 //! person is on, with the dashboard's sign-in and its checks, so the extension keeps no token and the control plane
 //! nothing new. Three things make that work:
 //!
-//! - **Only that extension may frame the dashboard** ([`FRAME_ANCESTORS`]): its ID is fixed (it keeps the Playwright
-//!   Extension's, which Playwright MCP opens), and no web page can frame it.
+//! - **Only that extension may frame the dashboard, and only the panel's pages** ([`FRAME_ANCESTORS`], [`frameable`]):
+//!   its ID is fixed (it keeps the Playwright Extension's, which Playwright MCP opens), and no web page can frame it.
+//!   Every other page (approvals, settings, people, rules) keeps `frame-ancestors 'none'` and `X-Frame-Options: DENY`,
+//!   and a form sent from the panel to anything but the panel's own actions is refused, so nothing that grants or takes
+//!   away rights can be clicked inside a frame. The session page in the panel leaves out its share, model and restart
+//!   controls, and a permission prompt is answered in a tab of its own.
 //! - **A framed page is laid out for a narrow panel** ([`layer`], [`framed`]): no sidebar, links to other pages open
 //!   in a tab of their own. The browser says a page is loaded in a frame (`Sec-Fetch-Dest: iframe`, on every
 //!   navigation in it, a form's redirect included), so no address changes and every page works framed as it is.
@@ -24,14 +28,12 @@ use serde::Deserialize;
 use crate::views::{enc, esc};
 use crate::web::{App, simple, viewer};
 
-/// Fleetlayer for Chrome's ID, the one its manifest's key gives it (apps/chrome/manifest.json).
-pub const EXTENSION_ID: &str = "mmlmfjhmonkocbjadbfplnigmagldckm";
-
-/// The pages that may frame the dashboard: the extension's own, and no others.
+/// The pages that may frame the panel's pages: Fleetlayer for Chrome's own (its ID is the one its manifest's key gives
+/// it, apps/chrome/manifest.json), and no others.
 pub const FRAME_ANCESTORS: &str = "frame-ancestors chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm";
 
 tokio::task_local! {
-    static FRAMED: bool;
+    pub(crate) static FRAMED: bool;
 }
 
 /// Whether the page being made is for the extension's panel.
@@ -39,16 +41,55 @@ pub fn framed() -> bool {
     FRAMED.try_with(|f| *f).unwrap_or(false)
 }
 
-/// Whether the browser is loading this into a frame. Only the extension may frame the dashboard ([`FRAME_ANCESTORS`]),
-/// so a framed page is the panel's.
+/// The header the dashboard's script adds to its own requests from a page in the panel (web/dashboard.js), so a
+/// page's live updates are laid out for the panel too. It can only take controls away, never add any.
+pub const PANEL_HEADER: &str = "x-fleetlayer-panel";
+
+/// Whether this request is the panel's: the browser loading a page into a frame (only the extension may frame the
+/// dashboard, [`FRAME_ANCESTORS`]), or the script of a page there.
 pub fn is_framed(headers: &HeaderMap) -> bool {
-    headers.get("sec-fetch-dest").and_then(|v| v.to_str().ok()) == Some("iframe")
+    headers.get("sec-fetch-dest").and_then(|v| v.to_str().ok()) == Some("iframe") || headers.contains_key(PANEL_HEADER)
 }
 
-/// Notes, for the pages made while answering, whether this request is the panel's.
+/// Whether the extension may frame this path, and the panel send to it: the panel's own pages, a session's page with
+/// its live updates and pictures, writing to it (say, stop, send now, a prompt's answer), answering its questions, and
+/// the framed sign-in. Nothing else, so approvals, sharing, restarts, rules and people never show in a frame.
+pub fn frameable(path: &str) -> bool {
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    match parts.as_slice() {
+        ["_", "panel", _] | ["_", "login"] => true,
+        ["sessions", node, id] => !node.is_empty() && !id.is_empty(),
+        ["_", "sessions", node, id, act] => {
+            !node.is_empty()
+                && !id.is_empty()
+                && matches!(*act, "chat" | "image" | "say" | "interrupt" | "send-now" | "answer")
+        }
+        ["_", "questions", node, id, form] => !node.is_empty() && !id.is_empty() && !form.is_empty(),
+        _ => false,
+    }
+}
+
+/// Notes, for the pages made while answering, whether this request is the panel's; refuses the panel's sends to
+/// anything but its own actions; and lets the extension frame the panel's pages (every other page keeps the
+/// dashboard's `frame-ancestors 'none'` and `X-Frame-Options: DENY`).
 pub async fn layer(req: Request, next: Next) -> Response {
     let framed = is_framed(req.headers());
-    FRAMED.scope(framed, next.run(req)).await
+    let ok = frameable(req.uri().path());
+    if framed && !ok && req.method() != axum::http::Method::GET && req.method() != axum::http::Method::HEAD {
+        return simple(
+            StatusCode::FORBIDDEN,
+            "Open the dashboard for this",
+            "<p>This is done in the dashboard's own tab, never inside the panel.</p>",
+        );
+    }
+    let mut res = FRAMED.scope(framed, next.run(req)).await;
+    if ok {
+        let csp = crate::web::CSP.replace("frame-ancestors 'none'", FRAME_ANCESTORS);
+        let h = res.headers_mut();
+        h.insert(axum::http::header::CONTENT_SECURITY_POLICY, axum::http::HeaderValue::from_str(&csp).expect("a header value"));
+        h.remove("x-frame-options");
+    }
+    res
 }
 
 /// The framed sign-in page: the usual sign-in opens in a tab, and this page tries `next` again every few seconds, which
@@ -142,13 +183,89 @@ mod tests {
         (status, headers, String::from_utf8_lossy(&b).into())
     }
 
-    #[tokio::test]
-    async fn only_the_extension_may_frame_the_dashboard() {
-        let (_, h, _) = get(&demo(), "/", false).await;
+    fn framing(h: &axum::http::HeaderMap) -> (String, Option<String>) {
         let csp = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
-        assert!(csp.contains("frame-ancestors chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm;"), "{csp}");
-        assert!(!csp.contains("frame-ancestors 'none'"));
-        assert!(h.get("x-frame-options").is_none(), "its DENY would refuse the panel too");
+        let fa = csp.split(';').map(str::trim).find(|d| d.starts_with("frame-ancestors")).unwrap().to_string();
+        (fa, h.get("x-frame-options").map(|v| v.to_str().unwrap().to_string()))
+    }
+
+    #[tokio::test]
+    async fn only_the_extension_may_frame_only_the_panels_pages() {
+        let ext = "frame-ancestors chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm".to_string();
+        for path in ["/sessions/workers/a7c2", "/_/panel/session?to=docs-site%40workers", "/_/sessions/workers/a7c2/chat"] {
+            for framed in [true, false] {
+                let (_, h, _) = get(&demo(), path, framed).await;
+                assert_eq!(framing(&h), (ext.clone(), None), "{path}");
+            }
+        }
+        // Everything else, framed or not: never in a frame.
+        for path in ["/", "/approvals", "/people", "/rules", "/access", "/sessions", "/sessions/new", "/questions"] {
+            for framed in [true, false] {
+                let (_, h, _) = get(&demo(), path, framed).await;
+                assert_eq!(framing(&h), ("frame-ancestors 'none'".into(), Some("DENY".into())), "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn frameable_paths() {
+        for p in [
+            "/_/panel/session",
+            "/_/login",
+            "/sessions/n/s",
+            "/_/sessions/n/s/say",
+            "/_/sessions/n/s/answer",
+            "/_/questions/n/s/f",
+        ] {
+            assert!(super::frameable(p), "{p}");
+        }
+        for p in [
+            "/approvals",
+            "/_/approvals/a1",
+            "/_/sessions/n/s/share",
+            "/_/sessions/n/s/shares/x/end",
+            "/_/sessions/n/s/restart",
+            "/_/sessions/n/s/model",
+            "/_/sessions/n/s/command",
+            "/_/sessions/start",
+            "/_/people/add",
+            "/_/windows/r/close",
+            "/sessions//s",
+            "/sessions/n/s/x",
+            "/_/panel/a/b",
+        ] {
+            assert!(!super::frameable(p), "{p}");
+        }
+    }
+
+    async fn post(app: &Arc<App>, path: &str, h: Option<(&str, &str)>) -> StatusCode {
+        let mut req = Request::post(path).header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if let Some((k, v)) = h {
+            req = req.header(k, v);
+        }
+        router(app.clone()).oneshot(req.body(Body::from("csrf=demo")).unwrap()).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn the_panel_cant_send_to_anything_but_its_own_actions() {
+        for h in [("sec-fetch-dest", "iframe"), (super::PANEL_HEADER, "1")] {
+            for path in ["/_/sessions/workers/a7c2/restart", "/_/sessions/workers/a7c2/share", "/_/approvals/a1"] {
+                assert_eq!(post(&demo(), path, Some(h)).await, StatusCode::FORBIDDEN, "{path} {h:?}");
+                assert_ne!(post(&demo(), path, None).await, StatusCode::FORBIDDEN, "{path} from its own tab");
+            }
+            assert_ne!(post(&demo(), "/_/sessions/workers/a7c2/say", Some(h)).await, StatusCode::FORBIDDEN);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_session_page_in_the_panel_leaves_out_its_admin_controls() {
+        let (_, _, own) = get(&demo(), "/sessions/workers/a7c2", false).await;
+        let (_, _, panel) = get(&demo(), "/sessions/workers/a7c2", true).await;
+        for action in ["/restart\"", "/model\"", "/share\""] {
+            assert!(own.contains(action), "{action} in its own tab");
+            assert!(!panel.contains(action), "{action} in the panel");
+        }
+        assert!(panel.contains("/say\""), "the message box stays");
     }
 
     #[tokio::test]

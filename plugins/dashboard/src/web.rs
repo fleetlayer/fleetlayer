@@ -521,14 +521,13 @@ pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener) -> anyhow::
 }
 
 /// Scripts and styles from the dashboard itself, plus the inline styles of Fleetlayer's shared pages (the first
-/// paint's background, the sign-in hop), allowed by their hashes. Framed only by Fleetlayer for Chrome's panel
-/// ([`crate::panel`]), never by a web page.
-static CSP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+/// paint's background, the sign-in hop), allowed by their hashes. Never framed, except the few pages of Fleetlayer for
+/// Chrome's panel, which [`crate::panel::layer`] lets that extension alone frame.
+pub(crate) static CSP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
         "default-src 'none'; script-src 'self'; style-src 'self' {}; style-src-attr 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; \
-        connect-src 'self'; form-action 'self'; {}; base-uri 'none'",
-        *fleetlayer_web::STYLE_SRC,
-        crate::panel::FRAME_ANCESTORS
+        connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        *fleetlayer_web::STYLE_SRC
     )
 });
 
@@ -538,8 +537,7 @@ async fn security_headers(mut res: Response) -> Response {
         h.insert(header::HeaderName::from_static(k), HeaderValue::from_static(v));
     };
     h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&CSP).expect("a header value"));
-    // No X-Frame-Options: its DENY would also refuse the extension's panel, which the policy's frame-ancestors allows
-    // (and browsers that know frame-ancestors follow it over X-Frame-Options anyway).
+    set(h, "x-frame-options", "DENY");
     set(h, "referrer-policy", "no-referrer");
     set(h, "x-content-type-options", "nosniff");
     if !h.contains_key(header::CACHE_CONTROL) {
@@ -1492,8 +1490,13 @@ async fn page_session(
         views::session_queue(x, &base, &v.csrf, can.is_ok()),
         views::composer(x, &base, &v.csrf, person_id(&v).unwrap_or("you"), can, note)
     );
-    let sharing =
-        sharing + &act::model_form(x, &base, &v.csrf, can.is_ok()) + &act::restart_form(x, &base, &v.csrf, can.is_ok());
+    // In Fleetlayer for Chrome's panel, only the chat: sharing, the model and restarts stay in the dashboard's own tab
+    // (`crate::panel`).
+    let sharing = if crate::panel::framed() {
+        String::new()
+    } else {
+        sharing + &act::model_form(x, &base, &v.csrf, can.is_ok()) + &act::restart_form(x, &base, &v.csrf, can.is_ok())
+    };
     let mut main = views::session_page(
         x,
         &c,

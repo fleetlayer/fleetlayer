@@ -1,3 +1,16 @@
+// In Fleetlayer for Chrome's side panel (body.framed, src/panel.rs), this page's own requests say so, so what they
+// bring back (live updates, a re-drawn prompt) is laid out for the panel too, without the controls it leaves out.
+if (document.body.classList.contains("framed")) {
+  const own = window.fetch.bind(window);
+  window.fetch = (input, init = {}) => {
+    const u = new URL(input instanceof Request ? input.url : String(input), location.href);
+    if (u.origin !== location.origin) return own(input, init);
+    const headers = new Headers(init.headers || (input instanceof Request ? input.headers : undefined));
+    headers.set("X-Fleetlayer-Panel", "1");
+    return own(input, { ...init, headers });
+  };
+}
+
 // Signed out while on a page. The session usually outlives restarts and slides with use, but it can still lapse (a tab
 // left for more than 12 hours, 14 days since the passkey). Then whatever finds out (an answer, a message, the live
 // view's read) calls `signin.lost`: everything typed on the page is kept in this browser, with which Send was pressed,
