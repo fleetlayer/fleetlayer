@@ -198,6 +198,11 @@ data class ApprovalAnswer(
     val fleet: ApproverFleet? = null,
     /** Whether this person may decide it: only the fleet's admins do. Anyone else sees their own requests, read-only. */
     val mayDecide: Boolean? = null,
+    /**
+     * Whether the plane takes decisions only from people's chain devices (hosted planes, sc-10981): approver keys are
+     * gone there and a token only refuses. Said in `fleet`.
+     */
+    val chainApprovals: Boolean = false,
 ) {
     /** Whether to offer Approve and Refuse (a control plane that doesn't say: yes, as before). */
     val decides: Boolean get() = mayDecide ?: true
@@ -235,6 +240,7 @@ data class ApprovalAnswer(
                 parts = LinePart.list(o),
                 fleet = o.optional("fleet") { ApproverFleet.fromJson(it) },
                 mayDecide = o.optional("mayDecide") { it.asBoolean() },
+                chainApprovals = o.optional("fleet") { f -> f.asObject().optional("chainApprovals") { it.asBoolean() } } ?: false,
             )
         }
     }
@@ -529,6 +535,59 @@ object ApproverBytes {
     private const val HEX = "0123456789abcdef"
 }
 
+/**
+ * This device as a decision on its person's chain names it (sc-11243): the plane and root from the root it pinned, the
+ * chain and key from its own chain record. Never from what the plane sends.
+ */
+data class ChainSigner(val plane: String, val root: String, val chain: String, val kid: String)
+
+/**
+ * A decision signed with this device's key on its person's chain, as fleetlayer-plane's `approval::bytes` builds it
+ * (`docs/device-chains.md`, "Approve from a device on your chain"). The control plane checks it against the chain as
+ * it stands. Tested against fleetlayer-plane's approval-vectors.json.
+ */
+object ChainDecision {
+    const val DOMAIN = "fleetlayer chain approval decision v1"
+
+    /** The longest signature taken: any ES256 signature in ASN.1 DER fits in 72 bytes. */
+    const val MAX_SIGNATURE = 72
+
+    /**
+     * The bytes to sign: `signer` from this device's own records, `tenant` the fleet's ID from the fetched answer, and
+     * the request as the plane stored it. Null when a field is empty where it can't be, or holds a line break (a
+     * stored request never does): nothing to sign.
+     */
+    fun bytes(
+        signer: ChainSigner,
+        tenant: String,
+        request: Approval,
+        approve: Boolean,
+        sha256: (ByteArray) -> ByteArray = PLATFORM_SHA256,
+    ): ByteArray? {
+        val required = listOf(signer.plane, signer.root, signer.chain, signer.kid, tenant, request.id, request.from, request.verb, request.to)
+        if (required.any { it.isEmpty() }) return null
+        val detail = request.detail?.let { ApproverBytes.hex(sha256(it.encodeToByteArray())) } ?: "-"
+        val fields = listOf(
+            "plane" to signer.plane, "root" to signer.root, "chain" to signer.chain, "key" to signer.kid, "tenant" to tenant,
+            "id" to request.id, "decision" to if (approve) "approve" else "refuse", "from" to request.from,
+            "verb" to request.verb, "to" to request.to, "detail-sha256" to detail, "hold-ms" to request.holdMs.toString(),
+            "created-at" to request.createdAt.toString(),
+        )
+        if (fields.any { (_, v) -> '\n' in v || '\r' in v }) return null
+        return ("$DOMAIN\n" + fields.joinToString("") { (k, v) -> "$k ${v.encodeToByteArray().size}:$v\n" }).encodeToByteArray()
+    }
+}
+
+/** A decision signed by this device's chain key, as the headers of `POST /v1/approvals/<id>`. */
+class ChainSignature(val kid: String, val signature: ByteArray) {
+    internal val headers: Map<String, String>
+        get() = mapOf("fleetlayer-chain-key" to kid, "fleetlayer-chain-signature" to PlaneRoot.base64url(signature))
+
+    override fun equals(other: Any?): Boolean = other is ChainSignature && other.kid == kid && other.signature.contentEquals(signature)
+
+    override fun hashCode(): Int = kid.hashCode() * 31 + signature.contentHashCode()
+}
+
 /** A signature by one of this device's approver keys, as the headers of a request. */
 class ApproverSignature(
     /** The key's ID from enrolment (`apk_…`). */
@@ -567,6 +626,18 @@ fun APIRequest.Companion.approval(id: String, signature: ApproverSignature? = nu
  */
 fun APIRequest.Companion.decide(id: String, approve: Boolean, signature: ApproverSignature): APIRequest? {
     if (!Approval.isID(id)) return null
+    return APIRequest(
+        method = "POST", path = "v1/approvals/$id", body = requestBody(jsonObjectOf("approve" to approve.json)), headers = signature.headers,
+    )
+}
+
+/**
+ * A decision signed with this device's chain key over [ChainDecision.bytes] (sc-11243). Null when `id` can't be an
+ * approval's ID, or the signature is empty or longer than an ES256 one.
+ */
+fun APIRequest.Companion.decide(id: String, approve: Boolean, signature: ChainSignature): APIRequest? {
+    if (!Approval.isID(id)) return null
+    if (signature.signature.isEmpty() || signature.signature.size > ChainDecision.MAX_SIGNATURE) return null
     return APIRequest(
         method = "POST", path = "v1/approvals/$id", body = requestBody(jsonObjectOf("approve" to approve.json)), headers = signature.headers,
     )
