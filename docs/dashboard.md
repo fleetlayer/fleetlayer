@@ -103,7 +103,7 @@ admin (People, Teams, Rules, Access, Guests).
   session moves as its own page's Model control moves it (for that session only, as you; see [Changing a running
   session's model](harnesses.md#changing-a-running-sessions-model)), a few at a time, and the page then says how many
   moved and names any that didn't with why. The panel stays open, ticks and all, while the page updates, and on the
-  Models tab **Change these** opens it with that model's sessions ticked. Someone who can't write to
+  Models tab **Change settings** opens it with that model's sessions ticked. Someone who can't write to
   sessions sees the Models tab without it. Each session has a **page of its own**: its
   conversation as a chat that updates while you watch (every second and a half while the agent works), with your
   words and other sessions' as bubbles, the agent's answers in Markdown with the pictures it shows, each run of tool

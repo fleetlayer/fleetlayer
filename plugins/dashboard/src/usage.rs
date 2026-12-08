@@ -241,7 +241,7 @@ fn other_harnesses(s: &Snapshot, c: &Ctx) -> String {
     o
 }
 
-fn harness_word(h: &str) -> String {
+pub(crate) fn harness_word(h: &str) -> String {
     match h {
         "codex" => "Codex".into(),
         "claude" => "Claude".into(),
