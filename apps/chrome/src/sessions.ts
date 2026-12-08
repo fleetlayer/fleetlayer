@@ -21,9 +21,24 @@
 // now; a tab in a group whose agent has disconnected (the grey group it leaves) still belongs to that agent, so the
 // person can tell it they're done there. What's kept lasts until Chrome restarts (group IDs don't outlive it).
 
+import type { ClientSession } from './clientSession';
 import type { TabRegistry } from './tabRegistry';
 
 const STORAGE_KEY = 'fleetlayerGroupSessions';
+const PERSONS_TABS_KEY = 'fleetlayerPersonsTabs';
+
+// Tabs the person gave an agent: theirs, so an agent closing one lets go of it, and it stays open (clientSession.ts,
+// tabGroupManager.ts).
+export async function isPersonsTab(tabId: number): Promise<boolean> {
+  const { [PERSONS_TABS_KEY]: tabs = [] } = await chrome.storage.session.get(PERSONS_TABS_KEY);
+  return (tabs as number[]).includes(tabId);
+}
+
+async function markPersonsTab(tabId: number): Promise<void> {
+  const { [PERSONS_TABS_KEY]: tabs = [] } = await chrome.storage.session.get(PERSONS_TABS_KEY);
+  if (!(tabs as number[]).includes(tabId))
+    await chrome.storage.session.set({ [PERSONS_TABS_KEY]: [...(tabs as number[]), tabId] });
+}
 
 export type TabContext = {
   // The session's address, `<tab>@<node>` (or `<session ID>@<node>`), when the tab is an agent's.
@@ -54,6 +69,39 @@ export class SessionDirectory {
       return;
     groups[groupId] = session;
     await chrome.storage.session.set({ [STORAGE_KEY]: groups });
+  }
+
+  // The person invited `session` to a tab, from the panel, after the dashboard told that session (as them) it has the
+  // tab. Connected now: the tab joins its tabs (and its group). Not connected: the tab goes in a grey group of its own
+  // under the session's name, which its next connection takes (`invitedGroups`).
+  async invite(tabId: number, session: string, live: ClientSession | undefined): Promise<void> {
+    const tab = await chrome.tabs.get(tabId);
+    if (this._registry.ownerOf(tabId))
+      throw new Error('An agent is using this tab already');
+    await markPersonsTab(tabId);
+    if (live) {
+      this._registry.claim(tab, live);
+      return;
+    }
+    // Its grey group, the one it left or an earlier invitation's, else a new one.
+    const [waiting] = await this.invitedGroups(session);
+    if (waiting !== undefined) {
+      await chrome.tabs.group({ groupId: waiting, tabIds: [tabId] });
+      return;
+    }
+    const groupId = await chrome.tabs.group({ tabIds: [tabId], createProperties: { windowId: tab.windowId } });
+    // The title the session's next connection names its group with: its name, without the computer.
+    const title = session.slice(0, session.lastIndexOf('@'));
+    await chrome.tabGroups.update(groupId, { title, color: 'grey' });
+    await this.remember(groupId, session);
+  }
+
+  // The grey groups the person put tabs in for `session` while it wasn't connected, which no one has taken since.
+  async invitedGroups(session: string): Promise<number[]> {
+    const groups = await this._groups();
+    const ids = Object.entries(groups).filter(([, s]) => s === session).map(([id]) => Number(id));
+    const live = await chrome.tabGroups.query({ color: 'grey' });
+    return ids.filter(id => live.some(group => group.id === id));
   }
 
   async context(tabId: number): Promise<TabContext> {

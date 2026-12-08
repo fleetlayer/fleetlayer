@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// Modified by Fleetlayer (2026): the status names each session's tab group title.
+// Modified by Fleetlayer (2026): the status names each session's tab group title; the connection of a Fleetlayer session.
 
 
 import { Channel } from './channel';
@@ -50,6 +50,11 @@ export class ConnectionBroker {
       if (relayUrl)
         void this._reject(relayUrl, 'User closed the connect page');
     });
+  }
+
+  // Fleetlayer: the newest connection for a Fleetlayer session (`<tab>@<node>`), if it's connected now.
+  liveSession(fleetlayerSession: string): ClientSession | undefined {
+    return [...this._sessions.values()].reverse().find(session => session.options.fleetlayerSession === fleetlayerSession);
   }
 
   // The relay waits for the extension, and a connection that closes at once tells it to stop.

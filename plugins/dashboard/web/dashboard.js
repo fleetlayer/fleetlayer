@@ -1259,6 +1259,18 @@ signin.restore();
   });
 })();
 
+// An invitation sent from the panel (src/panel.rs): tell the panel which agent has the tab now, so it puts the tab in
+// that agent's group. Only to Fleetlayer for Chrome's own pages, never to whatever framed this.
+{
+  const invited = document.querySelector("body.framed [data-invited]");
+  if (invited && window.parent !== window) {
+    window.parent.postMessage(
+      { type: "fleetlayer.invited", session: invited.dataset.invited },
+      "chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm",
+    );
+  }
+}
+
 // In Fleetlayer for Chrome's side panel (body.framed, src/panel.rs), a link to another page opens in a tab of its own,
 // so the panel stays on the session the person is chatting with. Links within the page (older messages) stay here.
 if (document.body.classList.contains("framed")) {

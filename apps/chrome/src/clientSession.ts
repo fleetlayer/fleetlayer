@@ -13,9 +13,11 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+// Modified by Fleetlayer (2026): an agent closing a tab the person gave it lets go of it.
 
 
 import { checkCdpMethod } from './cdpPolicy';
+import { isPersonsTab } from './sessions';
 
 import type { ClientChannel } from './channel';
 import type { OwnedTab } from './ownedTab';
@@ -160,6 +162,13 @@ export class ClientSession {
     const target = this._findTarget(target => target.targetInfo.targetId === targetId);
     if (!target)
       return { success: false };
+    // Fleetlayer: a tab the person gave the agent stays open, out of its group: the agent lets go of it.
+    if (await isPersonsTab(target.tab.tabId)) {
+      const tabId = target.tab.tabId;
+      await this._registry.release(tabId);
+      await chrome.tabs.ungroup(tabId).catch(() => {});
+      return { success: true };
+    }
     await chrome.tabs.remove(target.tab.tabId);
     return { success: true };
   }

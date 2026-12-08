@@ -150,6 +150,183 @@ pub async fn open_session(State(app): State<std::sync::Arc<App>>, headers: Heade
     }
 }
 
+/// The tab the person is inviting an agent to, as the extension read it from Chrome.
+#[derive(Deserialize)]
+pub struct TabQuery {
+    url: Option<String>,
+    title: Option<String>,
+}
+
+/// The longest page address and title an invitation carries.
+const URL_MAX: usize = 2048;
+const TITLE_MAX: usize = 120;
+
+/// A web page's address, or None: only http and https, at most [`URL_MAX`] bytes, no spaces or control characters.
+fn tab_url(url: &str) -> Option<String> {
+    let url = url.trim();
+    let ok = url.len() <= URL_MAX
+        && (url.starts_with("https://") || url.starts_with("http://"))
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control());
+    ok.then(|| url.to_string())
+}
+
+/// A page's title, on one line and at most [`TITLE_MAX`] characters. The page chose it: the message says so.
+fn tab_title(title: &str) -> String {
+    let one: String = title.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let one = one.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() > TITLE_MAX {
+        one.chars().take(TITLE_MAX - 1).collect::<String>() + "…"
+    } else {
+        one
+    }
+}
+
+/// The invitation's page: which of the person's agents gets this tab (Fleetlayer's select), and Invite.
+fn invite_page(
+    app: &App,
+    v: &crate::auth::Viewer,
+    snap: &crate::model::Snapshot,
+    url: &str,
+    title: &str,
+    note: Option<(fleetlayer_web::Kind, &str)>,
+) -> String {
+    let mut live: Vec<&crate::model::Session> = snap.sessions.iter().filter(|s| s.is_live()).collect();
+    live.sort_by_key(|s| (s.name().to_lowercase(), s.node.clone()));
+    let mut o = String::from(r#"<section class="invite"><h1 class="invite-head">Invite an agent to this tab</h1>"#);
+    let shown = if title.is_empty() { url } else { title };
+    o.push_str(&format!(r#"<p class="invite-tab" title="{}">{}</p>"#, esc(url), esc(shown)));
+    if let Some((kind, words)) = note {
+        o.push_str(&fleetlayer_web::notice(kind, &esc(words)));
+    }
+    if let Err(why) = crate::web::can_say(app, v) {
+        o.push_str(&fleetlayer_web::notice(fleetlayer_web::Kind::Info, &esc(why)));
+    } else if live.is_empty() {
+        o.push_str(r#"<p class="hint">None of your agents is running now. Start one from the dashboard, then invite it here.</p>"#);
+    } else {
+        let mut options = String::new();
+        for s in &live {
+            options.push_str(&format!(
+                r#"<option value="{}">{} · {}</option>"#,
+                esc(&format!("{}@{}", s.session_id, s.node)),
+                esc(&s.name()),
+                esc(&s.node)
+            ));
+        }
+        o.push_str(&format!(
+            r#"<form class="invite-form" method="post" action="/_/panel/invited"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="url" value="{url}"><input type="hidden" name="title" value="{title}"><label class="field"><span class="label">Agent</span><select class="input" name="to" required>{options}</select></label><p class="hint">It gets this tab in its tab group, and a message from you with the tab's address and title.</p><button type="submit" class="btn btn-primary btn-block">Invite</button></form>"#,
+            csrf = esc(&v.csrf),
+            url = esc(url),
+            title = esc(title),
+        ));
+    }
+    o.push_str("</section>");
+    o
+}
+
+fn invite_response(app: &App, v: &crate::auth::Viewer, main: &str) -> Response {
+    let mut r = axum::response::Html(crate::web::shell(crate::web::Page::Sessions, v, app, "", main)).into_response();
+    r.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-store"));
+    r
+}
+
+/// `GET /_/panel/invite?url=&title=`: in the extension's panel, on a tab no agent has, pick an agent to give it to.
+pub async fn invite(State(app): State<std::sync::Arc<App>>, headers: HeaderMap, Query(q): Query<TabQuery>) -> Response {
+    let raw = q.url.unwrap_or_default();
+    let title = tab_title(&q.title.unwrap_or_default());
+    let here = format!("/_/panel/invite?url={}&title={}", enc(&raw), enc(&title));
+    let v = match viewer(&app, &headers, &here).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(url) = tab_url(&raw) else {
+        return simple(StatusCode::BAD_REQUEST, "Not a web page", "<p>Agents can use web pages only.</p>");
+    };
+    let snap = app.snapshot(&v).await;
+    invite_response(&app, &v, &invite_page(&app, &v, &snap, &url, &title, None))
+}
+
+#[derive(Deserialize)]
+pub struct InviteForm {
+    csrf: String,
+    to: String,
+    url: String,
+    #[serde(default)]
+    title: String,
+}
+
+/// The message the invited agent gets, from the person.
+fn invite_words(url: &str, title: &str) -> String {
+    let named = if title.is_empty() { String::new() } else { format!(" The page calls itself \"{title}\".") };
+    format!(
+        "I've given you a tab in my Chrome: {url}{named} It's in your tab group now, so your browser tool can use it: \
+         browser_tabs lists it (if you aren't connected to the browser yet, your next browser call picks it up)."
+    )
+}
+
+/// `POST /_/panel/invited`: tell the agent, as the person, that it has the tab; then the page tells the panel, which
+/// puts the tab in the agent's group (web/dashboard.js, apps/chrome/src/ui/panel.tsx).
+pub async fn invite_send(
+    State(app): State<std::sync::Arc<App>>,
+    headers: HeaderMap,
+    axum::Form(f): axum::Form<InviteForm>,
+) -> Response {
+    let title = tab_title(&f.title);
+    let here = format!("/_/panel/invite?url={}&title={}", enc(&f.url), enc(&title));
+    let v = match viewer(&app, &headers, &here).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !crate::web::auth_eq(&v.csrf, &f.csrf) {
+        return simple(StatusCode::FORBIDDEN, "Try again", "<p>That form had expired. Reload the panel and try again.</p>");
+    }
+    let Some(url) = tab_url(&f.url) else {
+        return simple(StatusCode::BAD_REQUEST, "Not a web page", "<p>Agents can use web pages only.</p>");
+    };
+    let snap = app.snapshot(&v).await;
+    let fail = |words: &str| {
+        let mut r = invite_response(
+            &app,
+            &v,
+            &invite_page(&app, &v, &snap, &url, &title, Some((fleetlayer_web::Kind::Error, words))),
+        );
+        *r.status_mut() = StatusCode::UNPROCESSABLE_ENTITY;
+        r
+    };
+    if let Err(why) = crate::web::can_say(&app, &v) {
+        return fail(why);
+    }
+    let Some(x) = f.to.rsplit_once('@').and_then(|(id, node)| {
+        snap.sessions.iter().find(|s| s.session_id == id && s.node == node && s.is_live())
+    }) else {
+        return fail("That agent isn't running any more. Pick another.");
+    };
+    let body = serde_json::json!({"to": format!("{}@{}", x.session_id, x.node), "text": invite_words(&url, &title), "from": "dashboard"});
+    let sent = match (&app.source, app.acting_as(&v)) {
+        (crate::model::Source::Demo(_), _) => Ok(serde_json::Value::Null),
+        (crate::model::Source::Control(c), person) => c.post_for("/v1/sessions/say", &body, person).await,
+    };
+    if let Err(e) = sent {
+        let words = match e {
+            crate::control::Failed::Refused(m) | crate::control::Failed::Missing(m) => {
+                format!("Not invited: {}.", m.trim_end_matches('.'))
+            }
+            crate::control::Failed::Down(m) => format!("That didn't go through: {m}. Try again."),
+        };
+        return fail(&words);
+    }
+    tracing::info!(who = %v.label(), node = %x.node, session = %x.session_id, "invited a session to a Chrome tab");
+    app.cache.forget().await;
+    // As its node names it for a browser connection, which is how the extension knows it: `<tab>@<node>`.
+    let address = x.address();
+    let main = format!(
+        r#"<section class="invite" data-invited="{}"><h1 class="invite-head">Invited {}</h1>{}</section>"#,
+        esc(&address),
+        esc(&x.name()),
+        fleetlayer_web::notice(fleetlayer_web::Kind::Success, "It has the tab. Its chat opens here."),
+    );
+    invite_response(&app, &v, &main)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -311,5 +488,64 @@ mod tests {
         let (_, _, page) = get(&app, &login, false).await;
         assert!(!page.contains(r#"target="_blank""#));
         assert!(page.contains("Login key"));
+    }
+
+    async fn post_body(app: &Arc<App>, path: &str, body: &str) -> (StatusCode, String) {
+        let req = Request::post(path)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header("sec-fetch-dest", "iframe")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let r = router(app.clone()).oneshot(req).await.unwrap();
+        let status = r.status();
+        let b = axum::body::to_bytes(r.into_body(), 1 << 22).await.unwrap();
+        (status, String::from_utf8_lossy(&b).into())
+    }
+
+    #[tokio::test]
+    async fn the_panel_invites_one_of_the_persons_agents_to_a_tab() {
+        let app = demo();
+        let (status, h, page) =
+            get(&app, "/_/panel/invite?url=https%3A%2F%2Fshop.example%2Fpay&title=Payment%20method", true).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert!(framing(&h).1.is_none(), "the panel may frame it");
+        assert!(page.contains("Invite an agent to this tab") && page.contains("Payment method"), "{page}");
+        assert!(page.contains(r#"<select class="input" name="to" required>"#), "Fleetlayer's select: {page}");
+        assert!(page.contains(r#"<option value="a7c2@workers">docs-site · workers</option>"#), "{page}");
+        assert!(page.contains(r#"action="/_/panel/invited""#));
+        fleetlayer_web::check_page(&page, Some("/_/assets/dashboard.css")).unwrap();
+        // Only web pages.
+        let (status, _, _) = get(&app, "/_/panel/invite?url=chrome%3A%2F%2Fsettings", true).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, page) = post_body(
+            &app,
+            "/_/panel/invited",
+            "csrf=demo&to=a7c2%40workers&url=https%3A%2F%2Fshop.example%2Fpay&title=Payment+method",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert!(page.contains(r#"data-invited="docs-site@workers""#), "the panel learns the agent's address: {page}");
+        assert!(page.contains("Invited docs-site"), "{page}");
+        let (status, page) =
+            post_body(&app, "/_/panel/invited", "csrf=demo&to=gone%40workers&url=https%3A%2F%2Fshop.example%2F").await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(page.contains("running any more") && !page.contains("data-invited"), "{page}");
+        let (status, _) =
+            post_body(&app, "/_/panel/invited", "csrf=nope&to=a7c2%40workers&url=https%3A%2F%2Fshop.example%2F").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn an_invitation_carries_a_web_address_and_a_one_line_title() {
+        assert_eq!(super::tab_url(" https://a.example/x?y=1 ").as_deref(), Some("https://a.example/x?y=1"));
+        for bad in ["javascript:alert(1)", "chrome://settings", "https://a.example/ x", "file:///etc/passwd"] {
+            assert!(super::tab_url(bad).is_none(), "{bad}");
+        }
+        assert!(super::tab_url(&format!("https://a.example/{}", "x".repeat(3000))).is_none());
+        assert_eq!(super::tab_title("Pay\nnow\t\u{7}  please"), "Pay now please");
+        assert_eq!(super::tab_title(&"t".repeat(500)).chars().count(), super::TITLE_MAX);
+        let words = super::invite_words("https://a.example/", "Pay");
+        assert!(words.contains("https://a.example/") && words.contains(r#"calls itself "Pay""#), "{words}");
     }
 }

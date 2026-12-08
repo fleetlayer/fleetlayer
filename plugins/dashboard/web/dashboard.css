@@ -907,3 +907,10 @@ button.link:focus-visible { outline: 2px solid var(--color-focus); outline-offse
   .settings-foot { position: sticky; bottom: 0; }
   .settings-foot .btn { width: 100%; }
 }
+
+/* The panel's invitation (src/panel.rs): one tab, one agent to give it to. */
+.invite { display: grid; gap: var(--space-md); margin: 0; }
+.framed main.wrap:has(> .invite) { padding-top: var(--space-md); padding-bottom: var(--space-md); }
+.invite-head { font-size: var(--text-lg); margin: 0; }
+.invite-tab { margin: 0; color: var(--color-ink-2); overflow-wrap: anywhere; }
+.invite-form { display: grid; gap: var(--space-sm); }

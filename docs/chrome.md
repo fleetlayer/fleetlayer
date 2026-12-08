@@ -6,9 +6,8 @@ works in a tab group named after it, so you can see at a glance which agent open
 
 It's a fork of Microsoft's [Playwright Extension](https://github.com/microsoft/playwright/tree/main/packages/extension)
 (Apache 2.0), the extension Playwright MCP's extension mode connects to. It does everything that extension does, under
-Fleetlayer's name and look, with each agent shown by its session's name, and adds a chat beside each agent's tabs.
-Coming next: **invite an agent to a tab**, picking one of your sessions from a list you can type into, so the tab
-joins that session's group and the session is told it has it.
+Fleetlayer's name and look, with each agent shown by its session's name, and adds two things: a chat beside each
+agent's tabs, and a way to give one of your own tabs to an agent.
 
 ## Install it
 
@@ -35,8 +34,18 @@ its recent conversation, the box to write to it ("I added the payment method"), 
 answered right there. When the agent hands you the tab for a step only you can do (signing in, a form, a 2FA code),
 that step shows in the panel with its **Done** button: do it in the page, click Done, and the agent carries on.
 
-The panel follows the tab you're on. On a tab no agent opened it says so, with a link to the agents using your
-browser.
+The panel follows the tab you're on.
+
+## Give an agent one of your tabs
+
+On a tab of your own (a page you've signed in to, a form half filled, a bug you're looking at), click the Fleetlayer
+button: the panel shows **Invite an agent to this tab**. Pick the agent (type its first letters to jump to it) and
+click **Invite**. The tab joins that agent's tab group, the agent gets a message from you with the tab's address and
+title, and the panel switches to its chat so you can say what you want done there.
+
+An agent that isn't using the browser right now gets the tab in a grey group under its name, and takes it with its
+next browser call. The tab stays yours: when the agent closes it, or its session ends, it leaves the agent's group and
+stays open. Chrome's own pages (settings, new tab) and other extensions' pages can't be given to an agent.
 
 **The first time,** the panel asks for your Fleetlayer dashboard's address: copy it from your dashboard's tab
 (`https://fleetlayer.example.com`, say) and click Connect. If you aren't signed in to the dashboard, the panel shows
@@ -72,9 +81,11 @@ do there is what you'd do on the dashboard, as you.
 - **Only this extension can show the dashboard in a frame, and only the chat.** No website can put your dashboard's
   forms inside its page, and approvals, sharing, restarts and the rest of the dashboard never show in the panel: a
   permission to approve opens in a tab of its own ([details](dashboard.md#in-chromes-side-panel)).
-- **An invitation (coming next) is a message from you** to the session you picked, saying which tab it now has
-  (address and title), sent the same way. The extension puts the tab in that session's group: straight away when the
-  session is connected, or in a grey group with its name that it picks up at its next connection.
+- **An invitation is a message from you** to the session you picked, saying which tab it now has (address, and the
+  title the page gives itself, quoted as the page's), sent by the dashboard as you, like any other message. Only then
+  does the dashboard's page tell the panel which agent it was, and the extension, hearing it from that page alone,
+  puts the tab in that session's group: straight away when the session is connected, or in a grey group with its name
+  that it takes at its next connection.
 
 ## Build it from source
 
@@ -89,6 +100,6 @@ npm run package        # builds dist/ and zips it as fleetlayer-chrome-<version>
 
 `dist/` is the folder to load unpacked. `tests/run.sh` checks it end to end in Playwright's Docker image: Chromium
 with the extension, the Playwright MCP version the browser guide pins opening and reading a page through it, the
-session's tab group named after it, the side panel against the dashboard's demo (signed-out frames included), and
-screenshots of the extension's pages in light and dark. Run it on a machine
-with Docker, never on a laptop.
+session's tab group named after it, the side panel against the dashboard's demo (signed-out frames included),
+inviting the agent to a tab while it's connected and while it isn't (and its next connection taking that tab), and
+screenshots of the extension's pages in light and dark. Run it on a machine with Docker, never on a laptop.

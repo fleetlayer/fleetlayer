@@ -58,6 +58,10 @@ const site = createServer((req, res) => {
     res.end(`<p id="cookie">${req.headers.cookie ?? 'none'}</p>`);
     return;
   }
+  if (req.url.startsWith('/shop')) {
+    res.end('<!doctype html><title>Checkout</title><h1>Checkout</h1><p>Order 1001</p>');
+    return;
+  }
   res.end('<!doctype html><title>Payment method</title><h1>Add a payment method</h1><p>Card ending 4242</p>');
 });
 await new Promise(r => site.listen(8123, '127.0.0.1', r));
@@ -115,34 +119,40 @@ await shoot(connect, 'connect');
 await connect.close();
 
 // The MCP server, as the node runs it for one session.
-const mcp = spawn('node', [process.env.TEST_DEPS + '/@playwright/mcp/cli.js', '--extension', '--background',
-  '--session-name', SESSION], {
-  env: { ...process.env, PLAYWRIGHT_MCP_EXECUTABLE_PATH: opener, PLAYWRIGHT_MCP_EXTENSION_TOKEN: token },
-  stdio: ['pipe', 'pipe', 'inherit'],
-});
-let buffered = '';
-const waiting = new Map();
-mcp.stdout.on('data', chunk => {
-  buffered += chunk;
-  let i;
-  while ((i = buffered.indexOf('\n')) >= 0) {
-    const line = buffered.slice(0, i);
-    buffered = buffered.slice(i + 1);
-    const message = JSON.parse(line);
-    waiting.get(message.id)?.(message);
-  }
-});
-let lastId = 0;
-function rpc(method, params) {
-  const id = ++lastId;
-  mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${method} timed out`)), 60_000);
-    waiting.set(id, message => { clearTimeout(timer); resolve(message); });
+function startMcp() {
+  const proc = spawn('node', [process.env.TEST_DEPS + '/@playwright/mcp/cli.js', '--extension', '--background',
+    '--session-name', SESSION], {
+    env: { ...process.env, PLAYWRIGHT_MCP_EXECUTABLE_PATH: opener, PLAYWRIGHT_MCP_EXTENSION_TOKEN: token },
+    stdio: ['pipe', 'pipe', 'inherit'],
   });
+  let buffered = '';
+  const waiting = new Map();
+  proc.stdout.on('data', chunk => {
+    buffered += chunk;
+    let i;
+    while ((i = buffered.indexOf('\n')) >= 0) {
+      const line = buffered.slice(0, i);
+      buffered = buffered.slice(i + 1);
+      const message = JSON.parse(line);
+      waiting.get(message.id)?.(message);
+    }
+  });
+  let lastId = 0;
+  const rpc = (method, params) => {
+    const id = ++lastId;
+    proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`${method} timed out`)), 60_000);
+      waiting.set(id, message => { clearTimeout(timer); resolve(message); });
+    });
+  };
+  const ready = rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '1' } })
+      .then(() => proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n'));
+  return { proc, rpc, ready };
 }
-await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '1' } });
-mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+const mcp = startMcp();
+const rpc = mcp.rpc;
+await mcp.ready;
 
 const navigated = await rpc('tools/call', { name: 'browser_navigate', arguments: { url: 'http://127.0.0.1:8123/' } });
 const text = JSON.stringify(navigated.result ?? navigated.error);
@@ -217,14 +227,75 @@ if (DASHBOARD) {
   await other.getByText("This tab isn't an agent's").waitFor();
   await shoot(other, 'panel-not-an-agent', false);
   await other.close();
+
+  // Inviting the agent to a tab of the person's own, while it's connected: the tab joins its tabs.
+  const given = await invite('/shop/1', 'connected');
+  // The agent closing a tab the person gave it lets go of it: the tab stays open, theirs again.
+  const listed = JSON.stringify((await rpc('tools/call', { name: 'browser_tabs', arguments: { action: 'list' } })).result);
+  const index = Number(/- (\d+):[^\n]*shop\/1/.exec(JSON.parse(listed).content[0].text)?.[1]);
+  check(Number.isInteger(index), `the agent lists the tab it was given (${listed.slice(0, 300)})`);
+  await rpc('tools/call', { name: 'browser_tabs', arguments: { action: 'close', index } });
+  for (let i = 0; i < 50 && (await ask(given.id)).session; i++)
+    await sleep(100);
+  const kept = await manage.evaluate(id => chrome.tabs.get(id).catch(() => null), given.id);
+  check(!!kept && kept.groupId === -1 && !(await ask(given.id)).session,
+      `closing it leaves the person's tab open, out of the agent's group (${JSON.stringify(kept && { url: kept.url, groupId: kept.groupId })})`);
+}
+
+// Invite the agent from the panel beside a web page of the person's own; gives that tab.
+async function invite(path, when) {
+  // In a window of its own: a tab opened beside an agent's tab can land in its group.
+  const url = `http://127.0.0.1:8123${path}`;
+  await manage.evaluate(u => chrome.windows.create({ url: u, focused: false }), url);
+  let tab;
+  for (let i = 0; i < 100 && !(tab = (await manage.evaluate(u => chrome.tabs.query({ url: u }), url))[0])?.title?.startsWith('Checkout'); i++)
+    await sleep(100);
+  const panel = await extensionPage(`panel.html?tab=${tab.id}`, PANEL);
+  let frame;
+  for (let i = 0; i < 100 && !(frame = panel.frames().find(f => f.url().includes('/_/panel/invite'))); i++)
+    await sleep(100);
+  check(!!frame, `the panel beside a page of the person's own offers the invitation (${when}: ${JSON.stringify(await ask(tab.id))})`);
+  await frame.getByText('Invite an agent to this tab').waitFor();
+  check(await frame.locator('.invite-tab', { hasText: 'Checkout' }).isVisible(), "the invitation names the tab by its title");
+  if (when === 'connected')
+    await shoot(panel, 'panel-invite', false);
+  await frame.getByRole('combobox', { name: 'Agent' }).click();
+  await frame.getByRole('option', { name: 'deploy · edge' }).click();
+  if (when === 'connected')
+    await shoot(panel, 'panel-invite-picked', false);
+  await frame.getByRole('button', { name: 'Invite' }).click();
+  // The panel puts the tab in the agent's group, and opens its chat.
+  for (let i = 0; i < 100 && !panel.frames().some(f => f.url().includes('/sessions/edge/f4e2')); i++)
+    await sleep(100);
+  check(panel.frames().some(f => f.url().includes('/sessions/edge/f4e2')), `after inviting, the panel shows ${ADDRESS}'s chat (${when})`);
+  const context_ = await ask(tab.id);
+  check(context_.session === ADDRESS && context_.connected === (when === 'connected'),
+      `the tab is ${ADDRESS}'s, ${when} (${JSON.stringify(context_)})`);
+  await panel.close();
+  return tab;
 }
 
 // Once the agent has gone, its tabs are still its own: the person can still tell it something.
-mcp.kill();
+mcp.proc.kill();
 for (let i = 0; i < 50 && (await ask(agentTab.id)).connected; i++)
   await sleep(100);
 const after = await ask(agentTab.id);
 check(after.session === ADDRESS && !after.connected, `its grey group is still ${ADDRESS}'s (${JSON.stringify(after)})`);
+
+if (DASHBOARD) {
+  // Invited while it isn't connected: the tab waits in its grey group, which its next connection takes.
+  const waitingTab = await invite('/shop/2', 'not connected');
+  const [waitingGroup] = await manage.evaluate(id => chrome.tabs.get(id).then(t => chrome.tabGroups.get(t.groupId)), waitingTab.id)
+      .then(g => [g]);
+  check(waitingGroup.title === SESSION && waitingGroup.color === 'grey', `it waits in a grey group named ${SESSION} (${JSON.stringify(waitingGroup)})`);
+  const again = startMcp();
+  await again.ready;
+  const tabs = await again.rpc('tools/call', { name: 'browser_tabs', arguments: { action: 'list' } });
+  const listed = JSON.stringify(tabs.result ?? tabs.error);
+  check(listed.includes('/shop/2'), `its next connection has the tab it was invited to (${listed.slice(0, 300)})`);
+  check((await ask(waitingTab.id)).connected, 'the invited tab is the agent\'s again, connected');
+  again.proc.kill();
+}
 
 await browser.close().catch(() => {});
 try { process.kill(-browserProcess.pid); } catch {}

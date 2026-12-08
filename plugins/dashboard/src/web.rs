@@ -214,7 +214,7 @@ impl App {
     }
 
     /// Who the control plane should act as: the signed-in person, when the token is a delegate token.
-    fn acting_as<'a>(&self, v: &'a Viewer) -> Option<&'a str> {
+    pub(crate) fn acting_as<'a>(&self, v: &'a Viewer) -> Option<&'a str> {
         (self.token_scope().as_deref() == Some("delegate")).then_some(())?;
         v.person.as_ref().map(|p| p.sub.as_str())
     }
@@ -458,6 +458,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/managers", get(page_managers))
         .route("/sessions/{node}/{session}", get(page_session))
         .route("/_/panel/session", get(crate::panel::open_session))
+        .route("/_/panel/invite", get(crate::panel::invite))
         .route("/_/sessions/{node}/{session}/chat", get(session_chat))
         .route("/_/sessions/{node}/{session}/image", get(session_image))
         // A POST, but it only reads.
@@ -486,6 +487,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/links", post(link_add))
         .route("/_/links/{name}/remove", post(link_remove))
         .route("/_/sessions/{node}/{session}/say", post(session_say))
+        .route("/_/panel/invited", post(crate::panel::invite_send))
         .route("/_/sessions/{node}/{session}/interrupt", post(session_interrupt))
         .route("/_/sessions/{node}/{session}/send-now", post(session_send_now))
         .route("/_/sessions/{node}/{session}/restart", post(session_restart))
@@ -604,7 +606,7 @@ async fn healthz(State(app): St) -> Response {
 // ------------------------------------------------------------------ the shell
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
+pub(crate) enum Page {
     Overview,
     Machines,
     Capacity,
@@ -736,7 +738,7 @@ struct PageQuery {
     notes: Option<String>,
 }
 
-fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> String {
+pub(crate) fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> String {
     let title = NAV.iter().find(|(p, _, _)| *p == page).map(|(_, _, t)| *t).unwrap_or("Overview");
     // A page that's only useful once something is in use waits for it (sc-11020): Usage for a second account. It's
     // always there while it's the page open, so a link to it keeps its place.
@@ -1642,7 +1644,7 @@ async fn session_chat(
 
 /// Whether the viewer may use a session's message box, or why not: a person signed in, and a dashboard token that may
 /// act for them. Whether they may say something in that session is the control plane's to decide (`attach`).
-fn can_say(app: &App, v: &Viewer) -> Result<(), &'static str> {
+pub(crate) fn can_say(app: &App, v: &Viewer) -> Result<(), &'static str> {
     if app.view_only {
         return Err(crate::view_only::SAYS);
     }
@@ -2404,7 +2406,7 @@ async fn actor(app: &App, headers: &HeaderMap, csrf: &str) -> Result<Viewer, Res
     Ok(v)
 }
 
-fn auth_eq(a: &str, b: &str) -> bool {
+pub(crate) fn auth_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 

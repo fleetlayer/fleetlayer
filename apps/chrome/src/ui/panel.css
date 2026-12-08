@@ -8,3 +8,8 @@ body.panel-body { overflow: hidden; }
 .panel-state form { display: grid; gap: var(--space-2xs); }
 .panel-links { display: flex; flex-wrap: wrap; gap: var(--space-2xs) var(--space-sm); font-size: var(--text-sm); }
 .panel-links a, .panel-links button { color: var(--color-ink-3); background: none; border: 0; padding: 0; cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+/* A tab no agent has: the dashboard's invitation fills the panel, its links under it. */
+.panel-invite { height: 100%; display: flex; flex-direction: column; }
+.invite-frame { flex: 1; width: 100%; border: 0; background: var(--color-paper); }
+.panel-invite .panel-links { padding: var(--space-sm); border-top: 1px solid var(--color-rule); }
+.panel-invite > .notice { margin: var(--space-sm); }

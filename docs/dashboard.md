@@ -196,11 +196,13 @@ most 20 invites an hour.
 
 [Fleetlayer for Chrome](chrome.md) shows a session's page in Chrome's side panel, beside the tabs that agent opened:
 its conversation, the message box and the questions waiting for you. Inside the panel the page drops the sidebar and
-opens other links in a new tab. It uses your dashboard sign-in; signed out, the panel offers **Sign in**, which opens
-the sign-in page in a tab and comes back by itself once you've signed in.
+opens other links in a new tab. On a tab of the person's own it shows the invitation instead: pick one of your running
+agents and **Invite** sends it a message from you with the tab's address and title, after which the extension puts the
+tab in that agent's group. It uses your dashboard sign-in; signed out, the panel offers **Sign in**, which opens the
+sign-in page in a tab and comes back by itself once you've signed in.
 
 Only that extension may frame the dashboard, and only the panel's pages: a session's page with its live updates and
-pictures, writing to the session, answering its questions, and the sign-in hop (`frame-ancestors` naming the
+pictures, writing to the session, answering its questions, the invitation, and the sign-in hop (`frame-ancestors` naming the
 extension's own origin). Every other page (approvals, sharing, restarts, people, rules, access) keeps
 `frame-ancestors 'none'` and `X-Frame-Options: DENY`, and a form sent from the panel to anything else is refused. So
 nothing that grants or takes away rights can be clicked inside a frame. In the panel the session page leaves out its

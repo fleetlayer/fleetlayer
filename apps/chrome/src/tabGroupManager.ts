@@ -13,8 +13,10 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// Modified by Fleetlayer (2026): Fleetlayer's wording.
+// Modified by Fleetlayer (2026): Fleetlayer's wording; the person's own tabs stay open when the group's tabs close.
 
+
+import { isPersonsTab } from './sessions';
 
 import type { ChromeListeners } from './chromeListeners';
 import type { ClientSession } from './clientSession';
@@ -188,7 +190,9 @@ async function markOrphan(groupId: number): Promise<void> {
 
 async function closeTabsOfGroup(groupId: number): Promise<void> {
   const tabs = await chrome.tabs.query({ groupId });
-  await Promise.all(tabs.map(tab => chrome.tabs.remove(tab.id!).catch(() => {})));
+  // Fleetlayer: the tabs the person gave the agent stay open, out of the group.
+  await Promise.all(tabs.map(async tab => isPersonsTab(tab.id!).then(
+      persons => persons ? chrome.tabs.ungroup(tab.id!) : chrome.tabs.remove(tab.id!)).catch(() => {})));
 }
 
 let pendingGroupChanges: Promise<unknown> = Promise.resolve();
