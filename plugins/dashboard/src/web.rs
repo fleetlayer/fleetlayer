@@ -29,6 +29,7 @@ pub use public::Public;
 use public::{VISITOR_COOKIE, public_layer};
 pub(crate) mod lease_end;
 pub(crate) mod node_restart;
+pub(crate) mod turns;
 use act::{
     form_answer, session_answer, session_command, session_interrupt, session_model, session_restart, session_say,
     session_send_now,
@@ -491,6 +492,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/sessions/{node}/{session}/command", post(session_command))
         .route("/_/sessions/settings", post(act::sessions_settings))
         .route("/_/nodes/{node}/restart", post(node_restart::node_restart))
+        .route("/_/machines/{machine}/turns", post(turns::set))
         .route("/_/leases/{node}/{id}/end", post(lease_end::lease_end))
         .route("/_/sessions/{node}/{session}/answer", post(session_answer))
         .route("/_/questions/{node}/{session}/{form}", post(form_answer))

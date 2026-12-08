@@ -32,6 +32,8 @@ use crate::settings::{self, Settings};
 
 #[path = "people.rs"]
 mod people;
+#[path = "turns.rs"]
+mod turns;
 pub use people::METHODS as PERSON_METHODS;
 
 /// How the authority reaches its node. The real one is `ToNode` in `main.rs`; tests use a fake.
@@ -105,6 +107,8 @@ pub struct Authority {
     pub settings: Mutex<Settings>,
     settings_problem: Mutex<Option<String>>,
     seen: Mutex<Option<Option<String>>>,
+    /// The kinds the settings file names itself: a machine's turns never take one of their names.
+    file_kinds: std::sync::Mutex<BTreeSet<String>>,
     /// Bumped after every change: callers waiting look again.
     version: watch::Sender<u64>,
     asking: Mutex<HashSet<u64>>,
@@ -141,6 +145,7 @@ impl Authority {
             settings: Mutex::new(Settings::default()),
             settings_problem: Mutex::new(None),
             seen: Mutex::new(None),
+            file_kinds: std::sync::Mutex::new(BTreeSet::new()),
             version: watch::channel(0).0,
             asking: Mutex::new(HashSet::new()),
             fleet_ok_at: Mutex::new(None),
@@ -178,6 +183,8 @@ impl Authority {
         match settings::parse(read.as_deref().unwrap_or("")) {
             Ok(s) => {
                 tracing::info!(kinds = s.kinds.len(), "read the settings");
+                *self.file_kinds.lock().unwrap_or_else(|e| e.into_inner()) = s.kinds.keys().cloned().collect();
+                let s = turns::merge(s, &self.engine.lock().await.state.turns);
                 *self.settings.lock().await = s;
                 *self.settings_problem.lock().await = None;
             }
@@ -742,6 +749,7 @@ impl Authority {
 
     /// One reading per kind: how many hold, wait and ask, and since when; each lease, and the last day's that ended.
     fn readings_now(&self, engine: &Engine, settings: &Settings) -> Vec<Reading> {
+        let file_kinds = self.file_kinds.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let now = Timestamp::now();
         // One per pool: its members by tier, each one's slots, holders, waiting and whether it's down.
         let pools = settings.pools.values().map(|p| {
@@ -866,6 +874,8 @@ impl Authority {
                         "down": engine.state.down.get(&k.name),
                         "pools": settings.pools.values().filter_map(|p| settings.tier_in(&p.name, &k.name).map(|t| json!({"pool": p.name, "tier": t}))).collect::<Vec<_>>(),
                         "machine": k.admit.as_ref().map(|a| a.machine.clone()),
+                        // A machine's turns (sc-11020): the dashboard offers to stop them where it offered them.
+                        "turns": engine.state.turns.contains_key(&k.name) && !file_kinds.contains(&k.name),
                     }),
                 }
             })
@@ -1235,6 +1245,12 @@ impl Authority {
                 let reason = req.args["reason"].as_str().unwrap_or("").trim().to_string();
                 self.set_down(&caller, &kind, down, &reason).await
             }
+            "turns" => {
+                let caller = req.caller.clone().ok_or("starting or stopping turns needs a caller")?;
+                let machine = req.args["machine"].as_str().ok_or("give the machine")?.to_string();
+                let on = req.args["on"].as_bool().ok_or("say on: true or false")?;
+                self.set_turns(&caller, &machine, on).await
+            }
             other => Err(format!("unknown op {other}")),
         }
     }
@@ -1361,32 +1377,7 @@ impl Authority {
         }
         let target = format!("service:leases/kind/{kind}");
         let why = if down { format!("mark {kind} down: {reason}") } else { format!("mark {kind} up") };
-        // A caller on another node is only looked up (peek): the control plane files approval requests only for its
-        // own node's agents, and refuses this node's asking about another's otherwise. An allow is enough; a rule that
-        // needs the person's approval can't be asked from here.
-        let node_of = |who: &str| who.rsplit_once('@').map(|(_, n)| n.to_string());
-        let remote = node_of(caller) != node_of(&self.me);
-        match self.node.access(caller, &target, &why, remote).await {
-            Ok(d) if d.allowed => {}
-            Ok(d) if remote && !matches!(decided(&d), Decided::Refused) => {
-                return Err(format!(
-                    "refused: write on {target} needs the person's approval, and this authority can't ask for it for \
-                     a caller on another node: ask the person to allow it in the access policy, or mark it from a \
-                     session on {}",
-                    node_of(&self.me).unwrap_or_default()
-                ));
-            }
-            Ok(d) => {
-                return Err(match decided(&d) {
-                    Decided::Pending(request) => format!(
-                        "waiting for the person to approve request {request} (write on {target}): run it again once \
-                         they have"
-                    ),
-                    _ => format!("refused: {}", d.reason),
-                });
-            }
-            Err(e) => return Err(format!("can't ask the access policy now: {}", e.message)),
-        }
+        let remote = self.may_write(caller, &target, &why).await?;
         let now = Timestamp::now();
         {
             let mut engine = self.engine.lock().await;

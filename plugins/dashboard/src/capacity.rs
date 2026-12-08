@@ -561,7 +561,7 @@ mod tests {
         let s = crate::demo::Demo::new().snapshot();
         let o = page(&s, &ctx(now_ms()));
         assert!(o.contains("<h1>Capacity</h1>"), "{o}");
-        assert!(o.contains("short of room: build"), "{o}");
+        assert!(o.contains("short of room: ") && o.contains("build-server"), "{o}");
         assert!(o.contains("Inside: ") && o.contains("LXC container"));
         assert!(o.contains("Queues now"));
         assert!(o.contains("23 waits in the last day, typically 4 min") && o.contains("2.3 agent-hours lost"), "{o}");

@@ -594,6 +594,7 @@ fn machine_list(s: &Snapshot, machines: &[(String, Vec<&Node>)], now: i64, page:
                 o.push_str(&crate::web::node_restart::row(s, n, c.csrf));
             }
         }
+        o.push_str(&page.map(|c| crate::web::turns::row(s, machine, nodes, c)).unwrap_or_default());
         if let Some(n) = nodes.iter().find(|n| n.online).filter(|_| first) {
             let _ = write!(
                 o,

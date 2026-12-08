@@ -287,6 +287,9 @@ pub enum Change {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct State {
+    /// Machines whose heavy builds take turns (`turns.rs`), each a one-slot kind of its name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub turns: BTreeMap<String, Turns>,
     /// Random per state file, in event dedupe keys: a state file started afresh numbers leases from 1 again, and its
     /// events mustn't be taken for repeats of the old ones.
     #[serde(default)]
@@ -401,6 +404,13 @@ impl std::fmt::Display for Refusal {
 }
 
 /// The fleet as the control plane lists it, reduced to what liveness needs.
+/// A machine whose heavy builds take turns: who asked for it and when (sc-11020).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Turns {
+    pub by: String,
+    pub since: Timestamp,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FleetView {
     pub online: HashSet<String>,

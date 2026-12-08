@@ -109,6 +109,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Approved commands that run on another machine](guides/shared-commands.md)
 - [Executor's MCP tools, with each call checked by your policy](guides/executor.md)
 - [Leases, so many agents can share a few build machines, with queues that wait until one has room](guides/shared-build-machines.md)
+- [One tap to make builds take turns on a machine that's short of room, offered on its card in Machines](plugins/leases.md#builds-that-take-turns)
 - [Notes, skills and instructions kept the same on every machine](guides/sync.md)
 - [Every Claude Code session starts with Fleetlayer's basics: how to work on a fleet, and which skill to read for what](guides/agents-know-fleetlayer.md#the-basics-in-every-session)
 - [One set of instructions for every agent, set once and written for Claude Code, Codex and Gemini on each machine](guides/agent-instructions.md#fleet-instructions)

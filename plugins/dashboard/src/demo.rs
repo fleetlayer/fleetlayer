@@ -811,15 +811,16 @@ impl Demo {
                     {"kind": "user", "id": "1001", "name": "ci", "cpuPct": 14.9, "memBytes": 11u64 * gib, "memMaxBytes": null, "state": "ok"},
                     {"kind": "slice", "id": "system", "name": "System services", "cpuPct": 1.2, "memBytes": 4u64 * gib, "memMaxBytes": null, "state": "ok"}],
                 "sampledEvery": 15}}),
+            // Two sessions building at once and no lease to make them take turns: Machines offers one.
             json!({"kind": "capacity.host", "key": "agent-box", "node": "workers", "at": iso(now - 8_000), "data": {
-                "os": "linux", "cpus": 8, "cpuPct": 34.0, "iowaitPct": 0.4, "load1": 2.9,
+                "os": "linux", "cpus": 8, "cpuPct": 96.0, "iowaitPct": 0.4, "load1": 11.4,
                 "memTotal": 16u64 * gib, "memAvailable": 7u64 * gib, "memLimitedBy": "host",
                 "swapTotal": 2u64 * gib, "swapUsed": 200_000_000u64,
-                "pressure": {"cpu": {"some10": 3.0, "some60": 2.0}, "memory": {"some10": 0.0, "some60": 0.0, "full10": 0.0, "full60": 0.0},
+                "pressure": {"cpu": {"some10": 41.0, "some60": 33.0}, "memory": {"some10": 0.0, "some60": 0.0, "full10": 0.0, "full60": 0.0},
                              "io": {"some10": 0.5, "some60": 0.2, "full10": 0.0, "full60": 0.0}},
                 "disks": [{"mount": "/", "device": "/dev/sda1", "total": 200u64 * gib, "avail": 74u64 * gib}],
                 "power": {"onBattery": false, "batteryPct": null},
-                "state": "ok", "reasons": [],
+                "state": "strained", "reasons": ["tasks waited on CPU 41% of the last 10 s"],
                 "boundaries": [
                     {"kind": "user", "id": "1001", "name": "agent", "cpuPct": 26.0, "memBytes": 6u64 * gib, "memMaxBytes": null, "state": "ok"},
                     {"kind": "user", "id": "1002", "name": "reviewer", "cpuPct": 5.5, "memBytes": 2u64 * gib, "memMaxBytes": null, "state": "ok"},

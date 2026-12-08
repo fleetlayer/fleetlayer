@@ -33,7 +33,9 @@ admin (People, Teams, Rules, Access, Guests).
   **Restart sessions…** under a node restarts its Claude Code and Codex sessions one at a time, all of them or only
   those that need a restart, as you (each decided as your `close` on it), and the row says how far it has got. For a
   signed-in person, a link leads to the sign-in service's form for putting a secret on one of your machines, encrypted
-  end to end in your browser and signed with your passkey ([credentials](credentials.md)).
+  end to end in your browser and signed with your passkey ([credentials](credentials.md)). A machine short of room
+  with two or more sessions working on it and no lease for it offers **Let them take turns**: one tap makes its builds
+  take a one-slot lease each, and **Stop** undoes it ([leases](plugins/leases.md#builds-that-take-turns)).
 - **Capacity**: how much room the machines have. Each machine's CPU, memory, swap, fullest disk and pressure, in one
   state (room to spare, busy, strained, critical) with the reasons in words, and the VMs, containers and Unix users
   inside it (the `capacity.host` reading from [`fleetlayer-capacity`](plugins/capacity.md)); and each lease queue now:
