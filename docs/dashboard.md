@@ -55,7 +55,7 @@ admin (People, Teams, Rules, Access, Guests).
   solid, the day's average dashed; hover for the figures) ([Usage and forecasts](usage.md)). Each account's row adds
   a line of its week, when it runs out, and the sessions on it now (`claude.sessions`). Then **Models**: how many
   running sessions are on each model, with each account's allowance for that model beside them, and a form that
-  moves sessions to another model: tick the ones to move, or All on that model, pick the model and press Move. Each
+  moves sessions to another model: tick the ones to move, or All on that model, pick the model and press Move (the form stays open, ticks and all, while the page updates). Each
   session is moved as its own page's Model control does it (for that session only, as you; see
   [Changing a running session's model](harnesses.md#changing-a-running-sessions-model)), a few at a time, and the
   page then says how many moved and names any that didn't with why (one waiting on a prompt, say). Someone who

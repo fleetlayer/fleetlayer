@@ -1,11 +1,13 @@
 // Swaps in fresh HTML but keeps the question cards ([data-keep]) the person is filling in or sending, or has the
 // focus in, when the fresh HTML still has them (sc-10503): the live view mustn't wipe a half-written answer, and a new
-// card arriving mustn't take the cursor out of the one being typed in.
+// card arriving mustn't take the cursor out of the one being typed in. A kept fold (a <details> with data-keep, such
+// as the form that moves sessions to another model) is kept while it's open, ticks and all (Nathan, 8 Dec 2026: it
+// closed itself every time the page refreshed).
 function swapKeeping(target, html) {
   const kept = new Map();
   const active = document.activeElement;
   target.querySelectorAll("[data-keep]").forEach((el) => {
-    if (el.dataset.dirty || el.querySelector(".is-sending") || el.contains(active)) kept.set(el.dataset.keep, el);
+    if (el.dataset.dirty || el.open || el.querySelector(".is-sending") || el.contains(active)) kept.set(el.dataset.keep, el);
   });
   const caret = active && "selectionStart" in active ? [active.selectionStart, active.selectionEnd] : null;
   target.innerHTML = html;

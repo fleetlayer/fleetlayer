@@ -113,7 +113,8 @@ fn move_form(g: &Group<'_>, c: &Ctx) -> String {
     let options: String =
         to.iter().map(|(v, n)| format!(r#"<option value="{}">{}</option>"#, esc(v), esc(n))).collect();
     format!(
-        r#"<details class="fold model-move"><summary>Move sessions to another model</summary><form method="post" action="/_/models/move"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="from" value="{}"><fieldset class="choices"><legend class="label">Which sessions</legend>{all}{boxes}</fieldset>{more}<label class="field"><span class="label">Move them to</span><select class="input" name="model">{options}</select></label><button type="submit" class="btn btn-sm">Move</button><p class="hint">Each change is for that session only: new sessions keep their default. A session that's working finishes its reply on the model it started on.</p></form></details>"#,
+        r#"<details class="fold model-move" data-keep="model-move/{}"><summary>Move sessions to another model</summary><form method="post" action="/_/models/move"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="from" value="{}"><fieldset class="choices"><legend class="label">Which sessions</legend>{all}{boxes}</fieldset>{more}<label class="field"><span class="label">Move them to</span><select class="input" name="model">{options}</select></label><button type="submit" class="btn btn-sm">Move</button><p class="hint">Each change is for that session only: new sessions keep their default. A session that's working finishes its reply on the model it started on.</p></form></details>"#,
+        esc(&g.value),
         esc(c.csrf),
         esc(&g.value),
     )
