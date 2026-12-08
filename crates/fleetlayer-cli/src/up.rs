@@ -51,12 +51,13 @@ pub struct UpArgs {
     /// Also summarise this machine's sessions (it runs Claude Code for each summary, so it spends tokens).
     #[arg(long)]
     pub summaries: bool,
-    /// Don't use Tailscale for the fleet's address. Its tailnet name isn't served, and the relay isn't used instead:
-    /// with Tailscale installed, it never is.
+    /// Don't use Tailscale for the fleet's address. The fleet isn't served on this machine's Tailscale name. With
+    /// Tailscale installed, the relay stays off too, so your phone can't reach the fleet until you give it another
+    /// address.
     #[arg(long)]
     pub no_tailscale: bool,
-    /// Don't use Fleetlayer's relay. Without Tailscale, the control plane then gets no address your phone can reach
-    /// (docs/relay.md); `up` remembers the choice.
+    /// Don't use Fleetlayer's relay. Without Tailscale, your phone then has no way to reach the fleet (docs/relay.md).
+    /// `up` remembers this choice.
     #[arg(long)]
     pub no_relay: bool,
     /// The session to tell when anything goes down (`tab` or `tab@node`).
