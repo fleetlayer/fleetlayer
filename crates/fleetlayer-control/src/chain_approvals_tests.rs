@@ -256,7 +256,7 @@ async fn before_the_first_device_a_request_waits_and_says_so() {
     sqlx::query("DELETE FROM chain_keys").execute(&app.db).await.unwrap();
     pending(&app, "ap_1", "call", "tool:deploy@laptop", None, None).await;
     let w = crate::approvals::waiting(&app, DEFAULT_TENANT, "ap_1").await;
-    assert!(w.contains("nobody who decides it has a device on their chain yet") && w.contains("lapses"), "{w}");
+    assert!(w.contains("nobody who decides it has a device on their chain yet") && w.contains("waits"), "{w}");
     assert_eq!(status(&app, "ap_1").await, "pending", "it waits; it isn't refused");
 }
 
@@ -320,8 +320,92 @@ async fn a_recovery_kit_and_a_chain_restart_need_no_approval() {
     let restart =
         link_at(&root, OWNER, Some(&owner), Op::Add { device: cli(6, "new laptop") }, 5, Some(2), Some(6), at() + 2);
     let after = put(&app, restart, None).await;
+    // The lost device is still on the chain until the new admin revokes it: until then it would still decide.
+    assert!(after.device(&ed(1).1.kid).is_some());
+    let revoke = link_at(&root, OWNER, Some(&after), Op::Revoke { kid: ed(1).1.kid }, 5, Some(2), None, at() + 3);
+    let after = put(&app, revoke, None).await;
     let now: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM approvals").fetch_one(&app.db).await.unwrap();
     assert_eq!(now, before, "recovery filed no request");
     pending(&app, "ap_1", "call", "tool:deploy@laptop", None, None).await;
+    assert!(decide(&app, signed(&app, &owner, 1, "ap_1", true).await, "ap_1", true).await.is_err(), "the lost device");
     decide(&app, signed(&app, &after, 6, "ap_1", true).await, "ap_1", true).await.unwrap();
+}
+
+async fn expires(app: &App, id: &str) -> i64 {
+    sqlx::query_scalar("SELECT expires_at FROM approvals WHERE id = ?").bind(id).fetch_one(&app.db).await.unwrap()
+}
+
+#[tokio::test]
+async fn revoking_a_device_ends_what_it_approved() {
+    let (app, root, owner, _) = plane().await;
+    let two = put(&app, link(&root, OWNER, Some(&owner), Op::Add { device: cli(2, "desk") }, 1, None, Some(2)), None).await;
+    pending(&app, "ap_2", "sync", "folder:notes@laptop", None, None).await;
+    pending(&app, "ap_1", "sync", "folder:docs@laptop", None, None).await;
+    decide(&app, signed(&app, &two, 2, "ap_2", true).await, "ap_2", true).await.unwrap();
+    decide(&app, signed(&app, &two, 1, "ap_1", true).await, "ap_1", true).await.unwrap();
+    let now = now_ms();
+    assert!(expires(&app, "ap_2").await > now && expires(&app, "ap_1").await > now);
+    put(&app, link(&root, OWNER, Some(&two), Op::Revoke { kid: ed(2).1.kid }, 1, None, None), None).await;
+    assert!(expires(&app, "ap_2").await <= now_ms(), "the revoked device's approval ended with it");
+    assert!(expires(&app, "ap_1").await > now_ms(), "another device's stands");
+}
+
+#[tokio::test]
+async fn turning_it_on_ends_what_tokens_approved_and_removes_approver_keys() {
+    let (app, _, owner) = started().await;
+    let later = now_ms() + 86_400_000;
+    sqlx::query(
+        "INSERT INTO approvals (tenant, id, subject, verb, target, status, hold_ms, created_at, expires_at, decided_by)
+         VALUES ('default', 'ap_token', 'ci@laptop', 'sync', 'folder:notes@laptop', 'approved', 2592000000, 0, ?, 'admin token'),
+                ('default', 'ap_chain', 'ci@laptop', 'sync', 'folder:docs@laptop', 'approved', 2592000000, 0, ?, 'person:owner')",
+    )
+    .bind(later)
+    .bind(later)
+    .execute(&app.db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE approvals SET decision_key = ? WHERE id = 'ap_chain'")
+        .bind(format!("chain:{}/{}", owner.chain, ed(1).1.kid))
+        .execute(&app.db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO approver_keys (tenant, id, handle, person, name, node, sign_key, read_key, status, request, created_at)
+         VALUES ('default', 'apk_1', 'owner', ?, 'Mac', 'device Mac', 'a', 'b', 'active', 'ap_e', 0)",
+    )
+    .bind(OWNER)
+    .execute(&app.db)
+    .await
+    .unwrap();
+    turn_on(&app.db).await.unwrap();
+    assert!(expires(&app, "ap_token").await <= now_ms(), "a token's approval ends");
+    assert_eq!(expires(&app, "ap_chain").await, later, "a chain-signed one stands");
+    let key: String = sqlx::query_scalar("SELECT status FROM approver_keys WHERE id = 'apk_1'").fetch_one(&app.db).await.unwrap();
+    assert_eq!(key, "removed");
+}
+
+#[tokio::test]
+async fn the_operator_can_neither_open_a_window_nor_change_the_policy() {
+    let (app, _, _, _) = plane().await;
+    let p = app.authz.policy(&app.db, DEFAULT_TENANT).await.unwrap();
+    let e = crate::windows::open_now(&app.db, DEFAULT_TENANT, &p, "admin", "1h", "operator").await.unwrap_err();
+    assert!(e.to_string().contains("never from this command line"), "{e}");
+    let e = crate::authz::store(&app.db, DEFAULT_TENANT, "allow: []\n").await.unwrap_err();
+    assert!(e.to_string().contains("signed"), "an unsigned policy is refused: {e}");
+    assert!(crate::authz::remove(&app.db, DEFAULT_TENANT).await.is_err(), "and so is removing it");
+    // One written behind the plane's back isn't used.
+    sqlx::query("INSERT INTO policy_files (tenant, text, applied_at) VALUES ('default', 'allow: []', 0)")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(crate::authz::stored(&app.db, DEFAULT_TENANT).await.unwrap(), None);
+    // A signed version the key log records but the database lost: no falling back to the default.
+    sqlx::query(
+        "INSERT INTO key_log (seq, kind, subject, record_seq, hash, at, sig) VALUES (999, 'policy', 'default', 1, 'h', 0, x'00')",
+    )
+    .execute(&app.db)
+    .await
+    .unwrap();
+    let e = crate::authz::stored(&app.db, DEFAULT_TENANT).await.unwrap_err().to_string();
+    assert!(e.contains("missing here"), "{e}");
 }

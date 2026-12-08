@@ -5,9 +5,10 @@
   With one of those, it could enrol an approver key for the owner, which then approved anything. Scripts that approved
   with the admin token, or with an approve token handed to an agent, worked only because of that.
 - **How it was solved:** `chain_approvals: true` in control.yaml (hosted planes set it, and it needs `device_chains`).
-  On such a plane only a decision signed by a device on the deciding person's own chain approves: the phone or Mac
-  app, or `fleetlayer plane chain approve <id> --url <plane>`. Tokens, approver keys, the dashboard and
-  `fleetlayer-control approvals approve` only refuse. Sign-in tokens stop working. An admin can't approve for another
+  On such a plane only a decision signed by a device on the deciding person's own chain approves:
+  `fleetlayer plane chain approve <id> --url <plane>` today, the phone and Mac apps later. Tokens, approver keys, the
+  dashboard, `fleetlayer-control approvals approve` and `role activate` only refuse, and the access policy changes only
+  by signed versions, so the operator can't drop an `ask:` rule either. Sign-in tokens stop working. An admin can't approve for another
   member. The setting is kept in the database once on, so editing control.yaml can't turn it off. A script that used
   to approve with a token gets a refusal that names the policy rule to write instead (`allow:` for that agent, or no
   `ask:` rule for its role). A test or a walk-through that approves needs a chain device: the owner's root-admin

@@ -461,7 +461,8 @@ pub const KEY_LOG_KEY: &str = "key-log-key";
 /// the key log keyed from `cell-secrets`, and the plane refusing to start without that key; support windows from the
 /// file the provisioner writes (off while it isn't there); people's device chains kept, and approvals only from a device
 /// on the deciding person's chain, never the cell's admin token or command line (sc-10981; kept in the database once
-/// on, so a cell can't run without it again).
+/// on, so a cell can't run without it again), under an access policy only a root admin signs, so nobody running the
+/// cell can drop an `ask:` rule.
 pub fn control_config() -> String {
     format!(
         "plane_signer: {{ node: {SIGNER}, plugin: plane-signer, id: first }}\n\
@@ -477,6 +478,7 @@ pub fn control_config() -> String {
          key_log_key_file: {CELL_SECRETS_DIR}/{KEY_LOG_KEY}\n\
          key_log_required: true\n\
          support: {{ file: {PLANE_SETTINGS_DIR}/{SUPPORT_SETTINGS_KEY} }}\n\
+         signed_policy: true\n\
          device_chains: true\n\
          chain_approvals: true\n"
     )
@@ -972,8 +974,8 @@ mod tests {
         assert!(control_config().contains("token_hash_file: /secrets/cell/view-token-hash"));
         assert!(control_config().contains("support: { file: /secrets/plane/support.json }"));
         assert!(
-            control_config().contains("device_chains: true\nchain_approvals: true"),
-            "a cell approves only from people's chains (sc-10981)"
+            control_config().contains("signed_policy: true\ndevice_chains: true\nchain_approvals: true"),
+            "a cell approves only from people's chains, under a policy only a root admin signs (sc-10981)"
         );
     }
 

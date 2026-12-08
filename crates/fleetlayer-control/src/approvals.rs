@@ -621,15 +621,14 @@ fn where_to(devices: bool, passkey: Option<&str>) -> String {
 }
 
 /// Where a request can be approved on a plane whose approvals come from chains (sc-10981): a device on the chain of
-/// someone who decides it. Until they have one, it waits, and lapses as any request does.
+/// someone who decides it, with the command line (the apps don't approve on such a plane yet). Until they have one,
+/// it waits.
 fn where_on_chain(devices: bool, id: &str) -> String {
     if devices {
-        format!(
-            "from a device on their own chain: the Fleetlayer app's Approvals tab, or fleetlayer plane chain approve {id}"
-        )
+        format!("from a device on their own chain, with fleetlayer plane chain approve {id}")
     } else {
-        "and nobody who decides it has a device on their chain yet: set one up in the Fleetlayer app, or with \
-         fleetlayer plane chain start; until then it waits, and lapses if nobody approves it"
+        "and nobody who decides it has a device on their chain yet: set one up with fleetlayer plane chain start; \
+         until then it waits"
             .to_string()
     }
 }
@@ -643,8 +642,9 @@ mod tests {
     #[test]
     fn a_waiting_request_on_a_chain_plane_names_chain_devices() {
         assert!(where_on_chain(true, "ap_1").contains("fleetlayer plane chain approve ap_1"));
+        assert!(!where_on_chain(true, "ap_1").contains("the app"), "the apps don't approve on such a plane yet");
         let none = where_on_chain(false, "ap_1");
-        assert!(none.contains("nobody who decides it has a device on their chain yet") && none.contains("lapses"));
+        assert!(none.contains("nobody who decides it has a device on their chain yet") && none.contains("waits"));
         assert!(!none.contains("passkey"), "a chain plane has no passkey page");
     }
 

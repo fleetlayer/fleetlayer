@@ -71,7 +71,9 @@ pub async fn between(db: &Db, tenant: &str, after: u64, before: u64, limit: usiz
 
 /// Whether `tenant`'s policy changes only by signed versions: it has one, or every tenant's does here.
 pub async fn required(db: &Db, tenant: &str) -> anyhow::Result<bool> {
-    if required_everywhere() {
+    // A plane whose approvals come from chains takes only signed policy: otherwise whoever runs it could drop an
+    // `ask:` rule, and nothing would reach anyone's chain (sc-10981).
+    if required_everywhere() || crate::chain_approvals::on(db).await? {
         return Ok(true);
     }
     let any: Option<i64> = sqlx::query_scalar("SELECT 1 FROM signed_policies WHERE tenant = ? LIMIT 1")

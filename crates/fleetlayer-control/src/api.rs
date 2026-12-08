@@ -2335,7 +2335,9 @@ async fn approver_fleet(app: &App) -> Value {
         .ok()
         .and_then(|ts| ts.into_iter().find(|t| t.id == DEFAULT_TENANT).map(|t| t.name))
         .unwrap_or_else(|| DEFAULT_TENANT.to_string());
-    json!({"id": DEFAULT_TENANT, "name": name, "issuer": signin_issuer()})
+    // `chainApprovals`: only a decision signed on a device on its person's chain approves here (sc-10981).
+    let chained = crate::chain_approvals::on(&app.db).await.unwrap_or(true);
+    json!({"id": DEFAULT_TENANT, "name": name, "issuer": signin_issuer(), "chainApprovals": chained})
 }
 
 /// The dashboard's address from `control.yaml` (`dashboard`), set once at start.

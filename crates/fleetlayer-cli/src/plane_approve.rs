@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 use super::{ChainPins, admin_of, checked, context, fetch_links, own_chain, sign_in, write_chain_pins};
 use crate::plane_root::ask;
 
+/// The most lines of detail shown, all of which are signed.
+const MAX_LINES: usize = 200;
+
 /// The request as the plane serves it, field by field.
 struct Shown {
     id: String,
@@ -85,7 +88,11 @@ fn describe(r: &Shown) -> anyhow::Result<String> {
             _ => format!("Written by {} (their words, not Fleetlayer's):", r.from),
         };
         out.push_str(&format!("  {by}\n"));
-        for line in d.lines().take(60) {
+        // Every line is signed, so every line is shown; one too long to read here is decided elsewhere.
+        if d.lines().count() > MAX_LINES {
+            bail!("the request's detail is longer than {MAX_LINES} lines, too long to read here: decide it on another device");
+        }
+        for line in d.lines() {
             out.push_str(&format!("    {line}\n"));
         }
     }
@@ -214,6 +221,15 @@ mod tests {
         assert!(describe(&rtl).unwrap_err().to_string().contains("on what"));
         let detail = Shown { detail: Some("fine\u{200b}".into()), ..r() };
         assert!(describe(&detail).unwrap_err().to_string().contains("detail"));
+    }
+
+    #[test]
+    fn every_signed_line_is_shown() {
+        let long: String = (1..=150).map(|i| format!("line {i}\n")).collect();
+        let text = describe(&Shown { detail: Some(long), ..r() }).unwrap();
+        assert!(text.contains("    line 150\n"), "the last line is shown too");
+        let too_long: String = (1..=201).map(|i| format!("line {i}\n")).collect();
+        assert!(describe(&Shown { detail: Some(too_long), ..r() }).unwrap_err().to_string().contains("too long"));
     }
 
     #[test]

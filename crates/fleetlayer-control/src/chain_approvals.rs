@@ -38,14 +38,51 @@ pub async fn on(db: &Db) -> anyhow::Result<bool> {
         > 0)
 }
 
-/// Turn it on, for good.
+/// Turn it on, for good. What was approved before without a chain ends now (renewing approvals included, which would
+/// otherwise last for as long as they're used), and every approver key goes: from here on only chains approve.
 pub async fn turn_on(db: &Db) -> anyhow::Result<()> {
-    sqlx::query("INSERT INTO fixed_settings (name, since) VALUES (?, ?) ON CONFLICT DO NOTHING")
+    let now = now_ms();
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    let new = sqlx::query("INSERT INTO fixed_settings (name, since) VALUES (?, ?) ON CONFLICT DO NOTHING")
         .bind(NAME)
-        .bind(now_ms())
-        .execute(db)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+        == 1;
+    if new {
+        sqlx::query(
+            "UPDATE approvals SET expires_at = ?1 WHERE status = 'approved' AND (expires_at IS NULL OR expires_at > ?1)
+               AND (decision_key IS NULL OR decision_key NOT LIKE 'chain:%')",
+        )
+        .bind(now)
+        .execute(&mut *tx)
         .await?;
+        sqlx::query("UPDATE approver_keys SET status = 'removed', removed_at = ? WHERE status != 'removed'")
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
     Ok(())
+}
+
+/// End the approvals that devices no longer on `chain` decided, in the transaction that takes the link removing them
+/// (`crate::chains::take`): revoking a device takes back what it approved.
+pub async fn end_revoked(tx: &mut sqlx::SqliteConnection, chain: &str) -> anyhow::Result<u64> {
+    let now = now_ms();
+    let prefix = format!("chain:{chain}/");
+    Ok(sqlx::query(
+        "UPDATE approvals SET expires_at = ?1 WHERE status = 'approved' AND (expires_at IS NULL OR expires_at > ?1)
+           AND substr(decision_key, 1, length(?2)) = ?2
+           AND substr(decision_key, length(?2) + 1) NOT IN (SELECT kid FROM chain_keys WHERE chain = ?3)",
+    )
+    .bind(now)
+    .bind(&prefix)
+    .bind(chain)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected())
 }
 
 /// At start: `configured` is control.yaml's `chain_approvals`, `chains` its `device_chains`. On in the file, it's kept
@@ -149,15 +186,6 @@ pub async fn check(
         .map_err(|(_, e)| e)?
         .ok_or_else(|| format!("chain {chain_id} is gone"))?;
     let live = s.device(kid).ok_or_else(|| format!("device {kid} isn't on chain {chain_id} any more"))?;
-    let route = crate::stepup::Route { owner: r.owner.clone(), goes_to: r.goes_to.clone() };
-    let fleet = app.authz.fleet(&app.db).await.map_err(|e| e.to_string())?;
-    let (pid, who, as_admin) = crate::stepup::person_may_decide(&fleet, tenant, &person, Some(&route))?;
-    if as_admin {
-        return Err(format!(
-            "{who} may not decide this request: it's for the tool's owner ({}) to decide, from a device on their own chain",
-            r.owner.as_deref().filter(|o| !o.is_empty()).unwrap_or("nobody")
-        ));
-    }
     let d = Decision {
         plane: &s.plane,
         root: &s.root,
@@ -173,7 +201,17 @@ pub async fn check(
         created_at: r.created_at,
         approve,
     };
+    // The signature first: who decides is looked up only for a decision the device really signed.
     approval::check(&live.device, &d, &sig)?;
+    let route = crate::stepup::Route { owner: r.owner.clone(), goes_to: r.goes_to.clone() };
+    let fleet = app.authz.fleet(&app.db).await.map_err(|e| e.to_string())?;
+    let (pid, who, as_admin) = crate::stepup::person_may_decide(&fleet, tenant, &person, Some(&route))?;
+    if as_admin {
+        return Err(format!(
+            "{who} may not decide this request: it's for the tool's owner ({}) to decide, from a device on their own chain",
+            r.owner.as_deref().filter(|o| !o.is_empty()).unwrap_or("nobody")
+        ));
+    }
     Ok(Signed {
         person: pid,
         who,
@@ -223,7 +261,15 @@ pub async fn decision(
     match check(app, DEFAULT_TENANT, headers, &r, approve).await {
         Ok(c) => Ok(Some(c)),
         Err(e) => {
-            let key = headers.get(KEY_HEADER).and_then(|v| v.to_str().ok()).unwrap_or("?");
+            // The header is the caller's: only a short run of key-ID characters of it goes in the log.
+            let key: String = headers
+                .get(KEY_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("?")
+                .chars()
+                .take(32)
+                .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '?' })
+                .collect();
             crate::api::audit_refusal(app, &format!("chain device {key}"), id, e.clone()).await;
             Err((StatusCode::FORBIDDEN, e))
         }
@@ -255,8 +301,8 @@ pub async fn decide(
 /// Why a token, an approver key or the command line can't approve request `id` on this plane, and what to do instead.
 pub fn refusal(id: &str) -> String {
     format!(
-        "request {id} is approved only from a device on the deciding person's own chain (the Fleetlayer app, or \
-         `fleetlayer plane chain approve {id} --url <this plane>`): this plane's approvals come from people's chains, \
+        "request {id} is approved only from a device on the deciding person's own chain, with `fleetlayer plane \
+         chain approve {id} --url <this plane>` on it: this plane's approvals come from people's chains, \
          so tokens, approver keys and the plane's command line only refuse. To let an agent go ahead without asking, \
          change the policy instead: allow it (for example `allow: - {{ who: \"deploy@*\", can: call, to: \
          \"tool:deploy@*\" }}`), or remove the `ask:` rule for that role"

@@ -265,6 +265,8 @@ pub async fn take(app: &App, p: &PostLink, at: i64) -> Result<chain::State, Refu
         .await
         .map_err(internal)?;
     write_keys(&mut tx, &s).await?;
+    // What a device that left had approved ends with it (sc-10981).
+    crate::chain_approvals::end_revoked(&mut tx, &s.chain).await.map_err(internal)?;
     // What a key that left had earned goes in the same transaction: its device tokens (already refused by
     // `devices::of`) and the approver keys those devices enrolled.
     let stale: Vec<String> = sqlx::query_scalar(

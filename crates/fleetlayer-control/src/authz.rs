@@ -163,12 +163,29 @@ pub struct Authz {
 
 pub async fn stored(db: &Db, tenant: &str) -> anyhow::Result<Option<String>> {
     // A signed tenant's policy is its newest signed version, whatever else was written (`crate::signed_policy`).
-    if let Some(p) = crate::signed_policy::newest(db, tenant).await? {
+    // The key log is append-only and records every signed version: one it records that the database no longer holds
+    // means the policy table was edited, and deciding with anything else (an older version, the built-in default)
+    // would undo what an admin signed. Refuse instead (sc-10981).
+    let logged: Option<i64> =
+        sqlx::query_scalar("SELECT MAX(record_seq) FROM key_log WHERE kind = 'policy' AND subject = ?")
+            .bind(tenant)
+            .fetch_one(db)
+            .await?;
+    let newest = crate::signed_policy::newest(db, tenant).await?;
+    if let Some(v) = logged
+        && newest.as_ref().is_none_or(|p| i64::try_from(p.version).unwrap_or(i64::MAX) < v)
+    {
+        anyhow::bail!(
+            "tenant {tenant}'s signed policy version {v} is in the key log but missing here: refusing to decide with \
+             anything older or with the built-in default"
+        );
+    }
+    if let Some(p) = newest {
         return Ok(Some(p.policy));
     }
     let row = sqlx::query("SELECT text FROM policy_files WHERE tenant = ?").bind(tenant).fetch_optional(db).await?;
     let text: Option<String> = row.map(|r| r.get(0));
-    if text.is_some() && crate::signed_policy::required_everywhere() {
+    if text.is_some() && (crate::signed_policy::required_everywhere() || crate::chain_approvals::on(db).await?) {
         tracing::error!(tenant, "an unsigned access policy is stored, and this plane decides only with signed ones");
         return Ok(None);
     }
