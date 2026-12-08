@@ -752,6 +752,8 @@ private fun StepView(form: SessionForm, open: Boolean, busy: Boolean, go: (List<
     QuestionText(form.questions[0].question)
     when {
         noting -> {
+            // The placeholder goes once there are words, so the box says what it's for above it (as the dashboard does).
+            Txt("Can't do it yet: tell the agent why", Type.caption, colours.secondary)
             WordsField("What's in the way?", note, true, open, lines = WORDS_LINES) { note = it }
             SendButton("Send note", open && note.isNotBlank(), busy) { go(form.stepAnswers(note)) }
             StepLink("Never mind") { noting = false }
