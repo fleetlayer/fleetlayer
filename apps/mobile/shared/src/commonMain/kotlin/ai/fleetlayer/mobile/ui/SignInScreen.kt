@@ -2,6 +2,8 @@ package ai.fleetlayer.mobile.ui
 
 import ai.fleetlayer.mobile.app.ConnectForm
 import ai.fleetlayer.mobile.app.Invite
+import ai.fleetlayer.mobile.app.JoinForm
+import ai.fleetlayer.mobile.app.JoinStage
 import ai.fleetlayer.mobile.app.Lock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,6 +51,8 @@ fun ConnectScreen(adding: Boolean = false) {
     val onService = remember { FocusRequester() }
     val startPage = LocalStartPage.current
     var showsToken by remember { mutableStateOf(startPage == "signin.token") }
+    val join = remember { JoinForm(model) }
+    var joining by remember { mutableStateOf(false) }
     // The pictures of the sign-in service's field (`-demoPage signin.service`): an address typed, Sign in tapped.
     if (startPage == "signin.service" && !adding) {
         LaunchedEffect(Unit) {
@@ -91,47 +95,64 @@ fun ConnectScreen(adding: Boolean = false) {
             }
         }
         FormScroll {
-            FormSection(header = "Fleet", gap = if (adding) 13.dp else 21.dp) {
-                row { FieldRow(it, "fleet.example.com", form.address, { text -> form.address = text }, FieldKind.ADDRESS) }
-            }
-            if (form.asksForService) {
-                FormSection(header = "Sign-in service", footer = "Where you sign in to this fleet.") {
-                    row { FieldRow(it, "signin.example.com", form.service, { text -> form.service = text }, FieldKind.ADDRESS, focus = onService) }
+            if (joining) {
+                JoinSteps(join)
+                if (join.stage == JoinStage.Code && !join.working) QuietLink("Sign in instead") { joining = false }
+            } else {
+                FormSection(header = "Fleet", gap = if (adding) 13.dp else 21.dp) {
+                    row { FieldRow(it, "fleet.example.com", form.address, { text -> form.address = text }, FieldKind.ADDRESS) }
                 }
-            }
-            Spacer(Modifier.height(SECTION_GAP + 1.dp))
-            BigButton(
-                enabled = form.canSignIn,
-                prominent = true,
-                modifier = Modifier.padding(horizontal = Measure.cardSide).fillMaxWidth(),
-                go = { scope.launch { form.signIn() } },
-            ) { ink ->
-                if (form.working) Spinner(colour = ink) else Txt("Sign in", Type.headline.size(Type.body.fontSize * (19f / 17f)), ink, maxLines = 1)
-            }
-            form.problem?.let { problem -> SectionFooter { Txt(problem, Type.footnote, colours.red, Modifier.padding(top = 6.dp)) } }
-            if (form.offersDemo) {
-                FormSection(footer = "Made-up sessions that stay on this phone.", gap = SECTION_GAP + 1.dp) {
-                    row { ButtonRow(it, "Look around a demo fleet", enabled = !form.working, centred = true) { scope.launch { form.demo() } } }
+                if (form.asksForService) {
+                    FormSection(header = "Sign-in service", footer = "Where you sign in to this fleet.") {
+                        row { FieldRow(it, "signin.example.com", form.service, { text -> form.service = text }, FieldKind.ADDRESS, focus = onService) }
+                    }
                 }
-            }
-            if (showsToken) {
-                FormSection(header = "Device token", gap = if (form.offersDemo) 24.dp else SECTION_GAP + 1.dp) {
-                    row { FieldRow(it, "fld_…", form.token, { text -> form.token = text }, FieldKind.SECRET) }
-                    row { place ->
-                        FormRow(place) {
-                            BigButton(enabled = form.canConnect, prominent = false, height = 34.dp, go = { scope.launch { form.connect() } }) { ink ->
-                                Txt("Connect", Type.body, ink, maxLines = 1)
+                Spacer(Modifier.height(SECTION_GAP + 1.dp))
+                BigButton(
+                    enabled = form.canSignIn,
+                    prominent = true,
+                    modifier = Modifier.padding(horizontal = Measure.cardSide).fillMaxWidth(),
+                    go = { scope.launch { form.signIn() } },
+                ) { ink ->
+                    if (form.working) Spinner(colour = ink) else Txt("Sign in", Type.headline.size(Type.body.fontSize * (19f / 17f)), ink, maxLines = 1)
+                }
+                form.problem?.let { problem -> SectionFooter { Txt(problem, Type.footnote, colours.red, Modifier.padding(top = 6.dp)) } }
+                if (form.offersDemo) {
+                    FormSection(footer = "Made-up sessions that stay on this phone.", gap = SECTION_GAP + 1.dp) {
+                        row { ButtonRow(it, "Look around a demo fleet", enabled = !form.working, centred = true) { scope.launch { form.demo() } } }
+                    }
+                }
+                if (showsToken) {
+                    FormSection(header = "Device token", gap = if (form.offersDemo) 24.dp else SECTION_GAP + 1.dp) {
+                        row { FieldRow(it, "fld_…", form.token, { text -> form.token = text }, FieldKind.SECRET) }
+                        row { place ->
+                            FormRow(place) {
+                                BigButton(enabled = form.canConnect, prominent = false, height = 34.dp, go = { scope.launch { form.connect() } }) { ink ->
+                                    Txt("Connect", Type.body, ink, maxLines = 1)
+                                }
                             }
                         }
                     }
                 }
-            } else {
-                // For a fleet that doesn't sign devices in yet: a quiet link, under everything else.
-                Box(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 16.dp), contentAlignment = Alignment.Center) {
-                    Txt(USE_TOKEN, Type.footnote, colours.accent, Modifier.clickable { showsToken = true }.padding(8.dp), maxLines = 1)
+                // A device that's already the person's gives this phone a code: joining their chain signs it in too.
+                if (model.joinUnavailable == null) {
+                    QuietLink("Join with a code", top = if (showsToken) 20.dp else 28.dp, bottom = if (showsToken) 16.dp else 0.dp) {
+                        join.address = form.address
+                        joining = true
+                    }
                 }
+                // For a fleet that doesn't sign devices in yet: a quiet link, under everything else.
+                if (!showsToken) QuietLink(USE_TOKEN, top = if (model.joinUnavailable == null) 4.dp else 28.dp) { showsToken = true }
             }
         }
+    }
+}
+
+/** A quiet link under a form: accent words, centred. */
+@Composable
+private fun QuietLink(title: String, top: androidx.compose.ui.unit.Dp = 28.dp, bottom: androidx.compose.ui.unit.Dp = 16.dp, go: () -> Unit) {
+    Box(Modifier.fillMaxWidth().padding(top = top, bottom = bottom), contentAlignment = Alignment.Center) {
+        Txt(title, Type.footnote, colours.accent, Modifier.clickable(onClick = go).padding(8.dp), maxLines = 1)
     }
 }
 
