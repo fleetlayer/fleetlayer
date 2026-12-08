@@ -184,7 +184,10 @@ pub(crate) fn models_page(s: &Snapshot, accounts: &[Account], c: &Ctx, can_chang
     let mut o = head(&esc(&format!("{} running across the fleet.", crate::capacity::plural(live, "session"))), true);
     if groups.is_empty() {
         o.push_str(r#"<div class="list">"#);
-        o.push_str(&crate::views::empty("bolt", "No running session has said its model yet.", ""));
+        o.push_str(&crate::views::empty(
+            "No running session has said its model yet",
+            "Each Claude Code session says its model with its next reply.",
+        ));
         return o + "</div>";
     }
     let unknown = s.live_sessions().filter(|x| x.model_name().is_none() && !offered(x).is_empty()).count();
@@ -301,7 +304,7 @@ mod tests {
         // No session says its model: one line saying so.
         assert!(
             models_page(&Snapshot::default(), &accounts, &c, true)
-                .contains("No running session has said its model yet.")
+                .contains("No running session has said its model yet")
         );
     }
 
