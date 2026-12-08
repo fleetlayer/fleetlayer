@@ -44,6 +44,30 @@ object Copy {
         const val copied: String = "Copied"
         const val copy: String = "Copy"
     }
+    object Empty {
+        object Machines {
+            const val body: String = "Run this on a computer to add it."
+            const val noSessionsYet: String = "No sessions yet"
+            const val title: String = "Your computers show up here"
+        }
+        object Overview {
+            const val body: String = "Run this on the computer your agents work on. It shows up here within a minute."
+            fun firstSession(machine: String): String = "Your computer ${machine} is connected. Start a session here, or in your terminal as you always do."
+            const val learn: String = "How adding a computer works"
+            const val title: String = "Add your first computer"
+        }
+        object Sessions {
+            const val addComputer: String = "Add a computer"
+            const val body: String = "Start one here, or in your terminal as you always do."
+            const val filtered: String = "No sessions here"
+            const val noComputer: String = "Add a computer first, then start a session on it."
+            const val start: String = "Start a session"
+            const val title: String = "Your sessions show up here"
+        }
+        object Todo {
+            const val title: String = "All caught up"
+        }
+    }
     object Prompt {
         const val hasPlan: String = "Has a plan to approve"
         const val hasQuestion: String = "Has a question"

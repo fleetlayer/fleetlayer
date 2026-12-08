@@ -121,3 +121,28 @@ run = "run"
 connect = "connect to"
 subscribe = "follow"
 publish = "post to"
+
+# Empty states (sc-11014): a headline saying what shows up here, at most one line on how to make it appear, and one
+# action. Before the first computer, before the first session, and lists with nothing in them.
+[empty.overview]
+title = "Add your first computer"
+body = "Run this on the computer your agents work on. It shows up here within a minute."
+learn = "How adding a computer works"
+first_session = "Your computer {machine} is connected. Start a session here, or in your terminal as you always do."
+
+[empty.machines]
+title = "Your computers show up here"
+body = "Run this on a computer to add it."
+no_sessions_yet = "No sessions yet"
+
+[empty.sessions]
+title = "Your sessions show up here"
+body = "Start one here, or in your terminal as you always do."
+no_computer = "Add a computer first, then start a session on it."
+start = "Start a session"
+add_computer = "Add a computer"
+filtered = "No sessions here"
+
+# Needs you with nothing waiting (one quiet line).
+[empty.todo]
+title = "All caught up"

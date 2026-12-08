@@ -417,9 +417,9 @@ struct SessionsView: View {
                 } else if model.loaded && model.sections.isEmpty {
                     // What shows up here and how, with no picture (DESIGN.md's empty states).
                     ContentUnavailableView {
-                        Text("Your sessions show up here")
+                        Text(Copy.Empty.Sessions.title)
                     } description: {
-                        Text("Start one in your terminal on any of your computers.")
+                        Text(Copy.Empty.Sessions.body)
                     }
                 } else if typed && sections.isEmpty && TranscriptSearch.problem(with: search) != nil {
                     ContentUnavailableView.search(text: search)
