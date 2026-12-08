@@ -1,6 +1,7 @@
 import { defineConfig } from "astro/config";
 import starlight from "@astrojs/starlight";
-import { site, pages, repo, docsBase } from "./site.config.mjs";
+import sitemap from "@astrojs/sitemap";
+import { site, pages, repo, docsBase, privatePages } from "./site.config.mjs";
 import { satteri } from "@astrojs/markdown-satteri";
 import { loadPosts, blogFilesPlugin, feedPath } from "./scripts/blog.mjs";
 
@@ -24,6 +25,8 @@ export default defineConfig({
   // A blog post's relative images and links point at its folder, /blog/<slug>/ (scripts/blog.mjs).
   markdown: { processor: satteri({ mdastPlugins: [blogFilesPlugin] }) },
   integrations: [
+    // Starlight adds this itself when it's missing; listed here so private pages stay out of the sitemap.
+    sitemap({ filter: (page) => !privatePages.some((p) => page === site.url + p) }),
     starlight({
       title: site.title,
       description: site.summary,
