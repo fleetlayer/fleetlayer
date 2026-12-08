@@ -22,10 +22,11 @@ pub enum Reader {
     Sentry,
     Circleci,
     Postmark,
+    Visualci,
 }
 
 impl Reader {
-    pub const NAMES: &[&str] = &["generic", "github", "alertmanager", "sentry", "circleci", "postmark"];
+    pub const NAMES: &[&str] = &["generic", "github", "alertmanager", "sentry", "circleci", "postmark", "visualci"];
 
     pub fn parse(s: &str) -> Option<Reader> {
         Some(match s {
@@ -35,6 +36,7 @@ impl Reader {
             "sentry" => Reader::Sentry,
             "circleci" => Reader::Circleci,
             "postmark" => Reader::Postmark,
+            "visualci" => Reader::Visualci,
             _ => return None,
         })
     }
@@ -52,6 +54,7 @@ impl Reader {
             Reader::Sentry => "sentry",
             Reader::Circleci => "circleci",
             Reader::Postmark => "postmark",
+            Reader::Visualci => "visualci",
         }
     }
 
@@ -65,6 +68,9 @@ impl Reader {
         }
         if header(headers, "circleci-event-type").is_some() {
             return Reader::Circleci;
+        }
+        if header(headers, "x-visualci-event").is_some() {
+            return Reader::Visualci;
         }
         if query.get("kind").map(String::as_str) == Some("alertmanager") {
             return Reader::Alertmanager;
@@ -106,12 +112,14 @@ fn hex_hmac_ok(secret: &str, hex_sig: &str, body: &[u8]) -> bool {
 }
 
 /// The signature headers each sender uses, all an HMAC-SHA256 of the body under the endpoint's signing secret:
-/// GitHub's `X-Hub-Signature-256: sha256=<hex>`, Sentry's `Sentry-Hook-Signature: <hex>` and CircleCI's
-/// `circleci-signature: v1=<hex>[,v2=…]` (only v1, its latest, is checked).
+/// GitHub's `X-Hub-Signature-256: sha256=<hex>`, Sentry's `Sentry-Hook-Signature: <hex>`, CircleCI's
+/// `circleci-signature: v1=<hex>[,v2=…]` (only v1, its latest, is checked) and VisualCI's
+/// `X-VisualCI-Signature-256: sha256=<hex>`.
 const SIGNATURE_HEADERS: &[(&str, Reader)] = &[
     ("x-hub-signature-256", Reader::Github),
     ("sentry-hook-signature", Reader::Sentry),
     ("circleci-signature", Reader::Circleci),
+    ("x-visualci-signature-256", Reader::Visualci),
 ];
 
 /// Whether a delivery to an endpoint with a signing secret is signed with it. A pinned reader accepts only its own
@@ -126,7 +134,9 @@ pub fn signature_ok(secret: &str, pinned: Option<Reader>, headers: &HeaderMap, b
     SIGNATURE_HEADERS.iter().filter(|(_, r)| pinned.is_none_or(|p| p == *r)).any(|(name, r)| {
         let Some(given) = header(headers, name) else { return false };
         match r {
-            Reader::Github => given.strip_prefix("sha256=").is_some_and(|h| hex_hmac_ok(secret, h, body)),
+            Reader::Github | Reader::Visualci => {
+                given.strip_prefix("sha256=").is_some_and(|h| hex_hmac_ok(secret, h, body))
+            }
             // Any v1 that verifies: CircleCI may list more than one while a secret is rotated.
             Reader::Circleci => given
                 .split(',')
@@ -217,6 +227,81 @@ pub fn postmark_events(channel: &str, body: &[u8]) -> Option<Vec<Event>> {
         summary,
         body: json!({"record": record, "hard": hard, "type": s("Type"), "addressSha256": sha, "domain": domain,
             "messageKey": key, "tag": s("Tag"), "description": s("Description").map(|d| one_line(&d, 200))}),
+    }])
+}
+
+// ---------------------------------------------------------------- VisualCI
+
+/// VisualCI's project webhooks: `build.waiting` (a build waits for a review) and `build.completed` (a build concluded,
+/// or its state or review changed later), as `visualci.build.waiting` and `visualci.build.completed`. The subject is
+/// `<project>@<branch>` (`?subject=` overrides it), like a CI result's; the repeat key is the delivery's ID, which a
+/// retry sends again with the same bytes. None when the body isn't VisualCI's.
+pub fn visualci_events(
+    channel: &str,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+    body: &[u8],
+) -> Option<Vec<Event>> {
+    let j: Value = serde_json::from_slice(body).ok()?;
+    let event = header(headers, "x-visualci-event").or_else(|| j.get("event").and_then(Value::as_str))?;
+    let build = j.get("build")?;
+    let s = |v: &Value, p: &str| v.get(p).and_then(Value::as_str).map(str::to_string);
+    let project = s(&j, "project");
+    let branch = s(build, "branch");
+    let number = build.get("number").and_then(Value::as_u64);
+    let pr = build.get("pr_number").and_then(Value::as_u64).or_else(|| build.get("queued_pr").and_then(Value::as_u64));
+    let url = web_url(s(build, "url").as_deref()).map(str::to_string);
+    let conclusion = s(build, "conclusion");
+    let review = s(build, "review_state");
+    let subject = match (&project, &branch) {
+        (Some(p), Some(b)) => Some(format!("{p}@{b}")),
+        (Some(p), None) => Some(p.clone()),
+        _ => None,
+    };
+    let what = match number {
+        Some(n) => format!("VisualCI build #{n}"),
+        None => "A VisualCI build".to_string(),
+    };
+    let place = subject.clone().unwrap_or_else(|| "a project".into());
+    let pr_part = pr.map(|n| format!(" (PR #{n})")).unwrap_or_default();
+    let mut summary = match event {
+        "build.waiting" => format!("{what} on {place}{pr_part} waits for a review"),
+        _ => {
+            let mut s = format!("{what} on {place}{pr_part}: {}", conclusion.as_deref().unwrap_or("running"));
+            if let Some(r) = &review {
+                s.push_str(&format!(", review {r}"));
+            }
+            s
+        }
+    };
+    if let Some(u) = &url {
+        summary.push_str(&format!(" {u}"));
+    }
+    let mut out = serde_json::Map::new();
+    insert_some(&mut out, "project", project.map(Value::from));
+    insert_some(&mut out, "build", number.map(Value::from));
+    insert_some(&mut out, "name", s(build, "name").map(|n| Value::from(one_line(&n, 100))));
+    insert_some(&mut out, "branch", branch.map(Value::from));
+    insert_some(&mut out, "commit", s(build, "commit").map(Value::from));
+    insert_some(&mut out, "pr", pr.map(Value::from));
+    insert_some(&mut out, "mode", s(build, "mode").map(Value::from));
+    insert_some(&mut out, "state", s(build, "state").map(Value::from));
+    insert_some(&mut out, "conclusion", conclusion.map(Value::from));
+    insert_some(&mut out, "reviewState", review.map(Value::from));
+    insert_some(&mut out, "url", url.map(Value::from));
+    let kind = match event {
+        "build.waiting" | "build.completed" => format!("visualci.{event}"),
+        _ => "visualci.event".to_string(),
+    };
+    let at = s(&j, "at").and_then(|t| t.parse::<jiff::Timestamp>().ok()).unwrap_or_else(jiff::Timestamp::now);
+    Some(vec![Event {
+        channel: channel.into(),
+        kind,
+        subject: query.get("subject").cloned().or(subject),
+        at,
+        dedupe_key: header(headers, "x-visualci-delivery").map(|d| format!("visualci:delivery:{}", one_line(d, 40))),
+        summary,
+        body: Value::Object(out),
     }])
 }
 
@@ -716,5 +801,58 @@ mod tests {
         assert!(!signature_ok("other", Some(Reader::Postmark), &h, b"{}"));
         assert!(!signature_ok("s3cret", Some(Reader::Postmark), &HeaderMap::new(), b"{}"), "no auth, no delivery");
         assert!(!signature_ok("s3cret", Some(Reader::Github), &h, b"{}"), "basic auth is Postmark's alone");
+    }
+
+    const VISUALCI_WAITING: &str = r#"{"event":"build.waiting","at":"2026-12-08T23:40:12.345678Z","project":"acme/web","build":{"number":3600,"name":"journeys","branch":"gallery","commit":"69fb57fa","pr_number":554,"queued_pr":null,"mode":"ci","state":"completed","conclusion":"changes","review_state":"pending","url":"https://app.visualci.com/acme/web/builds/3600"}}"#;
+
+    #[test]
+    fn a_visualci_delivery_is_read_by_its_headers_and_verified_by_its_signature() {
+        let body = VISUALCI_WAITING.as_bytes();
+        let sig = format!("sha256={}", sign("vci-secret", body));
+        let h = headers(&[
+            ("x-visualci-event", "build.waiting"),
+            ("x-visualci-delivery", "42"),
+            ("x-visualci-signature-256", &sig),
+        ]);
+        assert_eq!(Reader::detect(&h, &HashMap::new(), body), Reader::Visualci);
+        assert!(signature_ok("vci-secret", Some(Reader::Visualci), &h, body));
+        assert!(signature_ok("vci-secret", None, &h, body));
+        assert!(!signature_ok("other", Some(Reader::Visualci), &h, body), "a wrong secret is refused");
+        assert!(!signature_ok("vci-secret", Some(Reader::Visualci), &h, b"{}"), "a changed body is refused");
+        let unsigned = headers(&[("x-visualci-event", "build.waiting")]);
+        assert!(!signature_ok("vci-secret", Some(Reader::Visualci), &unsigned, body), "no signature is refused");
+        let bare = headers(&[("x-visualci-signature-256", &sign("vci-secret", body))]);
+        assert!(!signature_ok("vci-secret", Some(Reader::Visualci), &bare, body), "it needs the sha256= prefix");
+        assert!(Reader::Visualci.signs());
+        assert_eq!(Reader::parse("visualci"), Some(Reader::Visualci));
+    }
+
+    #[test]
+    fn a_visualci_build_waiting_becomes_an_event_about_its_project_and_branch() {
+        let h = headers(&[("x-visualci-event", "build.waiting"), ("x-visualci-delivery", "42")]);
+        let e = &visualci_events("ci", &h, &HashMap::new(), VISUALCI_WAITING.as_bytes()).unwrap()[0];
+        assert_eq!(e.kind, "visualci.build.waiting");
+        assert_eq!(e.subject.as_deref(), Some("acme/web@gallery"));
+        assert_eq!(e.dedupe_key.as_deref(), Some("visualci:delivery:42"), "a retry repeats the delivery's ID");
+        assert_eq!(
+            e.summary,
+            "VisualCI build #3600 on acme/web@gallery (PR #554) waits for a review https://app.visualci.com/acme/web/builds/3600"
+        );
+        assert_eq!(e.body["pr"], 554);
+        assert_eq!(e.body["reviewState"], "pending");
+        assert_eq!(e.at.to_string(), "2026-12-08T23:40:12.345678Z");
+    }
+
+    #[test]
+    fn a_visualci_build_completed_in_the_merge_queue_names_its_queued_pr_and_review() {
+        let body = br#"{"event":"build.completed","at":"2026-12-08T23:52:01.002Z","project":"acme/web","build":{"number":3601,"branch":"gh-readonly-queue/main/pr-541-8fd2b330","pr_number":null,"queued_pr":541,"conclusion":"changes","review_state":"approved","url":"https://app.visualci.com/acme/web/builds/3601"}}"#;
+        let h = headers(&[("x-visualci-event", "build.completed")]);
+        let q = HashMap::from([("subject".to_string(), "visualci".to_string())]);
+        let e = &visualci_events("ci", &h, &q, body).unwrap()[0];
+        assert_eq!(e.kind, "visualci.build.completed");
+        assert_eq!(e.subject.as_deref(), Some("visualci"), "?subject= overrides the subject");
+        assert!(e.summary.contains("(PR #541): changes, review approved"), "{}", e.summary);
+        assert_eq!(e.dedupe_key, None);
+        assert!(visualci_events("ci", &h, &q, b"not json").is_none());
     }
 }

@@ -164,6 +164,7 @@ events, recognised by its headers and shape:
 | `sentry` | `Sentry-Hook-Resource`, or the legacy webhook's body | `sentry.alert` (an issue alert), `sentry.issue` (an issue created, resolved, assigned…), `sentry.<resource>` for the rest; subject the project's slug |
 | `circleci` | `circleci-event-type`, or its body | `circleci.workflow-completed`, `circleci.job-completed`; subject `<owner/repo>@<branch>`, and the commit's subscribers (`--commit`) hear a failed workflow at once and the rest in one summary (after a setup workflow, once the workflows it continued into report: see the [CI results guide](guides/ci-results.md#circleci)); every workflow's result but only failed jobs by default |
 | `postmark` | its body (`RecordType`, `MessageStream`) | `postmark.bounce` (`hard` true for a permanent one), `postmark.spam_complaint`, `postmark.delivery`; subject the address's domain. The address itself is never in the event, only its SHA-256 (`addressSha256`), with the mail plugin's key for the email (`messageKey`). Postmark signs nothing: its webhook URL's basic auth password is checked against the endpoint's secret (`--secret-file`) |
+| `visualci` | `X-VisualCI-Event` | `visualci.build.waiting` (a build waits for a review) and `visualci.build.completed` (a build concluded, or its review changed later); subject `<project>@<branch>`, with the PR (`pr`, from `pr_number` or a merge-queue build's `queued_pr`), the build's number, conclusion, review state and link in the body. A retry repeats the delivery's ID (`X-VisualCI-Delivery`), so it's heard once |
 | `generic` | anything else | `webhook` (or `?kind=`), summary from a `summary`, `text`, `message` or `title` field, or the text |
 
 What each one reads, and how to point a sender at it: [Monitoring](guides/monitoring.md#6-route-each-alert-to-the-session-that-owns-the-service).
@@ -211,8 +212,8 @@ a webhook sender](guides/webhook-parsers.md); the protocol: [Webhook parsers](pr
 
 **Signatures.** `endpoint add --secret-file <f>` (or `endpoint secret <id> --secret-file <f>` later) stores the secret
 the sender signs deliveries with, and from then on a delivery without a signature that verifies is refused with a 401.
-GitHub (`X-Hub-Signature-256`), Sentry (`Sentry-Hook-Signature`, the integration's client secret) and CircleCI
-(`circleci-signature`, its v1) sign theirs; an endpoint with a pinned reader takes only its sender's signature.
+GitHub (`X-Hub-Signature-256`), Sentry (`Sentry-Hook-Signature`, the integration's client secret), CircleCI
+(`circleci-signature`, its v1) and VisualCI (`X-VisualCI-Signature-256`, the secret set on the project) sign theirs; an endpoint with a pinned reader takes only its sender's signature.
 Alertmanager, Gatus and most monitors don't sign, so their endpoints rely on the secret in the URL. The secret is read
 from a file, never a command line, and never shown again ([Credentials](credentials.md)).
 
