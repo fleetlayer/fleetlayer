@@ -85,6 +85,9 @@ async fn a_view_tokens_approvals_never_say_it_may_decide() {
         let Json(one) =
             get_approval(State(app.clone()), h.clone(), axum::extract::Path("ap_own".into())).await.unwrap();
         assert_eq!(one["mayDecide"], false, "{one}");
+        // Who asks, in words beside the policy's name, in the list and the request alike (sc-11074)
+        let asker = "The session \u{201C}ops\u{201D} on admin";
+        assert_eq!((&shown[0]["askedBy"], &one["askedBy"]), (&asker.into(), &asker.into()), "{list} {one}");
         let Json(windows) = get_windows(State(app.clone()), h.clone()).await.unwrap();
         assert!(windows.to_string().find("\"mayClose\":true").is_none(), "{windows}");
         let e = post_approval(State(app.clone()), h, axum::extract::Path("ap_own".into()), body(true)).await;

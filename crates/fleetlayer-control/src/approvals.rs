@@ -492,7 +492,8 @@ pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<serde_
         .map(|r| {
             let (from, verb, to) = (r.get::<String, _>(1), r.get::<String, _>(2), r.get::<String, _>(3));
             serde_json::json!({"id": r.get::<String, _>(0),
-                "line": fleetlayer_protocol::plain::ask_line(&from, &verb, &to), "from": from, "verb": verb,
+                "line": fleetlayer_protocol::plain::ask_line(&from, &verb, &to),
+                "askedBy": fleetlayer_protocol::plain::asker(&from), "from": from, "verb": verb,
                 "to": to, "status": r.get::<String, _>(4), "createdAt": r.get::<i64, _>(5),
                 "expiresAt": r.get::<Option<i64>, _>(6), "detail": r.get::<Option<String>, _>(7),
                 "detailBy": r.get::<Option<String>, _>(10), "owner": r.get::<Option<String>, _>(11),

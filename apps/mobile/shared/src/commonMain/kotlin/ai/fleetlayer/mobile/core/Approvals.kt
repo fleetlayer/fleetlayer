@@ -162,6 +162,8 @@ data class ApproverFleet(val id: String, val name: String, val issuer: String?) 
 data class ApprovalAnswer(
     val request: Approval,
     val line: String,
+    /** Who asks, in words ("The machine laptop"), from `from` alone (sc-11074); null from a control plane that doesn't say. */
+    val askedBy: String? = null,
     /** The fleet the control plane says the request is in. Only compared with the device's own saved fleet, never signed from. */
     val fleet: ApproverFleet? = null,
     /** Whether this person may decide it: only the fleet's admins do. Anyone else sees their own requests, read-only. */
@@ -176,7 +178,7 @@ data class ApprovalAnswer(
      */
     fun reason(most: Int = 140): String {
         val first = splitOnLineEnds(line).firstOrNull() ?: line
-        var text = "${request.from} wants: $first"
+        var text = "${askedBy ?: request.from} wants: $first"
         val reveal = RevealDetail.parse(request.detail)
         if (reveal != null) {
             val count = reveal.refs.size
@@ -195,6 +197,7 @@ data class ApprovalAnswer(
             return ApprovalAnswer(
                 request = o.required("request") { Approval.fromJson(it) },
                 line = o.required("line") { it.asString() },
+                askedBy = lenient { o.optional("askedBy") { it.asString() } },
                 fleet = o.optional("fleet") { ApproverFleet.fromJson(it) },
                 mayDecide = o.optional("mayDecide") { it.asBoolean() },
             )
@@ -223,6 +226,8 @@ data class ListedApproval(
     val from: String,
     val verb: String,
     val to: String,
+    /** Who asks, in words (see [ApprovalAnswer.askedBy]). */
+    val askedBy: String? = null,
     val createdAt: Long? = null,
     val expiresAt: Long? = null,
     val once: Boolean? = null,
@@ -244,6 +249,7 @@ data class ListedApproval(
                 from = o.required("from") { it.asString() },
                 verb = o.required("verb") { it.asString() },
                 to = o.required("to") { it.asString() },
+                askedBy = lenient { o.optional("askedBy") { it.asString() } },
                 createdAt = o.optional("createdAt") { it.asLong() },
                 expiresAt = o.optional("expiresAt") { it.asLong() },
                 once = o.optional("once") { it.asBoolean() },

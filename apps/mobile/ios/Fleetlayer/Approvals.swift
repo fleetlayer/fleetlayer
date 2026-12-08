@@ -197,7 +197,7 @@ struct ApprovalsView: View {
                     VStack(alignment: .leading, spacing: Measure.lineGap(false)) {
                         Text(row.line).font(Measure.name(false)).lineLimit(3)
                         HStack(spacing: 6) {
-                            Text(row.from)
+                            Text(row.askedBy ?? row.from)
                             if row.strong == true {
                                 Image(systemName: "lock.fill").imageScale(.small).accessibilityLabel("Needs you in person")
                             }
