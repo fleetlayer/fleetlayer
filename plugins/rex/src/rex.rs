@@ -531,30 +531,7 @@ pub fn tab_name(a: &Agent, several_in_window: bool, several_in_session: bool) ->
 
 /// Claude Code registers every interactive session in `~/.claude/sessions/<pid>.json`, with its process and its
 /// session ID. That's how a terminal's Claude Code gets the ID the fleet knows it by.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Registration {
-    pub pid: u32,
-    pub session_id: String,
-    /// The background job this session parked its conversation as (the first characters of the job's session ID).
-    #[serde(default)]
-    pub parked_job_id: Option<String>,
-}
-
-pub async fn claude_registrations(dir: &Path) -> Vec<Registration> {
-    let mut out = vec![];
-    let Ok(mut rd) = tokio::fs::read_dir(dir).await else { return out };
-    while let Ok(Some(entry)) = rd.next_entry().await {
-        let p = entry.path();
-        if p.extension().is_some_and(|e| e == "json")
-            && let Ok(bytes) = tokio::fs::read(&p).await
-            && let Ok(r) = serde_json::from_slice::<Registration>(&bytes)
-        {
-            out.push(r);
-        }
-    }
-    out
-}
+pub use fleetlayer_plugin::claude::{Registration, registrations as claude_registrations};
 
 pub fn claude_session(harness: &str, process: &Process, regs: &[Registration]) -> Option<String> {
     if harness != "claude" {

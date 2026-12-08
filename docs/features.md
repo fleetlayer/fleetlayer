@@ -155,6 +155,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 ### Running it
 
 - [herdr, Rex and tmux as session managers](requirements.md)
+- [Orca's agents in the fleet: their status, messages by name, sessions started and resumed in Orca's worktrees, and close and interrupt from anywhere, while you keep working in Orca](plugins/orca.md)
 - [Several session managers side by side, and sessions moved between them with their names and messages](guides/session-managers.md)
 - [Claude Code, Codex, pi, OpenCode, Gemini CLI and Cursor's CLI as agents](harnesses.md)
 - [Everything on one laptop with fleetlayer up](guides/laptop.md)

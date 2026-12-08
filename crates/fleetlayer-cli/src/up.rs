@@ -385,6 +385,9 @@ pub struct SessionPlugins {
     pub herdr: Option<PathBuf>,
     pub rex: Option<PathBuf>,
     pub tmux: Option<PathBuf>,
+    /// Orca, the agent IDE, has run here for this user (its profile folder holds Electron's `Local State`, or its
+    /// runtime file while it runs).
+    pub orca: bool,
     pub claude_code: bool,
     pub harnesses: Vec<(&'static str, PathBuf)>,
     pub summaries: Option<PathBuf>,
@@ -522,6 +525,9 @@ pub fn node_yaml_text(
             yaml_str(&tmux.display().to_string())
         ));
     }
+    if sessions.orca {
+        y.push_str("  # Your Orca agents, so the fleet sees and reaches the agents in Orca's terminals.\n  - name: orca\n    command: fleetlayer-orca\n");
+    }
     if sessions.claude_code {
         y.push_str("  # Claude Code's own view of each session (status, transcript), and starting sessions.\n  - name: claude-code\n    command: fleetlayer-claude-code\n");
     }
@@ -599,6 +605,12 @@ fn detect_sessions(want_summaries: bool) -> (SessionPlugins, Vec<String>) {
     if tmux_bin.is_some() && tmux.is_none() {
         skipped.push("tmux: fleetlayer-tmux isn't installed next to fleetlayer".to_string());
     }
+    // Orca: its absence isn't worth a line either. GNOME's screen reader, also named orca, keeps no such folder.
+    let orca_here = orca_has_run(&account_home());
+    let orca = orca_here && find_bin("fleetlayer-orca").is_ok();
+    if orca_here && !orca {
+        skipped.push("orca: fleetlayer-orca isn't installed next to fleetlayer".to_string());
+    }
     let claude_bin = on_path("claude").or_else(|| {
         let local = account_home().join(".claude/local/claude");
         local.is_file().then_some(local)
@@ -631,7 +643,21 @@ fn detect_sessions(want_summaries: bool) -> (SessionPlugins, Vec<String>) {
             None => {}
         }
     }
-    (SessionPlugins { herdr, rex, tmux, claude_code, harnesses, summaries }, skipped)
+    (SessionPlugins { herdr, rex, tmux, orca, claude_code, harnesses, summaries }, skipped)
+}
+
+/// Whether Orca has run for this user: its profile folder (`$ORCA_USER_DATA_PATH`, else Orca's own place on this
+/// system, as in plugins/orca) holds its runtime file or Electron's `Local State`.
+fn orca_has_run(home: &Path) -> bool {
+    let profile = match std::env::var_os("ORCA_USER_DATA_PATH").filter(|p| !p.is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None if cfg!(target_os = "macos") => home.join("Library/Application Support/orca"),
+        None => match std::env::var_os("XDG_CONFIG_HOME").filter(|d| !d.is_empty()) {
+            Some(d) => PathBuf::from(d).join("orca"),
+            None => home.join(".config/orca"),
+        },
+    };
+    profile.join("orca-runtime.json").is_file() || profile.join("Local State").is_file()
 }
 
 /// Where Rex.app keeps its CLI: inside the Rex server bundle it installs (and updates) in the user's Application
@@ -821,6 +847,7 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
             ("herdr", sessions.herdr.is_some()),
             ("rex", sessions.rex.is_some()),
             ("tmux", sessions.tmux.is_some()),
+            ("orca", sessions.orca),
             ("claude-code", sessions.claude_code),
             ("summaries", sessions.summaries.is_some()),
         ]
@@ -866,6 +893,7 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
             ("herdr", sessions.herdr.is_none()),
             ("rex", sessions.rex.is_none()),
             ("tmux", sessions.tmux.is_none()),
+            ("orca", !sessions.orca),
             ("claude-code", !sessions.claude_code),
             ("summaries", sessions.summaries.is_none()),
             ("pi", !sessions.harnesses.iter().any(|h| h.0 == "pi")),
@@ -1076,6 +1104,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn orca_is_found_by_its_profile_folder() {
+        if std::env::var_os("ORCA_USER_DATA_PATH").is_some() || std::env::var_os("XDG_CONFIG_HOME").is_some() {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let profile = if cfg!(target_os = "macos") {
+            home.path().join("Library/Application Support/orca")
+        } else {
+            home.path().join(".config/orca")
+        };
+        assert!(!orca_has_run(home.path()));
+        std::fs::create_dir_all(&profile).unwrap();
+        assert!(!orca_has_run(home.path()), "an empty folder (another program's) isn't Orca");
+        std::fs::write(profile.join("Local State"), "{}").unwrap();
+        assert!(orca_has_run(home.path()));
+    }
+
+    #[test]
     fn written_files_parse_and_name_what_they_should() {
         let y = node_yaml_text(
             "ws://127.0.0.1:7600/v1/link",
@@ -1088,6 +1134,7 @@ mod tests {
                 herdr: Some("/h/.local/bin/herdr".into()),
                 rex: Some(rex_app_cli(Path::new("/h"))),
                 tmux: Some("/usr/bin/tmux".into()),
+                orca: true,
                 claude_code: true,
                 harnesses: vec![("pi", "/h/.npm/bin/pi".into()), ("opencode", "/h/.npm/bin/opencode".into())],
                 summaries: None,
@@ -1108,13 +1155,14 @@ mod tests {
         );
         assert_eq!(v["plugins"][4]["name"], "tmux");
         assert_eq!(v["plugins"][4]["config"]["program"], "/usr/bin/tmux");
-        assert_eq!(v["plugins"][5]["command"], "fleetlayer-claude-code");
-        assert_eq!((v["plugins"][6]["name"].as_str(), v["plugins"][6]["args"][0].as_str()), (Some("pi"), Some("pi")));
-        assert_eq!(v["plugins"][6]["grants"][0], "reading.publish", "pi publishes its accounts' token counts");
-        assert!(v["plugins"][7].get("grants").is_none(), "OpenCode publishes none");
-        assert_eq!(v["plugins"][7]["command"], "fleetlayer-harness");
-        assert_eq!(v["plugins"][7]["config"]["program"], "/h/.npm/bin/opencode");
-        assert!(v["plugins"].get(8).is_none(), "summaries only when asked for");
+        assert_eq!((v["plugins"][5]["name"].as_str(), v["plugins"][5]["command"].as_str()), (Some("orca"), Some("fleetlayer-orca")));
+        assert_eq!(v["plugins"][6]["command"], "fleetlayer-claude-code");
+        assert_eq!((v["plugins"][7]["name"].as_str(), v["plugins"][7]["args"][0].as_str()), (Some("pi"), Some("pi")));
+        assert_eq!(v["plugins"][7]["grants"][0], "reading.publish", "pi publishes its accounts' token counts");
+        assert!(v["plugins"][8].get("grants").is_none(), "OpenCode publishes none");
+        assert_eq!(v["plugins"][8]["command"], "fleetlayer-harness");
+        assert_eq!(v["plugins"][8]["config"]["program"], "/h/.npm/bin/opencode");
+        assert!(v["plugins"].get(9).is_none(), "summaries only when asked for");
         assert!(y.contains("# harnesses:") && v.get("harnesses").is_none(), "a commented hint only");
         let y = node_yaml_text(
             "ws://x/v1/link",

@@ -761,18 +761,7 @@ impl Registration {
 }
 
 pub async fn claude_registrations(dir: &Path) -> Vec<Registration> {
-    let mut out = vec![];
-    let Ok(mut rd) = tokio::fs::read_dir(dir).await else { return out };
-    while let Ok(Some(entry)) = rd.next_entry().await {
-        let p = entry.path();
-        if p.extension().is_some_and(|e| e == "json")
-            && let Ok(bytes) = tokio::fs::read(&p).await
-            && let Ok(r) = serde_json::from_slice::<Registration>(&bytes)
-        {
-            out.push(r);
-        }
-    }
-    out
+    fleetlayer_plugin::claude::read_registrations(dir).await
 }
 
 /// Claude Code's state as Fleetlayer's: `waiting` is on a person (a permission prompt, a question, a dialog), and

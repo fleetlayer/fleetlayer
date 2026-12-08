@@ -1,0 +1,30 @@
+name: fleetlayer-orca
+summary: Connects Orca, the agent IDE, so the Claude Code and Codex agents in its terminals are in the fleet.
+kind: plugin
+roles: [session_manager]
+ships_with_fleetlayer: true
+status: experimental
+licence: Apache-2.0
+maintainer: Fleetlayer
+source: https://github.com/fleetlayer/fleetlayer/tree/main/plugins/orca
+install: bundled
+command: fleetlayer-orca
+platforms: [linux, macos]
+min_fleetlayer: 0.4.30
+protocol: 1
+needs: [Orca (https://orca.dev)]
+grants: []
+docs: plugins/orca
+config: |
+  plugins:
+    - name: orca
+      command: fleetlayer-orca
+security: >-
+  Sees every agent terminal in its user's Orca (the worktree, the folder, the agent and its status). It opens a
+  terminal only to start or resume a session, and types into one only to deliver a message to an agent with no channel
+  of its own, a first prompt, or Esc when someone interrupts it, under the access policy. It never writes Orca's files or Claude Code's settings.
+description: |
+  The session manager plugin for [Orca](https://orca.dev). It lists the agents in Orca's terminals with the status
+  Orca keeps for each, follows their changes, starts and resumes sessions as new tabs in Orca's worktrees, delivers
+  messages by pasting them in when nothing better is available, and closes and interrupts them. It talks to the running Orca (the desktop app or `orca serve`) over the local socket
+  Orca's own command line uses. More in [Fleetlayer and Orca](https://fleetlayer.ai/docs/orca/).
