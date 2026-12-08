@@ -166,7 +166,8 @@ async fn status_page_unknown_hosts_and_down_backends() {
         gateway(&format!("services:\n  gone: {{ url: 'http://{dead}', health: /healthz }}\n"), dir.path()).await;
 
     let out = raw(gw, &get_req("fleetlayer.localhost:7680", "/")).await;
-    assert!(out.starts_with("HTTP/1.1 200") && out.contains("Fleetlayer is running on this machine"), "{out}");
+    // Starting or running, depending on whether the first health check has finished yet.
+    assert!(out.starts_with("HTTP/1.1 200") && out.contains(" on this machine</h1>"), "{out}");
     assert!(out.contains("http://gone.localhost:7680"), "{out}");
     let out = raw(gw, &get_req("localhost:7680", "/healthz")).await;
     assert!(out.starts_with("HTTP/1.1 200"), "{out}");

@@ -105,7 +105,8 @@ fn frozen() -> Option<jiff::Timestamp> {
 
 fn ago(t: Option<jiff::Timestamp>) -> String {
     match t {
-        None => "never".into(),
+        // Not answered yet: a dash, since "never" on a fresh page reads as broken.
+        None => "—".into(),
         Some(t) => {
             let now = frozen().unwrap_or_else(jiff::Timestamp::now);
             let s = now.duration_since(t).as_secs().max(0);
@@ -128,7 +129,8 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
     for r in &routes {
         let c = find(Kind::Service, &r.name);
         let addr = cfg.address(&r.name);
-        let state = if r.health.is_some() { state_cell(c) } else { "<small>no health check</small>".into() };
+        // A service without a health check has no state to show, rather than one that reads like a fault.
+        let state = if r.health.is_some() { state_cell(c) } else { String::new() };
         rows.push_str(&format!(
             "<tr><td><a href=\"{a}/\">{n}</a><br><small class=addr>{a}</small></td><td>{state}</td><td>{last}</td></tr>",
             a = esc(&addr),
@@ -151,7 +153,7 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
     if cfg.node {
         let c = find(Kind::Node, "node");
         others.push_str(&format!(
-            "<tr><td>The node</td><td>{}</td><td>{}</td></tr>",
+            "<tr><td>Connected to your fleet</td><td>{}</td><td>{}</td></tr>",
             state_cell(c),
             ago(c.and_then(|c| c.last_ok))
         ));
@@ -182,6 +184,37 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
     if let Some(e) = &s.delivery_error {
         queued.push_str(&format!("<p class=note>The last alert message wasn't delivered: {}</p>", esc(e)));
     }
+    // Right after `fleetlayer up`: nothing with a health check has answered yet.
+    let starting = routes.iter().any(|r| r.health.is_some())
+        && routes
+            .iter()
+            .filter(|r| r.health.is_some())
+            .all(|r| find(Kind::Service, &r.name).and_then(|c| c.up).is_none());
+    let (headline, lead) = if starting {
+        (
+            "Fleetlayer is starting on this machine",
+            "<p>Each service shows up here as it answers. This page refreshes by itself.</p>",
+        )
+    } else {
+        ("Fleetlayer is running on this machine", "")
+    };
+    // The one thing to do next: open the dashboard, when this machine runs it, and only once it answers (before then
+    // the link would land on an error; the page refreshes itself, so the button turns on by itself).
+    let open = routes
+        .iter()
+        .find(|r| r.name == "dashboard")
+        .map(|r| {
+            let answers = r.health.is_none() || find(Kind::Service, &r.name).and_then(|c| c.up) == Some(true);
+            if answers {
+                format!(
+                    r#"<p class=next><a class="btn btn-primary" href="{}/">Open the dashboard</a></p>"#,
+                    esc(&cfg.address(&r.name))
+                )
+            } else {
+                r#"<p class=next><button class="btn btn-primary" type="button" disabled>Open the dashboard</button> <small>The dashboard opens here once it answers.</small></p>"#.to_string()
+            }
+        })
+        .unwrap_or_default();
     let missing = unknown
         .map_or(String::new(), |n| format!("<p class=note>Nothing called <b>{}</b> runs here. These do:</p>", esc(n)));
     let mut advanced = String::new();
@@ -198,13 +231,14 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
         r#"<!doctype html><html lang=en><head>{head}<meta name="robots" content="noindex">
 <title>Fleetlayer on this machine</title><meta http-equiv=refresh content=15><style>{shared}{CSS}</style></head><body class=status><main>
 <a class="pane-brand" href="/">{mark}<span>Fleetlayer</span></a>
-<h1>Fleetlayer is running on this machine</h1>
+<h1>{headline}</h1>{lead}{open}
 {missing}
 <div class=card><table><thead><tr><th>Service</th><th>State</th><th>Last answered</th></tr></thead><tbody>{rows}</tbody></table></div>
 <div class=card><table><tbody>{others}</tbody></table></div>
-<p>When something goes down or comes back: {alerts}.</p>{queued}
-<p>Moving a piece to a server: see the guide “Start on your laptop” in Fleetlayer's docs.</p>
+{queued}
 <details><summary>Advanced</summary>
+<p>When something goes down or comes back: {alerts}.</p>
+<p>Moving a piece to a server: see the guide “Start on your laptop” in Fleetlayer's docs.</p>
 <p>Gateway on {listen} (this machine only), services at <code>&lt;name&gt;.{domain}</code>. Settings: <code>{cfgpath}</code>. State: <code>{state}</code>.</p>
 <div class=card><table><thead><tr><th>Name</th><th>Backend</th><th>Other hosts</th><th>From</th></tr></thead><tbody>{advanced}</tbody></table></div>
 <p>For a server's proxy and monitor: <code>fleetlayer-gateway emit traefik</code>, <code>fleetlayer-gateway emit gatus</code>. JSON: <a href="/api/status">/api/status</a>.</p>
@@ -258,6 +292,7 @@ const CSS: &str = r#".status main{max-width:52rem;margin:0 auto;padding:var(--sp
 .status code{font-family:var(--font-mono);font-size:var(--text-xs)}
 .status .up{color:var(--color-ok);font-weight:600}.status .down{color:var(--color-bad);font-weight:600}.status .wait{color:var(--color-ink-3)}
 .status .note{padding:var(--space-xs);border-radius:var(--radius-md);background:var(--color-warn-soft);color:var(--color-warn-ink)}
+.status .next{margin:var(--space-sm) 0 var(--space-md)}.status .next .btn{color:var(--color-accent-ink)}
 .status details{margin-top:var(--space-lg)}.status summary{cursor:pointer;color:var(--color-ink-3);font-size:var(--text-sm)}
 .status th,.status td:last-child{white-space:nowrap}
 @media (max-width:600px){.status .addr{display:none}.status td{overflow-wrap:break-word}}"#;
