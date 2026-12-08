@@ -51,7 +51,8 @@ pub struct UpArgs {
     /// Also summarise this machine's sessions (it runs Claude Code for each summary, so it spends tokens).
     #[arg(long)]
     pub summaries: bool,
-    /// Don't serve the control plane on this machine's tailnet name, even with Tailscale here.
+    /// Don't serve the control plane on this machine's tailnet name, even with Tailscale here. It doesn't turn to the
+    /// relay instead: with Tailscale installed, the relay is never used.
     #[arg(long)]
     pub no_tailscale: bool,
     /// Without Tailscale, don't give the control plane an address through Fleetlayer's relay (docs/relay.md).
