@@ -526,7 +526,9 @@ and the same relay as `fleetlayer plane chain join` (`core/Enrol.kt`, `core/Enro
 - **Two keys, made fresh for each try** (`app/ChainKeys.kt`). The chain key asks for Face ID or the fingerprint every
   time, and signs the proof and approval decisions. The login key never asks, and only signs in for a device token
   (`POST /v1/chains/verify`). A join that fails for any reason deletes both, including one whose link was proved but
-  whose chain couldn't be read: if your other device lists the phone, remove it there.
+  whose chain couldn't be read: if your other device lists the phone, remove it there. A phone that's already on a chain
+  at that control plane, through a fleet it keeps, refuses to join again before touching its keys: sign out of that
+  fleet first.
 - **The phone keeps its place per fleet** (`app/Chains.kt`): control plane, root key, chain, its key's ID and its device. Approvals
   are signed from that, never from what the control plane says, with the chain key and `fleetlayer-chain-key` and
   `fleetlayer-chain-signature` (`core/Approvals.kt`, `ChainDecision`; `app/ChainApprover.kt`). Signing out forgets
