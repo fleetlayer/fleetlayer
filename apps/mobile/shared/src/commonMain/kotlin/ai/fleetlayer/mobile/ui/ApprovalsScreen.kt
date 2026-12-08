@@ -50,7 +50,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.FirstBaseline
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -277,16 +276,15 @@ fun ApprovalContent(answer: ApprovalAnswer, modifier: Modifier = Modifier) {
             }
             request.detailIsFleetlayers && !text.isNullOrEmpty() -> FleetlayersDetail(FleetlayerDetail.from(text))
             !text.isNullOrEmpty() -> DetailBox {
-                // The asker wrote this part: it's shown, never trusted.
-                Caps("In its own words")
+                // The asker wrote this part: it's shown, never trusted, beside the bar that marks an agent's words.
                 val reveal = RevealDetail.parse(text)
                 if (reveal != null) {
-                    reveal.why?.takeIf { it.isNotEmpty() }?.let { Txt(it, Type.body) }
+                    reveal.why?.takeIf { it.isNotEmpty() }?.let { AgentWords(it, Type.body) }
                     reveal.command?.takeIf { it.isNotEmpty() }?.let { Fact("Runs", it, mono = true) }
                     reveal.cwd?.takeIf { it.isNotEmpty() }?.let { Fact("In", it, mono = true) }
                     Fact(if (reveal.refs.size == 1) "Secret" else "Secrets", reveal.refs.joinToString("\n"), mono = true)
                 } else {
-                    SelectionContainer { Txt(text, Type.callout) }
+                    AgentWords(text, Type.callout, selectable = true)
                 }
             }
         }
@@ -296,16 +294,16 @@ fun ApprovalContent(answer: ApprovalAnswer, modifier: Modifier = Modifier) {
 }
 
 /**
- * Words an agent wrote on its request, as the control plane keeps them apart from its own (`agentDetail`): under a
- * heading that says whose they are, beside a bar, so they never read as Fleetlayer's. Shown, never trusted.
+ * Words an agent wrote on its request, as the control plane keeps them apart from its own (`agentDetail`): beside an
+ * orange bar, so they never read as Fleetlayer's. No heading says whose they are (Nathan, 8 Dec 2026: "it's
+ * obvious"). Shown, never trusted.
  */
 @Composable
 fun AgentWords(text: String, style: androidx.compose.ui.text.TextStyle, maxLines: Int = Int.MAX_VALUE, selectable: Boolean = false) {
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
         Box(Modifier.width(3.dp).fillMaxHeight().background(colours.orange, RoundedCornerShape(2.dp)))
         Spacer(Modifier.width(9.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Txt("Written by the agent", Type.caption.weight(FontWeight.SemiBold), colours.orange, maxLines = 1)
+        Column(Modifier.weight(1f)) {
             if (selectable) {
                 SelectionContainer { Txt(text, style, colours.label, maxLines = maxLines) }
             } else {
@@ -324,8 +322,7 @@ private fun FleetlayersDetail(detail: FleetlayerDetail) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         detail.reason?.takeIf { it.isNotEmpty() }?.let { reason ->
             DetailBox(spacing = 4.dp) {
-                Caps("In its own words")
-                SelectionContainer { Txt(reason, Type.callout) }
+                AgentWords(reason, Type.callout, selectable = true)
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
