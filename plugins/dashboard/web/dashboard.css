@@ -117,6 +117,10 @@ section { margin-top: 2.5rem; }
 .notice.is-ok { background: var(--color-ok-soft); color: var(--color-ok); }
 .notice.is-warn { background: var(--color-warn-soft); color: var(--color-warn-ink); }
 .notice-text { color: var(--color-ink); }
+/* Signed out while on a page (dashboard.js, `signin`): above the live view, which never redraws it. */
+.signed-out-wrap { position: sticky; top: var(--space-xs); z-index: 20; }
+.signed-out { align-items: center; justify-content: space-between; flex-wrap: wrap; box-shadow: var(--shadow-pop); }
+.signed-out .notice-text { margin: 0; }
 
 /* The four numbers: one strip, cells divided by hairlines. The number stays ink; a small dot by the label says when one
  * needs a look, so the strip never turns into a row of coloured digits. */
