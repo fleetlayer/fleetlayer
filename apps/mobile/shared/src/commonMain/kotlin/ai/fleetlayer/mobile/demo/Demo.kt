@@ -84,7 +84,7 @@ data class DemoOptions(
      * `mark.working`, `icons`, `rule`, `icon` (the planning session's icon), `view`, `view.custom`, `groups`, `new` (New Session), `approver`,
      * `addfleet`, a request by its ID on the Approvals tab (`ap_1`, `ap_2`, and `ap_3` with `-demoExtras`), `share` (the
      * Share sheet over the conversation `-place.sessions` opens), and with `-fresh` the sign-in screen's
-     * `signin.service` and `signin.token`.
+     * `signin.service`, `signin.token` and `signin.pair` (a QR code from `fleetlayer up` just scanned).
      */
     val page: String? = null,
     /**

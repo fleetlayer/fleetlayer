@@ -60,6 +60,8 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             // The plane's paired browsers, and pairing one (sc-9994): the code pasted, as a phone with no camera does.
             "browsers" to Screen(listOf("-demoPage", "browsers"), "Chrome on MacBook"),
             "pair" to Screen(listOf("-demoPage", "pair"), "Paste it from Copy code on the dashboard."),
+            // A QR code from `fleetlayer up` just scanned (sc-11018): the one question before the phone connects.
+            "connect" to Screen(listOf("-fresh", "-demoPage", "signin.pair"), "Connect to laptop.tail1234.ts.net?"),
         )
 
         @JvmStatic

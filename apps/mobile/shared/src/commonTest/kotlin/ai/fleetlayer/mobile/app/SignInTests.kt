@@ -36,6 +36,25 @@ private class AnsweringSignIn(private val token: String?) : SignIn {
     override suspend fun passkeyAgain(fleet: String): PasskeyAgain = PasskeyAgain.Cancelled
 }
 
+/** A fleet that pairs phones with codes (sc-11018): what each trade answers, in turn, and the codes it was given. */
+private class PairingSignIn(answers: List<Result<String>> = emptyList()) : SignIn {
+    private val answers = answers.toMutableList()
+    val traded = mutableListOf<Pair<String, String>>()
+
+    override suspend fun service(fleet: String): String? = null
+
+    override suspend fun run(service: String): String? = null
+
+    override suspend fun open(page: String, callbackScheme: String) {}
+
+    override suspend fun passkeyAgain(fleet: String): PasskeyAgain = PasskeyAgain.Cancelled
+
+    override suspend fun pair(fleet: String, code: String): String {
+        traded += fleet to code
+        return answers.removeAt(0).getOrThrow()
+    }
+}
+
 /** A lock that answers as it's told. */
 private class TellingLock(var available: Boolean, var unlocks: Boolean) : DeviceLock {
     var asked = 0
@@ -110,8 +129,8 @@ class SignInTests {
         val signIn = AnsweringSignIn("fld_new")
         val tokens = MemoryTokens()
         val model = fresh(signIn, tokens)
-        model.linked("https://fleet.example.com")
-        assertEquals("https://fleet.example.com", model.invited)
+        model.linked(Invite("https://fleet.example.com"))
+        assertEquals(Invite("https://fleet.example.com"), model.invited)
         // Nothing signs in by itself.
         runCurrent()
         assertTrue(signIn.ran.isEmpty())
@@ -133,7 +152,7 @@ class SignInTests {
         assertNull(model.connect("fleet.example.com", "fld_one"))
         assertNull(model.connect(DemoOptions.ADDRESS, "demo"))
         assertEquals(DemoOptions.ADDRESS, model.current?.address)
-        model.linked("https://FLEET.example.com")
+        model.linked(Invite("https://FLEET.example.com"))
         assertNull(model.invited)
         assertEquals("https://fleet.example.com", model.current?.address)
     }
@@ -224,5 +243,73 @@ class SignInTests {
         lock.unlock(enabled = true)
         assertEquals(0, device.asked)
         assertFalse(Lock(OpenLock()).covers(enabled = true))
+    }
+
+    private val code = "flp_abcdefghijklmnopqrstuvwxyz234567"
+
+    @Test
+    fun aPairingLinkAsksFirstThenConnectsWithTheCode() = runTest {
+        val signIn = PairingSignIn(listOf(Result.success("fld_paired")))
+        val model = fresh(signIn)
+        model.linked(Invite("https://fleet.example.com", code))
+        runCurrent()
+        assertTrue(signIn.traded.isEmpty(), "nothing connects by itself")
+        val form = ConnectForm(model)
+        model.takeInvited()?.let(form::prefill)
+        assertEquals("fleet.example.com", form.pairingHost)
+        assertFalse(form.pairingAgain)
+        form.pair()
+        runCurrent()
+        assertEquals(listOf("https://fleet.example.com" to code), signIn.traded)
+        assertNull(form.pairing, "the code is forgotten once it's traded")
+        assertNull(form.problem)
+        assertEquals("https://fleet.example.com", model.current?.address)
+    }
+
+    @Test
+    fun aSpentCodeIsDroppedAndANetworkErrorKeepsIt() = runTest {
+        val signIn = PairingSignIn(
+            listOf(
+                Result.failure(PairProblem("No answer.", final = false)),
+                Result.failure(PairProblem("That code was already used or has expired.", final = true)),
+            ),
+        )
+        val model = fresh(signIn)
+        val form = ConnectForm(model)
+        form.prefill(Invite("https://fleet.example.com", code))
+        form.pair()
+        assertEquals("No answer.", form.problem)
+        assertEquals(code, form.pairing?.pair, "kept: trying again may work")
+        form.pair()
+        assertEquals("That code was already used or has expired.", form.problem)
+        assertNull(form.pairing)
+        assertNull(model.current)
+    }
+
+    @Test
+    fun cancellingForgetsTheCodeAndAFleetThePhoneHasIsAskedAboutToo() = runTest {
+        val model = fresh(PairingSignIn())
+        assertNull(model.connect("fleet.example.com", "fld_one"))
+        model.linked(Invite("https://fleet.example.com", code))
+        assertEquals(code, model.invited?.pair, "a pairing link is offered even for a fleet that's here")
+        val form = ConnectForm(model)
+        model.takeInvited()?.let(form::prefill)
+        assertTrue(form.pairingAgain)
+        form.dismissPairing()
+        assertNull(form.pairing)
+    }
+
+    @Test
+    fun thePhonesNameIsMadeALabelTheFleetTakes() {
+        assertEquals("Sam's iPhone", deviceLabel("  Sam's iPhone "))
+        assertEquals("first", deviceLabel("first\nsecond"))
+        assertEquals("ab", deviceLabel("a\u0000b\u200B"))
+        assertEquals("x".repeat(60), deviceLabel("x".repeat(80)))
+        assertEquals("Phone", deviceLabel(" \t "))
+        // An emoji across the 60th character is kept whole or left out, never split.
+        val emoji = "\uD83D\uDE00"
+        assertEquals("x".repeat(59) + emoji, deviceLabel("x".repeat(59) + emoji + "yy"))
+        assertEquals("x".repeat(60), deviceLabel("x".repeat(60) + emoji))
+        assertEquals("ab", deviceLabel("a\uD83Db"), "a lone surrogate is dropped")
     }
 }

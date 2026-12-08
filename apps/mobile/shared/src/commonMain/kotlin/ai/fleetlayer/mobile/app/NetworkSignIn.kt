@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.asObject
 import ai.fleetlayer.mobile.core.asString
+import ai.fleetlayer.mobile.core.jsonObjectOf
 import ai.fleetlayer.mobile.core.lenient
 import ai.fleetlayer.mobile.core.optional
 import ai.fleetlayer.mobile.core.readJson
@@ -13,6 +14,7 @@ import io.ktor.http.Url
 import io.ktor.http.parseQueryString
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.io.encoding.Base64
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * The system's own sign-in sheet: `ASWebAuthenticationSession` on iOS (`WebSheet`), a Custom Tab on Android
@@ -125,6 +127,32 @@ class NetworkSignIn(
             throw SignInProblem("The sign-in service didn't answer.")
         }
         return token ?: throw SignInProblem("This fleet doesn't add devices by sign-in yet.")
+    }
+
+    override suspend fun pair(fleet: String, code: String): String {
+        val base = SignIn.url(fleet) ?: throw PairProblem("That isn't an address.", final = true)
+        val body = jsonObjectOf("code" to JsonPrimitive(code), "label" to JsonPrimitive(deviceLabel(deviceName))).toString()
+        val answer = try {
+            fetch.patiently { fetch.postJson(join(base, "v1/devices/pair"), body) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The code isn't used up when no answer came: trying again may work.
+            throw PairProblem("No answer from ${base.removePrefix("https://")}. Check your phone is on your tailnet, then try again.", final = false)
+        }
+        val text = answer.body.decodeToString()
+        return when (answer.status) {
+            200 -> try {
+                readJson(text) { it.asObject().required("token") { t -> t.asString() } }
+            } catch (_: Exception) {
+                throw PairProblem("That address didn't answer as a Fleetlayer fleet.", final = false)
+            }
+            403 -> throw PairProblem("That code is wrong, used or expired. Run fleetlayer phone on your computer for a new one.", final = true)
+            // Fixed words: the link chose this fleet, so it doesn't get to write the app's text.
+            409 -> throw PairProblem("You have 20 devices on this computer's fleet already. Remove one, then scan again.", final = true)
+            404, 405 -> throw PairProblem("This fleet doesn't pair phones with a code yet: update Fleetlayer on your computer.", final = true)
+            else -> throw PairProblem("That address didn't answer as a Fleetlayer fleet.", final = false)
+        }
     }
 
     override suspend fun open(page: String, callbackScheme: String) = sheet.open(page, callbackScheme)

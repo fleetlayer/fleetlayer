@@ -1,15 +1,66 @@
 package ai.fleetlayer.mobile.app
 
 /**
- * A link that opens the app on a fleet (sc-10202): `ai.fleetlayer.mobile:/connect?fleet=<the fleet's address,
- * URL-encoded>`, which a fleet's sign-in service shows after someone accepts an invite (a button and a QR code). The app
- * only fills the address in: a link any web page can open never signs in by itself.
+ * What a link that opens the app on a fleet offers: the fleet's address, and a one-time pairing code when it came from
+ * `fleetlayer up` (sc-11018). Either way the person says yes first: a link any web page can open never connects by
+ * itself.
+ */
+data class Invite(val fleet: String, val pair: String? = null)
+
+/**
+ * A link that opens the app on a fleet, in two forms:
+ * - `ai.fleetlayer.mobile:/connect?fleet=<the fleet's address, URL-encoded>[&pair=<code>]` (sc-10202), which a fleet's
+ *   sign-in service shows after someone accepts an invite (a button and a QR code);
+ * - `https://fleetlayer.ai/connect#fleet=<host[:port]>&pair=<code>` (sc-11018), the QR code `fleetlayer up` prints: a
+ *   universal link on a phone with the app, the App Store on one without. Everything rides in the fragment, which never
+ *   reaches fleetlayer.ai's server, and the address is a bare host with https implied.
  *
- * A scheme rather than a universal link: an app's associated domains are fixed when it's built, so a self-hosted fleet's
- * own address could never open it.
+ * A self-hosted fleet's own address can't be a universal link (an app's associated domains are fixed when it's built),
+ * hence fleetlayer.ai's.
  */
 object ConnectLink {
     const val SCHEME = "ai.fleetlayer.mobile"
+    private val WEB = listOf("https://fleetlayer.ai/connect", "https://www.fleetlayer.ai/connect")
+    private val PAIR = Regex("flp_[a-z2-7]{32}")
+
+    /**
+     * The fleet and pairing code a link offers, or null for anything else: another scheme, host or path, a `fleet`
+     * or `pair` that appears twice, an address that isn't https (`http://localhost` too when `local`), or a pairing code
+     * that isn't one.
+     */
+    fun read(link: String, local: Boolean = false): Invite? {
+        val text = link.trim()
+        val web = WEB.firstOrNull { text.startsWith("$it#", ignoreCase = true) || text.startsWith("$it/#", ignoreCase = true) }
+        val fields = if (web != null) {
+            pairs(text.substringAfter('#'))
+        } else {
+            if (!isConnect(text)) return null
+            pairs(text.substringAfter('?', "").substringBefore('#'))
+        } ?: return null
+        val raw = fields["fleet"] ?: return null
+        val decoded = decode(raw) ?: return null
+        val fleet = if (web != null) {
+            // A bare host[:port]: nothing that could carry a scheme, a path, a user, a query or a fragment.
+            if (decoded.any { it == '/' || it == '@' || it == '?' || it == '#' || it == '\\' }) return null
+            checked("https://$decoded", local = false)
+        } else {
+            checked(decoded, local)
+        } ?: return null
+        val pair = fields["pair"]?.let { code -> decode(code)?.takeIf { PAIR.matches(it) } ?: return null }
+        return Invite(fleet, pair)
+    }
+
+    /** `name=value` pairs, or null when a name we read appears twice. */
+    private fun pairs(query: String): Map<String, String>? {
+        val out = mutableMapOf<String, String>()
+        for (pair in query.split('&')) {
+            val parts = pair.split('=', limit = 2)
+            if (parts.size != 2) continue
+            if (parts[0] in setOf("fleet", "pair") && parts[0] in out) return null
+            out[parts[0]] = parts[1]
+        }
+        return out
+    }
 
     /** Whether `link` is meant for this (and not a sign-in sheet's answer, which comes back on the same scheme). */
     fun isConnect(link: String): Boolean = path(link) == "connect"
@@ -19,14 +70,7 @@ object ConnectLink {
      * null for anything else: another scheme or path, no `fleet`, an address that isn't https (`http://localhost` too
      * when `local`, for debug builds), or one carrying a user name, a query or a fragment.
      */
-    fun fleet(link: String, local: Boolean = false): String? {
-        if (!isConnect(link)) return null
-        val query = link.trim().substringAfter('?', "").substringBefore('#')
-        val raw = query.split('&').firstNotNullOfOrNull { pair ->
-            pair.split('=', limit = 2).takeIf { it.size == 2 && it[0] == "fleet" }?.get(1)
-        } ?: return null
-        return checked(decode(raw) ?: return null, local)
-    }
+    fun fleet(link: String, local: Boolean = false): String? = read(link, local)?.fleet
 
     private fun path(link: String): String? {
         val text = link.trim()

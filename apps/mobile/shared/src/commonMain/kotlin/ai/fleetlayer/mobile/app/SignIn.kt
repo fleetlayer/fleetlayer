@@ -10,6 +10,39 @@ import kotlin.coroutines.cancellation.CancellationException
 /** Why signing in stopped, in words for the screen. */
 class SignInProblem(val text: String) : Exception(text)
 
+/** Why pairing with a code stopped, in words for the screen; `final` when the code is spent and asking again won't help. */
+class PairProblem(val text: String, val final: Boolean) : Exception(text)
+
+/** `text` without any surrogate that isn't half of a pair. */
+private fun loneSurrogatesOut(text: String): String = buildString {
+    var i = 0
+    while (i < text.length) {
+        val c = text[i]
+        when {
+            c.isHighSurrogate() && i + 1 < text.length && text[i + 1].isLowSurrogate() -> { append(c); append(text[i + 1]); i += 2 }
+            c.isSurrogate() -> i++
+            else -> { append(c); i++ }
+        }
+    }
+}
+
+/**
+ * The phone's name as a device label the control plane takes: one line, no control characters, at most 60 characters,
+ * no spaces at either end; `Phone` when nothing's left.
+ */
+fun deviceLabel(name: String): String {
+    val line = loneSurrogatesOut(name.lineSequence().firstOrNull().orEmpty()).filter { !it.isISOControl() && it.category != CharCategory.FORMAT }.trim()
+    // 60 characters as the control plane counts them (code points), never splitting a surrogate pair.
+    var units = 0
+    var points = 0
+    while (units < line.length && points < 60) {
+        units += if (line[units].isHighSurrogate() && units + 1 < line.length && line[units + 1].isLowSurrogate()) 2 else 1
+        points++
+    }
+    val cut = line.substring(0, units).trimEnd()
+    return cut.ifEmpty { "Phone" }
+}
+
 /**
  * Signing this phone in at a fleet's sign-in service, and the pages that service shows. [NetworkSignIn] is the real
  * one: OpenID Connect's authorization code flow with PKCE as the device client [CLIENT], in the system's own sign-in
@@ -43,6 +76,13 @@ interface SignIn {
      * a [PasskeyAgain.Done] lets the app go on; the control plane still checks for itself.
      */
     suspend fun passkeyAgain(fleet: String): PasskeyAgain
+
+    /**
+     * Trades a one-time pairing code from `fleetlayer up` (sc-11018) at the fleet at `fleet` for a device token, with
+     * no sign-in service: `POST /v1/devices/pair`. Throws [PairProblem] with what to show; [PairProblem.final] when the
+     * code can't be used again.
+     */
+    suspend fun pair(fleet: String, code: String): String = throw PairProblem("This app can't pair with a code.", final = true)
 
     companion object {
         const val CLIENT = "mobile"
@@ -208,11 +248,48 @@ class ConnectForm(private val model: AppModel) {
         }
     }
 
-    /** A fleet's address from a link ([ConnectLink]): in the field as a person would type it, ready for Continue. */
-    fun prefill(fleet: String) {
-        address = fleet.removePrefix("https://")
+    /**
+     * What a link offered ([ConnectLink]): its address in the field as a person would type it, ready for Continue; and
+     * with a pairing code, the question "Connect to <host>?" in place of the form, until the person answers.
+     */
+    fun prefill(invite: Invite) {
+        address = invite.fleet.removePrefix("https://")
         service = ""
         asksForService = false
+        problem = null
+        pairing = invite.takeIf { it.pair != null }
+    }
+
+    /**
+     * A link's offer to pair with a one-time code (sc-11018), until it's used, refused or dismissed. The code lives
+     * only here: never in logs, crash reports or saved state.
+     */
+    var pairing: Invite? by mutableStateOf(null)
+        private set
+
+    /** The host the pairing link names, exactly as it will be used (its port too). */
+    val pairingHost: String? get() = pairing?.fleet?.removePrefix("https://")
+
+    /** Whether the phone is signed in to the fleet it offers already: then pairing adds it again, as a new device. */
+    val pairingAgain: Boolean get() = pairing?.let { model.hasFleet(it.fleet) } ?: false
+
+    /** The person said yes: trade the code for a device token and keep it as `device add`'s would be kept. */
+    suspend fun pair() = act {
+        val invite = pairing ?: return@act null
+        val code = invite.pair ?: return@act null
+        try {
+            val token = model.signIn.pair(invite.fleet, code)
+            pairing = null
+            model.connect(invite.fleet, token)
+        } catch (e: PairProblem) {
+            if (e.final) pairing = null
+            e.text
+        }
+    }
+
+    /** The person said no: the code is forgotten. */
+    fun dismissPairing() {
+        pairing = null
         problem = null
     }
 

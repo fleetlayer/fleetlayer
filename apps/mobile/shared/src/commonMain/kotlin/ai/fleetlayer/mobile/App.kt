@@ -48,6 +48,6 @@ private object Started {
             started = launched
             // Links that open the app on a fleet: http://localhost too in debug builds (and the made-up fleet's).
             val local = phone?.debug ?: true
-            Links.listen { link -> ConnectLink.fleet(link, local)?.let(launched.model::linked) }
+            Links.listen { link -> ConnectLink.read(link, local)?.let(launched.model::linked) }
         }
 }
