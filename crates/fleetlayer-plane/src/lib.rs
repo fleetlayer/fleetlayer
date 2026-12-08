@@ -16,7 +16,6 @@ pub mod approval;
 pub mod chain;
 pub mod chain_invite;
 pub mod enrol;
-pub mod sas;
 pub mod envelope;
 pub mod guest;
 pub mod hosted;
@@ -26,6 +25,7 @@ pub mod link;
 pub mod policy;
 pub mod policy_read;
 pub mod root;
+pub mod sas;
 pub mod storage;
 pub mod support;
 pub mod view;
@@ -312,7 +312,7 @@ pub fn replay_for(
             serde_json::from_value(s.payload.clone()).map_err(|e| format!("history entry {i}: {e}"))?;
         let bad = |why: &str| format!("history entry {i}: {why}");
         if change.plane() != plane {
-            return Err(bad("a statement about another plane"));
+            return Err(bad("a statement about another control plane"));
         }
         if let Change::Revoke { seq: 0, kid: gone, .. } = &change {
             if gone != &genesis_kid || s.kid != genesis_kid {
@@ -346,7 +346,7 @@ pub fn replay_for(
             let public = public_from_b64(new)?;
             let k = kid(&public);
             if !seen.insert(k.clone()) {
-                return Err(bad("brings back a key the plane has had before"));
+                return Err(bad("brings back a key the control plane has had before"));
             }
             keys.push(KeyState { kid: k, ed25519: new.to_string(), since, until: None });
             Ok(())
@@ -370,7 +370,7 @@ pub fn replay_for(
             Change::Replace { new, recovery, .. } => {
                 let recovery_key = public_from_b64(recovery)?;
                 if Sha256::digest(recovery_key).as_slice() != recovery_hash {
-                    return Err(bad("signed by a recovery key this plane wasn't made with"));
+                    return Err(bad("signed by a recovery key this control plane wasn't made with"));
                 }
                 verify(DOMAIN_REPLACE, s, &recovery_key)?;
                 for k in keys.iter_mut() {
@@ -625,7 +625,7 @@ mod tests {
         // A kit plane's history names its kit ID: a rotation signed for the hand-set-up ID doesn't replay there.
         let k2 = Key::generate().unwrap();
         let hand_rot = p.rot(&p.g, &k2, 1, NOW, false);
-        assert!(replay_for(&p.g.public(), &p.rh, true, &[hand_rot], NOW).unwrap_err().contains("another plane"));
+        assert!(replay_for(&p.g.public(), &p.rh, true, &[hand_rot], NOW).unwrap_err().contains("another control plane"));
     }
 
     fn refused(r: Result<Vec<KeyState>, String>, says: &str) {
@@ -676,7 +676,7 @@ mod tests {
         assert_eq!(p.replay(&[revocation(&p.id, &p.g, 1, 50)]).unwrap()[0].until, Some(50));
         // A statement about another plane doesn't count here.
         let other = plane();
-        refused(p.replay(&[rotation(&other.id, &p.g, &k2.public(), 1, 100, false)]), "another plane");
+        refused(p.replay(&[rotation(&other.id, &p.g, &k2.public(), 1, 100, false)]), "another control plane");
     }
 
     /// A stolen old key can't rotate itself back after --compromised, the setup revocation or a recovery

@@ -365,9 +365,11 @@ impl New {
 
     /// As [`New::start`], with a fixed SAS key and transaction: for the vectors.
     fn start_with(target: Target, device: Device, sas: Sas, txn: String) -> Result<(New, Message), Ended> {
-        if !chain::is_id(&target.plane, "fp_") || !chain::is_id(&target.root, "fr_") || !chain::is_person(&target.person)
+        if !chain::is_id(&target.plane, "fp_")
+            || !chain::is_id(&target.root, "fr_")
+            || !chain::is_person(&target.person)
         {
-            return Err(end("fleetlayer.bad_link", "that isn't a plane, a root and a person a chain can name"));
+            return Err(end("fleetlayer.bad_link", "that isn't a control plane, a root and a person a chain can name"));
         }
         device_ok(&device)?;
         let start = Start {
@@ -488,7 +490,13 @@ impl New {
         };
         let mine = self.sas.public_b64();
         let them = Party { user: &self.target.person, device: &a.from_device, key: theirs };
-        Ok(Message::Mac(macs(est, &device_keys(&self.start.device), &self.me(&mine), &them, &self.start.transaction_id)))
+        Ok(Message::Mac(macs(
+            est,
+            &device_keys(&self.start.device),
+            &self.me(&mine),
+            &them,
+            &self.start.transaction_id,
+        )))
     }
 
     /// E's MACs over the signing key it sent in its accept.
@@ -565,7 +573,10 @@ impl New {
         let state = chain::replay_for(links, roots, &owner, None, now)
             .map_err(|e| end("fleetlayer.bad_link", format!("that chain doesn't check: {}", e.message)))?;
         if state.plane != self.target.plane || state.root != self.target.root {
-            return Err(end("fleetlayer.bad_link", "that chain is on another plane or root than this device trusts"));
+            return Err(end(
+                "fleetlayer.bad_link",
+                "that chain is on another control plane or fleet key than this device trusts",
+            ));
         }
         let i = links.iter().position(|l| l.link == *d).ok_or_else(|| {
             end("fleetlayer.bad_link", "the chain doesn't hold the link this device proved: it hasn't joined")

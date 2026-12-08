@@ -166,7 +166,7 @@ fn text(us: &str, peer: &str, e: &super::PeerEntry, held: usize, at: i64) -> any
         None => "a door".into(),
     };
     Ok(format!(
-        "Promote guest plane {peer} ({name}, joined through {door} {}) to collaborator on plane {us}.\n\
+        "Promote guest control plane {peer} ({name}, joined through {door} {}) to collaborator on control plane {us}.\n\
          Read-back code: {}. Its operator sees the same words on their side: ask them to read them out.\n\
          A collaborator never expires, links under the collaborators' limits and reaches the agents opened to \
          collaborators. At most {MAX_COLLABORATORS} at once; {held} now.",
@@ -184,8 +184,8 @@ fn random_hex() -> Result<String, RpcError> {
 
 fn not_set_up(peer: &str) -> RpcError {
     RpcError::refused(format!(
-        "promoting from a device isn't set up on this plane's signer: run `fleetlayer-plane-signer promote {peer}` as \
-         the signer's user"
+        "promoting from a device isn't set up on this control plane's signer: run `fleetlayer-plane-signer promote \
+         {peer}` as the signer's user"
     ))
 }
 
@@ -225,7 +225,7 @@ pub fn challenge(
         RpcError::refused(why)
     };
     if !plane_id_ok(peer) {
-        return Err(RpcError::invalid_params("the peer isn't a plane ID"));
+        return Err(RpcError::invalid_params("the peer isn't a control plane ID"));
     }
     if approvers.is_none_or(|a| a.keys.is_empty()) {
         return Err(not_set_up(peer));

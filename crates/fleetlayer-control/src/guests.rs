@@ -131,7 +131,7 @@ const SIGNER_BESIDE_AGENTS: &str = "run the signer as its own Unix user, with it
 pub async fn signer_apart(app: &App, node: &str) -> Result<(), String> {
     let db = &app.db;
     if signer_sessions(db, node).await? > 0 {
-        return Err(format!("the plane signer's node {node} runs agent sessions: {SIGNER_BESIDE_AGENTS}"));
+        return Err(format!("the control plane signer's node {node} runs agent sessions: {SIGNER_BESIDE_AGENTS}"));
     }
     let row: Option<(Option<String>, i64)> =
         sqlx::query_as("SELECT host_user, harnesses FROM node_tools WHERE tenant = ? AND node = ?")
@@ -142,7 +142,7 @@ pub async fn signer_apart(app: &App, node: &str) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     let (mine, harnesses) = row.unwrap_or((None, 0));
     if harnesses > 0 {
-        return Err(format!("the plane signer's node {node} can start agent sessions: {SIGNER_BESIDE_AGENTS}"));
+        return Err(format!("the control plane signer's node {node} can start agent sessions: {SIGNER_BESIDE_AGENTS}"));
     }
     let Some(mine) = mine else { return Ok(()) };
     let beside: Option<String> = sqlx::query_scalar(
@@ -159,8 +159,8 @@ pub async fn signer_apart(app: &App, node: &str) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     match beside {
         Some(other) => Err(format!(
-            "the plane signer runs as the same Unix user, on the same machine, as node {other}, which runs agents: \
-             {SIGNER_BESIDE_AGENTS}"
+            "the control plane signer runs as the same Unix user, on the same machine, as node {other}, which runs \
+             agents: {SIGNER_BESIDE_AGENTS}"
         )),
         None => Ok(()),
     }
@@ -212,9 +212,10 @@ pub async fn open_door(
     if pow.is_some_and(|p| p > MAX_POW) {
         return Err(format!("--pow is at most {MAX_POW} bits"));
     }
-    let node = signer_node.ok_or("this plane has no plane signer: set plane_signer in control.yaml first")?;
+    let node =
+        signer_node.ok_or("this control plane has no control plane signer: set plane_signer in control.yaml first")?;
     if signer_sessions(db, node).await? > 0 {
-        return Err(format!("the plane signer's node {node} runs agent sessions: {SIGNER_BESIDE_AGENTS}"));
+        return Err(format!("the control plane signer's node {node} runs agent sessions: {SIGNER_BESIDE_AGENTS}"));
     }
     let at = now();
     let r = sqlx::query(
@@ -296,8 +297,8 @@ pub async fn refresh_doors(db: &Db, keys: &dyn PlaneKeys) {
         let on_signer = open.contains(door);
         if on_signer && !here {
             match keys.close_door(door).await {
-                Ok(()) => tracing::info!(door, "closed the door on the plane signer too"),
-                Err(e) => tracing::warn!(door, "closing the door on the plane signer: {e}"),
+                Ok(()) => tracing::info!(door, "closed the door on the control plane signer too"),
+                Err(e) => tracing::warn!(door, "closing the door on the control plane signer: {e}"),
             }
         }
         let _ = sqlx::query("UPDATE peer_doors SET signer_open = ? WHERE door = ?")
@@ -359,7 +360,7 @@ pub async fn set_interviewers(db: &Db, tenant: &str, door: &str, nodes: &[String
         return Err(format!("{bad:?} isn't a node name"));
     }
     if crate::plane::signer_node().is_some_and(|s| nodes.contains(&s)) {
-        return Err("the plane signer's node can't be an interviewer node".into());
+        return Err("the control plane signer's node can't be an interviewer node".into());
     }
     if nodes.len() > crate::interviews::POOL_MAX {
         return Err(format!("a door has at most {} interviewer nodes", crate::interviews::POOL_MAX));
@@ -538,7 +539,7 @@ async fn pow_ok(db: &Db, door: &str, plane: &str, bits: u32, pow: Option<&Pow>) 
 /// `GET /join/<door>`: the door, the plane's card and where to join. Public, like `/v1/peer`.
 pub async fn get_join(State(app): State<Arc<App>>, Path(name): Path<String>) -> Response {
     let (Some(address), Some(card)) = (crate::peers::peer_address(), crate::plane::own_card(now())) else {
-        return (StatusCode::NOT_FOUND, "this plane takes no guests\n").into_response();
+        return (StatusCode::NOT_FOUND, "this control plane takes no guests\n").into_response();
     };
     join_answer(&app.db, &name, address, card).await
 }
@@ -810,7 +811,7 @@ async fn wait_turn(
 /// `GET /v1/peer/guest`: a guest join's WebSocket, in its own slot pool.
 pub async fn upgrade(State(app): State<Arc<App>>, parts: axum::http::request::Parts, ws: WebSocketUpgrade) -> Response {
     let (Some(address), Some(_)) = (crate::peers::peer_address(), crate::plane::own_card(now())) else {
-        return (StatusCode::NOT_FOUND, "this plane takes no guests\n").into_response();
+        return (StatusCode::NOT_FOUND, "this control plane takes no guests\n").into_response();
     };
     let source = crate::node_tokens::source(&parts);
     // A source that isn't an address (a proxy's header we can't read) would be its own address and block.
@@ -922,14 +923,14 @@ async fn pool_dry(app: &App, tenant: &str) {
         }
         *d = Some(std::time::Instant::now());
     }
-    tracing::warn!("the plane signer's guest-join pool ran dry: guests are refused until the hour turns");
+    tracing::warn!("the control plane signer's guest-join pool ran dry: guests are refused until the hour turns");
     let e = fleetlayer_protocol::ext::Event {
         channel: "access".into(),
         kind: "peer.guest_pool_dry".into(),
         subject: None,
         at: jiff::Timestamp::now(),
         dedupe_key: None,
-        summary: "the plane signer's guest-join pool ran dry: guests are refused until the hour turns".into(),
+        summary: "the control plane signer's guest-join pool ran dry: guests are refused until the hour turns".into(),
         body: json!({}),
     };
     let _ = crate::route::publish(app, tenant, e, "fleetlayer peers").await;
@@ -1029,14 +1030,14 @@ async fn inviter(
     let at = now();
     let theirs = guest::check_stranger_card(&j.card, at).map_err(|e| fail(refuse("refused", e)))?;
     if theirs.id != j.plane {
-        return Err(fail(refuse("refused", "the card isn't the plane named")));
+        return Err(fail(refuse("refused", "the card isn't the control plane named")));
     }
     let (_, own) = keys.card(at).map_err(|e| fail(refuse("refused", e)))?;
     if theirs.id == own.id {
-        return Err(fail(refuse("refused", "a plane can't be its own guest")));
+        return Err(fail(refuse("refused", "a control plane can't be its own guest")));
     }
     if crate::peers::already_peer(db, &theirs.id).await.map_err(|e| fail(refuse("refused", e)))? {
-        return Err(fail(refuse("refused", format!("plane {} is a peer here already", theirs.id))));
+        return Err(fail(refuse("refused", format!("control plane {} is a peer here already", theirs.id))));
     }
     // The allowance is spent as the join is admitted, before any wait.
     let (charge, admitted) = {
@@ -1082,13 +1083,13 @@ async fn inviter(
         Ok(a) => a,
         // The signer's own limits are ours, not the guest's doing.
         Err(e) if e.contains("in an hour") => {
-            return Err(fail(ours(db, charge, refuse("refused", format!("the plane signer: {e}"))).await));
+            return Err(fail(ours(db, charge, refuse("refused", format!("the control plane signer: {e}"))).await));
         }
-        Err(e) => return Err(fail(refuse("refused", format!("the plane signer: {e}")))),
+        Err(e) => return Err(fail(refuse("refused", format!("the control plane signer: {e}")))),
     };
     let (own_card, nonce_i) = (answer["card"].clone(), answer["nonce"].as_str().unwrap_or_default().to_string());
     let own_signed: Signed = serde_json::from_value(own_card.clone())
-        .map_err(|_| fail(refuse("refused", "the plane signer's card isn't one")))?;
+        .map_err(|_| fail(refuse("refused", "the control plane signer's card isn't one")))?;
     socket
         .send(Message::Text(result_text(id, json!({"nonce": nonce_i, "card": own_card})).into()))
         .await
@@ -1108,7 +1109,7 @@ async fn inviter(
             if e.contains("guest pool is dry") {
                 pool_dry(app, &tenant).await;
             }
-            return Err(fail(refuse("refused", format!("the plane signer: {e}"))));
+            return Err(fail(refuse("refused", format!("the control plane signer: {e}"))));
         }
     };
     let proof = done["proof"].clone();
@@ -1198,7 +1199,7 @@ async fn keep(
     .await
     .map_err(|e| {
         if e.to_string().contains("UNIQUE") {
-            format!("plane {} is already a peer here, or {} is taken", checked.id, row.name)
+            format!("control plane {} is already a peer here, or {} is taken", checked.id, row.name)
         } else {
             e.to_string()
         }
@@ -1217,13 +1218,14 @@ async fn keep(
 /// A door's link: `https://<host>/join/<door>#<plane ID>` → (the URL to fetch, its host, the door, the plane ID).
 pub fn parse_link(link: &str, allow_private: bool) -> Result<(String, String, String, String), String> {
     let (base, plane_id) = link.trim().split_once('#').ok_or(
-        "a door's link ends with #<plane ID> (https://fleet.example.com/join/<door>#fp_…): ask for the whole link",
+        "a door's link ends with #<control plane ID> (https://fleet.example.com/join/<door>#fp_…): ask for the whole \
+            link",
     )?;
     if !(plane_id.starts_with("fp_") || plane_id.starts_with("fk_"))
         || plane_id.len() > 64
         || !plane_id[3..].chars().all(|c| c.is_ascii_alphanumeric())
     {
-        return Err("the link's #<plane ID> isn't a plane ID".into());
+        return Err("the link's #<control plane ID> isn't a control plane ID".into());
     }
     let url = url::Url::parse(base).map_err(|_| "that isn't a link".to_string())?;
     let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
@@ -1287,7 +1289,7 @@ fn same_plane(a: &plane::Card, b: &plane::Card) -> bool {
 /// What a closed door says, framed in our words, its message cleaned and cut to 200 characters.
 fn closed_text(host: &str, plane_id: &str, message: Option<&str>) -> String {
     let short: String = plane_id.chars().take(10).collect();
-    let head = format!("The connected fleet at {host} (plane {short}…) isn't taking guests now.");
+    let head = format!("The connected fleet at {host} (control plane {short}…) isn't taking guests now.");
     match message.map(|m| clean(m, 200)).filter(|m| !m.is_empty()) {
         Some(m) => format!("{head} Its message: {m:?}"),
         None => head,
@@ -1351,16 +1353,16 @@ async fn connect_inner(
     let at = now();
     let (_, own) = keys.card(at)?;
     if plane_id == own.id {
-        return Err("that door is this plane's own".into());
+        return Err("that door is this control plane's own".into());
     }
     if crate::peers::already_peer(db, plane_id).await? {
-        return Err(format!("plane {plane_id} is already a peer here"));
+        return Err(format!("control plane {plane_id} is already a peer here"));
     }
     let d = fetch_door(url, allow_private).await?;
     let shown: Signed = serde_json::from_value(d["card"].clone()).map_err(|_| format!("{url} shows no card"))?;
     let shown = guest::check_stranger_card(&shown, at).map_err(|_| format!("{url}'s card doesn't check out"))?;
     if shown.id != plane_id || d["plane"] != plane_id {
-        return Err(format!("{host}'s door is another plane than the link names ({plane_id}): refused"));
+        return Err(format!("{host}'s door is another control plane than the link names ({plane_id}): refused"));
     }
     if d["door"] != door_name {
         return Err(format!("{url} describes another door"));
@@ -1397,9 +1399,9 @@ async fn connect_inner(
     let begun = keys
         .guest(Step::Begin { peer: plane_id.to_string(), door: door_address.clone(), name: ask_as.to_string() })
         .await?;
-    let nonce_j = begun["nonce"].as_str().ok_or("the plane signer gave no nonce")?.to_string();
-    let own_signed: Signed =
-        serde_json::from_value(begun["card"].clone()).map_err(|_| "the plane signer gave no card".to_string())?;
+    let nonce_j = begun["nonce"].as_str().ok_or("the control plane signer gave no nonce")?.to_string();
+    let own_signed: Signed = serde_json::from_value(begun["card"].clone())
+        .map_err(|_| "the control plane signer gave no card".to_string())?;
     let mut ws = tokio::time::timeout(
         Duration::from_secs(15),
         crate::peers::dial_peer(&format!("{}/guest", address.trim_end_matches('/')), allow_private),
@@ -1419,16 +1421,17 @@ async fn connect_inner(
         loop {
             let m = tokio::time::timeout(Duration::from_secs(30), ws.next())
                 .await
-                .map_err(|_| "the other plane took too long".to_string())?
-                .ok_or("the other plane closed the connection")?
+                .map_err(|_| "the other control plane took too long".to_string())?
+                .ok_or("the other control plane closed the connection")?
                 .map_err(|e| clean(&e.to_string(), 300))?;
             let M::Text(t) = m else {
                 if matches!(m, M::Close(_)) {
-                    return Err("the other plane closed the connection".into());
+                    return Err("the other control plane closed the connection".into());
                 }
                 continue;
             };
-            let v: Value = serde_json::from_str(&t).map_err(|_| "the other plane's answer isn't JSON".to_string())?;
+            let v: Value =
+                serde_json::from_str(&t).map_err(|_| "the other control plane's answer isn't JSON".to_string())?;
             if v["method"] == "peer/guest_waiting" {
                 tracing::info!(
                     "waiting for a guest place, number {} in line",
@@ -1440,7 +1443,7 @@ async fn connect_inner(
                 return Err("an answer to another request".into());
             }
             if let Some(code) = v["error"]["message"].as_str() {
-                return Err(format!("the other plane refused: {}", refusal_words(code)));
+                return Err(format!("the other control plane refused: {}", refusal_words(code)));
             }
             return Ok(v["result"].clone());
         }
@@ -1452,13 +1455,13 @@ async fn connect_inner(
         .await
         .map_err(|_| "the waiting list took too long".to_string())??;
     let their_signed: Signed =
-        serde_json::from_value(a["card"].clone()).map_err(|_| "the other plane sent no card".to_string())?;
+        serde_json::from_value(a["card"].clone()).map_err(|_| "the other control plane sent no card".to_string())?;
     let theirs = guest::check_stranger_card(&their_signed, now())
-        .map_err(|_| "the other plane's card doesn't check out".to_string())?;
+        .map_err(|_| "the other control plane's card doesn't check out".to_string())?;
     if !same_plane(&theirs, &shown) {
-        return Err(format!("the plane on {address} isn't the one {url} showed: refused"));
+        return Err(format!("the control plane on {address} isn't the one {url} showed: refused"));
     }
-    let nonce_i = a["nonce"].as_str().ok_or("the other plane gave no nonce")?.to_string();
+    let nonce_i = a["nonce"].as_str().ok_or("the other control plane gave no nonce")?.to_string();
     let proved = keys
         .guest(Step::Prove { peer: plane_id.to_string(), peer_card: their_signed.clone(), peer_nonce: nonce_i.clone() })
         .await?;
@@ -1471,7 +1474,7 @@ async fn connect_inner(
         .map_err(|_| "the guest join took too long: try again".to_string())??;
     let _ = ws.close(None).await;
     let proof: Signed =
-        serde_json::from_value(b["proof"].clone()).map_err(|_| "the other plane sent no proof".to_string())?;
+        serde_json::from_value(b["proof"].clone()).map_err(|_| "the other control plane sent no proof".to_string())?;
     keys.guest(Step::Done { peer: plane_id.to_string(), proof }).await?;
     let t = guest::transcript(
         &door_address,
@@ -1649,11 +1652,11 @@ pub async fn reconcile_collaborators(db: &Db, signer: &[(String, String, String)
                 log(
                     db,
                     &tenant,
-                    "plane signer",
+                    "control plane signer",
                     "changed",
                     "peer.promoted",
                     &format!("peer:{name}"),
-                    "promoted on the plane signer",
+                    "promoted on the control plane signer",
                 )
                 .await;
                 "promoted"
@@ -1673,11 +1676,11 @@ pub async fn reconcile_collaborators(db: &Db, signer: &[(String, String, String)
                 log(
                     db,
                     &tenant,
-                    "plane signer",
+                    "control plane signer",
                     "changed",
                     "peer.demoted",
                     &format!("peer:{name}"),
-                    "a guest on the plane signer",
+                    "a guest on the control plane signer",
                 )
                 .await;
                 "narrowed to a guest"
@@ -1691,8 +1694,8 @@ pub async fn reconcile_collaborators(db: &Db, signer: &[(String, String, String)
                 .bind(&name)
                 .execute(db)
                 .await;
-                let why = "the plane signer has it as no collaborator, guest or confirmed plane";
-                log(db, &tenant, "plane signer", "changed", "peer.removed", &format!("peer:{name}"), why).await;
+                let why = "the control plane signer has it as no collaborator, guest or confirmed control plane";
+                log(db, &tenant, "control plane signer", "changed", "peer.removed", &format!("peer:{name}"), why).await;
                 "removed"
             }
             _ => continue,
@@ -1889,7 +1892,11 @@ mod tests {
         let guests = crate::interviews::candidates(&a.db, t, false, Some(&ka.id())).await;
         assert_eq!(guests[0].code.as_deref(), Some(code.as_str()));
         assert!(crate::interviews::candidates_text(&guests, "tok").contains(&format!("read-back code: {code}")));
-        assert_eq!(crate::interviews::joined_planes(&b.db, t, None).await[0].code, None, "no plane ID, no code");
+        assert_eq!(
+            crate::interviews::joined_planes(&b.db, t, None).await[0].code,
+            None,
+            "no control plane ID, no code"
+        );
 
         // Joined already: refused here before dialling.
         let e = connect(&b.db, kb.as_ref(), t, &link, Some("again"), "", true, "admin").await.unwrap_err();
@@ -2267,7 +2274,10 @@ mod tests {
             open_door(&a.db, t, "Cigen", None, Some(0), Some("s"), "admin").await.unwrap_err().contains("lower-case")
         );
         assert!(
-            open_door(&a.db, t, "cigen", None, Some(0), None, "admin").await.unwrap_err().contains("no plane signer")
+            open_door(&a.db, t, "cigen", None, Some(0), None, "admin")
+                .await
+                .unwrap_err()
+                .contains("no control plane signer")
         );
         assert!(open_door(&a.db, t, "cigen", Some("a\nb"), Some(0), Some("s"), "admin").await.is_err());
         assert!(open_door(&a.db, t, "cigen", None, Some(MAX_POW + 1), Some("s"), "admin").await.is_err());
@@ -2314,7 +2324,7 @@ mod tests {
         assert!(close_door(&a.db, t, "nope", None, "admin").await.is_err());
         let (_, host, door, plane) = parse_link("https://Fleet.Example.com/join/cigen#fp_abc", false).unwrap();
         assert_eq!((host.as_str(), door.as_str(), plane.as_str()), ("fleet.example.com", "cigen", "fp_abc"));
-        assert!(parse_link("https://fleet.example.com/join/cigen", false).unwrap_err().contains("#<plane ID>"));
+        assert!(parse_link("https://fleet.example.com/join/cigen", false).unwrap_err().contains("#<control plane ID>"));
         assert!(parse_link("http://fleet.example.com/join/cigen#fp_abc", true).is_err());
         assert!(parse_link("http://127.0.0.1:9/join/cigen#fp_abc", false).is_err());
         assert_eq!(door_link_base("wss://fleet.example.com/v1/peer").as_deref(), Some("https://fleet.example.com"));
@@ -2325,9 +2335,9 @@ mod tests {
             "fp_abcdefghijkl",
             Some(&format!("hi\u{1b}]52;c;x\u{7}{}", "x".repeat(300))),
         );
-        assert!(
-            short.starts_with("The connected fleet at fleet.example.com (plane fp_abcdefg…) isn't taking guests now.")
-        );
+        assert!(short.starts_with(
+            "The connected fleet at fleet.example.com (control plane fp_abcdefg…) isn't taking guests now."
+        ));
         assert!(!short.contains('\u{1b}') && !short.contains('\u{7}') && short.len() < 330, "{short}");
         assert!(!clean("a\u{1b}[2Jb\u{9b}c", 100).chars().any(char::is_control));
 

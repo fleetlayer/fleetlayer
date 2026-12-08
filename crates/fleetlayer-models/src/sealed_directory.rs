@@ -218,8 +218,8 @@ pub fn sequence_diagram(steps: crate::Run<State, Action>) -> String {
                     format!("P ->> C: entry {}: refused", i + 1)
                 }
             }
-            Action::Clear if after.shown == Shown::Other => "P ->> C: a name of the plane's own: shown".into(),
-            Action::Clear => "P ->> C: a name of the plane's own: dropped".into(),
+            Action::Clear if after.shown == Shown::Other => "P ->> C: a name of the control plane's own: shown".into(),
+            Action::Clear => "P ->> C: a name of the control plane's own: dropped".into(),
             Action::Restart => "Note over C: restarts, forgetting what it opened".into(),
         };
         lines.push(format!("    {line}"));

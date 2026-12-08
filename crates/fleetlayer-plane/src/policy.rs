@@ -206,7 +206,10 @@ impl SignedPolicy {
             });
         }
         if h.version.checked_add(1) != Some(self.version) {
-            return Err(format!("version {} doesn't follow version {}: fetch the ones between", self.version, h.version));
+            return Err(format!(
+                "version {} doesn't follow version {}: fetch the ones between",
+                self.version, h.version
+            ));
         }
         if self.prev.as_deref() != Some(h.hash.as_str()) {
             return Err(format!(
@@ -240,7 +243,7 @@ pub fn replay(
     roots: &[State],
     now: i64,
 ) -> Result<Head, String> {
-    let s = roots.last().ok_or("there's no plane root to check the policy against")?;
+    let s = roots.last().ok_or("there's no fleet key to check the policy against")?;
     let Some(last) = history(tenant, head, versions, roots)? else {
         return head.filter(|h| h.tenant == tenant).cloned().ok_or_else(|| "no signed policy to take".to_string());
     };
@@ -259,7 +262,7 @@ pub fn history<'a>(
     versions: &'a [SignedPolicy],
     roots: &[State],
 ) -> Result<Option<&'a SignedPolicy>, String> {
-    let s = roots.last().ok_or("there's no plane root to check the policy against")?;
+    let s = roots.last().ok_or("there's no fleet key to check the policy against")?;
     let versions = match (head, versions.first()) {
         (Some(h), Some(f)) if f.version == h.version && f.tenant == h.tenant && f.hash() == h.hash => &versions[1..],
         _ => versions,
@@ -325,7 +328,7 @@ pub fn advance(
     roots: &[State],
     now: i64,
 ) -> Result<Step, String> {
-    let s = roots.last().ok_or("there's no plane root to check the policy against")?;
+    let s = roots.last().ok_or("there's no fleet key to check the policy against")?;
     p.check(tenant, s, now)?;
     let Some(h) = held else { return Ok(Step::Newer) };
     if h.tenant != tenant {
@@ -488,8 +491,8 @@ mod tests {
         r2.push(s2.clone());
         assert!(replay("t_1", None, &c, &r2, NOW + 20).unwrap_err().contains("isn't one of the root's admins"));
         let h3 = c[2].hash();
-        let v4 =
-            SignedPolicy::make(&Draft { root_version: 4, ..draft(4, Some(&h3), "version: 2\n", NOW + 30) }, &b).unwrap();
+        let v4 = SignedPolicy::make(&Draft { root_version: 4, ..draft(4, Some(&h3), "version: 2\n", NOW + 30) }, &b)
+            .unwrap();
         let mut all = c.clone();
         all.push(v4.clone());
         assert_eq!(replay("t_1", None, &all, &r2, NOW + 30), Ok(v4.head()));
@@ -514,7 +517,11 @@ mod tests {
         assert_eq!(advance("t_1", Some(&c[1].head()), &[], &c[1], &r, at), Ok(Step::Same));
         assert_eq!(advance("t_1", Some(&c[0].head()), &[], &c[1], &r, at), Ok(Step::Newer));
         assert!(advance("t_1", Some(&c[0].head()), &[], &c[2], &r, at).unwrap_err().contains("fetch the ones between"));
-        assert_eq!(advance("t_1", Some(&c[0].head()), &c[1..2], &c[2], &r, at), Ok(Step::Newer), "with the one between");
+        assert_eq!(
+            advance("t_1", Some(&c[0].head()), &c[1..2], &c[2], &r, at),
+            Ok(Step::Newer),
+            "with the one between"
+        );
         assert!(advance("t_1", Some(&c[2].head()), &[], &c[0], &r, at).unwrap_err().contains("older"));
         let fork = SignedPolicy::make(&draft(2, Some(&c[0].hash()), "x", NOW + 10), &a).unwrap();
         assert!(advance("t_1", Some(&c[1].head()), &[], &fork, &r, at).unwrap_err().contains("forked"));
@@ -535,7 +542,8 @@ mod tests {
         let r = history(&s);
         let c = chain(&a);
         let at = NOW + 40;
-        let f2 = SignedPolicy::make(&draft(2, Some(&c[0].hash()), "version: 2\ndefault: allow\n", NOW + 21), &a).unwrap();
+        let f2 =
+            SignedPolicy::make(&draft(2, Some(&c[0].hash()), "version: 2\ndefault: allow\n", NOW + 21), &a).unwrap();
         let f3 = SignedPolicy::make(&draft(3, Some(&f2.hash()), "version: 2\ndefault: allow\n", NOW + 22), &a).unwrap();
         let f4 = SignedPolicy::make(&draft(4, Some(&f3.hash()), "version: 2\ndefault: allow\n", NOW + 23), &a).unwrap();
         let held = c[1].head();
@@ -557,27 +565,36 @@ mod tests {
         let v1 = SignedPolicy::make(&draft(1, None, "version: 2\n", NOW), &a).unwrap();
         let ok2 = SignedPolicy::make(&draft(2, Some(&v1.hash()), "version: 2\n", NOW + 1), &a).unwrap();
         let last = |prev: &SignedPolicy| SignedPolicy::make(&draft(3, Some(&prev.hash()), "version: 2\n", NOW + 2), &a);
-        assert_eq!(advance("t_1", Some(&v1.head()), std::slice::from_ref(&ok2), &last(&ok2).unwrap(), &r, at), Ok(Step::Newer));
+        assert_eq!(
+            advance("t_1", Some(&v1.head()), std::slice::from_ref(&ok2), &last(&ok2).unwrap(), &r, at),
+            Ok(Step::Newer)
+        );
         // Signed by a key that was never an admin, vouched for by `a`'s version 3 all the same.
         let never = SignedPolicy::make(&draft(2, Some(&v1.hash()), "version: 2\n", NOW + 1), &signer(3)).unwrap();
         let why = advance("t_1", Some(&v1.head()), std::slice::from_ref(&never), &last(&never).unwrap(), &r, at);
         assert!(why.unwrap_err().contains("wasn't an admin in version 3"));
         // `b`, an admin in root version 1 only, naming version 1: taken; naming version 3: refused.
         let by_b1 =
-            SignedPolicy::make(&Draft { root_version: 1, ..draft(2, Some(&v1.hash()), "version: 2\n", NOW + 1) }, &b).unwrap();
-        assert_eq!(advance("t_1", Some(&v1.head()), std::slice::from_ref(&by_b1), &last(&by_b1).unwrap(), &r, at), Ok(Step::Newer));
+            SignedPolicy::make(&Draft { root_version: 1, ..draft(2, Some(&v1.hash()), "version: 2\n", NOW + 1) }, &b)
+                .unwrap();
+        assert_eq!(
+            advance("t_1", Some(&v1.head()), std::slice::from_ref(&by_b1), &last(&by_b1).unwrap(), &r, at),
+            Ok(Step::Newer)
+        );
         let by_b3 = SignedPolicy::make(&draft(2, Some(&v1.hash()), "version: 2\n", NOW + 1), &b).unwrap();
         let why = advance("t_1", Some(&v1.head()), std::slice::from_ref(&by_b3), &last(&by_b3).unwrap(), &r, at);
         assert!(why.unwrap_err().contains("wasn't an admin in version 3"));
         // A root version the root hasn't got.
         let ahead =
-            SignedPolicy::make(&Draft { root_version: 9, ..draft(2, Some(&v1.hash()), "version: 2\n", NOW + 1) }, &a).unwrap();
+            SignedPolicy::make(&Draft { root_version: 9, ..draft(2, Some(&v1.hash()), "version: 2\n", NOW + 1) }, &a)
+                .unwrap();
         let why = advance("t_1", Some(&v1.head()), std::slice::from_ref(&ahead), &last(&ahead).unwrap(), &r, at);
         assert!(why.unwrap_err().contains("hasn't"));
         // Root versions named go forwards: version 1 named after version 3 is refused, whoever signed it.
         let v2 = ok2;
         let back =
-            SignedPolicy::make(&Draft { root_version: 1, ..draft(3, Some(&v2.hash()), "version: 2\n", NOW + 2) }, &b).unwrap();
+            SignedPolicy::make(&Draft { root_version: 1, ..draft(3, Some(&v2.hash()), "version: 2\n", NOW + 2) }, &b)
+                .unwrap();
         let v4 = SignedPolicy::make(&draft(4, Some(&back.hash()), "version: 2\n", NOW + 3), &a).unwrap();
         let why = advance("t_1", Some(&v1.head()), &[v2, back], &v4, &r, at);
         assert!(why.unwrap_err().contains("older than version 3"));

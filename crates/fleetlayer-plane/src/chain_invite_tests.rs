@@ -91,7 +91,7 @@ fn only_the_invited_node_tags_its_card() {
     assert!(check_tag(&[7; 32], &n, &tag).is_err(), "another invite's key");
     let mut swapped = n.clone();
     swapped.pq = node(6).1.pq;
-    assert!(check_tag(&K, &swapped, &tag).is_err(), "a card the plane changed");
+    assert!(check_tag(&K, &swapped, &tag).is_err(), "a card the control plane changed");
     // The invite's ID is derived under its own domain, not a bare hash of K.
     let bare: String = Sha256::digest(K)[..16].iter().map(|b| format!("{b:02x}")).collect();
     assert_ne!(invite_id(&K), bare);
@@ -120,9 +120,7 @@ fn a_node_proves_nothing_its_invite_doesnt_name() {
     let (nk, n) = node(5);
     let i = invite(&s);
     let prove = |i: &Invite, n: &Node, l: &Link, now: i64| {
-        proof_for(i, n, &|b: &[u8]| Some(nk.sign_raw(b)), &versions, &links, l, now)
-            .map(|_| ())
-            .map_err(|e| e.kind)
+        proof_for(i, n, &|b: &[u8]| Some(nk.sign_raw(b)), &versions, &links, l, now).map(|_| ()).map_err(|e| e.kind)
     };
     let l = node_link(&s, &n, 1);
     // Expired.
@@ -184,7 +182,7 @@ fn a_revoked_device_gets_no_proof() {
     links.extend([l2, l3]);
     let (nk, n) = node(5);
     let by_revoked = node_link(&s3, &n, 2);
-    let got = proof_for(&invite(&s3), &n, &|b: &[u8]| Some(nk.sign_raw(b)), &versions, &links, &by_revoked, NOW)
-        .unwrap_err();
+    let got =
+        proof_for(&invite(&s3), &n, &|b: &[u8]| Some(nk.sign_raw(b)), &versions, &links, &by_revoked, NOW).unwrap_err();
     assert_eq!(got.kind, ErrorKind::Signer);
 }

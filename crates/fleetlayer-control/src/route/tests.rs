@@ -1866,8 +1866,14 @@ pub(super) mod start {
         let served = home.served.lock().await.clone();
         assert_eq!(served.len(), 2, "{served:?}");
         assert_eq!(served[0]["action"], "form_answer");
-        assert_eq!((&served[0]["by"]["person"], &served[0]["by"]["from"]), (&serde_json::json!("nathan"), &serde_json::json!("the terminal of web@laptop")));
-        assert_eq!((&served[1]["by"]["person"], &served[1]["by"]["from"]), (&serde_json::json!("someone"), &serde_json::json!("this session's terminal")));
+        assert_eq!(
+            (&served[0]["by"]["person"], &served[0]["by"]["from"]),
+            (&serde_json::json!("nathan"), &serde_json::json!("the terminal of web@laptop"))
+        );
+        assert_eq!(
+            (&served[1]["by"]["person"], &served[1]["by"]["from"]),
+            (&serde_json::json!("someone"), &serde_json::json!("this session's terminal"))
+        );
     }
 
     #[tokio::test]
@@ -2771,7 +2777,10 @@ pub(super) mod start {
         send(&app, "default", "laptop", msg).await.unwrap();
         let got = deliveries(&home).await;
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0]["from"]["name"], "p1", "the plane passes the ID on; the receiving node names the sender");
+        assert_eq!(
+            got[0]["from"]["name"], "p1",
+            "the control plane passes the ID on; the receiving node names the sender"
+        );
         // The policy's mark goes after the placeholder, where the receiving node keeps it.
         assert_eq!(got[0]["from"]["label"], "p1 (laptop) (reads untrusted input)");
         assert!(crate::acl::replying(&app.db, "default", "s1@home", "p1@laptop").await.unwrap());

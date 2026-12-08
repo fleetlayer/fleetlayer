@@ -22,8 +22,8 @@ use serde_json::{Value, json};
 
 #[derive(Subcommand)]
 pub enum RootCommand {
-    /// For the plane's operator: a one-time setup code for making the root (30 minutes, used once), asked for with
-    /// the control plane's admin token. Give it to the person who makes the root.
+    /// For the control plane's operator: a one-time setup code for making the fleet key (30 minutes, used once), asked
+    /// for with the control plane's admin token. Give it to the person who makes the fleet key.
     SetupCode {
         /// The control plane's address (https://…).
         #[arg(long)]
@@ -32,46 +32,48 @@ pub enum RootCommand {
         #[arg(long)]
         admin_token_file: PathBuf,
     },
-    /// Make the plane's root on this device: this device becomes its first admin, and a recovery kit is written to
-    /// `--kit-out`. Asks for the setup code from the plane's operator (or reads `FLEETLAYER_SETUP_CODE`), and for a
-    /// passphrase to seal this device's key with. A plane that waits for its owner (a hosted cell) is set up first,
-    /// around the same kit, as the phone app does; then your account confirms the plane this setup code belongs to
-    /// before the root is made (it waits up to 3 minutes for the plane's cell to report its ID).
+    /// Make the fleet key on this device: this device becomes its first admin, and a recovery kit is written to
+    /// `--kit-out`. Asks for the setup code from the control plane's operator (or reads `FLEETLAYER_SETUP_CODE`), and
+    /// for a passphrase to seal this device's key with. A control plane that waits for its owner (a hosted cell) is set
+    /// up first, around the same kit, as the phone app does; then your account confirms the control plane this setup
+    /// code belongs to before the fleet key is made (it waits up to 3 minutes for the control plane's cell to report
+    /// its ID).
     Init {
         /// The control plane's address (https://…).
         #[arg(long)]
         url: String,
-        /// The plane's ID (`fp_…`) as its page or operator gives it. Without it: for a plane this device sets up, your
-        /// account confirms the ID; for one set up already, you're asked to check the ID shown.
+        /// The control plane's ID (`fp_…`) as its page or operator gives it. Without it: for a control plane this
+        /// device sets up, your account confirms the ID; for one set up already, you're asked to check the ID shown.
         #[arg(long)]
         plane: Option<String>,
         /// The account service that gave the setup code, when it isn't Fleetlayer's hosted one (a staging one).
         #[arg(long, env = "FLEETLAYER_ACCOUNT_URL", default_value = crate::plane_account::HOSTED_ACCOUNT_URL)]
         account_url: String,
-        /// A self-hosted plane that waits for its owner, with no account service behind its setup code: set it up
-        /// without checking its ID anywhere else. Use it only for a plane you run, at an address you typed yourself.
+        /// A self-hosted control plane that waits for its owner, with no account service behind its setup code: set it
+        /// up without checking its ID anywhere else. Use it only for a control plane you run, at an address you typed
+        /// yourself.
         #[arg(long)]
         self_hosted: bool,
         /// Where to write the recovery kit. Must not exist yet. Print it or move it into your own password manager,
         /// then delete the file.
         #[arg(long)]
         kit_out: PathBuf,
-        /// This address showed another plane before, and its operator replaced that plane: pin the new one here.
-        /// Asks you to type the new plane's ID.
+        /// This address showed another control plane before, and its operator replaced that control plane: pin the new
+        /// one here. Asks you to type the new control plane's ID.
         #[arg(long)]
         repin: bool,
     },
-    /// Show the plane's root: its ID, version and admins, checked from version 1 against the root pinned here.
+    /// Show the fleet key: its ID, version and admins, checked from version 1 against the fleet key pinned here.
     Show {
         #[arg(long)]
         url: String,
-        /// The root's ID (`fr_…`) as you noted it when you made the root, to pin on this device instead of trusting
-        /// what the plane serves the first time.
+        /// The fleet key's ID (`fr_…`) as you noted it when you made the fleet key, to pin on this device instead of
+        /// trusting what the control plane serves the first time.
         #[arg(long)]
         root: Option<String>,
-        /// This address showed another plane before, and its operator replaced that plane (or this plane moved here):
-        /// pin it at this address. Needs `--root`, and asks you to type the plane's ID. The old plane's pin is kept,
-        /// without this address.
+        /// This address showed another control plane before, and its operator replaced that control plane (or this
+        /// control plane moved here): pin it at this address. Needs `--root`, and asks you to type the control plane's
+        /// ID. The old control plane's pin is kept, without this address.
         #[arg(long, requires = "root")]
         repin: bool,
     },
@@ -93,11 +95,12 @@ pub enum RootCommand {
         /// The tenant whose policy it is, by its ID (`fleetlayer admin tenant list`).
         #[arg(long, default_value = "default")]
         tenant: String,
-        /// The hash of the plane's newest version, to sign on top of when this device didn't sign it.
+        /// The hash of the control plane's newest version, to sign on top of when this device didn't sign it.
         #[arg(long)]
         on: Option<String>,
-        /// Write the signed version to this file (JSON) instead of sending it, for a plane that reads its policy from
-        /// a file kept in git (`--policy-file`): commit it there, and the plane checks and takes it.
+        /// Write the signed version to this file (JSON) instead of sending it, for a control plane that reads its
+        /// policy from a file kept in git (`--policy-file`): commit it there, and the control plane checks and takes
+        /// it.
         #[arg(long)]
         out: Option<PathBuf>,
         /// Sign without asking when a version since the one this device checked was signed by someone who isn't an
@@ -119,7 +122,7 @@ pub enum RootCommand {
     },
 }
 
-/// One plane's pin on this device.
+/// One control plane's pin on this device.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pin {
@@ -127,9 +130,9 @@ pub struct Pin {
     pub version: u64,
     /// The hash of that version, so a chain that forks before it (signed by a key removed since) is caught.
     pub hash: String,
-    /// The address the pin was made at; empty once another plane is re-pinned there.
+    /// The address the pin was made at; empty once another control plane is re-pinned there.
     pub url: String,
-    /// This device's admin key ID for the plane, when it has one.
+    /// This device's admin key ID for the control plane, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
 }
@@ -168,7 +171,7 @@ pub(crate) fn write_pins(dir: &Path, pins: &std::collections::BTreeMap<String, P
     Ok(())
 }
 
-/// Check a chain against this device's pin for the plane ([`root::check_pin`]).
+/// Check a chain against this device's pin for the control plane ([`root::check_pin`]).
 pub fn check_pin(pin: Option<&Pin>, versions: &[Version], s: &root::State) -> anyhow::Result<()> {
     let Some(p) = pin else { return Ok(()) };
     root::check_pin((&p.root, p.version, &p.hash), versions, s).map_err(|e| anyhow!(e))
@@ -182,16 +185,16 @@ pub(crate) fn address_key(url: &str) -> String {
     }
 }
 
-/// The planes this device pinned at `base` other than `id`: a card there with another ID is another plane put in the
-/// pinned one's place, whose root no pin would check.
+/// The control planes this device pinned at `base` other than `id`: a card there with another ID is another control
+/// plane put in the pinned one's place, whose root no pin would check.
 fn pinned_elsewhere<'a>(pins: &'a std::collections::BTreeMap<String, Pin>, base: &str, id: &str) -> Vec<&'a str> {
     let at = address_key(base);
     pins.iter().filter(|(p, pin)| p.as_str() != id && address_key(&pin.url) == at).map(|(p, _)| p.as_str()).collect()
 }
 
-/// Refuse a plane at an address this device pinned for another, unless the person re-pins it by typing the plane's ID
-/// (as its operator gave it: neither prompt nor refusal shows the ID served). `--repin` also moves a plane's pin to a
-/// new address, the only way a pinned address changes. `Ok(true)` when the person re-pinned.
+/// Refuse a control plane at an address this device pinned for another, unless the person re-pins it by typing the
+/// control plane's ID (as its operator gave it: neither prompt nor refusal shows the ID served). `--repin` also moves a
+/// control plane's pin to a new address, the only way a pinned address changes. `Ok(true)` when the person re-pinned.
 fn check_address(
     pins: &std::collections::BTreeMap<String, Pin>,
     base: &str,
@@ -208,24 +211,25 @@ fn check_address(
         && !repin
     {
         bail!(
-            "{base} now shows a plane other than the {old} this device pinned there: the control plane may have been \
-             taken over. Don't act on it; check with your plane's other admins. If its operator replaced the plane, \
-             pin the new one with --repin and the new root's ID (--root)"
+            "{base} now shows a control plane other than the {old} this device pinned there: the control plane may \
+             have been taken over. Don't act on it; check with your fleet's other admin devices. If its operator \
+             replaced the control plane, pin the new one with --repin and the new fleet key's ID (--root)"
         );
     }
     let answer = match typed {
         Some(t) => t.to_string(),
-        None => ask(&format!("Type the plane's ID, as its operator gave it, to pin it at {base}: "), false)?,
+        None => ask(&format!("Type the control plane's ID, as its operator gave it, to pin it at {base}: "), false)?,
     };
     if answer.trim() != id {
-        bail!("that isn't the plane {base} shows: nothing was re-pinned");
+        bail!("that isn't the control plane {base} shows: nothing was re-pinned");
     }
     Ok(true)
 }
 
-/// `pins` with `pin` for plane `id`. A pin keeps the address it was made at, so a plane shown at another address (a
-/// copy of its public card and chain) can't take that address off it; a re-pin moves it to `base`, taking `base` off
-/// every other plane's pin (each keeps its root, for wherever that plane turns up).
+/// `pins` with `pin` for control plane `id`. A pin keeps the address it was made at, so a control plane shown at
+/// another address (a copy of its public card and chain) can't take that address off it; a re-pin moves it to `base`,
+/// taking `base` off every other control plane's pin (each keeps its fleet key, for wherever that control plane turns
+/// up).
 pub(crate) fn place(
     mut pins: std::collections::BTreeMap<String, Pin>,
     base: &str,
@@ -292,7 +296,7 @@ pub(crate) fn create_private(path: &Path, contents: &[u8]) -> anyhow::Result<()>
     Ok(())
 }
 
-/// This device's keys for one plane: the admin key that signs, and the sealing key envelopes are sealed to.
+/// This device's keys for one control plane: the admin key that signs, and the sealing key envelopes are sealed to.
 pub struct DeviceKeys {
     pub sign: Key,
     pub seal: age::pq::Identity,
@@ -303,7 +307,7 @@ impl DeviceKeys {
         Ok(DeviceKeys { sign: Key::generate().map_err(|e| anyhow!(e))?, seal: age::pq::Identity::generate() })
     }
 
-    /// The sealing key's binding to the admin key for plane root `root`, signed by it.
+    /// The sealing key's binding to the admin key for fleet key `root`, signed by it.
     fn binding(&self, root: &str, at: i64) -> anyhow::Result<Binding> {
         let admin = Admin::new(Alg::EdDSA, &self.sign.public()).map_err(|e| anyhow!(e))?;
         let signer = Borrowed { key: &self.sign, admin };
@@ -455,9 +459,10 @@ fn check_passphrase(p: Secret) -> anyhow::Result<Secret> {
 struct Inputs {
     passphrase: Option<String>,
     setup_code: Option<String>,
-    /// The plane ID typed to confirm a re-pin.
+    /// The control plane ID typed to confirm a re-pin.
     repin: Option<String>,
-    /// How long to wait for the account service to confirm a plane just set up (`plane_account::WAIT` when unset).
+    /// How long to wait for the account service to confirm a control plane just set up (`plane_account::WAIT` when
+    /// unset).
     account_wait: Option<std::time::Duration>,
 }
 
@@ -489,8 +494,8 @@ async fn get(client: &reqwest::Client, url: &str) -> anyhow::Result<(u16, Value)
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::String(text))))
 }
 
-/// How a POST went: taken, refused (a 4xx: the plane read it and said no), or unknown (no answer, a 5xx, a broken
-/// reply), when the version may have been stored all the same.
+/// How a POST went: taken, refused (a 4xx: the control plane read it and said no), or unknown (no answer, a 5xx, a
+/// broken reply), when the version may have been stored all the same.
 pub(crate) enum Sent {
     Taken(Value),
     Refused(anyhow::Error),
@@ -530,7 +535,7 @@ pub(crate) async fn post(
 }
 
 /// Send a version (version 1 with its kit proof, `fleetlayer_plane::kit`); when the answer is unknown, look whether the
-/// plane stored it after all. `Ok(true)` taken, `Ok(false)` refused, `Err` still unknown.
+/// control plane stored it after all. `Ok(true)` taken, `Ok(false)` refused, `Err` still unknown.
 async fn send_version(
     client: &reqwest::Client,
     base: &str,
@@ -570,17 +575,18 @@ pub(crate) fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
-/// The plane's signed card, checked.
+/// The control plane's signed card, checked.
 async fn plane_card(client: &reqwest::Client, base: &str) -> anyhow::Result<fleetlayer_plane::Card> {
     let (status, v) = get(client, &format!("{base}/.well-known/fleetlayer-plane")).await?;
     if status != 200 {
-        bail!("{base} has no plane card ({status}): its plane signer isn't set up yet");
+        bail!("{base} has no control plane card ({status}): its control plane signer isn't set up yet");
     }
-    let signed: fleetlayer_plane::Signed = serde_json::from_value(v["card"].clone()).context("the plane's card")?;
-    fleetlayer_plane::check_card(&signed, now()).map_err(|e| anyhow!("the plane's card: {e}"))
+    let signed: fleetlayer_plane::Signed =
+        serde_json::from_value(v["card"].clone()).context("the control plane's card")?;
+    fleetlayer_plane::check_card(&signed, now()).map_err(|e| anyhow!("the control plane's card: {e}"))
 }
 
-/// The served chain, checked from version 1, and the kit proof served with it; none before a root is made.
+/// The served chain, checked from version 1, and the kit proof served with it; none before a fleet key is made.
 pub(crate) async fn fetch_chain(client: &reqwest::Client, base: &str) -> anyhow::Result<Option<Served>> {
     let (status, v) = get(client, &format!("{base}/.well-known/fleetlayer-plane-root")).await?;
     if status == 404 {
@@ -589,22 +595,23 @@ pub(crate) async fn fetch_chain(client: &reqwest::Client, base: &str) -> anyhow:
     if status != 200 {
         bail!("{base}: {status} {}", crate::plane_policy::shown(&v.to_string()));
     }
-    let versions: Vec<Version> = serde_json::from_value(v["versions"].clone()).context("the plane's root")?;
-    let state = root::replay(&versions, None, now()).map_err(|e| anyhow!("the plane's root doesn't check out: {e}"))?;
+    let versions: Vec<Version> = serde_json::from_value(v["versions"].clone()).context("the fleet key")?;
+    let state = root::replay(&versions, None, now()).map_err(|e| anyhow!("the fleet key doesn't check out: {e}"))?;
     let proof = match v.get("kit_proof") {
         None | Some(Value::Null) => None,
-        Some(p) => Some(serde_json::from_value(p.clone()).context("the kit proof served with the plane's root")?),
+        Some(p) => Some(serde_json::from_value(p.clone()).context("the kit proof served with the fleet key")?),
     };
     Ok(Some((versions, state, proof)))
 }
 
-/// A plane's served chain, where it leaves the root, and the kit proof served with it.
+/// A control plane's served chain, where it leaves the fleet key, and the kit proof served with it.
 type Served = (Vec<Version>, root::State, Option<fleetlayer_plane::kit::Proof>);
 
-/// The served chain, checked from version 1 and against the plane's card: the root must name the plane whose card this
-/// address serves, so a root naming another plane can't dodge that plane's pin, and the card must show the plane this
-/// device pinned at the address (or one the person re-pins: `check_address`). On a plane its owner's app set up (the
-/// card says `recovery: "kit"`), version 1 must come with a kit proof that checks against the card (sc-10810).
+/// The served chain, checked from version 1 and against the control plane's card: the fleet key must name the control
+/// plane whose card this address serves, so a fleet key naming another control plane can't dodge that control plane's
+/// pin, and the card must show the control plane this device pinned at the address (or one the person re-pins:
+/// `check_address`). On a control plane its owner's app set up (the card says `recovery: "kit"`), version 1 must come
+/// with a kit proof that checks against the card (sc-10810).
 pub(crate) async fn fetch_for(
     client: &reqwest::Client,
     base: &str,
@@ -615,15 +622,19 @@ pub(crate) async fn fetch_for(
 ) -> anyhow::Result<(String, Vec<Version>, root::State, bool)> {
     let card = plane_card(client, base).await?;
     let id = card.id.clone();
-    let (versions, s, proof) = fetch_chain(client, base).await?.ok_or_else(|| anyhow!("{base} has no root yet"))?;
+    let (versions, s, proof) =
+        fetch_chain(client, base).await?.ok_or_else(|| anyhow!("{base} has no fleet key yet"))?;
     // Neither refusal names the card's plane: a re-pin asks for its ID as the operator gave it.
     if s.plane != id {
-        bail!("{base} serves a root for plane {}, not the plane its card shows: don't act on it", s.plane);
+        bail!(
+            "{base} serves a fleet key for control plane {}, not the control plane its card shows: don't act on it",
+            s.plane
+        );
     }
     if let Some(g) = given
         && g != s.root
     {
-        bail!("this plane serves root {}, not the {g} you gave: don't act on it", s.root);
+        bail!("this control plane serves fleet key {}, not the {g} you gave: don't act on it", s.root);
     }
     fleetlayer_plane::kit::check_served(&card, &versions, proof.as_ref())
         .map_err(|e| anyhow!("{base}: {e}: don't act on it"))?;
@@ -641,7 +652,7 @@ fn print_state(s: &root::State, pin: Option<&Pin>, json_out: bool) {
         );
         return;
     }
-    println!("Plane:   {}\nRoot:    {}\nVersion: {}", s.plane, s.root, s.version);
+    println!("Control plane: {}\nFleet key:     {}\nVersion:       {}", s.plane, s.root, s.version);
     if s.recovered {
         println!("         (made with the recovery kit)");
     }
@@ -703,7 +714,9 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                     }
                     let code = match &inputs.setup_code {
                         Some(c) => Secret::new(c.clone()),
-                        None => Secret::new(ask("The setup code from your plane's account page (frs_…): ", true)?),
+                        None => {
+                            Secret::new(ask("The setup code from your control plane's account page (frs_…): ", true)?)
+                        }
                     };
                     crate::plane_account::check_code(code.as_str(), self_hosted)?;
                     let (id, kit) = crate::plane_init::set_up(&client, &base, &dir, code.as_str()).await?;
@@ -715,8 +728,9 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             if let Some(p) = pins.get(&id) {
                 // A plane whose root this device has seen: one served as missing now is hidden, not gone.
                 bail!(
-                    "this device pinned plane {id}'s root {} (version {}): don't make another. If the plane says it \
-                     has no root, its control plane may have been taken over; check with your plane's other admins",
+                    "this device pinned control plane {id}'s fleet key {} (version {}): don't make another. If the \
+                     control plane says it has no fleet key, its control plane may have been taken over; check with \
+                     your fleet's other admin devices",
                     p.root,
                     p.version
                 );
@@ -729,19 +743,21 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             };
             let set_up_here = set_up_kit.is_some() || kept.is_some();
             match plane {
-                Some(p) if p != id => bail!("{base} is plane {id}, not {p}: don't make a root there"),
+                Some(p) if p != id => bail!("{base} is control plane {id}, not {p}: don't make a fleet key there"),
                 Some(_) => {}
                 // sc-10896: the page can't show the ID of a plane set up just now, so the account checks it instead
                 None if set_up_here && self_hosted => {
                     let code = match (&early_code, &inputs.setup_code) {
                         (Some(c), _) => c.clone(),
                         (None, Some(c)) => Secret::new(c.clone()),
-                        (None, None) => Secret::new(ask("The setup code from your plane's operator (frs_…): ", true)?),
+                        (None, None) => {
+                            Secret::new(ask("The setup code from your control plane's operator (frs_…): ", true)?)
+                        }
                     };
                     crate::plane_account::check_code(code.as_str(), self_hosted)?;
                     early_code = Some(code);
                     if !json_out {
-                        println!("{base} is plane {id} (self-hosted: not checked with an account service).");
+                        println!("{base} is control plane {id} (self-hosted: not checked with an account service).");
                     }
                 }
                 None if set_up_here => {
@@ -749,7 +765,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                         (Some(c), _) => c.clone(),
                         (None, Some(c)) => Secret::new(c.clone()),
                         (None, None) => {
-                            Secret::new(ask("The setup code from your plane's account page (frs_…): ", true)?)
+                            Secret::new(ask("The setup code from your control plane's account page (frs_…): ", true)?)
                         }
                     };
                     if account != crate::plane_account::HOSTED_ACCOUNT_URL {
@@ -760,30 +776,42 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                         );
                     }
                     if !json_out {
-                        println!("{base} is plane {id}. Checking with your account ({account}) that it's yours…");
+                        println!(
+                            "{base} is control plane {id}. Checking with your account ({account}) that it's yours…"
+                        );
                     }
                     let wait = inputs.account_wait.unwrap_or(crate::plane_account::WAIT);
                     crate::plane_account::confirm(&client, &account, code.as_str(), &id, wait).await?;
                     early_code = Some(code);
                 }
                 None => {
-                    let answer =
-                        ask(&format!("{base} is plane {id}. Is that the ID your plane's page shows? [y/N] "), false)?;
+                    let answer = ask(
+                        &format!(
+                            "{base} is control plane {id}. Is that the ID your control plane's page shows? [y/N] "
+                        ),
+                        false,
+                    )?;
                     if !answer.eq_ignore_ascii_case("y") && !answer.eq_ignore_ascii_case("yes") {
                         bail!("stopped: nothing was made");
                     }
                 }
             }
             if let Some((_, s, _)) = fetch_chain(&client, &base).await? {
-                bail!("plane {id} has a root already ({}), made by someone else's device or an earlier run", s.root);
+                bail!(
+                    "control plane {id} has a fleet key already ({}), made by someone else's device or an earlier run",
+                    s.root
+                );
             }
             if device_path(&dir, &id).exists() {
-                bail!("{} exists: this device has a key for plane {id} already", device_path(&dir, &id).display());
+                bail!(
+                    "{} exists: this device has a key for control plane {id} already",
+                    device_path(&dir, &id).display()
+                );
             }
             let code = match (early_code, &inputs.setup_code) {
                 (Some(c), _) => c,
                 (None, Some(c)) => Secret::new(c.clone()),
-                (None, None) => Secret::new(ask("The setup code from your plane's operator (frs_…): ", true)?),
+                (None, None) => Secret::new(ask("The setup code from your control plane's operator (frs_…): ", true)?),
             };
             let passphrase = new_passphrase(inputs.passphrase.as_deref())?;
             let keys = DeviceKeys::generate()?;
@@ -812,12 +840,13 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 Ok(false) => {
                     let _ = std::fs::remove_file(&kit_out);
                     let _ = std::fs::remove_file(device_path(&dir, &id));
-                    bail!("the plane didn't take the root; nothing was kept");
+                    bail!("the control plane didn't take the fleet key; nothing was kept");
                 }
                 Err(e) => {
                     return Err(e.context(format!(
-                        "the plane's answer was lost, so the root may or may not have been made. The kit ({}) and this \
-                         device's key are kept: run `fleetlayer plane root show --url {base}` and look for root {root_id}",
+                        "the control plane's answer was lost, so the fleet key may or may not have been made. The kit \
+                         ({}) and this device's key are kept: run `fleetlayer plane root show --url {base}` and look \
+                         for root {root_id}",
                         kit_out.display()
                     )));
                 }
@@ -830,10 +859,10 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             print_state(&s, Some(&pin), json_out);
             if !json_out {
                 println!(
-                    "\nNote the root's ID, {}: give it to your other devices and nodes (`show --root`) rather than \
-                     letting them trust what the plane serves the first time.\nThe recovery kit is in {}. Print it or \
-                     move it into your own password manager, then delete the file. Nobody can recover this plane without \
-                     it or one of its admin devices.",
+                    "\nNote the fleet key's ID, {}: give it to your other devices and nodes (`show --root`) rather \
+                     than letting them trust what the control plane serves the first time.\nThe recovery kit is in {}. \
+                     Print it or move it into your own password manager, then delete the file. Nobody can recover this \
+                     control plane without it or one of its admin devices.",
                     s.root,
                     kit_out.display()
                 );
@@ -843,7 +872,8 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             let base = base_url(&url)?;
             if repin && given.is_none() {
                 bail!(
-                    "--repin needs --root fr_…, the new root's ID as you noted it, so the re-pin vouches for the root too"
+                    "--repin needs --root fr_…, the new fleet key's ID as you noted it, so the re-pin vouches for the \
+                        fleet key too"
                 );
             }
             let pins = read_pins(&dir)?;
@@ -861,7 +891,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             let (id, versions, s, _) = fetch_for(&client, &base, &pins, None, false, None).await?;
             check_pin(pins.get(&id), &versions, &s)?;
             let sealed = std::fs::read(device_path(&dir, &id))
-                .with_context(|| format!("this device has no key for plane {id}"))?;
+                .with_context(|| format!("this device has no key for control plane {id}"))?;
             let passphrase = match &inputs.passphrase {
                 Some(p) => Secret::new(p.clone()),
                 None => Secret::new(ask("This device's passphrase: ", true)?),
@@ -869,7 +899,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             let (keys, upgraded) = open_device_key(&sealed, &passphrase)?;
             let b = keys.binding(&s.root, now())?;
             if !s.admins.contains(&b.signer) {
-                bail!("this device ({}) isn't one of the root's admins any more", b.signer.kid);
+                bail!("this device ({}) isn't one of the fleet key's admins any more", b.signer.kid);
             }
             if upgraded {
                 // A key file from before sealing keys: keep the new sealing key beside the admin key, in its place.
@@ -913,12 +943,13 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             let mut plane_at = head["at"].as_i64().unwrap_or(0);
             if plane_at > now() + fleetlayer_plane::policy::SKEW_S {
                 bail!(
-                    "the plane says its newest version was signed in the future ({plane_at}): not signing on top of it"
+                    "the control plane says its newest version was signed in the future ({plane_at}): not signing on \
+                        top of it"
                 );
             }
             let mine = kept(&dir, &s.root, &tenant)?;
             let sealed = std::fs::read(device_path(&dir, &id))
-                .with_context(|| format!("this device has no key for plane {id}"))?;
+                .with_context(|| format!("this device has no key for control plane {id}"))?;
             let passphrase = match &inputs.passphrase {
                 Some(p) => Secret::new(p.clone()),
                 None => Secret::new(ask("This device's passphrase: ", true)?),
@@ -926,7 +957,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             let (keys, _) = open_device_key(&sealed, &passphrase)?;
             let admin = Admin::new(Alg::EdDSA, &keys.sign.public()).map_err(|e| anyhow!(e))?;
             if !s.admins.contains(&admin) {
-                bail!("this device ({}) isn't one of the root's admins any more", admin.kid);
+                bail!("this device ({}) isn't one of the fleet key's admins any more", admin.kid);
             }
             let signer = Borrowed { key: &keys.sign, admin };
             // A head this device didn't sign: replay every version since the one it checked and show who signed each,
@@ -994,7 +1025,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 } else {
                     println!(
                         "Signed {} as version {version} of tenant {tenant}'s access policy ({}) into {}. Put that file \
-                         where the plane reads its policy file; it decides once the plane takes it.",
+                         where the control plane reads its policy file; it decides once the control plane takes it.",
                         policy.display(),
                         signed.hash(),
                         out.display()
@@ -1048,7 +1079,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             };
             let recovery = root::parse_recovery_code(&code).map_err(|e| anyhow!(e))?;
             if root::recovery_hash(&recovery.public()) != s.recovery {
-                bail!("that recovery code isn't this plane's current one (it may have been used already)");
+                bail!("that recovery code isn't this control plane's current one (it may have been used already)");
             }
             let passphrase = new_passphrase(inputs.passphrase.as_deref())?;
             let keys = DeviceKeys::generate()?;
@@ -1071,13 +1102,13 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 Ok(false) => {
                     let _ = std::fs::remove_file(&kit_out);
                     let _ = std::fs::remove_file(&staged);
-                    bail!("the plane didn't take the recovery; your old kit still works");
+                    bail!("the control plane didn't take the recovery; your old kit still works");
                 }
                 Err(e) => {
                     return Err(e.context(format!(
-                        "the plane's answer was lost, so the recovery may or may not have been taken. Keep both kits: \
-                         the new one ({}) works if it was, and this device's new key is in {}. Run `fleetlayer plane \
-                         root show --url {base}`: version {} means it was taken",
+                        "the control plane's answer was lost, so the recovery may or may not have been taken. Keep \
+                         both kits: the new one ({}) works if it was, and this device's new key is in {}. Run \
+                         `fleetlayer plane root show --url {base}`: version {} means it was taken",
                         kit_out.display(),
                         staged.display(),
                         v.draft.version
@@ -1096,8 +1127,8 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             print_state(&s2, Some(&pin), json_out);
             if !json_out {
                 println!(
-                    "\nThis device is now the plane's only admin, and the old kit no longer works. The new kit is in \
-                     {}: print it or move it into your password manager, then delete the file.",
+                    "\nThis device is now the control plane's only admin, and the old kit no longer works. The new kit \
+                     is in {}: print it or move it into your password manager, then delete the file.",
                     kit_out.display()
                 );
             }

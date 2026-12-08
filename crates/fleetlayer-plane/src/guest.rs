@@ -228,7 +228,7 @@ impl Guests {
         match step {
             Step::Begin { peer, door, name } => {
                 if peer == us {
-                    return Err("a plane doesn't join itself".into());
+                    return Err("a control plane doesn't join itself".into());
                 }
                 if !name_ok(&name) {
                     return Err("a guest's name is lower-case letters, digits and hyphens, at most 40".into());
@@ -243,20 +243,20 @@ impl Guests {
             }
             Step::Answer { peer, door, name, peer_card, peer_nonce } => {
                 if peer == us {
-                    return Err("a plane doesn't join itself".into());
+                    return Err("a control plane doesn't join itself".into());
                 }
                 if !name_ok(&name) {
                     return Err("a guest's name is lower-case letters, digits and hyphens, at most 40".into());
                 }
                 let theirs = check_stranger_card(&peer_card, now).map_err(|e| format!("the guest's card: {e}"))?;
                 if theirs.id != peer {
-                    return Err("the guest's card isn't the plane named".into());
+                    return Err("the guest's card isn't the control plane named".into());
                 }
                 if self.answered.len() >= MAX_OPEN {
                     return Err("too many guest joins in progress".into());
                 }
                 if self.answered.contains_key(&peer) {
-                    return Err("a guest join with that plane is in progress already".into());
+                    return Err("a guest join with that control plane is in progress already".into());
                 }
                 let peer_nonce = b32(&peer_nonce, "the guest's nonce")?;
                 let nonce = random32()?;
@@ -269,13 +269,13 @@ impl Guests {
                 let b = self
                     .begun
                     .get_mut(&peer)
-                    .ok_or("no guest join begun with that plane here (or it took too long)")?;
+                    .ok_or("no guest join begun with that control plane here (or it took too long)")?;
                 if b.proved.is_some() {
                     return Err("that guest join has proved already".into());
                 }
                 let theirs = check_stranger_card(&peer_card, now).map_err(|e| format!("the inviter's card: {e}"))?;
                 if theirs.id != peer {
-                    return Err("the inviter's card isn't the plane this guest join began with".into());
+                    return Err("the inviter's card isn't the control plane this guest join began with".into());
                 }
                 let nonce_i = b32(&peer_nonce, "the inviter's nonce")?;
                 let t = transcript(&b.door, &peer, us, &nonce_i, &b.nonce, &peer_card, &b.card, &b.name);
@@ -287,7 +287,7 @@ impl Guests {
                 let a = self
                     .answered
                     .remove(&peer)
-                    .ok_or("no guest join answered with that plane here (or it took too long)")?;
+                    .ok_or("no guest join answered with that control plane here (or it took too long)")?;
                 let theirs = check_stranger_card(&a.peer_card, now).map_err(|e| format!("the guest's card: {e}"))?;
                 let t = transcript(&a.door, us, &peer, &a.nonce, &a.peer_nonce, &a.card, &a.peer_card, &a.name);
                 check_proof(&theirs, &proof, us, Role::Joiner, &a.door, &t, now)?;
@@ -299,8 +299,10 @@ impl Guests {
                 })
             }
             Step::Done { peer, proof } => {
-                let b =
-                    self.begun.remove(&peer).ok_or("no guest join begun with that plane here (or it took too long)")?;
+                let b = self
+                    .begun
+                    .remove(&peer)
+                    .ok_or("no guest join begun with that control plane here (or it took too long)")?;
                 let (theirs, t) = b.proved.ok_or("that guest join hasn't proved yet")?;
                 check_proof(&theirs, &proof, us, Role::Inviter, &b.door, &t, now)?;
                 Ok(Done { answer: json!({}), record: Some((peer, Role::Joiner, t)), about: Some((b.door, b.name)) })

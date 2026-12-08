@@ -494,8 +494,8 @@ fn only_anchored(
             node,
             "a node's keys to seal to",
             &format!(
-                "node {t} isn't anchored at the sign-in service, so its keys are only the plane's word: nothing is sealed \
-                 to it until a person confirms it there"
+                "node {t} isn't anchored at the sign-in service, so its keys are only the control plane's word: \
+                 nothing is sealed to it until a person confirms it there"
             ),
         );
         results.push(json!({"target": t, "ok": false, "error": e.message}));
@@ -763,7 +763,7 @@ pub(crate) async fn open_reveal(
     let refuse = |why: String| crate::hosted::refuse(node, "a revealed answer it can't check", &why).message;
     if v.is_array() {
         if untrusted {
-            return Err(refuse("it came unsigned, so who sealed it is only the plane's word".into()));
+            return Err(refuse("it came unsigned, so who sealed it is only the control plane's word".into()));
         }
         return serde_json::from_value(v).map_err(|e| e.to_string());
     }
@@ -831,7 +831,7 @@ async fn delivered_items(node: &Node, d: &SyncDeliver, opened: &[u8]) -> Result<
             return Err(crate::hosted::refuse(
                 node,
                 "an unsigned bundle",
-                &format!("{} came unsigned, so that {} sent it is only the plane's word", d.bundle, d.from),
+                &format!("{} came unsigned, so that {} sent it is only the control plane's word", d.bundle, d.from),
             ));
         }
         return serde_json::from_value(v).map_err(unreadable);
@@ -1372,7 +1372,11 @@ mod tests {
         let plans = || vec![("a".to_string(), plan()), ("b".to_string(), plan()), ("c".to_string(), plan())];
         let names = |p: &[(String, Plan)]| p.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>();
         let mut results = vec![];
-        assert_eq!(names(&only_anchored(&node, plans(), &pins, &held, &mut results)), ["a", "b", "c"], "no plane");
+        assert_eq!(
+            names(&only_anchored(&node, plans(), &pins, &held, &mut results)),
+            ["a", "b", "c"],
+            "no control plane"
+        );
         Arc::get_mut(&mut node).unwrap().control = Some(crate::config::ControlConfig {
             url: "wss://acme.fleetlayer.cloud/v1/link".into(),
             token_file: "/t".into(),

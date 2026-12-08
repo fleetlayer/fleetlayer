@@ -554,7 +554,7 @@ mod tests {
         let c = |url: &str, untrusted| ControlConfig { url: url.into(), token_file: "/t".into(), untrusted };
         assert!(c("wss://a.fleetlayer.cloud/v1/link", None).untrusted());
         assert!(!c("wss://a.fleetlayer.cloud/v1/link", Some(false)).untrusted(), "the person's file decides");
-        assert!(c("wss://plane.acme.com/v1/link", Some(true)).untrusted(), "a hosted plane on its own domain");
+        assert!(c("wss://plane.acme.com/v1/link", Some(true)).untrusted(), "a hosted control plane on its own domain");
         assert!(!c("wss://plane.acme.com/v1/link", None).untrusted());
     }
 

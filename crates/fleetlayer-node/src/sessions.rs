@@ -131,7 +131,7 @@ impl Session {
         crate::sealed_names::wire_id(&s.session_id).map(str::to_string).ok_or_else(|| {
             RpcError::refused(
                 "session names are sealed on this fleet, and this session has no session ID yet that the control \
-                 plane can know it by: try again once its agent has started",
+                 control plane can know it by: try again once its agent has started",
             )
         })
     }
@@ -220,7 +220,6 @@ struct CapsContext {
     /// The harnesses named in node.yaml (`harnesses:`): offered whether or not their program is found.
     configured: Vec<String>,
 }
-
 
 impl Default for Registry {
     fn default() -> Self {
@@ -531,7 +530,8 @@ impl Registry {
             p.capabilities = Some(d.clone());
         }
         let manager = role(&s.manager).and_then(|r| r.session_manager.as_ref());
-        s.meta.capabilities = Some(crate::capabilities::compute(harness, plugin.as_ref(), manager, c.commands.as_deref(), c.mcp));
+        s.meta.capabilities =
+            Some(crate::capabilities::compute(harness, plugin.as_ref(), manager, c.commands.as_deref(), c.mcp));
         // A project the person picked in the manager counts only from a manager that shows groups.
         let in_manager = s.meta.chosen_project.clone().flatten().filter(|_| manager.is_some_and(|m| m.groups));
         drop(c);

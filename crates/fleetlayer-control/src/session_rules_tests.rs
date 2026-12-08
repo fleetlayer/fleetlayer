@@ -88,7 +88,7 @@ fn check(text: &str, fleet: &Fleet, tenant: &Tenant) {
                 assert_eq!(
                     split,
                     truth,
-                    "{text}\n{} -> {} (reply {reply}): plane {plane}, strict {strict}, node {node:?}",
+                    "{text}\n{} -> {} (reply {reply}): control plane {plane}, strict {strict}, node {node:?}",
                     clear(from),
                     clear(to)
                 );
@@ -150,7 +150,7 @@ async fn with_names_sealed_a_policy_holds_rules_for_single_sessions_only_once_an
     let db = &app.db;
     let admin = EdSigner::new(ed(1).0);
     let a = "version: 2\ndefault: allow\ndeny:\n  - { who: \"*\", can: message, to: secret@home }\n";
-    store(db, "default", a).await.expect("names aren't sealed yet: the plane reads the tabs itself");
+    store(db, "default", a).await.expect("names aren't sealed yet: the control plane reads the tabs itself");
     record_node_sealing(db, "default", "home", true).await.unwrap();
     let e = store(db, "default", a).await.unwrap_err().to_string();
     assert!(e.contains("deny[0]") && e.contains("sign-policy"), "{e}");
@@ -158,7 +158,9 @@ async fn with_names_sealed_a_policy_holds_rules_for_single_sessions_only_once_an
 
     let d = Draft { root: &root, tenant: "default", version: 1, prev: None, at: now(), root_version: 1, policy: a };
     let v1 = SignedPolicy::make(&d, &admin).unwrap();
-    crate::signed_policy::accept(db, &v1, now()).await.expect("signed, the plane holds it while names are sealed");
+    crate::signed_policy::accept(db, &v1, now())
+        .await
+        .expect("signed, the control plane holds it while names are sealed");
     assert_eq!(crate::signed_policy::newest(db, "default").await.unwrap(), Some(v1));
     assert!(!Compiled::parse(&crate::authz::effective(db, "default").await.unwrap().0).unwrap().sessions.is_empty());
 }

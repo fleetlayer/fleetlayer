@@ -98,7 +98,7 @@ fn a_secret_put_on_another_node_reaches_only_that_node() {
     });
     let session = "11111111-2222-4333-8444-0000000000a1";
     let rx = beta.claude_session(session, "quokkatitle", &beta.home);
-    wait_until("the plane to list beta's session", 60, || {
+    wait_until("the control plane to list beta's session", 60, || {
         alpha.fleet()["sessions"].as_array().into_iter().flatten().any(|s| s["sessionId"] == session)
     });
 
@@ -149,7 +149,7 @@ fn a_secret_put_on_another_node_reaches_only_that_node() {
     // An offline node is refused plainly, and nothing waits to be sent.
     beta.service("stop", "node");
     stop.0.retain(|(m, _)| m.instance != beta.instance);
-    wait_until("the plane to see beta offline", 60, || {
+    wait_until("the control plane to see beta offline", 60, || {
         alpha.fleet()["nodes"].as_array().into_iter().flatten().any(|n| n["name"] == "beta" && n["online"] == false)
     });
     let out = put(&alpha, &["openai", "--node", "beta"]);

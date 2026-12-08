@@ -760,7 +760,7 @@ mod tests {
                                 (None, Some(a)) => {
                                     let (bx, bq) = bindings[b];
                                     assert_eq!((a.x25519.as_str(), a.pq.as_deref()), (bx, Some(bq)));
-                                    assert_eq!(keys[o], (bx, Some(bq)), "pinned what the plane doesn't list");
+                                    assert_eq!(keys[o], (bx, Some(bq)), "pinned what the control plane doesn't list");
                                     assert!(a.anchored.is_some(), "a new pin from the fleet pass is anchored");
                                 }
                                 (Some(_), None) => panic!("{op:?} removed a pin"),

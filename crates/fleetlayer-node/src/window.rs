@@ -142,7 +142,7 @@ pub fn takes_from_plane(node: &Node, n: &WindowNotice) -> bool {
         crate::hosted::refuse_notice(
             node,
             "a role window's opening",
-            "it would run the role's on_start hook on the plane's word alone",
+            "it would run the role's on_start hook on the control plane's word alone",
         );
         return false;
     }
@@ -342,15 +342,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut node = crate::Node::for_test(dir.path());
         let open = WindowNotice { ends_at: now_ms() + 60_000, ..notice(true) };
-        assert!(takes_from_plane(&node, &open) && takes_from_plane(&node, &notice(false)), "no plane: as before");
+        assert!(
+            takes_from_plane(&node, &open) && takes_from_plane(&node, &notice(false)),
+            "no control plane: as before"
+        );
         std::sync::Arc::get_mut(&mut node).unwrap().control = Some(crate::config::ControlConfig {
             url: "ws://10.0.0.5:7600/v1/link".into(),
             token_file: "/t".into(),
             untrusted: None,
         });
-        assert!(takes_from_plane(&node, &open), "a self-hosted plane: as before");
+        assert!(takes_from_plane(&node, &open), "a self-hosted control plane: as before");
         std::sync::Arc::get_mut(&mut node).unwrap().control.as_mut().unwrap().untrusted = Some(true);
-        assert!(!takes_from_plane(&node, &open), "an opening from an untrusted plane");
+        assert!(!takes_from_plane(&node, &open), "an opening from an untrusted control plane");
         assert!(takes_from_plane(&node, &notice(false)), "a close");
         assert!(takes_from_plane(&node, &notice(true)), "an opening that already ended is a close");
         assert!(crate::hosted::problems().iter().any(|p| p.contains("a role window's opening")));
@@ -366,8 +369,11 @@ mod tests {
             let mut node = crate::Node::for_test(dir.path());
             {
                 let n = Arc::get_mut(&mut node).unwrap();
-                n.windows =
-                    Windows::new(vec![WindowHooks { role: "admin".into(), on_start: say("start"), on_end: say("end") }]);
+                n.windows = Windows::new(vec![WindowHooks {
+                    role: "admin".into(),
+                    on_start: say("start"),
+                    on_end: say("end"),
+                }]);
                 n.control = Some(crate::config::ControlConfig {
                     url: "ws://10.0.0.5:7600/v1/link".into(),
                     token_file: "/t".into(),
@@ -383,7 +389,7 @@ mod tests {
                 assert_eq!(ran.trim(), "end", "closed, never opened again");
                 assert!(node.windows.open.lock().await.is_empty());
             } else {
-                assert_eq!(ran.trim(), "start", "a trusted plane's window opens again as before");
+                assert_eq!(ran.trim(), "start", "a trusted control plane's window opens again as before");
                 assert!(node.windows.open.lock().await.contains_key("ap_1"));
             }
         }

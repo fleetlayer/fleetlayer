@@ -272,11 +272,11 @@ pub async fn activate_confirmed(db: &Db, signer: &[(String, String, String)], at
             log(
                 db,
                 &tenant,
-                "plane signer",
+                "control plane signer",
                 "changed",
                 "peer.confirm",
                 &format!("peer:{name}"),
-                "confirmed on the plane signer: active on this side",
+                "confirmed on the control plane signer: active on this side",
             )
             .await;
             made.push(name);
@@ -362,7 +362,7 @@ async fn keep_pending(
     .await
     .map_err(|e| {
         if e.to_string().contains("UNIQUE") {
-            format!("plane {} is already a peer here, or {name} is taken", checked.id)
+            format!("control plane {} is already a peer here, or {name} is taken", checked.id)
         } else {
             e.to_string()
         }
@@ -466,7 +466,10 @@ async fn next_rpc(socket: &mut WebSocket, method: &str) -> Result<(u64, Value), 
 /// `GET /v1/peer`: a joining plane's WebSocket. No bearer token: the invite's secret and the plane keys are the proof.
 pub async fn upgrade(State(app): State<Arc<App>>, parts: axum::http::request::Parts, ws: WebSocketUpgrade) -> Response {
     if crate::plane::own_card(now()).is_none() {
-        return (StatusCode::NOT_FOUND, "this plane can't be joined: it has no plane signer set up, or no card now\n")
+        return (
+            StatusCode::NOT_FOUND,
+            "this control plane can't be joined: it has no control plane signer set up, or no card now\n",
+        )
             .into_response();
     }
     // Nothing is authenticated until later messages: a connection takes a slot while it says what it's for (32 at once,
@@ -611,7 +614,10 @@ async fn inviter(
     let step = async {
         let c: CommitParams = serde_json::from_value(p).map_err(|e| format!("peer/join_commit: {e}"))?;
         if c.protocol != PROTOCOL {
-            return Err(format!("join protocol {} isn't spoken here (this plane speaks {PROTOCOL})", c.protocol));
+            return Err(format!(
+                "join protocol {} isn't spoken here (this control plane speaks {PROTOCOL})",
+                c.protocol
+            ));
         }
         let commitment = unb64_32(&c.commit, "commit")?;
         let secret = unb64_32(&c.secret, "secret")?;
@@ -637,7 +643,8 @@ async fn inviter(
         let a = keys
             .join(join::Step::Answer { commit: c.commit.clone(), secret_hash: b64(&join::secret_hash(&secret)) })
             .await?;
-        let a: CommitAnswer = serde_json::from_value(a).map_err(|e| format!("the plane signer's answer: {e}"))?;
+        let a: CommitAnswer =
+            serde_json::from_value(a).map_err(|e| format!("the control plane signer's answer: {e}"))?;
         Ok((commitment, secret, own_card, tenant, name, a))
     }
     .await;
@@ -664,10 +671,10 @@ async fn inviter(
         let at = now();
         let theirs = plane::check_card(&r.card, at)?;
         if theirs.id == own_card.id {
-            return Err("a plane can't join itself".into());
+            return Err("a control plane can't join itself".into());
         }
         if already_peer(&app.db, &theirs.id).await? {
-            return Err(format!("plane {} is already a peer here", theirs.id));
+            return Err(format!("control plane {} is already a peer here", theirs.id));
         }
         let t = join::transcript(&secret, &own, &r.card, &commitment, &nonce_i, &nonce_j);
         join::check_join_proof(&theirs, &r.proof, &own_card.id, Role::Joiner, &t, at)?;
@@ -686,8 +693,8 @@ async fn inviter(
                 joiner_proof: r.proof.clone(),
             })
             .await?;
-        let proof: Signed =
-            serde_json::from_value(done["proof"].clone()).map_err(|e| format!("the plane signer's proof: {e}"))?;
+        let proof: Signed = serde_json::from_value(done["proof"].clone())
+            .map_err(|e| format!("the control plane signer's proof: {e}"))?;
         keep_pending(&app.db, &tenant, &name, Role::Inviter, &r.card, &theirs, &t, r.address.as_deref(), "peer")
             .await?;
         Ok(json!({"proof": proof}))
@@ -718,10 +725,10 @@ pub async fn join_plane(
     let secret = inv.secret()?;
     let (_, own_card) = keys.card(at)?;
     if inv.plane == own_card.id {
-        return Err("that invite is this plane's own".into());
+        return Err("that invite is this control plane's own".into());
     }
     if already_peer(&app.db, &inv.plane).await? {
-        return Err(format!("plane {} is already a peer here", inv.plane));
+        return Err(format!("control plane {} is already a peer here", inv.plane));
     }
     let r = joiner(app, keys, &inv, &secret, &own_card, tenant, name, address, allow_private, by).await;
     let target = format!("peer:{name}");
@@ -759,21 +766,22 @@ async fn joiner(
         loop {
             let m = tokio::time::timeout(STEP, ws.next())
                 .await
-                .map_err(|_| "the other plane took too long".to_string())?
-                .ok_or("the other plane closed the connection")?
+                .map_err(|_| "the other control plane took too long".to_string())?
+                .ok_or("the other control plane closed the connection")?
                 .map_err(|e| e.to_string())?;
             let M::Text(t) = m else {
                 if matches!(m, M::Close(_)) {
-                    return Err("the other plane closed the connection".into());
+                    return Err("the other control plane closed the connection".into());
                 }
                 continue;
             };
-            let v: Value = serde_json::from_str(&t).map_err(|_| "the other plane's answer isn't JSON".to_string())?;
+            let v: Value =
+                serde_json::from_str(&t).map_err(|_| "the other control plane's answer isn't JSON".to_string())?;
             if v["id"] != id {
                 return Err("an answer to another request".into());
             }
             if let Some(m) = v["error"]["message"].as_str() {
-                return Err(format!("the other plane refused: {}", crate::guests::clean(m, 200)));
+                return Err(format!("the other control plane refused: {}", crate::guests::clean(m, 200)));
             }
             return Ok(v["result"].clone());
         }
@@ -782,24 +790,25 @@ async fn joiner(
     // signer reveals it.
     let begun =
         keys.join(join::Step::Begin { peer: inv.plane.clone(), secret_hash: b64(&join::secret_hash(secret)) }).await?;
-    let commit = begun["commit"].as_str().ok_or("the plane signer gave no commitment")?.to_string();
+    let commit = begun["commit"].as_str().ok_or("the control plane signer gave no commitment")?.to_string();
     let a =
         call(&mut ws, 1, "peer/join_commit", json!({"protocol": PROTOCOL, "secret": b64(secret), "commit": commit}))
             .await?;
-    let a: CommitAnswer = serde_json::from_value(a).map_err(|_| "the other plane's answer isn't one".to_string())?;
+    let a: CommitAnswer =
+        serde_json::from_value(a).map_err(|_| "the other control plane's answer isn't one".to_string())?;
     let at = now();
     let theirs = plane::check_card(&a.card, at)?;
     if theirs.id != inv.plane {
-        return Err(format!("the other plane is {}, and the invite named {}", theirs.id, inv.plane));
+        return Err(format!("the other control plane is {}, and the invite named {}", theirs.id, inv.plane));
     }
     let nonce_i = unb64_32(&a.nonce, "nonce")?;
     let revealed = keys
         .join(join::Step::Reveal { peer: theirs.id.clone(), peer_card: a.card.clone(), peer_nonce: a.nonce.clone() })
         .await?;
-    let own: Signed =
-        serde_json::from_value(revealed["card"].clone()).map_err(|e| format!("the plane signer's card: {e}"))?;
-    let nonce_j = unb64_32(revealed["nonce"].as_str().unwrap_or_default(), "the plane signer's nonce")?;
-    let commitment = unb64_32(&commit, "the plane signer's commitment")?;
+    let own: Signed = serde_json::from_value(revealed["card"].clone())
+        .map_err(|e| format!("the control plane signer's card: {e}"))?;
+    let nonce_j = unb64_32(revealed["nonce"].as_str().unwrap_or_default(), "the control plane signer's nonce")?;
+    let commitment = unb64_32(&commit, "the control plane signer's commitment")?;
     let t = join::transcript(secret, &a.card, &own, &commitment, &nonce_i, &nonce_j);
     let b = call(
         &mut ws,
@@ -809,7 +818,8 @@ async fn joiner(
     )
     .await?;
     let _ = ws.close(None).await;
-    let b: RevealAnswer = serde_json::from_value(b).map_err(|_| "the other plane's answer isn't one".to_string())?;
+    let b: RevealAnswer =
+        serde_json::from_value(b).map_err(|_| "the other control plane's answer isn't one".to_string())?;
     join::check_join_proof(&theirs, &b.proof, &own_card.id, Role::Inviter, &t, at)?;
     keep_pending(&app.db, tenant, name, Role::Joiner, &a.card, &theirs, &t, Some(&inv.address), by).await?;
     Ok(())
@@ -1101,10 +1111,10 @@ pub async fn run(app: Arc<App>) {
                 match signer.signer_peers().await {
                     Ok(list) => {
                         for (name, what) in crate::guests::reconcile_collaborators(&app.db, &list, now()).await {
-                            tracing::info!(peer = %name, "a collaborator {what}, as the plane signer says");
+                            tracing::info!(peer = %name, "a collaborator {what}, as the control plane signer says");
                         }
                     }
-                    Err(e) => tracing::warn!("reading the plane signer's peers for collaborators: {e}"),
+                    Err(e) => tracing::warn!("reading the control plane signer's peers for collaborators: {e}"),
                 }
             }
         }
@@ -1123,7 +1133,7 @@ pub async fn run(app: Arc<App>) {
                         tracing::warn!("activating confirmed peers: {e}");
                     }
                 }
-                Err(e) => tracing::warn!("reading the plane signer's peers: {e}"),
+                Err(e) => tracing::warn!("reading the control plane signer's peers: {e}"),
             }
         }
         let Ok(after) = snapshot(&app.db).await else { continue };
@@ -1251,7 +1261,7 @@ pub(crate) mod tests {
             if let plane::guest::Step::Answer { door, .. } = &step {
                 let name = door.rsplit_once('#').map_or("", |(_, d)| d);
                 if !self.doors.lock().unwrap().contains(name) {
-                    return Err(format!("the door {name:?} isn't open on this plane's signer"));
+                    return Err(format!("the door {name:?} isn't open on this control plane's signer"));
                 }
             }
             let (own, _) = self.card(now())?;
@@ -1283,7 +1293,7 @@ pub(crate) mod tests {
 
         async fn link_proof(&self, peer: &str, role: pl::Role, transcript: &[u8; 32]) -> Result<Signed, String> {
             if self.refuse_links.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err(format!("{peer} isn't a plane confirmed on this signer"));
+                return Err(format!("{peer} isn't a control plane confirmed on this signer"));
             }
             Ok(self.g.sign(pl::DOMAIN_PROOF, &pl::proof_payload(&self.id(), peer, role, transcript)))
         }
@@ -1605,7 +1615,7 @@ pub(crate) mod tests {
             "suite": fleetlayer_plane::link::SUITE, "plane": stranger.id(), "nonce": b64(&[1u8; 32]), "eph": b64(&[2u8; 32]), "kem": ""}});
         ws.send(M::Text(hello.to_string().into())).await.unwrap();
         let M::Text(r) = ws.next().await.unwrap().unwrap() else { panic!() };
-        assert!(r.contains(crate::peer_link::REFUSED) && !r.contains("peer of this plane"), "{r}");
+        assert!(r.contains(crate::peer_link::REFUSED) && !r.contains("peer of this control plane"), "{r}");
 
         // An older genuine card of b's, replayed later, doesn't replace the newer one kept for it.
         let kept = crate::peer_link::card_expires(&a.db, &kb.id()).await.unwrap();

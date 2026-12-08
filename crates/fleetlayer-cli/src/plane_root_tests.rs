@@ -230,15 +230,15 @@ fn handle(f: &mut Fake, first: &str, bearer: Option<&str>, body: &[u8]) -> (u16,
                 f.card = card;
                 f.init_recovery = Some(hash.clone());
             } else if f.init_recovery.as_deref() != Some(hash.as_slice()) {
-                return (409, json!({"error": "another recovery key made the plane"}).to_string());
+                return (409, json!({"error": "another recovery key made the control plane"}).to_string());
             }
             if std::mem::take(&mut f.lose_init_answer) {
-                return (503, json!({"error": "the plane signer didn't answer in time"}).to_string());
+                return (503, json!({"error": "the control plane signer didn't answer in time"}).to_string());
             }
             let id = f.card["payload"]["id"].as_str().unwrap().to_string();
             (200, json!({"plane_id": id}).to_string())
         }
-        ["GET", "/.well-known/fleetlayer-plane-root"] if f.versions.is_empty() => (404, "\"no root\"".into()),
+        ["GET", "/.well-known/fleetlayer-plane-root"] if f.versions.is_empty() => (404, "\"no fleet key\"".into()),
         ["GET", "/.well-known/fleetlayer-plane-root"] => {
             let s = root::replay(&f.versions, None, at).unwrap();
             let mut out = json!({"root": s.root, "version": s.version, "versions": f.versions});
@@ -526,7 +526,7 @@ async fn init_sets_up_a_waiting_plane_with_one_kit() {
     let lost = run_in(&cfg, init(), false, inputs("frs_good")).await.unwrap_err().to_string();
     assert!(lost.contains("run the same command again"), "{lost}");
     let base = base_url(&url).unwrap();
-    let seed = crate::plane_init::kept_seed(&cfg, &base).unwrap().expect("the seed is kept until the root");
+    let seed = crate::plane_init::kept_seed(&cfg, &base).unwrap().expect("the seed is kept until the fleet key");
     let id = fake.lock().unwrap().card["payload"]["id"].as_str().unwrap().to_string();
     // The plane ID it asks to confirm is the set-up plane's: `plane: Some(id)` stands in for the person's "yes".
     let init = || RootCommand::Init {
@@ -759,7 +759,7 @@ async fn init_then_recover_against_a_plane() {
     // The used kit is spent.
     let kit3 = dir.path().join("kit3.txt");
     let err = run_in(&cfg, recover(&kit, &kit3), false, inputs("")).await.unwrap_err().to_string();
-    assert!(err.contains("isn't this plane's current one"), "{err}");
+    assert!(err.contains("isn't this control plane's current one"), "{err}");
     assert!(!kit3.exists());
 
     // `show` checks the chain against the pin, and catches a rollback.
@@ -989,7 +989,7 @@ async fn another_plane_at_a_pinned_address_is_refused_until_re_pinned() {
     let alias = format!("{url}/");
     let refused = |e: anyhow::Error| {
         let e = e.to_string();
-        assert!(e.contains(&format!("a plane other than the {id}")) && !e.contains(&evil), "{e}");
+        assert!(e.contains(&format!("a control plane other than the {id}")) && !e.contains(&evil), "{e}");
     };
     refused(run_in(&cfg, show_at(&alias, None, false), true, Inputs::default()).await.unwrap_err());
     refused(run_in(&cfg, RootCommand::SealKey { url: url.clone() }, false, inputs("", None)).await.unwrap_err());
@@ -1023,7 +1023,7 @@ async fn another_plane_at_a_pinned_address_is_refused_until_re_pinned() {
     fake.lock().unwrap().card = fake_card(1, 2).1;
     fake.lock().unwrap().versions = original;
     let err = run_in(&cfg, show_at(&url, None, false), true, Inputs::default()).await.unwrap_err().to_string();
-    assert!(err.contains(&format!("a plane other than the {evil}")), "{err}");
+    assert!(err.contains(&format!("a control plane other than the {evil}")), "{err}");
 
     // A new plane at the address, with no root yet: `init` refuses it, and `init --repin` makes its root and pins
     // it there once its ID is typed.
@@ -1044,7 +1044,7 @@ async fn another_plane_at_a_pinned_address_is_refused_until_re_pinned() {
         self_hosted: false,
     };
     let err = run_in(&cfg, init3(false), false, inputs("frs_third", None)).await.unwrap_err().to_string();
-    assert!(err.contains(&format!("a plane other than the {evil}")), "{err}");
+    assert!(err.contains(&format!("a control plane other than the {evil}")), "{err}");
     let err = run_in(&cfg, init3(true), false, inputs("frs_third", Some(&evil))).await.unwrap_err().to_string();
     assert!(err.contains("nothing was re-pinned"), "{err}");
     assert!(!kit3.exists() && !device_path(&cfg, &third).exists());

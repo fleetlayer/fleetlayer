@@ -8,12 +8,24 @@
 /// File, how many times it calls `sealed_names::on(`, and why each is safe.
 const ALLOWED: &[(&str, usize, &str)] = &[
     ("link.rs", 3, "the hello's sealedNames flag (a bool, no name), and two tests"),
-    ("sealed_directory.rs", 2, "session reports go on the one link they were built for, published after the welcome; \
-        open_in reads an answer, it sends nothing"),
-    ("sessions.rs", 1, "the fallback when sealing() can't ask the plane: sealed() then decides, and its caller records"),
-    ("start.rs", 2, "the start's report records the hold itself (named_clear) in its own scope; the audit note goes \
-        into the node's signed journal, not through the link"),
-    ("transcripts.rs", 1, "a transcript search answers on the asking plane's own connection"),
+    (
+        "sealed_directory.rs",
+        2,
+        "session reports go on the one link they were built for, published after the welcome; open_in reads an answer, \
+        it sends nothing",
+    ),
+    (
+        "sessions.rs",
+        1,
+        "the fallback when sealing() can't ask the control plane: sealed() then decides, and its caller records",
+    ),
+    (
+        "start.rs",
+        2,
+        "the start's report records the hold itself (named_clear) in its own scope; the audit note goes into the \
+        node's signed journal, not through the link",
+    ),
+    ("transcripts.rs", 1, "a transcript search answers on the asking control plane's own connection"),
 ];
 
 #[test]

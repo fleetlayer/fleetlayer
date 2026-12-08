@@ -78,7 +78,7 @@ pub enum Action {
     Send(usize),
 }
 
-pub const NO_CLEAR_NAME: &str = "a plane that seals never receives a clear name";
+pub const NO_CLEAR_NAME: &str = "a control plane that seals never receives a clear name";
 
 impl Model for SealedWire {
     type State = State;
@@ -168,7 +168,7 @@ impl Model for SealedWire {
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
             Property::always(NO_CLEAR_NAME, |_, s: &State| !s.leaked),
-            Property::sometimes("a request reaches a plane that seals", |_, s: &State| {
+            Property::sometimes("a request reaches a control plane that seals", |_, s: &State| {
                 s.plane_seals && s.requests.iter().all(|r| *r == Request::Done)
             }),
         ]

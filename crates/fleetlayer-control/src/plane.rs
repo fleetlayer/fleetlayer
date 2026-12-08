@@ -63,7 +63,7 @@ pub async fn load_pinned(db: &crate::db::Db) -> anyhow::Result<()> {
     if let Some((id, Some(card))) = row {
         match kept_card(&id, configured, &card, jiff::Timestamp::now().as_second()) {
             Ok(kept) => *CARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(kept),
-            Err(e) => tracing::info!("the plane's kept card isn't used: {e}; its signer gives a new one"),
+            Err(e) => tracing::info!("the control plane's kept card isn't used: {e}; its signer gives a new one"),
         }
     }
     Ok(())
@@ -79,7 +79,7 @@ fn kept_card(
     let signed: fleetlayer_plane::Signed = serde_json::from_str(card).map_err(|e| e.to_string())?;
     let checked = fleetlayer_plane::check_card(&signed, now)?;
     if checked.id != id || (configured != FIRST && checked.id != configured) {
-        return Err(format!("it's for plane {}", checked.id));
+        return Err(format!("it's for control plane {}", checked.id));
     }
     Ok((signed, checked))
 }
@@ -97,23 +97,27 @@ pub async fn refresh(app: &App) -> Result<(), String> {
         .links
         .peer(crate::db::DEFAULT_TENANT, node)
         .await
-        .ok_or_else(|| format!("the plane signer's node {node} isn't linked"))?;
+        .ok_or_else(|| format!("the control plane signer's node {node} isn't linked"))?;
     let v: Value = peer
         .request_within(l::method::PLANE_CARD, &l::PlaneCard { plugin: plugin.clone() }, Duration::from_secs(15))
         .await
-        .map_err(|e| format!("the plane signer on {node}: {}", e.message))?;
+        .map_err(|e| format!("the control plane signer on {node}: {}", e.message))?;
     let pinned = take(&app.db, id, &v["card"], jiff::Timestamp::now().as_second()).await?;
     if let Some(plane) = pinned {
-        tracing::info!(plane, node, "pinned the plane's ID from its signer's first card (plane_signer.id: first)");
+        tracing::info!(
+            plane,
+            node,
+            "pinned the control plane's ID from its signer's first card (plane_signer.id: first)"
+        );
         let entry = crate::audit::Entry {
             decision: "approved".into(),
             subject: format!("plugin:{plugin}@{node}"),
             verb: "plane.pin".into(),
             target: format!("plane:{plane}"),
-            reason: "the plane's ID, from its signer's first card (plane_signer.id: first)".into(),
+            reason: "the control plane's ID, from its signer's first card (plane_signer.id: first)".into(),
         };
         if let Err(e) = app.audit.record(&app.db, crate::db::DEFAULT_TENANT, entry).await {
-            tracing::error!("the plane pin's audit entry couldn't be written: {e}");
+            tracing::error!("the control plane pin's audit entry couldn't be written: {e}");
         }
         *PINNED.lock().unwrap_or_else(|e| e.into_inner()) = Some(plane);
     }
@@ -128,7 +132,7 @@ pub async fn take(db: &crate::db::Db, id: &str, card: &Value, now: i64) -> Resul
         serde_json::from_value(card.clone()).map_err(|e| format!("the signer's answer isn't a card: {e}"))?;
     let checked = fleetlayer_plane::check_card(&signed, now)?;
     if id != FIRST && checked.id != id {
-        return Err(format!("the signer gave a card for plane {}, and control.yaml names {id}", checked.id));
+        return Err(format!("the signer gave a card for control plane {}, and control.yaml names {id}", checked.id));
     }
     let tenant = crate::db::DEFAULT_TENANT;
     let stored = sqlx::query("SELECT plane_id, history FROM plane_identity WHERE tenant = ?")
@@ -140,11 +144,12 @@ pub async fn take(db: &crate::db::Db, id: &str, card: &Value, now: i64) -> Resul
     if let Some(row) = stored {
         let (old_id, history): (String, String) = (row.get(0), row.get(1));
         if old_id != checked.id {
-            return Err(format!("this plane was {old_id}, and the signer's card is for {}", checked.id));
+            return Err(format!("this control plane was {old_id}, and the signer's card is for {}", checked.id));
         }
         // A damaged record refuses the card rather than starting over: the pin is the point.
-        let old: Vec<fleetlayer_plane::Signed> = serde_json::from_str(&history)
-            .map_err(|e| format!("the plane's recorded history can't be read ({e}): fix the plane_identity row"))?;
+        let old: Vec<fleetlayer_plane::Signed> = serde_json::from_str(&history).map_err(|e| {
+            format!("the control plane's recorded history can't be read ({e}): fix the plane_identity row")
+        })?;
         if !fleetlayer_plane::extends(&old, &checked.history) {
             return Err(
                 "the signer's card has a history that doesn't extend the one accepted before: rolled back".into()
@@ -194,38 +199,38 @@ pub trait PlaneKeys: Send + Sync {
     /// One step of a guest join (`fleetlayer_plane::guest`), run by the signer: its answer.
     async fn guest(&self, step: fleetlayer_plane::guest::Step) -> Result<Value, String> {
         let _ = step;
-        Err("this plane's signer takes no guest joins".into())
+        Err("this control plane's signer takes no guest joins".into())
     }
     /// Ask the signer to forget a guest, or a plane joined as one (never a confirmed plane): with `keep_out`, its
     /// tombstone keeps the plane out a day; without, an entry made in the last five minutes just goes (our own failure).
     async fn forget_guest(&self, peer: &str, keep_out: bool) -> Result<(), String> {
         let _ = (peer, keep_out);
-        Err("this plane's signer takes no guest joins".into())
+        Err("this control plane's signer takes no guest joins".into())
     }
     /// Ask the signer to demote a collaborator to a guest (narrowing: the control plane may; it never promotes).
     async fn demote_collaborator(&self, peer: &str) -> Result<(), String> {
         let _ = peer;
-        Err("this plane's signer takes no guest joins".into())
+        Err("this control plane's signer takes no guest joins".into())
     }
     /// A challenge for promoting the guest `peer` from the person's device (sc-9359): `{challenge, target, text,
     /// expires}`. Refused when the signer has no device keys set up, or won't promote that guest now.
     async fn promote_challenge(&self, peer: &str) -> Result<Value, String> {
         let _ = peer;
-        Err("this plane's signer takes no guest joins".into())
+        Err("this control plane's signer takes no guest joins".into())
     }
     /// Hand the signer an approved promotion: it checks the device's signature itself, then promotes.
     async fn promote_approved(&self, peer: &str, challenge: &str, approval: Value) -> Result<Value, String> {
         let _ = (peer, challenge, approval);
-        Err("this plane's signer takes no guest joins".into())
+        Err("this control plane's signer takes no guest joins".into())
     }
     /// The doors open on the signer (`fleetlayer-plane-signer door open`): it answers guest joins only through these.
     async fn open_doors(&self) -> Result<Vec<String>, String> {
-        Err("this plane's signer takes no guest joins".into())
+        Err("this control plane's signer takes no guest joins".into())
     }
     /// Close a door on the signer. The control plane may close one there, never open one.
     async fn close_door(&self, door: &str) -> Result<(), String> {
         let _ = door;
-        Err("this plane's signer takes no guest joins".into())
+        Err("this control plane's signer takes no guest joins".into())
     }
 }
 
@@ -235,17 +240,17 @@ pub struct Signer(pub Arc<App>);
 impl Signer {
     /// A join step, coded or guest (the signer tells them apart by the step's tag).
     async fn join_step(&self, step: Value) -> Result<Value, String> {
-        let (node, plugin, _) = signer().ok_or("this plane has no plane signer set up")?;
+        let (node, plugin, _) = signer().ok_or("this control plane has no control plane signer set up")?;
         let link = self
             .0
             .links
             .peer(crate::db::DEFAULT_TENANT, node)
             .await
-            .ok_or_else(|| format!("the plane signer's node {node} isn't linked"))?;
+            .ok_or_else(|| format!("the control plane signer's node {node} isn't linked"))?;
         let req = l::PlaneJoin { plugin: plugin.clone(), step };
         link.request_within(l::method::PLANE_JOIN, &req, Duration::from_secs(15))
             .await
-            .map_err(|e| format!("the plane signer on {node}: {}", e.message))
+            .map_err(|e| format!("the control plane signer on {node}: {}", e.message))
     }
 }
 
@@ -253,11 +258,11 @@ impl Signer {
 impl PlaneKeys for Signer {
     fn card(&self, now: i64) -> Result<(fleetlayer_plane::Signed, fleetlayer_plane::Card), String> {
         if signer().is_none() {
-            return Err(
-                "this plane has no plane signer set up (plane_signer in control.yaml, docs/plane-identity.md)".into()
-            );
+            return Err("this control plane has no control plane signer set up (plane_signer in control.yaml, \
+                    docs/plane-identity.md)"
+                .into());
         }
-        own_card(now).ok_or_else(|| "this plane has no current card: its signer hasn't answered".to_string())
+        own_card(now).ok_or_else(|| "this control plane has no current card: its signer hasn't answered".to_string())
     }
 
     async fn join(&self, step: fleetlayer_plane::join::Step) -> Result<Value, String> {
@@ -303,13 +308,13 @@ impl PlaneKeys for Signer {
         role: fleetlayer_plane::link::Role,
         transcript: &[u8; 32],
     ) -> Result<fleetlayer_plane::Signed, String> {
-        let (node, plugin, _) = signer().ok_or("this plane has no plane signer set up")?;
+        let (node, plugin, _) = signer().ok_or("this control plane has no control plane signer set up")?;
         let link = self
             .0
             .links
             .peer(crate::db::DEFAULT_TENANT, node)
             .await
-            .ok_or_else(|| format!("the plane signer's node {node} isn't linked"))?;
+            .ok_or_else(|| format!("the control plane signer's node {node} isn't linked"))?;
         let req = l::PlaneLinkProof {
             plugin: plugin.clone(),
             peer: peer.to_string(),
@@ -319,22 +324,22 @@ impl PlaneKeys for Signer {
         let v: Value = link
             .request_within(l::method::PLANE_LINK_PROOF, &req, Duration::from_secs(15))
             .await
-            .map_err(|e| format!("the plane signer on {node}: {}", e.message))?;
-        serde_json::from_value(v["proof"].clone()).map_err(|e| format!("the plane signer's link proof: {e}"))
+            .map_err(|e| format!("the control plane signer on {node}: {}", e.message))?;
+        serde_json::from_value(v["proof"].clone()).map_err(|e| format!("the control plane signer's link proof: {e}"))
     }
 
     async fn signer_peers(&self) -> Result<Vec<(String, String, String)>, String> {
-        let (node, plugin, _) = signer().ok_or("this plane has no plane signer set up")?;
+        let (node, plugin, _) = signer().ok_or("this control plane has no control plane signer set up")?;
         let link = self
             .0
             .links
             .peer(crate::db::DEFAULT_TENANT, node)
             .await
-            .ok_or_else(|| format!("the plane signer's node {node} isn't linked"))?;
+            .ok_or_else(|| format!("the control plane signer's node {node} isn't linked"))?;
         let v: Value = link
             .request_within(l::method::PLANE_PEERS, &l::PlaneCard { plugin: plugin.clone() }, Duration::from_secs(15))
             .await
-            .map_err(|e| format!("the plane signer on {node}: {}", e.message))?;
+            .map_err(|e| format!("the control plane signer on {node}: {}", e.message))?;
         Ok(v["peers"]
             .as_array()
             .map(|a| {
@@ -392,7 +397,7 @@ pub async fn run(app: Arc<App>) {
         let wait = match &r {
             Ok(()) => REFRESH,
             Err(e) => {
-                tracing::warn!("refreshing the plane's card: {e}");
+                tracing::warn!("refreshing the control plane's card: {e}");
                 retry_after(own_card(jiff::Timestamp::now().as_second()).is_some())
             }
         };
@@ -414,10 +419,10 @@ pub fn problem(now: i64) -> Option<String> {
     let last = LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let why = last.map(|e| format!(" (last try: {e})")).unwrap_or_default();
     match CARD.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        None => Some(format!("the plane has no card yet from its signer{why}")),
-        Some((_, c)) if c.expires <= now => Some(format!("the plane's card expired{why}")),
+        None => Some(format!("the control plane has no card yet from its signer{why}")),
+        Some((_, c)) if c.expires <= now => Some(format!("the control plane's card expired{why}")),
         Some((_, c)) if c.expires - now <= WARN_BEFORE_SECS => {
-            Some(format!("the plane's card expires in {} hours{why}", (c.expires - now) / 3600))
+            Some(format!("the control plane's card expires in {} hours{why}", (c.expires - now) / 3600))
         }
         _ => None,
     }
@@ -453,12 +458,16 @@ pub async fn post_init(
 
 async fn init(app: &App, body: &[u8]) -> Result<String, (StatusCode, String)> {
     let Some((node, plugin, id)) = signer() else {
-        return Err((StatusCode::NOT_FOUND, "this plane has no plane signer (plane_signer in control.yaml)".into()));
+        return Err((
+            StatusCode::NOT_FOUND,
+            "this control plane has no control plane signer (plane_signer in control.yaml)".into(),
+        ));
     };
     if id != FIRST {
         return Err((
             StatusCode::CONFLICT,
-            "this plane's signer was set up by hand: its keys aren't made from here (docs/plane-identity.md)".into(),
+            "this control plane's signer was set up by hand: its keys aren't made from here (docs/plane-identity.md)"
+                .into(),
         ));
     }
     if body.len() > 4096 {
@@ -473,7 +482,10 @@ async fn init(app: &App, body: &[u8]) -> Result<String, (StatusCode, String)> {
         return Err((StatusCode::UNAUTHORIZED, "that setup code is wrong, used or expired".into()));
     }
     let peer = app.links.peer(crate::db::DEFAULT_TENANT, node).await.ok_or_else(|| {
-        (StatusCode::SERVICE_UNAVAILABLE, format!("the plane signer's node {node} isn't linked yet: try again shortly"))
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("the control plane signer's node {node} isn't linked yet: try again shortly"),
+        )
     })?;
     // The code is bound before the signer is asked, so keys made by a request whose answer is lost (the app's
     // connection dropped) are never left without it: only this code makes the root. Another code moves the binding
@@ -504,18 +516,20 @@ async fn init(app: &App, body: &[u8]) -> Result<String, (StatusCode, String)> {
             } else {
                 StatusCode::SERVICE_UNAVAILABLE
             };
-            (status, format!("the plane signer: {}", e.message))
+            (status, format!("the control plane signer: {}", e.message))
         })?;
     let plane = v["plane"].as_str().unwrap_or_default().to_string();
     // Its first card pins the ID now, so the root can be made at once (asked again, it's pinned already: no card is
     // asked for, so retries can't use up the signer's hourly cards).
     if own_id().as_deref() != Some(plane.as_str()) {
-        refresh(app).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, format!("the plane's first card: {e}")))?;
+        refresh(app)
+            .await
+            .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, format!("the control plane's first card: {e}")))?;
     }
     if own_id().as_deref() != Some(plane.as_str()) {
         return Err((
             StatusCode::CONFLICT,
-            format!("the signer made plane {plane}, but this plane is pinned to another"),
+            format!("the signer made control plane {plane}, but this control plane is pinned to another"),
         ));
     }
     // The signer took this recovery key, so this is the owner (or the plane's first init): only this code makes the root
@@ -533,12 +547,12 @@ async fn init(app: &App, body: &[u8]) -> Result<String, (StatusCode, String)> {
         subject: "setup-code".into(),
         verb: "plane.init".into(),
         target: format!("plane:{plane}"),
-        reason: "the plane's keys, made around its owner's recovery key".into(),
+        reason: "the control plane's keys, made around its owner's recovery key".into(),
     };
     if let Err(e) = app.audit.record(&app.db, crate::db::DEFAULT_TENANT, entry).await {
-        tracing::error!("the plane init's audit entry couldn't be written: {e}");
+        tracing::error!("the control plane init's audit entry couldn't be written: {e}");
     }
-    tracing::info!(plane, "the plane's keys were made around its owner's recovery key");
+    tracing::info!(plane, "the control plane's keys were made around its owner's recovery key");
     Ok(plane)
 }
 
@@ -555,15 +569,16 @@ pub async fn well_known() -> axum::response::Response {
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({
                 "state": "waiting",
-                "message": "this plane has no keys yet: its owner's first sign-in from the phone or Mac app makes them"
+                "message": "this control plane has no keys yet: its owner's first sign-in from the phone or Mac app makes them"
             })),
         )
             .into_response(),
         _ if signer().is_none() => {
-            (StatusCode::NOT_FOUND, "this plane has no plane signer set up (plane_signer in control.yaml)\n")
+            (StatusCode::NOT_FOUND, "this control plane has no control plane signer set up (plane_signer in \
+                control.yaml)\n")
                 .into_response()
         }
-        _ => (StatusCode::NOT_FOUND, "this plane's card isn't available now: its signer hasn't answered\n")
+        _ => (StatusCode::NOT_FOUND, "this control plane's card isn't available now: its signer hasn't answered\n")
             .into_response(),
     }
 }
@@ -610,8 +625,8 @@ mod tests {
         let kept: String = sqlx::query_scalar("SELECT card FROM plane_identity").fetch_one(&db).await.unwrap();
         assert_eq!(kept_card(&id, FIRST, &kept, now + 60).unwrap().1.id, id);
         assert_eq!(kept_card(&id, &id, &kept, now + 60).unwrap().1.id, id);
-        assert!(kept_card(&id, "fp_another", &kept, now).is_err(), "control.yaml names another plane");
-        assert!(kept_card("fp_another", FIRST, &kept, now).is_err(), "pinned to another plane");
+        assert!(kept_card(&id, "fp_another", &kept, now).is_err(), "control.yaml names another control plane");
+        assert!(kept_card("fp_another", FIRST, &kept, now).is_err(), "pinned to another control plane");
         assert!(kept_card(&id, FIRST, &kept, now + plane::CARD_LIFE_SECS).is_err(), "expired");
         assert!(kept_card(&id, FIRST, "not json", now).is_err());
     }
@@ -655,7 +670,7 @@ mod tests {
         assert_eq!(take(&db, FIRST, &card(&g, &r, vec![], &g, now), now).await.unwrap(), None);
         let other = (plane::Key::generate().unwrap(), plane::Key::generate().unwrap());
         let theirs = card(&other.0, &other.1, vec![], &other.0, now);
-        assert!(take(&db, FIRST, &theirs, now).await.unwrap_err().contains(&format!("this plane was {id}")));
+        assert!(take(&db, FIRST, &theirs, now).await.unwrap_err().contains(&format!("this control plane was {id}")));
         let k2 = plane::Key::generate().unwrap();
         let rot = plane::rotation(&id, &g, &k2.public(), 1, now - 100, false);
         take(&db, FIRST, &card(&g, &r, vec![rot], &k2, now), now).await.unwrap();

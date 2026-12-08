@@ -63,7 +63,7 @@ pub async fn from_agent(app: &App, tenant: &str, from_node: &str, r: l::NotifySe
     let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
     let t = fleet.tenant(tenant).ok_or_else(|| RpcError::refused("this node's tenant has no people"))?;
     if t.foreign(&fleet, &caller) {
-        return Err(RpcError::refused(format!("{from_node}'s owner isn't one of this plane's people")));
+        return Err(RpcError::refused(format!("{from_node}'s owner isn't one of this control plane's people")));
     }
     let owner = t.node_owner(&fleet, &caller);
     let handle = match r.person.as_deref().map(|p| p.trim().trim_start_matches("person:")) {

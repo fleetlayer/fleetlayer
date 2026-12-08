@@ -186,7 +186,8 @@ pub async fn put(node: &Arc<Node>, p: Value) -> Result<Value, RpcError> {
     };
     let body = zeroize::Zeroizing::new(serde_json::to_string(&plain).map_err(|e| RpcError::internal(e.to_string()))?);
     drop(plain);
-    let signed = SignedPut { sig: key.sign_secret_put(body.as_bytes()), body: body.to_string(), device: None, passkey: None };
+    let signed =
+        SignedPut { sig: key.sign_secret_put(body.as_bytes()), body: body.to_string(), device: None, passkey: None };
     let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&signed).map_err(|e| RpcError::internal(e.to_string()))?);
     drop(signed);
     let sealed = crate::sync::seal_planned(&target, &plan, &bytes).map_err(|e| RpcError::refused(e.to_string()))?;
@@ -393,7 +394,8 @@ async fn receive(node: &Arc<Node>, d: &SecretDeliver) -> Result<SecretPutResult,
     let mut metas = metas(&node.home);
     check_plain(&plain, d, &me, now, metas.get(&d.name))?;
     if let Some(f) = metas.get(FLOOR).filter(|f| f.at >= plain.at) {
-        let at = jiff::Timestamp::from_millisecond(f.at - SecretPlain::CLOCK_SLACK).map_or(String::new(), |t| format!(" at {t}"));
+        let at = jiff::Timestamp::from_millisecond(f.at - SecretPlain::CLOCK_SLACK)
+            .map_or(String::new(), |t| format!(" at {t}"));
         return Err(format!("it was sealed before this node's put secrets were forgotten{at}: put it again"));
     }
     let r = match plain.action {
@@ -435,12 +437,20 @@ impl PerMinute {
 /// put names, in this node's own fleet; its signature over the body; and this node's owner, as the sign-in service
 /// records it (an answer at most a minute old), being that person, or the person listed in `identity:
 /// put_secrets_from`. Never the plane's word for any of it.
-async fn device_check(node: &Node, device: &DeviceSigner, plain: &SecretPlain, signed: &SignedPut) -> Result<(), String> {
+async fn device_check(
+    node: &Node,
+    device: &DeviceSigner,
+    plain: &SecretPlain,
+    signed: &SignedPut,
+) -> Result<(), String> {
     if plain.signer != l::person_signer(&device.person) {
         return Err("it names another signer than the device's person".into());
     }
     let Some(identity) = &node.workload_identity else {
-        return Err("a secret from a phone or computer needs this node to have a sign-in service (identity: in node.yaml)".into());
+        return Err(
+            "a secret from a phone or computer needs this node to have a sign-in service (identity: in node.yaml)"
+                .into(),
+        );
     };
     // A device names this node by its own name only, never one the plane welcomed it as.
     if plain.target != node.name {
@@ -503,9 +513,11 @@ pub(crate) fn device_may_put(
             "this node is {o}'s: only its owner's phones and computers put secrets on it (or a person its identity: \
              put_secrets_from lists)"
         )),
-        Ok(None) => Err("this node has no owner at the sign-in service, so phones and computers put secrets on it only \
-                         for people its identity: put_secrets_from lists"
-            .into()),
+        Ok(None) => {
+            Err("this node has no owner at the sign-in service, so phones and computers put secrets on it only for \
+                         people its identity: put_secrets_from lists"
+                .into())
+        }
         Err(e) => Err(format!("whose node this is can't be checked now: {e}")),
     }
 }
@@ -542,8 +554,8 @@ pub(crate) async fn signer_key(node: &Node, signer: &str) -> Result<[u8; 32], St
     // alone, never pinned on first use (sc-10787).
     if crate::hosted::untrusted(node) {
         return Err(format!(
-            "{signer} isn't anchored at the sign-in service, so the key the plane lists for it can't be checked: a person \
-             confirms {signer} there first"
+            "{signer} isn't anchored at the sign-in service, so the key the control plane lists for it can't be \
+             checked: a person confirms {signer} there first"
         ));
     }
     let _guard = node.sync.lock.lock().await;
@@ -681,7 +693,8 @@ pub fn forget(home: &Path) -> bool {
         let _ = std::fs::remove_file(files_dir(home).join(f));
     }
     // Every name's tombstone goes; one floor stays, so nothing sealed before this is taken after it.
-    let floor = Meta { at: now_ms() + SecretPlain::CLOCK_SLACK, by: "forgotten".into(), removed: true, ..Default::default() };
+    let floor =
+        Meta { at: now_ms() + SecretPlain::CLOCK_SLACK, by: "forgotten".into(), removed: true, ..Default::default() };
     let kept = BTreeMap::from([(FLOOR.to_string(), floor)]);
     if save_metas(home, &kept).is_err() {
         let _ = std::fs::remove_file(registry::put_meta_path(home));
@@ -750,7 +763,8 @@ mod tests {
         let sign = |k: &EcdsaKeyPair, msg: &[u8]| {
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(k.sign(&rng, msg).unwrap().as_ref())
         };
-        let signed = |sig: String, body: &str| SignedPut { body: body.into(), sig, device: Some(device.clone()), passkey: None };
+        let signed =
+            |sig: String, body: &str| SignedPut { body: body.into(), sig, device: Some(device.clone()), passkey: None };
         let good = signed(sign(&phone, &l::device_put_message(body.as_bytes())), body);
         assert_eq!(check_device(&device, &pin, "t_home", &good), Ok(()));
         // Another fleet, another person's key, another key, a tampered body, a signature without the device domain.
@@ -906,7 +920,10 @@ mod tests {
         let alphas = Meta { at: now - 50_000, by: "alpha".into(), ..Default::default() };
         assert!(ok(&mine, &from_person, Some(&alphas)).unwrap_err().contains("put here by alpha"));
         let persons = Meta { at: now - 50_000, by: l::person_signer("p_a"), ..Default::default() };
-        assert!(ok(&plain(PutAction::Put, now), &deliver(PutAction::Put), Some(&persons)).is_err(), "a node over a person's");
+        assert!(
+            ok(&plain(PutAction::Put, now), &deliver(PutAction::Put), Some(&persons)).is_err(),
+            "a node over a person's"
+        );
         assert!(ok(&mine, &from_person, Some(&persons)).is_ok());
         // What goes with it.
         let mut p = plain(PutAction::Put, now);
@@ -1010,7 +1027,11 @@ mod tests {
                 assert!(e.contains("isn't anchored at the sign-in service"), "{e}");
                 assert!(!crate::sync::state_dir(&node).join("put-senders.json").exists(), "nothing pinned");
             } else {
-                assert_eq!(got.unwrap(), key.public_bytes(), "a trusted plane's list is pinned on first use, as before");
+                assert_eq!(
+                    got.unwrap(),
+                    key.public_bytes(),
+                    "a trusted control plane's list is pinned on first use, as before"
+                );
             }
             drop(plane_end);
         }

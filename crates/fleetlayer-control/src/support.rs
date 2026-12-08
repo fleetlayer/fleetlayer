@@ -235,7 +235,7 @@ const CA_ASK_AGAIN_MS: i64 = 24 * 60 * 60_000;
 /// key is waiting, and again a day after one was refused.
 async fn pinned_ca(app: &App, tenant: &str) -> Result<[u8; 32], Refusal> {
     let Some(ca) = settings().ca else {
-        return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "this plane has no support CA"));
+        return Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "this control plane has no support CA"));
     };
     let key = fleetlayer_plane::public_from_b64(ca.trim()).map_err(|e| internal(format!("support.ca: {e}")))?;
     let key_b64 = fleetlayer_plane::public_b64(&key);
@@ -326,7 +326,7 @@ async fn pinned_ca(app: &App, tenant: &str) -> Result<[u8; 32], Refusal> {
                 && by.as_deref() != Some(SUPERSEDED)
                 && decided.is_some_and(|d| now - d < CA_ASK_AGAIN_MS) =>
         {
-            Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "an owner refused this plane's support CA"))
+            Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "an owner refused this control plane's support CA"))
         }
         _ => {
             let id = format!("sca_{}", &new_id()[3..]);
@@ -851,7 +851,7 @@ async fn plane_id(db: &Db) -> Result<String, Refusal> {
         .await
         .map_err(internal)?
         .map(|s| s.plane)
-        .ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "this plane has no root yet"))
+        .ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "this control plane has no root yet"))
 }
 
 /// Whether the request carries the provisioner's relay token.

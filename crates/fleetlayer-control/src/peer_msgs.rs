@@ -457,7 +457,7 @@ async fn check_privileged(app: &App, tenant: &str, agent: &str, signer_node: Opt
         out.push(format!("secrets are delivered to its node ({})", bundles.join(", ")));
     }
     if signer_node == Some(node) {
-        out.push("its node holds the plane signer".into());
+        out.push("its node holds the control plane signer".into());
     }
     // Other sessions it could read or steer: by tab, or by session ID where none is reported (names sealed, sc-10057;
     // a sealed fleet's rules treat a node's sessions alike, so either names the same rules).
@@ -775,7 +775,7 @@ pub async fn reconcile(db: &Db) {
     }
     for q in [gone!("peer_pairs"), gone!("peer_replies")] {
         if let Err(e) = sqlx::query(q).execute(db).await {
-            tracing::warn!("dropping pairs of planes that are no longer peers: {e}");
+            tracing::warn!("dropping pairs of control planes that are no longer peers: {e}");
         }
     }
 }
@@ -1070,7 +1070,7 @@ pub async fn send(
     }
     let h = hmac16(db, s.text.as_bytes()).await;
     let fx = fx_for(db, &peer.plane, &pair_key, &h, now()).await?;
-    let reason = format!("{fx}, to {} (plane {}), {} bytes, hmac {h}", peer.name, peer.plane, s.text.len());
+    let reason = format!("{fx}, to {} (control plane {}), {} bytes, hmac {h}", peer.name, peer.plane, s.text.len());
     // Within what the sender still waits (sc-9944): the other fleet is told that, less the way back, so it never hands
     // over a message nobody waits for the answer to.
     let wait = ANSWER.min(deadline.saturating_duration_since(tokio::time::Instant::now()));
@@ -1184,7 +1184,7 @@ async fn fx_for(db: &Db, plane: &str, pair: &str, h: &str, at: i64) -> Result<St
 pub async fn receive(app: &App, peer: &Peer, params: Value) -> Result<Value, String> {
     let tenant = peer.tenant.as_str();
     if let Take::Over { sample, abuse } = take_peer(&peer.plane) {
-        let (subject, target) = (format!("plane {}", peer.plane), format!("peer:{}", peer.name));
+        let (subject, target) = (format!("control plane {}", peer.plane), format!("peer:{}", peer.name));
         if sample {
             let why = format!("over {PEER_HOUR} messages an hour: refused without reading them");
             audit(app, tenant, "denied", &subject, &target, why).await;
@@ -1364,7 +1364,7 @@ async fn decide(
     let matched = pair.is_some() || opened.is_some();
     let subject = format!("{}@{}", recorded(db, from, matched).await, peer.name);
     let target = recorded(db, to, matched).await;
-    let reason = |why: &str| format!("{fx}, from plane {}, {} bytes: {why}", peer.plane, text.len());
+    let reason = |why: &str| format!("{fx}, from control plane {}, {} bytes: {why}", peer.plane, text.len());
     let Some(allowed_privileged) = pair.or(opened) else {
         audit(app, tenant, "denied", &subject, &target, reason("no pair or opened agent takes it")).await;
         return NOT;
@@ -1451,7 +1451,7 @@ async fn to_interview(
     deadline: Option<tokio::time::Instant>,
 ) -> &'static str {
     let (db, tenant) = (&app.db, peer.tenant.as_str());
-    let reason = |why: &str| format!("{fx}, from plane {}, {} bytes: {why}", peer.plane, text.len());
+    let reason = |why: &str| format!("{fx}, from control plane {}, {} bytes: {why}", peer.plane, text.len());
     let Some(door) = door else { return NOT };
     let interview = format!("interview@{door}");
     if to != interview {
@@ -1558,7 +1558,7 @@ pub async fn interview_reply(
     let h = hmac16(db, text.as_bytes()).await;
     let fx = fx_for(db, &peer.plane, &pair_key, &h, now()).await?;
     let target = format!("{remote}@{}", peer.name);
-    let reason = format!("{fx}, to {} (plane {}), {} bytes, hmac {h}", peer.name, peer.plane, text.len());
+    let reason = format!("{fx}, to {} (control plane {}), {} bytes, hmac {h}", peer.name, peer.plane, text.len());
     let params = json!({"fx": fx, "from": interview, "to": remote, "text": text});
     let answer = app.links.peers.request(&peer.plane, "peer/send", params, ANSWER).await;
     let (decision, outcome) = match &answer {

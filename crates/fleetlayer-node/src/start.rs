@@ -1478,7 +1478,7 @@ mod tests {
         let (to_plane, _) = fleetlayer_plugin::connect_frames(a_rx, b_tx, Arc::new(Roomy));
         let (_plane_side, _) = fleetlayer_plugin::connect_frames(b_rx, a_tx, Arc::new(Roomy));
         node.link.set_peer_for_test(Some(to_plane)).await;
-        super::room_here(&node, "x@n").await.expect("a plane it trusts decides");
+        super::room_here(&node, "x@n").await.expect("a control plane it trusts decides");
         Arc::get_mut(&mut node).unwrap().control = Some(crate::config::ControlConfig {
             url: "ws://10.0.0.5:7600/v1/link".into(),
             token_file: "/t".into(),

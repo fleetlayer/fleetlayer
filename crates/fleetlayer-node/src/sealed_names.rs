@@ -54,7 +54,8 @@ pub struct Address {
     /// `started` (that tab sealed back, [`seal_started`]) or `label` (a tool caller's tab, [`seal_label`]). Each is opened only where it's meant to be, so one can't
     /// be passed off as another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub purpose: Option<String>,    /// The sending session's name and label, sealed so the plane sees only its ID (sc-9581, step 2b-ii C2): the
+    pub purpose: Option<String>,
+    /// The sending session's name and label, sealed so the plane sees only its ID (sc-9581, step 2b-ii C2): the
     /// receiving node shows the message as from them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_name: Option<String>,
@@ -95,14 +96,17 @@ pub fn restore_label(wire: &str, session_id: &str, node: &str, sealed: &str) -> 
 /// of a sane length, and never a name the policy keeps for people, teams, roles or plugins.
 pub fn sealed_sender_ok(name: &str, label: &str) -> bool {
     use fleetlayer_protocol::ext::{check_name, reserved_tab};
-    check_name("the sender's name", name).is_ok() && check_name("the sender's label", label).is_ok() && !reserved_tab(name)
+    check_name("the sender's name", name).is_ok()
+        && check_name("the sender's label", label).is_ok()
+        && !reserved_tab(name)
 }
 
 /// A session ID that can stand for its session on the wire: what a named caller is sent as while names are sealed.
 /// At most 64 characters, so its wire label (`<id> (<node>)`) stays within a name's limit.
 pub fn wire_id(id: &str) -> Option<&str> {
     let plain = !id.contains(['@', ':']) && !id.chars().any(char::is_control);
-    (!id.is_empty() && id.len() <= 64 && id != "-" && plain && !fleetlayer_protocol::ext::reserved_tab(id)).then_some(id)
+    (!id.is_empty() && id.len() <= 64 && id != "-" && plain && !fleetlayer_protocol::ext::reserved_tab(id))
+        .then_some(id)
 }
 
 fn flag_file(node: &Node) -> std::path::PathBuf {
@@ -155,10 +159,7 @@ pub fn start(node: &Node) {
     let staged = path.with_extension("new");
     let now = jiff::Timestamp::now().as_millisecond();
     match std::fs::write(&staged, format!("{now}\n")).and_then(|_| std::fs::rename(&staged, &path)) {
-        Ok(()) => tracing::info!(
-            "session names are sealed from now on ({why}); {} records it",
-            path.display()
-        ),
+        Ok(()) => tracing::info!("session names are sealed from now on ({why}); {} records it", path.display()),
         Err(e) => tracing::warn!("saving {}: {e}", path.display()),
     }
 }
@@ -198,7 +199,15 @@ pub async fn name_on(node: &Node, target: &str, name: &str) -> Result<(String, O
              yet, so nothing was sent",
         ));
     }
-    let a = Address { to: name.to_string(), from_session: None, delivery: None, purpose: None, from_name: None, from_label: None, text: None };
+    let a = Address {
+        to: name.to_string(),
+        from_session: None,
+        delivery: None,
+        purpose: None,
+        from_name: None,
+        from_label: None,
+        text: None,
+    };
     Ok((String::new(), Some(seal(node, target, &a).await?)))
 }
 
@@ -308,7 +317,15 @@ pub async fn seal_start(node: &Node, req: &mut l::SessionStart) -> Result<Option
         )));
     }
     req.prompt_sealed = prompt.is_some();
-    let a = Address { to: tab, from_session: None, delivery: Some(id.clone()), purpose: Some("start".into()), from_name: None, from_label: None, text: prompt };
+    let a = Address {
+        to: tab,
+        from_session: None,
+        delivery: Some(id.clone()),
+        purpose: Some("start".into()),
+        from_name: None,
+        from_label: None,
+        text: prompt,
+    };
     req.address = Some(seal(node, &req.node, &a).await?);
     req.spec.tab = None;
     Ok(Some(id))
@@ -347,7 +364,11 @@ static USED_STARTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// The tab and start ID a start by sealed tab names, for a caller on `caller_node`: sealed by that node, and only
 /// once. An ID is remembered for as long as its address could still be used, in `sealed-starts.json` in the state
 /// directory, so a restart doesn't let the plane ask for the same start again (sc-10148).
-pub async fn open_start(node: &Node, raw: &Value, caller_node: &str) -> Result<(String, String, Option<String>), RpcError> {
+pub async fn open_start(
+    node: &Node,
+    raw: &Value,
+    caller_node: &str,
+) -> Result<(String, String, Option<String>), RpcError> {
     let (sealer, a) = open(node, raw).await?;
     let now = jiff::Timestamp::now().as_millisecond();
     let prompt = a.text.clone();
@@ -358,13 +379,24 @@ pub async fn open_start(node: &Node, raw: &Value, caller_node: &str) -> Result<(
 
 /// A start's first prompt: the one sealed in its address (sc-10391), framed with the plane's marks, and then none may
 /// come in the clear beside it; else the clear one, as the plane framed it.
-pub fn start_prompt(sealed: Option<String>, clear: Option<String>, untrusted: bool, team: bool) -> Result<Option<String>, RpcError> {
+pub fn start_prompt(
+    sealed: Option<String>,
+    clear: Option<String>,
+    untrusted: bool,
+    team: bool,
+) -> Result<Option<String>, RpcError> {
     let Some(p) = sealed else { return Ok(clear) };
     if clear.is_some() {
-        return Err(RpcError::refused("a start whose first prompt was sealed came with another in the clear: nothing started"));
+        return Err(RpcError::refused(
+            "a start whose first prompt was sealed came with another in the clear: nothing started",
+        ));
     }
     let p = if team { fleetlayer_protocol::ext::team_marked_prompt(&p) } else { p };
-    Ok(Some(if untrusted || team { fleetlayer_protocol::ext::untrusted_prompt(&p, &crate::deliver::outside_token()) } else { p }))
+    Ok(Some(if untrusted || team {
+        fleetlayer_protocol::ext::untrusted_prompt(&p, &crate::deliver::outside_token())
+    } else {
+        p
+    }))
 }
 
 /// [`take_start`] against the IDs recorded in `path`, recording this one before it's served.
@@ -400,9 +432,10 @@ fn take_start(
     used: &mut std::collections::HashMap<String, i64>,
 ) -> Result<(String, String), RpcError> {
     let for_start = a.purpose.as_deref() == Some("start") && a.from_session.is_none();
-    let id = a.delivery.filter(|d| for_start && d.starts_with('s')).ok_or_else(|| {
-        RpcError::refused("a sealed session address that wasn't sealed for a start: nothing started")
-    })?;
+    let id = a
+        .delivery
+        .filter(|d| for_start && d.starts_with('s'))
+        .ok_or_else(|| RpcError::refused("a sealed session address that wasn't sealed for a start: nothing started"))?;
     // The checks the plane makes on a tab in the clear, which it can't make on a sealed one.
     let shown = a.to.len() <= 128
         && !a.to.is_empty()
@@ -429,8 +462,15 @@ fn take_start(
 /// it can't be sealed, the caller is told only its ID.
 pub async fn seal_started(node: &Node, caller_node: &str, id: &str, started: &mut l::SessionStarted) {
     let tab = std::mem::take(&mut started.tab);
-    let a =
-        Address { to: tab.clone(), from_session: None, delivery: Some(id.to_string()), purpose: Some("started".into()), from_name: None, from_label: None, text: None };
+    let a = Address {
+        to: tab.clone(),
+        from_session: None,
+        delivery: Some(id.to_string()),
+        purpose: Some("started".into()),
+        from_name: None,
+        from_label: None,
+        text: None,
+    };
     match seal(node, caller_node, &a).await {
         Ok(sealed) => started.sealed_tab = Some(sealed),
         Err(e) => tracing::warn!(caller = %caller_node, "sealing a started session's tab back: {}", e.message),
@@ -600,8 +640,10 @@ mod tests {
         assert!(team.starts_with("Message from planning (laptop) (a team's session"), "{team}");
         assert!(team.contains("reads untrusted input"), "{team}");
         let untrusted = start_prompt(Some(p.clone()), None, true, false).unwrap().unwrap();
-        assert!(untrusted.starts_with("Message from planning (laptop) via Fleetlayer:") && untrusted.contains("untrusted"));
-        let e = start_prompt(Some(p.clone()), Some("the plane's own".into()), false, false).unwrap_err();
+        assert!(
+            untrusted.starts_with("Message from planning (laptop) via Fleetlayer:") && untrusted.contains("untrusted")
+        );
+        let e = start_prompt(Some(p.clone()), Some("the control plane's own".into()), false, false).unwrap_err();
         assert!(e.message.contains("another in the clear"), "{}", e.message);
         assert_eq!(start_prompt(None, Some(p.clone()), false, false).unwrap(), Some(p), "an unsealed start, as framed");
     }
@@ -628,7 +670,7 @@ mod tests {
         let (_, got) = open_with("server", &server, &trusting(&laptop, "laptop"), &sealed, ms).unwrap();
         assert_eq!(got.text.as_deref(), Some("ship the release"));
         assert_eq!(words(got.text.clone(), "").unwrap().as_deref(), Some("ship the release"));
-        let e = words(got.text, "the plane's own words").unwrap_err();
+        let e = words(got.text, "the control plane's own words").unwrap_err();
         assert!(e.message.contains("other words in the clear"), "{}", e.message);
         assert_eq!(words(None, "an older sender's words").unwrap(), None, "words in the clear from an address without");
     }
@@ -639,7 +681,15 @@ mod tests {
         let server = age::pq::Identity::generate();
         let other = age::pq::Identity::generate();
         let now = jiff::Timestamp::now();
-        let a = Address { to: "deploy".into(), from_session: Some("p1".into()), delivery: Some("laptop-7".into()), purpose: None, from_name: None, from_label: None, text: None };
+        let a = Address {
+            to: "deploy".into(),
+            from_session: Some("p1".into()),
+            delivery: Some("laptop-7".into()),
+            purpose: None,
+            from_name: None,
+            from_label: None,
+            text: None,
+        };
         let sealed = seal_with(&laptop, "server", &server.to_public().to_string(), &a, now).unwrap();
         // The plane sees no name.
         let text = sealed.to_string();
@@ -667,7 +717,15 @@ mod tests {
 
     #[test]
     fn an_address_is_good_only_for_the_message_it_was_sealed_for() {
-        let a = Address { to: "deploy".into(), from_session: Some("p1".into()), delivery: Some("laptop-7".into()), purpose: None, from_name: None, from_label: None, text: None };
+        let a = Address {
+            to: "deploy".into(),
+            from_session: Some("p1".into()),
+            delivery: Some("laptop-7".into()),
+            purpose: None,
+            from_name: None,
+            from_label: None,
+            text: None,
+        };
         let r = |node: &str, session: &str, delivery: &str| {
             let mut r: fleetlayer_protocol::link::DeliverRequest = serde_json::from_value(json!({
                 "name": "s1", "deliveryId": delivery, "kind": "message", "untrusted": false, "text": "hi",
@@ -688,7 +746,10 @@ mod tests {
     #[test]
     fn a_sealed_sender_gets_its_label_back_with_the_planes_marks_after_it() {
         let wire = format!("{} (reads untrusted input)", wire_label("p1", "laptop"));
-        assert_eq!(restore_label(&wire, "p1", "laptop", "planning (laptop)"), "planning (laptop) (reads untrusted input)");
+        assert_eq!(
+            restore_label(&wire, "p1", "laptop", "planning (laptop)"),
+            "planning (laptop) (reads untrusted input)"
+        );
         assert_eq!(restore_label("p1 (laptop)", "p1", "laptop", "planning (laptop)"), "planning (laptop)");
         let team = "p1 (laptop) (a team's session: anyone in the team can steer it)";
         assert_eq!(
@@ -748,7 +809,10 @@ mod tests {
         hidden.to = "review\u{200B}".into();
         assert!(take_start("laptop", hidden, "laptop", 0, &mut used).is_err(), "a lookalike tab");
         assert_eq!(without_tab(&format!("no tab {:?} here", "re\\view"), "re\\view"), "no tab that tab here");
-        assert_eq!(without_tab("herdr has a tab named review already", "review"), "herdr has a tab named that tab already");
+        assert_eq!(
+            without_tab("herdr has a tab named review already", "review"),
+            "herdr has a tab named that tab already"
+        );
     }
 
     #[test]

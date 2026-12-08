@@ -144,7 +144,7 @@ enum Command {
         #[command(subcommand)]
         command: secrets::SecretsCommand,
     },
-    /// The plane's root document: who administers the plane, made and signed on a person's own device, and the
+    /// The fleet key: who administers the control plane, made and signed on a person's own device, and the
     /// recovery kit that replaces them (docs/plane-root.md).
     Plane {
         #[command(subcommand)]
@@ -422,12 +422,12 @@ enum Command {
 
 #[derive(Subcommand)]
 enum PlaneCommand {
-    /// Make, show or recover the plane's root: its admins' device keys and its recovery key.
+    /// Make, show or recover the fleet key: its admins' device keys and its recovery key.
     Root {
         #[command(subcommand)]
         command: plane_root::RootCommand,
     },
-    /// Device chains (docs/device-chains.md): start your own with this device's root admin key, show one checked
+    /// Device chains (docs/device-chains.md): start your own with this device's fleet admin key, show one checked
     /// from its first link, revoke a device.
     Chain {
         #[command(subcommand)]
@@ -2509,7 +2509,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 }
             };
             if c["untrusted"].as_bool() == Some(true) {
-                link.push_str(", which it doesn't trust (control.untrusted: it refuses what the plane can't prove)");
+                link.push_str(
+                    ", which it doesn't trust (control.untrusted: it refuses what the control plane can't prove)",
+                );
             }
             println!(
                 "node {} on {} (user {}), version {}, {link}",

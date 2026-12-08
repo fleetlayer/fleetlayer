@@ -19,9 +19,10 @@ pub fn answer(dir: &Path, purpose: &str, to: &str) -> Result<Value, RpcError> {
         return Err(RpcError::refused(format!("no storage key for {purpose:?}")));
     }
     if !super::keys_path(dir).exists() {
-        return Err(RpcError::refused("waiting for its owner: the plane has no keys yet"));
+        return Err(RpcError::refused("waiting for its owner: the control plane has no keys yet"));
     }
-    let secret = zeroize::Zeroizing::new(secret(dir).map_err(|e| RpcError::internal(format!("the storage secret: {e}")))?);
+    let secret =
+        zeroize::Zeroizing::new(secret(dir).map_err(|e| RpcError::internal(format!("the storage secret: {e}")))?);
     let key = zeroize::Zeroizing::new(plane::storage::derive(&secret, purpose).expect("a known purpose"));
     let (from, sealed) = plane::storage::wrap(&key, &to).map_err(RpcError::invalid_params)?;
     super::log(dir, json!({"event": "storage_key", "purpose": purpose}));
@@ -72,7 +73,7 @@ mod tests {
         let to = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mine.public());
         let e = answer(d.path(), plane::storage::PUSH_HANDLES, &to).unwrap_err();
         assert!(e.message.contains("waiting for its owner"), "{}", e.message);
-        assert!(!d.path().join(FILE).exists(), "no secret before the plane is set up");
+        assert!(!d.path().join(FILE).exists(), "no secret before the control plane is set up");
         std::fs::write(super::super::keys_path(d.path()), "{}").unwrap();
         let mut keys = std::collections::HashSet::new();
         // Random X25519 keys, most of which aren't Ed25519 points: every one must be taken.

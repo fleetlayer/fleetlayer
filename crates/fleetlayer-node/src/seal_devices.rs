@@ -92,11 +92,9 @@ pub(crate) async fn readers(node: &Node) -> Vec<Reader> {
         Err(Failed { why, chain }) => {
             if l.told.as_deref() != Some(why.as_str()) {
                 if chain {
-                    tracing::warn!(
-                        "the plane's root doesn't check out, so summaries aren't sealed to its devices: {why}"
-                    );
+                    tracing::warn!("the fleet key doesn't check out, so summaries aren't sealed to its devices: {why}");
                 } else {
-                    tracing::info!("summaries are sealed to nodes only, not the plane's admin devices: {why}");
+                    tracing::info!("summaries are sealed to nodes only, not the control plane's admin devices: {why}");
                 }
                 l.told = Some(why);
             }
@@ -129,11 +127,11 @@ fn bad_root(why: String) -> Failed {
 
 async fn learn(node: &Node, places: &[PathBuf]) -> Result<Vec<Reader>, Failed> {
     let (states, client, base) = checked_root(node, places).await?;
-    let s = states.last().ok_or("there's no root yet")?;
+    let s = states.last().ok_or("there's no fleet key yet")?;
     let state = crate::sync::state_dir(node);
     let keys = get(&client, &format!("{base}/v1/seal-keys")).await?;
-    let bindings: Vec<Binding> =
-        serde_json::from_value(keys["bindings"].clone()).map_err(|e| format!("the plane's sealing keys: {e}"))?;
+    let bindings: Vec<Binding> = serde_json::from_value(keys["bindings"].clone())
+        .map_err(|e| format!("the control plane's sealing keys: {e}"))?;
     let newest_path = state.join("seal-key-newest.json");
     let mut newest: BTreeMap<String, i64> = read_json(&newest_path)?.unwrap_or_default();
     let before = newest.clone();
@@ -174,7 +172,8 @@ async fn checked_root(node: &Node, places: &[PathBuf]) -> Result<(Vec<State>, re
     if let (Some(s), Some(p)) = (&seen, at_first)
         && p.root != s.root
     {
-        tracing::info!(old = %s.root, new = %p.root, "this node's user re-pinned its plane to another root: following it");
+        tracing::info!(old = %s.root, new = %p.root, "this node's user re-pinned its control plane to another fleet \
+            key: following it");
         seen = None;
     }
     let pin = match &seen {
@@ -183,7 +182,7 @@ async fn checked_root(node: &Node, places: &[PathBuf]) -> Result<(Vec<State>, re
     }
     .ok_or_else(|| {
         format!(
-            "no plane root is pinned for {first} in {} (fleetlayer plane root show --url {first} --root fr_…, as this \
+            "no fleet key is pinned for {first} in {} (fleetlayer plane root show --url {first} --root fr_…, as this \
              node's user; this node last used root {}, kept in {})",
             pins_at.display(),
             seen.as_ref().map_or("none", |s| s.root.as_str()),
@@ -197,10 +196,10 @@ async fn checked_root(node: &Node, places: &[PathBuf]) -> Result<(Vec<State>, re
         .map_err(|e| e.to_string())?;
     let chain = get(&client, &format!("{base}/.well-known/fleetlayer-plane-root")).await?;
     let versions: Vec<Version> =
-        serde_json::from_value(chain["versions"].clone()).map_err(|e| format!("the plane's root: {e}"))?;
+        serde_json::from_value(chain["versions"].clone()).map_err(|e| format!("the fleet key: {e}"))?;
     let now = jiff::Timestamp::now().as_second();
     let states = fleetlayer_plane::chain::root_states(&versions, Some(&pin.root), now).map_err(bad_root)?;
-    let s = states.last().ok_or("there's no root yet")?.clone();
+    let s = states.last().ok_or("there's no fleet key yet")?.clone();
     root::check_pin((&pin.root, pin.version, &pin.hash), &versions, &s).map_err(bad_root)?;
     if let Some(seen) = &seen {
         root::check_pin((&seen.root, seen.version, &seen.hash), &versions, &s).map_err(bad_root)?;
@@ -226,7 +225,7 @@ fn admit(s: &State, bindings: &[Binding], newest: &mut BTreeMap<String, i64>) ->
                     best.insert(admin.kid.clone(), (b.at, b.recipient.clone(), r));
                 }
             }
-            Err(e) => tracing::warn!(admin = %admin.kid, "a sealing key the plane serves isn't used: {e}"),
+            Err(e) => tracing::warn!(admin = %admin.kid, "a sealing key the control plane serves isn't used: {e}"),
         }
     }
     let mut out: Vec<Reader> = vec![];

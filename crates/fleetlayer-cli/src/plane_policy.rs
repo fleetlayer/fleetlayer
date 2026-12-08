@@ -17,9 +17,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 
-/// The head a device last checked for a tenant on one plane root: one it signed and the plane took, or one confirmed
-/// with `--on` (version 0 and no hash: none yet), and the version it last wrote to a file (`--out`), until the plane
-/// shows it took it.
+/// The head a device last checked for a tenant on one fleet key: one it signed and the control plane took, or one
+/// confirmed with `--on` (version 0 and no hash: none yet), and the version it last wrote to a file (`--out`), until
+/// the control plane shows it took it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Kept {
@@ -31,7 +31,7 @@ pub struct Kept {
     pub pending: Option<Pending>,
 }
 
-/// A version signed into a file, not yet seen at the plane.
+/// A version signed into a file, not yet seen at the control plane.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pending {
     pub version: u64,
@@ -71,7 +71,7 @@ pub fn keep(dir: &Path, k: Kept) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The newest version a plane says a tenant has: its number (0 for none) and hash.
+/// The newest version a control plane says a tenant has: its number (0 for none) and hash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaneHead {
     pub version: u64,
@@ -79,12 +79,17 @@ pub struct PlaneHead {
 }
 
 /// What the next version builds on: its number and the hash it names as `prev` (none for version 1), given the head
-/// this device kept, the plane's, and the hash the person confirmed with `--on`.
+/// this device kept, the control plane's, and the hash the person confirmed with `--on`.
 ///
-/// A version this device signed into a file counts once the plane shows it as its head; until then the head checked
-/// before it does, so a file that was never applied, or another admin's version that landed first, doesn't leave the
-/// device stuck.
-pub fn base(tenant: &str, kept: Option<&Kept>, plane: &PlaneHead, on: Option<&str>) -> anyhow::Result<(u64, Option<String>)> {
+/// A version this device signed into a file counts once the control plane shows it as its head; until then the head
+/// checked before it does, so a file that was never applied, or another admin's version that landed first, doesn't
+/// leave the device stuck.
+pub fn base(
+    tenant: &str,
+    kept: Option<&Kept>,
+    plane: &PlaneHead,
+    on: Option<&str>,
+) -> anyhow::Result<(u64, Option<String>)> {
     if let (Some(p), Some(h)) = (kept.and_then(|k| k.pending.as_ref()), plane.hash.as_deref())
         && plane.version == p.version
         && h == p.hash
@@ -95,7 +100,7 @@ pub fn base(tenant: &str, kept: Option<&Kept>, plane: &PlaneHead, on: Option<&st
     let Some(hash) = plane.hash.as_deref().filter(|_| plane.version > 0) else {
         if let Some(k) = kept {
             bail!(
-                "the plane says tenant {tenant} has no signed policy, but this device signed version {} there: \
+                "the control plane says tenant {tenant} has no signed policy, but this device signed version {} there: \
                  it has lost or is hiding the policy's history. Don't sign on top of it; tell the other admins",
                 k.version
             );
@@ -116,8 +121,8 @@ pub fn base(tenant: &str, kept: Option<&Kept>, plane: &PlaneHead, on: Option<&st
     match kept {
         Some(k) if plane.version == k.version && hash == k.hash => Ok((plane.version + 1, Some(hash.to_string()))),
         Some(k) if plane.version <= k.version => bail!(
-            "the plane shows tenant {tenant}'s policy at version {} ({hash}), but this device signed version {} ({}) \
-             there: its history has been rolled back or forked. Don't sign on top of it; tell the other admins",
+            "the control plane shows tenant {tenant}'s policy at version {} ({hash}), but this device signed version \
+             {} ({}) there: its history has been rolled back or forked. Don't sign on top of it; tell the other admins",
             plane.version,
             k.version,
             k.hash

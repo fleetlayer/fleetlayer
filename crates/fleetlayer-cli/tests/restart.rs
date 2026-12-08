@@ -146,7 +146,7 @@ fn a_restarted_session_comes_back_in_its_tab_with_its_parent() {
     let folder = m.home.join("work-restart");
     std::fs::create_dir_all(&folder).unwrap();
     let rx = m.claude_session(starter, "starter", &folder);
-    wait_until("the plane to list the starter", 60, || {
+    wait_until("the control plane to list the starter", 60, || {
         m.fleet()["sessions"].as_array().into_iter().flatten().any(|s| s["sessionId"] == starter)
     });
     let out =

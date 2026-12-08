@@ -203,18 +203,17 @@ async fn admin_of(db: &Db, plane: &str, root: &str, by: &str, at: i64) -> Result
             "the statement wasn't made within five minutes of now: check the clock",
         ));
     }
-    let state = crate::plane_root::state(db)
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| refuse(StatusCode::CONFLICT, "this plane has no root yet: set it up from the Fleetlayer app"))?;
+    let state = crate::plane_root::state(db).await.map_err(internal)?.ok_or_else(|| {
+        refuse(StatusCode::CONFLICT, "this control plane has no fleet key yet: set it up from the Fleetlayer app")
+    })?;
     if state.plane != plane || state.root != root {
-        return Err(refuse(StatusCode::FORBIDDEN, "the statement is for another plane or root"));
+        return Err(refuse(StatusCode::FORBIDDEN, "the statement is for another control plane or fleet key"));
     }
     state
         .admins
         .into_iter()
         .find(|a| a.kid == by)
-        .ok_or_else(|| refuse(StatusCode::FORBIDDEN, format!("{by} isn't an admin of this plane's root")))
+        .ok_or_else(|| refuse(StatusCode::FORBIDDEN, format!("{by} isn't an admin of this control plane's root")))
 }
 
 /// The dashboard's origin from `control.yaml`'s `dashboard` (`https://host[:port]`), which `/.well-known/fleetlayer`
@@ -243,12 +242,12 @@ pub async fn enrol(app: &App, s: &Signed<Enrol>, dashboard: Option<&str>) -> Res
         return Err(refuse(StatusCode::BAD_REQUEST, "a browser key's scope is view"));
     }
     let Some(dashboard) = dashboard else {
-        return Err(refuse(StatusCode::CONFLICT, "this plane names no dashboard (dashboard: in control.yaml)"));
+        return Err(refuse(StatusCode::CONFLICT, "this control plane names no dashboard (dashboard: in control.yaml)"));
     };
     if e.origin != dashboard {
         return Err(refuse(
             StatusCode::FORBIDDEN,
-            format!("{:?} isn't this plane's dashboard ({dashboard})", e.origin),
+            format!("{:?} isn't this control plane's dashboard ({dashboard})", e.origin),
         ));
     }
     if e.label.trim().is_empty() || e.label.len() > MAX_LABEL || !shown_safely(&e.label) {
@@ -282,7 +281,7 @@ pub async fn enrol(app: &App, s: &Signed<Enrol>, dashboard: Option<&str>) -> Res
     let admin = admin_of(&app.db, &e.plane, &e.root, &e.by, e.at).await?;
     admin.verifies(&e.bytes(), &unb64(&s.sig)?).map_err(|why| refuse(StatusCode::FORBIDDEN, why))?;
     let kid = fleetlayer_plane::kid_of(&public);
-    let by = format!("plane root {}", admin.kid);
+    let by = format!("fleet key {}", admin.kid);
     let tenant = DEFAULT_TENANT;
     let seen: Option<String> = sqlx::query_scalar("SELECT status FROM browser_keys WHERE kid = ? OR public_key = ?")
         .bind(&kid)
@@ -305,7 +304,9 @@ pub async fn enrol(app: &App, s: &Signed<Enrol>, dashboard: Option<&str>) -> Res
             .map_err(|e| internal(anyhow::Error::from(e)))?;
     let person = match (e.person.as_str(), found) {
         ("existing", Some(p)) => p,
-        ("existing", None) => return Err(refuse(StatusCode::NOT_FOUND, format!("this plane has no {}", e.handle))),
+        ("existing", None) => {
+            return Err(refuse(StatusCode::NOT_FOUND, format!("this control plane has no {}", e.handle)));
+        }
         (_, Some(_)) => {
             return Err(refuse(StatusCode::CONFLICT, format!("{} is taken: pick another handle", e.handle)));
         }
@@ -455,7 +456,7 @@ pub async fn delete(
         }
         let admin = admin_of(&app.db, &r.plane, &r.root, &r.by, r.at).await?;
         admin.verifies(&r.bytes(), &unb64(&s.sig)?).map_err(|why| refuse(StatusCode::FORBIDDEN, why))?;
-        format!("plane root {}", admin.kid)
+        format!("fleet key {}", admin.kid)
     };
     let Some((_, status)) = key else { return Err(refuse(StatusCode::NOT_FOUND, format!("no browser key {kid}"))) };
     if status == "active" {

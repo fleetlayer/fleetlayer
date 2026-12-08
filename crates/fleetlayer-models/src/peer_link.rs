@@ -129,7 +129,7 @@ pub fn sequence_diagram(steps: crate::Run<State, Action>) -> String {
     let mut lines = vec![
         "sequenceDiagram".to_string(),
         "    participant P as The peer, or a holder of its old key".to_string(),
-        "    participant L as This plane's link".to_string(),
+        "    participant L as This control plane's link".to_string(),
         "    participant R as The peer's row".to_string(),
     ];
     for pair in steps.windows(2) {
@@ -174,7 +174,9 @@ pub fn state_diagram() -> String {
     };
     let label = |a: &Action| match a {
         Action::Open(_) => Some("a handshake starts and reads the peer's pinned history"),
-        Action::Present(..) => Some("a card arrives and is checked against it; one that doesn't extend it ends the link"),
+        Action::Present(..) => {
+            Some("a card arrives and is checked against it; one that doesn't extend it ends the link")
+        }
         Action::Keep(_) => Some("kept if it still extends what's pinned now; refused otherwise, ending the link"),
         Action::Close(_) => Some("ends"),
     };

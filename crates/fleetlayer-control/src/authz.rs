@@ -186,7 +186,7 @@ pub async fn stored(db: &Db, tenant: &str) -> anyhow::Result<Option<String>> {
     let row = sqlx::query("SELECT text FROM policy_files WHERE tenant = ?").bind(tenant).fetch_optional(db).await?;
     let text: Option<String> = row.map(|r| r.get(0));
     if text.is_some() && (crate::signed_policy::required_everywhere() || crate::chain_approvals::on(db).await?) {
-        tracing::error!(tenant, "an unsigned access policy is stored, and this plane decides only with signed ones");
+        tracing::error!(tenant, "an unsigned access policy is stored, and this control plane decides only with signed ones");
         return Ok(None);
     }
     Ok(text)
@@ -218,8 +218,8 @@ pub async fn sealing_allows(db: &Db, tenant: &str, text: &str, signed: bool) -> 
     if sealed && !signed && !compiled.sessions.is_empty() {
         anyhow::bail!(
             "this policy has rules for single sessions ({}), which nodes check only in a policy an admin signed while \
-             names are sealed: sign it on an admin device of the plane root: fleetlayer plane root sign-policy --url \
-             <this plane> --policy <the policy file>",
+             names are sealed: sign it on an admin device of the fleet key: fleetlayer plane root sign-policy --url \
+             <this control plane> --policy <the policy file>",
             compiled.sessions.places().collect::<Vec<_>>().join(", ")
         );
     }

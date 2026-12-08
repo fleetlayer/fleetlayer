@@ -22,28 +22,28 @@ use crate::plane_root::{
 
 #[derive(Subcommand)]
 pub enum ChainCommand {
-    /// Start your own device chain with this device's root admin key, which becomes its first device (a command
-    /// line). Without `--person`, you're new on the plane: give `--handle`, and the plane makes you (an admin, since
-    /// your key is a root admin's).
+    /// Start your own device chain with this device's fleet admin key, which becomes its first device (a command line).
+    /// Without `--person`, you're new on the control plane: give `--handle`, and the control plane makes you (an admin,
+    /// since your key is a fleet admin's).
     Start {
         /// The control plane's address (https://…).
         #[arg(long)]
         url: String,
-        /// Your person ID (`p_…`) when the plane has you already.
+        /// Your person ID (`p_…`) when the control plane has you already.
         #[arg(long)]
         person: Option<String>,
-        /// Your handle, when the plane doesn't have you yet.
+        /// Your handle, when the control plane doesn't have you yet.
         #[arg(long, conflicts_with = "person")]
         handle: Option<String>,
-        /// Your display name, when the plane doesn't have you yet.
+        /// Your display name, when the control plane doesn't have you yet.
         #[arg(long, requires = "handle")]
         name: Option<String>,
         /// What this device calls itself on the chain.
         #[arg(long, default_value = "command line")]
         label: String,
     },
-    /// Show a chain, checked from its first link: your own, a person's (`--person`) or the plane's (`--plane`), with
-    /// its devices and nodes and which of them an admin added.
+    /// Show a chain, checked from its first link: your own, a person's (`--person`) or the control plane's (`--plane`),
+    /// with its devices and nodes and which of them an admin added.
     Show {
         #[arg(long)]
         url: String,
@@ -60,12 +60,12 @@ pub enum ChainCommand {
         /// The device's key ID, as `show` lists it.
         kid: String,
         /// Revoke this device's own key: it can't sign anything on the chain afterwards, and if it was the chain's
-        /// last device, only a root admin can start the chain again.
+        /// last device, only a fleet admin can start the chain again.
         #[arg(long = "self")]
         own: bool,
     },
     /// Turn a node's join token (from `fleetlayer admin node add --join-token`, read from standard input) into an invite to your own
-    /// chain. Put the invite in the node's token file in place of the join token: the node joins the plane with it,
+    /// chain. Put the invite in the node's token file in place of the join token: the node joins the control plane with it,
     /// and joins your chain when you run `add-node`. Shown once; it lasts a day.
     InviteNode {
         #[arg(long)]
@@ -129,14 +129,15 @@ pub enum ChainCommand {
     },
 }
 
-/// What this device keeps about device chains, per plane: its own chain, and the latest link it has seen of each chain.
+/// What this device keeps about device chains, per control plane: its own chain, and the latest link it has seen of
+/// each chain.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChainPins {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mine: Option<String>,
-    /// The person this device started its chain as: what it checks its own chain's owner against, never the plane's
-    /// word.
+    /// The person this device started its chain as: what it checks its own chain's owner against, never the control
+    /// plane's word.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person: Option<String>,
     #[serde(default)]
@@ -252,12 +253,13 @@ fn unb64(s: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(s).ok()
 }
 
-/// The person ID a root admin new on the plane takes: its key's ID, so it's the same however often the command runs.
+/// The person ID a fleet admin new on the control plane takes: its key's ID, so it's the same however often the command
+/// runs.
 pub fn person_for(admin: &Admin) -> String {
     format!("p_{}", admin.kid)
 }
 
-/// The first link of a root admin's own chain: its own key as a command-line device, signed by itself.
+/// The first link of a fleet admin's own chain: its own key as a command-line device, signed by itself.
 pub fn first_link(s: &root::State, keys: &DeviceKeys, person: &str, label: &str, at: i64) -> anyhow::Result<Link> {
     let admin = admin_of(keys)?;
     let d = Draft {
@@ -299,7 +301,7 @@ pub fn revoke_link(before: &chain::State, keys: &DeviceKeys, kid: &str, at: i64)
     Ok(d.signed(&sig, None))
 }
 
-/// Check a served chain: from its first link, against the root's versions, as `owner`'s, and against this device's
+/// Check a served chain: from its first link, against the fleet key's versions, as `owner`'s, and against this device's
 /// pin for it, which moves forward.
 pub fn checked(
     links: &[Link],
@@ -312,7 +314,7 @@ pub fn checked(
         chain::replay_for(links, roots, owner, None, at).map_err(|e| anyhow!("that chain doesn't check out: {e}"))?;
     if let Some(seen) = pins.seen.get(&s.chain) {
         chain::check_pin((&s.chain, seen.seq, &seen.hash), links, &s)
-            .map_err(|e| anyhow!("the plane changed a chain this device saw before: {e}. Don't act on it"))?;
+            .map_err(|e| anyhow!("the control plane changed a chain this device saw before: {e}. Don't act on it"))?;
     }
     pins.seen.insert(s.chain.clone(), Seen { seq: s.seq, hash: s.hash.clone() });
     Ok(s)
@@ -322,7 +324,7 @@ fn admin_of(keys: &DeviceKeys) -> anyhow::Result<Admin> {
     Admin::new(Alg::EdDSA, &keys.sign.public()).map_err(|e| anyhow!(e))
 }
 
-/// The root, checked against this device's pin, and this device's keys for it.
+/// The fleet key, checked against this device's pin, and this device's keys for it.
 struct Plane {
     base: String,
     plane: String,
@@ -336,8 +338,8 @@ async fn context(dir: &Path, client: &reqwest::Client, url: &str, passphrase: Op
     let pins = read_pins(dir)?;
     let (plane, versions, root, _) = fetch_for(client, &base, &pins, None, false, None).await?;
     crate::plane_root::check_pin(pins.get(&plane), &versions, &root)?;
-    let sealed =
-        std::fs::read(device_path(dir, &plane)).with_context(|| format!("this device has no key for plane {plane}"))?;
+    let sealed = std::fs::read(device_path(dir, &plane))
+        .with_context(|| format!("this device has no key for control plane {plane}"))?;
     let passphrase = match passphrase {
         Some(p) => Secret::new(p.to_string()),
         None => Secret::new(ask("This device's passphrase: ", true)?),
@@ -360,14 +362,14 @@ async fn sign_in(client: &reqwest::Client, c: &Plane, chain_id: &str, label: &st
         Sent::Taken(v) => v,
         Sent::Refused(e) | Sent::Unknown(e) => return Err(e.context("signing in with this device's chain key")),
     };
-    let challenge = ch["challenge"].as_str().ok_or_else(|| anyhow!("the plane sent no challenge"))?;
+    let challenge = ch["challenge"].as_str().ok_or_else(|| anyhow!("the control plane sent no challenge"))?;
     let sig = c.keys.sign.sign_raw(&chain::login_bytes(&c.plane, &c.root.root, chain_id, &kid, challenge, label));
     let body = json!({"chain": chain_id, "kid": kid, "challenge": challenge, "label": label, "sig": b64(&sig)});
     let v = match post(client, &format!("{}/v1/chains/verify", c.base), None, None, body.to_string()).await {
         Sent::Taken(v) => v,
         Sent::Refused(e) | Sent::Unknown(e) => return Err(e.context("signing in with this device's chain key")),
     };
-    let token = v["token"].as_str().ok_or_else(|| anyhow!("the plane sent no token"))?.to_string();
+    let token = v["token"].as_str().ok_or_else(|| anyhow!("the control plane sent no token"))?.to_string();
     let person = v["person"].as_str().unwrap_or_default().to_string();
     Ok((token, person))
 }
@@ -406,7 +408,7 @@ pub(crate) async fn run_in(
             let c = context(dir, &client, &url, passphrase).await?;
             let admin = admin_of(&c.keys)?;
             if !c.root.admins.contains(&admin) {
-                bail!("this device ({}) isn't one of the root's admins: only an admin starts a chain", admin.kid);
+                bail!("this device ({}) isn't one of the fleet key's admins: only an admin starts a chain", admin.kid);
             }
             let person = person.unwrap_or_else(|| person_for(&admin));
             let link = first_link(&c.root, &c.keys, &person, &label, now())?;
@@ -418,11 +420,14 @@ pub(crate) async fn run_in(
                 Sent::Taken(v) => v,
                 Sent::Refused(e) | Sent::Unknown(e) => return Err(e),
             };
-            let chain_id = v["chain"].as_str().ok_or_else(|| anyhow!("the plane named no chain"))?.to_string();
+            let chain_id = v["chain"].as_str().ok_or_else(|| anyhow!("the control plane named no chain"))?.to_string();
             // The chain the plane took must be the one this device signed.
             let expected = chain::chain_id(&link.link.bytes());
             if chain_id != expected {
-                bail!("the plane answered with chain {chain_id}, not the {expected} this device started: don't use it");
+                bail!(
+                    "the control plane answered with chain {chain_id}, not the {expected} this device started: don't \
+                    use it"
+                );
             }
             let pins = all.entry(c.plane.clone()).or_default();
             pins.mine = Some(chain_id.clone());
@@ -450,7 +455,10 @@ pub(crate) async fn run_in(
             let links = fetch_links(&client, &c.base, &token, &query).await?;
             let s = checked(&links, &roots, &owner, pins, now())?;
             if owner == (Owner::Person { id: me }) && s.chain != mine {
-                bail!("the plane served chain {}, not this device's own chain {mine}: don't act on it", s.chain);
+                bail!(
+                    "the control plane served chain {}, not this device's own chain {mine}: don't act on it",
+                    s.chain
+                );
             }
             write_chain_pins(dir, &all)?;
             print_chain(&s, json_out);
@@ -468,7 +476,10 @@ pub(crate) async fn run_in(
             let links = fetch_links(&client, &c.base, &token, &format!("/{mine}")).await?;
             let before = checked(&links, &roots, &owner, pins, now())?;
             if before.chain != mine {
-                bail!("the plane served chain {}, not this device's own chain {mine}: don't act on it", before.chain);
+                bail!(
+                    "the control plane served chain {}, not this device's own chain {mine}: don't act on it",
+                    before.chain
+                );
             }
             let link = revoke_link(&before, &c.keys, &kid, now())?;
             match post(&client, &format!("{}/v1/chains", c.base), None, None, json!({"link": link}).to_string()).await {
@@ -485,7 +496,7 @@ pub(crate) async fn run_in(
                 let after = checked(&links, &roots, &owner, pins, now())?;
                 write_chain_pins(dir, &all)?;
                 if after.device(&kid).is_some() {
-                    bail!("the plane answered as if it took the revoke, but {kid} is still on chain {mine}");
+                    bail!("the control plane answered as if it took the revoke, but {kid} is still on chain {mine}");
                 }
             }
             println!("Revoked {kid} from chain {mine}: its sign-ins have ended.");
@@ -554,7 +565,10 @@ pub(crate) async fn run_in(
             let links = fetch_links(&client, &c.base, &token, &format!("/{mine}")).await?;
             let before = checked(&links, &roots, &owner, pins, now())?;
             if before.chain != mine {
-                bail!("the plane served chain {}, not this device's own chain {mine}: don't act on it", before.chain);
+                bail!(
+                    "the control plane served chain {}, not this device's own chain {mine}: don't act on it",
+                    before.chain
+                );
             }
             let link = node_link(&before, &c.keys, &card, now())?;
             let body = json!({"invite": id, "link": link}).to_string();
@@ -570,7 +584,7 @@ pub(crate) async fn run_in(
             let after = checked(&links, &roots, &owner, pins, now())?;
             write_chain_pins(dir, &all)?;
             if !after.nodes.iter().any(|n| n.node == card) {
-                bail!("the plane answered as if it took the node, but {} isn't on chain {mine}", card.name);
+                bail!("the control plane answered as if it took the node, but {} isn't on chain {mine}", card.name);
             }
             if json_out {
                 println!("{}", json!({"chain": mine, "node": card.name, "kid": card.sign.kid}));
@@ -596,7 +610,9 @@ pub(crate) async fn run_in(
 fn own_chain(pins: &ChainPins, plane: &str) -> anyhow::Result<(String, String)> {
     match (&pins.mine, &pins.person) {
         (Some(c), Some(p)) => Ok((c.clone(), p.clone())),
-        _ => bail!("this device has no chain on plane {plane} yet: `fleetlayer plane chain start` makes it one"),
+        _ => {
+            bail!("this device has no chain on control plane {plane} yet: `fleetlayer plane chain start` makes it one")
+        }
     }
 }
 
@@ -607,7 +623,7 @@ fn print_chain(s: &chain::State, json_out: bool) {
     }
     let owner = match &s.owner {
         Owner::Person { id } => id.clone(),
-        Owner::Plane {} => "the plane".into(),
+        Owner::Plane {} => "the control plane".into(),
     };
     println!("Chain:   {}\nOwner:   {owner}\nLinks:   {}", s.chain, s.seq);
     println!("Devices:");

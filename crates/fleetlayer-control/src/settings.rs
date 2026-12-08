@@ -423,7 +423,8 @@ impl Settings {
                 .map(|p| {
                     anyhow::ensure!(
                         fleetlayer_plane::is_plane_id(&p.id) || p.id == crate::plane::FIRST,
-                        "plane_signer.id: {:?} isn't a plane ID (fleetlayer-plane-signer show prints it) or `first`",
+                        "plane_signer.id: {:?} isn't a control plane ID (fleetlayer-plane-signer show prints it) or \
+                            `first`",
                         p.id
                     );
                     Ok((p.node, p.plugin, p.id))

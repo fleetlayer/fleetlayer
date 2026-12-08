@@ -76,17 +76,17 @@ pub fn check(p: &Proof, v1: &Version, plane_recovery_hash: &[u8]) -> Result<(), 
     if v1.draft.version != 1 {
         return Err("a kit proof goes only with version 1".into());
     }
-    let rr = public_from_b64(&p.root_recovery).map_err(|e| format!("the root's recovery key: {e}"))?;
-    let pr = public_from_b64(&p.plane_recovery).map_err(|e| format!("the plane's recovery key: {e}"))?;
+    let rr = public_from_b64(&p.root_recovery).map_err(|e| format!("the fleet key's recovery key: {e}"))?;
+    let pr = public_from_b64(&p.plane_recovery).map_err(|e| format!("the control plane's recovery key: {e}"))?;
     if root::recovery_hash(&rr) != v1.draft.recovery {
-        return Err("the root's recovery key in the proof isn't the one version 1 names".into());
+        return Err("the fleet key's recovery key in the proof isn't the one version 1 names".into());
     }
     if <sha2::Sha256 as sha2::Digest>::digest(pr).as_slice() != plane_recovery_hash {
-        return Err("the plane's recovery key in the proof isn't the one its signer was set up with".into());
+        return Err("the control plane's recovery key in the proof isn't the one its signer was set up with".into());
     }
     let msg = bytes(&v1.draft.plane, &root::hash(&v1.draft.bytes()), &p.root_recovery, &p.plane_recovery);
-    check_sig(&rr, &msg, &p.root_sig, "root's")?;
-    check_sig(&pr, &msg, &p.plane_sig, "plane's")
+    check_sig(&rr, &msg, &p.root_sig, "fleet key's")?;
+    check_sig(&pr, &msg, &p.plane_sig, "control plane's")
 }
 
 /// Check the root a plane serves (`versions`, from version 1, and the kit proof served beside them) against its card,
@@ -225,7 +225,7 @@ mod tests {
         let moved = Version { sig: later.sig, ..moved };
         assert!(check(&p, &moved, &signer_hash(&kit())).unwrap_err().contains("doesn't check out"));
         p.plane_sig = p.root_sig.clone();
-        assert!(check(&p, &v, &signer_hash(&kit())).unwrap_err().contains("plane's recovery key's signature"));
+        assert!(check(&p, &v, &signer_hash(&kit())).unwrap_err().contains("control plane's recovery key's signature"));
         let mut p = prove(&v, &kit());
         p.root_sig = "AAAA".into();
         assert!(check(&p, &v, &signer_hash(&kit())).unwrap_err().contains("64 bytes"));

@@ -38,7 +38,7 @@ pub fn required_everywhere() -> bool {
 pub fn how_to_sign(tenant: &str) -> String {
     format!(
         "tenant {tenant}'s access policy is signed, so it changes only by a new version an admin signs on an admin \
-         device of the plane root: fleetlayer plane root sign-policy --url <this plane> --policy <the policy file>"
+         device of the fleet key: fleetlayer plane root sign-policy --url <this control plane> --policy <the policy file>"
     )
 }
 
@@ -57,7 +57,13 @@ pub async fn newest(db: &Db, tenant: &str) -> anyhow::Result<Option<SignedPolicy
 
 /// `tenant`'s signed versions after `after` and before `before`, oldest first: the ones a node keeping version `after`
 /// needs to follow on to version `before` (sc-10962). At most `limit`.
-pub async fn between(db: &Db, tenant: &str, after: u64, before: u64, limit: usize) -> anyhow::Result<Vec<SignedPolicy>> {
+pub async fn between(
+    db: &Db,
+    tenant: &str,
+    after: u64,
+    before: u64,
+    limit: usize,
+) -> anyhow::Result<Vec<SignedPolicy>> {
     let bodies: Vec<String> = sqlx::query_scalar(
         "SELECT body FROM signed_policies WHERE tenant = ? AND version > ? AND version < ? ORDER BY version LIMIT ?",
     )
@@ -97,7 +103,7 @@ pub async fn accept(db: &Db, p: &SignedPolicy, now: i64) -> Result<(), Refusal> 
     let s = crate::plane_root::state(db)
         .await
         .map_err(internal)?
-        .ok_or((StatusCode::CONFLICT, "this plane has no root yet".to_string()))?;
+        .ok_or((StatusCode::CONFLICT, "this control plane has no root yet".to_string()))?;
     if !s.admins.contains(&p.signer) {
         return Err((StatusCode::FORBIDDEN, format!("{} isn't one of the root's admins", p.signer.kid)));
     }
@@ -109,7 +115,9 @@ pub async fn accept(db: &Db, p: &SignedPolicy, now: i64) -> Result<(), Refusal> 
     let head = newest(db, &p.tenant).await.map_err(internal)?.map(|n| n.head());
     follows(p, head.as_ref())?;
     crate::policy::Compiled::parse(&p.policy).map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))?;
-    crate::authz::sealing_allows(db, &p.tenant, &p.policy, true).await.map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    crate::authz::sealing_allows(db, &p.tenant, &p.policy, true)
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))?;
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await.map_err(internal)?;
     // Another version may have been taken since `head` was read: the primary key and the check below catch it.
     let now_newest: Option<i64> = sqlx::query_scalar("SELECT MAX(version) FROM signed_policies WHERE tenant = ?")

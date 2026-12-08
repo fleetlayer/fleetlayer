@@ -168,9 +168,11 @@ fn names(s: &serde_json::Value, name: &str) -> bool {
 
 /// Whether a session with tab or session ID `tab` runs on `node`, as the node last reported.
 async fn running_tab(app: &App, tenant: &str, node: &str, tab: &str) -> bool {
-    db::node_sessions(&app.db, tenant, node).await.unwrap_or_default().iter().any(|s| {
-        names(s, tab) && s["ended"].is_null() && s["meta"]["running"].as_bool().unwrap_or(true)
-    })
+    db::node_sessions(&app.db, tenant, node)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .any(|s| names(s, tab) && s["ended"].is_null() && s["meta"]["running"].as_bool().unwrap_or(true))
 }
 
 /// Where the session a subscription is for runs now, if it does: under its tab, or, renamed since, by the ID of a
@@ -428,11 +430,7 @@ async fn start(
         )));
     };
     // A fresh start for a session named by its ID gets a tab of its own: the ID's start, never a name of the plane's.
-    let fresh = if named_by_id {
-        format!("sub-{}", tab.chars().take(8).collect::<String>())
-    } else {
-        tab.to_string()
-    };
+    let fresh = if named_by_id { format!("sub-{}", tab.chars().take(8).collect::<String>()) } else { tab.to_string() };
     let spec = l::StartSpec {
         tab: Some(fresh.clone()),
         cwd: Some(cwd.clone()),
@@ -447,7 +445,9 @@ async fn start(
     // reaches it (or resumes it) rather than the old ID again.
     if named_by_id && let Some(id) = &started.session_id {
         let to = format!("{id}@{node}");
-        if let Err(e) = crate::handoffs::move_listeners(app, &p.tenant, std::slice::from_ref(&p.sub.target), &to, Some(cwd)).await {
+        if let Err(e) =
+            crate::handoffs::move_listeners(app, &p.tenant, std::slice::from_ref(&p.sub.target), &to, Some(cwd)).await
+        {
             tracing::warn!(from = %p.sub.target, %to, "moving a subscription to the session that replaced it: {e}");
         }
     }
@@ -737,22 +737,32 @@ mod tests {
     async fn a_session_subscribed_by_its_id_is_resumed_by_it_under_the_tab_its_node_knows() {
         let (app, node) = fleet(AUTONOMOUS).await;
         let id = "11111111-2222-4333-8444-555555555555";
-        db::upsert_session(&app.db, "default", "infra", &json!({"sessionId": id, "cwd": "/srv/talira", "meta": {"tab": "worker"}}))
-            .await
-            .unwrap();
+        db::upsert_session(
+            &app.db,
+            "default",
+            "infra",
+            &json!({"sessionId": id, "cwd": "/srv/talira", "meta": {"tab": "worker"}}),
+        )
+        .await
+        .unwrap();
         db::remove_session(&app.db, "default", "infra", id).await.unwrap();
         let sub = Subscription { target: format!("{id}@infra"), ..subscription(Some("/srv/talira")) };
         db::subscribe(&app.db, "default", &sub).await.unwrap();
         publish(&app, 1).await;
         let got = starts(&node, 1).await;
         assert_eq!(got[0]["resume"], id, "{got:?}");
-        assert!(got[0]["tab"].is_null(), "no tab of the plane's: its node knows its own: {got:?}");
+        assert!(got[0]["tab"].is_null(), "no tab of the control plane's: its node knows its own: {got:?}");
 
         // One its harness can't resume any more: a fresh one in the folder, in a tab named from the ID.
         let (app, node) = fleet(AUTONOMOUS).await;
-        db::upsert_session(&app.db, "default", "infra", &json!({"sessionId": id, "cwd": "/srv/talira", "meta": {"tab": "worker"}}))
-            .await
-            .unwrap();
+        db::upsert_session(
+            &app.db,
+            "default",
+            "infra",
+            &json!({"sessionId": id, "cwd": "/srv/talira", "meta": {"tab": "worker"}}),
+        )
+        .await
+        .unwrap();
         db::remove_session(&app.db, "default", "infra", id).await.unwrap();
         node.gone.lock().await.push(id.into());
         db::subscribe(&app.db, "default", &sub).await.unwrap();

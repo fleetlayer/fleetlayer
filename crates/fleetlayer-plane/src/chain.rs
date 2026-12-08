@@ -439,10 +439,10 @@ impl Draft {
     /// The fields' own checks, before anything about the chain.
     fn well_formed(&self) -> Result<(), ChainError> {
         if !crate::is_plane_id(&self.plane) {
-            return fail(ErrorKind::Malformed, format!("{:?} isn't a plane ID", self.plane));
+            return fail(ErrorKind::Malformed, format!("{:?} isn't a control plane ID", self.plane));
         }
         if !is_id(&self.root, "fr_") {
-            return fail(ErrorKind::Malformed, format!("{:?} isn't a plane root's ID", self.root));
+            return fail(ErrorKind::Malformed, format!("{:?} isn't a fleet key's ID", self.root));
         }
         if let Owner::Person { id } = &self.owner
             && !is_person(id)
@@ -494,7 +494,7 @@ impl Draft {
             By::Device { kid } | By::Admin { kid, .. } => kid_ok(kid)?,
         }
         if let By::Admin { root_version: 0, .. } = self.by {
-            return fail(ErrorKind::Malformed, "a root's versions start at 1");
+            return fail(ErrorKind::Malformed, "a fleet key's versions start at 1");
         }
         Ok(())
     }
@@ -654,10 +654,10 @@ pub fn check(before: Option<&State>, l: &Link, roots: Roots, now: i64) -> Result
     let d = &l.link;
     d.well_formed()?;
     let Some(latest) = roots.last() else {
-        return fail(ErrorKind::NotNext, "the plane has no root yet");
+        return fail(ErrorKind::NotNext, "the control plane has no fleet key yet");
     };
     if d.plane != latest.plane || d.root != latest.root {
-        return fail(ErrorKind::NotNext, "the link is for another plane or plane root");
+        return fail(ErrorKind::NotNext, "the link is for another control plane or fleet key");
     }
     if d.at > now + SKEW_SECS {
         return fail(ErrorKind::Future, format!("link {} is dated in the future", d.seq));
@@ -672,7 +672,7 @@ pub fn check(before: Option<&State>, l: &Link, roots: Roots, now: i64) -> Result
                 return fail(ErrorKind::NotNext, "a chain starts at link 1, with no chain ID or link before");
             }
             if !matches!(d.by, By::Admin { .. }) {
-                return fail(ErrorKind::Signer, "a chain's first link is signed by an admin of the plane root");
+                return fail(ErrorKind::Signer, "a chain's first link is signed by an admin of the fleet key");
             }
             match (&d.owner, &d.op) {
                 (Owner::Person { .. }, Op::Add { device }) if device.kind.signs_links() => {}
@@ -680,7 +680,8 @@ pub fn check(before: Option<&State>, l: &Link, roots: Roots, now: i64) -> Result
                 _ => {
                     return fail(
                         ErrorKind::Kind,
-                        "a person's chain starts by adding a phone, Mac or command line; the plane's with a node",
+                        "a person's chain starts by adding a phone, Mac or command line; the control plane's with a \
+                            node",
                     );
                 }
             }
@@ -725,7 +726,7 @@ pub fn check(before: Option<&State>, l: &Link, roots: Roots, now: i64) -> Result
     let by_admin = match &d.by {
         By::Device { kid } => {
             if matches!(s.owner, Owner::Plane {}) {
-                return fail(ErrorKind::Signer, "only the plane root's admins sign the plane's chain");
+                return fail(ErrorKind::Signer, "only the fleet key's admins sign the control plane's chain");
             }
             let dev = s.device(kid).ok_or_else(|| ChainError {
                 kind: ErrorKind::Signer,
@@ -741,16 +742,16 @@ pub fn check(before: Option<&State>, l: &Link, roots: Roots, now: i64) -> Result
             if *root_version < s.admin_root_version {
                 return fail(
                     ErrorKind::Signer,
-                    format!("link {} names root version {root_version}, older than one this chain named", d.seq),
+                    format!("link {} names fleet key version {root_version}, older than one this chain named", d.seq),
                 );
             }
             let version = usize::try_from(*root_version).ok().and_then(|v| v.checked_sub(1)).and_then(|i| roots.get(i));
             let Some(version) = version else {
-                return fail(ErrorKind::Signer, format!("the plane root has no version {root_version}"));
+                return fail(ErrorKind::Signer, format!("the fleet key has no version {root_version}"));
             };
             let admin = version.admins.iter().find(|a| &a.kid == kid).ok_or_else(|| ChainError {
                 kind: ErrorKind::Signer,
-                message: format!("{kid} wasn't an admin in version {root_version} of the plane root"),
+                message: format!("{kid} wasn't an admin in version {root_version} of the fleet key"),
             })?;
             admin.verifies(&bytes, &sig).map_err(|e| ChainError { kind: ErrorKind::Signature, message: e })?;
             // Signed while this version was the latest: a version after it existing at the link's time means the
@@ -761,7 +762,7 @@ pub fn check(before: Option<&State>, l: &Link, roots: Roots, now: i64) -> Result
                 return fail(
                     ErrorKind::Signer,
                     format!(
-                        "link {} names root version {root_version}, which version {} had replaced by then",
+                        "link {} names fleet key version {root_version}, which version {} had replaced by then",
                         d.seq, next.version
                     ),
                 );
@@ -828,7 +829,7 @@ pub fn check(before: Option<&State>, l: &Link, roots: Roots, now: i64) -> Result
     match &d.op {
         Op::Add { device } => {
             if matches!(s.owner, Owner::Plane {}) {
-                return fail(ErrorKind::Kind, "the plane's chain holds nodes only");
+                return fail(ErrorKind::Kind, "the control plane's chain holds nodes only");
             }
             fresh_device(&s, device)?;
             if s.devices.len() >= MAX_DEVICES {
@@ -913,11 +914,11 @@ pub fn root_states(versions: &[root::Version], pinned: Option<&str>, now: i64) -
     for v in versions {
         out.push(root::check(out.last(), v, now)?);
     }
-    let last = out.last().ok_or("there's no root yet")?;
+    let last = out.last().ok_or("there's no fleet key yet")?;
     if let Some(p) = pinned
         && p != last.root
     {
-        return Err(format!("this root is {}, and {p} is pinned", last.root));
+        return Err(format!("this fleet key is {}, and {p} is pinned", last.root));
     }
     Ok(out)
 }
