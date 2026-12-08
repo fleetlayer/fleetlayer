@@ -18,8 +18,7 @@ fleetlayer up
 ```
 
 `fleetlayer up` finds the agents already running on this computer and starts everything else in the background. It
-starts again whenever you log in. It ends with a QR code for answering your agents from the Fleetlayer phone app. The App
-Store app scans it from its next update; until then, `fleetlayer phone --token` prints what to paste into it.
+starts again whenever you log in. It ends with a QR code for connecting the Fleetlayer phone app.
 
 ## 2. Open the dashboard
 
@@ -39,7 +38,8 @@ The question arrives in `api`, labelled with who sent it, and the answer comes b
 
 ## Where to go next
 
-- **[Answer your agents from your phone](guides/your-phone.md):** scan the QR code `fleetlayer up` prints.
+- **[Answer your agents from your phone](guides/your-phone.md):** scan the QR code `fleetlayer up` prints, then
+  paste the token `fleetlayer phone --token` prints into the app.
 - **Add another computer:** a server, a second Mac or a VM ([the ten-minute walkthrough](walkthrough.md) links two).
 - **See everything else it does:** [Features](features.md).
 - **Have your agent set it up.** Point it at https://fleetlayer.ai/llms.txt, which has every page as Markdown.

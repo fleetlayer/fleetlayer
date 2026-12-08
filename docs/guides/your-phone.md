@@ -6,16 +6,12 @@ waiting on you, and their conversations, where you can type a reply. It's free o
 
 ## Connect your phone
 
-On the computer where you ran `fleetlayer up`:
+On your computer:
 
-1. Run `fleetlayer up`, or `fleetlayer phone` if it's already running. Both end with a QR code.
-2. Scan it with your phone's camera. Without the app, the link opens a page with the App Store button.
-3. Today's App Store app takes the address and a token by hand, and the page says how: in the app, enter the address
-   the page shows, turn on Device token on the same screen, and paste what `fleetlayer phone --token` prints on your
-   computer.
-
-The next update of the app signs in straight from the QR code, with no token to copy. A code works once, for 10
-minutes, and pairs one phone; run `fleetlayer phone` again for another.
+1. Run `fleetlayer phone` (or `fleetlayer up` the first time). It ends with a QR code.
+2. Scan it with your phone's camera. Without the app, the page that opens has the App Store button.
+3. In the app, enter the address the page shows.
+4. On the same screen, turn on Device token and paste what `fleetlayer phone --token` prints on your computer.
 
 The token from `fleetlayer phone --token` signs in as you and is shown only once. Keep it to yourself and paste it only
 into the app.
@@ -27,9 +23,10 @@ Your phone needs an `https` address for your computer that works from anywhere. 
 - **With [Tailscale](https://tailscale.com) running**, it serves your fleet on your computer's tailnet name, such as
   `https://studio.tail1234.ts.net`. Your phone needs the Tailscale app, signed in to the same account: `fleetlayer up`
   says so when no phone is on your tailnet yet.
-- **Without Tailscale**, it gets your computer an address from Fleetlayer's relay, such as
-  `https://k7m2qx9fpa.fleetlayer.link`. The relay passes each connection on without reading it: your computer holds
-  the certificate, and the relay only sees which address a connection is for ([how the relay works](../relay.md)).
+- **Where Tailscale isn't installed**, it gets your computer an address from Fleetlayer's relay, such as
+  `https://k7m2qx4fpa.fleetlayer.link`. The relay passes each connection on without opening it: your computer holds
+  the certificate, and the relay only sees which address a connection is for. You do trust whoever runs it, as
+  [how the relay works](../relay.md) explains; with Tailscale you depend on nobody else.
   `fleetlayer up --no-relay` leaves it out.
 
 Already serving your fleet at an address of your own ([HTTPS from the control plane](../tls.md))? `fleetlayer up`
@@ -46,9 +43,9 @@ leaves your settings alone.
 
 ## Remove a phone
 
-On the same computer, `fleetlayer-control device list <you>` lists your devices with their IDs, and
-`fleetlayer-control device remove <id>` signs one out at once. `<you>` is your name in the fleet, your user name on the
-computer where you first ran `fleetlayer up`.
+On the computer that runs your fleet, list your devices with `fleetlayer-control device list <your name>` (your name in
+the fleet is your user name on the computer where you first ran `fleetlayer up`), then sign one out at once with
+`fleetlayer-control device remove <its ID>`.
 
 ## More than you
 
