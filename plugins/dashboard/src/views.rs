@@ -251,8 +251,21 @@ pub fn parts_html(parts: &[fleetlayer_protocol::plain::Part]) -> String {
 
 /// A principal in plain words (`-@laptop` as "laptop", `plugin:x@laptop` as "the x plugin on laptop", `a@b` as "a on
 /// b"), the raw form kept as its tooltip.
+///
+/// Standing on its own (a title, a meta line), a name's styling marks it, so the quotes plain text puts round a name an
+/// agent chose are left off; inside a sentence ([`parts_html`] alone) they stay, the only marker there.
 pub fn addr(a: &str) -> String {
-    let parts = fleetlayer_protocol::plain::principal_parts(a);
+    use fleetlayer_protocol::plain::Part;
+    let bare = |s: &str| s.strip_prefix('\u{201C}').and_then(|s| s.strip_suffix('\u{201D}')).unwrap_or(s).to_string();
+    let parts: Vec<Part> = fleetlayer_protocol::plain::principal_parts(a)
+        .into_iter()
+        .map(|p| match p {
+            Part::Name(n) => Part::Name(bare(&n)),
+            Part::Machine(m) => Part::Machine(bare(&m)),
+            Part::Code(c) => Part::Code(bare(&c)),
+            text => text,
+        })
+        .collect();
     if fleetlayer_protocol::plain::plain_text(&parts) == a {
         format!(r#"<span class="named">{}</span>"#, parts_html(&parts))
     } else {
@@ -271,20 +284,46 @@ pub fn session_title(x: &Session) -> String {
     )
 }
 
-/// An approval request's title: access control's plain-words line, with its terms on hover.
-fn ask_title(a: &crate::model::Approval) -> String {
-    format!(
+/// Who's asking, standing alone as a request's title: a session is its name with the computer in grey beside it, as
+/// in every other row (copy.toml's voice); anyone else is named as [`addr`] names them.
+fn asker_title(from: &str) -> String {
+    match from.rsplit_once('@') {
+        Some((tab, node)) if !tab.contains(':') && !matches!(tab, "-" | "*" | "") => format!(
+            r#"<span class="named" title="{}"><span class="nm">{}</span> <span class="mach">{}</span></span>"#,
+            esc(from),
+            esc(&fleetlayer_protocol::plain::one_line(tab)),
+            esc(&fleetlayer_protocol::plain::one_line(node)),
+        ),
+        _ => addr(from),
+    }
+}
+
+/// The line under a request's title: what it asks ("Wants to use laptop's browser", its terms on hover), then the
+/// detail its asker gave, `one` making a one-line detail.
+fn ask_sub(a: &crate::model::Approval, one: impl Fn(&str) -> String) -> String {
+    let ask = format!(
         r#"<span title="{}">{}</span>"#,
         esc(&format!("{} {} {}", a.from, a.verb, a.to)),
-        parts_html(&fleetlayer_protocol::plain::ask_parts(&a.from, &a.verb, &a.to))
-    )
+        parts_html(&fleetlayer_protocol::plain::ask_predicate_parts(&a.verb, &a.to))
+    );
+    let detail = a.detail.as_deref().unwrap_or("");
+    if detail.trim().is_empty() {
+        ask
+    } else if detail.trim_end().contains('\n') {
+        format!("<p>{ask}</p>{}", detail_block(detail))
+    } else {
+        format!("{ask} · {}", one(detail))
+    }
 }
 
 fn approval_buttons(id: &str, verb: &str, strong: bool, may_decide: bool, c: &Ctx) -> String {
     // A request they see but someone else decides (their agent's that goes to an admin, someone else's browser
     // takeover): shown, without buttons.
     if !may_decide {
-        return r#"<span class="row-meta">Someone else decides</span>"#.into();
+        return format!(
+            r#"<span class="row-meta">{}</span>"#,
+            fleetlayer_protocol::copy::approval::SOMEONE_ELSE_DECIDES
+        );
     }
     if !c.can_act {
         return String::new();
@@ -421,8 +460,8 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
                 o,
                 r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><div class="row-sub">{}{}</div></div><div class="row-end"><span class="row-meta">{}</span>{}</div></div>"#,
                 tile("key", "warn"),
-                ask_title(a),
-                short_or_block(a.detail.as_deref().unwrap_or(""), esc),
+                asker_title(&a.from),
+                ask_sub(a, esc),
                 agent_words(a),
                 esc(&ago(a.created_at, now)),
                 approval_buttons(&a.id, &a.verb, a.strong, a.may_decide, c),
@@ -706,7 +745,7 @@ fn rented_pill(r: &crate::model::Reading) -> String {
 
 fn node_row(s: &Snapshot, n: &Node, now: i64, detail: bool) -> String {
     let id = format!(
-        r#"<div class="n-id"><span class="addr">{}</span><span class="sub">{}</span></div>"#,
+        r#"<div class="n-id"><span class="n-name">{}</span><span class="sub">{}</span></div>"#,
         esc(&n.name),
         esc(&n.user.as_deref().map(|u| format!("as {u}")).unwrap_or_default())
     );
@@ -1301,8 +1340,8 @@ pub fn approvals(s: &Snapshot, c: &Ctx) -> String {
                 o,
                 r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><div class="row-sub">{}{}{}</div></div><div class="row-end"><span class="row-meta">{}</span>{}</div></div>"#,
                 tile("key", "warn"),
-                ask_title(a),
-                short_or_block(a.detail.as_deref().unwrap_or(""), |d| esc(&sentence(d))),
+                asker_title(&a.from),
+                ask_sub(a, |d| esc(&sentence(d))),
                 a.expires_at.map(|e| format!(" Expires {}.", esc(&until(e, now)))).unwrap_or_default(),
                 agent_words(a),
                 esc(&ago(a.created_at, now)),
@@ -1806,6 +1845,16 @@ mod tests {
 
     /// A node too old for the control plane shows it beside its version, why in the title, escaped (sc-10084).
     #[test]
+    fn a_name_standing_alone_is_marked_by_its_style_not_quotes() {
+        let a = addr("copy deck@agents");
+        assert!(a.contains(r#"<span class="nm">copy deck</span> on <span class="mach">agents</span>"#), "{a}");
+        assert!(!a.contains('\u{201C}'), "{a}");
+        // In a sentence the quotes stay, the only marker there.
+        let s = parts_html(&fleetlayer_protocol::plain::ask_predicate_parts("start", "copy deck@agents"));
+        assert!(s.contains('\u{201C}'), "{s}");
+    }
+
+    #[test]
     fn a_node_too_old_for_the_control_plane_is_marked() {
         let s = Snapshot::default();
         let mut n = Node { name: "old-box".into(), version: Some("0.4.27".into()), ..Default::default() };
@@ -1959,7 +2008,7 @@ mod tests {
         let s = crate::demo::Demo::new().snapshot();
         let o = crate::sync::page(&s, &ctx());
         assert!(
-            o.contains(r#"<p class="row-title">skills <span class="row-meta">from <span class="addr">laptop</span>"#),
+            o.contains(r#"<p class="row-title">skills <span class="row-meta">from <span class="nm">laptop</span>"#),
             "{o}"
         );
         assert!(o.contains("41 files · version 18, sent 2 h ago") && o.contains("4 targets"), "{o}");

@@ -90,7 +90,7 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
     /// The fleet an approver key decides for (sc-8761), as the control plane gives it with enrolment and every request:
     /// a v2 decision is bound to it, so without it the phone signs nothing.
     private static let approverFleet: [String: String] = ["id": "t1", "name": "Sam's fleet"]
-    private static let approvalLine = "release on studio wants to call “reveal/deploy” on secrets's 1password"
+    private static let approvalLine = "release on studio wants to call “reveal/deploy” on secrets' 1password"
     private static let step: UInt64 = 1000
     private var stopped = false
 

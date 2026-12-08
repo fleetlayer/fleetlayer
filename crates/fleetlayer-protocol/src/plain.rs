@@ -84,12 +84,28 @@ pub fn plain_text(parts: &[Part]) -> String {
 }
 
 /// A deck sentence with each `{placeholder}` filled by parts; the deck's own words become text parts.
+/// Whether a part's words end in an s (inside any closing quote).
+fn ends_in_s(p: &Part) -> bool {
+    let s = match p {
+        Part::Text(s) | Part::Name(s) | Part::Machine(s) | Part::Code(s) => s,
+    };
+    s.trim_end_matches('\u{201D}').ends_with(['s', 'S'])
+}
+
 pub fn fill(template: &str, values: &[(&str, Vec<Part>)]) -> Vec<Part> {
     let mut out: Vec<Part> = vec![];
     let push_text = |out: &mut Vec<Part>, s: &str| {
         if s.is_empty() {
             return;
         }
+        // A possessive after a name that ends in s is just an apostrophe: "secrets' 1password", not "secrets's".
+        let s = match (s.strip_prefix("'s"), out.last()) {
+            (Some(after), Some(last)) if !after.starts_with(char::is_alphanumeric) && ends_in_s(last) => {
+                format!("'{after}")
+            }
+            _ => s.to_string(),
+        };
+        let s = s.as_str();
         if let Some(Part::Text(t)) = out.last_mut() {
             t.push_str(s);
         } else {
@@ -389,6 +405,13 @@ mod tests {
     }
 
     /// Each surface styles the same parts: names, computers and code apart from the deck's words.
+    #[test]
+    fn a_name_ending_in_s_takes_an_apostrophe() {
+        assert_eq!(principal("tool:1password@secrets"), "secrets' 1password");
+        assert_eq!(principal("tool:browser@laptop"), "laptop's browser");
+        assert_eq!(principal("tool:x@my bus"), "\u{201C}my bus\u{201D}' x");
+    }
+
     #[test]
     fn requests_come_as_parts() {
         assert_eq!(

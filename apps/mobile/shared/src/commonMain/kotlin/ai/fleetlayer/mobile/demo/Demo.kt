@@ -1040,7 +1040,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
          * a v2 decision is bound to it, so without it the phone signs nothing.
          */
         private val APPROVER_FLEET = obj("id" to "t1", "name" to "Sam's fleet")
-        private const val APPROVAL_LINE = "release on studio wants to call “reveal/deploy” on secrets's 1password"
+        private const val APPROVAL_LINE = "release on studio wants to call “reveal/deploy” on secrets' 1password"
         private const val PROPOSAL_LINE = "docs on server proposes new fleet instructions for everyone"
         private const val SENSITIVE_LINE = "ci on studio wants to use laptop's browser"
 

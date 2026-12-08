@@ -9,9 +9,9 @@ use std::fmt::Write;
 use crate::model::{Reading, Snapshot};
 use crate::views::{Ctx, ago, dot, empty, errors, esc, page_head, sec_head, tile};
 
-/// A node's name, as the machine lists show it (`addr` would quote a bare name as agent-chosen text).
+/// A node's name, as the machine lists show it: a name, so in the interface's sans (copy.toml's voice).
 fn node(n: &str) -> String {
-    format!(r#"<span class="addr">{}</span>"#, esc(n))
+    format!(r#"<span class="nm">{}</span>"#, esc(n))
 }
 
 fn iso_ms(s: &str) -> Option<i64> {
