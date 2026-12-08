@@ -8,7 +8,9 @@ root vouches for a chain's first link, and from then on the person's own devices
 **What's built so far:** the format and its checks (`fleetlayer_plane::chain`), with the same checks in the phone app
 (`DeviceChain`), which passes the same vectors; a control plane that stores chains and signs devices in with their
 chain keys, turned on with `device_chains: true` in control.yaml ([below](#on-the-control-plane)); and `fleetlayer
-plane chain` for a root admin's own chain ([from the command line](#from-the-command-line)). Next come the apps' side,
+plane chain` for a root admin's own chain ([from the command line](#from-the-command-line)). The short-code check that
+adding a device will use (Matrix's `m.sas.v1`) is in `fleetlayer_plane::sas` and the phone app's `Sas`, both checked
+against `sas-vectors.json`, but nothing uses it yet. Next come the apps' side,
 adding a device with a typed code, and using chains to decide whose keys messages are sealed to. This page will say when each one ships.
 
 ## What a chain holds

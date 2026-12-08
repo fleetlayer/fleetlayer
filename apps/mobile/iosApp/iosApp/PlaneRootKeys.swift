@@ -35,6 +35,18 @@ enum PlaneRootKeys {
         bridge.p256OnCurve = { publicKey in
             KotlinBoolean(value: (try? P256.Signing.PublicKey(x963Representation: publicKey)) != nil)
         }
+        // Short-code verification's key agreement (sc-10755, Sas.kt). CryptoKit clamps the secret as RFC 7748 says.
+        bridge.x25519Public = { secret in
+            guard let key = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: secret) else { return nil }
+            return key.publicKey.rawRepresentation
+        }
+        bridge.x25519Agree = { secret, theirs in
+            guard let key = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: secret),
+                  let other = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: theirs),
+                  let shared = try? key.sharedSecretFromKeyAgreement(with: other)
+            else { return nil }
+            return shared.withUnsafeBytes { Data($0) }
+        }
         bridge.random32 = {
             var bytes = Data(count: 32)
             let status = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
