@@ -26,7 +26,7 @@ use fleetlayer_protocol::acp::{
     SessionRef,
 };
 use fleetlayer_protocol::ext::{
-    self, Deliver, Delivered, How, NodeMeta, PluginMeta, PluginStatusReport, Roles, SessionEnded, SessionManagerRole,
+    self, Deliver, Delivered, How, NodeMeta, OpenSession, OpenedSession, PluginMeta, PluginStatusReport, Roles, SessionEnded, SessionManagerRole,
     SessionMeta, SessionRenamed, Status, Via, meta_key, unnamed_session_id,
 };
 use fleetlayer_protocol::rpc::{RpcError, code};
@@ -45,6 +45,14 @@ const LOOK_QUIET: Duration = Duration::from_secs(5);
 const LOOK_NOT_RUNNING: Duration = Duration::from_secs(15);
 /// How long after a change it keeps looking every 2 seconds.
 const QUIET_AFTER: Duration = Duration::from_secs(30);
+
+/// How long a terminal this plugin opened keeps its name before it shows in Orca's list.
+const OPENED_GRACE: Duration = Duration::from_secs(120);
+
+/// How long a new session's agent has to take input before its first prompt is reported as not typed.
+const READY_WITHIN: Duration = Duration::from_secs(60);
+/// After its terminal is at rest, how long Orca has to see the agent in it.
+const AGENT_WITHIN: Duration = Duration::from_secs(20);
 
 /// How often it reports how it's doing, at the least (`docs/protocol.md`: at least once a minute).
 const REPORT_EVERY: Duration = Duration::from_secs(50);
@@ -71,6 +79,9 @@ struct Plugin {
     settings: Mutex<Option<Arc<Settings>>>,
     /// Each agent terminal's handle → the agent as the last look found it.
     known: Mutex<HashMap<String, Agent>>,
+    /// The tab name each terminal this plugin opened was given: its session keeps that name whatever title the agent
+    /// gives its terminal (the pane's name in Orca says the same where the desktop app could set it).
+    opened: Mutex<HashMap<String, (String, tokio::time::Instant)>>,
     watching: Mutex<bool>,
 }
 
@@ -111,6 +122,8 @@ fn failure(e: Failure) -> RpcError {
     match e {
         Failure::NotRunning(m) | Failure::NotHere(m) => RpcError::not_here(m),
         Failure::Other(m) => RpcError::refused(m),
+        // The text is in the agent's input box: the node mustn't send it again.
+        Failure::Pasted(m) => RpcError { data: Some(json!({"mayHaveArrived": true})), ..RpcError::refused(m) },
     }
 }
 
@@ -126,12 +139,34 @@ impl Plugin {
     /// A fresh look at Orca, remembered. Orca not running is no sessions, not an error.
     async fn look(&self) -> Result<Snapshot, Failure> {
         let s = self.settings().await.map_err(|e| Failure::Other(e.message))?;
-        let snap = match s.orca.snapshot(&s.claude_sessions()).await {
+        let mut snap = match s.orca.snapshot(&s.claude_sessions()).await {
             Ok(snap) => snap,
             Err(Failure::NotRunning(_)) => Snapshot::default(),
             Err(e) => return Err(e),
         };
+        if !snap.running {
+            // Orca closed or restarting: what the plugin knew stays, so its terminals come back under the same names.
+            return Ok(snap);
+        }
+        {
+            let mut opened = self.opened.lock().await;
+            // A terminal opened a moment ago may not be in a list Orca read before it existed.
+            opened.retain(|handle, (_, at)| snap.terminals.contains(handle) || at.elapsed() < OPENED_GRACE);
+            for a in &mut snap.agents {
+                if let Some((label, _)) = opened.get(&a.handle) {
+                    a.tab = label.clone();
+                }
+            }
+        }
         let mut known = self.known.lock().await;
+        // A session keeps the name it had when its registration can't be read this time.
+        for a in &mut snap.agents {
+            if a.session_id.is_none()
+                && let Some(old) = known.get(&a.handle)
+            {
+                a.session_id = old.session_id.clone();
+            }
+        }
         *known = snap.agents.iter().map(|a| (a.handle.clone(), a.clone())).collect();
         Ok(snap)
     }
@@ -158,6 +193,22 @@ impl Plugin {
         }
         self.look().await.map_err(failure)?;
         self.known.lock().await.get(handle).cloned().ok_or_else(|| not_running(&unnamed_session_id(handle)))
+    }
+
+    /// Wait until Orca lists an agent in `handle`, up to `AGENT_WITHIN`.
+    async fn wait_for_agent(&self, handle: &str) -> Result<(), String> {
+        let start = tokio::time::Instant::now();
+        loop {
+            if let Ok(snap) = self.look().await
+                && snap.agents.iter().any(|a| a.handle == handle)
+            {
+                return Ok(());
+            }
+            if start.elapsed() > AGENT_WITHIN {
+                return Err(format!("Orca didn't see an agent start in the new terminal within {} s", AGENT_WITHIN.as_secs()));
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
 
     async fn ensure_watching(self: &Arc<Self>, peer: &Peer) {
@@ -198,7 +249,7 @@ impl Handler for Shared {
                 };
                 *plugin.settings.lock().await = Some(Arc::new(settings));
                 let role = SessionManagerRole {
-                    open: false,
+                    open: true,
                     close: true,
                     interrupt: true,
                     deliver: true,
@@ -239,6 +290,32 @@ impl Handler for Shared {
                 let a = plugin.locate(&r.session_id).await?;
                 s.orca.close(&a.handle).await.map_err(failure)?;
                 Ok(json!({}))
+            }
+            ext::method::SESSION_OPEN => {
+                let open: OpenSession = params(p)?;
+                let s = plugin.settings().await?;
+                if !open.cwd.starts_with('/') {
+                    return Err(RpcError::refused(format!("{} isn't an absolute directory", open.cwd)));
+                }
+                let handle =
+                    s.orca.open(&open.label, &open.cwd, &open.harness, &open.args, &open.env).await.map_err(failure)?;
+                plugin.opened.lock().await.insert(handle.clone(), (open.label.clone(), tokio::time::Instant::now()));
+                let ready = match s.orca.wait_ready(&handle, READY_WITHIN).await {
+                    // The shell can be at rest before the agent starts: wait for Orca to see the agent too.
+                    Ok(()) => plugin.wait_for_agent(&handle).await,
+                    Err(e) => Err(e),
+                };
+                // The session is up either way: a first prompt that doesn't go in is reported, not a failed open.
+                let prompt_error = match (&open.prompt, ready) {
+                    (None, _) => None,
+                    (Some(_), Err(e)) => Some(e),
+                    (Some(text), Ok(())) => s.orca.type_message(&handle, text).await.err().map(|e| e.message().to_string()),
+                };
+                let session_id = match plugin.look().await {
+                    Ok(snap) => snap.agents.into_iter().find(|a| a.handle == handle).and_then(|a| a.session_id),
+                    Err(_) => None,
+                };
+                answer(&OpenedSession { address: handle, session_id, prompt_error })
             }
             ext::method::SESSION_DELIVER => {
                 let d: Deliver = params(p)?;
@@ -289,7 +366,7 @@ fn diff(before: &HashMap<String, Agent>, now: &[Agent], terminals: &[String]) ->
         match before.get(&a.handle) {
             None => c.relist = true,
             Some(old) => {
-                if session_id(old) != session_id(a) {
+                if session_id(old) != session_id(a) && a.session_id.is_some() {
                     c.renamed.push((session_id(old), session_id(a)));
                 }
                 if old.tab != a.tab || old.harness != a.harness {
@@ -322,11 +399,24 @@ async fn watch(plugin: Arc<Plugin>, peer: Peer) {
     let mut last_report: Option<(PluginStatusReport, tokio::time::Instant)> = None;
     let mut first = true;
     let mut last_change = tokio::time::Instant::now();
+    // What this loop last saw, its own: a look a request makes in between doesn't hide a change from it.
+    let mut before: HashMap<String, Agent> = HashMap::new();
+    let mut was_running = false;
     while !peer.is_closed() {
-        let before = plugin.known.lock().await.clone();
         let looked = plugin.look().await;
-        if let Ok(snap) = &looked {
+        if let Ok(snap) = &looked
+            && snap.running != was_running
+        {
+            // Orca closed or came back: the node lists again (nothing ended: its terminals may outlive a restart).
+            was_running = snap.running;
+            if !first {
+                peer.notify(ext::method::SESSIONS_CHANGED, &json!({}));
+            }
+            last_change = tokio::time::Instant::now();
+        }
+        if let Some(snap) = looked.as_ref().ok().filter(|s| s.running) {
             let c = diff(&before, &snap.agents, &snap.terminals);
+            before = snap.agents.iter().map(|a| (a.handle.clone(), a.clone())).collect();
             for (from, to) in &c.renamed {
                 peer.notify(ext::method::SESSION_RENAMED, &SessionRenamed { from: from.clone(), to: to.clone() });
             }
@@ -343,6 +433,8 @@ async fn watch(plugin: Arc<Plugin>, peer: Peer) {
             if c != Changes::default() {
                 last_change = tokio::time::Instant::now();
             }
+        }
+        if looked.is_ok() {
             first = false;
         }
         let report = health(&plugin, &looked).await;
@@ -440,6 +532,23 @@ mod tests {
         assert_eq!(meta.opens_in.as_deref(), Some("Orca"));
         assert_eq!(meta.named, Some(false));
         assert_eq!(meta.status_changed_at, Timestamp::from_millisecond(1_765_190_000_000).ok(), "Orca's own clock");
+    }
+
+    #[test]
+    fn a_named_session_never_goes_back_to_its_terminal() {
+        let before: HashMap<String, Agent> =
+            [("term_a".to_string(), agent("term_a", "x", Status::Working, Some("s-a")))].into();
+        let c = diff(&before, &[agent("term_a", "x", Status::Working, None)], &["term_a".to_string()]);
+        assert!(c.renamed.is_empty(), "a registration that couldn't be read this time renames nothing: {c:?}");
+        let c = diff(&before, &[agent("term_a", "x", Status::Working, Some("s-b"))], &["term_a".to_string()]);
+        assert_eq!(c.renamed, [("s-a".to_string(), "s-b".to_string())], "a new conversation in the same terminal");
+    }
+
+    #[test]
+    fn a_paste_orca_held_back_may_have_arrived() {
+        let e = failure(Failure::Pasted("held".into()));
+        assert_eq!(e.data, Some(json!({"mayHaveArrived": true})), "so the node doesn't send it again");
+        assert!(failure(Failure::Other("no".into())).data.is_none());
     }
 
     #[test]

@@ -7,7 +7,8 @@ description: Work as an agent in an Orca terminal on a Fleetlayer machine, or se
 
 Orca, the agent IDE, runs agents in its own terminals, one worktree per task. Fleetlayer's Orca plugin
 (`fleetlayer-orca`) puts each of those agents in the fleet. Orca stays in charge of its terminals: the plugin
-lists them, delivers messages, interrupts and closes, and the person keeps working in Orca.
+lists them, starts and resumes sessions in them, delivers messages, interrupts and closes, and the person keeps working
+in Orca.
 
 ## When you run inside Orca
 
@@ -19,12 +20,15 @@ lists them, delivers messages, interrupts and closes, and the person keeps worki
   your terminal by Orca. Answer the sender with `fleetlayer msg send --to <sender> "…"`.
 - **Messages to other agents in Orca:** `fleetlayer msg send --to <name>@<node>` works for any session in the fleet,
   on any machine, under the access policy. Orca's own `orca orchestration send` reaches only agents in the same Orca.
-- **Starting sessions** in Orca from the fleet isn't there yet: `fleetlayer session start` opens the session in another
-  session manager on the node (herdr, Rex, tmux) when it has one.
+- **Starting a session in Orca:** `fleetlayer session start --manager orca --tab <name> --cwd <folder>`, with a folder
+  inside a worktree Orca knows (refused otherwise, naming Orca's worktrees). It opens as a background tab in that
+  worktree, with the node's settings for the agent, not Orca's Agent permissions. Resume works the same way
+  (`fleetlayer session resume <id> --manager orca`).
 
 ## Setting it up for the person
 
-Add to `node.yaml` on the machine running Orca, under the same Unix user as Orca:
+`fleetlayer up` adds it on a fresh setup when Orca has run for the user. Otherwise add to `node.yaml` on the machine
+running Orca, under the same Unix user as Orca:
 
 ```yaml
 plugins:

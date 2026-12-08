@@ -28,13 +28,15 @@ pub enum Failure {
     NotRunning(String),
     /// The terminal or session asked about isn't there any more.
     NotHere(String),
+    /// Text went into the agent's input box but wasn't submitted: it may yet be, so it mustn't be sent again.
+    Pasted(String),
     Other(String),
 }
 
 impl Failure {
     pub fn message(&self) -> &str {
         match self {
-            Failure::NotRunning(m) | Failure::NotHere(m) | Failure::Other(m) => m,
+            Failure::NotRunning(m) | Failure::NotHere(m) | Failure::Pasted(m) | Failure::Other(m) => m,
         }
     }
 }
@@ -167,6 +169,7 @@ pub fn answer(method: &str, v: Value) -> Result<Value, Failure> {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Worktree {
+    pub worktree_id: String,
     #[serde(default)]
     pub repo: String,
     #[serde(default)]
@@ -399,6 +402,97 @@ impl Orca {
     pub async fn close(&self, handle: &str) -> Result<(), Failure> {
         self.call("terminal.close", json!({"terminal": handle})).await.map(|_| ())
     }
+
+    /// Open a terminal in the Orca worktree that holds `cwd`, in the background (it doesn't take the person's focus),
+    /// running `program` with `args` and `env`. The tab and pane are named `label`; naming the pane needs the desktop
+    /// app (`orca serve` can't), so a pane that keeps its own title isn't a failure. Returns the terminal's handle.
+    pub async fn open(
+        &self,
+        label: &str,
+        cwd: &str,
+        program: &str,
+        args: &[String],
+        env: &std::collections::BTreeMap<String, String>,
+    ) -> Result<String, Failure> {
+        let ps = self.call("worktree.ps", json!({"limit": 1000})).await?;
+        let (worktrees, _) = parse_ps(&ps)?;
+        let w = enclosing(&worktrees, cwd).ok_or_else(|| Failure::Other(not_in_a_worktree(cwd, &worktrees)))?;
+        let r = self
+            .call(
+                "terminal.create",
+                json!({
+                    "worktree": format!("id:{}", w.worktree_id),
+                    "cwd": cwd,
+                    "command": shell_command(program, args),
+                    "env": env,
+                    "title": label,
+                    "presentation": "background",
+                }),
+            )
+            .await?;
+        let handle = r
+            .pointer("/terminal/handle")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Failure::Other("Orca opened a terminal but didn't say which".into()))?
+            .to_string();
+        if let Err(e) = self.call("terminal.setPaneTitle", json!({"terminal": handle, "title": label})).await {
+            tracing::debug!("naming {handle}'s pane {label}: {}", e.message());
+        }
+        Ok(handle)
+    }
+
+    /// Wait until the agent in `handle` takes input (Orca's `tui-idle`), up to `within`. The reason when it doesn't.
+    pub async fn wait_ready(&self, handle: &str, within: Duration) -> Result<(), String> {
+        let ms = within.as_millis() as u64;
+        let r = self
+            .call_within("terminal.wait", json!({"terminal": handle, "for": "tui-idle", "timeoutMs": ms}), within + Duration::from_secs(10))
+            .await
+            .map_err(|e| e.message().to_string())?;
+        if r.get("satisfied").and_then(Value::as_bool) == Some(true) {
+            return Ok(());
+        }
+        Err(match r.get("blockedReason").and_then(Value::as_str) {
+            Some(why) => format!("the agent is waiting on a person ({why}), so its first prompt wasn't typed"),
+            None if r.get("exitCode").is_some_and(|c| !c.is_null()) => "the agent exited before it took input".into(),
+            None => format!("the agent didn't take input within {} s", within.as_secs()),
+        })
+    }
+}
+
+/// The worktree whose folder holds `cwd`: the deepest one, so a nested worktree wins over the repository around it.
+pub fn enclosing<'a>(worktrees: &'a [Worktree], cwd: &str) -> Option<&'a Worktree> {
+    let cwd = Path::new(cwd);
+    worktrees
+        .iter()
+        .filter(|w| !w.path.is_empty() && cwd.starts_with(&w.path))
+        .max_by_key(|w| Path::new(&w.path).components().count())
+}
+
+fn not_in_a_worktree(cwd: &str, worktrees: &[Worktree]) -> String {
+    let mut known: Vec<&str> = worktrees.iter().map(|w| w.path.as_str()).filter(|p| !p.is_empty()).collect();
+    known.sort();
+    known.dedup();
+    let shown: Vec<&str> = known.iter().take(5).copied().collect();
+    match shown.len() {
+        0 => format!("{cwd} isn't in an Orca worktree, and this Orca has none: add the repository in Orca first"),
+        n => format!(
+            "{cwd} isn't in an Orca worktree: add it in Orca first, or start in one of {}{}",
+            shown.join(", "),
+            if known.len() > n { ", …" } else { "" }
+        ),
+    }
+}
+
+/// `program` and its arguments as one command line for the terminal's shell, each word quoted.
+pub fn shell_command(program: &str, args: &[String]) -> String {
+    std::iter::once(program).chain(args.iter().map(String::as_str)).map(shell_word).collect::<Vec<_>>().join(" ")
+}
+
+fn shell_word(w: &str) -> String {
+    if !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c)) {
+        return w.to_string();
+    }
+    format!("'{}'", w.replace('\'', "'\\''"))
 }
 
 /// Whether a `terminal.send` answer says the text went in.
@@ -414,7 +508,7 @@ pub fn sent(r: &Value) -> Result<(), Failure> {
     }
     if let Some(held) = r.pointer("/prompt/submit/withheldFor") {
         let why = held.as_str().unwrap_or("something on the screen");
-        return Err(Failure::Other(format!(
+        return Err(Failure::Pasted(format!(
             "the text was pasted but Orca didn't press Return ({why}): it's waiting in the agent's input box"
         )));
     }
@@ -523,6 +617,32 @@ mod tests {
     }
 
     #[test]
+    fn a_session_opens_in_the_deepest_worktree_around_its_folder() {
+        let w = |id: &str, path: &str| Worktree {
+            worktree_id: id.into(),
+            repo: String::new(),
+            path: path.into(),
+            branch: String::new(),
+            display_name: String::new(),
+            agents: vec![],
+        };
+        let all = [w("repo", "/src/app"), w("nested", "/src/app/.worktrees/fix"), w("other", "/src/application")];
+        assert_eq!(enclosing(&all, "/src/app/crates/x").map(|w| w.worktree_id.as_str()), Some("repo"));
+        assert_eq!(enclosing(&all, "/src/app/.worktrees/fix/src").map(|w| w.worktree_id.as_str()), Some("nested"));
+        assert_eq!(enclosing(&all, "/src/application").map(|w| w.worktree_id.as_str()), Some("other"), "whole folders only");
+        assert!(enclosing(&all, "/tmp").is_none());
+        assert!(not_in_a_worktree("/tmp", &all).contains("add it in Orca first, or start in one of /src/app"));
+        assert!(not_in_a_worktree("/tmp", &[]).contains("this Orca has none"));
+    }
+
+    #[test]
+    fn the_agents_command_line_is_quoted_for_the_shell() {
+        let args = vec!["--name".to_string(), "fix login".to_string(), "--resume".to_string(), "a1-b2".to_string(), "it's".to_string()];
+        assert_eq!(shell_command("/usr/local/bin/claude", &args), "/usr/local/bin/claude --name 'fix login' --resume a1-b2 'it'\\''s'");
+        assert_eq!(shell_command("codex", &["".to_string(), "$HOME".to_string()]), "codex '' '$HOME'");
+    }
+
+    #[test]
     fn orcas_states_read_in_the_fleets_words() {
         assert_eq!(status("working"), Status::Working);
         assert_eq!(status("blocked"), Status::Blocked, "a permission prompt");
@@ -601,7 +721,7 @@ mod tests {
     fn a_send_orca_held_back_is_a_failure() {
         assert_eq!(sent(&json!({"handle": "h", "accepted": true, "bytesWritten": 5})), Ok(()));
         let held = sent(&json!({"accepted": true, "prompt": {"submit": {"pastedAt": 1, "withheldFor": "agent-approval-prompt"}}}));
-        assert!(held.unwrap_err().message().contains("agent-approval-prompt"));
+        assert!(matches!(held, Err(Failure::Pasted(ref m)) if m.contains("agent-approval-prompt")), "{held:?}");
         let refused = sent(&json!({"accepted": false, "refusedReason": "permission"}));
         assert!(refused.unwrap_err().message().contains("waiting on a person"));
         let entered = sent(&json!({"accepted": true, "prompt": {"submit": {"pastedAt": 1, "enteredAt": 2}}}));
@@ -727,6 +847,50 @@ mod tests {
         assert!(requests.iter().all(|r| r["authToken"] == "secret-token"));
         let unknown = orca.call("nope", json!({})).await;
         assert!(matches!(unknown, Err(Failure::Other(ref m)) if m.contains("method_not_found")), "{unknown:?}");
+    }
+
+    #[tokio::test]
+    async fn a_session_opens_in_its_worktree_named_and_in_the_background() {
+        let ps = json!({"worktrees": [{"worktreeId": "wt-9", "path": "/src/app", "displayName": "app", "agents": []}]});
+        let created = json!({"terminal": {"handle": "term_new", "worktreeId": "wt-9", "title": "reviewer"}});
+        let waited = json!({"handle": "term_new", "condition": "tui-idle", "satisfied": true, "status": "running", "exitCode": null});
+        let (_dir, orca, mut seen) = fake_orca(vec![
+            ("worktree.ps", ps),
+            ("terminal.create", created),
+            ("terminal.wait", waited),
+        ])
+        .await;
+        let env = std::collections::BTreeMap::from([("CLAUDE_CONFIG_DIR".to_string(), "/h/.claude-b".to_string())]);
+        let handle = orca.open("reviewer", "/src/app/crates", "claude", &["--name".into(), "reviewer".into()], &env).await.unwrap();
+        assert_eq!(handle, "term_new");
+        orca.wait_ready("term_new", Duration::from_secs(5)).await.unwrap();
+        let mut requests = vec![];
+        while let Ok(r) = seen.try_recv() {
+            requests.push(r);
+        }
+        let create = requests.iter().find(|r| r["method"] == "terminal.create").unwrap();
+        assert_eq!(
+            create["params"],
+            json!({"worktree": "id:wt-9", "cwd": "/src/app/crates", "command": "claude --name reviewer",
+                   "env": {"CLAUDE_CONFIG_DIR": "/h/.claude-b"}, "title": "reviewer", "presentation": "background"})
+        );
+        // The fake has no setPaneTitle (as `orca serve`): the open still succeeds.
+        assert!(requests.iter().any(|r| r["method"] == "terminal.setPaneTitle" && r["params"]["title"] == "reviewer"));
+        let wait = requests.iter().find(|r| r["method"] == "terminal.wait").unwrap();
+        assert_eq!(wait["params"], json!({"terminal": "term_new", "for": "tui-idle", "timeoutMs": 5000}));
+        let outside = orca.open("x", "/tmp", "claude", &[], &Default::default()).await.unwrap_err();
+        assert!(outside.message().contains("isn't in an Orca worktree"), "{outside:?}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_doesnt_take_input_says_why() {
+        let blocked = json!({"satisfied": false, "blockedReason": "agent-approval-prompt", "exitCode": null});
+        let (_dir, orca, _) = fake_orca(vec![("terminal.wait", blocked)]).await;
+        let e = orca.wait_ready("term_a", Duration::from_secs(1)).await.unwrap_err();
+        assert!(e.contains("waiting on a person (agent-approval-prompt)"), "{e}");
+        let exited = json!({"satisfied": false, "exitCode": 1});
+        let (_dir, orca, _) = fake_orca(vec![("terminal.wait", exited)]).await;
+        assert_eq!(orca.wait_ready("term_a", Duration::from_secs(1)).await.unwrap_err(), "the agent exited before it took input");
     }
 
     #[tokio::test]

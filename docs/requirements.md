@@ -11,8 +11,7 @@ What you need before you install Fleetlayer, what works with it today, and how t
     included (0.9.5 tested);
   - [Rex](rex.md), Superlogical's terminal and session manager;
   - tmux, through [the tmux plugin](plugins/tmux.md);
-  - [Orca](orca.md), the agent IDE, through [the Orca plugin](plugins/orca.md): its agents' status, messages and
-    closing so far, with starting sessions there coming next.
+  - [Orca](orca.md), the agent IDE, through [the Orca plugin](plugins/orca.md).
 
   Fleetlayer works with your session manager, so your own terminals and apps keep working beside it.
 - **An outbound connection** from each machine to the control plane: a WebSocket over TLS, or plain on a private

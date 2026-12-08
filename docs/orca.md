@@ -13,8 +13,8 @@ works under access rules you set, with approvals and an audit log ([How Fleetlay
 open source under the Apache License 2.0, and you run every piece yourself.
 
 The short version: Orca is where you drive your coding agents. Fleetlayer runs all your agents (coding, email,
-infrastructure, your team's, your family's) as one fleet across machines and accounts, with rules you can trust, and
-it works with Orca instead of replacing it.
+infrastructure, your team's, your family's) as one fleet across machines and accounts, with rules you can trust. It
+works with Orca instead of replacing it.
 
 Everything this page says about Orca comes from its public documentation and its source on GitHub, linked beside each
 claim, as of 8 December 2026. Fleetlayer's side is checked against its own docs.
@@ -119,16 +119,17 @@ once when it's done, and CI results, webhooks and chat rooms reach the session t
 
 ## Using them together
 
-Keep working in Orca, and add Fleetlayer on the same computer with its Orca add-on ([fleetlayer-orca](plugins/orca.md)).
-Each agent in an Orca terminal becomes a session in your fleet, named after its worktree (`fix-login@laptop`), with its
-status from Orca. Any session on any machine can then message it by name, and you can see it, interrupt it or close it
-from the dashboard, your phone or the command line. Starting and resuming Orca sessions from the fleet is coming next.
+Keep working in Orca, and add Fleetlayer on the same computer: `fleetlayer up` finds Orca and adds [the Orca
+add-on](plugins/orca.md). Each agent in an Orca terminal becomes a session in your fleet, named after its worktree
+(`fix-login@laptop`), with its status from Orca. Any session on any machine can then message it by name, and you can
+see it, interrupt it or close it from the dashboard, your phone or the command line. Sessions you start from the fleet
+in a folder Orca knows open in Orca, as a new tab in that worktree.
 
 Agents in Orca can use Fleetlayer's command line too: message a session elsewhere in your fleet, hear CI results for
 their branch, or use a shared tool, under that computer's rules ([Requirements](requirements.md)).
 
-Orca's own settings stay in charge of the agents it starts, including **Agent permissions**, which defaults to
-bypassing permission prompts. [fleetlayer-orca](plugins/orca.md#approvals-and-orcas-permission-settings) explains what
-that means for approvals.
+Orca's own settings stay in charge of the agents you start in Orca, including **Agent permissions**, which defaults
+to bypassing permission prompts. Sessions you start from the fleet follow your Fleetlayer settings instead. [The Orca
+add-on](plugins/orca.md#approvals-and-orcas-permission-settings) explains what that means for approvals.
 
 To start with Fleetlayer, see [Start here](getting-started.md).

@@ -2,22 +2,15 @@
 
 The session manager plugin for [Orca](https://orca.dev), the agent IDE. Keep working in Orca as you do now: the
 Claude Code, Codex and other agents in Orca's terminals join your fleet, with their status, messages from any session
-by name, and close and interrupt from anywhere. [Fleetlayer and Orca](../orca.md) explains how the two fit.
+by name, sessions started and resumed in Orca from anywhere, and close and interrupt. [Fleetlayer and Orca](../orca.md) explains how the two fit.
 
 It talks to the running Orca over the same local socket Orca's own command line uses, and never takes a session over.
 
 ## Setup
 
-Run Orca as usual: the desktop app, or `orca serve` on a machine with no screen. Then add the plugin to `node.yaml`:
-
-```yaml
-plugins:
-  - name: orca
-    command: fleetlayer-orca
-    config:
-      # user_data: ~/.config/orca   # Orca's profile folder (default: Orca's own, or $ORCA_USER_DATA_PATH)
-      # claude_dir: ~/.claude       # where Claude Code keeps its session registry
-```
+Run Orca as usual: the desktop app, or `orca serve` on a machine with no screen. `fleetlayer up` adds the plugin when
+Orca has run on the computer for your user. On a computer set up before that, `fleetlayer up` says the plugin is
+missing from `node.yaml`; [add it by hand](#adding-it-by-hand).
 
 The plugin finds Orca through the `orca-runtime.json` file in Orca's profile folder, which Orca writes when it starts
 and readable only by your Unix user, so the node must run as the same user as Orca. With Orca closed, the plugin lists no sessions and isn't
@@ -41,17 +34,26 @@ have no channel of their own.
 - **Messages.** Pasted into the terminal as one prompt, then Return. Orca holds Return back if a dialog is on the
   screen, and the plugin reports that delivery as failed rather than leaving your message half-sent. A message
   to a blocked agent is refused ("it's waiting on a person") rather than typed into its prompt.
+- **Starting and resuming.** `fleetlayer session start --manager orca --tab <name> --cwd <folder>` opens a new terminal in the Orca
+  worktree that holds the folder (the deepest, when worktrees nest), in the background so it doesn't take your focus,
+  running the agent with your Fleetlayer settings for it (`harnesses:` in `node.yaml`, the account Fleetlayer picks).
+  The tab, and the pane where the desktop app can name it, take the session's name, which it keeps whatever title the
+  agent gives its terminal. The first prompt goes in once Orca sees the agent ready for input, up to a minute. A
+  resume opens the same way with the agent's resume command. A folder outside every Orca worktree is refused, naming
+  the worktrees: add the repository in Orca first. Without `--manager`, a session opens in the first session manager
+  in `node.yaml` that can open one, and `fleetlayer up` lists Orca after herdr, Rex and tmux.
 - **Closing and interrupting.** Closing a session closes its Orca terminal. Interrupting presses Esc.
 
-Not yet: starting and resuming sessions in Orca from the fleet, and `fleetlayer attach` on Orca's terminals. Agents on
-paired Orca servers aren't listed: the plugin reads the Orca on its own machine (which includes the agents it runs on
-SSH hosts). Put a node beside each Orca server instead.
+Not yet: `fleetlayer attach` on Orca's terminals. Agents on paired Orca servers aren't listed: the plugin reads the Orca
+on its own machine (which includes the agents it runs on SSH hosts). Put a node beside each Orca server instead.
 
 ## Approvals and Orca's permission settings
 
 Orca starts agents with their permission-bypass flag (`--dangerously-skip-permissions` for Claude Code) unless you
-change **Agent permissions** in Orca's settings. Sessions you start in Orca follow that setting. Fleetlayer shows a
-permission prompt only when the agent asks one, so with bypass on there's nothing to approve.
+change **Agent permissions** in Orca's settings. Sessions you start in Orca follow that setting. Sessions you start
+from the fleet follow your Fleetlayer settings instead (the harness's normal mode unless you chose otherwise), so they
+ask before they act. Fleetlayer shows a permission prompt only when the agent asks one: with bypass on, there's nothing
+to approve.
 
 Orca adds Claude Code hooks to `~/.claude/settings.json`, among them a `PermissionRequest` hook. Claude Code switches
 off `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` in every session whose settings carry a `PermissionRequest`
@@ -67,6 +69,18 @@ after an Orca update, a refused token) shows the plugin as failing, with the rea
 
 ## Security
 
-It sees every agent terminal in its user's Orca (the worktree, the folder, the agent and its status) and types into a
-terminal only to deliver a message, or to press Esc when someone interrupts the session, under the access policy. It
+It sees every agent terminal in its user's Orca (the worktree, the folder, the agent and its status). It opens a
+terminal only to start or resume a session, and types into one only to deliver a message or a first prompt, or to press
+Esc when someone interrupts the session, under the access policy. It
 reads Orca's token from the runtime file each time it calls, and never writes Orca's files or Claude Code's settings.
+
+## Adding it by hand
+
+```yaml
+plugins:
+  - name: orca
+    command: fleetlayer-orca
+    config:
+      # user_data: ~/.config/orca   # Orca's profile folder (default: Orca's own, or $ORCA_USER_DATA_PATH)
+      # claude_dir: ~/.claude       # where Claude Code keeps its session registry
+```
