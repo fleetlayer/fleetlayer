@@ -1,6 +1,6 @@
 ## The control plane's trust endpoints aren't in the protocol reference
 
-- **What it is:** someone writing a client of their own (another phone app, a script that checks a plane) reads
+- **What it is:** someone writing a client of their own (another phone app, a script that checks a control plane) reads
   docs/protocol.md and finds no device-chain, key transparency log or support-window endpoints, though all three
   shipped in December 2026. The node-to-plugin methods for summaries (summary/catchup, summary/import), pages/chat and
   plane/* are missing too (carried over from the 8 Dec sweep).

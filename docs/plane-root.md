@@ -158,7 +158,7 @@ Signing the whole policy, version by version, means the plane can't change it ([
 policy](access-control.md#signed-policy)):
 
 ```sh
-fleetlayer plane root sign-policy --url https://fleet.example.com --policy policy.yaml   # --tenant <id> on a plane with several
+fleetlayer plane root sign-policy --url https://fleet.example.com --policy policy.yaml   # --tenant <id> on a control plane with several
 ```
 
 It signs the file as the tenant's next version on top of the version this device signed last there. When another admin
@@ -273,7 +273,7 @@ ID you give it (`--root`): do that from the command line.
   plane that swaps the root, rolls it back or forks it from before what the device saw, and the address it was made at
   catches one that puts another plane in its place. Only a re-pin, typed at a terminal, moves that address. Showing different chains to
   different people at once, or to a device that has never seen the root, is what the [key transparency
-  log](access-control.md#the-key-transparency-log) is for: the plane logs every root version under checkpoints that
+  log](access-control.md#the-key-transparency-log) is for: the control plane logs every fleet key version under checkpoints that
   outside witnesses cosign. Clients that check a root against those checkpoints come next.
 - **The apps read a root as the command line does.** An Ed25519 admin key of small order (a key whose signatures
   prove nothing), or written another way than the one RFC 8032 allows, is refused everywhere, as is one that isn't a

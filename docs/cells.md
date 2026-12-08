@@ -45,7 +45,7 @@ control plane never does. The two meet without anyone enrolling a node by hand:
   what a control plane someone else runs could abuse ([What an untrusted control plane can't make a node
   do](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)).
 - Every cell also runs with `signed_policy`, `device_chains` and `chain_approvals`: its access policy changes only by
-  versions a root admin signs ([Signed policy](access-control.md#signed-policy)), each person's devices are on their
+  versions a fleet admin signs ([Signed policy](access-control.md#signed-policy)), each person's devices are on their
   own [device chain](device-chains.md), and a request is approved only by a device on its person's chain, never by a
   token, the dashboard or the operator's command line ([Planes whose approvals come only from
   chains](device-chains.md#planes-whose-approvals-come-only-from-chains)).
