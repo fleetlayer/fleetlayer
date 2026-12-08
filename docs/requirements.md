@@ -52,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/fleetlayer/fleetlayer/main/install.
 It downloads the latest release for your platform, checks it against the release's `SHA256SUMS`, and puts the
 binaries in `~/.local/lib/fleetlayer/` with links in `~/.local/bin`. It needs no root and changes nothing outside
 your home folder. What that trusts, and how to check a release yourself first, is in
-[Installing and trusting Fleetlayer](trust.md). Then [Getting started](getting-started.md).
+[Installing and trusting Fleetlayer](trust.md). Then [Start here](getting-started.md).
 
 ## Uninstalling
 
@@ -103,4 +103,4 @@ On a Mac, also remove the logs (`rm -f ~/Library/Logs/fleetlayer-*.log`), the `f
 Settings > Privacy & Security (Files and Folders, Full Disk Access) if you gave it any, and, if you used the cookies
 plugin, its access to "Chrome Safe Storage" in Keychain Access.
 
-Related: [Getting started](getting-started.md), [Set up a node that keeps running](guides/node-services.md).
+Related: [Start here](getting-started.md), [Set up a node that keeps running](guides/node-services.md).

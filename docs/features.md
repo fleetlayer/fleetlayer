@@ -1,9 +1,46 @@
 # Features
 
-Everything Fleetlayer does today, with a link to the page that explains each. What changed in each release is in the
-[changelog](changelog.md).
+What Fleetlayer does for you, in twelve pictures and examples. Below them is everything it does today, with a link to
+the page that explains each. What changed in each release is in the [changelog](changelog.md).
 
-## Sessions and messages
+- ![Sessions grouped by project: one asks to run Bash, one is reviewing pull requests](/img/docs/sessions-light.webp)
+  ![Sessions grouped by project: one asks to run Bash, one is reviewing pull requests](/img/docs/sessions-dark.webp)
+  **[Every agent in one list](guides/day-to-day.md).** Every session on every computer: what it's doing, and which ones are waiting for you.
+- ![A conversation with an agent in the iPhone app](/img/docs/conversation-light.webp)
+  ![A conversation with an agent in the iPhone app](/img/docs/conversation-dark.webp)
+  **[Answer from your phone](guides/phone.md).** Read any agent's conversation and type a reply, wherever you are.
+- ![A question from an agent, with the recommended answer marked](/img/docs/questions-light.webp)
+  ![A question from an agent, with the recommended answer marked](/img/docs/questions-dark.webp)
+  **[Questions that don't stop the work](plugins/questions.md).** Agents ask and keep working. Your answer goes back to the one that asked.
+- ![An agent asking to reveal a deploy secret, in the iPhone app](/img/docs/approval-light.webp)
+  ![An agent asking to reveal a deploy secret, in the iPhone app](/img/docs/approval-dark.webp)
+  **[Approve with Face ID](approvals.md).** Risky steps wait until you approve them on your phone or Mac.
+- <span class="fl-cmd"><code><span class="fl-prompt" aria-hidden="true">$ </span>fleetlayer msg send --to api@server "the deploy is done"</code><span class="fl-out"># arrives in api on server, saying it's from docs on laptop</span></span>
+  **[Agents message each other](guides/day-to-day.md).** Claude Code or Codex, on the same computer or another one.
+- <span class="fl-cmd"><code><span class="fl-prompt" aria-hidden="true">$ </span>git push &amp;&amp; fleetlayer subscribe ci --commit</code><span class="fl-out"># CI passed on main (3f9c2e1): 412 tests in 6m 12s</span></span>
+  **[CI results to the agent that pushed](guides/ci-results.md).** Through a webhook, so nobody polls GitHub.
+- ![One Claude account's 5-hour and weekly use, with when each resets](/img/docs/usage-light.webp)
+  ![One Claude account's 5-hour and weekly use, with when each resets](/img/docs/usage-dark.webp)
+  **[Usage across your Claude accounts](usage.md).** How much is left on each account, and when it runs dry.
+- ![A chat beside a page an agent made: a picture attached, and the agent's fix](/img/docs/pages-light.webp)
+  ![A chat beside a page an agent made: a picture attached, and the agent's fix](/img/docs/pages-dark.webp)
+  **[Pages instead of artifacts](guides/pages.md).** Agents publish reports and mock-ups behind your sign-in, and you ask for changes on the page.
+- <span class="fl-cmd"><code><span class="fl-prompt" aria-hidden="true">$ </span>claude mcp add browser -- fleetlayer mcp browser@laptop</code><span class="fl-out"># this agent can now use the signed-in Chrome on your laptop</span></span>
+  **[Your signed-in browser, shared](guides/browser.md).** Agents on any computer use the Chrome on your laptop.
+- ![A build server's CPU, memory, swap and disk, marked strained](/img/docs/capacity-light.webp)
+  ![A build server's CPU, memory, swap and disk, marked strained](/img/docs/capacity-dark.webp)
+  **[Room on every computer](plugins/capacity.md).** Which computers are busy, and builds that queue instead of fighting.
+- <span class="fl-cmd"><code><span class="fl-prompt" aria-hidden="true">$ </span>fleetlayer-control invite add --handle sam --role member</code><span class="fl-out"># prints a link for sam, good once, for 7 days</span></span>
+  **[Your family or your team](guides/working-with-your-team.md).** Each person's agents stay their own until they share one.
+- <span class="fl-cmd"><code><span class="fl-prompt" aria-hidden="true">$ </span>fleetlayer move pages server</code><span class="fl-out"># pages now runs on server, with its keys and data</span></span>
+  **[Move any piece to another machine](guides/moving.md).** Start on your laptop and move to a server later, keeping everything.
+
+<!-- The twelve above are a short tour, chosen with the design reviewer (DESIGN.md): a new feature goes into the list
+below, under its group, and changes the twelve only with the reviewer's OK. -->
+
+## Everything, in detail
+
+### Sessions and messages
 
 - [Every session on every machine in one list, with what each agent is doing](guides/day-to-day.md)
 - [Messages between any two agents, Claude Code or Codex, on any machine](guides/day-to-day.md)
@@ -34,14 +71,14 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Watches: your session hears once when something happens](events.md)
 - [Any ACP agent (Gemini CLI, claude-code-acp, codex-acp, goose) as a session with no terminal, as you choose](plugins/acp.md)
 
-## Events from outside
+### Events from outside
 
 - [CI results, reviews, comments and merges to the agent that pushed, through webhooks](guides/ci-results.md): a failure the moment it happens, then one summary when every workflow for the commit has finished
 - [When GitHub says 5000/5000: agents that stop polling](guides/github-rate-limit.md)
 - [Matrix rooms as channels agents hear and answer](plugins/matrix.md)
 - [Slack: alert channels your agents hear, and a bot that answers when mentioned and follows the thread after](plugins/slack.md)
 
-## Your phone and the dashboard
+### Your phone and the dashboard
 
 - [The dashboard: machines, sessions, events and approvals, live; a question or a request for your approval appears the moment it's asked](dashboard.md#live-updates)
 - [The dashboard's tab shows how many questions and approvals wait for you, on its icon and in its title, even in the background](dashboard.md#the-pages)
@@ -60,7 +97,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Your family on your fleet: their own private agents, a project you build together, and the app on their phone](guides/family.md)
 - [Every machine on your phone, through one herdr relay](guides/phone.md)
 
-## Accounts and shared tools
+### Accounts and shared tools
 
 - [Your own Claude accounts on every machine, with each account's usage](guides/ai-accounts.md); every session starts on the account with the most room, and one stopped at its usage limit moves to another by itself
 - [Each account's burn rate, when it runs out, and a warning before they all run dry](usage.md)
@@ -78,7 +115,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Agents propose changes to those instructions; you approve each with Touch ID or your passkey](guides/agent-instructions.md#proposing-a-change)
 - [Your browser's cookies for command-line tools on other machines](plugins/cookies.md)
 
-## Pages and apps
+### Pages and apps
 
 - [Pages and apps your agents publish, behind one sign-in](guides/pages.md)
 - [Chat with the agent that made a page, from inside the page, with pictures and files and up to 10,000 characters (a longer paste goes as a file, never cut short)](plugins/pages.md#chat)
@@ -90,7 +127,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Edit a page from the browser or your phone, with its agent told what you changed](plugins/pages.md#editing)
 - [Every version of every page kept, whoever changed it: see what changed and restore any of them](plugins/pages.md#history)
 
-## Safety
+### Safety
 
 - [Access rules, approvals and a tamper-evident audit log](access-control.md)
 - [Agents that read strangers' text, kept in a Unix user of their own](guides/untrusted-input.md)
@@ -115,14 +152,14 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [A page that explains Fleetlayer to someone you invite, linked from their invite and their welcome after it](what-is-fleetlayer.md)
 - [Emails when an account changes: a new approving device, a sign-in from somewhere new, a passkey added](guides/security-email.md)
 
-## Running it
+### Running it
 
 - [herdr, Rex and tmux as session managers](requirements.md)
 - [Several session managers side by side, and sessions moved between them with their names and messages](guides/session-managers.md)
 - [Claude Code, Codex, pi, OpenCode, Gemini CLI and Cursor's CLI as agents](harnesses.md)
 - [Everything on one laptop with fleetlayer up](guides/laptop.md)
 - [Any piece moved to another machine with one command](guides/moving.md)
-- [A control plane behind your own certificate authority (your company's or a home lab's)](getting-started.md#a-control-plane-for-several-machines)
+- [A control plane behind your own certificate authority (your company's or a home lab's)](manual-setup.md#a-control-plane-for-several-machines)
 - [Machines recreated from cloud-init, joined with a one-time token](guides/recreated-machines.md)
 - [Machines agents rent from your own Hetzner account when they need them, paused to a snapshot when they're done](plugins/machines.md)
 - [Signed releases that update every node themselves](releasing.md)
@@ -131,7 +168,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Many control planes on one Kubernetes cluster, one per team or customer, each started only from releases you approved and upgraded in waves that roll back by themselves, made on signed requests from your account service, each holding its plane key in a signer pod of its own, and purged after a delete by a separate purger that can reach only cells marked deleted](cells.md)
 - [A production-grade server set up by an agent, from an example](guides/server-setup.md)
 
-## Coming soon
+### Coming soon
 
 - Fleetlayer's Android app (built, not yet on Google Play), and notifications from the phone apps
 - Slack approval buttons

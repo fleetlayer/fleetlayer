@@ -7,7 +7,7 @@ folder by folder. [Your Mac's screenshots and downloads, for agents anywhere](..
 step.
 
 It ships with Fleetlayer as `fleetlayer-shared-folders`. It isn't a node plugin: the node starts one copy for each connection,
-like any [shared tool](../getting-started.md#using-a-tool-on-another-machine).
+like any [shared tool](../manual-setup.md#using-a-tool-on-another-machine).
 
 ## Configuration
 

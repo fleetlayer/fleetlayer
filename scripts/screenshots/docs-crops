@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Crop the docs' pictures (Start here, Features) out of the approved screenshots in VisualCI's gallery, light and dark,
+# into site/public/img/docs/<name>-<theme>.webp. Each docs card shows one thing its words name, readable at the
+# column's width, so it's a crop of a screen rather than the whole screen scaled down. Run it again when a cropped
+# screen changes (it needs curl and ImageMagick with WebP: run it on a build box, not the agents VM).
+#
+#   scripts/screenshots/docs-crops
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+out=site/public/img/docs
+mkdir -p "$out"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# name | gallery shot, with THEME for light or dark | crop: width x height + x + y, in the shot's own pixels
+crops="
+overview|overview-THEME-1440|1190x840+240+20
+sessions|sessions-THEME-390|390x292+0+800
+questions|questions-THEME-390|390x292+0+225
+approval|ios/approval-THEME|1206x904+0+440
+conversation|ios/conversation-THEME|1206x904+0+1700
+usage|usage-THEME-390|390x292+0+1840
+pages|pages-chat-THEME-390|390x292+0+60
+capacity|capacity-THEME-390|390x292+0+245
+"
+for line in $crops; do
+  IFS='|' read -r name shot geometry <<<"$line"
+  for theme in light dark; do
+    src="$tmp/$name-$theme.png"
+    curl -fsSL -o "$src" "https://app.visualci.com/g/docspring/fleetlayer/${shot/THEME/$theme}.png"
+    convert "$src" -crop "$geometry" +repage -quality 82 "$out/$name-$theme.webp"
+  done
+done
+ls -l "$out"

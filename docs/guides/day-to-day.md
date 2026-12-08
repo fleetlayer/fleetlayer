@@ -31,7 +31,7 @@ the same from any machine in the fleet:
 
 Steps only you can do, such as approving a request, are marked as such.
 
-This guide assumes nodes linked to a control plane, as in [Getting started](../getting-started.md) or
+This guide assumes nodes linked to a control plane, as in [the ten-minute walkthrough](../walkthrough.md) or
 [Start on your laptop](laptop.md). The examples use `planning@laptop` and `infra@server`.
 
 ## 1. See what's running
