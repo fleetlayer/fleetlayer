@@ -70,7 +70,12 @@ class ChainJoin(
     /** Why this phone can't join (no secure hardware, no face or fingerprint set up); null when it can. */
     fun unavailable(): String? = hardware.unavailable()
 
-    suspend fun run(code: String, label: String, host: JoinHost): JoinResult {
+    /**
+     * `inUse`: whether a fleet this phone keeps is on a chain with this plane's keys. Joining makes the keys afresh, so
+     * then it refuses before anything is touched, as `fleetlayer plane chain join` does (sc-11504): a mistyped code or
+     * a Cancel must never cost the phone the keys it approves with.
+     */
+    suspend fun run(code: String, label: String, host: JoinHost, inUse: (plane: String) -> Boolean = { false }): JoinResult {
         val served = try {
             roots.served()
         } catch (e: CancellationException) {
@@ -82,6 +87,7 @@ class ChainJoin(
         } catch (_: Exception) {
             return JoinResult.NotJoined("That address didn't answer as a Fleetlayer control plane.")
         }
+        if (inUse(served.plane)) return JoinResult.NotJoined(ALREADY_JOINED)
         val keys = ChainKeys(hardware, served.plane)
         val device = try {
             keys.make(label)
@@ -128,3 +134,5 @@ class ChainJoin(
         }
     }
 }
+
+internal const val ALREADY_JOINED = "This phone is on your chain there already. To join again, sign out of that fleet first."

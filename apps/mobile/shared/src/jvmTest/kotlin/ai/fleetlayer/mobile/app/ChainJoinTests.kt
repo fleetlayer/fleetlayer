@@ -70,6 +70,20 @@ class ChainJoinTests {
     }
 
     @Test
+    fun aJoinOnAPlaneInUseTouchesNoKeys() = runTest {
+        val first = PlayedFleet(v)
+        val joined = assertIs<JoinResult.Joined>(join(first, VectorRoots(v)).run("ABCDE-FGHIJ", "phone", PlayedPerson(first)))
+        val kept = hardware.keys.toMap()
+        val second = PlayedFleet(v, mismatch = true)
+        val roots = VectorRoots(v)
+        val out = assertIs<JoinResult.NotJoined>(join(second, roots).run("ABCDE-FGHIJ", "phone", PlayedPerson(second)) { it == v.plane })
+        assertEquals(ALREADY_JOINED, out.words)
+        assertEquals(kept, hardware.keys.toMap(), "the working keys are untouched")
+        assertEquals(joined.record.kid, ChainKeys(hardware, v.plane).device("phone")?.key?.kid)
+        assertNull(roots.pinned)
+    }
+
+    @Test
     fun aCancelledFaceCheckKeepsNothing() = runTest {
         val fleet = PlayedFleet(v)
         val roots = VectorRoots(v)

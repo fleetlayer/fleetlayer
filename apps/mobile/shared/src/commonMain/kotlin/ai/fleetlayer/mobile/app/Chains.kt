@@ -24,9 +24,12 @@ class Chains(
     /** Why this phone can't join a chain (no secure hardware, no face or fingerprint set up); null when it can. */
     fun unavailable(): String? = hardware.unavailable()
 
-    suspend fun join(address: String, code: String, label: String, host: JoinHost): JoinResult {
+    /** Joins at `address`; `accounts` are the fleets this phone keeps, whose chain keys a join must never replace. */
+    suspend fun join(address: String, code: String, label: String, host: JoinHost, accounts: List<Account>): JoinResult {
         val roots = roots(address) ?: return JoinResult.NotJoined("That fleet has no chains to join.")
-        return ChainJoin(transport(address), roots, hardware, crypto, now).run(code, label, host)
+        return ChainJoin(transport(address), roots, hardware, crypto, now).run(code, label, host) { plane ->
+            accounts.any { record(it)?.plane == plane } && ChainKeys(hardware, plane).device("") != null
+        }
     }
 
     /** The place this phone keeps on the chain at that fleet, when it joined one there. */

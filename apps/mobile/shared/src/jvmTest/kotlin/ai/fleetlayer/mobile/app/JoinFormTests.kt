@@ -85,6 +85,35 @@ class JoinFormTests {
     }
 
     @Test
+    fun aFailedSecondJoinLeavesTheApproverWorking() = runTest {
+        val fleet = PlayedFleet(v)
+        val (model, chains) = phone(fleet, VectorRoots(v))
+        val first = JoinForm(model)
+        first.address = "fleet.example.com"
+        first.code = "ABCDE-FGHIJ"
+        val run = launch { first.start() }
+        runCurrent()
+        first.answer(true)
+        runCurrent()
+        val numbers = assertIs<JoinStage.Numbers>(first.stage).shown.split(" ").filter { it.isNotEmpty() }.map { it.toInt() }
+        first.typed = Enrol.showConfirmation(fleet.typeOnE(numbers))
+        first.confirm()
+        advanceUntilIdle()
+        run.join()
+        assertTrue(first.joined)
+        val account = assertNotNull(model.current)
+        assertNotNull(chains.approver(assertNotNull(model.client), account))
+        // Settings' "Add this phone with a code" again, with a code that won't do: refused before any key is touched.
+        val again = JoinForm(model)
+        again.address = "fleet.example.com"
+        again.code = "KLMNO-PQRST"
+        again.start()
+        assertEquals(ALREADY_JOINED, again.problem)
+        assertFalse(again.joined)
+        assertNotNull(chains.approver(assertNotNull(model.client), account), "the phone still approves with its chain key")
+    }
+
+    @Test
     fun stoppingAtTheNumbersKeepsNothing() = runTest {
         val fleet = PlayedFleet(v)
         val roots = VectorRoots(v)

@@ -357,7 +357,7 @@ class AppModel(
     suspend fun join(address: String, code: String, host: JoinHost): String? {
         val url = fleetURL(address) ?: return "That isn't an address."
         val chains = chains ?: return joinUnavailable
-        return when (val out = chains.join(url, code, deviceName, host)) {
+        return when (val out = chains.join(url, code, deviceName, host, accounts)) {
             is JoinResult.NotJoined -> out.words
             is JoinResult.Joined -> {
                 // The record is kept before the fleet is shown, so its approvals are signed with the chain key at once.
