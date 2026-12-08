@@ -220,24 +220,6 @@ pub struct Node {
     pub audit: audit::NodeAudit,
 }
 
-/// `control:` for `fleetlayer-node config` (sc-10924): the address, the token file's path (never the token), and
-/// whether the node trusts its plane, as it applies, saying when that comes from the address rather than node.yaml.
-fn control_text(control: Option<&config::ControlConfig>) -> anyhow::Result<String> {
-    let Some(c) = control else { return Ok("# control: none (this node runs without a control plane)\n".into()) };
-    let v = serde_json::json!({"control": {
-        "url": c.url,
-        "token_file": c.token_file,
-        "untrusted": c.untrusted(),
-    }});
-    let mut text = yaml_serde::to_string(&v)?;
-    if c.untrusted.is_none() {
-        text.push_str(
-            "# untrusted: not set in node.yaml, so it follows the address (true only under fleetlayer.cloud)\n",
-        );
-    }
-    Ok(text)
-}
-
 #[cfg(test)]
 impl Node {
     /// A node for tests: no plugins and no control plane, its files under `home`.
@@ -394,7 +376,6 @@ async fn main() -> anyhow::Result<()> {
                 cfg.user(),
                 cfg.socket().display()
             );
-            print!("{}", control_text(cfg.control.as_ref())?);
             println!("{}", yaml_serde::to_string(&serde_json::json!({"plugins": cfg.plugins}))?);
             Ok(())
         }
@@ -632,28 +613,5 @@ async fn shutdown() {
     tokio::select! {
         _ = term.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
-    }
-}
-
-#[cfg(test)]
-mod control_text_tests {
-    use super::*;
-
-    #[test]
-    fn the_control_block_shows_with_its_token_files_path_and_whether_its_trusted() {
-        let c = |url: &str, untrusted| config::ControlConfig {
-            url: url.into(),
-            token_file: "/home/me/.config/fleetlayer/node-token".into(),
-            untrusted,
-        };
-        let t = control_text(Some(&c("wss://plane.example.com/v1/link", Some(true)))).unwrap();
-        assert!(t.contains("url: wss://plane.example.com/v1/link"), "{t}");
-        assert!(t.contains("token_file: /home/me/.config/fleetlayer/node-token"), "{t}");
-        assert!(t.contains("untrusted: true") && !t.contains("follows the address"), "{t}");
-        let t = control_text(Some(&c("wss://acme.fleetlayer.cloud/v1/link", None))).unwrap();
-        assert!(t.contains("untrusted: true") && t.contains("follows the address"), "{t}");
-        let t = control_text(Some(&c("ws://10.0.0.5:7600/v1/link", None))).unwrap();
-        assert!(t.contains("untrusted: false"), "{t}");
-        assert!(control_text(None).unwrap().contains("none"));
     }
 }

@@ -8,7 +8,10 @@ asks. Who administers the plane is a separate thing, made on people's own device
 ## What a plane has
 
 - **An ID**, such as `fp_k3v9…`: 26 base32 characters after `fp_`. It's a hash of the plane's first key and of its
-  recovery key, so it never changes, whatever happens to the keys.
+  recovery key, so it never changes, whatever happens to the keys. A plane its owner's app set up (a hosted cell's)
+  has an `fk_` ID instead, hashed under another domain (`fleetlayer-plane-id-kit/1` for `fleetlayer-plane-id/1`): its
+  recovery key came from the owner's recovery kit, and putting that in the ID means its card can't hide it
+  ([Plane root](plane-root.md)).
 - **Keys** (Ed25519). The everyday key signs the card. A rotation adds a new key, signed by the current one, and the
   old key stays accepted for seven days (or none, when it may have been stolen).
 - **A recovery key**, made at setup and given to you once to keep in your password manager. It does one thing: replace

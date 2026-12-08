@@ -237,7 +237,7 @@ class PlaneRoots(
         val text = answer.body.decodeToString()
         val reason = lenient { readJson(text) { it.asObject()["error"]?.asString() } }
         return when (answer.status) {
-            in 200 until 300 -> lenient { readJson(text) { it.asObject()["plane_id"]?.asString() } }?.takeIf { it.startsWith("fp_") }
+            in 200 until 300 -> lenient { readJson(text) { it.asObject()["plane_id"]?.asString() } }?.takeIf { PlaneRoot.isPlaneId(it) }
                 ?: throw PlaneRootProblem("The plane's answer couldn't be read. Asking again is safe.")
             401 -> throw PlaneRootProblem("That setup code is wrong, used or expired.")
             409 -> throw PlaneRootProblem(

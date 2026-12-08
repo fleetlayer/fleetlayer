@@ -937,7 +937,8 @@ async fn pool_dry(app: &App, tenant: &str) {
 
 /// A local name for a guest: `guest-<the name it asked for>` when that's free, else from its plane ID.
 async fn guest_name(db: &Db, tenant: &str, asked: &str, plane_id: &str) -> Result<String, String> {
-    let short: String = plane_id.trim_start_matches("fp_").chars().take(8).collect::<String>().to_ascii_lowercase();
+    let bare = plane_id.strip_prefix("fp_").or_else(|| plane_id.strip_prefix("fk_")).unwrap_or(plane_id);
+    let short: String = bare.chars().take(8).collect::<String>().to_ascii_lowercase();
     let mut tries = vec![];
     if !asked.is_empty() && asked.len() <= 34 {
         tries.push(format!("guest-{asked}"));
@@ -1218,7 +1219,9 @@ pub fn parse_link(link: &str, allow_private: bool) -> Result<(String, String, St
     let (base, plane_id) = link.trim().split_once('#').ok_or(
         "a door's link ends with #<plane ID> (https://fleet.example.com/join/<door>#fp_…): ask for the whole link",
     )?;
-    if !plane_id.starts_with("fp_") || plane_id.len() > 64 || !plane_id[3..].chars().all(|c| c.is_ascii_alphanumeric())
+    if !(plane_id.starts_with("fp_") || plane_id.starts_with("fk_"))
+        || plane_id.len() > 64
+        || !plane_id[3..].chars().all(|c| c.is_ascii_alphanumeric())
     {
         return Err("the link's #<plane ID> isn't a plane ID".into());
     }

@@ -437,7 +437,7 @@ impl Draft {
 
     /// The fields' own checks, before anything about the chain.
     fn well_formed(&self) -> Result<(), ChainError> {
-        if !is_id(&self.plane, "fp_") {
+        if !crate::is_plane_id(&self.plane) {
             return fail(ErrorKind::Malformed, format!("{:?} isn't a plane ID", self.plane));
         }
         if !is_id(&self.root, "fr_") {

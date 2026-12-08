@@ -44,11 +44,7 @@ pub struct PlaneSeen {
 impl PlaneSeen {
     /// From the health check's JSON: an ID is kept only when it's shaped like one (the body is the cell's own text).
     pub fn from_health(v: &serde_json::Value) -> PlaneSeen {
-        let id = v["plane"].as_str().filter(|p| {
-            p.len() == 29
-                && p.starts_with("fp_")
-                && p[3..].bytes().all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
-        });
+        let id = v["plane"].as_str().filter(|p| fleetlayer_plane::is_plane_id(p));
         PlaneSeen {
             id: id.map(str::to_string),
             waiting: v["planeWaiting"].as_bool().unwrap_or(false),

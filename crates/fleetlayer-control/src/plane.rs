@@ -590,6 +590,7 @@ mod tests {
             id: plane::plane_id(&g.public(), &r.public()),
             genesis: plane::public_b64(&g.public()),
             recovery_hash: rh,
+            recovery: None,
             history,
             keys,
             issued: now,

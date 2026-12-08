@@ -302,6 +302,7 @@ mod tests {
             id: crate::plane_id(&g.public(), &r.public()),
             genesis: crate::public_b64(&g.public()),
             recovery_hash: rh,
+            recovery: None,
             history: vec![],
             keys: crate::replay(&g.public(), &rh_raw, &[], now).unwrap(),
             issued: now,

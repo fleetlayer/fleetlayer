@@ -545,7 +545,7 @@ async fn send_version(
         Sent::Unknown(e) => e,
     };
     let wanted = root::hash(&v.draft.bytes());
-    if let Ok(Some((versions, _))) = fetch_chain(client, base).await
+    if let Ok(Some((versions, _, _))) = fetch_chain(client, base).await
         && versions.iter().any(|x| x.draft.version == v.draft.version && root::hash(&x.draft.bytes()) == wanted)
     {
         return Ok(true);
@@ -566,19 +566,18 @@ pub(crate) fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
-/// The plane's ID, from its signed card.
-async fn plane_id(client: &reqwest::Client, base: &str) -> anyhow::Result<String> {
+/// The plane's signed card, checked.
+async fn plane_card(client: &reqwest::Client, base: &str) -> anyhow::Result<fleetlayer_plane::Card> {
     let (status, v) = get(client, &format!("{base}/.well-known/fleetlayer-plane")).await?;
     if status != 200 {
         bail!("{base} has no plane card ({status}): its plane signer isn't set up yet");
     }
     let signed: fleetlayer_plane::Signed = serde_json::from_value(v["card"].clone()).context("the plane's card")?;
-    let card = fleetlayer_plane::check_card(&signed, now()).map_err(|e| anyhow!("the plane's card: {e}"))?;
-    Ok(card.id)
+    fleetlayer_plane::check_card(&signed, now()).map_err(|e| anyhow!("the plane's card: {e}"))
 }
 
-/// The served chain, checked from version 1; none before a root is made.
-async fn fetch_chain(client: &reqwest::Client, base: &str) -> anyhow::Result<Option<(Vec<Version>, root::State)>> {
+/// The served chain, checked from version 1, and the kit proof served with it; none before a root is made.
+async fn fetch_chain(client: &reqwest::Client, base: &str) -> anyhow::Result<Option<Served>> {
     let (status, v) = get(client, &format!("{base}/.well-known/fleetlayer-plane-root")).await?;
     if status == 404 {
         return Ok(None);
@@ -588,12 +587,20 @@ async fn fetch_chain(client: &reqwest::Client, base: &str) -> anyhow::Result<Opt
     }
     let versions: Vec<Version> = serde_json::from_value(v["versions"].clone()).context("the plane's root")?;
     let state = root::replay(&versions, None, now()).map_err(|e| anyhow!("the plane's root doesn't check out: {e}"))?;
-    Ok(Some((versions, state)))
+    let proof = match v.get("kit_proof") {
+        None | Some(Value::Null) => None,
+        Some(p) => Some(serde_json::from_value(p.clone()).context("the kit proof served with the plane's root")?),
+    };
+    Ok(Some((versions, state, proof)))
 }
+
+/// A plane's served chain, where it leaves the root, and the kit proof served with it.
+type Served = (Vec<Version>, root::State, Option<fleetlayer_plane::kit::Proof>);
 
 /// The served chain, checked from version 1 and against the plane's card: the root must name the plane whose card this
 /// address serves, so a root naming another plane can't dodge that plane's pin, and the card must show the plane this
-/// device pinned at the address (or one the person re-pins: `check_address`).
+/// device pinned at the address (or one the person re-pins: `check_address`). On a plane its owner's app set up (the
+/// card says `recovery: "kit"`), version 1 must come with a kit proof that checks against the card (sc-10810).
 pub(crate) async fn fetch_for(
     client: &reqwest::Client,
     base: &str,
@@ -602,8 +609,9 @@ pub(crate) async fn fetch_for(
     repin: bool,
     typed: Option<&str>,
 ) -> anyhow::Result<(String, Vec<Version>, root::State, bool)> {
-    let id = plane_id(client, base).await?;
-    let (versions, s) = fetch_chain(client, base).await?.ok_or_else(|| anyhow!("{base} has no root yet"))?;
+    let card = plane_card(client, base).await?;
+    let id = card.id.clone();
+    let (versions, s, proof) = fetch_chain(client, base).await?.ok_or_else(|| anyhow!("{base} has no root yet"))?;
     // Neither refusal names the card's plane: a re-pin asks for its ID as the operator gave it.
     if s.plane != id {
         bail!("{base} serves a root for plane {}, not the plane its card shows: don't act on it", s.plane);
@@ -613,6 +621,8 @@ pub(crate) async fn fetch_for(
     {
         bail!("this plane serves root {}, not the {g} you gave: don't act on it", s.root);
     }
+    fleetlayer_plane::kit::check_served(&card, &versions, proof.as_ref())
+        .map_err(|e| anyhow!("{base}: {e}: don't act on it"))?;
     let repinned = check_address(pins, base, &id, repin, typed)?;
     Ok((id, versions, s, repinned))
 }
@@ -760,7 +770,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                     }
                 }
             }
-            if let Some((_, s)) = fetch_chain(&client, &base).await? {
+            if let Some((_, s, _)) = fetch_chain(&client, &base).await? {
                 bail!("plane {id} has a root already ({}), made by someone else's device or an earlier run", s.root);
             }
             if device_path(&dir, &id).exists() {

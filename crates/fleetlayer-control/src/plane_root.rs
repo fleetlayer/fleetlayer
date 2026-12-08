@@ -225,6 +225,8 @@ pub async fn accept_proved(
         .map_err(internal)?;
     let before =
         if versions.is_empty() { None } else { Some(root::replay(&versions, None, STORED).map_err(internal)?) };
+    // The proof checked here, kept with version 1 and served with the chain, for clients to check against the card.
+    let mut checked = None;
     if before.is_none() {
         let code = code.ok_or((StatusCode::UNAUTHORIZED, "making a plane's root takes its setup code".to_string()))?;
         // A plane its owner's app initialised (`POST /v1/plane/init`): only the code that init used, and that one even
@@ -268,6 +270,7 @@ pub async fn accept_proved(
                     format!("this plane was set up with a recovery kit this device doesn't hold ({e})"),
                 )
             })?;
+            checked = Some(serde_json::to_string(proof).map_err(internal)?);
         }
     }
     let state = root::check(before.as_ref(), v, at).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
@@ -283,12 +286,14 @@ pub async fn accept_proved(
     }
     let body = serde_json::to_string(v).map_err(internal)?;
     let inserted = sqlx::query(
-        "INSERT INTO plane_root (tenant, version, body, accepted_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+        "INSERT INTO plane_root (tenant, version, body, accepted_at, kit_proof) VALUES (?, ?, ?, ?, ?) \
+         ON CONFLICT DO NOTHING",
     )
     .bind(DEFAULT_TENANT)
     .bind(v.draft.version as i64)
     .bind(body)
     .bind(at)
+    .bind(checked)
     .execute(&mut *tx)
     .await
     .map_err(internal)?;
@@ -315,15 +320,31 @@ fn summary(s: &root::State, versions: &[Version]) -> Value {
            "versions": versions})
 }
 
-/// `GET /.well-known/fleetlayer-plane-root`: every version, and where they leave the root. Public, like the card: it
-/// holds public keys and hashes, no names. 404 before a root is made.
+/// `GET /.well-known/fleetlayer-plane-root`: every version, and where they leave the root, and on a plane its owner's
+/// app set up the kit proof version 1 came with (`kit_proof`, which clients check against the card). Public, like the
+/// card: it holds public keys and hashes, no names. 404 before a root is made.
 pub async fn well_known(State(app): State<Arc<App>>) -> Result<Json<Value>, Refusal> {
     let versions = chain(&app.db).await.map_err(internal)?;
     if versions.is_empty() {
         return Err((StatusCode::NOT_FOUND, "this plane has no root yet".into()));
     }
     let s = root::replay(&versions, None, STORED).map_err(internal)?;
-    Ok(Json(summary(&s, &versions)))
+    let mut out = summary(&s, &versions);
+    if let Some(p) = kit_proof(&app.db).await.map_err(internal)? {
+        out["kit_proof"] = p;
+    }
+    Ok(Json(out))
+}
+
+/// The kit proof version 1 came with, if this plane needed one (`accept_proved`).
+async fn kit_proof(db: &Db) -> Result<Option<Value>, String> {
+    let p: Option<Option<String>> =
+        sqlx::query_scalar("SELECT kit_proof FROM plane_root WHERE tenant = ? AND version = 1")
+            .bind(DEFAULT_TENANT)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    p.flatten().map(|p| serde_json::from_str(&p).map_err(|e| format!("a stored kit proof: {e}"))).transpose()
 }
 
 /// `POST /v1/plane/root/setup` (admin token): a setup code for making the root, `{code, expiresAt}`.
@@ -613,6 +634,8 @@ mod tests {
         assert_eq!(try_with(Some(&good), &theirs).await.unwrap_err().0, StatusCode::FORBIDDEN);
         assert!(chain(&db).await.unwrap().is_empty());
         assert_eq!(try_with(Some(&good), &first()).await.unwrap().version, 1);
+        // Kept with version 1 and served with the chain, for clients to check against the card (sc-10810).
+        assert_eq!(kit_proof(&db).await.unwrap(), Some(serde_json::to_value(&good).unwrap()));
     }
 
     #[tokio::test]
@@ -630,6 +653,7 @@ mod tests {
         // No more codes once there's a root, and the chain is served as stored.
         assert_eq!(new_setup_code(&db, NOW).await.unwrap_err().0, StatusCode::CONFLICT);
         assert_eq!(state(&db).await.unwrap().unwrap(), s);
+        assert_eq!(kit_proof(&db).await.unwrap(), None, "a plane set up by hand keeps no kit proof");
     }
 
     #[tokio::test]

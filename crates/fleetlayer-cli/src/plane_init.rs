@@ -76,7 +76,25 @@ pub fn kept_seed(dir: &Path, base: &str) -> anyhow::Result<Option<[u8; 32]>> {
 /// The kit kept for `base` whose plane signer key is the one `card` names: a set-up from an earlier run that stopped
 /// before the root was made.
 pub fn kept_kit_for(dir: &Path, base: &str, card: &fleetlayer_plane::Card) -> anyhow::Result<Option<Key>> {
-    Ok(kept_seed(dir, base)?.filter(|seed| signer_hash(seed) == card.recovery_hash).map(|seed| Key::from_seed(&seed)))
+    let Some(seed) = kept_seed(dir, base)?.filter(|seed| signer_hash(seed) == card.recovery_hash) else {
+        return Ok(None);
+    };
+    require_kit(card)?;
+    Ok(Some(Key::from_seed(&seed)))
+}
+
+/// A plane set up around this device's kit must say so, in its card and its ID (`fk_`, sc-10929): a card for the same
+/// recovery key that says it was set up by hand would let every other device skip the kit proof.
+fn require_kit(card: &fleetlayer_plane::Card) -> anyhow::Result<()> {
+    if card.recovery.as_deref() != Some(fleetlayer_plane::RECOVERY_KIT) || !fleetlayer_plane::is_kit_plane_id(&card.id)
+    {
+        bail!(
+            "plane {} didn't set itself up from your recovery kit (its card doesn't say kit, and its ID isn't an fk_ \
+             one): don't use it",
+            card.id
+        );
+    }
+    Ok(())
 }
 
 /// The card's recovery hash for a plane set up around `seed`'s signer key.
@@ -123,7 +141,7 @@ pub async fn set_up(client: &reqwest::Client, base: &str, dir: &Path, code: &str
     let plane = match status {
         200..=299 => v["plane_id"]
             .as_str()
-            .filter(|p| p.starts_with("fp_"))
+            .filter(|p| fleetlayer_plane::is_plane_id(p))
             .ok_or_else(|| anyhow!("the plane's answer couldn't be read; {again}"))?
             .to_string(),
         401 => bail!("that setup code is wrong, used or expired{why}"),
@@ -141,8 +159,11 @@ pub async fn set_up(client: &reqwest::Client, base: &str, dir: &Path, code: &str
         bail!("the plane said it's {plane}, and its card says {}: don't use it", card.id);
     }
     if card.recovery_hash != signer_hash(&seed) {
-        bail!("plane {plane} wasn't set up with this device's recovery key: someone else set it up first. Don't use it");
+        bail!(
+            "plane {plane} wasn't set up with this device's recovery key: someone else set it up first. Don't use it"
+        );
     }
+    require_kit(&card)?;
     Ok((plane, Key::from_seed(&seed)))
 }
 

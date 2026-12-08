@@ -54,7 +54,12 @@ pub fn prove(v1: &Version, kit: &Key) -> Proof {
     let signer = root::signer_recovery_key(&kit.seed());
     let (rr, pr) = (b64(&kit.public()), b64(&signer.public()));
     let msg = bytes(&v1.draft.plane, &root::hash(&v1.draft.bytes()), &rr, &pr);
-    Proof { root_sig: b64(&kit.sign_raw(&msg)), plane_sig: b64(&signer.sign_raw(&msg)), root_recovery: rr, plane_recovery: pr }
+    Proof {
+        root_sig: b64(&kit.sign_raw(&msg)),
+        plane_sig: b64(&signer.sign_raw(&msg)),
+        root_recovery: rr,
+        plane_recovery: pr,
+    }
 }
 
 fn check_sig(public: &[u8; 32], msg: &[u8], sig: &str, whose: &str) -> Result<(), String> {
@@ -82,6 +87,22 @@ pub fn check(p: &Proof, v1: &Version, plane_recovery_hash: &[u8]) -> Result<(), 
     let msg = bytes(&v1.draft.plane, &root::hash(&v1.draft.bytes()), &p.root_recovery, &p.plane_recovery);
     check_sig(&rr, &msg, &p.root_sig, "root's")?;
     check_sig(&pr, &msg, &p.plane_sig, "plane's")
+}
+
+/// Check the root a plane serves (`versions`, from version 1, and the kit proof served beside them) against its card,
+/// which has checked out ([`crate::check_card`]). A card that says [`crate::RECOVERY_KIT`] is a plane its owner's app
+/// set up: its version 1 counts only with a proof that checks against the card, or whoever hosts it could have made the
+/// root around a recovery key of its own. Any other card is a plane set up by hand, and there's nothing to check.
+pub fn check_served(card: &crate::Card, versions: &[Version], proof: Option<&Proof>) -> Result<(), String> {
+    if card.recovery.as_deref() != Some(crate::RECOVERY_KIT) {
+        return Ok(());
+    }
+    let v1 = versions.first().filter(|v| v.draft.version == 1).ok_or("the plane's root has no version 1")?;
+    let p = proof.ok_or(
+        "this plane was set up by its owner's app, and it serves no kit proof for its root: the root may not be the \
+         owner's",
+    )?;
+    check(p, v1, &unb64(&card.recovery_hash)?).map_err(|e| format!("the root's kit proof doesn't check out: {e}"))
 }
 
 /// The proof as the HTTP header carries it.
@@ -138,8 +159,14 @@ mod tests {
         assert_eq!(v.sig, "pnqJUKGIn0OeaIRJAKabTygG4Iwt5uw8qFGcVmSa3hs31zHXnnY5dCUdy0cc7S_z9IkjE6ps_7FpvoDosmGxDg");
         assert_eq!(p.root_recovery, "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg");
         assert_eq!(p.plane_recovery, "PRl6jM7lyxZd1YUcJeO9o45AqYPMJ8wJHlZ2-ms4hh4");
-        assert_eq!(p.root_sig, "Uot2_uSzqYmfE3gBFnOtxKNLTG5G6lW5YRXueqdO0cYJACk7dQERSY_Qgcnbh4HORyWS0JnkDKqVCJmHJ3B9Bw");
-        assert_eq!(p.plane_sig, "hZEWM7YSCMV7td16n1qfyiF_0TuhI1WouFiLrKR_ulPZLI8GRaspzrMKdj5Tsbu-GzH8QtPmd_Qx23dTcKVfDQ");
+        assert_eq!(
+            p.root_sig,
+            "Uot2_uSzqYmfE3gBFnOtxKNLTG5G6lW5YRXueqdO0cYJACk7dQERSY_Qgcnbh4HORyWS0JnkDKqVCJmHJ3B9Bw"
+        );
+        assert_eq!(
+            p.plane_sig,
+            "hZEWM7YSCMV7td16n1qfyiF_0TuhI1WouFiLrKR_ulPZLI8GRaspzrMKdj5Tsbu-GzH8QtPmd_Qx23dTcKVfDQ"
+        );
         assert_eq!(p.plane_recovery, b64(&root::signer_recovery_key(&kit().seed()).public()));
         assert_eq!(from_header(&to_header(&p)).unwrap(), p);
     }
@@ -154,6 +181,38 @@ mod tests {
         // A proof from our kit for a version that names another root recovery key.
         let p = prove(&v1(&kit().public()), &kit());
         assert!(check(&p, &v, &signer_hash(&kit())).unwrap_err().contains("version 1 names"));
+    }
+
+    fn card(kit: &Key, recovery: Option<&str>) -> crate::Card {
+        crate::Card {
+            v: 1,
+            id: PLANE.into(),
+            genesis: String::new(),
+            recovery_hash: b64(&signer_hash(kit)),
+            recovery: recovery.map(str::to_string),
+            history: vec![],
+            keys: vec![],
+            issued: NOW,
+            expires: NOW + 60,
+        }
+    }
+
+    #[test]
+    fn a_root_served_for_a_kit_card_needs_its_proof() {
+        let v = v1(&kit().public());
+        let p = prove(&v, &kit());
+        let kit_card = card(&kit(), Some(crate::RECOVERY_KIT));
+        check_served(&kit_card, std::slice::from_ref(&v), Some(&p)).unwrap();
+        let none = check_served(&kit_card, std::slice::from_ref(&v), None).unwrap_err();
+        assert!(none.contains("serves no kit proof"), "{none}");
+        // The host made the root around a recovery key of its own, and proved it with that key's own kit.
+        let other = Key::from_seed(&[7; 32]);
+        let theirs = v1(&other.public());
+        let e = check_served(&kit_card, std::slice::from_ref(&theirs), Some(&prove(&theirs, &other))).unwrap_err();
+        assert!(e.contains("its signer was set up with"), "{e}");
+        assert!(check_served(&kit_card, &[], Some(&p)).unwrap_err().contains("no version 1"));
+        // A plane set up by hand: nothing to check, with or without a proof.
+        check_served(&card(&kit(), None), std::slice::from_ref(&theirs), None).unwrap();
     }
 
     #[test]
