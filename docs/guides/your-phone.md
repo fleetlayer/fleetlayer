@@ -27,7 +27,11 @@ Your phone needs an `https` address for your computer that works from anywhere. 
   `https://k7m2qx4fpa.fleetlayer.link`. The relay passes each connection on without opening it: your computer holds
   the certificate, and the relay only sees which address a connection is for. You do trust whoever runs it, as
   [how the relay works](../relay.md) explains; with Tailscale you depend on nobody else.
-  `fleetlayer up --no-relay` leaves it out.
+  `fleetlayer up --no-relay` leaves it out, and removing the relay's block from `control.yaml` later stops it for
+  good: `up` remembers either choice.
+
+With Tailscale installed but stopped or signed out, `fleetlayer up` asks you to start it rather than using the relay,
+so a fleet you meant for your tailnet never ends up on the internet.
 
 Already serving your fleet at an address of your own ([HTTPS from the control plane](../tls.md))? `fleetlayer up`
 leaves your settings alone.
