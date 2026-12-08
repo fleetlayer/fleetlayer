@@ -571,7 +571,7 @@ fn machine_list(s: &Snapshot, machines: &[(String, Vec<&Node>)], now: i64, page:
         if nodes.len() > 1 {
             meta.push(plural(nodes.len(), "node", "nodes"));
         }
-        if let Some(swap) = machine_swap(s, machine, nodes, now) {
+        if let Some(swap) = crate::capacity::machine_swap(s, machine, nodes, now) {
             meta.push(swap);
         }
         let _ = write!(
@@ -607,17 +607,6 @@ fn machine_list(s: &Snapshot, machines: &[(String, Vec<&Node>)], now: i64, page:
     }
     o.push_str("</div>");
     o
-}
-
-/// The machine's swap in use, from its fresh `capacity.host` reading (keyed by the machine's name, or published by one
-/// of its nodes).
-fn machine_swap(s: &Snapshot, machine: &str, nodes: &[&Node], now: i64) -> Option<String> {
-    let r = crate::capacity::newest(s, "capacity.host")
-        .into_iter()
-        .filter(|r| !crate::capacity::is_stale(r, now))
-        .find(|r| r.key == machine || nodes.iter().any(|n| n.name == r.node))?;
-    let used = r.data["swapUsed"].as_u64()?;
-    Some(if used == 0 { "no swap used".into() } else { format!("{} in swap", crate::capacity::bytes(used as f64)) })
 }
 
 /// A node's sessions against its `capacity.max_sessions`, and whether it's full (with why, on hover).
