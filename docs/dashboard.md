@@ -52,7 +52,8 @@ admin (People, Teams, Rules, Access, Guests).
   `close` the holder's session); its holder is told who ended it. What another person's lease claims (its payload,
   reason and how it ended) shows only to someone who may read the holder's session, asked of the leases plugin as you,
   so it needs the dashboard's delegate token.
-- **Usage**: what the agents use of each subscription. First, the burn rate and forecast for each harness's
+- **Usage**: what the agents use of each subscription. It joins the sidebar once a second account is seen (Claude, Codex or
+  any harness whose node reads its usage); its address works before that. First, the burn rate and forecast for each harness's
   accounts together: how much of the week is left, how fast it's going now and over the last day, when they all run
   dry and for how long, tokens an hour and what they'd cost on the API, with charts over the last week (the rate
   solid, the day's average dashed; hover for the figures) ([Usage and forecasts](usage.md)). Each account's row adds

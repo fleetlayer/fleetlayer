@@ -249,7 +249,10 @@ impl Session {
         Some(match p["kind"].as_str() {
             Some("permission") => prompt::wants_to_run(p["tool"]["name"].as_str().unwrap_or("a tool")),
             Some("plan") => prompt::HAS_PLAN.into(),
-            _ => p["questions"][0]["question"].as_str().map(str::to_string).unwrap_or_else(|| prompt::HAS_QUESTION.into()),
+            _ => p["questions"][0]["question"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| prompt::HAS_QUESTION.into()),
         })
     }
 }
@@ -913,6 +916,13 @@ impl Cache {
     /// the control plane or waiting for a read in progress: for an action that can go on what the person was shown.
     pub async fn kept(&self, person: Option<&str>) -> Option<std::sync::Arc<Snapshot>> {
         self.within(&person.map(str::to_string), KEPT_FOR).await
+    }
+
+    /// [`Cache::kept`] without waiting: None while a read holds the cache (rarely, and only for a moment), for drawing
+    /// the page around what was just read.
+    pub fn kept_now(&self, person: Option<&str>) -> Option<std::sync::Arc<Snapshot>> {
+        let per = self.per_person.try_lock().ok()?;
+        per.get(&person.map(str::to_string)).filter(|(at, _)| at.elapsed() < KEPT_FOR).map(|(_, s)| s.clone())
     }
 
     async fn within(&self, key: &Option<String>, age: Duration) -> Option<std::sync::Arc<Snapshot>> {

@@ -733,6 +733,9 @@ struct PageQuery {
 
 fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> String {
     let title = NAV.iter().find(|(p, _, _)| *p == page).map(|(_, _, t)| *t).unwrap_or("Overview");
+    // A page that's only useful once something is in use waits for it (sc-11020): Usage for a second account. It's
+    // always there while it's the page open, so a link to it keeps its place.
+    let usage = page == Page::Usage || app.cache.kept_now(person_id(viewer)).is_none_or(|s| crate::usage::in_use(&s));
     let mut nav = String::new();
     for (group, pages) in SIDEBAR {
         if !group.is_empty() {
@@ -741,6 +744,9 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
         nav.push_str("<ul>");
         for (p, icon) in *pages {
             let Some((_, href, label)) = NAV.iter().find(|(x, _, _)| x == p) else { continue };
+            if *p == Page::Usage && !usage {
+                continue;
+            }
             let _ = write!(
                 nav,
                 r#"<li><a href="{href}"{}>{}<span>{label}</span>{}</a></li>"#,
@@ -3461,6 +3467,22 @@ mod tests {
         assert_eq!(v["commit"].as_str(), fleetlayer_protocol::build::commit());
         let (_, _, css) = get(&app, "/_/assets/dashboard.css", None).await;
         assert!(css.contains("--color-accent"));
+    }
+
+    #[tokio::test]
+    async fn usage_joins_the_sidebar_with_a_second_account() {
+        let one = Arc::new(App::new(
+            Source::Demo(crate::demo::Demo::of(crate::demo::Fleet::One)),
+            Auth::open(),
+            Some("http://127.0.0.1:7690".into()),
+            vec![],
+        ));
+        let (_, _, body) = get(&one, "/", None).await;
+        assert!(!body.contains(r#"<a href="/usage""#), "a newcomer with no account read yet: {body}");
+        let (_, _, body) = get(&one, "/usage", None).await;
+        assert!(body.contains(r#"<a href="/usage" aria-current="page">"#), "its own page keeps it");
+        let (_, _, body) = get(&demo(), "/", None).await;
+        assert!(body.contains(r#"<a href="/usage">"#), "the demo's three accounts");
     }
 
     #[tokio::test]
