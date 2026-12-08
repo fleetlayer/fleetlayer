@@ -24,20 +24,17 @@ keep (passkeys belong to it).
 
 ## 1. Get the sign-in service ready for them
 
-Two settings in the sign-in service's config make their first minutes work without you:
+One setting in the sign-in service's config makes their first minutes work without you:
 
 ```yaml
 fleet: https://fleet.example.com        # your control plane's public address
-clients:
-  - name: mobile                        # the Fleetlayer app
-    device: true
-    redirect_uris: ["ai.fleetlayer.mobile:/signin"]
 ```
 
 - **`fleet:`**: the page they land on after making their passkey tells them to install the app and shows this
   address, with an **Open in the Fleetlayer app** button and a QR code. Without it, the page tells them to ask you
   for the address.
-- **The `mobile` client** is how the app signs in. Everyone may use it by default; nothing else needs a rule.
+- **The app** signs in through the service's built-in `mobile` client. Everyone may use it by default; nothing else
+  needs a rule.
 
 In `control.yaml`, `signin:` set to the sign-in service's address makes `invite add` print the link to send.
 

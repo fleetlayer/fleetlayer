@@ -3724,3 +3724,28 @@ mod devices;
 
 #[path = "puts_tests.rs"]
 mod puts;
+
+#[tokio::test]
+async fn the_phone_apps_client_is_built_in_and_a_listed_one_takes_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("token"), "fls_x").unwrap();
+    let build = |clients: Value| {
+        let cfg = serde_json::from_value::<crate::Config>(json!({
+            "dir": dir.path().join("state"), "issuer": "https://signin.example.com",
+            "control_plane": "http://127.0.0.1:1", "token_file": dir.path().join("token"), "listen": "127.0.0.1:0",
+            "clients": clients,
+        }))
+        .unwrap();
+        crate::build(cfg, dir.path()).unwrap().0
+    };
+    let app = build(json!([]));
+    let mobile = app.client("mobile").expect("built in");
+    assert!(mobile.device);
+    assert_eq!(mobile.redirect_uris, vec!["ai.fleetlayer.mobile:/signin".to_string()]);
+    let app = build(json!([{"name": "mobile", "device": true, "redirect_uris": ["ai.example.app:/signin"]}]));
+    assert_eq!(
+        app.client("mobile").unwrap().redirect_uris,
+        vec!["ai.example.app:/signin".to_string()],
+        "the listed one"
+    );
+}
