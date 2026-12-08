@@ -400,7 +400,12 @@ struct SessionsView: View {
                 if !model.loaded && model.link == .connecting {
                     ProgressView()
                 } else if model.loaded && model.sections.isEmpty {
-                    ContentUnavailableView("No sessions", systemImage: "terminal")
+                    // What shows up here and how, with no picture (DESIGN.md's empty states).
+                    ContentUnavailableView {
+                        Text("Your sessions show up here")
+                    } description: {
+                        Text("Start one in your terminal on any of your computers.")
+                    }
                 } else if typed && sections.isEmpty && TranscriptSearch.problem(with: search) != nil {
                     ContentUnavailableView.search(text: search)
                 }

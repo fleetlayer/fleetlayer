@@ -27,6 +27,13 @@ nonisolated enum Demo {
     /// (Tuesday 1 December 2026, 9:41 in the morning in California, where the tests set the clock's time zone.)
     static let frozen: Bool = on && ProcessInfo.processInfo.arguments.contains("-frozen")
     static let launched: Date = frozen ? Date(timeIntervalSince1970: 1_796_146_860) : Date()
+    /// The pictures of the first run (sc-11014): `-demo -fresh` opens on the sign-in screen, as just installed, and
+    /// `-demoFleet one` signs in to a made-up fleet of one computer with no sessions yet.
+    static let fresh: Bool = on && ProcessInfo.processInfo.arguments.contains("-fresh")
+    static let one: Bool = {
+        let a = ProcessInfo.processInfo.arguments
+        return on && a.firstIndex(of: "-demoFleet").map { a.indices.contains($0 + 1) && a[$0 + 1] == "one" } == true
+    }()
 }
 
 /// A time in words against the moment the app shows times against ("in 2 hours", "yesterday"), so the made-up fleet's
@@ -441,6 +448,13 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
     }
 
     private static func fleet() -> [String: Any] {
+        if Demo.one {
+            return [
+                "etag": "e\(rev)",
+                "nodes": [["name": "laptop", "machine": "laptop", "user": "sam", "version": "0.4.15", "online": true]],
+                "sessions": [Any](), "view": view, "viewRev": viewRev,
+            ]
+        }
         func session(_ node: String, _ tab: String, _ status: String, _ order: Int, _ ago: Double, unread: Bool = false) -> [String: Any] {
             let queued: [[String: Any]] = tab == "docs" ? docsQueue : []
             return [

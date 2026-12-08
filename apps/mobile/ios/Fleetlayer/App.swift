@@ -105,12 +105,24 @@ struct ConnectView: View {
     @State private var asksForService = false
     @FocusState private var onService: Bool
     @State private var token = ""
+    @State private var showsToken = false
     @State private var problem: String?
     @State private var working = false
 
     var body: some View {
         NavigationStack {
             Form {
+                if !adding {
+                    // What the app is for, in the reader's words, then the two ways in.
+                    Section {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Answer your agents from anywhere").font(.title.bold())
+                            Text("Sign in to your fleet, or look around a demo fleet first.").foregroundStyle(.secondary)
+                        }
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 16, trailing: 0))
+                        .listRowBackground(Color.clear)
+                    }
+                }
                 Section("Fleet") {
                     field("fleet.example.com", $address)
                 }
@@ -167,8 +179,8 @@ struct ConnectView: View {
                         Text("Made-up sessions that stay on this phone.")
                     }
                 }
-                Section {
-                    DisclosureGroup("Device token") {
+                if showsToken {
+                    Section("Device token") {
                         SecureField("fld_…", text: $token)
                         Button("Connect") {
                             act { await model.connect(address: address, token: token) }
@@ -176,10 +188,18 @@ struct ConnectView: View {
                         .buttonStyle(.bordered)
                         .disabled(working || address.isEmpty || token.isEmpty)
                     }
+                } else {
+                    // For a fleet that doesn't sign devices in yet: a quiet link, under everything else.
+                    Section {
+                        Button("Use a device token") { showsToken = true }
+                            .font(.footnote)
+                            .frame(maxWidth: .infinity)
+                            .listRowBackground(Color.clear)
+                    }
                 }
             }
-            .navigationTitle(adding ? "Add a fleet" : "Fleetlayer")
-            .navigationBarTitleDisplayMode(adding ? .inline : .automatic)
+            .navigationTitle(adding ? "Add a fleet" : "")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if adding {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

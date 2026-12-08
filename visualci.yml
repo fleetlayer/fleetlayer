@@ -30,6 +30,8 @@ ignore:
     region: { bottom: 260 }
   - snapshots: "ios/proposal*"
     region: { bottom: 260 }
+  - snapshots: "ios/first-*"
+    region: { bottom: 260 }
 # The iPhone app's (ios/*), from its UI test on a simulator, are a suite of their own (`--name ios`,
 # .github/workflows/ios-screenshots.yml). The Mac approver's (mac/*), from the app's `--snapshots` on a macOS runner,
 # are the `mac` suite (.github/workflows/approve.yml). The Android app's (android/*), drawn on the JVM by

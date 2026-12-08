@@ -39,6 +39,10 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
 
     companion object {
         private val SCREENS = linkedMapOf(
+            // The first run (sc-11014): the sign-in screen as just installed, then one computer and no sessions.
+            "signin" to Screen(listOf("-fresh"), "Use a device token"),
+            "first-sessions" to Screen(listOf("-demoFleet", "one"), "Your sessions show up here"),
+            "first-machines" to Screen(listOf("-demoFleet", "one", "-place.tab", "2"), "laptop"),
             "sessions" to Screen(listOf(), "Paused for usage until"),
             "conversation" to Screen(listOf("-place.sessions", "planning-1@server"), "Why do some rows show twice?"),
             // A file sent with a message: named under it, never opened.

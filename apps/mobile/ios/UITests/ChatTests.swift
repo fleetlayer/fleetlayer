@@ -282,11 +282,26 @@ final class ChatTests: XCTestCase {
             let file = URL(fileURLWithPath: folder).appendingPathComponent("\(name)-\(theme).png")
             try XCUIScreen.main.screenshot().pngRepresentation.write(to: file)
         }
+        let base = ["-demo", "-plain", "-frozen", "-demoTheme", theme, "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["TZ"] = "America/Los_Angeles"
+        // The first run (sc-11014): the sign-in screen as just installed, then a fleet of one computer and no sessions.
+        app.terminate()
+        app.launchArguments = base + ["-fresh"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Look around a demo fleet"].waitForExistence(timeout: 10))
+        try shot("signin")
+        app.terminate()
+        app.launchArguments = base + ["-demoFleet", "one"]
+        app.launch()
+        XCTAssertTrue(text("Your sessions show up here").waitForExistence(timeout: 10))
+        try shot("first-sessions")
+        app.tabBars.buttons["Machines"].tap()
+        XCTAssertTrue(text("laptop").waitForExistence(timeout: 5))
+        try shot("first-machines")
         // The conversation as someone looking around sees it, without the numbers the tests find their place by, in
         // one language and time zone so the times read the same on every Mac.
         app.terminate()
-        app.launchArguments = ["-demo", "-plain", "-frozen", "-demoTheme", theme, "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        app.launchEnvironment["TZ"] = "America/Los_Angeles"
+        app.launchArguments = base
         app.launch()
         open("planning")
         XCTAssertTrue(text("Why do some rows show twice?").waitForExistence(timeout: 10))

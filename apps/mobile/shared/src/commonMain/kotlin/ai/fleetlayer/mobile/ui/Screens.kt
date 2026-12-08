@@ -86,7 +86,7 @@ fun MachinesScreen() {
                     }
                 }
             }
-            if (mine.isEmpty()) Unavailable("No machines", Symbols.machines)
+            if (mine.isEmpty()) Empty("Your computers show up here", "Run the installer on a computer to add it.")
         }
     }
 }

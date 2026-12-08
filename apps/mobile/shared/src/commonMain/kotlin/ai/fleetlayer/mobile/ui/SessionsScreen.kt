@@ -272,7 +272,8 @@ fun SessionsScreen(open: (String) -> Unit, questions: () -> Unit = {}, startSear
             }
             when {
                 !model.loaded && model.link == Link.CONNECTING -> Spinner(Modifier.align(Alignment.Center))
-                model.loaded && model.sections.isEmpty() -> Unavailable("No sessions", Symbols.terminal)
+                model.loaded && model.sections.isEmpty() ->
+                    Empty("Your sessions show up here", "Start one in your terminal on any of your computers.")
                 typed && sections.isEmpty() && TranscriptSearch.problem(search) != null ->
                     Unavailable("No Results for “${search.trim()}”", Symbols.search, "Check the spelling or try a new search.")
             }
