@@ -51,6 +51,8 @@ run_deny() {
   cargo deny --log-level warn check --hide-inclusion-graph bans licenses sources
   # plugins/matrix is a workspace of its own.
   cargo deny --log-level warn --manifest-path plugins/matrix/Cargo.toml check --hide-inclusion-graph bans licenses sources
+  # So are the attestation fuzz targets, built only on the build server.
+  cargo deny --log-level warn --manifest-path crates/fleetlayer-plane/fuzz/Cargo.toml check --hide-inclusion-graph bans licenses sources
 }
 
 # RustSec advisories, apart from deny: a new advisory fails this on every branch at once, whatever the change, so
@@ -66,7 +68,7 @@ run_advisories() {
   cargo deny --log-level warn --manifest-path plugins/matrix/Cargo.toml check --hide-inclusion-graph -A advisory-not-detected advisories
 }
 
-# Dependencies no code uses, in both workspaces. One used only to turn on a feature goes in its Cargo.toml's
+# Dependencies no code uses, in every workspace. One used only to turn on a feature goes in its Cargo.toml's
 # [package.metadata.cargo-shear] ignored, with why beside it.
 run_shear() {
   if ! command -v cargo > /dev/null; then
@@ -75,6 +77,7 @@ run_shear() {
   fi
   cargo shear
   (cd plugins/matrix && cargo shear)
+  (cd crates/fleetlayer-plane/fuzz && cargo shear)
 }
 
 # No source file past 2,000 lines, except the ones .file-lengths lists, each under its own cap.

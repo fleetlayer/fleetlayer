@@ -38,6 +38,9 @@ allow = [
   "Unlicense",
   "CC0-1.0",
   "MPL-2.0",
+  # The University of Illinois/NCSA licence (permissive): LLVM's libFuzzer, inside libfuzzer-sys, which only the
+  # attestation fuzz targets use (crates/fleetlayer-plane/fuzz), never a shipped binary.
+  "NCSA",
 ]
 confidence-threshold = 0.9
 unused-allowed-license = "allow"

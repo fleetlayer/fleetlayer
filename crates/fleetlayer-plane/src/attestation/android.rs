@@ -83,7 +83,7 @@ fn key_description<'a>(cert: &'a X509Certificate) -> Option<Result<&'a [u8], Unc
 
 /// The fields of a KeyDescription the checks read.
 #[derive(Debug, Default)]
-struct KeyDescription<'a> {
+pub(super) struct KeyDescription<'a> {
     attestation_version: i64,
     attestation_security: i64,
     keymint_security: i64,
@@ -115,7 +115,7 @@ impl<'a> KeyDescription<'a> {
     /// KeyDescription ::= SEQUENCE { attestationVersion INTEGER, attestationSecurityLevel ENUMERATED,
     /// keyMintVersion INTEGER, keyMintSecurityLevel ENUMERATED, attestationChallenge OCTET STRING, uniqueId OCTET
     /// STRING, softwareEnforced AuthorizationList, hardwareEnforced AuthorizationList }
-    fn parse(bytes: &'a [u8]) -> Result<KeyDescription<'a>, Unconfirmed> {
+    pub(super) fn parse(bytes: &'a [u8]) -> Result<KeyDescription<'a>, Unconfirmed> {
         let mut outer = Reader::new(bytes);
         let mut r = Reader::new(outer.expect(SEQUENCE)?);
         outer.finish()?;
@@ -138,7 +138,7 @@ impl<'a> KeyDescription<'a> {
         })
     }
 
-    fn check(&self, subject: &Subject, pins: &Pins) -> Result<(), Unconfirmed> {
+    pub(super) fn check(&self, subject: &Subject, pins: &Pins) -> Result<(), Unconfirmed> {
         if self.attestation_version < MIN_ATTESTATION_VERSION {
             return Err(no(
                 Reason::SecurityLevel,
@@ -249,7 +249,7 @@ impl<'a> Authorizations<'a> {
 /// AttestationApplicationId ::= SEQUENCE { packageInfos SET OF SEQUENCE { packageName OCTET STRING, version INTEGER
 /// }, signatureDigests SET OF OCTET STRING }. Exactly one package (a shared user ID names several), ours, and every
 /// signing digest one we pinned for it.
-fn app_matches(id: &[u8], pins: &Pins) -> Result<(), Unconfirmed> {
+pub(super) fn app_matches(id: &[u8], pins: &Pins) -> Result<(), Unconfirmed> {
     let mut outer = Reader::new(id);
     let mut r = Reader::new(outer.expect(SEQUENCE)?);
     outer.finish()?;

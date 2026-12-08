@@ -121,7 +121,7 @@ fn exact_map<'a>(value: &'a Value, required: &[&str], optional: &[&str]) -> Resu
 }
 
 /// The nonce extension: SEQUENCE { [1] EXPLICIT OCTET STRING (32) }.
-fn nonce_of(value: &[u8]) -> Result<[u8; 32], Unconfirmed> {
+pub(super) fn nonce_of(value: &[u8]) -> Result<[u8; 32], Unconfirmed> {
     let mut outer = Reader::new(value);
     let mut seq = Reader::new(outer.expect(SEQUENCE)?);
     outer.finish()?;

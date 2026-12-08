@@ -1,0 +1,40 @@
+# The attestation parsers' fuzz targets (sc-11235): `scripts/on-dev fuzz <target> [seconds]` runs one with cargo-fuzz
+# on a nightly toolchain, in a container on the build server. A workspace of its own, never built by the main one.
+[package]
+name = "fleetlayer-plane-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libFuzzer's bindings, with LLVM's libFuzzer sources: (MIT OR Apache-2.0) AND NCSA.
+libfuzzer-sys = "0.4"
+fleetlayer-plane = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "key_description"
+path = "fuzz_targets/key_description.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_object"
+path = "fuzz_targets/apple_object.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "android_chain"
+path = "fuzz_targets/android_chain.rs"
+test = false
+doc = false
+bench = false

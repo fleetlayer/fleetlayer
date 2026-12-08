@@ -286,6 +286,65 @@ fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     h.finalize().into()
 }
 
+/// The parsers on any bytes, for the fuzz targets (`crates/fleetlayer-plane/fuzz`, `scripts/on-dev fuzz`). Each
+/// runs every check it can reach and must never panic; none can confirm anything, since nothing here is pinned.
+#[doc(hidden)]
+pub mod fuzz {
+    use super::*;
+
+    const KEY: [u8; 65] = {
+        let mut k = [0u8; 65];
+        k[0] = 4;
+        k
+    };
+
+    fn subject(kind: Kind) -> Subject<'static> {
+        Subject {
+            kind,
+            device_key: &KEY,
+            link_bytes: b"link",
+            plane: "fp_fuzz",
+            root: "rt_fuzz",
+            owner: "person:p_fuzz",
+            at: 1_796_774_400,
+            now: Some(1_796_774_400),
+            clock: 1_796_774_400,
+        }
+    }
+
+    /// A KeyDescription, then its checks, and an AttestationApplicationId.
+    pub fn key_description(bytes: &[u8]) {
+        let pins =
+            Pins { android_apps: vec![AndroidApp { package: "a".into(), digests: vec![] }], ..Pins::production() };
+        if let Ok(kd) = android::KeyDescription::parse(bytes) {
+            assert!(kd.check(&subject(Kind::Phone), &pins).is_err());
+        }
+        assert!(android::app_matches(bytes, &pins).is_err());
+        let _ = apple::nonce_of(bytes);
+    }
+
+    /// An App Attest object.
+    pub fn apple_object(bytes: &[u8]) {
+        let a = Attestation::AppleAppAttest { object: crate::b64(bytes), key_id: crate::b64(&[0; 32]) };
+        assert!(confirm(Some(&a), &subject(Kind::Phone), &Pins::production(), None).is_err());
+    }
+
+    /// A certificate chain: the bytes cut into certificates at each 0xff 0x00 0xff.
+    pub fn android_chain(bytes: &[u8]) {
+        let mut chain = vec![];
+        let mut rest = bytes;
+        while let Some(i) = rest.windows(3).position(|w| w == [0xff, 0x00, 0xff]) {
+            chain.push(crate::b64(&rest[..i]));
+            rest = &rest[i + 3..];
+        }
+        chain.push(crate::b64(rest));
+        let a = Attestation::AndroidKey { chain };
+        let list = Revocations::from_json(r#"{"entries": {"1": {"status": "REVOKED"}}}"#, 1_796_774_400);
+        let list = list.expect("a status list");
+        assert!(confirm(Some(&a), &subject(Kind::Phone), &Pins::production(), Some(&list)).is_err());
+    }
+}
+
 #[cfg(test)]
 #[path = "attestation_tests.rs"]
 mod tests;
