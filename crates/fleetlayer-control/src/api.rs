@@ -2472,7 +2472,7 @@ pub async fn healthz(
         status,
         Json(
             json!({"ok": ok, "linkedNodes": linked, "degraded": degraded, "warnings": warnings, "memory": memory, "statusWaiting": status_waiting,
-            "revocation": crate::revocation::summary(&app), "tls": tls,
+            "revocation": crate::revocation::summary(&app), "tls": tls, "relay": crate::relay::status(),
             "version": fleetlayer_protocol::build::VERSION, "commit": fleetlayer_protocol::build::commit(),
             "plane": crate::plane::own_id(), "planeWaiting": crate::plane::waiting_for_owner(), "planeRoot": plane_root}),
         ),

@@ -69,6 +69,7 @@ mod push;
 mod readers;
 mod readings;
 mod reconnecting;
+mod relay;
 mod revocation;
 mod rolling;
 mod room;
@@ -266,6 +267,11 @@ enum Command {
     Device {
         #[command(subcommand)]
         command: DeviceCommand,
+    },
+    /// The relay that gives this control plane an https name when it has none (docs/relay.md).
+    Relay {
+        #[command(subcommand)]
+        command: relay::RelayCommand,
     },
     /// The sign-in service's token (`docs/sso.md`): it reads memberships, redeems invites, asks checks and records
     /// sign-ins, for every tenant, adds a device for someone who has just signed in, and nothing else.
@@ -1123,6 +1129,9 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     };
+    if let Command::Relay { command } = &cli.command {
+        return relay::command(command, settings.tls.as_ref(), db_path.as_deref()).await;
+    }
     let db = match &db_path {
         None => db::open_memory().await?,
         Some(p) => open(p.clone()).await?,
@@ -1972,6 +1981,7 @@ async fn main() -> anyhow::Result<()> {
                 Ok(())
             }
         },
+        Command::Relay { .. } => unreachable!("relay commands run before the database opens"),
         Command::Device { command } => {
             let person_of = |fleet: &directory::Fleet, handle: &str| -> anyhow::Result<String> {
                 let handle = handle.trim_start_matches("person:");
@@ -2852,10 +2862,22 @@ async fn serve(
         .route("/v1/plane/root/setup", axum::routing::post(plane_root::post_setup))
         .route("/v1/plane/init", axum::routing::post(plane::post_init))
         .route("/v1/seal-keys", get(plane_root::get_seal_keys).post(plane_root::post_seal_key))
-        .route("/v1/chains", get(chains::get_by_owner).post(chains::post).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
-        .route("/v1/chains/challenge", axum::routing::post(chains::post_challenge).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
-        .route("/v1/devices/pair", axum::routing::post(pairing::post_pair).layer(axum::extract::DefaultBodyLimit::max(pairing::MAX_BODY)))
-        .route("/v1/chains/verify", axum::routing::post(chains::post_verify).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
+        .route(
+            "/v1/chains",
+            get(chains::get_by_owner).post(chains::post).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)),
+        )
+        .route(
+            "/v1/chains/challenge",
+            axum::routing::post(chains::post_challenge).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)),
+        )
+        .route(
+            "/v1/devices/pair",
+            axum::routing::post(pairing::post_pair).layer(axum::extract::DefaultBodyLimit::max(pairing::MAX_BODY)),
+        )
+        .route(
+            "/v1/chains/verify",
+            axum::routing::post(chains::post_verify).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)),
+        )
         .route("/v1/chains/cards/{invite}", get(chain_cards::get))
         .route(
             "/v1/chains/pending",
