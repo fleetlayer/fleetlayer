@@ -484,9 +484,9 @@ class PlaneRootsTests {
             assertTrue("doesn't verify" in problem { roots.standing() }, field)
         }
         server.proof = { JsonObject(good + ("plane_recovery" to JsonPrimitive(PlaneRoot.base64url(crypto.ed25519Public(ByteArray(32) { 5 }))))) }
-        assertTrue("isn't the one its signer was set up with" in problem { roots.standing() })
+        assertTrue("isn't the one it was set up with" in problem { roots.standing() })
         server.proof = { JsonObject(good + ("root_recovery" to JsonPrimitive(PlaneRoot.base64url(crypto.ed25519Public(ByteArray(32) { 5 }))))) }
-        assertTrue("isn't the one version 1 names" in problem { roots.standing() })
+        assertTrue("isn't the one its first version names" in problem { roots.standing() })
         server.proof = { it }
         assertTrue(assertIs<RootStanding.Made>(roots.standing()).admin)
     }
