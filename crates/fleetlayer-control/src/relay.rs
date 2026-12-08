@@ -1,6 +1,6 @@
 //! The control plane's side of the relay (docs/relay.md): with `tls.relay` set, it keeps a tunnel open to the relay
 //! for its name under the relay's (`<label>.fleetlayer.link`), and the relay's connections arrive at its own TLS
-//! listener as if they'd come straight in. `fleetlayer-control relay claim` gets the name in the first place.
+//! listener as if they'd come straight in. `fleetlayer admin relay claim` gets the name in the first place.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -59,7 +59,7 @@ fn label_for(relay: &str, names: &[String]) -> anyhow::Result<String> {
     let labels: Vec<&str> = names.iter().filter_map(|n| n.strip_suffix(&suffix)).filter(|l| !l.contains('.')).collect();
     match labels.as_slice() {
         [one] => Ok((*one).to_owned()),
-        [] => anyhow::bail!("tls.relay: none of tls.names is under {host} (run fleetlayer-control relay claim)"),
+        [] => anyhow::bail!("tls.relay: none of tls.names is under {host} (run fleetlayer admin relay claim)"),
         _ => anyhow::bail!("tls.relay: more than one of tls.names is under {host}"),
     }
 }
