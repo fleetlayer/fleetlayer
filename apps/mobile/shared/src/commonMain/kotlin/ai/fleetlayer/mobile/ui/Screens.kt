@@ -75,7 +75,11 @@ fun MachinesScreen() {
                             Spacer(Modifier.width(Measure.rowGap(compact)))
                             Column(Modifier.weight(1f).padding(vertical = Measure.rowPadding(compact)), verticalArrangement = Arrangement.spacedBy(Measure.lineGap(compact))) {
                                 Txt(node.name, Measure.name(compact), maxLines = 1)
-                                Txt(listOfNotNull(node.user, node.version?.let { "v$it" }).joinToString(" · "), Measure.detail(compact), colours.secondary, maxLines = 1)
+                                // Before the first session, what to know is that there's none yet; the account and
+                                // version wait until there's more to tell machines apart (as on the web's first run).
+                                val detail = if (model.fleet.sessions.isEmpty() && !offline) NO_SESSIONS_YET
+                                    else listOfNotNull(node.user, node.version?.let { "v$it" }).joinToString(" · ")
+                                Txt(detail, Measure.detail(compact), colours.secondary, maxLines = 1)
                             }
                             if (offline) {
                                 Txt("Offline", Type.footnote, colours.secondary)
@@ -132,3 +136,5 @@ fun Pushed(
         content()
     }
 }
+
+private const val NO_SESSIONS_YET = "No sessions yet"
