@@ -6,7 +6,7 @@ Fleetlayer connects the coding agents on all your computers, so you can answer a
 
 Get started: https://fleetlayer.ai/docs/getting-started/ · View on GitHub: https://github.com/fleetlayer/fleetlayer
 
-Free and open source · Works with Claude Code and Codex, in herdr, tmux or Rex
+Free and open source · Works with Claude Code and Codex, in herdr, tmux, Rex or Orca
 
 ## Every computer, one list.
 
