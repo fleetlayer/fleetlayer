@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.ContextWrapper
 import android.os.Handler
 import android.os.Looper
@@ -21,6 +22,20 @@ private const val LABEL = "Fleetlayer recovery kit"
 internal actual fun rememberSecretCopier(): (String) -> Unit {
     val context = LocalContext.current
     return remember(context) { { text: String -> copySecret(context, text) } }
+}
+
+/** The system's share sheet: the person picks their password manager or Files. */
+@Composable
+internal actual fun rememberSecretSharer(): (String) -> Unit {
+    val context = LocalContext.current
+    return remember(context) {
+        { text: String ->
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+            val chooser = Intent.createChooser(send, null)
+            if (context !is Activity) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(chooser)
+        }
+    }
 }
 
 private fun copySecret(context: Context, text: String) {

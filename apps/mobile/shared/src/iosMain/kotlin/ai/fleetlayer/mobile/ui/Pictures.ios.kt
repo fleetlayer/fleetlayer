@@ -272,7 +272,7 @@ internal fun NSData.toByteArray(): ByteArray {
 // Picking
 
 /** The screen to present a picker over: the key window's, or what it presents. */
-private fun presenter(): UIViewController? {
+internal fun presenter(): UIViewController? {
     var top: UIViewController? = null
     for (scene in UIApplication.sharedApplication.connectedScenes) {
         val windows = (scene as? UIWindowScene)?.windows ?: continue

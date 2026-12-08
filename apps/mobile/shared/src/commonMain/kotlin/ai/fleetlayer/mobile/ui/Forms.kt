@@ -252,7 +252,10 @@ fun ButtonRow(place: Place, title: String, colour: Color = colours.accent, enabl
     }
 }
 
-/** A row with a name and its value, as the iPhone's labelled content: the value after the name, in grey. */
+/**
+ * A row with a name and its value, as the iPhone's labelled content: the value after the name, in grey. A `mono` value
+ * is an ID: smaller, on one line.
+ */
 @Composable
 fun ValueRow(place: Place, title: String, value: String, mono: Boolean = false) {
     FormRow(place) {
@@ -260,9 +263,10 @@ fun ValueRow(place: Place, title: String, value: String, mono: Boolean = false) 
         Spacer(Modifier.width(16.dp))
         Txt(
             value,
-            if (mono) Type.body.mono() else Type.body,
+            if (mono) Type.footnote.mono() else Type.body,
             colours.secondary,
             Modifier.weight(1f),
+            maxLines = if (mono) 1 else Int.MAX_VALUE,
             align = TextAlign.End,
         )
     }

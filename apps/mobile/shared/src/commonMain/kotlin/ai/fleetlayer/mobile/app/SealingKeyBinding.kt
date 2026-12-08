@@ -29,7 +29,7 @@ class SealingKeyBinding(
         lateinit var signer: PlaneRootAdmin
         lateinit var root: String
         val signed = roots.signAsAdmin("Read sealed summaries on this phone") { state, kid ->
-            signer = state.admins.firstOrNull { it.kid == kid } ?: throw PlaneRootProblem("This phone isn't one of the plane's admins.")
+            signer = state.admins.firstOrNull { it.kid == kid } ?: throw PlaneRootProblem("This phone isn't one of your fleet's admin devices.")
             root = state.root
             Envelopes.bindingBytes(root, signer, recipient, at)
         }
@@ -41,7 +41,7 @@ class SealingKeyBinding(
             } catch (e: kotlin.coroutines.cancellation.CancellationException) {
                 throw e
             } catch (_: Exception) {
-                throw PlaneRootProblem("Couldn't reach the plane. Asking again is safe.")
+                throw PlaneRootProblem("Couldn't reach the control plane. Asking again is safe.")
             }
         }
         if (answer.status !in 200..299) throw PlaneRootProblem(BrowserPairing.refusal(answer))

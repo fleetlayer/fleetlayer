@@ -37,12 +37,12 @@ class BrowserPairing(
     /** Reads a pairing code and checks it's for this plane and its own dashboard. Throws [PlaneRootProblem] otherwise. */
     suspend fun check(text: String): BrowserCode {
         val code = BrowserKeys.parse(text, crypto)
-        val made = roots.standing() as? RootStanding.Made ?: throw PlaneRootProblem("This plane has no root yet: make it first.")
-        if (code.plane != made.plane) throw PlaneRootProblem("That code is for plane ${code.plane}, not this one (${made.plane}).")
-        if (!made.admin) throw PlaneRootProblem("This phone isn't one of the plane's admins.")
-        val dashboard = dashboard() ?: throw PlaneRootProblem("This plane has no dashboard address set, so no browser can be paired with it.")
+        val made = roots.standing() as? RootStanding.Made ?: throw PlaneRootProblem("Your fleet has no recovery kit yet: make it first.")
+        if (code.plane != made.plane) throw PlaneRootProblem("That code is for control plane ${code.plane}, not this one (${made.plane}).")
+        if (!made.admin) throw PlaneRootProblem("This phone isn't one of your fleet's admin devices.")
+        val dashboard = dashboard() ?: throw PlaneRootProblem("Your control plane has no dashboard address set, so no browser can be paired with it.")
         if (code.origin != dashboard) {
-            throw PlaneRootProblem("That code comes from ${code.origin}, which isn't this plane's dashboard ($dashboard). Don't pair it.")
+            throw PlaneRootProblem("That code comes from ${code.origin}, which isn't your fleet's dashboard ($dashboard). Don't pair it.")
         }
         return code
     }
@@ -53,14 +53,14 @@ class BrowserPairing(
         if (person is BrowserPerson.New) BrowserKeys.nameProblem(person.name)?.let { throw PlaneRootProblem(it) }
         val at = now()
         lateinit var fields: List<Pair<String, String>>
-        val signed = roots.signAsAdmin("Pair ${code.label} with your plane") { state, kid ->
+        val signed = roots.signAsAdmin("Pair ${code.label} with your fleet") { state, kid ->
             fields = BrowserKeys.enrolFields(code, state.root, person, at, kid)
             BrowserKeys.statement(BrowserKeys.ENROL, fields)
         }
         // Once the signed statement has gone, the answer is the plane's: the screen closing doesn't cancel it.
         val answer = withContext(NonCancellable) { post("v1/browser_keys", fields, signed.signature) }
         val o = lenient { readJson(answer.body.decodeToString()) { it.asObject() } }
-            ?: throw PlaneRootProblem("The plane paired it, but its answer couldn't be read. Check the list of browsers.")
+            ?: throw PlaneRootProblem("The control plane paired it, but its answer couldn't be read. Check the list of browsers.")
         fun str(name: String) = (o[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
         return BrowserKey(
             kid = str("kid") ?: "", handle = str("handle") ?: person.handle, label = str("label") ?: code.label, origin = code.origin,
@@ -72,7 +72,7 @@ class BrowserPairing(
     suspend fun list(): List<BrowserKey> {
         val at = now()
         lateinit var fields: List<Pair<String, String>>
-        val signed = roots.signAsAdmin("See the browsers paired with your plane") { state, kid ->
+        val signed = roots.signAsAdmin("See the browsers paired with your fleet") { state, kid ->
             fields = BrowserKeys.listFields(state.plane, state.root, at, kid)
             BrowserKeys.statement(BrowserKeys.LIST, fields)
         }
@@ -90,14 +90,14 @@ class BrowserPairing(
                     )
                 } ?: emptyList()
             }
-        } ?: throw PlaneRootProblem("The plane's list of browsers couldn't be read.")
+        } ?: throw PlaneRootProblem("The control plane's list of browsers couldn't be read.")
     }
 
     /** Unpairs a browser: its dashboard sign-in stops working. Safe to send again. */
     suspend fun unpair(kid: String) {
         val at = now()
         lateinit var fields: List<Pair<String, String>>
-        val signed = roots.signAsAdmin("Unpair a browser from your plane") { state, by ->
+        val signed = roots.signAsAdmin("Unpair a browser from your fleet") { state, by ->
             fields = BrowserKeys.revokeFields(state.plane, state.root, kid, at, by)
             BrowserKeys.statement(BrowserKeys.REVOKE, fields)
         }
@@ -111,9 +111,9 @@ class BrowserPairing(
         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
             throw e
         } catch (_: Exception) {
-            throw PlaneRootProblem("Couldn't reach the plane.")
+            throw PlaneRootProblem("Couldn't reach the control plane.")
         }
-        if (answer.status != 200) throw PlaneRootProblem("Couldn't read the plane's address card (${answer.status}).")
+        if (answer.status != 200) throw PlaneRootProblem("Couldn't read the control plane's address card (${answer.status}).")
         val raw = lenient { readJson(answer.body.decodeToString()) { (it.asObject()["dashboard"] as? JsonPrimitive)?.takeIf { p -> p.isString }?.content } }
         return raw?.let(BrowserKeys::origin)
     }
@@ -127,7 +127,7 @@ class BrowserPairing(
         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
             throw e
         } catch (_: Exception) {
-            throw PlaneRootProblem("Couldn't reach the plane. Asking again is safe.")
+            throw PlaneRootProblem("Couldn't reach the control plane. Asking again is safe.")
         }
         if (answer.status in 200..299) return answer
         throw PlaneRootProblem(refusal(answer))
@@ -139,12 +139,12 @@ class BrowserPairing(
             val said = answer.body.decodeToString().trim().filter { !it.isISOControl() }.take(300)
             if (said.isNotEmpty() && !said.startsWith("<") && !said.startsWith("{")) return said
             return when (answer.status) {
-                400 -> "The plane couldn't read that."
-                403 -> "The plane refused it: check this phone's clock, and that it's still one of the plane's admins."
-                404 -> "The plane doesn't have that."
-                409 -> "The plane already has that."
-                in 500..599 -> "The plane isn't ready: try again in a minute."
-                else -> "The plane refused it (${answer.status})."
+                400 -> "The control plane couldn't read that."
+                403 -> "The control plane refused it: check this phone's clock, and that it's still one of your fleet's admin devices."
+                404 -> "The control plane doesn't have that."
+                409 -> "The control plane already has that."
+                in 500..599 -> "The control plane isn't ready: try again in a minute."
+                else -> "The control plane refused it (${answer.status})."
             }
         }
     }

@@ -6,7 +6,10 @@ import ai.fleetlayer.mobile.core.PlaneRootProblem
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
@@ -24,7 +27,7 @@ import kotlin.coroutines.cancellation.CancellationException
 private val monoValue = Type.body.mono().copy(letterSpacing = 0.sp, lineHeight = 22.sp)
 
 /**
- * The fleet's plane root (sc-9574, docs/plane-root.md): made here on a plane without one, with the operator's setup
+ * The fleet's plane root, shown as "Recovery kit" (sc-9574, sc-11335, docs/plane-root.md): made here on a plane without one, with the operator's setup
  * code and this phone's secure-hardware key; where it stands; and recovery with the kit. A plane waiting for its owner
  * (a hosted cell, docs/plane-identity.md) is set up here first, with the same code.
  */
@@ -52,7 +55,7 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
             } catch (e: PlaneRootProblem) {
                 problem = e.message
             } catch (e: Exception) {
-                problem = "Couldn't reach the plane."
+                problem = "Couldn't reach the control plane."
             } finally {
                 busy = false
             }
@@ -61,7 +64,7 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
     fun refresh() = run { standing = roots?.standing() }
     LaunchedEffect(roots) { if (roots != null) refresh() }
 
-    Pushed("Plane root", back) {
+    Pushed("Recovery kit", back) {
         FormScroll {
             when (val s = standing) {
                 null -> if (problem == null && roots != null) {
@@ -69,40 +72,36 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
                 }
                 RootStanding.Waiting -> {
                     val unavailable = roots?.unavailable()
-                    FormSection(footer = unavailable ?: "From your account page. This phone makes the plane's recovery kit and becomes its root's admin, with $presenceCheck.") {
+                    FormSection(footer = unavailable ?: "Find the code on your account page. This phone then makes your fleet's recovery kit and keeps its admin key, unlocked with $presenceCheck.") {
                         row { FieldRow(it, "Setup code", setupCode, { setupCode = it }, FieldKind.SECRET) }
-                        row {
-                            // The code stays filled in: the root that follows takes the same one.
-                            ButtonRow(it, "Set up the plane", enabled = !busy && unavailable == null && setupCode.isNotBlank()) {
-                                run { standing = roots?.setUp(setupCode) }
-                            }
-                        }
+                    }
+                    // The code stays filled in: the next step takes the same one.
+                    ActionButton("Set up", busy, enabled = unavailable == null && setupCode.isNotBlank()) {
+                        run { standing = roots?.setUp(setupCode) }
                     }
                 }
                 is RootStanding.None -> {
-                    FormSection(footer = "Check it's the ID your plane's page shows.") {
-                        row { ValueRow(it, "Plane", s.plane, mono = true) }
+                    FormSection(footer = "Check it matches the ID on your control plane's page.") {
+                        row { ValueRow(it, "Control plane", s.plane, mono = true) }
                     }
                     val unavailable = roots?.unavailable()
-                    FormSection(footer = unavailable ?: "From your plane's operator. This phone becomes the root's admin, with $presenceCheck.") {
+                    FormSection(footer = unavailable ?: "Ask whoever runs your fleet's control plane for the code. This phone then keeps your fleet's admin key, unlocked with $presenceCheck.") {
                         row { FieldRow(it, "Setup code", setupCode, { setupCode = it }, FieldKind.SECRET) }
-                        row {
-                            ButtonRow(it, "Make the root", enabled = !busy && unavailable == null && setupCode.isNotBlank()) {
-                                run {
-                                    model.rootKit = roots?.make(s.plane, setupCode)
-                                    setupCode = ""
-                                    standing = roots?.standing()
-                                }
-                            }
+                    }
+                    ActionButton("Make the recovery kit", busy, enabled = unavailable == null && setupCode.isNotBlank()) {
+                        run {
+                            model.rootKit = roots?.make(s.plane, setupCode)
+                            setupCode = ""
+                            standing = roots?.standing()
                         }
                     }
                 }
                 is RootStanding.Made -> {
                     FormSection {
-                        row { ValueRow(it, "Plane", s.plane, mono = true) }
-                        row { ValueRow(it, "Root", s.state.root, mono = true) }
+                        row { ValueRow(it, "Control plane", s.plane, mono = true) }
+                        row { ValueRow(it, "Fleet key", s.state.root, mono = true) }
                         row { ValueRow(it, "Version", "${s.state.version}") }
-                        row { ValueRow(it, "Admins", "${s.state.admins.size}") }
+                        row { ValueRow(it, "Admin devices", "${s.state.admins.size}") }
                         row { ValueRow(it, "This phone", if (s.admin) "Admin" else if (s.keyGone) "Key missing" else "Not an admin") }
                     }
                     if (s.admin) FormSection { row { PushRow(it, "Browsers") { push(Route.Browsers) } } }
@@ -129,21 +128,21 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
                             row {
                                 FormRow(it) {
                                     Txt(
-                                        "The root lists this phone, but its key isn't here: a phone restored from a backup can't sign for the root. Keep the old phone until another admin or the kit replaces it.",
+                                        "Your fleet lists this phone as an admin, but its key isn't here: a phone restored from a backup can't sign. Keep the old phone until another admin device or the kit replaces it.",
                                         Type.body, colours.orange,
                                     )
                                 }
                             }
                         }
                     }
-                    FormSection(header = "Recovery kit", footer = "Makes this phone the only admin. The kit stops working, and you get a new one.") {
+                    FormSection(header = "Recover", footer = "Makes this phone the only admin device. The kit stops working, and you get a new one.") {
                         row { FieldRow(it, "FLR1-…", recoveryCode, { recoveryCode = it }, FieldKind.SECRET) }
                         row { ButtonRow(it, "Recover", colours.red, enabled = !busy && recoveryCode.isNotBlank()) { recovering = true } }
                     }
                 }
             }
             if (roots == null) {
-                FormSection { row { FormRow(it) { Txt("This phone can't hold a plane's admin key.", Type.body, colours.secondary) } } }
+                FormSection { row { FormRow(it) { Txt("This phone can't keep your fleet's admin key.", Type.body, colours.secondary) } } }
             }
             problem?.let { p ->
                 FormSection { row { FormRow(it) { Txt(p, Type.body, colours.red) } } }
@@ -153,7 +152,7 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
     }
     if (recovering) {
         Confirm(
-            "Recover the plane?",
+            "Recover with this kit?",
             "Every other admin device stops being one.",
             "Recover",
             act = {
@@ -173,6 +172,8 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
 @Composable
 private fun KitSheet(kit: RecoveryKit, dismiss: () -> Unit) {
     val copy = rememberSecretCopier()
+    val share = rememberSecretSharer()
+    var copied by remember { mutableStateOf(false) }
     HideFromScreenshots()
     // Closed only on purpose: nothing shows the kit again.
     var closing by remember { mutableStateOf(false) }
@@ -183,23 +184,34 @@ private fun KitSheet(kit: RecoveryKit, dismiss: () -> Unit) {
                     row {
                         FormRow(it) {
                             Txt(
-                                (kit.why?.let { "The plane refused it ($it), and may still have kept it." }
-                                    ?: "The plane's answer was lost, so it may not have been taken.") +
-                                    " Keep this kit until Plane root shows otherwise: it works if it was taken.",
+                                (kit.why?.let { "The control plane refused it ($it), and may still have kept it." }
+                                    ?: "The control plane's answer was lost, so it may not have been taken.") +
+                                    " Keep this kit anyway: if it was taken, it's the one that recovers your fleet. Settings › Recovery kit shows which once it's sure.",
                                 Type.body, colours.orange,
                             )
                         }
                     }
                 }
             }
-            FormSection(footer = "Print it or save it in your password manager. This phone doesn't keep it.") {
+            FormSection(footer = "Save it in your password manager or Files, or print it. This phone doesn't keep it.") {
                 row {
                     FormRow(it) {
                         SelectionContainer { Txt(kit.code, monoValue) }
                     }
                 }
-                row { ButtonRow(it, "Copy the code") { copy(kit.code) } }
-                row { ButtonRow(it, "Copy the kit") { copy(kit.text) } }
+            }
+            ActionButton("Save the kit…", busy = false) { share(kit.text) }
+            FormSection {
+                row {
+                    ButtonRow(it, "Copy the code") {
+                        copy(kit.code)
+                        copied = true
+                    }
+                }
+            }
+            if (copied) {
+                // Only this phone can paste it: iOS keeps a copied secret off the Mac's clipboard.
+                Notice(NoticeKind.SUCCESS, "Copied. Paste it on this phone within 2 minutes.", Modifier.padding(horizontal = Measure.cardSide))
             }
             FormSection {
                 row {
@@ -221,6 +233,27 @@ private fun KitSheet(kit: RecoveryKit, dismiss: () -> Unit) {
  */
 @Composable
 internal expect fun rememberSecretCopier(): (String) -> Unit
+
+/**
+ * Offers the recovery kit to the platform's share sheet, so the person can save it in their password manager or Files
+ * on this phone. Kept off other devices where it can be (no AirDrop on iOS, where a Mac running agents may be nearby).
+ */
+@Composable
+internal expect fun rememberSecretSharer(): (String) -> Unit
+
+/** The screen's one action, as a full-width button below its fields, with a spinner while it works. */
+@Composable
+private fun ActionButton(title: String, busy: Boolean, enabled: Boolean = true, go: () -> Unit) {
+    Spacer(Modifier.height(SECTION_GAP))
+    BigButton(
+        enabled = enabled && !busy,
+        prominent = true,
+        modifier = Modifier.padding(horizontal = Measure.cardSide).fillMaxWidth(),
+        go = go,
+    ) { ink ->
+        if (busy) Spinner(colour = ink) else Txt(title, Type.headline, ink, maxLines = 1)
+    }
+}
 
 /** Keeps the screen out of screenshots and the app switcher's picture while it shows, where the platform can. */
 @Composable

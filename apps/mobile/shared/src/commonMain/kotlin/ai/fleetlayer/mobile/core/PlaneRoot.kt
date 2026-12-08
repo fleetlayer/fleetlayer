@@ -424,25 +424,28 @@ object PlaneRoot {
         return seed
     }
 
-    /** The recovery kit as a page to print or save: the code, what it's for, and what it can't do. */
+    /**
+     * The recovery kit as a page to print or save: the code, what it's for, and what it can't do. Each paragraph is one
+     * line, so it wraps to whatever shows it (the phone's sheet, a password manager's note).
+     */
     fun kitText(plane: String, root: String, address: String, seed: ByteArray, made: String): String =
         """
         |Fleetlayer recovery kit
         |
-        |Plane:   $plane
-        |Address: $address
-        |Root:    $root
-        |Made:    $made
+        |Control plane: $plane
+        |Address:       $address
+        |Fleet key:     $root
+        |Made:          $made
         |
         |Recovery code: ${recoveryCode(seed)}
         |
-        |This code replaces every admin device of the plane above, when they're all lost or one was stolen: in the
-        |Fleetlayer app (Settings, then the plane's root), or with
+        |This code replaces every admin device of the fleet above, when they're all lost or one was stolen: in the Fleetlayer app (Settings, then Recovery kit), or on a computer with:
+        |
         |fleetlayer plane root recover --url $address
+        |
         |Using it makes a new kit, and this one stops working.
         |
-        |Keep it where only you can reach it: printed, or in your own password manager. Not anywhere an agent can
-        |read. Nobody can recover the plane without it or one of its admin devices, not even whoever runs the plane.
+        |Keep it where only you can reach it: printed, or in your own password manager. Not anywhere an agent can read. Nobody can recover the fleet without it or one of its admin devices, not even whoever runs its control plane.
         |
         """.trimMargin()
 
@@ -540,32 +543,32 @@ object PlaneRoot {
      */
     fun checkKitServed(card: Card, versions: List<PlaneRootVersion>, proof: JsonElement?, crypto: PlaneRootCrypto) {
         if (!card.kit) return
-        val v1 = versions.firstOrNull()?.takeIf { it.draft.version == 1L } ?: problem("the plane's root has no version 1")
+        val v1 = versions.firstOrNull()?.takeIf { it.draft.version == 1L } ?: problem("your fleet's keys have no first version")
         val p = proof?.takeIf { it !is JsonNull }
-            ?: problem("this plane was set up by its owner's app, and it serves no kit proof for its root: the root may not be the owner's")
-        val o = p as? JsonObject ?: problem("the root's kit proof doesn't check out: it isn't an object")
-        o.keys.firstOrNull { it !in KIT_PROOF_FIELDS }?.let { problem("the root's kit proof doesn't check out: it has a field it shouldn't ($it)") }
+            ?: problem("this control plane was set up from your recovery kit, and it serves no kit proof for your fleet key: the key may not be yours")
+        val o = p as? JsonObject ?: problem("your fleet key's kit proof doesn't check out: it isn't an object")
+        o.keys.firstOrNull { it !in KIT_PROOF_FIELDS }?.let { problem("your fleet key's kit proof doesn't check out: it has a field it shouldn't ($it)") }
         fun field(name: String): String = (o[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
-            ?: problem("the root's kit proof doesn't check out: it has no $name")
+            ?: problem("your fleet key's kit proof doesn't check out: it has no $name")
         val rootRecovery = field("root_recovery")
         val planeRecovery = field("plane_recovery")
         // As ed25519-dalek's verify_strict: no small-order or non-canonical key.
         fun key(b64: String, whose: String): ByteArray = unbase64url(b64)
             ?.takeIf { it.size == 32 && !ed25519SmallOrder(it) && ed25519Canonical(it) && crypto.ed25519OnCurve(it) }
-            ?: problem("the root's kit proof doesn't check out: the $whose recovery key isn't an Ed25519 key")
-        val rr = key(rootRecovery, "root's")
-        val pr = key(planeRecovery, "plane's")
+            ?: problem("your fleet key's kit proof doesn't check out: the $whose recovery key isn't an Ed25519 key")
+        val rr = key(rootRecovery, "fleet key's")
+        val pr = key(planeRecovery, "control plane's")
         if (recoveryHash(rr) != v1.draft.recovery) {
-            problem("the root's kit proof doesn't check out: the root's recovery key in the proof isn't the one version 1 names")
+            problem("your fleet key's kit proof doesn't check out: the fleet key's recovery key in the proof isn't the one its first version names")
         }
         if (!sha256(pr).contentEquals(card.recoveryHash)) {
-            problem("the root's kit proof doesn't check out: the plane's recovery key in the proof isn't the one its signer was set up with")
+            problem("your fleet key's kit proof doesn't check out: the control plane's recovery key in the proof isn't the one it was set up with")
         }
         val msg = kitProofBytes(v1.draft.plane, hash(v1.draft.bytes), rootRecovery, planeRecovery)
         for ((key, sig, whose) in listOf(Triple(rr, field("root_sig"), "root's"), Triple(pr, field("plane_sig"), "plane's"))) {
             val signature = unbase64url(sig)?.takeIf { it.size == 64 }
             if (signature == null || !crypto.ed25519Verify(key, msg, signature)) {
-                problem("the root's kit proof doesn't check out: the $whose recovery key's signature doesn't verify")
+                problem("your fleet key's kit proof doesn't check out: the $whose recovery key's signature doesn't verify")
             }
         }
     }

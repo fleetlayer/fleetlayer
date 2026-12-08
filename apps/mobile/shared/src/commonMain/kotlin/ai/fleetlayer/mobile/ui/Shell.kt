@@ -120,7 +120,7 @@ data class Start(val tab: Int? = null, val search: String? = null, val session: 
         get() = when (page) {
             null -> null
             "icon", "view", "view.custom", "groups", "new" -> Tab.SESSIONS.number
-            "marks", "mark.working", "icons", "rule", "approver", "addfleet", "planeroot", "browsers", "pair" -> Tab.SETTINGS.number
+            "marks", "mark.working", "icons", "rule", "approver", "addfleet", "planeroot", "planeroot.new", "planeroot.kit", "browsers", "pair" -> Tab.SETTINGS.number
             else -> if (page.startsWith("ap_")) Tab.APPROVALS.number else null
         }
 
@@ -131,7 +131,7 @@ data class Start(val tab: Int? = null, val search: String? = null, val session: 
             "mark.working" -> listOf(Route.Marks, Route.MarkColour(StatusMark.WORKING))
             "icons", "rule" -> listOf(Route.Icons)
             "approver" -> listOf(Route.Approver)
-            "planeroot" -> listOf(Route.PlaneRoot)
+            "planeroot", "planeroot.new", "planeroot.kit" -> listOf(Route.PlaneRoot)
             "browsers", "pair" -> listOf(Route.PlaneRoot, Route.Browsers)
             else -> emptyList()
         }

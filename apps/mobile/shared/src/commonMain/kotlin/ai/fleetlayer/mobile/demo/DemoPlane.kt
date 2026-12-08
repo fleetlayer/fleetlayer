@@ -6,6 +6,7 @@ import ai.fleetlayer.mobile.app.HeldKey
 import ai.fleetlayer.mobile.app.KeptRoot
 import ai.fleetlayer.mobile.app.MemoryPreferences
 import ai.fleetlayer.mobile.app.PlaneRoots
+import ai.fleetlayer.mobile.app.RecoveryKit
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.PlaneRoot
@@ -23,7 +24,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * it was signed, so the app checks it as it would a real one. Pairing, listing and unpairing browsers keep a list here,
  * with no signature checked: the made-up key signs nothing real.
  */
-internal class DemoPlane(private val inner: Transport, launched: Long) : Transport {
+internal class DemoPlane(private val inner: Transport, launched: Long, private val rootless: Boolean = false) : Transport {
     private class Key(val kid: String, val handle: String, val label: String, var revoked: Boolean, val createdAt: Long, val lastUsedAt: Long?)
 
     private val keys = mutableListOf(
@@ -34,7 +35,8 @@ internal class DemoPlane(private val inner: Transport, launched: Long) : Transpo
 
     override suspend fun send(request: APIRequest): TransportResponse = when {
         request.path == ".well-known/fleetlayer-plane" -> ok(CARD)
-        request.path == ".well-known/fleetlayer-plane-root" -> ok("""{"versions":$VERSIONS}""")
+        request.path == ".well-known/fleetlayer-plane-root" ->
+            if (rootless) TransportResponse(404, "no root yet".encodeToByteArray()) else ok("""{"versions":$VERSIONS}""")
         request.path == ".well-known/fleetlayer" -> ok("""{"dashboard":"$DASHBOARD"}""")
         request.path == "v1/browser_keys/list" -> {
             delay(250)
@@ -89,6 +91,12 @@ internal class DemoPlane(private val inner: Transport, launched: Long) : Transpo
     }
 
     companion object {
+        /** The kit as if this phone had just made the root (`-demoPage planeroot.kit`), from a made-up seed. */
+        fun kit(address: String): RecoveryKit {
+            val seed = ByteArray(32) { (it * 37 + 11).toByte() }
+            return RecoveryKit(PlaneRoot.recoveryCode(seed), PlaneRoot.kitText(PLANE, "fr_q2ojpto2lzu3p2dcdlfdfczts4", address, seed, "2026-12-01"), uncertain = false)
+        }
+
         /** The pairing page's address the made-up plane publishes. */
         const val DASHBOARD = "https://dash.demo.invalid"
         const val PLANE = "fp_6xivncmyupqlp7upwdevwlwkg4"
@@ -99,11 +107,11 @@ internal class DemoPlane(private val inner: Transport, launched: Long) : Transpo
             """"recovery_hash":"${PlaneRoot.base64url(ByteArray(32) { 2 })}","history":[],"keys":[],"issued":0,"expires":0},"kid":"k","sig":"s"}}"""
         private val VERSIONS = """[{"plane":"fp_6xivncmyupqlp7upwdevwlwkg4","version":1,"at":1765000000,"recovery":"139cc6dbb5de78e5c647c8cbfc9dc0aa298cb83cb4a6e4f7cf759dda9455f03b","admins":[{"kid":"7ycxzqiku3jzthdg","alg":"ES256","key":"$ADMIN"}],"by":{"kind":"admin","kid":"7ycxzqiku3jzthdg"},"sig":"MEQCIBVA8ef8agQ1hVRtHdDtzg1J0_sxXCUkEoCL8qAiygN4AiB2D96vxQORPksuCfdEgP-PihAqMEWPPN3JPFe8gw03Bg"}]"""
 
-        /** The made-up fleet's plane root: this phone its admin, as if it had made the root. */
-        fun roots(client: Client<*>, address: String, now: () -> Long): PlaneRoots? {
+        /** The made-up fleet's plane root: this phone its admin, as if it had made the root; or, `rootless`, none yet. */
+        fun roots(client: Client<*>, address: String, rootless: Boolean = false, now: () -> Long): PlaneRoots? {
             val crypto = platformPlaneRootCrypto() ?: return null
             val preferences = MemoryPreferences()
-            preferences.set(PlaneRoots.prefKey(PLANE), KeptRoot(null, KEY_NAME).toJson().toString())
+            if (!rootless) preferences.set(PlaneRoots.prefKey(PLANE), KeptRoot(null, KEY_NAME).toJson().toString())
             return PlaneRoots(client, address, crypto, AdminKey, preferences, now, { "2026-12-01" })
         }
     }

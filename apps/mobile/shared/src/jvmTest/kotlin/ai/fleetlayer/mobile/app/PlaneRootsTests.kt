@@ -317,7 +317,7 @@ class PlaneRootsTests {
         val key = pairing.pair(code, BrowserPerson.New("lee", "Lee Park"))
         assertEquals("lee", key.handle)
         assertEquals("new", server.paired.single()["person"])
-        assertEquals("Pair Chrome on Mac with your plane", hardware.prompts.last())
+        assertEquals("Pair Chrome on Mac with your fleet", hardware.prompts.last())
         assertEquals(listOf("lee"), pairing.list().map { it.handle })
         pairing.unpair("k1")
         assertEquals(listOf("k1"), server.revoked)
@@ -331,7 +331,7 @@ class PlaneRootsTests {
         roots.make(plane, "frs_good")
         val signed = hardware.prompts.size
         val pairing = BrowserPairing(Client(server), roots, crypto) { now }
-        assertContains(problem { pairing.check(browserCode(plane, "https%3A%2F%2Fdash.example.com.evil.test")) }, "isn't this plane's dashboard")
+        assertContains(problem { pairing.check(browserCode(plane, "https%3A%2F%2Fdash.example.com.evil.test")) }, "isn't your fleet's dashboard")
         assertContains(problem { pairing.check(browserCode("fp_bbbbbbbbbbbbbbbbbbbbbbbbbb")) }, "not this one")
         server.dashboard = null
         assertContains(problem { pairing.check(browserCode(plane)) }, "no dashboard address")
@@ -415,7 +415,7 @@ class PlaneRootsTests {
 
         val kit = roots.make(plane, " frs_good ")
         assertFalse(kit.uncertain)
-        assertEquals(listOf<String?>("Make your plane's root", "Make your plane's root"), hardware.prompts)
+        assertEquals(listOf<String?>("Make your fleet's recovery kit", "Make your fleet's recovery kit"), hardware.prompts)
         assertTrue(kit.code in kit.text && "fleet.example" in kit.text)
         val seed = PlaneRoot.parseRecoveryCode(kit.code)
         assertEquals(server.state!!.recovery, PlaneRoot.recoveryHash(crypto.ed25519Public(seed)))
@@ -425,7 +425,7 @@ class PlaneRootsTests {
         val made = assertIs<RootStanding.Made>(roots.standing())
         assertTrue(made.admin)
         assertEquals(1, made.state.version)
-        assertTrue("has a root already" in problem { roots.make(plane, "frs_good") })
+        assertTrue("has a recovery kit already" in problem { roots.make(plane, "frs_good") })
     }
 
     @Test
@@ -518,9 +518,9 @@ class PlaneRootsTests {
             assertTrue("doesn't verify" in problem { roots.standing() }, field)
         }
         server.proof = { JsonObject(good + ("plane_recovery" to JsonPrimitive(PlaneRoot.base64url(crypto.ed25519Public(ByteArray(32) { 5 }))))) }
-        assertTrue("isn't the one its signer was set up with" in problem { roots.standing() })
+        assertTrue("isn't the one it was set up with" in problem { roots.standing() })
         server.proof = { JsonObject(good + ("root_recovery" to JsonPrimitive(PlaneRoot.base64url(crypto.ed25519Public(ByteArray(32) { 5 }))))) }
-        assertTrue("isn't the one version 1 names" in problem { roots.standing() })
+        assertTrue("isn't the one its first version names" in problem { roots.standing() })
         server.proof = { it }
         assertTrue(assertIs<RootStanding.Made>(roots.standing()).admin)
     }
@@ -628,7 +628,7 @@ class PlaneRootsTests {
         val secondRoots = roots(server, second, MemoryPreferences())
         assertFalse(assertIs<RootStanding.Made>(secondRoots.standing()).admin)
         // Another plane's kit, or a mistyped one, is refused before anything is made.
-        assertTrue("isn't this plane's current one" in problem { secondRoots.recover(PlaneRoot.recoveryCode(ByteArray(32) { 7 })) })
+        assertTrue("isn't your fleet's current one" in problem { secondRoots.recover(PlaneRoot.recoveryCode(ByteArray(32) { 7 })) })
         assertTrue("doesn't check out" in problem { secondRoots.recover(kit.code.substring(0, 5) + (if (kit.code[5] == 'A') 'B' else 'A') + kit.code.substring(6)) })
         assertTrue(second.keys.isEmpty())
         val next = secondRoots.recover(kit.code.lowercase().replace("-", " "))
@@ -636,7 +636,7 @@ class PlaneRootsTests {
         val made = assertIs<RootStanding.Made>(secondRoots.standing())
         assertTrue(made.admin && made.state.recovered && made.state.version == 2L && made.state.admins.size == 1)
         // The used kit no longer works.
-        assertTrue("isn't this plane's current one" in problem { secondRoots.recover(kit.code) })
+        assertTrue("isn't your fleet's current one" in problem { secondRoots.recover(kit.code) })
 
         // The first phone follows the chain on, is no longer an admin, and its key goes.
         assertFalse(assertIs<RootStanding.Made>(roots(server, first, firstPrefs).standing()).admin)
@@ -658,7 +658,7 @@ class PlaneRootsTests {
         assertTrue("is pinned" in problem { roots(server, hardware, prefs).standing() })
 
         server.hideRoot = true
-        assertTrue("no longer serves its root" in problem { roots(server, hardware, prefs).standing() })
+        assertTrue("no longer serves your fleet's keys" in problem { roots(server, hardware, prefs).standing() })
 
         // A card for another plane at this fleet's address: refused, whether or not it serves a root.
         val swapped = FakePlane()
