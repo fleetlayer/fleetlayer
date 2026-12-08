@@ -241,7 +241,8 @@ section + .strip { margin-top: 2.5rem; }
 .first > .btn, .first > .cmd { margin-top: var(--space-2xs); }
 .first-learn { font-size: var(--text-sm); color: var(--color-ink-2); }
 .cmd { display: flex; align-items: center; gap: var(--space-2xs); width: 100%; min-width: 0; padding: var(--space-3xs) var(--space-3xs) var(--space-3xs) var(--space-xs); border: 1px solid var(--color-rule); border-radius: var(--radius-md); background: var(--color-surface); text-align: left; }
-.cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font-family: var(--font-mono); font-size: var(--text-xs); scrollbar-width: none; }
+.cmd code { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.5; }
+.first-intro { margin: 0 0 var(--space-sm); color: var(--color-ink-2); }
 .cmd .btn { flex: none; }
 /* A list with nothing in it, said in one quiet line in place of an empty card (Approvals, Questions). */
 .quiet-empty { margin: var(--space-md) 0; color: var(--color-ink-2); font-size: var(--text-sm); }

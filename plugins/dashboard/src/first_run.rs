@@ -5,10 +5,13 @@
 //! The words follow the copy deck's `[empty.*]` sections, to move into `crates/fleetlayer-protocol/copy.toml` once it
 //! lands, so web, iOS, Android and the CLI say the same.
 
-use crate::views::esc;
+use std::fmt::Write as _;
+
+use crate::model::Node;
+use crate::views::{dot, enc, esc, os_word};
 
 /// The line that installs Fleetlayer on a computer: the one command a computer's first step needs today.
-pub const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/fleetlayer/fleetlayer/main/install.sh | sh";
+pub const INSTALL: &str = "curl -fsSL https://fleetlayer.ai/install | sh";
 /// The guide that walks a computer from that line to joining.
 pub const ADD_COMPUTER_GUIDE: &str = "https://fleetlayer.ai/docs/guides/node-services/";
 
@@ -16,7 +19,6 @@ pub mod overview {
     pub const TITLE: &str = "Add your first computer";
     pub const BODY: &str = "Run this on the computer your agents work on. It shows up here within a minute.";
     pub const LEARN: &str = "How adding a computer works";
-    pub const FIRST_SESSION_TITLE: &str = "Start your first session";
     pub fn first_session_body(machine: &str) -> String {
         format!("{machine} is connected. Start a session here, or in your terminal as you always do.")
     }
@@ -102,4 +104,37 @@ pub fn command(cmd: &str) -> String {
 /// The quiet line a list shows with nothing in it, in place of an empty card: Approvals and Questions.
 pub fn quiet(line: &str) -> String {
     format!(r#"<p class="quiet-empty">{}</p>"#, esc(line))
+}
+
+/// The computers before the first session: each one's name, its OS and "No sessions yet", and Start a session on one
+/// that's online. The add-ons, accounts and versions wait for the Machines page.
+pub fn machines_card(machines: &[(String, Vec<&Node>)]) -> String {
+    let mut o = String::from(r#"<div class="list">"#);
+    for (machine, nodes) in machines {
+        let online = nodes.iter().find(|n| n.online);
+        let os = nodes.iter().find_map(|n| n.status.as_ref().and_then(|x| x.os.as_deref()));
+        let (d, word) = if online.is_some() {
+            (dot("ok", "Online"), "No sessions yet")
+        } else {
+            (dot("bad", "Offline"), "Offline")
+        };
+        let _ = write!(
+            o,
+            r#"<div class="mgroup{}"><div class="mhead">{d}<h3>{}</h3><span class="mmeta">{}</span><span class="mstate">{word}</span></div>"#,
+            if online.is_some() { "" } else { " is-off" },
+            esc(machine),
+            os_word(os),
+        );
+        if let Some(n) = online {
+            let _ = write!(
+                o,
+                r#"<div class="mstart"><a class="btn btn-primary" href="/sessions/new?node={}">{}</a></div>"#,
+                esc(&enc(&n.name)),
+                esc(sessions::ACTION)
+            );
+        }
+        o.push_str("</div>");
+    }
+    o.push_str("</div>");
+    o
 }

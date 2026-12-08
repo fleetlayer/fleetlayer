@@ -13,7 +13,7 @@ You need a Mac or Linux computer with Claude Code or Codex, running in [herdr](h
 ## 1. Install it and start it
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/fleetlayer/fleetlayer/main/install.sh | sh
+curl -fsSL https://fleetlayer.ai/install | sh
 fleetlayer up
 ```
 

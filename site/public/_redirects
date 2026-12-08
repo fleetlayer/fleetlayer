@@ -3,3 +3,5 @@
 # homepage, so that's where the address goes.
 /pricing /#waitlist 302
 /pricing/ /#waitlist 302
+# /install: the installer, at an address short enough to read and type. curl -fsSL follows the redirect (-L).
+/install https://raw.githubusercontent.com/fleetlayer/fleetlayer/main/install.sh 302

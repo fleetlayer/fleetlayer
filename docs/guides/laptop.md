@@ -7,7 +7,7 @@ a time to a home server or a VPS, and the rest keeps working.
 ## One command
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/fleetlayer/fleetlayer/main/install.sh | sh
+curl -fsSL https://fleetlayer.ai/install | sh
 fleetlayer up
 ```
 

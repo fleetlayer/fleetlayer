@@ -145,7 +145,7 @@ fn status_word(s: &str) -> &str {
     }
 }
 
-fn os_word(os: Option<&str>) -> &'static str {
+pub(crate) fn os_word(os: Option<&str>) -> &'static str {
     match os {
         Some("macos") => "macOS",
         Some("linux") => "Linux",
@@ -342,7 +342,11 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
     }
     // The same count as the "Needs you" list below: what's waiting, the open windows and the problems.
     let need = waiting + windows.len() + problems;
-    let summary = if need == 0 {
+    // A computer and no session yet: nothing to report, so no status line above the next step.
+    let first = live.is_empty() && s.shared_sessions().is_empty();
+    let summary = if need == 0 && first {
+        String::new()
+    } else if need == 0 {
         format!(r#"{}Everything's running. Nothing needs you."#, dot("ok", "Healthy"))
     } else {
         let mut parts = vec![];
@@ -425,19 +429,19 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
         o.push_str("</div></section>");
     }
 
-    // A computer and no session yet: the next step, then the computer, without the numbers and lists that would all
-    // read zero.
-    if live.is_empty() && s.shared_sessions().is_empty() {
+    // A computer and no session yet: one line on what to do next, then the computer with its one button, without
+    // the numbers and lists that would all read zero.
+    if first {
         if let Some((machine, _)) = machines.iter().find(|(_, ns)| ns.iter().any(|n| n.online)) {
-            o.push_str(&crate::first_run::block(
-                crate::first_run::overview::FIRST_SESSION_TITLE,
-                Some(&crate::first_run::overview::first_session_body(machine)),
-                crate::first_run::Action::None,
-            ));
+            let _ = write!(
+                o,
+                r#"<p class="first-intro">{}</p>"#,
+                esc(&crate::first_run::overview::first_session_body(machine))
+            );
         }
         o.push_str(r#"<section aria-labelledby="machines-h">"#);
         o.push_str(&sec_head("machines-h", "Machines", Some(machines.len()), Some(("/machines", "Details"))));
-        o.push_str(&machine_list(s, &machines, now, None));
+        o.push_str(&crate::first_run::machines_card(&machines));
         o.push_str("</section>");
         return o;
     }

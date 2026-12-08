@@ -46,7 +46,7 @@ browser@laptop`, `fleetlayer secrets run`, pages. The table is about what Fleetl
 ## Installing
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/fleetlayer/fleetlayer/main/install.sh | sh
+curl -fsSL https://fleetlayer.ai/install | sh
 ```
 
 It downloads the latest release for your platform, checks it against the release's `SHA256SUMS`, and puts the

@@ -49,7 +49,7 @@ It prints a token. As the triage user, save it and install the node:
 
 ```sh
 sudo -iu triage
-curl -fsSL https://raw.githubusercontent.com/fleetlayer/fleetlayer/main/install.sh | sh
+curl -fsSL https://fleetlayer.ai/install | sh
 mkdir -p ~/.config/fleetlayer
 (umask 077; cat > ~/.config/fleetlayer/node-token)     # paste the token, then Ctrl-D
 ```

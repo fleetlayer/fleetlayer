@@ -36,7 +36,7 @@ Here the control plane runs on the laptop. Later it can move to the server with 
 ## 1. The laptop: everything in one go (3 minutes)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/fleetlayer/fleetlayer/main/install.sh | sh
+curl -fsSL https://fleetlayer.ai/install | sh
 # open a new shell, or add ~/.local/bin to your PATH, so the next commands are found
 fleetlayer up
 fleetlayer-control node add server     # prints the server's token once: copy it
@@ -62,7 +62,7 @@ private network (Tailscale, a LAN) or move the control plane to the server (step
 ## 3. The server: join (3 minutes)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/fleetlayer/fleetlayer/main/install.sh | sh
+curl -fsSL https://fleetlayer.ai/install | sh
 # open a new shell, or add ~/.local/bin to your PATH
 loginctl enable-linger "$USER"         # Linux: keep the node running after you log out of SSH
 mkdir -p ~/.config/fleetlayer
