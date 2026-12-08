@@ -22,7 +22,8 @@ class FormTests {
                   "options":[{"label":"Mac","description":"Five minutes"},{"label":"Server","preview":"fleetlayer up"}]},
                  {"question":"Which ones?","kind":"many","other":false,"options":[{"label":"A"},{"label":"B"}]},
                  {"question":"Ship it?","kind":"yesNo"},
-                 {"question":"Anything else?","kind":"text"}]},
+                 {"question":"Anything else?","kind":"text"},
+                 {"question":"Create the key","kind":"done","options":[{"label":"Done"}]}]},
               {"version":1,"questions":[]},
               {"id":"f-2","version":1,"questions":[{"question":"A kind from later","kind":"rank","options":[{"label":"X"}]}]}
             ]""",
@@ -32,7 +33,8 @@ class FormTests {
         val f = forms[0]
         assertEquals(2, f.version)
         assertEquals("sam", f.to)
-        assertEquals(listOf(SessionForm.Kind.ONE, SessionForm.Kind.MANY, SessionForm.Kind.YES_NO, SessionForm.Kind.TEXT), f.questions.map { it.kind })
+        assertEquals(listOf(SessionForm.Kind.ONE, SessionForm.Kind.MANY, SessionForm.Kind.YES_NO, SessionForm.Kind.TEXT, SessionForm.Kind.DONE), f.questions.map { it.kind })
+        assertEquals(listOf("Done"), f.questions[4].choices.map { it.label })
         assertEquals(1, f.questions[0].recommended)
         assertEquals("fleetlayer up", f.questions[0].options[1].preview)
         // Words are on unless the form says otherwise; a text question always takes them.

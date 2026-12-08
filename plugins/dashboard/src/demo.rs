@@ -456,6 +456,13 @@ impl Demo {
                     {"header": "Copy", "kind": "text", "other": true,
                         "question": "What should the welcome screen's heading say?"}]}]);
         }
+        // A step only the person can do (sc-10984): one Done checkbox, never a Yes/No.
+        if let Some(x) = sessions.iter_mut().find(|x| x["sessionId"] == "f4e2") {
+            x["meta"]["forms"] = json!([{"id": "q_dk3p", "version": 1, "plugin": "questions",
+                "askedAt": iso(now - 18 * min), "questions": [{"header": "Deploy key", "kind": "done", "other": true,
+                "question": "Create a deploy key for the new VPS in the hosting console and paste it into the empty \"VPS deploy key\" item in the Deploy vault.",
+                "options": [{"label": "Done"}]}]}]);
+        }
         // Shared with the viewer by a teammate, on a node they can't see.
         let mut shared = session(
             "6d2b",

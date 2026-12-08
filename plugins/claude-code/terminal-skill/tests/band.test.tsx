@@ -158,3 +158,35 @@ test('lines, ages and the card’s pick', async () => {
   expect(current([other(1), mine], 's-1 q_1')?.form.id).toBe('q_1')
   expect(current([other(1)], 'gone')).toBeNull()
 })
+
+test('a step to do is one Done box, ticked and then sent (sc-10984)', async ($, on) => {
+  const step: Pending = {
+    ...mine,
+    form: form('q_7', [{ question: 'Create the deploy key and paste it into the vault', kind: 'done', options: [{ label: 'Done' }] }]),
+  }
+  seed(on, [step])
+  const ran: (readonly string[])[] = []
+  on('process.hookEnv', () => ({ value: {} }))
+  on('process.run', (_, e) => {
+    ran.push(e.argv)
+    return {
+      value: {
+        exitCode: 0,
+        stdout: JSON.stringify({ said: 'Answered q_7.', form: { taken: true } }),
+        stderr: '',
+        isStdoutTruncated: false,
+        isStderrTruncated: false,
+      },
+    }
+  })
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ key: 'option-0' }))?.text).toContain('[ ] Done')
+  expect(await ui.find({ key: 'option-1' })).toBeUndefined()
+  expect(await ui.find({ key: 'next' })).toBeUndefined()
+  await ui.press({ key: 'option-0' })
+  expect(ran).toHaveLength(0)
+  expect((await ui.find({ key: 'option-0' }))?.text).toContain('[x] Done')
+  await ui.press({ key: 'next' })
+  expect(ran[0]?.at(-1)).toBe('[{"chosen":[0]}]')
+  await ui.unmount()
+})

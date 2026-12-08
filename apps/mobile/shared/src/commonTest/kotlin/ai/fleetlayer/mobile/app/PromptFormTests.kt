@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.BlockedPrompt
 import ai.fleetlayer.mobile.core.PromptAnswer
+import ai.fleetlayer.mobile.core.SessionForm
 import ai.fleetlayer.mobile.core.readJson
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -95,5 +96,23 @@ class PromptFormTests {
             """{"id":"t","kind":"question","questions":[{"question":"Which?","options":[{"n":1,"label":"A","preview":"[ a ]"},{"n":2,"label":"B","preview":" "}]}]}""",
         ) { BlockedPrompt.fromJson(it) }
         assertEquals(listOf("[ a ]", null), p.questions[0].options.map { it.preview })
+    }
+
+    /** A step to do (sc-10984): one Done box, sent once ticked or with words, and both together when both are given. */
+    @Test
+    fun aStepIsOneDoneBoxSentTickedWithWordsOrBoth() {
+        val step = SessionForm("q_7", 1, questions = listOf(SessionForm.Question(question = "Create the deploy key", kind = SessionForm.Kind.DONE)))
+        val f = PromptForm(step.asPrompt())
+        assertEquals(listOf("Done"), f.options(0).map { it.label })
+        assertTrue(f.isMulti(0), "a box to tick, then send")
+        assertFalse(f.answersOnTap)
+        assertFalse(f.complete)
+        f.tap(0, 0)
+        assertEquals(PromptAnswer(picks = listOf(0)), f.answer(0))
+        f.type(0, " it's in the vault ")
+        assertEquals(PromptAnswer(picks = listOf(0), text = "it's in the vault"), f.answer(0))
+        f.tap(0, 0)
+        assertEquals(PromptAnswer(text = "it's in the vault"), f.answer(0), "words alone, not ticked")
+        assertEquals(listOf(ai.fleetlayer.mobile.core.FormAnswer(text = "it's in the vault")), step.answers(f.answers()!!))
     }
 }

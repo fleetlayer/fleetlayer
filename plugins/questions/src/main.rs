@@ -394,7 +394,7 @@ fn tools() -> Value {
                 "questions": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "object", "properties": {
                     "question": {"type": "string"},
                     "header": {"type": "string", "description": "A short label, up to 24 characters."},
-                    "kind": {"type": "string", "enum": ["one", "many", "yesNo", "text"]},
+                    "kind": {"type": "string", "enum": ["one", "many", "yesNo", "text", "done"], "description": "done: a step for the person to do, with one Done checkbox (no options needed)."},
                     "options": {"type": "array", "maxItems": 8, "items": {"type": "object", "properties": {
                         "label": {"type": "string"}, "description": {"type": "string"},
                         "preview": {"type": "string", "description": "Text shown beside the option (monospace)."}

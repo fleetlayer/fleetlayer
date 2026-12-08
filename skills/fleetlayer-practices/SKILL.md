@@ -39,14 +39,15 @@ Never ask again about something they've said yes to, or about a step that follow
 **You do the steps; they approve.** Never hand them a list of manual steps you could do yourself: script it, drive
 their browser (the `fleetlayer-browser` skill) up to the one click only they may make (a sign-in, a consent screen, a
 payment), and open that page for them. What only their hands can do (a sign-in, a check on their phone, pasting a
-secret) goes to them in one batch with every step written out, never as a trickle of asks.
+secret) goes to them in one batch with every step written out, never as a trickle of asks. Ask for it with
+`fleetlayer ask --done "<the steps>"`: one Done box they tick when it's done, never a yes-or-no question.
 
 **Secrets.** Never put a secret in chat, a commit, a page or a message. When the person must paste one (a token they
 generate, a vendor's API key), create the item in their secrets manager first, with its vault, its name and an empty
 field, and tell them its name: they open it, paste and save, and the name is exactly what your code reads. With
 1Password, `fleetlayer secrets link "op://<vault>/<item>/<field>"` makes the item if it's missing and prints a link
 that opens it in their 1Password app (the `fleetlayer-1password` skill): every request to paste a secret, a
-`fleetlayer ask` or a task on their list, gives that link, the vault, the item and the field. You may
+`fleetlayer ask --done` or a task on their list, gives that link, the vault, the item and the field. You may
 fill in a token's form in their browser, but never read, copy or store its value yourself. Secrets delivered to your
 role are used by reference (`fleetlayer secrets run`, the `fleetlayer-1password` skill). Before you hand a credential
 to other agents, prove it works with one real request.

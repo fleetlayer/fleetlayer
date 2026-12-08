@@ -22,9 +22,18 @@ const sent = atom({ plugin: 'fleetlayer-terminal', key: 'sent' } as const, null 
 export const keyOf = (p: Pending) => `${p.sessionId} ${p.form.id}`
 const draftKey = (p: Pending) => `${keyOf(p)} v${p.form.version}`
 
-/** Options a question offers: Yes and No for a yes-or-no one, none for words only. */
+/** Options a question offers: Yes and No for a yes-or-no one, Done for a step to do, none for words only. */
 export const optionsOf = (q: Question): string[] =>
-  q.kind === 'yesNo' ? ['Yes', 'No'] : q.kind === 'text' ? [] : (q.options ?? []).map(o => o.label)
+  q.kind === 'yesNo'
+    ? ['Yes', 'No']
+    : q.kind === 'done'
+      ? ['Done']
+      : q.kind === 'text'
+        ? []
+        : (q.options ?? []).map(o => o.label)
+
+/** Whether its options are boxes to tick, then send: a pick-any, and a step's one Done (sc-10984). */
+export const ticks = (q: Question): boolean => q.kind === 'many' || q.kind === 'done'
 
 /** How long ago, in a few characters. */
 export const ago = (at: string | undefined, now: number): string => {
@@ -145,6 +154,7 @@ export const register: Register = on => {
       const total = card.form.questions.length
       const status = await read($, sent)
       const chosen = d.answers[step]?.chosen ?? []
+      const boxes = ticks(q)
 
       // One answer more: on to the next question, or send the form after the last.
       const answer = async (a: Answer) => {
@@ -176,7 +186,7 @@ export const register: Register = on => {
         const isPicked = chosen.includes(i)
         const note = q.recommended === i ? ' (recommended)' : ''
         const press =
-          q.kind === 'many'
+          boxes
             ? () =>
                 update($, draft, () => ({
                   key,
@@ -188,13 +198,14 @@ export const register: Register = on => {
             : () => answer({ chosen: [i] })
         rows.push(
           <Button key={`option-${i}`} plain hotkey={hotkey} onPress={press}>
-            {q.kind === 'many' ? (isPicked ? '[x] ' : '[ ] ') : ''}
+            {boxes ? (isPicked ? '[x] ' : '[ ] ') : ''}
             {label}
             <Text dimColor>{note}</Text>
           </Button>,
         )
       })
-      if (q.kind === 'many') {
+      // A step goes once Done is ticked (or with words, below); a pick-any as it stands.
+      if (q.kind === 'many' || (q.kind === 'done' && chosen.length > 0)) {
         rows.push(
           <Button key="next" plain hotkey="s" onPress={() => answer({ chosen })}>
             {step + 1 < total ? 'Next' : 'Send'}
@@ -205,7 +216,7 @@ export const register: Register = on => {
         rows.push(
           <Input
             key={`words-${key}-${step}`}
-            label={q.kind === 'text' ? 'Answer' : 'Or in your own words'}
+            label={q.kind === 'text' ? 'Answer' : q.kind === 'done' ? 'A note, or what’s in the way' : 'Or in your own words'}
             submitLabel={step + 1 < total ? 'next' : 'send'}
             onSubmit={text => (text.trim() === '' ? undefined : answer(chosen.length > 0 ? { chosen, text } : { text }))}
           />,

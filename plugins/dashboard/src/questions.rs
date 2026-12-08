@@ -187,6 +187,8 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
     }
     for (i, q) in f.questions.iter().enumerate() {
         let multi = q.kind == FormKind::Many;
+        // A step to do: its one Done is a checkbox, never a Yes/No (Nathan, 8 Dec), with their words beside it.
+        let step = q.kind == FormKind::Done;
         let _ = write!(
             o,
             r#"<fieldset class="prompt-question" data-q="{i}"><legend>{}<span class="prompt-q">{}</span>{}</legend>"#,
@@ -214,7 +216,7 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
                 let _ = write!(
                     o,
                     r#"<label class="prompt-option"><input type="{}" name="q{i}" value="{n}"{}>{body}</label>"#,
-                    if multi { "checkbox" } else { "radio" },
+                    if multi || step { "checkbox" } else { "radio" },
                     if recommended { " checked" } else { "" }
                 );
             } else {
@@ -228,7 +230,13 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
                 r#"<label class="prompt-other"><span class="sr-only">Your own answer to question {}</span><textarea name="t{i}" rows="{}" maxlength="8000" placeholder="{}"></textarea></label>"#,
                 i + 1,
                 if text { 3 } else { 1 },
-                if text { "Your answer" } else { "Or write your own" }
+                if text {
+                    "Your answer"
+                } else if step {
+                    "Add a note, or say what's in the way"
+                } else {
+                    "Or write your own"
+                }
             );
         }
         o.push_str("</fieldset>");
@@ -283,10 +291,7 @@ pub fn forms_key(x: &Session, forms: &[Form]) -> String {
 
 /// The Questions page.
 pub fn page(waiting: &[Waiting<'_>], answered: &[Answered], csrf: &str, can: Result<(), &str>, now: i64) -> String {
-    let mut o = views::page_head(
-        "Questions",
-        "What your agents are waiting on you for.",
-    );
+    let mut o = views::page_head("Questions", "What your agents are waiting on you for.");
     o.push_str(r#"<section aria-labelledby="q-waiting">"#);
     o.push_str(&views::sec_head("q-waiting", "Waiting", Some(waiting.len()), None));
     if waiting.is_empty() {
@@ -363,6 +368,8 @@ pub fn answers(f: &Form, fields: &[(String, String)]) -> Result<Vec<QuestionAnsw
             // Words written in place of a choice are the answer: the option chosen to start with stays ticked.
             FormKind::One | FormKind::YesNo if text.is_some() => QuestionAnswer { chosen: vec![], text },
             FormKind::One | FormKind::YesNo => QuestionAnswer { chosen: picked.into_iter().take(1).collect(), text },
+            // Done and their words go together: "done, and it's in the vault".
+            FormKind::Done => QuestionAnswer { chosen: picked.into_iter().take(1).collect(), text },
             FormKind::Many => {
                 let mut chosen = picked;
                 chosen.dedup();

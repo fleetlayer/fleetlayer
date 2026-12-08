@@ -1125,7 +1125,8 @@ or a desktop app. The plugin keeps each question; the node only shows it and pas
   `{id, version, title?, topic?, priority?, to?, questions, askedAt, expiresAt?}`, where `to` is the handle of the one
   person who may answer it (none: anyone who may answer the session), `version` goes up when the agent replaces the
   question, and `plugin` is filled in by the node. Up to 4 questions, each `{header, question, kind, options,
-  recommended?, other}`: `kind` is `one`, `many`, `yesNo` (options `Yes` and `No`) or `text`; up to 8 options
+  recommended?, other}`: `kind` is `one`, `many`, `yesNo` (options `Yes` and `No`), `text` or `done` (a step for the person: one
+  option, `Done`, which they tick, with their words beside it or instead; an answer may carry both); up to 8 options
   `{label, description?, preview?}`; `other` (true by default) lets the person write their own answer. A form is at
   most 24 KB. There's no secret field: a question never asks for a password or a key. A form ID another plugin
   already uses on the session is refused, and a plugin's forms go when it stops.

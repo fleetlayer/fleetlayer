@@ -25,6 +25,7 @@ fleetlayer ask "Ship it today?"                                  # yes or no
 fleetlayer ask "Which region first?" --option eu --option us --recommend 1
 fleetlayer ask "Which checks?" --option lint --option tests --option e2e --many
 fleetlayer ask "What should the banner say?" --text
+fleetlayer ask --done "Create the deploy key in the hosting console and paste it into …"   # a step for them to do
 fleetlayer ask --form - < question.json                          # up to four questions at once
 fleetlayer ask status                                            # your questions: open, answered, withdrawn
 fleetlayer ask cancel q_3                                        # you don't need it any more
@@ -35,6 +36,11 @@ fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: a
 - With Fleetlayer's MCP tools (`mcp__fleetlayer__ask` in Claude Code), the `ask` tool does the same with the same
   fields (`question`, `options`, `many`, `text`, `recommend`, …, or `form` as an object); `status` and `cancel` stay in
   the CLI.
+- **A step for the person to do** (create a token, sign in somewhere, paste a key into 1Password, press a button only
+  they may press) is `--done`: one "Done" checkbox they tick when it's done, with a box for their own words. Never a
+  yes-or-no question: "Yes" to "Can you create the token?" says nothing. The answer reads `→ Done`, `→ Done; in
+  their own words: …`, or `→ not ticked Done; in their own words: …` when they wrote instead (something's in the
+  way: read it and act on it). In a form it's `"kind": "done"`, with no options.
 - Options are short labels; `--recommend` takes the option's number from 1. The person may also answer in their own
   words unless you pass `--no-other`.
 - `--to <handle>` when only one person may answer (on a fleet shared by several people).
@@ -42,7 +48,7 @@ fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: a
   notifies the person's phone; `--priority low` doesn't (it waits in their apps), for things that can wait.
 - At most eight open questions per session. Withdraw the ones you no longer need, so the person isn't asked for nothing.
 - Never ask for a password, a token or a key: answers are stored and shown on every device. For a secret the person must paste
-  into 1Password, ask with the link `fleetlayer secrets link "op://<vault>/<item>/<field>"` prints (it makes the
+  into 1Password, ask with `--done` and the link `fleetlayer secrets link "op://<vault>/<item>/<field>"` prints (it makes the
   item first), and name the vault, the item and the field (the `fleetlayer-1password` skill).
 
 ## When to use it, and when not

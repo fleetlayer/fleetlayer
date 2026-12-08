@@ -17,7 +17,7 @@ pub struct AskArgs {
     command: Option<AskCommand>,
     /// The question, for one question from the flags below. For up to four at once, give them as JSON with --form.
     question: Option<String>,
-    /// Options to choose from (two to eight; repeat the flag). None: a yes-or-no question, or --text.
+    /// Options to choose from (two to eight; repeat the flag). None: a yes-or-no question, --text or --done.
     #[arg(long = "option")]
     options: Vec<String>,
     /// Any number of the options may be chosen.
@@ -26,6 +26,10 @@ pub struct AskArgs {
     /// Asks for their own words, with no options.
     #[arg(long, conflicts_with_all = ["options", "many"])]
     text: bool,
+    /// A step for them to do (create a token, sign in somewhere): one "Done" checkbox they tick when it's done, with
+    /// their own words beside it. Use it for "do this and tell me", never a yes-or-no question.
+    #[arg(long, conflicts_with_all = ["options", "many", "text", "recommend"])]
+    done: bool,
     /// The option you recommend, by its number from 1.
     #[arg(long)]
     recommend: Option<u32>,
@@ -49,7 +53,7 @@ pub struct AskArgs {
     replaces: Option<String>,
     /// The whole question as JSON (`-` reads stdin): {questions: [{question, kind, options, recommended, other,
     /// header}], title?, priority?, to?, replaces?}.
-    #[arg(long, conflicts_with_all = ["question", "options", "many", "text", "recommend", "no_other", "header", "title", "priority", "to", "replaces"])]
+    #[arg(long, conflicts_with_all = ["question", "options", "many", "text", "done", "recommend", "no_other", "header", "title", "priority", "to", "replaces"])]
     form: Option<String>,
 }
 
@@ -108,7 +112,8 @@ pub(crate) async fn own_tools(socket: &Path) -> anyhow::Result<((String, String)
     // A session the node doesn't know (a `claude` it didn't start) can't ask through its questions plugin, which takes
     // questions only from the node's own sessions.
     anyhow::ensure!(v["caller"] != "-", "{node} doesn't know this session, so its questions plugin can't ask for it");
-    let tools: Vec<&str> = v["me"]["tools"].as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).collect();
+    let tools: Vec<&str> =
+        v["me"]["tools"].as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).collect();
     anyhow::ensure!(
         tools.contains(&format!("questions@{node}").as_str()),
         "{node} doesn't share a questions tool with this session: its questions plugin isn't set up \
@@ -179,6 +184,7 @@ fn form(a: &AskArgs) -> anyhow::Result<Value> {
         options: a.options.clone(),
         many: a.many,
         text: a.text,
+        done: a.done,
         recommend: a.recommend.map(u64::from),
         no_other: a.no_other,
         header: a.header.clone(),

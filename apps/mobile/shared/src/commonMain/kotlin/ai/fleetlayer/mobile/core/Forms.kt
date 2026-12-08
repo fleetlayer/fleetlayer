@@ -24,10 +24,14 @@ data class SessionForm(
     val questions: List<Question> = emptyList(),
 ) {
     enum class Kind(val raw: String) {
-        ONE("one"), MANY("many"), YES_NO("yesNo"), TEXT("text");
+        ONE("one"), MANY("many"), YES_NO("yesNo"), TEXT("text"),
+
+        /** A step the person does (sc-10984): one Done box to tick, with their own words beside it or instead. */
+        DONE("done");
 
         companion object {
-            /** A kind this version doesn't know reads as a single choice, which every answer form can give. */
+            /** A kind this version doesn't know reads as a single choice, which every answer form can give: an app
+             * from before [DONE] shows a step as a choice of Done, or words in its place. */
             fun of(raw: String?): Kind = entries.firstOrNull { it.raw == raw } ?: ONE
         }
     }
@@ -44,11 +48,12 @@ data class SessionForm(
         /** Whether the person may write their own words in place of choosing. */
         val other: Boolean = true,
     ) {
-        /** What's offered to choose from: a yes-or-no question's Yes and No when the form didn't list them. */
+        /** What's offered to choose from: a yes-or-no question's Yes and No when the form didn't list them; a step's Done. */
         val choices: List<Option>
             get() = when {
                 kind == Kind.TEXT -> emptyList()
                 kind == Kind.YES_NO && options.isEmpty() -> listOf(Option("Yes"), Option("No"))
+                kind == Kind.DONE -> listOf(Option("Done"))
                 else -> options
             }
 
@@ -70,7 +75,8 @@ data class SessionForm(
             BlockedPrompt.Question(
                 header = q.header,
                 question = q.question,
-                multiSelect = q.kind == Kind.MANY,
+                // A step's Done is a box to tick, then send, with words beside it: a pick-any of one.
+                multiSelect = q.kind == Kind.MANY || q.kind == Kind.DONE,
                 options = q.choices.mapIndexed { i, o -> BlockedPrompt.Option(i, o.label, o.description, o.preview) },
                 other = if (q.takesWords) WORDS else null,
             )

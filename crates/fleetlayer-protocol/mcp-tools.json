@@ -469,9 +469,13 @@
     "name": "lease_list"
   },
   {
-    "description": "Ask the person something without stopping (instead of a question tool that blocks): one question from the fields, or up to four as form {questions: [{question, kind (one, many, text, yesNo), options: [{label, description?, preview?}], recommended?, other?, header?}], title?, priority?, to?, replaces?}. Answers at once with the question's ID; carry on or end your turn, and the answer arrives as a message.",
+    "description": "Ask the person something without stopping (instead of a question tool that blocks): one question from the fields, or up to four as form {questions: [{question, kind (one, many, text, yesNo, done), options: [{label, description?, preview?}], recommended?, other?, header?}], title?, priority?, to?, replaces?}. Answers at once with the question's ID; carry on or end your turn, and the answer arrives as a message.",
     "inputSchema": {
       "properties": {
+        "done": {
+          "description": "A step for them to do (create a token, sign in somewhere): one \"Done\" checkbox they tick when it's done, with their own words beside it. Use it for \"do this and tell me\", never a yes-or-no question",
+          "type": "boolean"
+        },
         "form": {
           "description": "The whole question as JSON (`-` reads stdin): {questions: [{question, kind, options, recommended, other, header}], title?, priority?, to?, replaces?}",
           "type": "object"
@@ -489,7 +493,7 @@
           "type": "boolean"
         },
         "options": {
-          "description": "Options to choose from (two to eight; repeat the flag). None: a yes-or-no question, or --text",
+          "description": "Options to choose from (two to eight; repeat the flag). None: a yes-or-no question, --text or --done",
           "items": {
             "type": "string"
           },
