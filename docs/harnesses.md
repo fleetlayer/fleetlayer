@@ -3,7 +3,7 @@
 A harness is the agent program in a session: Claude Code, Codex, pi and the rest. Fleetlayer works with a session in
 two layers:
 
-- **The session manager** (herdr, tmux, Rex) knows where the session runs. Through it Fleetlayer lists the session
+- **The session manager** (herdr, tmux, Rex, Orca) knows where the session runs. Through it Fleetlayer lists the session
   with its status, opens and closes tabs, types into the terminal and shows the terminal elsewhere. That part works
   for every agent your session manager recognises.
 - **A harness plugin** knows the agent from the inside. Through it a message arrives through the agent's own API
@@ -285,7 +285,8 @@ stay the harness's own: Gemini CLI and OpenCode resume them in their TUI.
 ### Aider
 
 Aider has no session IDs, no way to take a message into a running session and no hooks (only a bell or a command
-when it wants input), and its last release was in February 2026. herdr doesn't recognise it either. A plugin would
+when it wants input), and its last release was in February 2026. herdr doesn't recognise it either; the tmux and Rex
+plugins list an Aider pane as a session with its status unknown, and type nothing into it. A plugin would
 need a wrapper that starts Aider with a chat history file per session and reports its state to the session manager.
 Not planned until someone asks.
 

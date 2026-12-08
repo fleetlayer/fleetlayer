@@ -530,7 +530,8 @@ once the sign-in service shows machines of two people or teams, a machine seals 
 Whoever it goes to sees it (`GET /v1/approvals`, the app, their phone's push) and decides it, with their device, approve
 token or passkey; nobody else does. A person also sees their own agents' requests, without deciding the ones that go to
 someone else. The admin token and the operator's command line still decide anything, and the audit log then says whose
-it was. The request's `goesTo` names who it went to (none for the admins).
+it was, except on a control plane whose approvals come only from people's devices
+([`chain_approvals`](device-chains.md#planes-whose-approvals-come-only-from-chains)), where they only refuse. The request's `goesTo` names who it went to (none for the admins).
 
 An `ask:` rule can send its requests somewhere else with `approvers:`: `admins`, `team:<name>` or `person:<handle>`
 (`owner`, the default, is the rules above). Admins are trusted to set these: the default only keeps each person's
@@ -801,7 +802,8 @@ ones on a schedule. The whole setup, sudo rule included: [An admin role that's o
 Whatever shows the person approvals (a deck, an inbox, a phone app) can decide them too, and show windows: a card for
 each request, a card for each open window with its end time, and a Close button.
 
-**Its token.** Give it an `approve` token, never the admin token:
+**Its token.** Give it an `approve` token, never the admin token (on a control plane with
+[`chain_approvals`](device-chains.md#planes-whose-approvals-come-only-from-chains), approve tokens only refuse):
 
 ```sh
 fleetlayer admin token add deck --scope approve --owner sam
@@ -1266,8 +1268,6 @@ The bounds that aren't measured are the code's own (the intervals above), each c
 | `acl apply <file> [--check]` | Make the stored policy match the file; `--check` prints the difference without applying. A rule that gives a [sensitive tool](#sensitive-tools) to someone else's agents needs `confirm_sensitive: true` in the file |
 | `acl show` | The policy that decides: the applied one, or the built-in default |
 | `acl unapply` | Remove the applied policy, so the built-in default decides again |
-
-On a tenant whose policy is [signed](#signed-policy), `acl apply` and `acl unapply` are refused: an admin signs the next version with `fleetlayer plane root sign-policy` instead.
 | `acl explain --from <who> --can <verb> --to <what>` | The decision in a tenant (`--tenant`), and the rules that made it |
 | `acl test <tests.yaml> --policy <file> [--offline]` | Check expected decisions (`{from, can, to, expect: allow\|deny}`, with `role` and `teams` for a person, and `owner` (`person:<handle>`, `team:<name>` or `tenant`) for the nodes a case names) against a policy file; exits non-zero on a mismatch. Decided in the control plane's tenant (`--tenant`, with its people, teams and nodes' owners) when its database is there (`--db`, or the default one; a `--db` that doesn't exist yet decides offline), with each case's `owner` (of its `from`'s node), `role` and `teams` laid over it. Otherwise, or with `--offline` (CI in a clean checkout), in a tenant made up from each case that gives an `owner`, `role`, `teams` or `startedBy` (every node it names is that `owner`'s), so what an agent reaches is modelled; a case about an agent that gives none of them is decided outside any tenant, as before, so to test reach offline give each case its `owner` |
 | `acl suggest [--days 7]` | The smallest `only` rules that allow what each agent actually did, from the message log |
@@ -1275,6 +1275,10 @@ On a tenant whose policy is [signed](#signed-policy), `acl apply` and `acl unapp
 | `role list` | Roles with windows, whether each is open, and recent windows (who asked, when it closed, nodes that haven't confirmed) |
 | `role activate <role> --for 1h` | Open a role's window now, as the person (no approval request) |
 | `role deactivate <role>` | Close it now |
+
+On a tenant whose policy is [signed](#signed-policy), `acl apply` and `acl unapply` are refused: an admin signs the next version with `fleetlayer plane root sign-policy` instead. On a
+control plane whose approvals come only from people's devices ([`chain_approvals`](device-chains.md#planes-whose-approvals-come-only-from-chains)),
+`role activate` is refused too: a window opens only through an approved request.
 
 On a server, let the control plane apply the policy itself instead of running `acl apply`: `fleetlayer-control serve
 --policy-file <path>` (or `FLEETLAYER_CONTROL_POLICY_FILE`) applies the file at start and again within 10 seconds of
@@ -1290,7 +1294,7 @@ A tenant's policy can be signed by an admin of the [fleet key](plane-root.md) on
 version, so the control plane stores and serves it but can't write, change or roll it back:
 
 ```sh
-fleetlayer plane root sign-policy --url https://fleet.example.com --policy policy.yaml   # --tenant <id> on a plane with several
+fleetlayer plane root sign-policy --url https://fleet.example.com --policy policy.yaml   # --tenant <id> on a control plane with several
 ```
 
 - **Each version names the one before it** by hash (`fleetlayer policy v1`, the same signed-line format as the fleet key). The control plane takes a version only if it's the next one after the newest it has, signed by one of the fleet key's
@@ -1325,7 +1329,7 @@ fleetlayer plane root sign-policy --url https://fleet.example.com --policy polic
   against. So once a device has seen an admin removed, a control plane can't show it an older root in which they still were
   one. A control plane can still keep a device that never saw the removal on the older root; the
   [key log](#the-key-transparency-log) is for that.
-- `GET /v1/policy` and the dashboard's Access rules page show the version in force, who signed it (their device's key ID) and when.
+- `GET /v1/policy` and the dashboard's Rules page show the version in force, who signed it (their device's key ID) and when.
 - **A policy kept in git can be signed too.** `sign-policy --out policy.json` writes the signed version to a file
   instead of sending it. Put that file where the control plane reads its policy file (`--policy-file`, a folder's
   `<tenant>.json`), and the control plane checks and takes it as it would from `sign-policy` itself, within 10 seconds. An

@@ -73,6 +73,10 @@ environment the node runs in (its service unit), then restart the node: the node
 CA the machine trusts can see the link, so a company proxy that inspects TLS reads its token and metadata (messages
 and secrets stay encrypted end to end), as it can read any other HTTPS the machine sends.
 
+The control plane can serve HTTPS itself, with its own Let's Encrypt certificate ([HTTPS from the control plane
+itself](tls.md)). One with no public address (behind NAT, no domain) can get an https name from [the relay](relay.md)
+(`fleetlayer admin relay claim`), which passes connections through without opening them.
+
 Then `fleetlayer fleet` shows every machine and session, and `fleetlayer msg send --to planning@server "…"` reaches a
 session on another machine.
 

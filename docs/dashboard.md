@@ -23,9 +23,9 @@ admin (People, Teams, Rules, Access, Guests).
   every machine with its nodes, sessions and plugins, the newest events and the sessions working now. A machine the
   [machines plugin](plugins/machines.md) rented carries a purple **rented** pill (its profile, type and place on
   hover); one it paused to a snapshot shows as paused, not offline, and isn't a problem.
-  Before your first computer joins, Overview shows only the line that installs Fleetlayer on one, with Copy. With a
-  computer and no session yet, it shows that computer with **Start a session** on it, and leaves out the numbers and
-  lists that would all read zero.
+  Before your first computer joins, Overview, Sessions and Machines show only the line that installs Fleetlayer on one,
+  with Copy. With a computer and no session yet, Overview shows that computer with **Start a session** on it, and
+  leaves out the numbers and lists that would all read zero.
 - **Machines**: each machine and its nodes (one per Unix user), each node's version, when it was last heard from, its
   plugins and their state, its problems, and the tools it shares and with whom. Each machine's swap in use, and each
   node's sessions against its `capacity.max_sessions` ("28 of 30 sessions"), marked "full", with why on hover, while
@@ -81,7 +81,9 @@ admin (People, Teams, Rules, Access, Guests).
   asked without stopping (`fleetlayer ask`, [fleetlayer-questions](plugins/questions.md)) and sessions stopped on a
   harness question or permission prompt. High priority and stopped sessions come first, then the oldest; each shows
   its session (linked to its page), when it was asked, the question and its options. Answer in place (pick an
-  option, write your own words; Cmd+Enter, or Ctrl+Enter, sends) or open the session. Only questions for you are listed (one `--to` someone else
+  option, write your own words; Cmd+Enter, or Ctrl+Enter, sends) or open the session. A step for you to do
+  (`fleetlayer ask --done`) shows its steps numbered and one **Done** that answers at once, with **Can't do it yet**
+  for a note instead. Only questions for you are listed (one `--to` someone else
   isn't), and the answer goes as you, checked by the control plane and the asking node like the phone's. Answered
   ones leave the list; what you answered here in the last day is under Answered recently. A session's page shows its
   questions at the end of its conversation too, and Sessions marks a session that has one.
@@ -92,7 +94,7 @@ admin (People, Teams, Rules, Access, Guests).
   so a pinned dashboard tab tells you when an agent needs you. The badge is drawn by
   [`@fleetlayer/tab-badge`](https://github.com/fleetlayer/fleetlayer/tree/main/crates/fleetlayer-tab-badge), a small
   module with no dependencies that any web app can use.
-- **Sessions**: every running session, grouped by whether it's waiting on you, working, idle or done, with who
+- **Sessions**: every running session, grouped by whether it needs you, is working, idle or finished, with who
   started it, its model (its harness until it says one) and its latest one-line summary, its usage tier and whether it's paused for usage
   ([Pausing](usage.md#pausing-optional-sessions)); filter by node, or by session manager from the Managers page. On machines with `projects:` in their node.yaml,
   sessions show under their project's heading instead, in those machines' order, waiting ones first in each, with
@@ -131,7 +133,10 @@ admin (People, Teams, Rules, Access, Guests).
   get their own list.
 - **Events**: the newest hundred events (webhooks, CI results, schedules) and which sessions each reached.
 - **Approvals**: requests waiting for a person's approval, with Approve and Deny ([Approvals](approvals.md)), and the
-  devices that approve with Touch ID or Face ID, a new one removable while its first ten minutes run.
+  devices that approve with Touch ID or Face ID, a new one removable while its first ten minutes run. Words an agent
+  wrote into a request sit beside an orange bar. On a control plane whose approvals come only from people's devices
+  (`chain_approvals`, [Device chains](device-chains.md#planes-whose-approvals-come-only-from-chains)), the dashboard's
+  Approve is refused.
 - **Access**: the signed-in person's [Notifications](#notifications) (Slack, email or both for shares and mentions),
   and the windowed roles (`docs/access-control.md`, "Windows"): which are open and until when, with Close now, and the
   recent windows.
@@ -167,7 +172,9 @@ admin (People, Teams, Rules, Access, Guests).
   putting people in it and taking them off. Someone in a team through their sign-in provider's groups is marked so.
 - **Rules**: the access policy in force, as sentences (who may never, may only, may do what to what), the agent roles
   and which of them are off until someone starts a timed window, and the policy file itself. Rules are changed in that file, kept
-  in git where the agents it limits can't change it, and applied with `fleetlayer admin acl apply`.
+  in git where the agents it limits can't change it, and applied with `fleetlayer admin acl apply`. Once an admin has
+  signed a version of the policy ([signed policy](access-control.md#signed-policy)), the page says which version is in force and
+  whose key signed it, and only a newer signed version changes it.
 - **Guests**: control planes that came in by one of your public doors ([connected fleets](connected-fleets.md)) in the last
   week: each one's door, when it joined, messages each way, its state (waiting, interviewing, declining or declined,
   with why) and its interviewer's notes. Notes are written from what the guest said, so they're folded away and, once

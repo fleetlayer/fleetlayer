@@ -8,10 +8,12 @@ root vouches for a chain's first link, and from then on the person's own devices
 **What's built so far:** the format and its checks (`fleetlayer_plane::chain`), with the same checks in the phone app
 (`DeviceChain`), which passes the same vectors; a control plane that stores chains and signs devices in with their
 chain keys, turned on with `device_chains: true` in control.yaml ([below](#on-the-control-plane)); and `fleetlayer
-plane chain` for a fleet admin's own chain ([from the command line](#from-the-command-line)). The short-code check that
-adding a device will use (Matrix's `m.sas.v1`) is in `fleetlayer_plane::sas` and the phone app's `Sas`, both checked
-against `sas-vectors.json`, but nothing uses it yet. Next come the apps' side,
-adding a device with a typed code, and using chains to decide whose keys messages are sealed to. This page will say when each one ships.
+plane chain` from the command line ([below](#from-the-command-line)): starting a chain, putting a node on it, adding
+another device with a typed code ([Add a device](#add-a-device), Matrix's `m.sas.v1`, relayed by the control plane), and
+approving requests with a chain device ([below](#approve-from-a-device-on-your-chain)). The phone app has the same
+enrolment and short-code checks in its shared code, passing the same vectors, but no screens for them yet. Next come the
+apps' screens (adding a device, approving), and using chains to decide whose keys messages are sealed to. This page
+will say when each one ships.
 
 ## What a chain holds
 
@@ -77,7 +79,7 @@ every label whatever Unicode version their own tables have.
 ## On the control plane
 
 With `device_chains: true` in control.yaml, the control plane stores every chain and serves it. It's off by default
-while the command line's and the apps' side are built.
+while the apps' side is built.
 
 - **`POST /v1/chains`** takes one signed link, `{"link": {…}, "newPerson": {"handle", "name"}}`. It needs no token:
   the signatures decide. The control plane takes a link only when it follows the chain it holds and passes every rule above,
@@ -278,7 +280,7 @@ With `chain_approvals: true` in control.yaml (it needs `device_chains: true`; ho
 signed on a chain device is the only way to approve anything:
 
 - The admin token, approve and delegate tokens, a device's sign-in token, the dashboard's button, approver keys and
-  `fleetlayer-control approvals approve` only refuse. Refusing stays open to all of them. `fleetlayer-control role
+  `fleetlayer admin approvals approve` only refuse. Refusing stays open to all of them. `fleetlayer admin role
   activate` refuses too: a role's window opens only once its request is approved on a chain device.
 - What tokens and approver keys approved before the setting went on ends when it goes on, and the approver keys are
   removed.
@@ -286,7 +288,7 @@ signed on a chain device is the only way to approve anything:
   decided on a device on Lee's chain, never with another member's device. A fleet admin can add a device to Lee's chain
   (it's marked as added by an admin, and Lee's own devices show it), and that device decides as Lee: admins are trusted
   ([Fleet key](plane-root.md)).
-- The access policy changes only by versions a fleet admin signs ([signed policy](access-control.md)): unsigned
+- The access policy changes only by versions a fleet admin signs ([signed policy](access-control.md#signed-policy)): unsigned
   changes (`acl apply`, policy files) are refused, so nobody running the control plane can drop an `ask:` rule to make an
   approval unnecessary. Until a fleet admin signs the first version, the built-in default decides. It's part of the
   release, so nobody running the control plane can change it, and it allows ordinary actions (messaging, starting sessions,
@@ -294,7 +296,7 @@ signed on a chain device is the only way to approve anything:
   each run of a shared command, and the tools that always ask (sensitive tools, 'ask each time' secrets, support
   windows) wait for an approval. Sign your own policy to ask about more. Once a version is signed, the control plane never
   falls back: if the key log records a version the control plane's database no longer holds, it refuses to decide.
-- The control plane takes no sign-in service: its tokens stop working, and `fleetlayer-control signin token add` refuses.
+- The control plane takes no sign-in service: its tokens stop working, and `fleetlayer admin signin token add` refuses.
 - Approve and delegate tokens handed to an agent or a script stop approving. To let an agent go ahead without asking,
   change the policy: allow it (`allow: - { who: "deploy@*", can: call, to: "tool:deploy@*" }`), or remove the `ask:`
   rule for that role. The refusal says so.
@@ -323,7 +325,7 @@ Until the Fleetlayer apps can sign these decisions, approving on such a control 
 
 The research behind this work suggested COSE (RFC 9052) for signed statements. Fleetlayer signs everything else (the
 fleet key, envelopes, browser keys, signed rules, approval decisions) as lines of `name length:value`. The apps and
-the command line build identical bytes from those lines, checked by shared test vectors. Chains and, later, signed
+the command line build identical bytes from those lines, checked by shared test vectors. Chains and signed
 approvals use the same format: one encoding to review, and no CBOR library in the apps. The signatures are standard
 ES256 and EdDSA either way.
 

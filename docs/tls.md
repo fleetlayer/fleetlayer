@@ -18,7 +18,7 @@ TLS for it (Caddy, Traefik, a Cloudflare tunnel), you don't need this.
   certificate for them (a CA trusts an account's recent checks for up to 30 days). Only the certificate chain, which
   is public, is kept in the database. A copy that moved without `tls.dir` makes a new account and key, passes the
   check again, and orders a certificate that replaces the old one, which the CA counts as a renewal. To move a
-  control plane and keep its account, move `tls.dir` the way you'd move any secret: sealed, never in the clear.
+  control plane and keep its account, move `tls.dir` the way you'd move any secret: encrypted, never in the clear.
 - It answers only for its own names, compared whole and case-insensitively. A connection for any other name, or with
   no name at all, gets no certificate and fails.
 - When the CA refuses or can't be reached, it retries after 1, 2, 4… minutes, up to six hours apart. Until the first

@@ -188,6 +188,12 @@ request's branch from its own events, so a comment reaches the branch's subscrib
 request opened, pushed to or reviewed since the webhook was added. `--pr` never depends on that. A release arrives
 as `Release v1.2.0 published on your-org/your-repo …`.
 
+A pull request that stops on its way to merging fails no check, so these subscriptions also hear
+`github.pull_request.blocked`, whatever their filters: the merge queue dropped it, its auto-merge was switched off, it
+now conflicts with the default branch, or it has sat green with auto-merge on outside the queue for five minutes.
+GitHub sends no webhook for the last two, so the agent's machine asks GitHub once per push to the default branch, with
+its own `gh` sign-in ([Pull requests that can't merge](../events.md#pull-requests-that-cant-merge)).
+
 A session that looks after a whole repository (answers its issues, triages its pull requests) subscribes to the
 repository itself, and hears every event of it: each workflow run, every pull request on any branch, and, with
 **Issues**, **Discussions** and **Discussion comments** added to the webhook's events, each issue and discussion

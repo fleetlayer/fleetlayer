@@ -37,7 +37,7 @@ their builds need far more than Fleetlayer does.
 | **Codex** | Listed with its status, messages typed in by the session manager, sessions started, resumed and closed remotely, summaries, skills installed for it. |
 | **pi, OpenCode** | Listed with their status, messages through the agent's own API (shown in its tab), permission prompts and questions seen from anywhere, transcripts, sessions started and resumed remotely. |
 | **Gemini CLI, Cursor's CLI** | Listed with their status, messages typed in by the session manager (not yet into Gemini CLI where herdr doesn't recognise it), permission prompts seen from anywhere (Gemini CLI), transcripts, sessions started and resumed remotely. |
-| **Aider** | Not yet: an Aider in a session manager's pane can still be typed into by hand. |
+| **Aider** | Only listed: the tmux and Rex plugins show an Aider in a pane as a session, with its status unknown, so nothing is typed into it. Type into it by hand. |
 
 What each harness gets, and how, is in [Harnesses](harnesses.md).
 

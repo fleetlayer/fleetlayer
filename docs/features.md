@@ -51,7 +51,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Restart a session so it picks up a new MCP server or an upgrade, or roll a restart through a machine or the whole fleet, from the CLI, the dashboard or your phone](usage.md#restarting-sessions); sessions that need one say so ("Restart needed", with why), and `fleetlayer session restart --needed` restarts just those
 - [Move a running session to another model from your phone or the dashboard, when one model's limits run low, or have an agent do it with `fleetlayer session model`](harnesses.md#changing-a-running-sessions-model)
 - [Run a session's slash commands (`/compact`, `/clear`) from its menu on your phone](guides/phone-app.md#running-a-sessions-slash-commands)
-- [See how many sessions are on each model beside each account's limits for it, and move several or all of them at once](dashboard.md#the-pages)
+- [See how many sessions are on each model beside each account's limits for it, and change several sessions' settings at once (model, context window, permission mode, effort) from one panel](dashboard.md#the-pages)
 - [Text you typed and didn't send shows on each session, and a close never throws it away unasked](guides/day-to-day.md#unsent-text-in-a-sessions-input-line)
 - [A cap on each machine's sessions and a memory floor, so a laptop never swaps itself solid](guides/day-to-day.md#keep-a-machine-out-of-swap-a-cap-and-a-memory-floor)
 - [Machines that come and go with the work: node full and idle events, and a drain that moves each session to a machine with room](guides/elastic-capacity.md)
@@ -65,6 +65,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Prompts sent to a session on a schedule](plugins/scheduler.md)
 - [Presence: agents know whether you're at your desk, away or asleep](plugins/presence.md)
 - [Agents ask you questions without stopping: answer from the phone app or the dashboard's Questions page, and the answer comes back to the session as a message](plugins/questions.md)
+- [A step only you can do asked as one click on Done, or "Can't do it yet" with a note, never a yes or no](plugins/questions.md)
 - [Claude Code's own questions (AskUserQuestion) asked the same way, so a session keeps working while it waits for you](plugins/questions.md#claude-codes-askuserquestion)
 - [Questions in Claude Code's terminal: this session's above the prompt, every other session's one key away, answered in place](plugins/claude-code-terminal.md)
 - [Search everything your agents said, across every machine](guides/day-to-day.md#5-search-what-your-agents-did); a machine whose search index breaks rebuilds it by itself
@@ -133,6 +134,9 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 
 - [Access rules, approvals and a tamper-evident audit log](access-control.md)
 - [Approve from a device on your own chain (the command line today); on a hosted control plane, only your devices approve, never a token or the operator](device-chains.md#approve-from-a-device-on-your-chain)
+- [Add a device to your chain by comparing a short code on both, so the control plane can't slip in a key of its own](device-chains.md#add-a-device)
+- [An access policy signed version by version by your own devices, each naming the one before it](access-control.md#signed-policy)
+- [A key transparency log: every change to who holds admin keys, in a witnessed log the control plane can't quietly rewrite](access-control.md#the-key-transparency-log)
 - [Agents that read strangers' text, kept in a Unix user of their own](guides/untrusted-input.md)
 - [Secrets per role from 1Password, scrubbed from what leaves a machine](credentials.md)
 - [Hand an agent a key without pasting it into the chat: encrypted on your machine, your phone or any browser (signed with your passkey), kept only on the agent's](credentials.md#handing-a-secret-to-a-session)
@@ -165,6 +169,8 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [One command line, `fleetlayer`, whose help fits one screen, with the admin commands under `fleetlayer admin`](manual-setup.md#a-control-plane-for-several-machines)
 - [Any piece moved to another machine with one command](guides/moving.md)
 - [A control plane behind your own certificate authority (your company's or a home lab's)](manual-setup.md#a-control-plane-for-several-machines)
+- [A control plane that serves HTTPS with a Let's Encrypt certificate of its own, so nothing in front of it reads its traffic](tls.md)
+- [A control plane at home with no public address, reached at an https name of its own through the relay, which passes connections through without opening them](relay.md)
 - [Machines recreated from cloud-init, joined with a one-time token](guides/recreated-machines.md)
 - [Machines agents rent from your own Hetzner account when they need them, paused to a snapshot when they're done](plugins/machines.md)
 - [Signed releases that update every node themselves](releasing.md)
@@ -176,6 +182,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 ### Coming soon
 
 - Fleetlayer's Android app (built, not yet on Google Play), and notifications from the phone apps
+- Pairing the iPhone app from a QR code that `fleetlayer up` prints (`up` prints it now; the app that reads it comes in its next App Store build)
 - Slack approval buttons
 - Paseo's agents in your fleet
 - SAML sign-in providers

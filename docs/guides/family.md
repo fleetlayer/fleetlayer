@@ -76,7 +76,7 @@ fleetlayer admin --tenant home invite add --handle sam --role member --node sams
    or their fingerprint, and saves the passkey in its password manager.
 2. **Signed in**: the next step, in one box: install the Fleetlayer app (App Store), open it on your fleet (the
    button, or the address to type), and sign in with the passkey they just made.
-3. **The app**: the address filled in. They tap **Continue**, then **Add this device?**, and use their passkey again.
+3. **The app**: the address filled in. They tap **Sign in**, then **Add this device?** on the sign-in service's page, and use their passkey again.
    The app opens on their sessions.
 
 Then the app asks to send notifications. Tell them to allow it: it's how their agents ask them things.
@@ -112,8 +112,9 @@ run `fleetlayer identity enrol` on it and confirm it again. One confirmed while 
 
 ## 4. Their first agent
 
-Start a session on their machine for them, or let them tap **New session** in the app. It picks their own machine
-first; a team's machine is marked as shared and names the team, since everyone in it reads what happens there.
+Start a session on their machine for them, or let them tap **New session** in the app. It picks one of their own
+machines, never a shared one: a team's machine is theirs to choose, marked as shared with the team named, since
+everyone in it reads what happens there.
 Its sessions are theirs: you can start one there only before you hand the machine over.
 
 If their agent needs a sign-in of theirs (their email, a calendar), the secret goes from their phone, or from any

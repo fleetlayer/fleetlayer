@@ -163,6 +163,12 @@ webhooks only (a path rule for `^/hooks/`, everything else 404). Enrol the first
 `kubectl exec -n fleetlayer deploy/control -- fleetlayer-control node add <name>`, and continue with
 [Add a machine](node-services.md).
 
+**Or let the control plane end TLS itself**, so the ingress never reads node tokens or links: a `tls:` block in its
+settings file (mounted like the policy, named with `FLEETLAYER_CONTROL_CONFIG`) gets it a certificate of its own
+(TLS-ALPN-01, no DNS token, no port 80) on HTTPS ports of its own, and the ingress only passes connections through by
+name (SNI), with Traefik's `IngressRouteTCP` and `passthrough: true`, say. `tls.dir` holds its private key, so put it
+on the volume, never in a ConfigMap. [HTTPS from the control plane itself](../tls.md) has the settings.
+
 **Readiness and liveness are different checks on purpose.** `/healthz` answers once the database does, so it's the
 readiness probe. `/livez` answers while the server answers at all, without touching the database, so a slow disk
 never gets the server restarted. Leave `/healthz` out of liveness.

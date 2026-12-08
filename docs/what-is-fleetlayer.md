@@ -47,7 +47,9 @@ away, and nobody can sign in as you without your device.
 1. **Make your passkey.** Open the invite link you were sent, type the name people will see, and press "Make my
    passkey". Your phone or computer asks for your face, fingerprint or code, and saves the passkey.
 2. **Get the phone app.** Install Fleetlayer from the [App Store](https://apps.apple.com/app/fleetlayer/id6841242922)
-   (Android is coming soon). Type in the address the person who invited you gives you, and sign in with your passkey.
+   (Android is coming soon). The page you land on after making your passkey shows your fleet's address, with a button
+   that opens it in the app (or a QR code to scan with your phone's camera, if you're on a computer). Type the address
+   in if the app asks for it, and sign in with your passkey.
 3. **Say hello to your first agent.** The person who invited you will usually have started one for you. Open it in
    the app and tell it what you'd like help with, in your own words. You don't need special commands.
 
@@ -57,7 +59,7 @@ If something doesn't work, the person who invited you can see what's set up and 
 
 ### What it is
 
-Fleetlayer connects the agent sessions you already run (Claude Code, Codex and others, in herdr, tmux or Rex) on
+Fleetlayer connects the agent sessions you already run (Claude Code, Codex and others, in herdr, tmux, Rex or Orca) on
 every machine you use into one fleet. Agents can message each other and use shared tools, and people can watch,
 answer and steer them from the dashboard and the phone app, under an access policy you control. It's free and open
 source (Apache 2.0), and you run all of it yourself.

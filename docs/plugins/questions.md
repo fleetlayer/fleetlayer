@@ -29,8 +29,8 @@ waits it hears no messages or CI results. A question asked this way stops nothin
 Up to four questions in one form, each one of:
 
 - **yes or no** (`fleetlayer ask "Ship it today?"`);
-- **one of several options** (`--option eu --option us`, up to eight, with `--recommend <n>` for the one the agent
-  recommends);
+- **one of several options** (`--option eu --option us`, up to eight, with `--recommend <n>`, counted from 1, for the one
+  the agent recommends);
 - **any of several** (`--many`);
 - **the person's own words** (`--text`);
 - **a step for the person to do** (`fleetlayer ask --done "Create the deploy key and paste it into …"`): one click

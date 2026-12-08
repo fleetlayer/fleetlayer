@@ -52,7 +52,8 @@ No tab opens. The session is listed with the others (`fleetlayer sessions`), and
 - **Close** it with `fleetlayer session close`, and **resume** it by its ID (`fleetlayer session resume <id>`) where the
   agent can load a session again (`loadSession`).
 
-`--model` and `--effort` aren't taken for these sessions: give the agent's own arguments in `node.yaml`.
+A start with `--model` or `--effort` is refused for these sessions, saying so: give the agent's own arguments in
+`node.yaml`.
 
 ## The agent host
 

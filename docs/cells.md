@@ -44,6 +44,11 @@ control plane never does. The two meet without anyone enrolling a node by hand:
   untrusted (`untrusted: true` under `control:`, the default for addresses under `fleetlayer.cloud`), and then refuse
   what a control plane someone else runs could abuse ([What an untrusted control plane can't make a node
   do](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)).
+- Every cell also runs with `signed_policy`, `device_chains` and `chain_approvals`: its access policy changes only by
+  versions a fleet admin signs ([Signed policy](access-control.md#signed-policy)), each person's devices are on their
+  own [device chain](device-chains.md), and a request is approved only by a device on its person's chain, never by a
+  token, the dashboard or the operator's command line ([Planes whose approvals come only from
+  chains](device-chains.md#planes-whose-approvals-come-only-from-chains)).
 
 The signer starts with no keys. The control plane's **setup code** is shown once, and only its hash is kept, in a Secret of its
 own (`cell-setup`). `create` makes one with the cell, which works until the control plane is set up. The provisioner makes
@@ -527,9 +532,10 @@ owners approved on their phone. Every read goes into the control plane's audit l
   Only the `/v1/support/read/` routes take a staff signature, so no other route can be reached with one.
 - **What it doesn't limit.** A window limits support staff and the provider's own tools, which reach a control plane only
   through it. It doesn't protect a control plane from the provider that runs the cluster, who can read a cell's volume
-  directly: against the provider, the audit log only shows what happened. Until approver keys on a hosted control plane can
-  come only from its owners' own devices, the provider could also approve a window itself, so support windows stay
-  off on hosted control planes until then.
+  directly: against the provider, the audit log only shows what happened. A window is approved only by a decision
+  an owner's device signs, and on a hosted control plane (`chain_approvals`) that device must be on the owner's own
+  [device chain](device-chains.md), so the provider's tools can't approve one; today that's the command line's
+  `fleetlayer plane chain approve`, until the apps can sign these decisions.
 
 The control plane's side:
 
