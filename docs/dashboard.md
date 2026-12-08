@@ -409,8 +409,8 @@ figures from an earlier month, and marks a figure not read for twice its interva
   them on a machine they can't see shows on the overview under **Shared with you**, with who shared it, and never as
   a machine.
 - **New session** on the Sessions page starts a session as the signed-in person, as the phone app's New Session does:
-  the machine (the one the control plane suggests, else one of your own or nobody's with room; a full one marked, and a
-  start there refused until it has room; a team's or the organisation's marked shared, never chosen for you, and once
+  the machine (the one the control plane suggests, else one of your own or nobody's with room; a full one marked and
+  greyed out, since a start there is refused until it has room; a team's or the organisation's marked shared, never chosen for you, and once
   chosen the form says who else can read and message sessions there), a
   name, the folder (a full path; that machine's recent ones offered: the folders of its sessions you may read, then
   those the control plane remembers), its harness, session manager and model, a first message and a usage tier. The options are what the control plane says this person may start (`GET

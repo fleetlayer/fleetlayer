@@ -59,6 +59,8 @@ data class MenuItem(
     val title: String,
     val symbol: ImageVector? = null,
     val chosen: Boolean = false,
+    /** False: shown muted, and a tap does nothing (a full machine, sc-11260). */
+    val enabled: Boolean = true,
     val action: () -> Unit,
 )
 
@@ -121,16 +123,17 @@ fun Menu(items: List<MenuItem>, dismiss: () -> Unit, place: MenuPlace? = null) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clickable {
+                        .clickable(enabled = item.enabled) {
                             dismiss()
                             item.action()
                         }
                         .padding(horizontal = 18.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.width(24.dp)) { if (item.chosen) Symbol(Symbols.checkmark, colours.label, 14.dp) }
-                    Txt(item.title, Type.body, modifier = Modifier.weight(1f), maxLines = 1)
-                    if (item.symbol != null) Symbol(item.symbol, colours.label, 19.dp)
+                    val ink = if (item.enabled) colours.label else colours.tertiary
+                    Box(Modifier.width(24.dp)) { if (item.chosen) Symbol(Symbols.checkmark, ink, 14.dp) }
+                    Txt(item.title, Type.body, color = ink, modifier = Modifier.weight(1f), maxLines = 1)
+                    if (item.symbol != null) Symbol(item.symbol, ink, 19.dp)
                 }
             }
         }

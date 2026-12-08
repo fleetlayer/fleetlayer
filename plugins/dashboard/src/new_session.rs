@@ -1,5 +1,5 @@
 //! New session (sc-9591): the dashboard's way to start a session, as the phone's New Session does (sc-9584). The
-//! machine (the one with the most room chosen first; a full one marked and warned about, and still allowed), a name,
+//! machine (the one with the most room chosen first; a full one marked and not choosable, warned about when a link names it), a name,
 //! the folder (with that machine's recent ones), its harness, session manager and model, a first message and a usage
 //! tier, all from what `GET /v1/sessions/start` reports for the person signed in. Start is `POST /v1/sessions/start`
 //! as that person (the dashboard's delegate token naming them), so the control plane's checks are theirs: start
@@ -225,15 +225,16 @@ pub fn page(
         if shared_with(n).is_some() {
             about.push("shared");
         }
-        let label =
-            if about.is_empty() { n_name.to_string() } else { format!("{n_name} ({})", about.join(", ")) };
-        let _ = write!(
-            o,
-            r#"<option value="{}"{}>{}</option>"#,
-            esc(n_name),
-            if n_name == name { " selected" } else { "" },
-            esc(&label)
-        );
+        let label = if about.is_empty() { n_name.to_string() } else { format!("{n_name} ({})", about.join(", ")) };
+        // A start on a full machine is refused, so it can't be chosen; a link that names one still shows why (sc-11260).
+        let attrs = if n_name == name {
+            " selected"
+        } else if n["full"].is_string() {
+            " disabled"
+        } else {
+            ""
+        };
+        let _ = write!(o, r#"<option value="{}"{attrs}>{}</option>"#, esc(n_name), esc(&label));
     }
     o.push_str(r#"</select></label><noscript><button class="btn btn-sm">Use this machine</button></noscript></form>"#);
     let Some(node) = node else {
@@ -369,7 +370,10 @@ mod tests {
         let o = options();
         let page = page(Ok(&o), None, "c1", None, None);
         assert!(page.contains(r#"<option value="workers" selected>workers (2 of 8 sessions)</option>"#), "{page}");
-        assert!(page.contains(r#"<option value="studio">studio (full)</option>"#));
+        assert!(
+            page.contains(r#"<option value="studio" disabled>studio (full)</option>"#),
+            "a full machine can't be chosen"
+        );
         assert!(page.contains(r#"<option value="codex">codex</option>"#), "the node's other harnesses");
         assert!(page.contains(r#"<option value="/srv/api"></option>"#), "its recent folders");
         assert!(page.contains("waits for an admin"), "the policy asks first there");
