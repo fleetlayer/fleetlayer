@@ -1,0 +1,240 @@
+//! The names control planes claimed: one SQLite table in the relay's `dir`. A name is bound to the Ed25519 key that
+//! claimed it, and only a tunnel signed by that key carries its connections.
+
+use std::path::Path;
+use std::str::FromStr;
+
+use sha2::{Digest, Sha256};
+use sqlx::SqlitePool;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
+
+/// A name's letters: lowercase base32, which reads unambiguously and never spells a word that passes for a brand.
+const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+pub const NAME_LEN: usize = 10;
+
+pub async fn open(dir: &Path) -> anyhow::Result<SqlitePool> {
+    std::fs::create_dir_all(dir)?;
+    let options = SqliteConnectOptions::from_str("sqlite:relay.db")?
+        .filename(dir.join("relay.db"))
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal);
+    let db = SqlitePool::connect_with(options).await?;
+    sqlx::migrate!("./migrations").run(&db).await?;
+    Ok(db)
+}
+
+pub async fn memory() -> anyhow::Result<SqlitePool> {
+    let db = SqlitePool::connect("sqlite::memory:").await?;
+    sqlx::migrate!("./migrations").run(&db).await?;
+    Ok(db)
+}
+
+/// A random label, `NAME_LEN` letters of [`ALPHABET`].
+pub fn random_label() -> String {
+    rand::random::<[u8; NAME_LEN]>().iter().map(|b| ALPHABET[(b & 31) as usize] as char).collect()
+}
+
+/// Whether `label` could be a name this relay gave out.
+pub fn is_label(label: &str) -> bool {
+    label.len() == NAME_LEN && label.bytes().all(|b| ALPHABET.contains(&b))
+}
+
+/// What the daily limit counts by: the address hashed with a salt kept in the database's directory, so the table
+/// never holds an address.
+pub fn address_hash(salt: &[u8], ip: std::net::IpAddr) -> String {
+    let mut h = Sha256::new();
+    h.update(salt);
+    h.update(ip.to_string().as_bytes());
+    hex::encode(&h.finalize()[..16])
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Claim {
+    /// The key's name: new, or the one it already had (claiming again is safe).
+    Name { label: String, new: bool },
+    /// This address has claimed its day's names.
+    TooMany,
+    /// The key's name is blocked.
+    Blocked(String),
+}
+
+pub async fn claim(db: &SqlitePool, key: &[u8], by: &str, now: i64, per_day: u32) -> anyhow::Result<Claim> {
+    if let Some((label, blocked)) =
+        sqlx::query_as::<_, (String, Option<String>)>("SELECT name, blocked FROM names WHERE key = ?")
+            .bind(key)
+            .fetch_optional(db)
+            .await?
+    {
+        return Ok(match blocked {
+            Some(why) => Claim::Blocked(why),
+            None => Claim::Name { label, new: false },
+        });
+    }
+    let (today,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM names WHERE created_by = ? AND created_at > ?")
+        .bind(by)
+        .bind(now - 86_400)
+        .fetch_one(db)
+        .await?;
+    if today >= i64::from(per_day) {
+        return Ok(Claim::TooMany);
+    }
+    for _ in 0..8 {
+        let label = random_label();
+        let done = sqlx::query(
+            "INSERT INTO names (name, key, created_at, created_by, last_seen) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+        )
+        .bind(&label)
+        .bind(key)
+        .bind(now)
+        .bind(by)
+        .bind(now)
+        .execute(db)
+        .await?;
+        if done.rows_affected() == 1 {
+            return Ok(Claim::Name { label, new: true });
+        }
+        // The same key claimed in a race: hand back what it got.
+        if let Some((label,)) =
+            sqlx::query_as::<_, (String,)>("SELECT name FROM names WHERE key = ?").bind(key).fetch_optional(db).await?
+        {
+            return Ok(Claim::Name { label, new: false });
+        }
+    }
+    anyhow::bail!("no free name after 8 tries")
+}
+
+/// The name's key, and why it's blocked if it is.
+pub async fn key_of(db: &SqlitePool, label: &str) -> anyhow::Result<Option<(Vec<u8>, Option<String>)>> {
+    Ok(sqlx::query_as("SELECT key, blocked FROM names WHERE name = ?").bind(label).fetch_optional(db).await?)
+}
+
+pub async fn touch(db: &SqlitePool, label: &str, now: i64) -> anyhow::Result<()> {
+    sqlx::query("UPDATE names SET last_seen = ? WHERE name = ?").bind(now).bind(label).execute(db).await?;
+    Ok(())
+}
+
+/// Adds `bytes` to the name's count for `month` (`2026-12`), starting it again in a new month. Returns the month's
+/// total.
+pub async fn add_bytes(db: &SqlitePool, label: &str, month: &str, bytes: u64) -> anyhow::Result<u64> {
+    let bytes = i64::try_from(bytes).unwrap_or(i64::MAX);
+    let row: Option<(i64,)> = sqlx::query_as(
+        "UPDATE names SET month_bytes = CASE WHEN month = ?1 THEN month_bytes + ?2 ELSE ?2 END, month = ?1 \
+         WHERE name = ?3 RETURNING month_bytes",
+    )
+    .bind(month)
+    .bind(bytes)
+    .bind(label)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map_or(0, |(n,)| u64::try_from(n).unwrap_or(0)))
+}
+
+/// The name's bytes so far in `month`.
+pub async fn month_bytes(db: &SqlitePool, label: &str, month: &str) -> anyhow::Result<u64> {
+    let row: Option<(i64,)> = sqlx::query_as("SELECT month_bytes FROM names WHERE name = ? AND month = ?")
+        .bind(label)
+        .bind(month)
+        .fetch_optional(db)
+        .await?;
+    Ok(row.map_or(0, |(n,)| u64::try_from(n).unwrap_or(0)))
+}
+
+/// Blocks a name (`why` set) or unblocks it (`None`). False when there's no such name.
+pub async fn set_blocked(db: &SqlitePool, label: &str, why: Option<&str>) -> anyhow::Result<bool> {
+    let done = sqlx::query("UPDATE names SET blocked = ? WHERE name = ?").bind(why).bind(label).execute(db).await?;
+    Ok(done.rows_affected() == 1)
+}
+
+pub async fn blocked(db: &SqlitePool) -> anyhow::Result<Vec<String>> {
+    Ok(sqlx::query_as::<_, (String,)>("SELECT name FROM names WHERE blocked IS NOT NULL")
+        .fetch_all(db)
+        .await?
+        .into_iter()
+        .map(|(n,)| n)
+        .collect())
+}
+
+/// Releases names nobody has connected since `cutoff`. Blocked names stay, so a blocked key can't come back.
+pub async fn sweep(db: &SqlitePool, cutoff: i64) -> anyhow::Result<u64> {
+    let done =
+        sqlx::query("DELETE FROM names WHERE last_seen < ? AND blocked IS NULL").bind(cutoff).execute(db).await?;
+    Ok(done.rows_affected())
+}
+
+/// The salt for [`address_hash`], made the first time and kept beside the database.
+pub fn salt(dir: &Path) -> anyhow::Result<Vec<u8>> {
+    let path = dir.join("address-salt");
+    match std::fs::read(&path) {
+        Ok(s) if s.len() == 32 => Ok(s),
+        Ok(_) => anyhow::bail!("{} isn't 32 bytes", path.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let s = rand::random::<[u8; 32]>().to_vec();
+            std::fs::write(&path, &s)?;
+            Ok(s)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_key_gets_one_name_and_claiming_again_gives_it_back() {
+        let db = memory().await.unwrap();
+        let Claim::Name { label, new: true } = claim(&db, &[1; 32], "a", 1000, 5).await.unwrap() else { panic!() };
+        assert!(is_label(&label));
+        assert_eq!(claim(&db, &[1; 32], "b", 1001, 5).await.unwrap(), Claim::Name { label: label.clone(), new: false });
+        assert_eq!(key_of(&db, &label).await.unwrap(), Some((vec![1; 32], None)));
+        assert_eq!(key_of(&db, "aaaaaaaaaa").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn an_address_gets_its_days_names_then_waits() {
+        let db = memory().await.unwrap();
+        for i in 0..3u8 {
+            assert!(matches!(claim(&db, &[i; 32], "a", 1000, 3).await.unwrap(), Claim::Name { new: true, .. }));
+        }
+        assert_eq!(claim(&db, &[9; 32], "a", 1000, 3).await.unwrap(), Claim::TooMany);
+        assert!(matches!(claim(&db, &[9; 32], "other", 1000, 3).await.unwrap(), Claim::Name { .. }));
+        assert!(matches!(claim(&db, &[8; 32], "a", 1000 + 86_401, 3).await.unwrap(), Claim::Name { .. }), "a day on");
+    }
+
+    #[tokio::test]
+    async fn blocking_sticks_through_claims_and_sweeps() {
+        let db = memory().await.unwrap();
+        let Claim::Name { label, .. } = claim(&db, &[1; 32], "a", 1000, 5).await.unwrap() else { panic!() };
+        assert!(set_blocked(&db, &label, Some("phishing report")).await.unwrap());
+        assert!(!set_blocked(&db, "nonesuch12", Some("x")).await.unwrap());
+        assert_eq!(claim(&db, &[1; 32], "a", 1001, 5).await.unwrap(), Claim::Blocked("phishing report".into()));
+        assert_eq!(blocked(&db).await.unwrap(), vec![label.clone()]);
+        assert_eq!(sweep(&db, i64::MAX).await.unwrap(), 0);
+        set_blocked(&db, &label, None).await.unwrap();
+        assert_eq!(sweep(&db, 999).await.unwrap(), 0, "seen at 1000");
+        touch(&db, &label, 5000).await.unwrap();
+        assert_eq!(sweep(&db, 4999).await.unwrap(), 0);
+        assert_eq!(sweep(&db, 5001).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn bytes_add_up_within_a_month_and_start_again_in_the_next() {
+        let db = memory().await.unwrap();
+        let Claim::Name { label, .. } = claim(&db, &[1; 32], "a", 1000, 5).await.unwrap() else { panic!() };
+        assert_eq!(add_bytes(&db, &label, "2026-12", 10).await.unwrap(), 10);
+        assert_eq!(add_bytes(&db, &label, "2026-12", 5).await.unwrap(), 15);
+        assert_eq!(month_bytes(&db, &label, "2026-12").await.unwrap(), 15);
+        assert_eq!(add_bytes(&db, &label, "2027-01", 3).await.unwrap(), 3);
+        assert_eq!(month_bytes(&db, &label, "2026-12").await.unwrap(), 0);
+    }
+
+    #[test]
+    fn labels_and_hashes() {
+        let l = random_label();
+        assert!(is_label(&l), "{l}");
+        assert!(!is_label("short") && !is_label("ABCDEFGHIJ") && !is_label("abcdefghi1"));
+        let ip = "203.0.113.7".parse().unwrap();
+        assert_eq!(address_hash(b"s", ip), address_hash(b"s", ip));
+        assert_ne!(address_hash(b"s", ip), address_hash(b"t", ip));
+    }
+}
