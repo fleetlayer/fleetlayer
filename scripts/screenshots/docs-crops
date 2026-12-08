@@ -14,7 +14,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 # name | gallery shot, with THEME for light or dark | crop: width x height + x + y, in the shot's own pixels
 crops="
-overview|overview-THEME-1440|1190x840+240+20
+overview|overview-THEME-1440|1190x426+240+20
 sessions|sessions-THEME-390|390x292+0+800
 questions|questions-THEME-390|390x292+0+225
 approval|ios/approval-THEME|1206x904+0+440

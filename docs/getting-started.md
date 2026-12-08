@@ -25,8 +25,8 @@ starts again whenever you log in.
 Go to http://dashboard.localhost:7680. The first time, it asks for a login key: `fleetlayer up` shows where it is.
 Every agent on this computer is listed, with what it's doing and whether it's waiting for you.
 
-![The dashboard: what needs you, and how many computers, sessions and problems there are](/img/docs/overview-light.webp)
-![The dashboard: what needs you, and how many computers, sessions and problems there are](/img/docs/overview-dark.webp)
+![The dashboard: what needs you, a question, a request to run a command and one to use a browser](/img/docs/overview-light.webp)
+![The dashboard: what needs you, a question, a request to run a command and one to use a browser](/img/docs/overview-dark.webp)
 
 ## 3. Have two agents talk
 
