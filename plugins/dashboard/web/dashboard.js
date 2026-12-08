@@ -547,6 +547,8 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
       const from = last ? Number(last.dataset.at) : 0;
       const data = await fetchJson(`after=${from}&epoch=${encodeURIComponent(epoch)}`);
       busy = Boolean(data.busy);
+      // Questions and the prompt end the conversation in its flow: a reader at the end stays there when they change.
+      const endPinned = atBottom();
       if (status && data.status && status.innerHTML !== data.status) status.innerHTML = data.status;
       const queue = document.getElementById("chat-queue");
       if (queue && typeof data.queue === "string" && queue.outerHTML !== data.queue) queue.outerHTML = data.queue;
@@ -567,6 +569,7 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
           forms.dataset.forms = fresh.dataset.forms || "";
         }
       }
+      if (endPinned && !atBottom()) toBottom();
       const stop = chat.querySelector(".composer-stop");
       if (stop) stop.hidden = !busy;
       if (data.html !== tail) {

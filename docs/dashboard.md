@@ -86,7 +86,7 @@ admin (People, Teams, Rules, Access, Guests).
   option, write your own words; Cmd+Enter, or Ctrl+Enter, sends) or open the session. Only questions for you are listed (one `--to` someone else
   isn't), and the answer goes as you, checked by the control plane and the asking node like the phone's. Answered
   ones leave the list; what you answered here in the last day is under Answered recently. A session's page shows its
-  questions above the message box too, and Sessions marks a session that has one.
+  questions at the end of its conversation too, and Sessions marks a session that has one.
 
   Every page's tab shows how many things you can answer from the dashboard: these, and the requests waiting for your
   approval. The number is in the title ("(3) Overview · Fleetlayer") and on the tab's icon, as Gmail shows unread mail,
@@ -107,7 +107,7 @@ admin (People, Teams, Rules, Access, Guests).
   starts a new line, and your draft stays in the browser until you send it or sign out), with pictures and files if you
   like: pick, paste or drop them, see them before they go and take any back. Stop ends its turn while it
   works, and what waits in its queue shows above the box with Send now. When the agent waits on you, its prompt
-  shows above the box, answered there as on the phone: the command or tool it asks to run with its menu (a refusal
+  ends the conversation, a card you scroll to like any message, answered there as on the phone: the command or tool it asks to run with its menu (a refusal
   can say what to do instead), each question of a form with its options, previews and "Type something", or the plan
   to approve or say what to change. The session's name and status stay at the top of the window, the message box at
   the bottom. Its summary, folder, session ID, handoffs, Share, Model, Commands and Restart are under Details, at the right of its name.
@@ -408,7 +408,7 @@ figures from an earlier month, and marks a figure not read for twice its interva
   (`capabilities.say.files`): at most 4, 5 MB each, 8 MB together with the pictures. A picture to a session that takes
   files but not pictures is still shrunk the same way and goes as a JPEG file. The agent finds each as a
   `File: <path>` line after your words, in its session's inbox on its machine, kept 30 days.
-- The **prompt card** above the box answers the session's blocked prompt as the signed-in person: the control
+- The **prompt card** at the end of the conversation answers the session's blocked prompt as the signed-in person: the control
   plane's `POST /v1/sessions/answer` with the delegate token and their `Fleetlayer-Person`, checked as their `answer`
   on that session and audited as them. The dashboard sends an answer only for the prompt the session shows now, and
   only the options its menu lists; what the session's node can't answer from elsewhere (its `capabilities`) says to
