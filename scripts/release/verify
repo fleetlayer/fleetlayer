@@ -2,7 +2,7 @@
 # Checks that a release, and its container images, were built and signed by Fleetlayer's own workflows:
 #   scripts/release/verify <tag> [<repo>]       e.g. scripts/release/verify v0.5.0, or main-abc123def456 (a main build)
 # - SHA256SUMS carries the release workflow's cosign signature for that tag (a main build's: main-build.yml on main);
-# - every tarball matches SHA256SUMS and has a build attestation from that workflow at that tag (on main);
+# - every tarball (and the Chrome extension's zip) matches SHA256SUMS and has a build attestation from that workflow at that tag (on main);
 # - a main build's build.json is in SHA256SUMS and names this tag and its commit;
 # - IMAGES (one <image>:<tag>@<digest> per line) carries the Images workflow's signature, and every image in it is signed
 #   by the Images workflow for that release (the signature's release annotation) and has its build attestation.

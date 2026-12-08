@@ -1,4 +1,4 @@
-# Betterleaks config: the default rules, plus one allowlist. Passed with -c by scripts/lint and the pre-commit hook
+# Betterleaks config: the default rules, plus two allowlists. Passed with -c by scripts/lint and the pre-commit hook
 # (Betterleaks loads a config from the repository only when told to). One-off findings go in .betterleaksignore.
 
 [extend]
@@ -18,6 +18,16 @@ paths = ['''^crates/[^/]+/tests/fixtures/[^/]+-vectors\.json$''']
 description = "provisioner contract examples: made-up public keys and signatures"
 targetRules = ["generic-api-key"]
 paths = ['''^crates/fleetlayer-cells/contract/provisioner/[^/]+\.json$''']
+
+# The Chrome extension's manifest key (apps/chrome/manifest.json, "key"): Microsoft's public RSA key for the
+# Playwright Extension, kept so Chrome gives the fork the ID Playwright MCP opens (docs/chrome.md). It's public; only
+# a value shaped like an RSA public key is allowed, and only in that file: any other value there still fails.
+[[allowlists]]
+description = "the Chrome extension's public manifest key"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^apps/chrome/manifest\.json$''']
+regexes = ['''^MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA[A-Za-z0-9+/=]+$''']
 
 # Fleetlayer's own tokens (node, join, invite, device, sign-in, dashboard: fln_, flj_, fli_, fld_, fls_, flt_ and any
 # fl?_ prefix to come). No default rule knows them, generic-api-key was the only one that would catch one, and the

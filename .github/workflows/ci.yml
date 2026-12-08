@@ -28,6 +28,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      chrome: ${{ steps.diff.outputs.chrome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,18 +46,20 @@ jobs:
             pull_request) base=$(git rev-parse HEAD^1) ;;
             merge_group) base=$GROUP_BASE ;;
             # A push to main got past the path filter, so it has code.
-            *) echo "code=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            *) printf 'code=true\nchrome=true\n' >> "$GITHUB_OUTPUT"; exit 0 ;;
           esac
           code=false
+          chrome=false
           while IFS= read -r file; do
             case $file in
               docs/guides/agents-know-fleetlayer.md) code=true ;;
               docs/* | site/* | plugins-directory/* | README.md | CONTRIBUTING.md) ;;
+              apps/chrome/* | web/fleetlayer.css | web/fonts/*) code=true; chrome=true ;;
               *) code=true ;;
             esac
           done < <(git diff --name-only "$base" HEAD)
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "code changed: $code"
+          printf 'code=%s\nchrome=%s\n' "$code" "$chrome" >> "$GITHUB_OUTPUT"
+          echo "code changed: $code, the Chrome extension: $chrome"
 
   check:
     needs: changes
@@ -213,12 +216,30 @@ jobs:
       - run: |
           docker run --rm -v "$PWD/apps/mobile:/w" -w /w/android-core android-core-jvm scripts/android-test.sh
 
+  # Fleetlayer for Chrome (apps/chrome, docs/chrome.md): built, and checked end to end with the real Playwright MCP in
+  # Playwright's Docker image, when it or the web tokens it uses change.
+  chrome:
+    needs: changes
+    if: needs.changes.outputs.chrome == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - run: npm ci --no-audit --no-fund
+        working-directory: apps/chrome
+      - run: apps/chrome/tests/run.sh
+
   # The one check main's ruleset requires from this workflow: every job above passed, or was skipped because the
   # change has nothing for it to test. It's a job of its own because GitHub counts a skipped job as passed, also when
   # it was skipped because `changes` failed, and so that a new job joins the gate here, with no change to the ruleset.
   required:
     if: always()
-    needs: [changes, check, sync-tests, migrations, matrix, mobile-core, mobile-android-core]
+    needs: [changes, check, sync-tests, migrations, matrix, mobile-core, mobile-android-core, chrome]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

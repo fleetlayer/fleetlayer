@@ -1,0 +1,78 @@
+# Fleetlayer for Chrome
+
+Fleetlayer's Chrome extension lets your agents work in your own Chrome, signed in to your own sites. Each session
+works in a tab group named after it, so you can see at a glance which agent opened which tab. It's what
+[Share your browser](guides/browser.md) installs on the laptop whose Chrome your agents use.
+
+It's a fork of Microsoft's [Playwright Extension](https://github.com/microsoft/playwright/tree/main/packages/extension)
+(Apache 2.0), the extension Playwright MCP's extension mode connects to. Today it does everything that extension does,
+under Fleetlayer's name and look, with each agent shown by its session's name. Coming next, in this order:
+
+- **Chat with the agent beside its page.** Click the Fleetlayer button on a tab in a session's group, and a side panel
+  opens with that session's conversation and a box to write to it ("I added the payment method"), its questions
+  answered there too.
+- **Invite an agent to a tab.** On any tab, pick one of your sessions from a list you can type into. The tab joins that
+  session's group, and the session is told it has the tab (its address and title) and can use it now.
+
+## Install it
+
+The extension isn't in the Chrome Web Store, so Chrome loads it from a folder:
+
+1. Download `fleetlayer-chrome-<version>.zip` from the
+   [latest release](https://github.com/fleetlayer/fleetlayer/releases/latest) and unzip it into a folder that will
+   stay where it is, such as `~/.local/share/fleetlayer/chrome`.
+2. In Chrome, open `chrome://extensions`, turn on **Developer mode** (top right), and remove **Playwright Extension**
+   if you had it.
+3. Click **Load unpacked** and pick the folder.
+
+Click the extension's icon (pin it from the puzzle-piece menu) to see the agents using your browser and the token
+your browser tool needs (step 1 of [Share your browser](guides/browser.md#1-playwright-mcp-on-the-laptop)). The token
+is new: put it in the token file again.
+
+**To update,** unzip the new release over the same folder and click the extension's reload button on
+`chrome://extensions` (or restart Chrome). The token stays.
+
+## Why it takes the Playwright Extension's place
+
+Playwright MCP finds its extension by a fixed ID, written into Playwright, and Chrome gives an extension its ID from
+the key in its manifest. Fleetlayer's extension keeps Microsoft's key, so it has that same ID and Playwright MCP
+connects to it with no change and no patched Playwright. The same ID is also why the two can't be installed side by
+side, and why the Chrome Web Store can't carry this one: its ID belongs to Microsoft's listing there.
+
+Chrome turns off unpacked extensions only when you remove them yourself; it warns about Developer mode now and then,
+and that warning is safe to close.
+
+## How the chat and invites will work
+
+Both talk to your Fleetlayer [dashboard](dashboard.md), as you, the way the dashboard's own pages and the phone app do.
+
+- **Signing in is the dashboard's.** The extension keeps no token or key of its own, and your fleet keeps nothing new
+  for it. The first time you open the panel you give it your dashboard's address once; if you aren't signed in there,
+  it opens the dashboard's sign-in in a tab (your passkey, as always), and the panel uses that sign-in from then on.
+  Signing out of the dashboard signs the panel out too.
+- **Who's writing comes from that sign-in,** checked by the dashboard and your fleet, never from anything the page or
+  the extension says. A message from the panel is your `attach` on that session, checked and recorded as you, exactly
+  like one from the dashboard's message box.
+- **Which session a tab belongs to comes from your computer.** The Fleetlayer node that starts each agent's browser
+  connection knows which session asked for it, and tells the extension with the connection, so the panel opens the
+  right session even when two machines each have a session with the same name. A tab group's title alone never
+  decides it.
+- **An invitation is a message from you** to the session you picked, saying which tab it now has (address and title),
+  sent the same way. The extension puts the tab in that session's group: straight away when the session is connected,
+  or in a grey group with its name that it picks up at its next connection.
+
+## Build it from source
+
+The source is in [`apps/chrome`](https://github.com/fleetlayer/fleetlayer/tree/main/apps/chrome), with a note at the
+top of each file Fleetlayer changed:
+
+```sh
+cd apps/chrome
+npm ci
+npm run package        # builds dist/ and zips it as fleetlayer-chrome-<version>.zip
+```
+
+`dist/` is the folder to load unpacked. `tests/run.sh` checks it end to end in Playwright's Docker image: Chromium
+with the extension, the Playwright MCP version the browser guide pins opening and reading a page through it, the
+session's tab group named after it, and screenshots of the extension's pages in light and dark. Run it on a machine
+with Docker, never on a laptop.

@@ -1,0 +1,23 @@
+Fleetlayer for Chrome
+Copyright 2026 Nathan Broadbent
+
+A fork of the Playwright Extension (packages/extension in https://github.com/microsoft/playwright, from commit
+5c5b53596461a77ffcd50de8bd50e61eb3202afe), changed for Fleetlayer. Each changed file says so at its top. Playwright's
+own notice:
+
+  Playwright
+  Copyright (c) Microsoft Corporation
+
+  This software contains code derived from the Puppeteer project (https://github.com/puppeteer/puppeteer),
+  available under the Apache 2.0 license (https://github.com/puppeteer/puppeteer/blob/master/LICENSE).
+
+Licensed under the Apache License, Version 2.0 (LICENSE).
+
+The extension's pages bundle React and React DOM (https://github.com/facebook/react, MIT License, Copyright (c) Meta
+Platforms, Inc. and affiliates) and scheduler (MIT License, the same). Its icons in src/ui/icons.tsx include Octicons
+(https://github.com/primer/octicons, MIT License, Copyright (c) GitHub Inc.). Its fonts (fonts/) are Inter, Space
+Grotesk and JetBrains Mono, under the SIL Open Font License 1.1 (fonts/OFL.txt).
+
+The build (never shipped) uses Vite and its dependencies, MIT, ISC, BSD-3-Clause and Apache 2.0, with one
+weak-copyleft exception used unmodified: Lightning CSS (https://github.com/parcel-bundler/lightningcss, Mozilla Public
+License 2.0).

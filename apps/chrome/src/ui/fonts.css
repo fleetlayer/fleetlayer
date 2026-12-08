@@ -1,0 +1,5 @@
+/* Fleetlayer's three faces (web/fonts/, SIL Open Font License), copied into the extension's fonts/ folder at build
+ * time, so its pages never fall back to the system's fonts. The same faces as web/fonts.css, from the extension's root. */
+@font-face { font-family: "Inter Variable"; font-style: normal; font-display: swap; font-weight: 100 900; src: url("/fonts/inter.woff2") format("woff2"); }
+@font-face { font-family: "Space Grotesk Variable"; font-style: normal; font-display: swap; font-weight: 300 700; src: url("/fonts/space-grotesk.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono Variable"; font-style: normal; font-display: swap; font-weight: 100 800; src: url("/fonts/jetbrains-mono.woff2") format("woff2"); }

@@ -20,7 +20,8 @@ Fleetlayer with the agents you choose, on any machine, whatever account or model
 ## How it works
 
 - **[Playwright MCP](https://github.com/microsoft/playwright-mcp)**, Microsoft's browser MCP server, in its extension
-  mode: its Chrome extension connects it to your real Chrome profile, with your sign-ins, instead of a fresh browser.
+  mode: [Fleetlayer for Chrome](../chrome.md), a fork of its Chrome extension, connects it to your real Chrome profile,
+  with your sign-ins, instead of a fresh browser.
 - **The laptop's Fleetlayer node shares it as a tool.** Each session that connects gets its own Playwright MCP
   process and its own tab group, named after the session.
 - **Agents' tabs open and work in the background.** The tab you're in stays in front and Chrome stays behind the app
@@ -40,8 +41,10 @@ mkdir -p ~/.local/share/browser-mcp && cd ~/.local/share/browser-mcp
 npm install @playwright/mcp@0.0.86
 ```
 
-Install the Playwright MCP Bridge extension in Chrome (linked from the Playwright MCP README). Its page shows a token
-that lets connections in without a prompt each time. Save it where only you can read it:
+Install [Fleetlayer for Chrome](../chrome.md#install-it), Fleetlayer's fork of Playwright MCP's extension, which
+takes the place of Microsoft's (it shows each agent by its session's name, and the chat beside the page comes to it
+next). Click its icon: the page shows a token that lets connections in without a prompt each time. Save it where only
+you can read it:
 
 ```sh
 mkdir -p ~/.config/browser-mcp
