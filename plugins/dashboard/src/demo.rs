@@ -994,6 +994,14 @@ impl Demo {
 fn first_run(full: Snapshot, keep: &[&str]) -> Snapshot {
     let mut s = Snapshot { errors: full.errors, ..Snapshot::default() };
     s.nodes = full.nodes.into_iter().filter(|n| keep.contains(&n.name.as_str())).collect();
+    // A newcomer's computer has nothing wrong with it yet: none of the full fleet's failing add-ons.
+    for n in &mut s.nodes {
+        if let Some(st) = n.status.as_mut() {
+            st.plugins.retain(|p| p.health() == "ok");
+            st.healthy = true;
+            st.problem = None;
+        }
+    }
     s.readings =
         full.readings.into_iter().filter(|r| r.kind == "node.status" && keep.contains(&r.node.as_str())).collect();
     s
@@ -1210,7 +1218,9 @@ mod tests {
         let o = overview(&s, &c);
         assert!(o.contains("Start your first session") && o.contains(r#"href="/sessions/new?node=laptop""#), "{o}");
         assert!(!o.contains("Machines online") && !o.contains("No events yet"), "nothing that reads zero: {o}");
-        assert!(!o.contains("1 node"), "a newcomer's words: {o}");
+        assert!(!o.contains("1 node") && !o.contains("Needs you"), "a newcomer's words, nothing wrong: {o}");
+        let m = crate::views::machines_with(&s, &c, None);
+        assert!(m.contains("1 machine.") && !m.contains("A node is"), "{m}");
         let x = sessions(&s, &c, Default::default());
         assert!(x.contains("Your sessions show up here") && x.contains(r#"href="/sessions/new""#), "{x}");
         let a = approvals(&s, &c);

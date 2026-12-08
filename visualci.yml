@@ -43,7 +43,7 @@ gallery:
   groups:
     - name: Web
       title: The dashboard
-      include: ["overview-*", "sessions-*", "questions-*", "managers-*", "machines-*", "events-*", "approvals-*", "access-*", "sync-*", "capacity-*", "usage-*", "guests-*", "architecture-*"]
+      include: ["overview-*", "sessions-*", "questions-*", "managers-*", "machines-*", "events-*", "approvals-*", "access-*", "sync-*", "capacity-*", "usage-*", "guests-*", "architecture-*", "first-*"]
     - name: Architecture
       title: Architecture diagrams
       include: ["architecture/**"]

@@ -811,14 +811,19 @@ fn event_row(e: &Event, now: i64, compact: bool) -> String {
 pub fn machines_with(s: &Snapshot, c: &Ctx, put: Option<&str>) -> String {
     let mut o = errors(s);
     let ms = s.machines();
-    o.push_str(&page_head(
-        "Machines",
-        &esc(&format!(
+    // Nodes come up only once a machine has more than one (a second Unix user): a newcomer's machine is just that.
+    let summary = if ms.is_empty() {
+        String::new()
+    } else if s.nodes.len() > ms.len() {
+        format!(
             "{} with {}. A node is one Unix user's Fleetlayer on a machine.",
             plural(ms.len(), "machine", "machines"),
             plural(s.nodes.len(), "node", "nodes")
-        )),
-    ));
+        )
+    } else {
+        format!("{}.", plural(ms.len(), "machine", "machines"))
+    };
+    o.push_str(&page_head("Machines", &esc(&summary)));
     if !s.ownerless.is_empty() {
         let n = s.ownerless.len();
         let _ = write!(
