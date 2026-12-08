@@ -44,10 +44,15 @@ function pinned(v) {
 // The session's state, pinned too: both phones and both themes run against one demo service at once, so a message
 // another run just sent can leave the session working when this run looks (chat, chat-typing and chat-attach flipped
 // between Working and Idle from one build to the next). The long thread sets its own.
+// The notices a page's editor sends its agent ("I've started editing this page…") are left out for the same reason:
+// the dashboard's edit shots run against the same service, so the thread held more or fewer of them from one build to
+// the next (chat-attach-light, 8 Dec 2026).
+const EDIT_NOTICE = /^I(?:'ve started editing| stopped editing| saved my edits to) this page/;
 function steady(j) {
-  return j && typeof j === "object" && !Array.isArray(j) && "status" in j
-    ? { ...j, status: "idle" }
-    : j;
+  if (!j || typeof j !== "object" || Array.isArray(j)) return j;
+  const out = "status" in j ? { ...j, status: "idle" } : { ...j };
+  if (Array.isArray(j.messages)) out.messages = j.messages.filter((m) => !EDIT_NOTICE.test(m?.text ?? ""));
+  return out;
 }
 
 // The chat's answers on their way to the page, with their times pinned.
