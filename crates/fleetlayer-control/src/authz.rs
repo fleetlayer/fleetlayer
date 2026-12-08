@@ -2248,12 +2248,13 @@ mod tests {
         assert!(read("recipes@laptop", "s0@laptop").await);
         assert!(close("recipes@laptop", "finances@laptop").await.is_err(), "nor the other way round");
 
-        // Resumed by someone else: that one is its parent from then on.
-        started("finances", Some("s1"), "recipes@laptop", "resume").await.unwrap();
-        assert!(close("recipes@laptop", "finances@laptop").await.is_ok());
-        assert!(close("other@laptop", "finances@laptop").await.is_err(), "the old parent");
+        // Resumed: nobody becomes its parent (sc-11233), and the old one, no longer running, isn't restored.
+        crate::parents::resumed(&app, "default", "laptop", "s1", "finances", Some("s1")).await.unwrap();
+        assert!(close("recipes@laptop", "finances@laptop").await.is_err(), "the resumer isn't its parent");
+        assert!(close("other@laptop", "finances@laptop").await.is_err(), "the old parent has gone");
 
         // Two live sessions in one tab: the tab reaches both, so both must be the asker's.
+        started("finances", Some("s1"), "recipes@laptop", "start").await.unwrap();
         set(vec![listed("s1", "finances"), listed("s9", "finances")]).await;
         assert!(close("recipes@laptop", "finances@laptop").await.is_err(), "s9 isn't its");
 

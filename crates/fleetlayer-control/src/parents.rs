@@ -1,6 +1,7 @@
 //! Parents: which session (or plugin, or shell) started each session, and one notice to that parent when its child is
-//! done. Recorded on every start, resume and handoff: those through the control plane here (`route::start_session`),
-//! a node's own starts for its sessions from `link/session_parent`. Shown on `/v1/fleet` (`parent`) and in the
+//! done. Recorded on every start and handoff: those through the control plane here (`route::start_session`), a node's
+//! own starts for its sessions from `link/session_parent`. A resume makes nobody a parent: the parent a session had
+//! before stands again if it's still running ([`resumed`], sc-11233). Shown on `/v1/fleet` (`parent`) and in the
 //! `session.status` events' bodies.
 //!
 //! The notice goes once, when the child is done (it finished a turn after working, with no background work left) or
@@ -228,12 +229,105 @@ pub async fn record(
     Ok(())
 }
 
+/// Whether the parent `key` (`<session ID>@<node>`, or a name) is a session still running (sc-11233): listed by its
+/// node and not gone. A plugin or a shell is nobody's parent once its session has been resumed. A parent recorded by
+/// its name (no session ID came with its start) is whichever session holds that tab now: a tab is a role's identity
+/// across restarts, as everywhere else a session goes by its name.
+async fn still_running(app: &App, tenant: &str, key: &str) -> bool {
+    if kind_of(key) != "session" {
+        return false;
+    }
+    let Some((name, node)) = key.rsplit_once('@') else { return false };
+    let listed = db::node_sessions(&app.db, tenant, node).await.unwrap_or_default();
+    listed
+        .iter()
+        .find(|s| s["sessionId"].as_str() == Some(name))
+        .or_else(|| listed.iter().find(|s| s["meta"]["tab"].as_str() == Some(name)))
+        .is_some_and(|s| crate::status::status_of(s) != "gone")
+}
+
+/// The session `resumed_id` on `child_node` was resumed, now running as `child_session_id` in `child_tab` (sc-11233).
+/// A resume makes nobody its parent: the parent it had before stands again when that parent is still running (told
+/// once more when it's done, as if it had just started it), and otherwise it has none.
+pub async fn resumed(
+    app: &App,
+    tenant: &str,
+    child_node: &str,
+    resumed_id: &str,
+    child_tab: &str,
+    child_session_id: Option<&str>,
+) -> anyhow::Result<()> {
+    let earlier = sqlx::query(
+        "SELECT * FROM session_parents WHERE tenant = ? AND child_node = ? AND child_session_id = ?
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(child_node)
+    .bind(resumed_id)
+    .fetch_optional(&app.db)
+    .await?
+    .as_ref()
+    .map(|r| (row(r), r.get::<Option<String>, _>("id_source")));
+    let now_id = child_session_id.unwrap_or(resumed_id);
+    // Read before the transaction, which holds the database's one writer.
+    let restore = match earlier {
+        Some((p, source)) if shown_name(child_tab) && still_running(app, tenant, &p.parent).await => Some((p, source)),
+        _ => None,
+    };
+    let mut tx = app.db.begin().await?;
+    // Whatever stood for either ID goes; at most the earlier parent comes back.
+    for id in [resumed_id, now_id] {
+        sqlx::query("DELETE FROM session_parents WHERE tenant = ? AND child_node = ? AND child_session_id = ?")
+            .bind(tenant)
+            .bind(child_node)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let restored = match &restore {
+        Some((p, source)) => {
+            sqlx::query(
+                "INSERT INTO session_parents (tenant, child_node, child_tab, child_session_id, parent, kind, via,
+                                              notify, started_at, worked, listed_at_start, id_source)
+                 VALUES (?, ?, ?, ?, ?, ?, 'resume', ?, ?, 0, NULL, ?)",
+            )
+            .bind(tenant)
+            .bind(child_node)
+            .bind(child_tab)
+            .bind(now_id)
+            .bind(&p.parent)
+            .bind(&p.kind)
+            .bind(p.notify.as_str())
+            .bind(db::now_ms())
+            // Restored, not given by this start: what it was before (a start's own, or adopted).
+            .bind(source)
+            .execute(&mut *tx)
+            .await?;
+            Some(p.parent.clone())
+        }
+        None => None,
+    };
+    tx.commit().await?;
+    let child = format!("{now_id}@{child_node}");
+    match restored {
+        Some(parent) => tracing::info!(%child, %parent, "session resumed: its earlier parent restored"),
+        None => tracing::info!(%child, "session resumed: no parent"),
+    }
+    Ok(())
+}
+
 /// A node's own start, from `link/session_parent`: the child and the caller are both on `node`.
 pub async fn from_node(app: &App, tenant: &str, node: &str, p: l::SessionParent) -> anyhow::Result<()> {
     let ok = shown_name;
     anyhow::ensure!(ok(&p.tab) && ok(&p.caller), "a tab or caller name that can't be one");
     anyhow::ensure!(matches!(p.via.as_str(), "start" | "resume"), "via is start or resume");
     anyhow::ensure!(p.session_id.as_deref().is_none_or(|s| ok(s) && s.len() <= 100), "a session ID that can't be one");
+    // A resume makes nobody its parent (sc-11233). An older node doesn't say which session it resumed, so it's taken
+    // as the one now running (a resume keeps its session's ID).
+    if p.via == "resume" {
+        let Some(id) = p.session_id.as_deref() else { return Ok(()) };
+        return resumed(app, tenant, node, id, &p.tab, Some(id)).await;
+    }
     let parent = format!("{}@{node}", p.caller);
     // One that can't be a session's ID (an unnamed pane's `@…`) is left out: the parent goes by its name, as before.
     let parent_id = p.caller_session_id.as_deref();

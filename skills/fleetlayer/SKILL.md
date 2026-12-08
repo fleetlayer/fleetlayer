@@ -215,8 +215,8 @@ fleetlayer session start --on server --tab review --cwd /srv/app --prompt "…" 
 fleetlayer session start --tab review --cwd /srv/app --harness codex --prompt "…"
 fleetlayer session start --tab review --cwd /srv/app --harness gemini-acp --prompt "…"   # an ACP agent, no terminal
 fleetlayer session start --on server --tab review --cwd ~/src/app --model opus --effort high --prompt "…"
-fleetlayer session resume <session-id> --tab <tab> --notify off                                # reopen it for the person
-fleetlayer session resume --tab "<tab>" [--on <node>] --notify off      # that tab's most recent session, found anywhere
+fleetlayer session resume <session-id> --tab <tab>                                             # reopen it for the person
+fleetlayer session resume --tab "<tab>" [--on <node>]                   # that tab's most recent session, found anywhere
 fleetlayer session start --tab check --cwd ~/src/app --prompt "Which version is deployed?" --wait   # and its reply
 fleetlayer session start --tab review --cwd ~/src/app --manager rex --prompt "…"   # in Rex, on a node with herdr too
 ```
@@ -235,8 +235,7 @@ two copies of one session must never run at once. A `session switch` stays in th
 
 **When the person asks you to reopen or resume a session, open it idle: no `--prompt`.** They type its first message
 themselves. Add `--prompt` only when they say what it should do. A prompt starts work they didn't ask for, and it can
-land on top of a draft they left in the tab's input box. Pass `--notify off` too: you only reopened it for them, so you
-don't need to hear when it's done.
+land on top of a draft they left in the tab's input box.
 
 The folder must be absolute, or start with `~/` for the home folder of the machine it runs on (not the home folder
 itself); a tab name already running is refused (in herdr, so is a tab of that name left open with only a shell in
@@ -266,6 +265,10 @@ don't poll it, sleep, or set a watch for its end. `--notify blocked` also tells 
 (answer it, or tell the person); `--no-notify` tells you nothing (for a session you hand off and forget). Read more of
 what it did with `fleetlayer transcript <tab>@<node>`, if the policy lets you. `fleetlayer fleet --tree` shows who
 started whom. A policy that keeps it from messaging you drops the notice; then use `fleetlayer watch --session`.
+Resuming a session doesn't make you its parent, and under its own tab (or with no `--tab`) needs no right to read or
+close it (under another tab it does): you aren't told when it's
+done (the session that started it is, if it's still running), so use `fleetlayer watch --session` if you need to
+know. A resume's `--prompt` is checked like a message from you into that session.
 
 **"<node> has no room for another session".** That node's `capacity:` limits say it's full: too many sessions, or its
 machine is swapping hard or under memory pressure. Don't retry it there, and don't start the agent another way to get

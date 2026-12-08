@@ -538,6 +538,20 @@ async fn start_checked(
             )));
         }
     }
+    // A resume with no tab goes under the session's own, as the plane knows it, never one the node picks (its own record
+    // of the tab, or `resumed <id>`): a name nobody checked (sc-11233). The node refuses a tab that's taken, never
+    // opening it under another. Not for a person or the session's own node's shell, who may rename it anyway (a
+    // subscription's resume goes under the tab its node knows).
+    let mut t = t;
+    if let Some(id) = t.spec.resume.clone()
+        && t.spec.tab.is_none()
+        && !caller.starts_with("person:")
+        && caller != format!("-@{}", t.node)
+        && t.address.is_none()
+        && let Some(own) = own_tab(app, tenant, &id, &t.node).await
+    {
+        t.spec.tab = Some(own);
+    }
     // A resume may not name its tab: the policy sees the session ID in its place.
     let name = t.spec.tab.clone().or(t.spec.resume.clone()).unwrap_or_default();
     let target = format!("{name}@{}", t.node);
@@ -552,13 +566,32 @@ async fn start_checked(
     }
     let (notify, prompted, child_node) = (t.spec.notify, t.spec.prompt.is_some() || t.prompt_sealed, t.node.clone());
     let caller_session_id = t.caller_session_id.clone();
+    let resumed = t.spec.resume.clone();
     let started = serve_start(app, tenant, &caller, t).await;
     if let Err(e) = &started
         && definitely_not_started(e)
     {
         crate::authz::start_failed(app, record).await;
     }
-    // A person who resumes a session isn't its parent: nobody is told when it's done, and its parent keeps its notices.
+    // A resume makes nobody its parent (sc-11233): the parent it had stands again if it's still running. Its first
+    // prompt is the caller's message, so the session may answer it, as any message.
+    if let (Ok(s), Some(id)) = (&started, &resumed) {
+        if let Err(e) =
+            crate::parents::resumed(app, tenant, &child_node, id, started_name(s), s.session_id.as_deref()).await
+        {
+            tracing::warn!(child = %format!("{id}@{child_node}"), "restoring a resumed session's parent: {e}");
+        }
+        if prompted && crate::parents::kind_of(&caller) != "shell" {
+            let into = [s.session_id.as_deref().unwrap_or(id), started_name(s)];
+            for to in into.iter().collect::<std::collections::BTreeSet<_>>() {
+                if let Err(e) = crate::acl::log_message(&app.db, tenant, &caller, &format!("{to}@{child_node}")).await {
+                    tracing::warn!("noting a resume's first prompt as a message: {e}");
+                }
+            }
+        }
+        return started;
+    }
+    // A person who starts a session isn't its parent: nobody is told when it's done.
     if let Ok(s) = &started
         && !caller.starts_with("person:")
         && let Err(e) = crate::parents::record(
@@ -578,6 +611,13 @@ async fn start_checked(
         tracing::warn!(child = %format!("{}@{child_node}", s.tab), "recording a session's parent: {e}");
     }
     started
+}
+
+/// The tab the session `id` on `node` has now, as its node last reported: none when the plane knows no tab for it.
+async fn own_tab(app: &App, tenant: &str, id: &str, node: &str) -> Option<String> {
+    let names = crate::authz::session_names(app, tenant, &format!("{id}@{node}")).await;
+    let (tab, _) = names.first()?.rsplit_once('@')?;
+    (tab != id && !tab.is_empty()).then(|| tab.to_string())
 }
 
 /// The name a started session goes by for the control plane: its tab, or its session ID when it was started by sealed
@@ -691,8 +731,9 @@ pub fn start_spec_tiered(t: &l::SessionStart, tier: Option<u8>) -> (String, Stri
 }
 
 /// `start` on `target` for `caller`, the approval bound to the whole spec. A resume is also checked as `start` on the
-/// session it resumes, under every name it goes by, whatever tab it's given, and as `close` and `read` of it, since
-/// resuming makes the caller its parent. Answers the approvals to spend once the start is counted.
+/// session it resumes, under every name it goes by, whatever tab it's given, and its first prompt as a message into
+/// it. A resume makes nobody its parent (sc-11233), so under the session's own tab it needs neither `close` nor `read`
+/// of it; under another tab it still needs both. Answers the approvals to spend once the start is counted.
 async fn check_start(
     app: &App,
     tenant: &str,
@@ -723,13 +764,20 @@ async fn check_start(
             return Err(e);
         }
         to_spend.extend(out.to_spend);
-        // A resume makes the caller the session's parent, with close and read of its whole history: only for a caller
-        // that may already do both (its parent, a rule naming it), never one whose only right is to start sessions on
-        // that node. Not asked of a person (a person's resume records no parent) nor of the session's own node's shell
-        // (a subscription's resume, inside that node's own trust boundary). Each approval asked here is for this one
-        // resume, never a standing right to close or read the session.
         let own_shell = caller == format!("-@{}", t.node);
-        if !caller.starts_with("person:") && !own_shell {
+        // Under another tab than its own, the session would go by a name whose allow rules are someone else's (allow
+        // rules are decided under the tab a session has now): taking it there takes it over, so that still needs
+        // `close` and `read` of it, as a resume always did before sc-11233. A session the plane hasn't seen with a
+        // tab counts as renamed by any tab, and so does a sealed tab. Not asked of a person, nor of the session's own
+        // node's shell.
+        // A sealed tab can't be compared, and with no tab the session takes whatever the node gives it (its own tab is
+        // filled in already when the plane knows one).
+        let renamed = t.address.is_some()
+            || match &t.spec.tab {
+                Some(tab) => resumed_names.first().map(String::as_str) != Some(format!("{tab}@{}", t.node).as_str()),
+                None => true,
+            };
+        if renamed && !own_shell && !caller.starts_with("person:") {
             let once = || crate::authz::CallContext { once: true, ..call() };
             for verb in ["close", "read"] {
                 let out =
@@ -739,13 +787,29 @@ async fn check_start(
                         return Err(e);
                     }
                     let message = format!(
-                        "{} (resuming a session makes you its parent, so it needs close and read of it)",
+                        "{} (resuming a session under another tab than its own takes it over, so it needs close and \
+                         read of it; resume it under its own tab, or without --tab)",
                         e.message
                     );
                     return Err(RpcError { message, ..e });
                 }
                 to_spend.extend(out.to_spend);
             }
+        }
+        // Its first prompt goes into the session as the caller's message would, so it needs what that message needs.
+        // Not asked of the session's own node's shell (a subscription's resume, inside that node's own trust boundary).
+        if (t.spec.prompt.is_some() || t.prompt_sealed) && !own_shell {
+            let once = || crate::authz::CallContext { once: true, ..call() };
+            let out =
+                crate::authz::check_names(app, tenant, caller, "message", &resumed_names, Some(once()), why).await?;
+            if let Some(e) = out.refusal {
+                if out.pending.is_some() {
+                    return Err(e);
+                }
+                let message = format!("{} (a resume's first prompt is a message into that session)", e.message);
+                return Err(RpcError { message, ..e });
+            }
+            to_spend.extend(out.to_spend);
         }
     }
     let out = crate::authz::check_names(app, tenant, caller, "start", &names, Some(call()), why).await?;

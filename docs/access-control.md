@@ -74,9 +74,10 @@ Allow rules and `only` lists are decided under the tab name it has now, the name
 session's ID that no rule names is never a reason to refuse. A session named by a tab it used to have is decided under
 the tab it has now. Its node sets its tab names, so an agent you don't trust to rename its tab belongs on a node of its
 own. A resume is decided as a start of the session it resumes, under that session's names, as well as of the tab it's
-given, and needs `close` and `read` of that session too: resuming makes you its parent, so only someone who may already
-close and read it (its parent, a rule naming it) may resume it, never one who may only start sessions there. A person's
-resume and a subscription's (by the session's own node) are checked as `start` alone. Approvals and reasons are asked once, under the tab name.
+given, and its first prompt, if it has one, as a message from you into that session (a subscription's resume, by the
+session's own node, as `start` alone). A resume doesn't make you its parent, so under the session's own tab it needs
+neither `close` nor `read` of it: you can resume a session you can't read. Under another tab it needs both, since the
+session would then go by a name your allow rules cover. Approvals and reasons are asked once, under the tab name.
 
 `*` matches any run of characters. A node is one machine, or one Unix user on a shared machine: the node is the trust
 boundary, because every process of that user can claim to be any of its sessions. Give an agent you trust less its
@@ -238,15 +239,13 @@ allow:
   - { who: "*", can: [close, read], to: [children] }
 ```
 
-Each session counts by its own newest start (`fleetlayer session start`, `resume` or `handoff`), recorded under its
-session ID, and a request counts only if every session it reaches is the asker's:
+Each session counts by its own newest start (`fleetlayer session start` or `handoff`), recorded under its session ID, and a request counts only if every session it reaches is the asker's:
 
 - **By session, never by tab.** Starting a new session in a tab another session once had makes you the parent of the
   new one only, not of the earlier ones (their transcripts stay theirs). A name that reaches two live sessions needs
   both to be yours.
-- **A resume moves it.** Whoever resumed a session is its parent from then on, with close and read of its whole
-  history. So a resume needs `close` and `read` of the session as well as `start`: a session that may only start
-  sessions on a node can't resume another's ended session there and read it.
+- **A resume never moves it.** Resuming a session makes nobody its parent. If the parent it had is still running, that
+  parent is its parent again (and is told once more when it's done); otherwise it has none from then on.
 - **Only a start that reported its session.** A start counts when the session's ID came with it (the start's own
   answer, or the node's report of its own start). One that didn't (the node couldn't say yet) grants nothing for
   `children`, even once the session in its tab is matched to it for notices: that match is a guess.
