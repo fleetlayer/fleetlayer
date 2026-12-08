@@ -1,6 +1,7 @@
 package ai.fleetlayer.mobile.ui
 
 import ai.fleetlayer.mobile.app.ChatEntry
+import ai.fleetlayer.mobile.app.ANSWER_UNREACHED
 import ai.fleetlayer.mobile.app.Chats
 import ai.fleetlayer.mobile.app.Conversation
 import ai.fleetlayer.mobile.app.PromptForm
@@ -670,15 +671,13 @@ private fun PromptView(session: Session, prompt: BlockedPrompt, chats: Chats) {
  */
 @Composable
 internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
-    var problem by remember(form.id, form.version) { mutableStateOf<String?>(null) }
-    var sending by remember(form.id, form.version) { mutableStateOf(false) }
-    var sent by remember(form.id, form.version) { mutableStateOf(false) }
     val answers = remember(form) { PromptForm(form.asPrompt()) }
     val scope = rememberCoroutineScope()
-    // Kept on the phone until there's a connection; or sent from there and refused, so it can be answered again.
-    val queued = chats.queuedForm(session, form)
-    val later = chats.formProblem(session, form)
-    val open = !sending && !queued && (!sent || later != null)
+    // The question stays until its session takes the answer (then it leaves the lists): a spinner while it goes, why
+    // not when it's refused or the fleet can't be reached (sc-11445). What was picked and typed stays.
+    val state = chats.formState(session, form)
+    val busy = state == Chats.FormState.Sending || state == Chats.FormState.Unreached
+    val open = !busy
     var folded by rememberSaveable(form.id) { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().background(colours.orange.copy(alpha = 0.1f), RoundedCornerShape(14.dp)).padding(14.dp),
@@ -689,22 +688,15 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
             form.topic?.let { Txt(it.uppercase(), Type.caption.weight(FontWeight.SemiBold), colours.orange, Modifier.weight(1f)) } ?: Spacer(Modifier.weight(1f))
         }
         if (folded) {
-            if (queued) Txt("Waiting to send", Type.caption, colours.secondary)
+            FormProblem(state)
             return@Column
         }
         form.title?.let { Txt(it, Type.headline) }
         val several = form.questions.size > 1
-        val go: (List<FormAnswer>) -> Unit = { given ->
-            sending = true
-            scope.launch {
-                problem = chats.answerForm(session, form, given)
-                sent = problem == null
-                sending = false
-            }
-        }
+        val go: (List<FormAnswer>) -> Unit = { given -> scope.launch { chats.answerForm(session, form, given) } }
         if (form.oneClick) {
-            StepView(form, open, queued, sent && later == null, go)
-            (problem ?: later)?.let { Txt(it, Type.caption, colours.red) }
+            StepView(form, open, busy, go)
+            FormProblem(state) { chats.dropQueuedForm(session, form) }
             return@Column
         }
         form.questions.forEachIndexed { q, question ->
@@ -728,17 +720,24 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
                 }
             }
         }
-        if (queued) {
-            Txt("Waiting to send", Type.caption, colours.secondary)
-        } else if (sent && later == null) {
-            Txt("Sent", Type.caption, colours.secondary)
-        } else {
-            SendButton("Send", answers.complete && open) {
-                val given = answers.answers() ?: return@SendButton
-                go(form.answers(given))
-            }
+        SendButton("Send", answers.complete && open, busy) {
+            val given = answers.answers() ?: return@SendButton
+            go(form.answers(given))
         }
-        (problem ?: later)?.let { Txt(it, Type.caption, colours.red) }
+        FormProblem(state) { chats.dropQueuedForm(session, form) }
+    }
+}
+
+/** Why an answer hasn't gone: refused, or kept while the fleet can't be reached, with a way to stop and change it. */
+@Composable
+private fun FormProblem(state: Chats.FormState, drop: (() -> Unit)? = null) {
+    when (state) {
+        is Chats.FormState.Refused -> Notice(NoticeKind.ERROR, state.why)
+        Chats.FormState.Unreached -> {
+            Notice(NoticeKind.WARNING, ANSWER_UNREACHED)
+            if (drop != null) StepLink("Change the answer", drop)
+        }
+        else -> {}
     }
 }
 
@@ -747,20 +746,18 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
  * sent on its own.
  */
 @Composable
-private fun StepView(form: SessionForm, open: Boolean, queued: Boolean, sent: Boolean, go: (List<FormAnswer>) -> Unit) {
+private fun StepView(form: SessionForm, open: Boolean, busy: Boolean, go: (List<FormAnswer>) -> Unit) {
     var noting by remember(form.id, form.version) { mutableStateOf(false) }
     var note by remember(form.id, form.version) { mutableStateOf("") }
     QuestionText(form.questions[0].question)
     when {
-        queued -> Txt("Waiting to send", Type.caption, colours.secondary)
-        sent -> Txt("Sent", Type.caption, colours.secondary)
         noting -> {
             WordsField("What's in the way?", note, true, open, lines = WORDS_LINES) { note = it }
-            SendButton("Send note", open && note.isNotBlank()) { go(form.stepAnswers(note)) }
+            SendButton("Send note", open && note.isNotBlank(), busy) { go(form.stepAnswers(note)) }
             StepLink("Never mind") { noting = false }
         }
         else -> {
-            SendButton("Done", open) { go(form.stepAnswers()) }
+            SendButton("Done", open, busy) { go(form.stepAnswers()) }
             StepLink("Can't do it yet") { noting = true }
         }
     }
@@ -843,9 +840,10 @@ private fun WordsField(placeholder: String, text: String, chosen: Boolean, enabl
 private const val WORDS_LINES = 8
 
 @Composable
-private fun SendButton(title: String, enabled: Boolean, go: () -> Unit) {
-    BigButton(enabled = enabled, prominent = true, modifier = Modifier.fillMaxWidth(), height = 42.dp, go = go) { ink ->
-        Txt(title, Type.subheadline.weight(FontWeight.SemiBold), ink)
+private fun SendButton(title: String, enabled: Boolean, busy: Boolean = false, go: () -> Unit) {
+    BigButton(enabled = enabled && !busy, prominent = true, modifier = Modifier.fillMaxWidth(), height = 42.dp, go = go) { ink ->
+        // While it goes: a spinner in place of the words, so the button keeps its size.
+        if (busy) Spinner(Modifier.semantics { contentDescription = "Sending your answer" }, size = 18.dp, colour = ink) else Txt(title, Type.subheadline.weight(FontWeight.SemiBold), ink)
     }
 }
 
