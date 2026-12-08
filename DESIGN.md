@@ -21,8 +21,9 @@ a time, nothing a newcomer has to learn before it's useful, and depth that's the
 6. **The first run and the empty states are designed**, not left to fall out of the full demo.
 7. **The reader's words.** The vocabulary below, on every screen a new person sees.
 8. **One string, every surface.** The same thing reads the same on the web, both apps and the CLI.
-9. **No fingernails.** Never a coloured bar down one side of a card, a callout, a note or a quote box, rounded or
-   not (Nathan, 8 Dec 2026). Set a thing apart with its own box (a tint or a 1px border all round) or with nothing.
+9. **A bar down one side is blue.** A card, callout or quote set apart by a bar down its left edge uses the accent
+   blue (`--color-accent`), never orange, amber or red (Nathan, 8 Dec 2026, after the amber bars on question cards
+   and agents' words). A warning gets a tinted box with a border all round, not a bar.
 10. **No explaining lines.** No subtitle under a heading saying what the list below is or how it's sorted, and no
     caption saying whose words something is when its place already says it (Nathan, 8 Dec 2026: "I just really hate
     this wordy stuff you keep sprinkling all over my UI").
