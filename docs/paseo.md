@@ -112,4 +112,4 @@ Fleetlayer node can send a message to a session in your fleet, or use a shared t
 ([Requirements](requirements.md)). Fleetlayer doesn't see Paseo's own agents as sessions: it lists, messages and starts
 sessions in herdr, Rex and tmux, so a Paseo agent can't be messaged by name from the fleet.
 
-To start with Fleetlayer, see [Getting started](getting-started.md).
+To start with Fleetlayer, see [Start here](getting-started.md).

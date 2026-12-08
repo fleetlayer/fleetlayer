@@ -43,7 +43,7 @@ v2026.11.10 release ([Releases](https://docs.openclaw.ai/releases)). Fleetlayer'
 | Web dashboard | The Control UI: chat, sessions, automations, settings and approvals ([Control UI](https://docs.openclaw.ai/web/control-ui)) | Machines, sessions, events and approvals across the fleet ([The dashboard](dashboard.md)) |
 | Phone | Your chat apps, and iOS and Android companion nodes ([Platforms](https://docs.openclaw.ai/platforms)) | Fleetlayer's iPhone app, free on the [App Store](https://apps.apple.com/app/fleetlayer/id6841242922): every session on every machine, their conversations, answering them and approving requests with Face ID. An Android app is built but not released yet. herdr's phone app can also show every machine's sessions ([Every machine on your phone](guides/phone.md)) |
 | Harness and model | Many providers, local models included, a Claude subscription through the Claude CLI or a setup token ([Providers](https://docs.openclaw.ai/providers), [Anthropic](https://docs.openclaw.ai/providers/anthropic)); Claude Code, Codex and others as ACP harnesses ([ACP agents](https://docs.openclaw.ai/tools/acp-agents)) | The harness you already run (Claude Code, Codex, others in your session manager) with whatever model it uses; several Claude accounts shared across machines ([AI accounts](guides/ai-accounts.md)) |
-| Where it runs | macOS, Linux, WSL2 and Windows ([Platforms](https://docs.openclaw.ai/platforms)) | Linux and macOS, everything on one laptop or spread over several machines ([Getting started](getting-started.md)) |
+| Where it runs | macOS, Linux, WSL2 and Windows ([Platforms](https://docs.openclaw.ai/platforms)) | Linux and macOS, everything on one laptop or spread over several machines ([Start here](getting-started.md)) |
 | Licence | MIT ([GitHub](https://github.com/openclaw/openclaw)) | Apache 2.0 |
 
 ## Build your own OpenClaw with Fleetlayer
@@ -108,4 +108,4 @@ agents are spread over several machines or Unix users, or when you want access r
 across all of them. The two can also run side by side: an OpenClaw Gateway on one machine and your Fleetlayer fleet
 beside it.
 
-To start with Fleetlayer, see [Getting started](getting-started.md).
+To start with Fleetlayer, see [Start here](getting-started.md).

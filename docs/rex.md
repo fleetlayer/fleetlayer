@@ -94,4 +94,4 @@ also run side by side on one machine, each with its plugin, and a session moves 
 and messages ([Try a new session manager without switching](guides/session-managers.md)). [The plugin's
 page](plugins/rex.md) has the setup.
 
-To start with Fleetlayer, see [Getting started](getting-started.md).
+To start with Fleetlayer, see [Start here](getting-started.md).

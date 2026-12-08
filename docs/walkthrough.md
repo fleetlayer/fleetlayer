@@ -100,7 +100,7 @@ fleetlayer msg send --to api@server "the staging deploy is done"
 ```
 
 If a session in bypass-permissions mode holds the message for your approval, see
-[getting started](getting-started.md#a-node-on-one-machine).
+[Set it up by hand](manual-setup.md#a-node-on-one-machine).
 
 ## 5. A tool that lives on the laptop (2 minutes)
 

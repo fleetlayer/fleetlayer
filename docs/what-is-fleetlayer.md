@@ -107,7 +107,7 @@ services](guides/sign-in.md) sets up the sign-in service.
 
 Fleetlayer never replaces your terminal, your session manager or your agent: herdr's own apps, your terminals and
 tmux keep working as before. Each piece keeps its state in one folder and its settings in one file, so you can start
-with everything on your laptop (`fleetlayer up`) and move any piece to a server later with one command. [Getting
-started](getting-started.md) takes a few minutes.
+with everything on your laptop (`fleetlayer up`) and move any piece to a server later with one command. [Start
+here](getting-started.md) takes a few minutes.
 
 <!-- /tabs -->

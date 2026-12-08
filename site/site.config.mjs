@@ -17,7 +17,7 @@ export const site = {
     "Manage your AI agents across every machine. Fleetlayer connects the Claude Code and Codex sessions on your laptop, home server and VPS, under every Claude account you use: they message each other, share your signed-in browser, get the CI results and alerts that are theirs, and you follow along from your phone. Free and open source.",
   // The groups whose pages go into llms-full.txt, the core an agent reads first. Every group also has a file of its own,
   // /llms/<group>.txt, listed at the top of llms-full.txt and in llms.txt.
-  llmsFull: ["Start here", "Works with", "Set up", "Day to day", "Comparisons"],
+  llmsFull: ["Start here", "How it works", "Set up", "Day to day", "Comparisons"],
   // Working files that stay in the repo only.
   unpublished: ["problems"],
 };
@@ -26,19 +26,19 @@ export const site = {
 // own title). description (required): one sentence on what the page helps you do, shown in llms.txt, search results
 // and the page's meta description. Write it for someone deciding whether to open the page, never a status line.
 export const pages = [
-  { file: "what-is-fleetlayer", group: "Start here", description: "What Fleetlayer is, for someone you just invited (what agents can do for them, what stays private, what to do next) and for the person setting it up." },
-  { file: "getting-started", group: "Start here", description: "Install Fleetlayer on your laptop in a few minutes, link a second machine, and send your first message between agents." },
-  { file: "walkthrough", group: "Start here", label: "Ten-minute walkthrough", description: "Link two machines, have an agent on each message the other, and let one read a folder on the other machine, in about ten minutes, with a diagram of how the pieces connect." },
-  { file: "features", group: "Start here", label: "Features", description: "Everything Fleetlayer does today, grouped, with a link to the guide or reference page for each feature." },
-  { file: "concepts", group: "Start here", label: "How it fits together", description: "How the pieces fit: the control plane, a node on each machine, plugins for session managers and tools, and the access policy over all of it." },
-  { file: "requirements", group: "Start here", label: "Requirements and uninstalling", description: "Check what you need (macOS or Linux, a session manager, Claude Code or Codex), which agents work today, and how to remove Fleetlayer cleanly." },
-  { file: "trust", group: "Start here", label: "Installing and trusting it", description: "What installing Fleetlayer trusts, how to verify a release before you run it, how to control self-updates, and what each plugin can read." },
-  { file: "open-source", group: "Start here", label: "Open source, and what stays private", description: "All of Fleetlayer is Apache-2.0 with nothing held back, and the small part of the hosted service that stays private for now: billing, our own cloud accounts and app credentials, abuse handling." },
-  { file: "dashboard", group: "Start here", label: "The dashboard", description: "The web page for people: every machine and session, what needs you, events, approvals and the rules in force, live." },
-  { file: "harnesses", group: "Works with", label: "Harnesses", description: "What works with each agent: Claude Code, Codex, pi, OpenCode, Gemini CLI, Cursor's CLI and Aider, and how Fleetlayer reaches each one." },
-  { file: "mcp", group: "Works with", label: "MCP tools", description: "Give every agent session Fleetlayer's messages, sessions, transcripts, watches and leases as MCP tools, under the same access rules as the CLI." },
-  { file: "rex", group: "Works with", label: "Rex", description: "Use Fleetlayer with Rex, Superlogical's terminal and session manager: Rex keeps your sessions, and Fleetlayer connects the agents in them." },
+  { file: "getting-started", group: "Start here", label: "Quickstart", description: "Install Fleetlayer with two commands, open the dashboard and have two agents talk, or join the waitlist for hosted Fleetlayer." },
+  { file: "features", group: "Start here", label: "Features", description: "What Fleetlayer does, in twelve pictures and examples, then every feature with a link to the page that explains it." },
+  { file: "what-is-fleetlayer", group: "How it works", description: "What Fleetlayer is, for someone you just invited (what agents can do for them, what stays private, what to do next) and for the person setting it up." },
+  { file: "concepts", group: "How it works", label: "How it fits together", description: "How the pieces fit: the control plane, a node on each machine, plugins for session managers and tools, and the access policy over all of it." },
+  { file: "requirements", group: "How it works", label: "Requirements and uninstalling", description: "Check what you need (macOS or Linux, a session manager, Claude Code or Codex), which agents work today, and how to remove Fleetlayer cleanly." },
+  { file: "trust", group: "How it works", label: "Installing and trusting it", description: "What installing Fleetlayer trusts, how to verify a release before you run it, how to control self-updates, and what each plugin can read." },
+  { file: "open-source", group: "How it works", label: "Open source, and what stays private", description: "All of Fleetlayer is Apache-2.0 with nothing held back, and the small part of the hosted service that stays private for now: billing, our own cloud accounts and app credentials, abuse handling." },
+  { file: "harnesses", group: "How it works", label: "Harnesses", description: "What works with each agent: Claude Code, Codex, pi, OpenCode, Gemini CLI, Cursor's CLI and Aider, and how Fleetlayer reaches each one." },
+  { file: "mcp", group: "How it works", label: "MCP tools", description: "Give every agent session Fleetlayer's messages, sessions, transcripts, watches and leases as MCP tools, under the same access rules as the CLI." },
+  { file: "rex", group: "How it works", label: "Rex", description: "Use Fleetlayer with Rex, Superlogical's terminal and session manager: Rex keeps your sessions, and Fleetlayer connects the agents in them." },
   { file: "guides/laptop", group: "Set up", label: "Start on your laptop", description: "Run everything on one Mac or Linux laptop with fleetlayer up, then grow from there." },
+  { file: "walkthrough", group: "Set up", label: "Ten-minute walkthrough", description: "Link two machines, have an agent on each message the other, and let one read a folder on the other machine, in about ten minutes, with a diagram of how the pieces connect." },
+  { file: "manual-setup", group: "Set up", label: "Set it up by hand", description: "Set up each piece yourself: a node's config file, a control plane for several machines, webhooks, a tool shared between machines and a heartbeat." },
   { file: "guides/node-services", group: "Set up", label: "Add a machine", description: "Add a server, a second Mac or another Unix user to your fleet, as a node that runs as a service, updates itself and reports its health." },
   { file: "guides/recreated-machines", group: "Set up", label: "Machines you delete and recreate", description: "Give a build box or VM that's recreated from cloud-init a one-time join token instead of a long-lived token, and rotate a node's token when you need to." },
   { file: "guides/family", group: "Set up", label: "Your family on your fleet", description: "Give someone in your family private agents of their own, a project you build together and the phone app, in an evening." },
@@ -47,6 +47,7 @@ export const pages = [
   { file: "guides/mac-vm", group: "Set up", label: "Agents on a Mac, inside a Linux VM", description: "Run your Mac's agents inside a Linux VM (Lima or OrbStack), so a stray rm -rf hits only the VM, while dev servers still open in your browser." },
   { file: "guides/server-setup", group: "Set up", label: "A production-grade server, set up by an agent", description: "Have an agent set up a production-grade server from a worked example: a Unix user per kind of agent, backups, monitoring and secrets." },
   { file: "guides/moving", group: "Set up", label: "Move a piece to another machine", description: "Move the control plane, a node, sign-in or any plugin to another machine with one command, keeping its identity, keys and data." },
+  { file: "dashboard", group: "Day to day", label: "The dashboard", description: "The web page for people: every machine and session, what needs you, events, approvals and the rules in force, live." },
   { file: "guides/day-to-day", group: "Day to day", label: "Watch, steer and message", description: "See what every agent on every machine is doing, steer one, send messages between them, and start or resume sessions anywhere." },
   { file: "guides/phone", group: "Day to day", label: "Every machine on your phone", description: "See and answer every agent on every machine from your phone, with Fleetlayer's iPhone app or with herdr's phone app through one relay." },
   { file: "guides/session-managers", group: "Day to day", label: "Try a new session manager without switching", description: "Run herdr, Rex, tmux or plain terminals side by side, move a session from one to another without losing its name or messages, and let everyone on a team keep their own setup." },

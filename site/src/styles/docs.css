@@ -156,3 +156,109 @@ h1#_top {
 .sl-markdown-content .fl-tab {
   scroll-margin-top: calc(var(--sl-nav-height) + 1rem);
 }
+
+/* Pictures in the docs (site/public/img/docs/, made by scripts/screenshots/docs-crops) come in pairs, -light and
+   -dark, one after the other: the theme shows one. */
+:root[data-theme="light"] .sl-markdown-content img[src^="/img/docs/"][src*="-dark."],
+:root:not([data-theme="light"]) .sl-markdown-content img[src^="/img/docs/"][src*="-light."] {
+  display: none;
+}
+.sl-markdown-content p > img[src^="/img/docs/"] {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: var(--radius-md);
+}
+
+/* Hallmark · component: card grid · genre: modern-minimal · theme: the site's tokens (docs.css)
+ * states: default · hover · focus (the card is one link) · active
+ * The Features page's tour (docs/features.md): a list whose items open with a picture from img/docs/ or a command
+ * (span.fl-cmd) becomes a grid of cards, each one link. */
+.sl-markdown-content ul:has(> li:first-child > img[src^="/img/docs/"]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr));
+  gap: var(--space-xl) var(--space-lg);
+  padding: 0;
+  list-style: none;
+}
+.sl-markdown-content ul:has(> li:first-child > img[src^="/img/docs/"]) > li {
+  position: relative;
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--sl-color-gray-2);
+}
+.sl-markdown-content ul:has(> li:first-child > img[src^="/img/docs/"]) > li > :is(img, .fl-cmd) {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  margin: 0 0 var(--space-sm);
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: var(--radius-md);
+  background: var(--sl-color-gray-6);
+  object-fit: cover;
+  object-position: top;
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
+/* A command in place of a picture: a code line with its prompt, and what comes of it under it. */
+.sl-markdown-content ul:has(> li:first-child > img[src^="/img/docs/"]) > li > .fl-cmd {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: var(--space-sm);
+  padding: var(--space-lg) var(--space-md);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+.sl-markdown-content .fl-cmd code {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: inherit;
+  color: var(--sl-color-white);
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.sl-markdown-content .fl-cmd .fl-prompt {
+  color: var(--sl-color-gray-3);
+  user-select: none;
+}
+.sl-markdown-content .fl-cmd .fl-out {
+  color: var(--sl-color-gray-3);
+}
+/* The title is the card's link, and its hit area covers the whole card. */
+.sl-markdown-content ul:has(> li:first-child > img[src^="/img/docs/"]) > li strong {
+  font-weight: 600;
+  color: var(--sl-color-white);
+}
+.sl-markdown-content ul:has(> li:first-child > img[src^="/img/docs/"]) > li strong a {
+  color: inherit;
+  text-decoration: none;
+}
+.sl-markdown-content ul:has(> li:first-child > img[src^="/img/docs/"]) > li strong a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-md);
+}
+.sl-markdown-content ul:has(> li:first-child > img[src^="/img/docs/"]) > li:hover > :is(img, .fl-cmd) {
+  border-color: var(--sl-color-gray-4);
+}
+.sl-markdown-content ul:has(> li:first-child > img[src^="/img/docs/"]) > li:active > :is(img, .fl-cmd) {
+  border-color: var(--sl-color-gray-3);
+}
+.sl-markdown-content ul:has(> li:first-child > img[src^="/img/docs/"]) > li strong a:focus-visible {
+  outline: none;
+}
+.sl-markdown-content ul:has(> li:first-child > img[src^="/img/docs/"]) > li strong a:focus-visible::after {
+  outline: 2px solid var(--sl-color-accent);
+  outline-offset: 4px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sl-markdown-content ul:has(> li:first-child > img[src^="/img/docs/"]) > li > :is(img, .fl-cmd) {
+    transition: none;
+  }
+}

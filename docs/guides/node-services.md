@@ -304,7 +304,7 @@ pkill -f 'bin/[f]leetlayer-node'
 - **"invalid peer certificate: UnknownIssuer"**: the control plane's certificate comes from a private certificate
   authority the machine doesn't trust yet. Add the CA to the machine's store, or set `SSL_CERT_FILE` or `SSL_CERT_DIR`
   in the node's service, then restart the node ([A control plane, for several
-  machines](../getting-started.md#a-control-plane-for-several-machines)).
+  machines](../manual-setup.md#a-control-plane-for-several-machines)).
 - **A command from a new release isn't found**: see "New binaries in a release" above.
 - **"another node is already running on <socket> (pid N)"** (after the node has waited 10 seconds): a
   node already serves that socket, usually the real one while you start a second by hand. Stop it first, or give the
@@ -312,4 +312,4 @@ pkill -f 'bin/[f]leetlayer-node'
 - **"<path> exists and isn't a socket"**: something else is at the socket's path. Move it away, or set `socket:` in
   node.yaml.
 
-Related: [getting started](../getting-started.md), [the node's link to the control plane](../link.md).
+Related: [Start here](../getting-started.md), [the node's link to the control plane](../link.md).

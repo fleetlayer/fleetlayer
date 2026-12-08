@@ -289,7 +289,7 @@ async function main() {
     .filter((g) => g.name !== "Plugin directory entries")
     .map((g) => [`## ${g.name}`, "", ...g.docs.map((d) => `- [${d.title}](LINK:${d.slug})${d.description ? `: ${d.description}` : ""}`)].join("\n"))
     .join("\n\n");
-  const intro = `Everything about running Fleetlayer: start with [getting started](LINK:getting-started), then the guides for what you want to do.`;
+  const intro = `Everything about running Fleetlayer: start with [Start here](LINK:getting-started), then the guides for what you want to do.`;
   const docsIndex = (link) => `${intro}\n\n${listing}\n`.replace(/LINK:([a-z0-9/-]+)/g, (_, s) => link(s));
   await writeFile(
     join(contentDir, "index.md"),
