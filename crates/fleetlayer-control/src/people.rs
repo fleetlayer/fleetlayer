@@ -23,7 +23,7 @@ pub fn valid_slug(n: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
 }
 
-fn ensure_slug(what: &str, n: &str) -> anyhow::Result<()> {
+pub(crate) fn ensure_slug(what: &str, n: &str) -> anyhow::Result<()> {
     anyhow::ensure!(valid_slug(n), "{n:?} isn't a valid {what}: lowercase letters, digits, . _ and -, at most 64");
     Ok(())
 }
@@ -310,7 +310,7 @@ pub async fn members(db: &Db, tenant: &str) -> anyhow::Result<Vec<Member>> {
 }
 
 /// Whether a handle is taken in `tenant`: by a member, a removed member, or an invite still open.
-async fn handle_taken(db: &Db, tenant: &str, handle: &str) -> anyhow::Result<bool> {
+pub(crate) async fn handle_taken(db: &Db, tenant: &str, handle: &str) -> anyhow::Result<bool> {
     let member = sqlx::query("SELECT 1 FROM members WHERE tenant = ? AND handle = ?")
         .bind(tenant)
         .bind(handle)
