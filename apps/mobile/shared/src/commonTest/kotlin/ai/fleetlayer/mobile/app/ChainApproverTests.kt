@@ -43,7 +43,7 @@ class ChainApproverTests {
     )
     private val approver = ChainApprover(client, keys, signer)
 
-    private fun fetched(fleet: ApproverFleet? = ApproverFleet("default", "Lee", null)) = ApprovalAnswer(request, "line", fleet, chainApprovals = true)
+    private fun fetched(fleet: ApproverFleet? = ApproverFleet("default", "Lee", null)) = ApprovalAnswer(request, "line", fleet = fleet, chainApprovals = true)
 
     @Test
     fun anApprovalIsSignedWithTheChainKeyBehindFaceId() = runTest {
