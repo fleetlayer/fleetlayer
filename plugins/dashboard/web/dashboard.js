@@ -1182,7 +1182,11 @@ signin.restore();
           : `${n(ticked, "session", "sessions")}: ${changes.join(" and ")} now.`;
     }
     const apply = panel.querySelector("[data-pick-apply]");
-    if (apply) apply.textContent = ticked ? `Apply to ${n(ticked, "session", "sessions")}` : "Apply";
+    if (apply) {
+      apply.textContent = ticked ? `Apply to ${n(ticked, "session", "sessions")}` : "Apply";
+      // Nothing to apply until a session is ticked and a setting differs from Keep.
+      apply.disabled = !ticked || !changes.length;
+    }
   };
   const all = () => document.querySelectorAll("section.settings").forEach(sync);
   all();

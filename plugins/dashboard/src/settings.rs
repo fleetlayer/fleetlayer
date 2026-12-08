@@ -8,8 +8,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use crate::capacity::resets_at;
 use crate::model::{Session, Snapshot};
-use crate::usage::{Account, allowance};
+use crate::usage::{Account, Window};
 use crate::views::{Ctx, esc, tile};
 
 /// The sessions on one model.
@@ -64,10 +65,18 @@ fn limits(g: &Group<'_>, accounts: &[Account], now: i64) -> String {
     for a in accounts {
         let w = a.models.iter().find(|(k, _)| !g.value.is_empty() && k.eq_ignore_ascii_case(&g.value)).map(|(_, w)| w);
         if let Some(w) = w {
-            o.push_str(&allowance(&a.name, w, now));
+            o.push_str(&meter(&a.name, w, now));
         }
     }
     o
+}
+
+/// One account's meter for a model. Unlike Usage, a nearly spent allowance here is amber, never red: running low is
+/// a reason to move sessions, not a failure (DESIGN.md keeps red for failures).
+fn meter(name: &str, w: &Window, now: i64) -> String {
+    let when = w.1.map(|t| resets_at(t, now)).unwrap_or_default();
+    let m = crate::capacity::meter(name, w.0, &format!("{:.0}%", w.0), 75.0, f64::INFINITY, &when);
+    m.replacen("</div>", &format!(r#"<span class="when">{}</span></div>"#, esc(&when)), 1)
 }
 
 /// The Sessions page's head: its title and summary, and the switcher between the list and the Models tab.
@@ -121,7 +130,7 @@ fn setting(name: &str, label: &str, choices: &[(&str, &str)]) -> String {
 }
 
 /// The Change settings panel (`?settings=1`): every session whose settings can be changed, ticked when it's on
-/// `model` (the Models tab's "Change settings of these"), a filter over them, and each setting with Keep first. Kept
+/// `model` (the Models tab's "Change these"), a filter over them, and each setting with Keep first. Kept
 /// by the live view once anything in it is touched (`data-keep`), so a refresh never loses the ticks or the filter.
 pub(crate) fn panel(s: &Snapshot, c: &Ctx, model: Option<&str>) -> String {
     let all = changeable(s);
@@ -159,7 +168,7 @@ pub(crate) fn panel(s: &Snapshot, c: &Ctx, model: Option<&str>) -> String {
     }
     let total = all.len();
     format!(
-        r#"<section class="settings" id="settings" data-keep="settings" aria-labelledby="settings-title"><form method="post" action="/_/sessions/settings" class="settings-form"><input type="hidden" name="csrf" value="{csrf}"><header class="settings-head"><h2 id="settings-title">Change settings</h2><a class="btn btn-sm btn-ghost" href="/sessions" aria-label="Close">{x}</a></header><div class="settings-body"><div class="settings-pick"><div class="settings-filter">{search}<input class="input" type="search" placeholder="Filter by name, machine or model" aria-label="Filter the sessions" data-pick-filter></div><p class="settings-bar"><span data-pick-count><b>{ticked}</b> of {total} selected</span><span class="settings-hidden" data-pick-hidden hidden></span><span class="settings-links"><button type="button" class="link" data-pick="shown">Select shown</button><button type="button" class="link" data-pick="only">Only selected</button><button type="button" class="link" data-pick="none">Clear</button></span></p><div class="pick-list" role="group" aria-label="Sessions">{items}</div></div><div class="settings-set">{model_field}</div></div><footer class="settings-foot"><p class="settings-say" data-pick-say>Tick sessions and pick a setting.</p><button type="submit" class="btn btn-primary" data-pick-apply>Apply</button></footer></form></section>"#,
+        r#"<section class="settings" id="settings" data-keep="settings" aria-labelledby="settings-title"><form method="post" action="/_/sessions/settings" class="settings-form"><input type="hidden" name="csrf" value="{csrf}"><header class="settings-head"><h2 id="settings-title">Change settings</h2><a class="btn btn-sm btn-ghost" href="/sessions" aria-label="Close">{x}</a></header><div class="settings-body"><div class="settings-pick"><div class="settings-filter">{search}<input class="input" type="search" placeholder="Filter by name, machine or model" aria-label="Filter the sessions" data-pick-filter></div><p class="settings-bar"><span data-pick-count><b>{ticked}</b> of {total} selected</span><span class="settings-hidden" data-pick-hidden hidden></span><span class="settings-links"><button type="button" class="link" data-pick="shown">Select shown</button><button type="button" class="link" data-pick="only">Only selected</button><button type="button" class="link" data-pick="none">Clear</button></span></p><div class="pick-list" role="group" aria-label="Sessions">{items}</div></div><div class="settings-set">{model_field}</div></div><footer class="settings-foot"><p class="settings-say" data-pick-say>Tick sessions and pick a setting.</p><button type="submit" class="btn btn-primary" data-pick-apply disabled>Apply</button></footer></form></section>"#,
         csrf = esc(c.csrf),
         x = crate::icons::icon("x"),
         search = crate::icons::icon("search"),
@@ -186,8 +195,7 @@ pub(crate) fn models_page(s: &Snapshot, accounts: &[Account], c: &Ctx, can_chang
         let meters =
             if meters.is_empty() { String::new() } else { format!(r#"<div class="meters use-meters">{meters}</div>"#) };
         let change = if can_change && !g.value.is_empty() && g.sessions.iter().any(|x| !offered(x).is_empty()) {
-            let words =
-                if n == 1 { "Change its settings".to_string() } else { format!("Change settings of these {n}") };
+            let words = if n == 1 { "Change its settings".to_string() } else { format!("Change these {n}") };
             format!(
                 r#"<div class="row-end"><a class="btn btn-sm" href="/sessions?settings=1&amp;model={}">{words}</a></div>"#,
                 esc(&g.value)
@@ -208,9 +216,11 @@ pub(crate) fn models_page(s: &Snapshot, accounts: &[Account], c: &Ctx, can_chang
     if unknown > 0 {
         let _ = write!(
             o,
-            r#"<p class="hint">{} yet to say which model {} on: a session resumed by hand says so with its next reply.</p>"#,
-            crate::capacity::plural(unknown, "session"),
-            if unknown == 1 { "it's" } else { "they're" }
+            r#"<p class="hint">{} which model {} on yet. {} with {} next reply.</p>"#,
+            if unknown == 1 { "1 session hasn't said".to_string() } else { format!("{unknown} sessions haven't said") },
+            if unknown == 1 { "it's" } else { "they're" },
+            if unknown == 1 { "It will" } else { "They will" },
+            if unknown == 1 { "its" } else { "their" }
         );
     }
     o
@@ -282,13 +292,12 @@ mod tests {
         assert!(o.contains(r#"<a href="/sessions?tab=models" aria-current="page">Models</a>"#), "{o}");
         // The accounts' Opus weeks, never their Fable ones, beside the sessions on Opus.
         assert!(o.contains("92%") && o.contains("64%") && !o.contains("71%"), "{o}");
-        assert!(
-            o.contains(&format!(r#"href="/sessions?settings=1&amp;model=opus">Change settings of these {n}</a>"#)),
-            "{o}"
-        );
+        // Running low is amber here, never red.
+        assert!(o.contains("is-warn") && !o.contains("is-bad"), "{o}");
+        assert!(o.contains(&format!(r#"href="/sessions?settings=1&amp;model=opus">Change these {n}</a>"#)), "{o}");
         // Someone who can't change sessions sees the counts and the allowances, and no way to change them.
         let o = models_page(&s, &accounts, &c, false);
-        assert!(o.contains("92%") && !o.contains("Change settings"), "{o}");
+        assert!(o.contains("92%") && !o.contains("Change these"), "{o}");
         // No session says its model: one line saying so.
         assert!(
             models_page(&Snapshot::default(), &accounts, &c, true)
@@ -306,6 +315,8 @@ mod tests {
         assert!(n > 1);
         assert_eq!(o.matches(r#"class="pick-item""#).count(), n, "{o}");
         assert!(o.contains(&format!("<b>0</b> of {n} selected")), "{o}");
+        // Apply stays off until a session is ticked and a setting differs from Keep.
+        assert!(o.contains("data-pick-apply disabled>"), "{o}");
         assert!(o.contains(r#"data-keep="settings""#) && o.contains(r#"action="/_/sessions/settings""#), "{o}");
         assert!(o.contains(r#"<input type="radio" name="model" value="" data-label="Keep" checked>"#), "{o}");
         assert!(o.contains(r#"value="fable" data-label="Fable""#), "{o}");
