@@ -3,8 +3,8 @@
 //! `key_log_witnesses_file`. Written when a cell is made, before its pod starts, and kept in step at each renewal
 //! pass. The plane reads it only when it starts, so a changed list reaches a running cell at its next restart.
 //!
-//! A wrong list can only weaken what a cell's key log proves, never forge it: each node checks checkpoints against
-//! the witnesses in its own settings, not against these.
+//! The plane's list is never what a client trusts: once nodes check the key log (sc-11064), each checks checkpoints
+//! against the witnesses in its own settings, so a wrong list here can only weaken what a cell's key log proves.
 
 use k8s_openapi::api::core::v1::Secret;
 use kube::api::{Api, ListParams};

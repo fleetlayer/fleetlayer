@@ -494,10 +494,12 @@ plane reads it from `key_log_witnesses_file: /secrets/plane/witnesses.json` in i
 
 - **A change needs a restart.** The plane reads its witnesses only when it starts, so a running cell takes a new list
   at its next restart (an upgrade, a move, or deleting its pod).
-- **A wrong list only weakens.** Nodes check a plane's checkpoints against the witnesses in their own settings, never
-  against the plane's, so a list with a witness taken out or a stranger's added can make a checkpoint fail to reach
+- **A wrong list only weakens.** The plane's list is never what a client trusts: once nodes check the key log, they'll
+  check its checkpoints against the witnesses in their own settings, never against the plane's, so a list with a witness taken out or a stranger's added can make a checkpoint fail to reach
   the cosignatures nodes want, but can't make one pass. The provisioner and the plane both refuse a list with a
   witness that isn't an http(s) address and a cosignature key, or that's listed twice.
+- **Witnesses must be reachable.** `network.egress` must let the cells reach each witness's address, or every cell's
+  key log stays without cosignatures and reports itself degraded.
 - **No witnesses, no file.** Without `key_log_witnesses` a new cell gets no file, and a cell without one has a key log
   with no witnesses. Taking the list away writes an empty one (`[]`) to the cells that had one.
 

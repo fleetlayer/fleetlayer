@@ -420,7 +420,8 @@ where
 }
 
 /// Makes a cell, or finishes making one an earlier call started: its namespace, the manager's and the provisioner's
-/// access to it, its Secrets and the Cell. Nothing that exists is changed, so a retry can't replace a cell's keys.
+/// access to it, its Secrets and the Cell. Nothing that exists is changed but the key log's witnesses, kept in step with the
+/// provisioner's, so a retry can't replace a cell's keys.
 /// `sse_key` is the replica's encryption key to use if the cell has none yet (else a new one is made).
 pub async fn create_cell(
     client: &Client,
@@ -527,6 +528,11 @@ pub async fn create_cell(
             serde_json::from_value(json!({ "metadata": { "name": render::SECRETS }, "stringData": data }))?;
         create_or_keep(&secrets, &cell_secrets).await?;
     }
+    // The key log's witnesses before the pod starts, since the plane reads them only then; and before the setup code,
+    // which a failure after it would lose.
+    if let Some(p) = &config.provisioner {
+        crate::witnesses::sync(client, &new.name, &p.key_log_witnesses).await?;
+    }
     // The plane's setup code: only its hash is kept, so only the call that writes it can answer it.
     let mut setup_code = None;
     if new.standing_code && secrets.get_opt(render::SETUP_SECRET).await?.is_none() {
@@ -536,10 +542,6 @@ pub async fn create_cell(
             Err(e) if exists(&e) => {}
             Err(e) => return Err(e.into()),
         }
-    }
-    // The key log's witnesses before the pod starts, since the plane reads them only then.
-    if let Some(p) = &config.provisioner {
-        crate::witnesses::sync(client, &new.name, &p.key_log_witnesses).await?;
     }
     let mut key_used = false;
     if secrets.get_opt(render::REPLICA_SECRET).await?.is_none() {
@@ -1203,9 +1205,12 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
             let renewal = renew(&s.client, &s.config, &s.key, Some(&s.log)).await;
             // Support windows' settings and the key log's witnesses, kept in step at the same pace: a revoked key
             // reaches every plane within a pass, and a failure fails the same heartbeat.
-            let support = match crate::support::sync_all(&s.client, &s.settings.support).await {
-                Ok(_) => crate::witnesses::sync_all(&s.client, &s.settings.key_log_witnesses).await,
-                Err(e) => Err(e),
+            let support = crate::support::sync_all(&s.client, &s.settings.support).await;
+            let witnesses = crate::witnesses::sync_all(&s.client, &s.settings.key_log_witnesses).await;
+            let support = match (support, witnesses) {
+                (Ok(_), Ok(_)) => Ok(0),
+                (Err(e), Ok(_)) | (Ok(_), Err(e)) => Err(e),
+                (Err(a), Err(b)) => Err(anyhow!("{a:#}; {b:#}")),
             };
             let renewal_error = match (renewal, support) {
                 (Ok(n), Ok(_)) => {
