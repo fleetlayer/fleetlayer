@@ -131,8 +131,11 @@ Reading a chain needs a token, so the command signs in with this device's chain 
 only while it runs. Every chain it reads is checked from its first link against the fleet key pinned on this device, then
 pinned itself in `device-chains.json` beside the fleet key's pins. A control plane that serves a chain rolled back, or someone
 else's chain, is refused: your own chain and person are the ones this device recorded at `start`, never what the control plane
-says. The commands ask for the device's passphrase. `FLEETLAYER_DEVICE_PASSPHRASE` is for scripts and tests only, as
-for `fleetlayer plane root`: every program the shell starts can read it.
+says. The commands ask for the device's passphrase. `FLEETLAYER_DEVICE_PASSPHRASE` is for tests only, as for
+`fleetlayer plane root`, and works only beside `FLEETLAYER_TEST_INSECURE_PASSPHRASE=1`, with a warning each time. Never
+set it where agents run: every program the shell starts can read it, and an agent that knows your passphrase can type
+it at a terminal too. `start`, `add-device` and `approve` never read it, since each puts a key that decides on a chain
+or approves with one: they always ask at the terminal.
 
 ## A node joins your chain
 

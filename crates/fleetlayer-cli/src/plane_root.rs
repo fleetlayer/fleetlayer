@@ -516,7 +516,41 @@ pub(crate) fn ask(prompt: &str, hidden: bool) -> anyhow::Result<String> {
 
 pub(crate) type Secret = zeroize::Zeroizing<String>;
 
-/// The passphrase for a new device key: `FLEETLAYER_DEVICE_PASSPHRASE` for scripts and tests, else asked twice.
+/// `FLEETLAYER_DEVICE_PASSPHRASE`, for tests and scripted test fleets only: honoured only beside
+/// `FLEETLAYER_TEST_INSECURE_PASSPHRASE=1`, and with a warning each time. Every program the shell starts can read it, an
+/// agent running as the person included, so it must never be set where agents run; the marker keeps it from being
+/// left set by accident.
+pub(crate) fn env_passphrase() -> Option<String> {
+    let (p, warning) = passphrase_from(
+        std::env::var("FLEETLAYER_DEVICE_PASSPHRASE").ok(),
+        std::env::var("FLEETLAYER_TEST_INSECURE_PASSPHRASE").ok().as_deref(),
+    );
+    if let Some(w) = warning {
+        eprintln!("{w}");
+    }
+    p
+}
+
+fn passphrase_from(var: Option<String>, marker: Option<&str>) -> (Option<String>, Option<&'static str>) {
+    match (var, marker) {
+        (None, _) => (None, None),
+        (Some(p), Some("1")) => (
+            Some(p),
+            Some(
+                "Using the device passphrase from FLEETLAYER_DEVICE_PASSPHRASE: for tests only. Never set it where agents run.",
+            ),
+        ),
+        (Some(_), _) => (
+            None,
+            Some(
+                "Ignoring FLEETLAYER_DEVICE_PASSPHRASE: it's honoured only in tests, beside FLEETLAYER_TEST_INSECURE_PASSPHRASE=1. \
+                 Unset it: any program you run can read it.",
+            ),
+        ),
+    }
+}
+
+/// The passphrase for a new device key: [`env_passphrase`] in tests, else asked twice.
 pub(crate) fn new_passphrase(given: Option<&str>) -> anyhow::Result<Secret> {
     if let Some(p) = given {
         return check_passphrase(Secret::new(p.to_string()));
@@ -750,7 +784,7 @@ fn today() -> String {
 
 pub async fn run(command: RootCommand, json_out: bool) -> anyhow::Result<()> {
     let inputs = Inputs {
-        passphrase: std::env::var("FLEETLAYER_DEVICE_PASSPHRASE").ok(),
+        passphrase: env_passphrase(),
         setup_code: std::env::var("FLEETLAYER_SETUP_CODE").ok(),
         repin: None,
         account_wait: None,
