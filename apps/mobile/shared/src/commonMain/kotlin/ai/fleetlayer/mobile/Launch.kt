@@ -1,6 +1,8 @@
 package ai.fleetlayer.mobile
 
 import ai.fleetlayer.mobile.app.Account
+import ai.fleetlayer.mobile.app.Chains
+import ai.fleetlayer.mobile.app.Endpoint
 import ai.fleetlayer.mobile.app.AppModel
 import ai.fleetlayer.mobile.app.ApprovalSigner
 import ai.fleetlayer.mobile.app.Approver
@@ -41,6 +43,7 @@ import ai.fleetlayer.mobile.app.fileStores
 import ai.fleetlayer.mobile.app.memoryPictures
 import ai.fleetlayer.mobile.core.SessionIcon
 import ai.fleetlayer.mobile.core.Client
+import ai.fleetlayer.mobile.core.Transport
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.platformNodeSealer
 import ai.fleetlayer.mobile.core.platformPlaneRootCrypto
@@ -126,6 +129,7 @@ fun launch(
         senderPins = phone.secrets,
         secretSenderFor = { client, approver -> secretPutter(fetch, client, approver) },
         issuerReads = issuerReads(fetch),
+        chains = chains(phone.approverKeys, preferences, phone.secrets) { address -> HttpTransport(http(), Endpoint(address, "")) },
         keepHandoff = { change ->
             phone.handoff?.let { folder ->
                 val changed = Handoff.read(folder).change()
@@ -221,6 +225,23 @@ internal fun planeRoots(hardware: ApproverHardware?, preferences: Preferences, s
             secrets = secrets,
         )
     }
+}
+
+/**
+ * This phone's places on its person's chains (sc-10755): the chain keys in the phone's secure hardware, beside the
+ * approver keys; the records and the roots' pins in the app's preferences. None on a phone without secure hardware or
+ * the root's cryptography.
+ */
+internal fun chains(hardware: ApproverHardware?, preferences: Preferences, secrets: TokenStore, transport: (String) -> Transport): Chains? {
+    val crypto = platformPlaneRootCrypto() ?: return null
+    if (hardware == null) return null
+    val roots = planeRoots(hardware, preferences, secrets)
+    return Chains(
+        hardware, crypto, preferences,
+        roots = { address -> roots(Client(transport(address)), Account(id = "", address = address, handle = "")) },
+        transport = transport,
+        now = { kotlin.time.Clock.System.now().epochSeconds },
+    )
 }
 
 /**

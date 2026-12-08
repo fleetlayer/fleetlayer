@@ -8,6 +8,7 @@ import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.PlaneRoot
 import ai.fleetlayer.mobile.core.PlaneRootAlg
 import ai.fleetlayer.mobile.core.PlaneRootAdmin
+import ai.fleetlayer.mobile.core.PlaneRootPin
 import ai.fleetlayer.mobile.core.PlaneRootProblem
 import ai.fleetlayer.mobile.core.PlaneRootState
 import ai.fleetlayer.mobile.core.PlaneRootVersion
@@ -17,9 +18,7 @@ import ai.fleetlayer.mobile.core.asObject
 import ai.fleetlayer.mobile.core.asString
 import ai.fleetlayer.mobile.core.readJson
 import ai.fleetlayer.mobile.core.sha256
-import java.security.KeyPair
 import java.security.KeyPairGenerator
-import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import kotlin.test.Test
@@ -45,38 +44,6 @@ class PlaneRootsTests {
 
     /** The plane's ID from fixed card keys: the same value `fleetlayer_plane`'s test pins. */
     private val plane = "fp_6xivncmyupqlp7upwdevwlwkg4"
-
-    /** P-256 keys in memory, signing as the Secure Enclave does (ECDSA over SHA-256, DER), with presence every time. */
-    private class SoftHardware : ApproverHardware {
-        val keys = LinkedHashMap<String, KeyPair>()
-        val prompts = mutableListOf<String?>()
-        var answer: HardwareSigned? = null
-
-        override fun unavailable(): String? = null
-
-        override suspend fun make(name: String, presence: Boolean) {
-            check(presence) { "an admin key asks for presence" }
-            keys[name] = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
-        }
-
-        override fun find(name: String): HeldKey? {
-            val pair = keys[name] ?: return null
-            val w = (pair.public as ECPublicKey).w
-            fun fixed(b: java.math.BigInteger) = b.toByteArray().let { if (it.size > 32) it.copyOfRange(it.size - 32, it.size) else ByteArray(32 - it.size) + it }
-            return HeldKey(name, byteArrayOf(4) + fixed(w.affineX) + fixed(w.affineY), inHardware = true, presenceEveryUse = true, handle = pair)
-        }
-
-        override suspend fun sign(key: HeldKey, bytes: ByteArray, prompt: String?): HardwareSigned {
-            prompts += prompt
-            answer?.let { return it }
-            val s = Signature.getInstance("SHA256withECDSA").apply { initSign((key.handle as KeyPair).private); update(bytes) }
-            return HardwareSigned.Signature(s.sign())
-        }
-
-        override fun delete(name: String) {
-            keys.remove(name)
-        }
-    }
 
     /** A control plane: its card, the root's versions, and taking a version as `plane_root::accept` does. */
     private inner class FakePlane : Transport {
@@ -269,6 +236,73 @@ class PlaneRootsTests {
         fun fixed(b: java.math.BigInteger) = b.toByteArray().let { if (it.size > 32) it.copyOfRange(it.size - 32, it.size) else ByteArray(32 - it.size) + it }
         val key = PlaneRoot.base64url(byteArrayOf(4) + fixed(w.affineX) + fixed(w.affineY))
         return "fleetlayer-browser:1?plane=$planeId&key=$key&origin=$origin&label=Chrome+on+Mac"
+    }
+
+    @Test
+    fun aJoiningPhoneHoldsTheServedRootUnconfirmedUntilTheJoinPinsIt() = runTest {
+        val server = FakePlane()
+        roots(server, SoftHardware()).make(plane, "frs_good")
+        val prefs = MemoryPreferences()
+        val joining = roots(server, SoftHardware(), prefs)
+        val served = joining.served()
+        assertEquals(plane, served.plane)
+        assertEquals(server.state!!.root, served.state.root)
+        assertNull(prefs.string("planeRoot.fleet.https://fleet.example"), "the address isn't tied to the plane yet")
+        assertNull(prefs.string(PlaneRoots.prefKey(plane)), "nothing is pinned yet")
+        joining.pinJoined(served)
+        assertEquals(plane, prefs.string("planeRoot.fleet.https://fleet.example"))
+        val made = assertIs<RootStanding.Made>(joining.standing())
+        assertFalse(made.admin)
+    }
+
+    @Test
+    fun aJoiningPhoneTakesAKitPlanesRootOnlyWithItsKitProof() = runTest {
+        val server = FakePlane().apply { waiting = true }
+        val owner = roots(server, SoftHardware())
+        val set = assertIs<RootStanding.None>(owner.setUp("frs_good"))
+        owner.make(set.plane, "frs_good")
+        val prefs = MemoryPreferences()
+        val joining = roots(server, SoftHardware(), prefs)
+        assertEquals(set.plane, joining.served().plane)
+        // A host that drops the proof could have swapped in a root of its own: the join stops before any key is made.
+        server.proof = { null }
+        assertContains(problem { joining.served() }, "serves no kit proof")
+        assertNull(prefs.string("planeRoot.fleet.https://fleet.example"), "nothing is remembered from a refused root")
+    }
+
+    @Test
+    fun aServedRootIsCheckedAgainstWhatThisPhoneSawBefore() = runTest {
+        val server = FakePlane()
+        roots(server, SoftHardware()).make(plane, "frs_good")
+        val prefs = MemoryPreferences()
+        prefs.set("planeRoot.fleet.https://fleet.example", "fp_bbbbbbbbbbbbbbbbbbbbbbbbbb")
+        assertContains(problem { roots(server, SoftHardware(), prefs).served() }, "may have been taken over")
+        val other = MemoryPreferences()
+        other.set(PlaneRoots.prefKey(plane), KeptRoot(PlaneRootPin("fr_bbbbbbbbbbbbbbbbbbbbbbbbbb", 1, "x"), null).toJson().toString())
+        problem { roots(server, SoftHardware(), other).served() }
+        assertContains(problem { roots(FakePlane(), SoftHardware()).served() }, "no recovery kit yet")
+    }
+
+    @Test
+    fun aForgedRootIsRefusedBeforeAJoiningPhoneMakesAnyKey() = runTest {
+        val server = FakePlane()
+        roots(server, SoftHardware()).make(plane, "frs_good")
+        // Version 1 changed after it was signed: its root's ID no longer comes from what was signed.
+        server.versions[0] = server.versions[0].let { it.copy(draft = it.draft.copy(at = it.draft.at + 1)) }
+        val prefs = MemoryPreferences()
+        val hardware = SoftHardware(presenceOnly = false)
+        val joining = roots(server, hardware, prefs)
+        problem { joining.served() }
+        val host = object : ai.fleetlayer.mobile.core.JoinHost {
+            override suspend fun join(person: String, handle: String?): Boolean = fail("nothing is asked")
+
+            override suspend fun confirmation(numbers: List<Int>): Int? = fail("nothing is asked")
+        }
+        val out = ChainJoin(server, joining, hardware, crypto, { now }).run("ABCDE-FGHIJ", "phone", host)
+        assertIs<JoinResult.NotJoined>(out)
+        assertEquals(emptySet(), hardware.keys.keys, "no key was made")
+        assertNull(prefs.string(PlaneRoots.prefKey(plane)))
+        assertNull(prefs.string("planeRoot.fleet.https://fleet.example"))
     }
 
     @Test

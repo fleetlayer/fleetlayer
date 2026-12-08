@@ -37,6 +37,9 @@ age = { version = "=0.13.0", default-features = false, features = ["armor"] }
 vodozemac = "0.11.2"
 # The points of small order, to check the apps' list of weak keys is complete (the same version ed25519-dalek uses).
 curve25519-dalek = "5.1.0"
+# Deterministic P-256 signatures (RFC 6979) for the enrolment vectors' phone, which the apps reproduce exactly; ring's
+# are randomised. The version already in the tree.
+p256 = { version = "0.14", features = ["ecdsa"] }
 
 [lints]
 workspace = true

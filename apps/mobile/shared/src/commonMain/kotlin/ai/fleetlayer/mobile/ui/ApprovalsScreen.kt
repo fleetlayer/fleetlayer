@@ -152,7 +152,7 @@ fun ApprovalScreen(id: String, back: () -> Unit) {
             ScrollsToTop(scroll)
             Column(Modifier.fillMaxSize().headerFade(colours.screen) { scroll.value.toFloat() }.verticalScroll(scroll).padding(bottom = 140.dp + LocalBottomClearance.current)) {
                 if (shown != null) {
-                    approvals.enrolment?.fleet?.let { fleet ->
+                    (approvals.enrolment?.fleet ?: shown.fleet?.takeIf { approvals.chain != null })?.let { fleet ->
                         Row(Modifier.padding(horizontal = DETAIL_SIDE).padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Symbol(Symbols.building, colours.secondary, 15.dp)
                             Spacer(Modifier.width(8.dp))

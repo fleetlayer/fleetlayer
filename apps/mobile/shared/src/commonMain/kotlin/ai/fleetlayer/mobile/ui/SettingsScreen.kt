@@ -52,6 +52,7 @@ fun SettingsScreen(push: (Route) -> Unit) {
     val model = LocalModel.current
     val startPage = LocalStartPage.current
     var adding by remember { mutableStateOf(startPage == "addfleet") }
+    var joining by remember { mutableStateOf(false) }
     var disconnecting by remember { mutableStateOf<ai.fleetlayer.mobile.app.Account?>(null) }
     val settings = model.settings
     Column(Modifier.fillMaxSize().background(colours.background).statusBarsPadding()) {
@@ -125,6 +126,7 @@ fun SettingsScreen(push: (Route) -> Unit) {
                     }
                 }
                 row { ButtonRow(it, "Add a fleet") { adding = true } }
+                if (model.joinUnavailable == null) row { ButtonRow(it, "Add this phone with a code") { joining = true } }
             }
             val current = model.current
             FormSection(footer = current?.let { "${it.handle} · ${it.host}" }) {
@@ -139,6 +141,18 @@ fun SettingsScreen(push: (Route) -> Unit) {
         }
         // Signed in to the new one: it's the fleet shown now.
         androidx.compose.runtime.LaunchedEffect(model.current?.id) { if (model.current?.id != shown) adding = false }
+    }
+    if (joining) {
+        val form = remember { ai.fleetlayer.mobile.app.JoinForm(model).apply { address = model.current?.address?.removePrefix("https://") ?: "" } }
+        val stop = {
+            form.stop()
+            joining = false
+        }
+        Sheet("Add this phone", fraction = 0.92f, dismiss = stop, leading = SheetButton("Cancel") { stop() }, trailing = null) {
+            FormScroll { JoinSteps(form) }
+        }
+        // Joined: the fleet it joined is the one shown now.
+        androidx.compose.runtime.LaunchedEffect(form.joined) { if (form.joined) joining = false }
     }
     disconnecting?.let { account ->
         // Not on a full swipe: it forgets what's typed and unsent for that fleet.

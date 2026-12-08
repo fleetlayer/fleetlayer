@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.app
 
+import ai.fleetlayer.mobile.core.JoinHost
 import ai.fleetlayer.mobile.core.PlaneRoot
 import ai.fleetlayer.mobile.core.SealedDirectory
 import ai.fleetlayer.mobile.core.SealedTranscripts
@@ -150,6 +151,8 @@ class AppModel(
     private val secretSenderFor: (Client<Transport>, Approver?) -> SecretSender? = { _, _ -> null },
     /** Reads from a fleet's sign-in service, to add this phone as a reader of the person's machines (sc-10382). */
     private val issuerReads: IssuerReads? = null,
+    /** This phone's places on its person's chains (sc-10755): null where it can't hold chain keys (the demo). */
+    private val chains: Chains? = null,
 ) {
     /** Every fleet the phone is signed in to, and the one being shown. */
     var accounts: List<Account> by mutableStateOf(accounts)
@@ -237,7 +240,7 @@ class AppModel(
         private set
 
     /** Whether this phone answers for the fleet, so the Approvals tab shows, and how many requests wait. */
-    val approvalsShown: Boolean get() = approvals?.enrolment != null
+    val approvalsShown: Boolean get() = approvals.let { it != null && (it.enrolment != null || it.chain != null) }
     val approvalsPending: Int get() = approvals?.pending?.size ?: 0
 
     /** How many Claude accounts the fleet reads, once asked: the Usage tab shows from the second (sc-11020). */
@@ -310,12 +313,8 @@ class AppModel(
      * Checks an address and a device token, and keeps them when the control plane knows the device: that fleet is
      * shown. The problem in words when it isn't.
      */
-    suspend fun connect(address: String, token: String): String? {
-        var text = address.trim()
-        if ("://" !in text) text = "https://$text"
-        val host = text.substringAfter("://").takeWhile { it != '/' && it != '?' && it != '#' }.substringBefore(':')
-        if (host.isEmpty() || host.any { it.isWhitespace() }) return "That isn't an address."
-        val url = text.trimEnd('/')
+    suspend fun connect(address: String, token: String, beforeShown: (Account) -> Unit = {}): String? {
+        val url = fleetURL(address) ?: return "That isn't an address."
         val key = token.trim()
         val me = try {
             Client(transport(Endpoint(url, key))).me()
@@ -337,9 +336,40 @@ class AppModel(
             accounts = accounts + account
             keepAccounts(accounts)
         }
+        beforeShown(account)
         leave()
         enter(account)
         return null
+    }
+
+    /** An address as typed, as the fleet's URL (`https://` when it has none, no trailing slash); null when it isn't one. */
+    private fun fleetURL(address: String): String? {
+        var text = address.trim()
+        if ("://" !in text) text = "https://$text"
+        val host = text.substringAfter("://").takeWhile { it != '/' && it != '?' && it != '#' }.substringBefore(':')
+        if (host.isEmpty() || host.any { it.isWhitespace() }) return null
+        return text.trimEnd('/')
+    }
+
+    /** Why this phone can't join a chain with a code; null when it can. */
+    val joinUnavailable: String? get() = chains.let { if (it == null) "This phone can't hold the keys a chain needs." else it.unavailable() }
+
+    /**
+     * Joins the person's chain at a fleet with the code a device that's already theirs shows (sc-10755), then keeps the
+     * fleet as [connect] does, with the device token the new chain key signed in for: that fleet is shown. The problem
+     * in words when it didn't join.
+     */
+    suspend fun join(address: String, code: String, host: JoinHost): String? {
+        val url = fleetURL(address) ?: return "That isn't an address."
+        val chains = chains ?: return joinUnavailable
+        return when (val out = chains.join(url, code, deviceName, host, accounts)) {
+            is JoinResult.NotJoined -> out.words
+            is JoinResult.Joined -> {
+                // The record is kept before the fleet is shown, so its approvals are signed with the chain key at once.
+                val problem = connect(url, out.token, beforeShown = { account -> chains.keep(account, out.record) })
+                problem?.let { "This phone joined your chain, and then the fleet didn't let it in: $it" }
+            }
+        }
     }
 
     /**
@@ -399,6 +429,7 @@ class AppModel(
             }
         }
         tokens.set(null, account.tokenName)
+        chains?.forget(account, accounts)
         Approvals.forget(signers(account), stores(account))
         stores(account).clear()
         pictures(account).forget()
@@ -495,7 +526,10 @@ class AppModel(
         val reading = issuerReads?.takeIf { sealingKey !== NoSealingKey }?.let { reads ->
             SummaryReading(reads, sealingKey, signIn, store, deviceName) { kotlin.time.Clock.System.now().toEpochMilliseconds() }
         }
-        approvals = Approvals(scope, client, signers(account), store, account.address, account.handle, signIn, deviceName, reading)
+        approvals = Approvals(
+            scope, client, signers(account), store, account.address, account.handle, signIn, deviceName, reading,
+            chain = chains?.approver(client, account),
+        )
         // Transcript pages and hits a node sealed to this phone open here, with node keys from the sign-in service.
         val reads = issuerReads?.takeIf { reading != null }
         val approvals = approvals

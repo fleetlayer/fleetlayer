@@ -170,6 +170,18 @@ data class Enrolment(
 }
 
 /**
+ * What reads and answers requests for this phone: its approver key ([Approver]), or its key on the person's chain
+ * ([ChainApprover], sc-11243). Either way a decision is signed from an [ApprovalAnswer] it fetched.
+ */
+interface Decider {
+    suspend fun pending(): List<ListedApproval>
+
+    suspend fun fetch(id: String): ApprovalAnswer
+
+    suspend fun decide(fetched: ApprovalAnswer, approve: Boolean, reason: String): Decided
+}
+
+/**
  * The control plane as this phone's approver key: every call signed by one of its keys.
  *
  * The rule it keeps: a decision is signed from an [ApprovalAnswer] this fetched, which is also what the screen is drawn
@@ -183,7 +195,7 @@ class Approver(
     /** The fleet the phone saved when it enrolled the key: nothing is approved without it. */
     val fleet: ApproverFleet?,
     private val now: () -> Instant = { Clock.System.now() },
-) {
+) : Decider {
     private suspend fun read(request: String): ApproverSignature {
         val at = now().toEpochMilliseconds()
         val signature = signer.sign(ApproverBytes.read(keyID, request, at), ApproverKeyKind.READ, reason = "")
@@ -191,10 +203,10 @@ class Approver(
     }
 
     /** The pending requests, newest first. */
-    suspend fun pending(): List<ListedApproval> = client.approvals(read("*"))
+    override suspend fun pending(): List<ListedApproval> = client.approvals(read("*"))
 
     /** One request, as the control plane holds it now. */
-    suspend fun fetch(id: String): ApprovalAnswer {
+    override suspend fun fetch(id: String): ApprovalAnswer {
         if (!Approval.isID(id)) throw APIError.NotFound
         return client.approval(id, read(id))
     }
@@ -214,7 +226,7 @@ class Approver(
         signer.sign(SealKeyAdds.message(body), ApproverKeyKind.SIGN, reason)
 
     /** Approves (with the person's face or finger, showing `reason`) or refuses (no prompt) the request as it was fetched. */
-    suspend fun decide(fetched: ApprovalAnswer, approve: Boolean, reason: String): Decided {
+    override suspend fun decide(fetched: ApprovalAnswer, approve: Boolean, reason: String): Decided {
         val fleet = fleet ?: throw NoFleet()
         val bytes = ApproverBytes.decision(fetched, approve, pairedWith = fleet)
         val signature = signer.sign(bytes, if (approve) ApproverKeyKind.SIGN else ApproverKeyKind.READ, reason)
@@ -242,6 +254,11 @@ class Approvals(
     /** Adding this phone as a reader of the person's machines (sc-10382): null where it can't be (the demo). */
     val reading: SummaryReading? = null,
     private val now: () -> Instant = { Clock.System.now() },
+    /**
+     * This phone's key on the person's chain at this fleet (sc-11243), when it joined one: decisions are signed with
+     * it, and the approver key isn't needed to answer.
+     */
+    val chain: ChainApprover? = null,
 ) {
     var enrolment: Enrolment? by mutableStateOf(null)
         private set
@@ -289,11 +306,14 @@ class Approvals(
 
     init {
         enrolment = store.read(FILE)?.let { text -> lenient { readJson(text) { Enrolment.fromJson(it) } } }
-        if (enrolment != null) follow()
+        if (enrolment != null || chain != null) follow()
     }
 
     val approver: Approver?
         get() = enrolment?.let { Approver(client, signer, it.key, it.fleet, now) }
+
+    /** What answers requests here: the chain key when this phone is on the person's chain, else the approver key. */
+    val decider: Decider? get() = chain ?: approver
 
     /** This phone's key as the control plane lists it. */
     val listed: ApproverKey? get() = devices.firstOrNull { it.id == enrolment?.key }
@@ -317,6 +337,17 @@ class Approvals(
 
     /** Reads the waiting requests. The first read the control plane takes says the key counts now. */
     suspend fun refresh() {
+        chain?.let { chain ->
+            try {
+                val found = chain.pending()
+                if (found != pending) pending = found
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // No connection: what's shown stays.
+            }
+            return
+        }
         val approver = approver ?: return
         val enrolled = enrolment ?: return
         try {
@@ -516,7 +547,7 @@ class ApprovalDetail(private val approvals: Approvals, private val scope: Corout
     }
 
     suspend fun read() {
-        val approver = approvals.approver ?: return close()
+        val approver = approvals.decider ?: return close()
         try {
             val answer = approver.fetch(id)
             if (answer.request.id != id || !answer.request.isPending) return close()
@@ -539,7 +570,7 @@ class ApprovalDetail(private val approvals: Approvals, private val scope: Corout
     /** Approves or refuses what was fetched: the signer asks for the person's face or finger to approve. */
     suspend fun decide(approve: Boolean) {
         val shown = shown ?: return
-        val approver = approvals.approver ?: return
+        val approver = approvals.decider ?: return
         if (busy) return
         busy = true
         try {

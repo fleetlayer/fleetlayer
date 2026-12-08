@@ -3,6 +3,7 @@ package ai.fleetlayer.mobile.app
 import ai.fleetlayer.mobile.core.APIError
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.Client
+import ai.fleetlayer.mobile.core.DeviceChain
 import ai.fleetlayer.mobile.core.PlaneRoot
 import ai.fleetlayer.mobile.core.PlaneRootAdmin
 import ai.fleetlayer.mobile.core.PlaneRootAlg
@@ -81,6 +82,16 @@ sealed class RootStanding {
     data class Made(val plane: String, val state: PlaneRootState, val admin: Boolean, val keyGone: Boolean = false) : RootStanding()
 }
 
+/** A plane's root as its address serves it, checked from version 1 and not pinned yet ([PlaneRoots.served]). */
+class ServedRoot internal constructor(val plane: String, val state: PlaneRootState, internal val states: List<PlaneRootState>)
+
+/** Where a phone joining a chain gets the plane's root, unconfirmed, and pins it once the join proves it ([PlaneRoots]). */
+interface JoinRoots {
+    suspend fun served(): ServedRoot
+
+    fun pinJoined(served: ServedRoot)
+}
+
 /**
  * A recovery kit to show once: the code and the page to print or save. The app never keeps the recovery key. With
  * `uncertain`, the plane didn't say it took the version (its answer was lost, or it refused, which a plane can do and
@@ -110,7 +121,7 @@ class PlaneRoots(
      * closed between the two steps can finish with the same key: another key would be refused for good.
      */
     private val secrets: TokenStore = MemoryTokens(),
-) {
+) : JoinRoots {
     /**
      * The plane's ID from its card (the same one this fleet's address showed before), its root's chain checked from
      * version 1 and against the pin; the pin moves on, and a version sent whose answer wasn't certain is settled.
@@ -170,6 +181,36 @@ class PlaneRoots(
         // The root is there: a kit's seed kept from setting the plane up has been shown in its kit, and goes.
         secrets.set(null, seedName)
         return RootStanding.Made(plane, state, admin, keyGone)
+    }
+
+    /**
+     * The plane and root this fleet's address serves, checked from version 1 and against any pin this phone already has
+     * for it, and kept nowhere (sc-10755): a phone joining its person's chain holds them unconfirmed until the join
+     * proves them, then [pinJoined] pins them. Nothing they list is trusted before that.
+     */
+    override suspend fun served(): ServedRoot {
+        // Not remembered as this address's plane: only a join that proves the root pins it ([pinJoined]).
+        val card = card() ?: throw PlaneRootProblem("This fleet has no owner yet: its owner sets it up first.")
+        val kept = kept(card.id)
+        val (versions, proof) = chain() ?: throw PlaneRootProblem("This fleet has no recovery kit yet: its owner makes one first.")
+        val states = DeviceChain.rootStates(versions, kept?.pin?.root, now(), crypto)
+        val state = states.last()
+        if (state.plane != card.id) throw PlaneRootProblem("This address serves control plane ${card.id}, and your fleet's keys name control plane ${state.plane}.")
+        PlaneRoot.checkPin(kept?.pin, versions, state)
+        // A plane its owner's app set up counts only with the kit proof that its root is the owner's (sc-10930).
+        PlaneRoot.checkKitServed(card, versions, proof, crypto)
+        return ServedRoot(card.id, state, states)
+    }
+
+    /**
+     * Pins a root a join proved: the device already on the person's chain named it in the link it signed, and the
+     * chain read back checks out against it. A pin this phone had stays (the root was checked against it).
+     */
+    override fun pinJoined(served: ServedRoot) {
+        val seen = preferences.string(fleetKey)
+        if (seen != null && seen != served.plane) throw PlaneRootProblem("This fleet's address showed plane $seen before, not ${served.plane}.")
+        preferences.set(fleetKey, served.plane)
+        if (kept(served.plane)?.pin == null) keep(served.plane, KeptRoot(PlaneRootPin.of(served.state, null), null))
     }
 
     /** The browsers paired with the plane, which this phone pairs and unpairs as one of the root's admins. */

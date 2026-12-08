@@ -69,6 +69,11 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             // A QR code from `fleetlayer up` just scanned (sc-11018): the one question before the phone connects.
             "connect" to Screen(listOf("-fresh", "-demoPage", "signin.pair"), "Connect to laptop.\u200Btail1234.\u200Bts.\u200Bnet?"),
             "connect-long" to Screen(listOf("-fresh", "-demoPage", "signin.pair.long"), "Connect to studio-workstation-2.\u200Btailnet-abc123.\u200Bts.\u200Bnet:8443?"),
+            // Joining the person's chain with a code from a device that's already theirs (sc-10755): the code typed,
+            // whose chain it is, and the three numbers to type there.
+            "join" to Screen(listOf("-fresh", "-demoPage", "signin.join"), "K7QMP-4XR2D"),
+            "join-asked" to Screen(listOf("-fresh", "-demoPage", "signin.join.asked"), "Join this chain?"),
+            "join-numbers" to Screen(listOf("-fresh", "-demoPage", "signin.join.numbers"), "Type these on your other device"),
         )
 
         @JvmStatic

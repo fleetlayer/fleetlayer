@@ -2552,6 +2552,7 @@ dependencies = [
  "hkdf",
  "hmac 0.13.0",
  "ml-kem",
+ "p256",
  "ring",
  "serde",
  "serde_json",
