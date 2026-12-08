@@ -1262,7 +1262,7 @@ mod tests {
                 crate::views::events(&s, &c),
                 crate::views::access(&s, &c),
                 crate::capacity::page(&s, &c),
-                crate::usage::page(&s, &c, None, true),
+                crate::usage::page(&s, &c, None),
                 crate::questions::page(
                     &crate::questions::waiting(&s, None, &[], at),
                     &d.answered(at),

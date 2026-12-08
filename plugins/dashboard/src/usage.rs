@@ -12,10 +12,7 @@ use crate::capacity::{iso_ms, meter, newest, newest_per_node, num, plural, reset
 use crate::model::{Reading, Snapshot};
 use crate::views::{Ctx, ago, empty, errors, esc, page_head, sec_head, tile};
 
-pub(crate) mod models;
-
-/// `can_move`: the viewer may write to sessions here, so the Models section offers its move form.
-pub fn page(s: &Snapshot, c: &Ctx, tag: Option<&str>, can_move: bool) -> String {
+pub fn page(s: &Snapshot, c: &Ctx, tag: Option<&str>) -> String {
     let mut o = errors(s);
     let claude = accounts(s, "claude.usage", c.now);
 
@@ -35,7 +32,10 @@ pub fn page(s: &Snapshot, c: &Ctx, tag: Option<&str>, can_move: bool) -> String 
     o.push_str(&page_head("Usage", &esc(&summary.join(" "))));
 
     o.push_str(&trend(s, c));
-    o.push_str(&models::section(s, &claude, c, can_move));
+    // The sessions on each model, and changing them, are on Sessions' Models tab (Nathan, 8 Dec 2026).
+    if !crate::settings::groups(s).is_empty() {
+        o.push_str(r#"<p class="hint">The sessions on each model, beside each account's allowance for it, are on <a href="/sessions?tab=models">Sessions, Models</a>.</p>"#);
+    }
     o.push_str(&claude_section(s, &claude, c));
     o.push_str(&other_harnesses(s, c));
     o.push_str(&spend_section(s, c, tag));
@@ -76,17 +76,17 @@ fn sessions_on(s: &Snapshot, key: &str) -> String {
 }
 
 /// One allowance: its share used, and when it starts again (None once it has).
-type Window = (f64, Option<i64>);
+pub(crate) type Window = (f64, Option<i64>);
 
 /// One account's figures, each from the newest reading that has it: sessions report the 5-hour and weekly windows as
 /// they work, and only the hub's polls carry the per-model weeks, so the newest whole reading would lose them.
-struct Account {
+pub(crate) struct Account {
     key: String,
-    name: String,
+    pub(crate) name: String,
     tier: String,
     five: Option<Window>,
     week: Option<Window>,
-    models: BTreeMap<String, Window>,
+    pub(crate) models: BTreeMap<String, Window>,
     /// When the newest figure here was read.
     at: i64,
 }
@@ -97,7 +97,7 @@ fn window(w: &Value, now: i64) -> Option<Window> {
     Some((pct, reset))
 }
 
-fn accounts(s: &Snapshot, kind: &str, now: i64) -> Vec<Account> {
+pub(crate) fn accounts(s: &Snapshot, kind: &str, now: i64) -> Vec<Account> {
     let mut readings: Vec<&Reading> = s.readings.iter().filter(|r| r.kind == kind).collect();
     readings.sort_by_key(|r| iso_ms(&r.at).unwrap_or(0));
     let names = newest(s, "claude.signin_age");
@@ -135,7 +135,7 @@ fn accounts(s: &Snapshot, kind: &str, now: i64) -> Vec<Account> {
 }
 
 /// A meter with its reset time beside it, in words.
-fn allowance(label: &str, w: &Window, now: i64) -> String {
+pub(crate) fn allowance(label: &str, w: &Window, now: i64) -> String {
     let when = w.1.map(|t| resets_at(t, now)).unwrap_or_default();
     let m = meter(label, w.0, &format!("{:.0}%", w.0), 75.0, 90.0, &when);
     m.replacen("</div>", &format!(r#"<span class="when">{}</span></div>"#, esc(&when)), 1)
@@ -396,7 +396,7 @@ mod tests {
     fn the_demo_reads_as_a_usage_page() {
         let s = crate::demo::Demo::new().snapshot();
         let now = now_ms();
-        let o = page(&s, &ctx(now), None, true);
+        let o = page(&s, &ctx(now), None);
         assert!(o.contains("<h1>Usage</h1>"), "{o}");
         assert!(o.contains("Claude: 0.4 of 3 accounts&#39; weekly use left. Next weekly reset in 19 h."), "{o}");
         // The trend first: the pool's forecast and charts, and each account's week in its row.
@@ -413,11 +413,11 @@ mod tests {
         assert!(o.contains("on course for 259.00 EUR") && o.contains("budget 250.00 EUR"), "{o}");
         // The cards carry the numbers: no sentences or tables of totals under them.
         assert!(!o.contains("so far, on course for") && !o.contains("By purpose") && !o.contains("<table"), "{o}");
-        let ci = page(&s, &ctx(now), Some("ci"), true);
+        let ci = page(&s, &ctx(now), Some("ci"));
         assert!(ci.contains("Hetzner build server") && !ci.contains("Claude extra usage"), "{ci}");
         assert!(ci.contains(r#"href="/usage?tag=ci" aria-current="page""#), "{ci}");
         assert!(!o.contains("An account taken out"), "an account the index no longer lists isn't counted");
-        assert!(page(&s, &ctx(now), Some("nope"), true).contains("No account is tagged nope"));
+        assert!(page(&s, &ctx(now), Some("nope")).contains("No account is tagged nope"));
         assert!(!o.contains("capacity.host") && !o.contains("Queues now"));
         assert!(!o.contains('\u{2014}'), "no em dashes");
         assert!(!o.contains("<script"));
@@ -447,7 +447,7 @@ mod tests {
         assert_eq!(a[0].week.map(|w| w.0), Some(45.0));
         assert_eq!(a[0].five.map(|w| w.0), Some(12.0));
         assert_eq!(a[0].models.get("Fable").map(|w| w.0), Some(80.0));
-        let o = page(&s, &ctx(now), None, true);
+        let o = page(&s, &ctx(now), None);
         assert!(o.contains("Fable week") && o.contains("resets in 5 h") && o.contains("1 min ago"), "{o}");
     }
 
@@ -470,7 +470,7 @@ mod tests {
             at: iso(now - 60_000),
             data: serde_json::json!({"email": "dev@example.com", "plan": "pro", "fiveHour": {"pct": 30.0}, "sevenDay": {"pct": 50.0}}),
         });
-        let o = page(&s, &ctx(now), None, true);
+        let o = page(&s, &ctx(now), None);
         assert!(o.contains("1.0 of 1 accounts"), "{o}");
         assert!(o.contains(r#"<h2 id="use-codex">Codex"#) && o.contains("dev@example.com") && o.contains("Pro"), "{o}");
         assert!(!o.contains("once a node reads it"), "{o}");
@@ -478,7 +478,7 @@ mod tests {
 
     #[test]
     fn nothing_measured_says_where_it_comes_from() {
-        let o = page(&Snapshot::default(), &ctx(now_ms()), None, true);
+        let o = page(&Snapshot::default(), &ctx(now_ms()), None);
         assert!(o.contains("No account usage yet"), "{o}");
         assert!(o.contains("Spend on extra AI usage"), "{o}");
     }

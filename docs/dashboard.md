@@ -56,13 +56,8 @@ admin (People, Teams, Rules, Access, Guests).
   accounts together: how much of the week is left, how fast it's going now and over the last day, when they all run
   dry and for how long, tokens an hour and what they'd cost on the API, with charts over the last week (the rate
   solid, the day's average dashed; hover for the figures) ([Usage and forecasts](usage.md)). Each account's row adds
-  a line of its week, when it runs out, and the sessions on it now (`claude.sessions`). Then **Models**: how many
-  running sessions are on each model, with each account's allowance for that model beside them, and a form that
-  moves sessions to another model: tick the ones to move, or All on that model, pick the model and press Move (the form stays open, ticks and all, while the page updates). Each
-  session is moved as its own page's Model control does it (for that session only, as you; see
-  [Changing a running session's model](harnesses.md#changing-a-running-sessions-model)), a few at a time, and the
-  page then says how many moved and names any that didn't with why (one waiting on a prompt, say). Someone who
-  can't write to sessions sees the counts without the form. Then each Claude account with
+  a line of its week, when it runs out, and the sessions on it now (`claude.sessions`). The sessions on each model
+  are on Sessions' **Models** tab (below). Then each Claude account with
   its plan, its 5-hour window, its week and each model's own week, every one with when it resets, and how many
   accounts' worth of the week is left; how many
   sessions of each harness are running; Codex and any other harness whose node reads its usage (a `<harness>.usage`
@@ -98,7 +93,17 @@ admin (People, Teams, Rules, Access, Guests).
   started it and its latest one-line summary, its usage tier and whether it's paused for usage
   ([Pausing](usage.md#pausing-optional-sessions)); filter by node, or by session manager from the Managers page. On machines with `projects:` in their node.yaml,
   sessions show under their project's heading instead, in those machines' order, waiting ones first in each, with
-  **By state** for the grouping above ([Group sessions by project](guides/project-groups.md)). Each session has a **page of its own**: its
+  **By state** for the grouping above ([Group sessions by project](guides/project-groups.md)). **Sessions | Models**
+  at the top switches to the **Models** tab: how many running sessions are on each model, with each account's
+  allowance for that model beside them. **Change settings** opens a panel above the list that changes several
+  sessions at once: tick them in a list that scrolls on its own, narrowed as you type in its filter (by name, machine
+  or model) without losing what's ticked; **Select shown**, **Only selected** and **Clear** act on what's listed. Each
+  setting starts at **Keep**, and the line by **Apply** says what will change. Today the setting is the model: each
+  session moves as its own page's Model control moves it (for that session only, as you; see [Changing a running
+  session's model](harnesses.md#changing-a-running-sessions-model)), a few at a time, and the page then says how many
+  moved and names any that didn't with why. The panel stays open, ticks and all, while the page updates, and on the
+  Models tab **Change settings of these** opens it with that model's sessions ticked. Someone who can't write to
+  sessions sees the Models tab without it. Each session has a **page of its own**: its
   conversation as a chat that updates while you watch (every second and a half while the agent works), with your
   words and other sessions' as bubbles, the agent's answers in Markdown with the pictures it shows, each run of tool
   calls and reasoning folded into one line ("Ran 3 shell commands · 12s") that opens into each call and its result,

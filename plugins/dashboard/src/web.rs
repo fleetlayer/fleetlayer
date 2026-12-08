@@ -489,7 +489,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/sessions/{node}/{session}/restart", post(session_restart))
         .route("/_/sessions/{node}/{session}/model", post(session_model))
         .route("/_/sessions/{node}/{session}/command", post(session_command))
-        .route("/_/models/move", post(act::models_move))
+        .route("/_/sessions/settings", post(act::sessions_settings))
         .route("/_/nodes/{node}/restart", post(node_restart::node_restart))
         .route("/_/leases/{node}/{id}/end", post(lease_end::lease_end))
         .route("/_/sessions/{node}/{session}/answer", post(session_answer))
@@ -710,6 +710,14 @@ struct PageQuery {
     /// The Sessions page's grouping: `status` groups by state when sessions have projects (by project otherwise).
     #[serde(default)]
     by: Option<String>,
+    /// The Sessions page's tab: `models` for the sessions on each model.
+    #[serde(default)]
+    tab: Option<String>,
+    /// The Sessions page with its Change settings panel open, and the sessions on `model` ticked in it.
+    #[serde(default)]
+    settings: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
     /// The Architecture page's layout (`cloud`, `columns`...) and theme (`auto`, `light`, `dark`).
     #[serde(default)]
     layout: Option<String>,
@@ -1014,6 +1022,18 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     if let Some(b) = q.by.as_deref().filter(|_| which == Page::Sessions) {
         filters.push(format!("by={}", form_urlencoded::byte_serialize(b.as_bytes()).collect::<String>()));
     }
+    // The Models tab, and the Change settings panel with what it ticked, so a reload and the live view keep them.
+    let models_tab = which == Page::Sessions && q.tab.as_deref() == Some("models");
+    let settings_open = which == Page::Sessions && !models_tab && q.settings.is_some();
+    if models_tab {
+        filters.push("tab=models".to_string());
+    }
+    if settings_open {
+        filters.push("settings=1".to_string());
+        if let Some(m) = q.model.as_deref() {
+            filters.push(format!("model={}", form_urlencoded::byte_serialize(m.as_bytes()).collect::<String>()));
+        }
+    }
     if !filters.is_empty() {
         here = format!("{path}?{}", filters.join("&"));
         refresh = format!("{path}?fragment=1&{}", filters.join("&"));
@@ -1057,7 +1077,8 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     };
     let powers = app.powers(&v).await;
     let snap = app.snapshot(&v).await;
-    let (snap, hidden) = if matches!(which, Page::Capacity | Page::Leases | Page::Usage | Page::Readings) {
+    let (snap, hidden) = if matches!(which, Page::Capacity | Page::Leases | Page::Usage | Page::Readings) || models_tab
+    {
         app.readings_for(&v, snap).await
     } else {
         (snap, None)
@@ -1090,15 +1111,26 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         Page::Machines => views::machines_with(&snap, &c, app.put_secret_url(&v).as_deref()),
         Page::Capacity => crate::capacity::page(&snap, &c),
         Page::Leases => crate::leases::page(&snap, &c, q.kind.as_deref(), claims.as_ref()),
-        Page::Usage => crate::usage::page(&snap, &c, q.tag.as_deref(), can_say(&app, &v).is_ok()),
+        Page::Usage => crate::usage::page(&snap, &c, q.tag.as_deref()),
         Page::Services => {
             let mine = app.services_for(&v, snap.services()).await;
             crate::services::page(&snap, &mine, &crate::services::Ctx { can_manage: powers.act, csrf: &v.csrf })
         }
+        Page::Sessions if models_tab => {
+            let accounts = crate::usage::accounts(&snap, "claude.usage", c.now);
+            crate::settings::models_page(&snap, &accounts, &c, can_say(&app, &v).is_ok())
+        }
         Page::Sessions => views::sessions(
             &snap,
             &c,
-            views::SessionsFilter { node: q.node.as_deref(), manager: q.manager.as_deref(), by: q.by.as_deref() },
+            views::SessionsFilter {
+                node: q.node.as_deref(),
+                manager: q.manager.as_deref(),
+                by: q.by.as_deref(),
+                settings: settings_open,
+                model: q.model.as_deref(),
+                can_change: can_say(&app, &v).is_ok(),
+            },
         ),
         Page::Questions => crate::questions::page(&waiting, &answered, &v.csrf, can_say(&app, &v), c.now),
         Page::Managers => crate::managers::page(&snap, &c),
@@ -2682,7 +2714,7 @@ mod tests {
             ("/_/sessions/workers/d1f0/restart", "csrf=demo"),
             ("/_/sessions/workers/d1f0/model", "csrf=demo&model=opus"),
             ("/_/sessions/workers/d1f0/command", "csrf=demo&command=%2Fcompact"),
-            ("/_/models/move", "csrf=demo&from=opus&model=fable&all=opus"),
+            ("/_/sessions/settings", "csrf=demo&model=fable&s=workers%2Fd1f0"),
             ("/_/sessions/workers/d1f0/answer", "csrf=demo"),
             ("/_/sessions/workers/d1f0/share", "csrf=demo&to=jun&verb=read"),
             ("/_/sessions/workers/d1f0/shares/sh_demo1/end", "csrf=demo"),
@@ -2702,6 +2734,8 @@ mod tests {
             "/approvals",
             "/services",
             "/sessions",
+            "/sessions?settings=1",
+            "/sessions?tab=models",
             "/people",
             "/guests",
             "/access",

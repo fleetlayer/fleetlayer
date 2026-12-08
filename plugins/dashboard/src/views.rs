@@ -983,6 +983,11 @@ pub struct SessionsFilter<'a> {
     pub node: Option<&'a str>,
     pub manager: Option<&'a str>,
     pub by: Option<&'a str>,
+    /// The Change settings panel is open (`?settings=1`), with the sessions on this model ticked (`&model=`).
+    pub settings: bool,
+    pub model: Option<&'a str>,
+    /// The viewer may change sessions' settings.
+    pub can_change: bool,
 }
 
 impl SessionsFilter<'_> {
@@ -1064,18 +1069,22 @@ pub fn sessions(s: &Snapshot, c: &Ctx, f: SessionsFilter) -> String {
         o.push_str(&crate::first_run::no_sessions(s.nodes.iter().any(|n| n.online)));
         return o;
     }
-    o.push_str(&page_head(
-        "Sessions",
+    o.push_str(&crate::settings::head(
         &esc(&format!("{} running{in_}{where_}.", plural(live.len(), "session", "sessions"))),
+        false,
     ));
     let _ = write!(
         o,
-        r#"<div class="sessions-tools">{}<a class="btn btn-sm btn-primary" href="/sessions/new{}">{}New session</a></div>"#,
+        r#"<div class="sessions-tools">{}{}<a class="btn btn-sm btn-primary" href="/sessions/new{}">{}New session</a></div>"#,
         search_form(c.csrf, ""),
+        crate::settings::button(s, f.can_change, f.settings),
         // Sessions on one machine: a new one there.
         node.map(|n| esc(&format!("?node={}", enc(n)))).unwrap_or_default(),
         icon("plus")
     );
+    if f.settings && f.can_change {
+        o.push_str(&crate::settings::panel(s, c, f.model));
+    }
     // The node filter keeps the manager filter, and the manager filter is one chip to take off.
     o.push_str(r#"<nav class="filters" aria-label="Filter by node">"#);
     if let Some(m) = manager {

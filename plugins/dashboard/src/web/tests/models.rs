@@ -1,37 +1,47 @@
-//! Usage, Models (sc-10676), apart from `web.rs`'s other tests for its length.
+//! Sessions' Models tab and Change settings panel (Nathan's round 1 choice, 8 Dec 2026; sc-10676), apart from
+//! `web.rs`'s other tests for its length.
 
 use super::*;
 
-/// Usage, Models (sc-10676): the sessions on each model with each account's allowance for it, and a form that
-/// moves the ticked sessions, or all on a model, saying what happened with the right kind of notice.
+/// The Models tab counts the sessions on each model beside each account's allowance; the Change settings panel opens
+/// from the Sessions page (and with a model's sessions ticked, from the Models tab), stays open through the live view's
+/// address, and changes the ticked sessions' model, saying what happened with the right kind of notice. Usage only
+/// points to it.
 #[tokio::test]
-async fn the_usage_page_counts_sessions_per_model_and_moves_them() {
+async fn sessions_count_per_model_and_change_settings_for_the_ticked_ones() {
     let app = Arc::new(App::new(
         Source::Demo(crate::demo::Demo::new()),
         Auth::open(),
         Some("http://127.0.0.1:7690".into()),
         vec![],
     ));
-    let (_, _, page) = get(&app, "/usage", None).await;
-    assert!(page.contains(r#"id="model-opus""#) && page.contains("Opus 5.5"), "{page}");
-    assert!(page.contains(r#"action="/_/models/move""#) && page.contains(r#"<option value="fable">Fable</option>"#));
-    assert!(!page.contains(r#"<option value="opus">Opus</option>"#), "never offers the model they're on");
-    // The live view keeps the form open, ticks and all, across refreshes while it is open.
-    assert!(page.contains(r#"<details class="fold model-move" data-keep="model-move/opus">"#), "{page}");
+    let (_, _, usage) = get(&app, "/usage", None).await;
+    assert!(!usage.contains(r#"id="model-opus""#) && usage.contains(r#"href="/sessions?tab=models""#), "{usage}");
+    let (_, _, models) = get(&app, "/sessions?tab=models", None).await;
+    assert!(models.contains(r#"id="model-opus""#) && models.contains("Opus 5.5"), "{models}");
+    assert!(models.contains(r#"data-refresh="/sessions?fragment=1&amp;tab=models""#), "the live view stays on the tab");
+    let (_, _, list) = get(&app, "/sessions", None).await;
+    assert!(list.contains(r#"href="/sessions?settings=1""#) && !list.contains(r#"id="settings""#), "{list}");
+    let (_, _, open) = get(&app, "/sessions?settings=1&model=opus", None).await;
+    assert!(open.contains(r#"action="/_/sessions/settings""#) && open.contains(r#"data-label="Fable""#), "{open}");
+    assert!(open.contains(r#"value="workers/d1f0" checked"#), "the Opus sessions come ticked: {open}");
+    assert!(open.contains("settings=1&amp;model=opus"), "the live view keeps the panel open: {open}");
     let to = |r: Response| {
         let l = r.headers()[header::LOCATION].to_str().unwrap().to_string();
         percent_decode(&l)
     };
-    // All on Opus.
-    let r = post_public(&app, "/_/models/move", "csrf=demo&from=opus&model=fable&all=opus", None).await;
-    let l = to(r);
-    assert!(l.starts_with("/usage?msg=Moved ") && l.contains(" sessions to Fable.") && l.ends_with("#models"), "{l}");
-    // Nothing ticked, a model nothing offers, a wrong token.
-    let l = to(post_public(&app, "/_/models/move", "csrf=demo&from=opus&model=fable", None).await);
-    assert!(l.starts_with("/usage?err=Nothing moved"), "{l}");
-    let l = to(post_public(&app, "/_/models/move", "csrf=demo&from=opus&model=gpt&all=opus", None).await);
-    assert!(l.starts_with("/usage?err=Nothing moved"), "{l}");
-    let r = post_public(&app, "/_/models/move", "csrf=nope&from=opus&model=fable&all=opus", None).await;
+    let l =
+        to(post_public(&app, "/_/sessions/settings", "csrf=demo&model=fable&s=workers%2Fd1f0&s=workers%2Fa7c2", None)
+            .await);
+    assert!(l.starts_with("/sessions?msg=Moved 2 sessions to Fable."), "{l}");
+    // Nothing ticked, everything at Keep, a model nothing offers: the panel stays open to put it right.
+    let l = to(post_public(&app, "/_/sessions/settings", "csrf=demo&model=fable", None).await);
+    assert!(l.starts_with("/sessions?settings=1&err=Nothing changed: tick"), "{l}");
+    let l = to(post_public(&app, "/_/sessions/settings", "csrf=demo&model=&s=workers%2Fd1f0", None).await);
+    assert!(l.starts_with("/sessions?settings=1&err=Nothing changed: every setting"), "{l}");
+    let l = to(post_public(&app, "/_/sessions/settings", "csrf=demo&model=gpt&s=workers%2Fd1f0", None).await);
+    assert!(l.starts_with("/sessions?settings=1&err=Nothing changed: none"), "{l}");
+    let r = post_public(&app, "/_/sessions/settings", "csrf=nope&model=fable&s=workers%2Fd1f0", None).await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
 }
 
