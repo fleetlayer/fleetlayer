@@ -1,8 +1,8 @@
 # Fleetlayer
 
-Run more agents than you can watch.
+Give your agents jobs, not tasks.
 
-One list shows what every agent on every computer is doing, and your phone answers the ones waiting for you.
+Fleetlayer turns the Claude Code and Codex sessions on all your machines into a team. Each agent owns a job and they can send each other messages. CI results, alerts and mail get delivered straight to the agent that owns them.
 
 Get started: https://fleetlayer.ai/docs/getting-started/ · View on GitHub: https://github.com/fleetlayer/fleetlayer
 
