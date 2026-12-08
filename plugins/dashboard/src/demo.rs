@@ -468,7 +468,7 @@ impl Demo {
                     {"header": "Copy", "kind": "text", "other": true,
                         "question": "What should the welcome screen's heading say?"}]}]);
         }
-        // A step only the person can do (sc-10984): one Done checkbox, never a Yes/No.
+        // A step only the person can do (sc-10984): one click on Done, or a note; never a Yes/No.
         if let Some(x) = sessions.iter_mut().find(|x| x["sessionId"] == "f4e2") {
             x["meta"]["forms"] = json!([{"id": "q_dk3p", "version": 1, "plugin": "questions",
                 "askedAt": iso(now - 18 * min), "questions": [{"header": "Deploy key", "kind": "done", "other": true,

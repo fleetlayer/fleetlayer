@@ -344,9 +344,9 @@ pub fn answer_lines(q: &Question) -> Vec<String> {
             let mut parts: Vec<String> =
                 a.chosen.iter().filter_map(|c| question.options.get(*c as usize)).map(|o| o.label.clone()).collect();
             let words = a.text.as_deref().map(str::trim).filter(|t| !t.is_empty());
-            // A step answered only in words wasn't ticked: say so, so the agent doesn't take it as done.
+            // A step answered only in words isn't done ("Can't do it yet"): say so, so the agent doesn't take it as done.
             if question.kind == FormKind::Done && a.chosen.is_empty() && words.is_some() {
-                parts.push("not ticked Done".into());
+                parts.push("not done yet".into());
             }
             if let Some(t) = words {
                 parts.push(own_words(t));

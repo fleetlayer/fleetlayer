@@ -17,8 +17,8 @@ dashboard. If you spend your day in Claude Code's terminal, it shows there too: 
 
 - **This session's question** is a card: the agent's title and question, its options on number keys (a digit typed
   into an empty prompt picks one), and a box for your own words, unless the agent asked for options only. A form of
-  several questions goes one at a time ("1 of 2"); "any of these" questions tick options and send with `s`, and so does a step to do: tick
-  `[ ] Done` (or `1`) and send with `s`, or write in the box instead.
+  several questions goes one at a time ("1 of 2"); "any of these" questions tick options and send with `s`. A step to do is one key: `d` for
+  Done, or `n` ("Can't do it yet") and a note.
 - **Every other session's questions** are one line under it. With the band focused (ctrl+x tab, or a click), `o`
   opens the list by session: pick one and it takes the card, answered the same way; `b` goes back to this session's.
   A session with no question of its own shows only that line.

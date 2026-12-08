@@ -174,10 +174,14 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
         let _ = write!(o, r#"<p class="prompt-head" id="{dom}-head">{}</p>"#, linked(t));
     }
     let answerable = can.is_ok();
+    // One step and nothing else is answered in one click: Done, or "Can't do it yet" and a note (Nathan, 8 Dec, q_37).
+    // In a form of several, a step's Done is a box to tick like any other.
+    let one_click = answerable && f.questions.len() == 1 && f.questions[0].kind == FormKind::Done;
     if answerable {
         let _ = write!(
             o,
-            r#"<form class="prompt-form q-answer" method="post" action="/_/questions/{}/{}/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="version" value="{}">"#,
+            r#"<form class="prompt-form q-answer"{} method="post" action="/_/questions/{}/{}/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="version" value="{}">"#,
+            if one_click { " data-one-click" } else { "" },
             esc(&enc(&x.node)),
             esc(&enc(&x.session_id)),
             esc(&enc(&f.id)),
@@ -187,7 +191,7 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
     }
     for (i, q) in f.questions.iter().enumerate() {
         let multi = q.kind == FormKind::Many;
-        // A step to do: its one Done is a checkbox, never a Yes/No (Nathan, 8 Dec), with their words beside it.
+        // A step to do: never a Yes/No (Nathan, 8 Dec). Alone it's one click (below); in a form, a box to tick.
         let step = q.kind == FormKind::Done;
         // A step's first line leads in normal weight, and its other lines are the steps, numbered (design review,
         // 8 Dec): one bold paragraph read as a wall.
@@ -210,6 +214,10 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
                 let _ = write!(o, "<li>{}</li>", linked(s));
             }
             o.push_str("</ol>");
+        }
+        if one_click {
+            o.push_str("</fieldset>");
+            continue;
         }
         for (n, opt) in q.options.iter().enumerate() {
             let recommended = q.recommended == Some(n as u32);
@@ -252,7 +260,23 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
         }
         o.push_str("</fieldset>");
     }
-    if answerable {
+    if one_click {
+        o.push_str(r#"<div class="prompt-send q-step">"#);
+        if f.questions[0].other {
+            let _ = write!(
+                o,
+                r#"<button type="button" class="btn btn-sm btn-ghost" data-step-note aria-expanded="false" aria-controls="{dom}-note">Can't do it yet</button>"#
+            );
+        }
+        o.push_str(r#"<button type="submit" name="q0" value="0" class="btn btn-sm btn-primary">Done</button></div>"#);
+        if f.questions[0].other {
+            let _ = write!(
+                o,
+                r#"<div class="q-step-note" id="{dom}-note" hidden><label class="prompt-other"><span class="sr-only">What's in the way</span><textarea name="t0" rows="2" maxlength="8000" placeholder="What's in the way?"></textarea></label><div class="prompt-send"><button type="submit" class="btn btn-sm" data-step-send>Send note</button></div></div>"#
+            );
+        }
+        o.push_str("</form>");
+    } else if answerable {
         o.push_str(r#"<div class="prompt-send"><button type="submit" class="btn btn-sm btn-primary">Send</button></div></form>"#);
     } else if let Err(why) = can {
         let _ = write!(o, r#"<p class="hint prompt-off">{}</p>"#, esc(why));

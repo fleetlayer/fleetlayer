@@ -26,7 +26,7 @@ data class SessionForm(
     enum class Kind(val raw: String) {
         ONE("one"), MANY("many"), YES_NO("yesNo"), TEXT("text"),
 
-        /** A step the person does (sc-10984): one Done box to tick, with their own words beside it or instead. */
+        /** A step the person does (sc-10984): Done, or their own words instead (a lone step is one tap: [oneClick]). */
         DONE("done");
 
         companion object {
@@ -60,6 +60,16 @@ data class SessionForm(
         /** Whether it takes typed words: always for a text question, else when the form lets the person write their own. */
         val takesWords: Boolean get() = kind == Kind.TEXT || other
     }
+
+    /**
+     * One step for the person and nothing else (Nathan, 8 Dec, q_37): answered with one tap on Done, or with a note
+     * saying why it can't be done yet. A form of several questions ticks a step's Done like any other box.
+     */
+    val oneClick: Boolean get() = questions.size == 1 && questions[0].kind == Kind.DONE
+
+    /** A one-click step's answers: Done, or only the person's note. */
+    fun stepAnswers(note: String? = null): List<FormAnswer> =
+        listOf(note?.trim()?.ifEmpty { null }?.let { FormAnswer(text = it) } ?: FormAnswer(chosen = listOf(0)))
 
     /** Whether this person may answer it: it names nobody, or names them. */
     fun forPerson(handle: String?): Boolean = to == null || handle == null || to == handle

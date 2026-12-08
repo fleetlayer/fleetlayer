@@ -107,4 +107,16 @@ class FormTests {
         // A reply with no form still says whether it was taken.
         assertTrue(acted("""{"done":"taken"}""").taken)
     }
+
+    /** A lone step is answered in one tap (Nathan, 8 Dec, q_37): Done, or only a note saying what's in the way. */
+    @Test
+    fun aLoneStepIsAnsweredWithDoneOrANote() {
+        val step = SessionForm("q_7", 1, questions = listOf(SessionForm.Question(question = "Create the key", kind = SessionForm.Kind.DONE)))
+        assertTrue(step.oneClick)
+        assertEquals(listOf(FormAnswer(chosen = listOf(0))), step.stepAnswers())
+        assertEquals(listOf(FormAnswer(text = "the console is down")), step.stepAnswers("  the console is down "))
+        assertEquals(listOf(FormAnswer(chosen = listOf(0))), step.stepAnswers("   "), "a blank note is Done")
+        val two = SessionForm("q_8", 1, questions = step.questions + SessionForm.Question(question = "Anything else?", kind = SessionForm.Kind.TEXT))
+        assertFalse(two.oneClick, "in a form of several, Done is a box to tick")
+    }
 }

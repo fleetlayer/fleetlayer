@@ -1017,8 +1017,15 @@ document.addEventListener("submit", (e) => {
 // words, or why it wasn't taken, show on the card; the live view then moves it to "Answered recently".
 (() => {
   const ready = (f) => {
+    if (f.classList.contains("is-sending")) return;
+    // A lone step (sc-10984): Done sends at once; its note's Send waits for words.
+    if (f.matches("[data-one-click]")) {
+      const note = f.querySelector("[data-step-send]");
+      if (note) note.disabled = !f.querySelector("textarea")?.value.trim();
+      return;
+    }
     const send = f.querySelector(".prompt-send button");
-    if (!send || f.classList.contains("is-sending")) return;
+    if (!send) return;
     send.disabled = ![...f.querySelectorAll("fieldset[data-q]")].every(
       (q) => q.querySelector("input:checked") || [...q.querySelectorAll("textarea")].some((t) => t.value.trim()),
     );
@@ -1050,8 +1057,19 @@ document.addEventListener("submit", (e) => {
     const f = e.target.closest?.("form.q-answer, .q-item .chat-prompt form");
     if (!f) return;
     e.preventDefault();
-    const send = f.querySelector('button[type="submit"]:not([disabled])');
+    const send = f.querySelector('[data-step-send]:not([disabled])') || f.querySelector('button[type="submit"]:not([disabled])');
     if (send) f.requestSubmit(send);
+  });
+  // "Can't do it yet" opens the step's note, and goes.
+  document.addEventListener("click", (e) => {
+    const open = e.target.closest?.("[data-step-note]");
+    if (!open) return;
+    const box = document.getElementById(open.getAttribute("aria-controls"));
+    if (!box) return;
+    box.hidden = false;
+    open.setAttribute("aria-expanded", "true");
+    open.hidden = true;
+    box.querySelector("textarea")?.focus();
   });
 
   document.addEventListener("submit", async (e) => {

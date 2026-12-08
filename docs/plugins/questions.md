@@ -33,11 +33,11 @@ Up to four questions in one form, each one of:
   recommends);
 - **any of several** (`--many`);
 - **the person's own words** (`--text`);
-- **a step for the person to do** (`fleetlayer ask --done "Create the deploy key and paste it into …"`): one Done
-  checkbox they tick when it's done, with a box for their own words beside it, never a yes or no. Its first line
-  leads, and each line after it is a step, numbered on the dashboard. Send goes once Done
-  is ticked or they've written something, and the agent reads `→ Done`, `→ Done; in their own words: …`, or `→ not
-  ticked Done; in their own words: …`. An app from before this kind shows it as a choice of Done, or words instead.
+- **a step for the person to do** (`fleetlayer ask --done "Create the deploy key and paste it into …"`): one click
+  on Done when it's done, or "Can't do it yet" and a note, never a yes or no. Its first line leads, and each line after
+  it is a step, numbered on the dashboard. The agent reads `→ Done`, or `→ not done yet; in their own words: …`. In a
+  form of several questions, a step's Done is a box to tick, sent with the rest (and may carry words: `→ Done; in their
+  own words: …`). An app from before this kind shows it as a choice of Done, or words instead.
 
 The person may answer a choice in their own words too, unless the agent passes `--no-other`. A form can have a title,
 a priority (low, normal, high) and `--to <handle>`, when only one person on a shared fleet may answer. Up to four
