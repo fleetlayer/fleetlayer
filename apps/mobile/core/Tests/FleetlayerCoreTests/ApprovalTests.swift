@@ -180,17 +180,25 @@ private func counted(_ data: Data) -> Data { Data([UInt8(data.count), data.first
         let readOnly = try JSONDecoder().decode(ApprovalAnswer.self, from: Data(json.replacingOccurrences(of: #""line":"#, with: #""mayDecide": false, "line":"#).utf8))
         #expect(!readOnly.decides, "someone who isn't an admin: their own request, read-only")
         #expect(RevealDetail(answer.request.detail)?.refs.count == 2)
-        #expect(answer.reason() == "deploy@build wants: deploy@build may reveal secrets:prod. 2 secrets to run make release: the weekly release")
-        #expect(answer.reason(most: 20) == "deploy@build wants:…" && answer.reason(most: 20).count == 20)
+        #expect(answer.reason() == "deploy@build may reveal secrets:prod. 2 secrets to run make release: the weekly release")
+        #expect(answer.reason(most: 20) == "deploy@build may re…" && answer.reason(most: 20).count == 20)
+        #expect(answer.parts == nil, "an older control plane sends only the line")
+        let parted = try JSONDecoder().decode(ApprovalAnswer.self, from: Data(json.replacingOccurrences(of: #""line":"#, with: #""parts": [{"t": "name", "s": "deploy"}, {"t": "text", "s": " on "}, {"t": "machine", "s": "build"}, {"t": "sparkle", "s": "!"}], "line":"#).utf8))
+        #expect(parted.parts == [LinePart(.name, "deploy"), LinePart(.text, " on "), LinePart(.machine, "build"), LinePart(.text, "!")], "a kind it doesn't know is text")
         // No detail, and a detail that's only words: neither is read as a reveal, and neither breaks the line.
         var plain = answer
         plain.request.detail = "please\nnow"
         #expect(RevealDetail(plain.request.detail) == nil && !plain.reason().contains("\n"))
         plain.request.holdMs = 0
         #expect(plain.request.holds == "This once")
-        // Who asks, in the control plane's words where it sends them (sc-11074): the prompt and the screen use them.
+        // Who asks, in the control plane's words where it sends them (sc-11074), for the screen's Asked by. The prompt is
+        // the line alone, which names who asks in the same words (copy deck).
         let named = try JSONDecoder().decode(ApprovalAnswer.self, from: Data(json.replacingOccurrences(of: #""line":"#, with: #""askedBy": "The machine build", "line":"#).utf8))
-        #expect(named.askedBy == "The machine build" && named.reason().hasPrefix("The machine build wants: "))
+        #expect(named.askedBy == "The machine build" && named.reason() == answer.reason())
+        // Asked by is said again only when the line doesn't already start with it.
+        var opens = named
+        opens.line = "The machine build wants to run deploy.sh"
+        #expect(opens.askedByOpensLine && !named.askedByOpensLine && !answer.askedByOpensLine)
         #expect(answer.askedBy == nil, "a control plane that doesn't send it: the policy's name, as before")
         let row = try JSONDecoder().decode(ListedApproval.self, from: Data(#"{"id": "ap_3", "line": "x", "from": "-@b", "askedBy": "The machine b", "verb": "close", "to": "s@c"}"#.utf8))
         #expect(row.askedBy == "The machine b")

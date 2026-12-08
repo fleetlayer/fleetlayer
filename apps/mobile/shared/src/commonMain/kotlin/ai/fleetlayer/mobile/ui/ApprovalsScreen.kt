@@ -5,6 +5,7 @@ import ai.fleetlayer.mobile.app.Approvals
 import ai.fleetlayer.mobile.app.SummaryReading
 import ai.fleetlayer.mobile.core.ApprovalAnswer
 import ai.fleetlayer.mobile.core.ApproverKey
+import ai.fleetlayer.mobile.core.Copy
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.EnrolDetail
 import ai.fleetlayer.mobile.core.FleetlayerDetail
@@ -87,16 +88,18 @@ fun ApprovalsScreen(open: (String) -> Unit) {
                             Modifier.weight(1f).padding(vertical = Measure.rowPadding(false)),
                             verticalArrangement = Arrangement.spacedBy(Measure.lineGap(false)),
                         ) {
-                            Txt(row.line, Measure.name(false), maxLines = 3)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Txt(row.askedBy ?: row.from, Measure.detail(false), colours.secondary, Modifier.weight(1f, fill = false), maxLines = 1)
-                                if (row.strong == true) {
-                                    Spacer(Modifier.width(8.dp))
-                                    Symbol(Symbols.lockFill, colours.secondary, 12.dp)
+                            // The line names who's asking, so it isn't repeated under it.
+                            LineText(row.parts, row.line, Measure.name(false), maxLines = 3)
+                            row.agentDetail?.takeIf { it.isNotBlank() }?.let { AgentWords(it, Type.footnote, maxLines = 2) }
+                            if (row.strong == true || row.createdAt != null) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (row.strong == true) {
+                                        Symbol(Symbols.lockFill, colours.secondary, 12.dp)
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    row.createdAt?.let { at -> AskedAt(at, Measure.detail(false), colours.secondary) }
                                 }
                             }
-                            row.agentDetail?.takeIf { it.isNotBlank() }?.let { AgentWords(it, Type.footnote, maxLines = 2) }
-                            row.createdAt?.let { at -> AskedAt(at, Measure.detail(false), colours.secondary) }
                         }
                         Spacer(Modifier.width(12.dp))
                         Chevron()
@@ -185,17 +188,17 @@ private fun DecisionBar(detail: ApprovalDetail, modifier: Modifier, decide: (Boo
         detail.problem?.let { Txt(it, Type.footnote, colours.red, align = TextAlign.Center) }
         if (shown != null && !shown.decides) {
             // One they see but someone else decides: their agent's that goes to an admin, someone else's browser takeover.
-            Txt("Someone else decides this request.", Type.footnote, colours.secondary, align = TextAlign.Center)
+            Txt(Copy.Approval.someoneElseDecides, Type.footnote, colours.secondary, align = TextAlign.Center)
         } else {
             val enabled = shown != null && !detail.busy
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 BigButton(enabled = enabled, prominent = false, go = { decide(false) }) { ink ->
-                    Txt("Refuse", Type.body, ink, maxLines = 1)
+                    Txt(Copy.Approval.deny, Type.body, ink, maxLines = 1)
                 }
                 BigButton(enabled = enabled, prominent = true, modifier = Modifier.weight(1f), go = { decide(true) }) { ink ->
                     Symbol(Symbols.faceid, ink, 20.dp)
                     Spacer(Modifier.width(12.dp))
-                    Txt("Approve", Type.body, ink, maxLines = 1)
+                    Txt(Copy.Approval.approve, Type.body, ink, maxLines = 1)
                 }
             }
         }
@@ -249,9 +252,10 @@ fun BigButton(
 fun ApprovalContent(answer: ApprovalAnswer, modifier: Modifier = Modifier) {
     val request = answer.request
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Txt(answer.line, Type.headline)
+        LineText(answer.parts, answer.line, Type.headline)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Fact("Asked by", answer.askedBy ?: request.from)
+            // Who asks, unless the sentence already starts with them in the same words (nearly always).
+            if (!answer.askedByOpensLine) Fact("Asked by", answer.askedBy ?: request.from)
             Row {
                 Txt("Asked", Type.callout, colours.secondary, Modifier.width(80.dp).alignBy(FirstBaseline))
                 AskedAt(request.createdAt, Type.callout, colours.label, Modifier.alignBy(FirstBaseline))

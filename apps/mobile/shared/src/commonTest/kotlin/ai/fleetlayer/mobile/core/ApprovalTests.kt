@@ -262,18 +262,37 @@ class ApprovingTest {
         val readOnly = readJson(json.replace(""""line":""", """"mayDecide": false, "line":""")) { ApprovalAnswer.fromJson(it) }
         assertFalse(readOnly.decides, "someone who isn't an admin: their own request, read-only")
         assertEquals(2, RevealDetail.parse(answer.request.detail)?.refs?.size)
-        assertEquals("deploy@build wants: deploy@build may reveal secrets:prod. 2 secrets to run make release: the weekly release", answer.reason())
-        assertEquals("deploy@build wants:…", answer.reason(most = 20))
+        assertEquals("deploy@build may reveal secrets:prod. 2 secrets to run make release: the weekly release", answer.reason())
+        assertEquals("deploy@build may re…", answer.reason(most = 20))
+        assertNull(answer.parts, "an older control plane sends only the line")
+        val parted = readJson(
+            json.replace(""""line":""", """"parts": [{"t": "name", "s": "deploy"}, {"t": "text", "s": " on "}, {"t": "machine", "s": "build"}, {"t": "sparkle", "s": "!"}], "line":"""),
+        ) { ApprovalAnswer.fromJson(it) }
+        assertEquals(
+            listOf(
+                LinePart(LinePart.Kind.NAME, "deploy"),
+                LinePart(LinePart.Kind.TEXT, " on "),
+                LinePart(LinePart.Kind.MACHINE, "build"),
+                LinePart(LinePart.Kind.TEXT, "!"),
+            ),
+            parted.parts,
+            "a kind it doesn't know is text",
+        )
         assertEquals(20, answer.reason(most = 20).characterCount())
         // No detail, and a detail that's only words: neither is read as a reveal, and neither breaks the line.
         var plain = answer.copy(request = answer.request.copy(detail = "please\nnow"))
         assertTrue(RevealDetail.parse(plain.request.detail) == null && !plain.reason().contains("\n"))
         plain = plain.copy(request = plain.request.copy(holdMs = 0))
         assertEquals("This once", plain.request.holds)
-        // Who asks, in the control plane's words where it sends them (sc-11074): the prompt and the screen use them.
+        // Who asks, in the control plane's words where it sends them (sc-11074), for the screen's Asked by. The prompt is
+        // the line alone, which names who asks in the same words (copy deck).
         val named = readJson(json.replace(""""line":""", """"askedBy": "The machine build", "line":""")) { ApprovalAnswer.fromJson(it) }
         assertEquals("The machine build", named.askedBy)
-        assertTrue(named.reason().startsWith("The machine build wants: "), named.reason())
+        assertEquals(answer.reason(), named.reason())
+        // Asked by is said again only when the line doesn't already start with it.
+        assertTrue(named.copy(line = "The machine build wants to run deploy.sh").askedByOpensLine)
+        assertFalse(named.askedByOpensLine)
+        assertFalse(answer.askedByOpensLine)
         assertNull(answer.askedBy, "a control plane that doesn't send it: the policy's name, as before")
         val row = readJson("""{"id": "ap_3", "line": "x", "from": "-@b", "askedBy": "The machine b", "verb": "close", "to": "s@c"}""") { ListedApproval.fromJson(it) }
         assertEquals("The machine b", row.askedBy)

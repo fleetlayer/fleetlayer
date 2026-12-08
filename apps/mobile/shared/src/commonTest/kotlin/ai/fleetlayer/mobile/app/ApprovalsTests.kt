@@ -168,7 +168,7 @@ class ApprovalsTests {
         approve.decide(approve = true)
         assertEquals(listOf(ApproverKeyKind.SIGN), signer.kinds)
         // The prompt's line comes from the fetched request alone.
-        assertTrue(signer.reasons.single().contains("release@studio"))
+        assertTrue(signer.reasons.single().contains("release on studio"))
         assertTrue(approve.gone)
         assertNull(approve.problem)
 

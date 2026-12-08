@@ -91,6 +91,12 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
     /// a v2 decision is bound to it, so without it the phone signs nothing.
     private static let approverFleet: [String: String] = ["id": "t1", "name": "Sam's fleet"]
     private static let approvalLine = "release on studio wants to call “reveal/deploy”, a tool of the 1password plugin on secrets"
+    /// The same line in pieces, as the control plane sends it with each request.
+    private static let approvalParts: [[String: String]] = [
+        ["t": "name", "s": "release"], ["t": "text", "s": " on "], ["t": "machine", "s": "studio"],
+        ["t": "text", "s": " wants to call "], ["t": "code", "s": "“reveal/deploy”"], ["t": "text", "s": ", a tool of the "],
+        ["t": "name", "s": "1password"], ["t": "text", "s": " plugin on "], ["t": "machine", "s": "secrets"],
+    ]
     private static let step: UInt64 = 1000
     private var stopped = false
 
@@ -160,10 +166,10 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
             let waiting = Self.locked { Self.approving }
             var list: [[String: Any]] = []
             if waiting {
-                list.append(["id": "ap_1", "line": Self.approvalLine, "from": "release@studio", "verb": "call", "to": "tool:1password/reveal/deploy@secrets", "status": "pending", "strong": true])
+                list.append(["id": "ap_1", "line": Self.approvalLine, "parts": Self.approvalParts, "askedBy": "release on studio", "from": "release@studio", "verb": "call", "to": "tool:1password/reveal/deploy@secrets", "status": "pending", "strong": true])
             }
             if Self.locked({ Self.proposing }) {
-                list.append(["id": "ap_2", "line": Self.proposalLine, "from": "docs@server", "verb": "update", "to": "instructions:everyone", "status": "pending", "strong": true, "detailBy": "fleetlayer"])
+                list.append(["id": "ap_2", "line": Self.proposalLine, "parts": Self.proposalParts, "askedBy": "docs on server", "from": "docs@server", "verb": "update", "to": "instructions:everyone", "status": "pending", "strong": true, "detailBy": "fleetlayer"])
             }
             return (200, ["approvals": list])
         case ("GET", "/v1/approvals/ap_2"):
@@ -174,7 +180,7 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
                     "request": [
                         "id": "ap_2", "from": "docs@server", "verb": "update", "to": "instructions:everyone",
                         "detail": Self.proposal, "detailBy": "fleetlayer", "holdMs": 0, "createdAt": 1_796_000_000_000, "status": "pending",
-                    ] as [String: Any], "line": Self.proposalLine, "fleet": Self.approverFleet,
+                    ] as [String: Any], "line": Self.proposalLine, "parts": Self.proposalParts, "askedBy": "docs on server", "fleet": Self.approverFleet,
                 ]
             )
         case ("POST", "/v1/approvals/ap_2"):
@@ -190,7 +196,7 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
                     "request": [
                         "id": "ap_1", "from": "release@studio", "verb": "call", "to": "tool:1password/reveal/deploy@secrets",
                         "detail": detail, "holdMs": 600_000, "createdAt": 1_796_000_000_000, "status": "pending",
-                    ] as [String: Any], "line": Self.approvalLine, "fleet": Self.approverFleet,
+                    ] as [String: Any], "line": Self.approvalLine, "parts": Self.approvalParts, "askedBy": "release on studio", "fleet": Self.approverFleet,
                 ]
             )
         case ("POST", "/v1/approvals/ap_1"):
@@ -380,6 +386,10 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
     /// session, and the machine that's offline named.
     nonisolated(unsafe) private static var proposing = true
     private static let proposalLine = "docs on server proposes new fleet instructions for everyone"
+    private static let proposalParts: [[String: String]] = [
+        ["t": "name", "s": "docs"], ["t": "text", "s": " on "], ["t": "machine", "s": "server"],
+        ["t": "text", "s": " proposes new fleet instructions for everyone"],
+    ]
     /// A proposed change to the fleet's instructions, as the control plane writes its detail.
     private static let proposal = """
         FROM FLEETLAYER: docs@server proposes new fleet instructions for `everyone`, read by every agent on every node in every session. Based on version 4 of that part.

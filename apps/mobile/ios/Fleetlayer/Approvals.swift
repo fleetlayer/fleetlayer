@@ -195,17 +195,15 @@ struct ApprovalsView: View {
             List(approvals?.pending ?? []) { row in
                 NavigationLink(value: row.id) {
                     VStack(alignment: .leading, spacing: Measure.lineGap(false)) {
-                        Text(row.line).font(Measure.name(false)).lineLimit(3)
+                        // The line names who's asking, so the raw address isn't repeated under it.
+                        lineText(row.parts, row.line).font(Measure.name(false)).lineLimit(3)
                         HStack(spacing: 6) {
-                            Text(row.askedBy ?? row.from)
                             if row.strong == true {
                                 Image(systemName: "lock.fill").imageScale(.small).accessibilityLabel("Needs you in person")
                             }
+                            if let at = row.createdAt { AskedAt(at) }
                         }
                         .font(Measure.detail(false)).foregroundStyle(.secondary)
-                        if let at = row.createdAt {
-                            AskedAt(at).font(Measure.detail(false)).foregroundStyle(.secondary)
-                        }
                     }
                     .padding(.vertical, Measure.rowPadding(false))
                 }
@@ -256,16 +254,16 @@ struct ApprovalView: View {
                 if let shown, !shown.decides {
                     // One they see but someone else decides: their agent's that goes to an admin, someone else's
                     // browser takeover.
-                    Text("Someone else decides this request.")
+                    Text(Copy.Approval.someoneElseDecides)
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 } else {
                     HStack(spacing: 12) {
-                        Button("Refuse", role: .cancel) { Task { await decide(false) } }
+                        Button(Copy.Approval.deny, role: .cancel) { Task { await decide(false) } }
                             .buttonStyle(.bordered)
                         Button {
                             Task { await decide(true) }
                         } label: {
-                            Label("Approve", systemImage: "faceid").frame(maxWidth: .infinity)
+                            Label(Copy.Approval.approve, systemImage: "faceid").frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
                     }

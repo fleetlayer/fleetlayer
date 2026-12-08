@@ -93,6 +93,28 @@ public struct ApproverFleet: Codable, Equatable, Sendable {
     public func isSame(as other: ApproverFleet) -> Bool { id == other.id && issuerLine == other.issuerLine }
 }
 
+/// A piece of a sentence for people, as the control plane splits it (`fleetlayer_protocol::plain::Part`), so every
+/// app shows it the same way: a name in the text's font, a computer in the secondary colour, code in mono, the rest as
+/// text. Its words are already safe to show (an agent's name quoted where it must be, hidden characters written out).
+public struct LinePart: Decodable, Equatable, Sendable {
+    public enum Kind: String, Sendable { case text, name, machine, code }
+    public var kind: Kind
+    public var text: String
+
+    public init(_ kind: Kind, _ text: String) {
+        (self.kind, self.text) = (kind, text)
+    }
+
+    enum CodingKeys: String, CodingKey { case kind = "t", text = "s" }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // A kind this app doesn't know yet shows as plain text.
+        kind = Kind(rawValue: (try? c.decode(String.self, forKey: .kind)) ?? "") ?? .text
+        text = try c.decode(String.self, forKey: .text)
+    }
+}
+
 /// `GET /v1/approvals/<id>`: the request and the control plane's plain line about it (made from `from`, `verb` and
 /// `to` alone).
 public struct ApprovalAnswer: Decodable, Equatable, Sendable {
@@ -101,6 +123,8 @@ public struct ApprovalAnswer: Decodable, Equatable, Sendable {
     /// Who asks, in words ("The machine laptop"), from `from` alone (sc-11074); nil from a control plane that doesn't
     /// say.
     public var askedBy: String?
+    /// The same line in pieces, for showing names, computers and code apart; nil from an older control plane.
+    public var parts: [LinePart]?
     /// The fleet the control plane says the request is in. Only compared with the device's own saved fleet, never
     /// signed from.
     public var fleet: ApproverFleet?
@@ -111,9 +135,11 @@ public struct ApprovalAnswer: Decodable, Equatable, Sendable {
     public var decides: Bool { mayDecide ?? true }
 
     public init(
-        request: Approval, line: String, askedBy: String? = nil, fleet: ApproverFleet? = nil, mayDecide: Bool? = nil
+        request: Approval, line: String, askedBy: String? = nil, parts: [LinePart]? = nil, fleet: ApproverFleet? = nil,
+        mayDecide: Bool? = nil
     ) {
-        (self.request, self.line, self.askedBy, self.fleet, self.mayDecide) = (request, line, askedBy, fleet, mayDecide)
+        (self.request, self.line, self.askedBy, self.parts, self.fleet, self.mayDecide) =
+            (request, line, askedBy, parts, fleet, mayDecide)
     }
 }
 
@@ -121,6 +147,8 @@ public struct ApprovalAnswer: Decodable, Equatable, Sendable {
 public struct ListedApproval: Decodable, Equatable, Sendable, Identifiable {
     public var id: String
     public var line: String
+    /// The same line in pieces (see `LinePart`); nil from an older control plane.
+    public var parts: [LinePart]?
     public var from: String
     public var verb: String
     public var to: String
@@ -254,11 +282,18 @@ public struct RevealDetail: Decodable, Equatable, Sendable {
 }
 
 extension ApprovalAnswer {
-    /// The line beside the Face ID or Touch ID prompt, from the fetched request alone: who wants what, and for a
-    /// reveal how many secrets, for which command and why. Cut to `most` characters (iOS shows about two lines).
+    /// The line beside the Face ID or Touch ID prompt, from the fetched request alone: who wants what (the control
+    /// plane's line, which names the asker), and for a reveal how many secrets, for which command and why. Cut to
+    /// `most` characters (iOS shows about two lines).
+    /// Whether the line starts with who asks in the same words ("release on studio wants to …"), so a screen needn't
+    /// say it again under it.
+    public var askedByOpensLine: Bool {
+        guard let by = askedBy, !by.isEmpty else { return false }
+        return line.lowercased().hasPrefix(by.lowercased() + " ")
+    }
+
     public func reason(most: Int = 140) -> String {
-        let first = line.split(whereSeparator: \.isNewline).first.map(String.init) ?? line
-        var text = "\(askedBy ?? request.from) wants: \(first)"
+        var text = line.split(whereSeparator: \.isNewline).first.map(String.init) ?? line
         if let reveal = RevealDetail(request.detail) {
             let count = reveal.refs.count
             text += ". \(count) secret\(count == 1 ? "" : "s")"

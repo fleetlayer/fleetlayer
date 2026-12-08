@@ -13,10 +13,11 @@ public struct ApprovalContent: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(answer.line).font(.headline).fixedSize(horizontal: false, vertical: true)
+            lineText(answer.parts, answer.line).font(.headline).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("approval.line")
             VStack(alignment: .leading, spacing: 6) {
-                fact("Asked by", answer.askedBy ?? answer.request.from)
+                // Who asks, unless the sentence already starts with them in the same words (nearly always).
+                if !answer.askedByOpensLine { fact("Asked by", answer.askedBy ?? answer.request.from) }
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text("Asked").foregroundStyle(.secondary).frame(width: 70, alignment: .leading)
                     AskedAt(answer.request.createdAt).fixedSize(horizontal: false, vertical: true)
@@ -45,8 +46,7 @@ public struct ApprovalContent: View {
                 fleetlayers(FleetlayerDetail(detail))
             } else if let detail = answer.request.detail, !detail.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    // The asker wrote this part: it's shown, never trusted.
-                    Text("In its own words").font(.caption).foregroundStyle(.secondary).textCase(.uppercase)
+                    // The asker wrote this part: it's shown, never trusted, beside the bar that marks an agent's words.
                     if let reveal = RevealDetail(detail) {
                         if let why = reveal.why, !why.isEmpty { Text(why).fixedSize(horizontal: false, vertical: true) }
                         if let command = reveal.command, !command.isEmpty { fact("Runs", command, mono: true) }
@@ -56,6 +56,7 @@ public struct ApprovalContent: View {
                         Text(detail).font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }
                 }
+                .agentWords()
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8))
@@ -65,18 +66,17 @@ public struct ApprovalContent: View {
     }
 
     /// A detail the control plane wrote from what it stored (a proposed change: the diff, then the whole new text):
-    /// the agent's one line on its own, marked as its words, then every line as written, in a box that scrolls.
+    /// the agent's one line on its own, beside the bar that marks its words, then every line as written, in a box that
+    /// scrolls.
     private func fleetlayers(_ detail: FleetlayerDetail) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if let reason = detail.reason, !reason.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("In its own words").font(.caption).foregroundStyle(.secondary).textCase(.uppercase)
-                    Text(verbatim: reason).font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8))
-                .accessibilityIdentifier("approval.reason")
+                Text(verbatim: reason).font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    .agentWords()
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityIdentifier("approval.reason")
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text("From Fleetlayer").font(.caption).foregroundStyle(.secondary).textCase(.uppercase)
@@ -110,5 +110,15 @@ public struct ApprovalContent: View {
                 .textSelection(.enabled)
         }
         .font(.callout)
+    }
+}
+
+extension View {
+    /// Words an agent wrote, beside the orange bar that marks them as the agent's, never Fleetlayer's. No heading says
+    /// whose they are (Nathan, 8 Dec 2026: "it's obvious"), as on Android (sc-11403).
+    func agentWords() -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 12)
+            .overlay(alignment: .leading) { RoundedRectangle(cornerRadius: 2).fill(Color.orange).frame(width: 3) }
     }
 }

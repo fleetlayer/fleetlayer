@@ -161,7 +161,7 @@ struct ApprovalWindow: View {
                 Text(problem).foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 12) {
-                Button("Refuse", role: .cancel) { Task { await model.decide(approve: false) } }
+                Button(Copy.Approval.deny, role: .cancel) { Task { await model.decide(approve: false) } }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 if let touch = model.touch {
@@ -172,7 +172,7 @@ struct ApprovalWindow: View {
                         model.startTouch()
                         if model.touch == nil { Task { await model.decide(approve: true) } }
                     } label: {
-                        Label("Approve", systemImage: "touchid")
+                        Label(Copy.Approval.approve, systemImage: "touchid")
                     }
                     .keyboardShortcut(.defaultAction)
                 }
