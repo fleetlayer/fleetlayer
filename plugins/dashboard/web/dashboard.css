@@ -117,13 +117,13 @@ section { margin-top: 2.5rem; }
 .notice.is-ok { background: var(--color-ok-soft); color: var(--color-ok); }
 .notice.is-warn { background: var(--color-warn-soft); color: var(--color-warn-ink); }
 .notice-text { color: var(--color-ink); }
-/* Signed out while on a page (dashboard.js, `signin`): above the live view, which never redraws it. */
-/* Fixed, so it takes no cell of the page's grid; over the page's column, below the phone's top bar. */
-.signed-out-wrap { position: fixed; z-index: 25; top: var(--space-sm); left: calc(15rem + var(--space-md)); right: var(--space-md); max-width: 78rem; }
-.signed-out { align-items: center; justify-content: space-between; flex-wrap: wrap; margin: 0; box-shadow: var(--shadow-pop); }
+/* Signed out while on a page (dashboard.js, `signin`): the first thing in the page's column, pushing the title down,
+   kept in view while the page scrolls and across the live view's updates. Flat: it sits in the flow. */
+.signed-out-wrap { position: sticky; z-index: 5; top: var(--space-sm); margin-bottom: var(--space-md); }
+.signed-out { align-items: center; justify-content: space-between; flex-wrap: wrap; margin: 0; }
 .signed-out .notice-text { margin: 0; flex: 1 1 16rem; }
 @media (max-width: 47.99rem) {
-  .signed-out-wrap { top: calc(3.25rem + var(--space-xs)); left: var(--space-sm); right: var(--space-sm); }
+  .signed-out-wrap { top: calc(3.25rem + var(--space-xs)); }
 }
 
 /* The four numbers: one strip, cells divided by hairlines. The number stays ink; a small dot by the label says when one

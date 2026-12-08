@@ -76,7 +76,8 @@ const signin = (() => {
     a.addEventListener("click", () => { save(lastPressed && { ...lastPressed, resend: false }); drop(TRIP); });
     box.append(p, a);
     wrap.append(box);
-    document.body.append(wrap);
+    const main = document.getElementById("main");
+    if (main) main.prepend(wrap); else document.body.prepend(wrap);
     shown = wrap;
   };
 
@@ -144,7 +145,10 @@ function swapKeeping(target, html) {
     if (el.dataset.dirty || el.querySelector(".is-sending") || el.contains(active)) kept.set(el.dataset.keep, el);
   });
   const caret = active && "selectionStart" in active ? [active.selectionStart, active.selectionEnd] : null;
+  // The signed-out notice (`signin`) isn't part of the view: it stays at the top across updates.
+  const pinned = target.querySelector(":scope > .signed-out-wrap");
   target.innerHTML = html;
+  if (pinned) target.prepend(pinned);
   kept.forEach((el, key) => {
     const fresh = [...target.querySelectorAll("[data-keep]")].find((n) => n.dataset.keep === key);
     if (fresh) fresh.replaceWith(el);
