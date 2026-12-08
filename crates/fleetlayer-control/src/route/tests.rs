@@ -893,34 +893,35 @@ pub(super) mod start {
         assert!(home.served.lock().await.is_empty());
     }
 
-    /// Resuming makes the caller the session's parent, which reads it: a runner that may start sessions but not read
-    /// this one can't resume it (it may still start new ones).
+    /// A resume makes nobody its parent (sc-11233), so it needs neither read nor close of the session: a runner that
+    /// may start sessions but not read this one resumes it, and gets no read through `children` from it.
     #[tokio::test]
-    async fn a_resume_needs_read_of_the_session_too() {
+    async fn a_resume_needs_no_read_of_the_session_and_makes_nobody_its_parent() {
         let (app, home) = fleet().await;
         let s = json!({"sessionId": "id-notes", "meta": {"tab": "notes", "running": false}, "ended": null});
         crate::db::replace_sessions(&app.db, "default", "home", &[s]).await.unwrap();
-        let policy = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"planning@laptop\", can: read, to: [\"notes@home\"] }\n";
+        let policy = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"planning@laptop\", can: [read, close], to: [\"notes@home\"] }\n";
         crate::authz::store(&app.db, "default", policy).await.unwrap();
         let mut r = req("planning", "notes");
         r.spec.resume = Some("id-notes".into());
-        let e = start_session(&app, "default", "laptop", r).await.unwrap_err();
-        assert!(e.message.contains("makes you its parent"), "{}", e.message);
-        assert!(home.served.lock().await.is_empty());
-        start_session(&app, "default", "laptop", req("planning", "fresh")).await.unwrap();
+        start_session(&app, "default", "laptop", r).await.unwrap();
         assert_eq!(home.served.lock().await.len(), 1);
+        assert_eq!(crate::parents::started_by_id(&app, "default", "home", "s1").await, None);
+        assert_eq!(crate::parents::started_by_id(&app, "default", "home", "id-notes").await, None);
     }
 
-    /// Resuming makes the caller the session's parent, so it needs the right to act on the session (`close`), not just
-    /// to start sessions there: a session that may only start sessions on home can't resume another's ended session
-    /// (and read it), while its parent can.
+    /// A resumed session's earlier parent stands again while it's still running, whoever resumed it; once that parent
+    /// has gone, a resume leaves the session with none (sc-11233).
     #[tokio::test]
-    async fn a_start_only_session_cant_resume_an_ended_session_it_didnt_start_but_its_parent_can() {
+    async fn a_resume_restores_a_still_running_parent_and_otherwise_leaves_none() {
         let (app, home) = fleet().await;
-        let lap = |id: &str, tab: &str| json!({"sessionId": id, "meta": {"tab": tab, "running": true}});
-        crate::db::replace_sessions(&app.db, "default", "laptop", &[lap("p1", "planning"), lap("o1", "other")])
-            .await
-            .unwrap();
+        let lap = |running: bool| {
+            vec![
+                json!({"sessionId": "p1", "meta": {"tab": "planning", "running": running}}),
+                json!({"sessionId": "o1", "meta": {"tab": "other", "running": true}}),
+            ]
+        };
+        crate::db::replace_sessions(&app.db, "default", "laptop", &lap(true)).await.unwrap();
         let gone = json!({"sessionId": "id-old", "meta": {"tab": "old", "running": false}, "ended": null});
         crate::db::replace_sessions(&app.db, "default", "home", &[gone]).await.unwrap();
         crate::parents::record(
@@ -937,22 +938,42 @@ pub(super) mod start {
         )
         .await
         .unwrap();
-        let policy = "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: [\"*@home\"] }\n  - { who: \"*\", can: [close, read], to: [children] }\n";
+        sqlx::query("UPDATE session_parents SET notified_at = 1, worked = 1").execute(&app.db).await.unwrap();
+        // Start-only, plus messages: no close or read of what it didn't start.
+        let policy = "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: \"*@laptop\", can: [start, message], to: [\"*@home\"] }\n  - { who: \"*\", can: [close, read], to: [children] }\n";
         crate::authz::store(&app.db, "default", policy).await.unwrap();
-        let resume = |tab: &str, id: &'static str| {
-            let mut r = req(tab, "old");
-            r.caller_session_id = Some(id.into());
-            r.spec.resume = Some("id-old".into());
-            r
-        };
-        let e = start_session(&app, "default", "laptop", resume("other", "o1")).await.unwrap_err();
-        assert!(e.message.contains("makes you its parent"), "{}", e.message);
-        assert!(home.served.lock().await.is_empty(), "nothing reached home");
-        // Starting a new session there is still fine.
-        start_session(&app, "default", "laptop", req("other", "fresh")).await.unwrap();
-        // Its parent may resume it.
-        start_session(&app, "default", "laptop", resume("planning", "p1")).await.unwrap();
+        let mut r = req("other", "old");
+        r.caller_session_id = Some("o1".into());
+        r.spec.resume = Some("id-old".into());
+        start_session(&app, "default", "laptop", r.clone()).await.unwrap();
+        // Planning is its parent again, to be told once more when it's done; the resumer isn't.
+        let p = crate::parents::of(&app, "default", "home", "s1", Some("old")).await.unwrap();
+        assert_eq!((p.parent.as_str(), p.via.as_str(), p.notified_at, p.worked), ("planning@laptop", "resume", None, false));
+        assert_eq!(crate::parents::started_by_id(&app, "default", "home", "s1").await.as_deref(), Some("p1@laptop"));
+        // Planning gone: the next resume leaves it with no parent.
+        crate::db::replace_sessions(&app.db, "default", "laptop", &lap(false)).await.unwrap();
+        r.spec.resume = Some("s1".into());
+        start_session(&app, "default", "laptop", r).await.unwrap();
+        assert!(crate::parents::of(&app, "default", "home", "s1", Some("old")).await.is_none());
         assert_eq!(home.served.lock().await.len(), 2);
+    }
+
+    /// A resume's first prompt goes in as the caller's message, so it needs what that message needs (sc-11233).
+    #[tokio::test]
+    async fn a_resumes_first_prompt_is_checked_as_a_message_into_the_session() {
+        let (app, home) = fleet().await;
+        let s = json!({"sessionId": "id-notes", "meta": {"tab": "notes", "running": false}, "ended": null});
+        crate::db::replace_sessions(&app.db, "default", "home", &[s]).await.unwrap();
+        let policy = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"planning@laptop\", can: message, to: [\"notes@home\"] }\n";
+        crate::authz::store(&app.db, "default", policy).await.unwrap();
+        let mut r = req("planning", "notes");
+        r.spec.resume = Some("id-notes".into());
+        let e = start_session(&app, "default", "laptop", r.clone()).await.unwrap_err();
+        assert!(e.message.contains("first prompt is a message"), "{}", e.message);
+        assert!(home.served.lock().await.is_empty());
+        r.spec.prompt = None;
+        start_session(&app, "default", "laptop", r).await.unwrap();
+        assert_eq!(home.served.lock().await.len(), 1);
     }
 
     /// A new tab name never takes a resume outside what the caller may start: the resumed session is decided as a
