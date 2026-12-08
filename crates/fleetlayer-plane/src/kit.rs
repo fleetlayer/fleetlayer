@@ -97,12 +97,12 @@ pub fn check_served(card: &crate::Card, versions: &[Version], proof: Option<&Pro
     if card.recovery.as_deref() != Some(crate::RECOVERY_KIT) {
         return Ok(());
     }
-    let v1 = versions.first().filter(|v| v.draft.version == 1).ok_or("the plane's root has no version 1")?;
+    let v1 = versions.first().filter(|v| v.draft.version == 1).ok_or("the fleet key has no version 1")?;
     let p = proof.ok_or(
-        "this plane was set up by its owner's app, and it serves no kit proof for its root: the root may not be the \
-         owner's",
+        "this control plane was set up by its owner's app, and it serves no kit proof for its fleet key: the fleet key \
+         may not be the owner's",
     )?;
-    check(p, v1, &unb64(&card.recovery_hash)?).map_err(|e| format!("the root's kit proof doesn't check out: {e}"))
+    check(p, v1, &unb64(&card.recovery_hash)?).map_err(|e| format!("the fleet key's kit proof doesn't check out: {e}"))
 }
 
 /// The proof as the HTTP header carries it.

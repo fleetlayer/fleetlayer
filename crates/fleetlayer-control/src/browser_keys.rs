@@ -213,7 +213,7 @@ async fn admin_of(db: &Db, plane: &str, root: &str, by: &str, at: i64) -> Result
         .admins
         .into_iter()
         .find(|a| a.kid == by)
-        .ok_or_else(|| refuse(StatusCode::FORBIDDEN, format!("{by} isn't an admin of this control plane's root")))
+        .ok_or_else(|| refuse(StatusCode::FORBIDDEN, format!("{by} isn't an admin of this control plane's fleet key")))
 }
 
 /// The dashboard's origin from `control.yaml`'s `dashboard` (`https://host[:port]`), which `/.well-known/fleetlayer`

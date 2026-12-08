@@ -625,7 +625,9 @@ mod tests {
         // A kit plane's history names its kit ID: a rotation signed for the hand-set-up ID doesn't replay there.
         let k2 = Key::generate().unwrap();
         let hand_rot = p.rot(&p.g, &k2, 1, NOW, false);
-        assert!(replay_for(&p.g.public(), &p.rh, true, &[hand_rot], NOW).unwrap_err().contains("another control plane"));
+        assert!(
+            replay_for(&p.g.public(), &p.rh, true, &[hand_rot], NOW).unwrap_err().contains("another control plane")
+        );
     }
 
     fn refused(r: Result<Vec<KeyState>, String>, says: &str) {

@@ -851,7 +851,7 @@ async fn plane_id(db: &Db) -> Result<String, Refusal> {
         .await
         .map_err(internal)?
         .map(|s| s.plane)
-        .ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "this control plane has no root yet"))
+        .ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "this control plane has no fleet key yet"))
 }
 
 /// Whether the request carries the provisioner's relay token.

@@ -369,7 +369,10 @@ impl New {
             || !chain::is_id(&target.root, "fr_")
             || !chain::is_person(&target.person)
         {
-            return Err(end("fleetlayer.bad_link", "that isn't a control plane, a root and a person a chain can name"));
+            return Err(end(
+                "fleetlayer.bad_link",
+                "that isn't a control plane, a fleet key and a person a chain can name",
+            ));
         }
         device_ok(&device)?;
         let start = Start {

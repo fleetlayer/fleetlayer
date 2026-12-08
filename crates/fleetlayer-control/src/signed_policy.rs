@@ -103,9 +103,9 @@ pub async fn accept(db: &Db, p: &SignedPolicy, now: i64) -> Result<(), Refusal> 
     let s = crate::plane_root::state(db)
         .await
         .map_err(internal)?
-        .ok_or((StatusCode::CONFLICT, "this control plane has no root yet".to_string()))?;
+        .ok_or((StatusCode::CONFLICT, "this control plane has no fleet key yet".to_string()))?;
     if !s.admins.contains(&p.signer) {
-        return Err((StatusCode::FORBIDDEN, format!("{} isn't one of the root's admins", p.signer.kid)));
+        return Err((StatusCode::FORBIDDEN, format!("{} isn't one of the fleet key's admins", p.signer.kid)));
     }
     p.check(&p.tenant, &s, now).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let fleet = crate::directory::Fleet::load(db).await.map_err(internal)?;

@@ -230,8 +230,7 @@ pub async fn accept_proved(
     // The proof checked here, kept with version 1 and served with the chain, for clients to check against the card.
     let mut checked = None;
     if before.is_none() {
-        let code =
-            code.ok_or((StatusCode::UNAUTHORIZED, "making a control plane's root takes its setup code".to_string()))?;
+        let code = code.ok_or((StatusCode::UNAUTHORIZED, "making the fleet key takes its setup code".to_string()))?;
         // A plane its owner's app initialised (`POST /v1/plane/init`): only the code that init used, and that one even
         // if it was replaced since (whoever initialised the plane holds it; a replacement made in between mustn't
         // lock its owner out).

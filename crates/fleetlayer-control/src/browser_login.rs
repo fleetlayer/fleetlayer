@@ -147,7 +147,7 @@ async fn plane_id(db: &Db) -> Result<String, Refusal> {
         .await
         .map_err(internal)?
         .map(|s| s.plane)
-        .ok_or_else(|| refuse(StatusCode::CONFLICT, "this control plane has no root yet"))
+        .ok_or_else(|| refuse(StatusCode::CONFLICT, "this control plane has no fleet key yet"))
 }
 
 #[derive(Debug, Deserialize)]

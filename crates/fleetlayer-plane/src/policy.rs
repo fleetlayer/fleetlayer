@@ -172,12 +172,15 @@ impl SignedPolicy {
         }
         if self.root_version > s.version {
             return Err(format!(
-                "the policy names root version {}, newer than version {} held here: fetch the root first",
+                "the policy names fleet key version {}, newer than version {} held here: fetch the fleet key first",
                 self.root_version, s.version
             ));
         }
         if !s.admins.contains(&self.signer) {
-            return Err(format!("the policy is signed by {}, who isn't one of the root's admins", self.signer.kid));
+            return Err(format!(
+                "the policy is signed by {}, who isn't one of the fleet key's admins",
+                self.signer.kid
+            ));
         }
         if self.at > now + SKEW_S {
             return Err("the policy is signed with a time in the future".into());
@@ -282,17 +285,21 @@ pub fn history<'a>(
         v.follows(at.as_ref())?;
         if v.root_version < root_version {
             return Err(format!(
-                "version {} names root version {}, older than version {root_version} named before it",
+                "version {} names fleet key version {}, older than version {root_version} named before it",
                 v.version, v.root_version
             ));
         }
         let named = usize::try_from(v.root_version).ok().and_then(|n| n.checked_sub(1)).and_then(|i| roots.get(i));
         let Some(named) = named else {
-            return Err(format!("version {} names root version {}, which this root hasn't", v.version, v.root_version));
+            return Err(format!(
+                "version {} names fleet key version {}, which this fleet key \
+                hasn't",
+                v.version, v.root_version
+            ));
         };
         if !named.admins.contains(&v.signer) {
             return Err(format!(
-                "version {} is signed by {}, who wasn't an admin in version {} of the root",
+                "version {} is signed by {}, who wasn't an admin in version {} of the fleet key",
                 v.version, v.signer.kid, v.root_version
             ));
         }
@@ -395,11 +402,11 @@ mod tests {
         let p = SignedPolicy::make(&draft(1, None, "version: 2\n", NOW), &a).unwrap();
         assert_eq!(p.check("t_1", &s, NOW), Ok(()));
         let by_b = SignedPolicy::make(&draft(1, None, "version: 2\n", NOW), &b).unwrap();
-        assert!(by_b.check("t_1", &s, NOW).unwrap_err().contains("isn't one of the root's admins"));
+        assert!(by_b.check("t_1", &s, NOW).unwrap_err().contains("isn't one of the fleet key's admins"));
         let other_root = SignedPolicy::make(&Draft { root: "fr_y", ..draft(1, None, "version: 2\n", NOW) }, &a);
         assert!(other_root.unwrap().check("t_1", &s, NOW).unwrap_err().contains("root fr_y"));
         let newer_root = SignedPolicy::make(&Draft { root_version: 4, ..draft(1, None, "x", NOW) }, &a).unwrap();
-        assert!(newer_root.check("t_1", &s, NOW).unwrap_err().contains("fetch the root"));
+        assert!(newer_root.check("t_1", &s, NOW).unwrap_err().contains("fetch the fleet key"));
         assert!(p.check("t_1", &s, NOW - SKEW_S - 1).unwrap_err().contains("future"));
     }
 
@@ -489,7 +496,7 @@ mod tests {
         let s2 = State { version: 4, admins: vec![b.admin().clone()], ..s.clone() };
         let mut r2 = r.clone();
         r2.push(s2.clone());
-        assert!(replay("t_1", None, &c, &r2, NOW + 20).unwrap_err().contains("isn't one of the root's admins"));
+        assert!(replay("t_1", None, &c, &r2, NOW + 20).unwrap_err().contains("isn't one of the fleet key's admins"));
         let h3 = c[2].hash();
         let v4 = SignedPolicy::make(&Draft { root_version: 4, ..draft(4, Some(&h3), "version: 2\n", NOW + 30) }, &b)
             .unwrap();
