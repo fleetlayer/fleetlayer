@@ -188,7 +188,7 @@ The New Session pane (the + on Sessions) is filled from `GET /v1/sessions/start`
 from lists in the app: each machine the person may start on, its harnesses, its session managers (the first is the
 one it uses when none is named, so the app doesn't name it), the folders its sessions worked in, and its room. The
 machine with the most room is chosen first, as the control plane orders them when it refuses a start onto a full one;
-a full machine is marked and warned about, and can still be chosen (the control plane has the last word). The start
+a full machine is marked and greyed out in the list, since a start there is refused until it has room. The start
 goes through the same checks as `fleetlayer session start`, as the person.
 Each machine's `owner` says who else reads what's started there: a team's machine (`team:<name>`) is marked shared,
 and the form names the team ("everyone" for `tenant`). The person's own machines and ones nobody owns say nothing:

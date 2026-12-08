@@ -18,7 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * New Session (sc-9584): a name, the machine (the one with the most room first; a full one warned about but allowed),
+ * New Session (sc-9584): a name, the machine (the one with the most room first; a full one shown but not choosable),
  * its harness, session manager and model, the folder, an optional first message and a usage tier. Once it's started
  * and the fleet lists it, its conversation opens.
  */
@@ -89,8 +89,9 @@ private fun Form(form: NewSessionForm) {
                         MenuItem(
                             n.node + listOfNotNull(if (n.full != null) "full" else null, n.sharedWith?.let { "shared" })
                                 .takeIf { it.isNotEmpty() }?.joinToString(", ", " (", ")").orEmpty(),
-                            symbol = if (n.full != null) Symbols.exclamationTriangle else null,
                             chosen = n.node == form.node,
+                            // A start on a full machine is refused, so it can't be chosen (sc-11260).
+                            enabled = n.full == null || n.node == form.node,
                         ) { form.choose(n.node) }
                     },
                 )
