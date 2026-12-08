@@ -13,6 +13,9 @@ use serde_json::Value;
 use crate::Node;
 use crate::sessions::Session;
 
+/// The most characters of the message a refusal quotes.
+const EXCERPT: usize = 74;
+
 /// How long reading the transcript may take before the close goes ahead unchecked.
 const WITHIN: Duration = Duration::from_secs(10);
 
@@ -47,9 +50,10 @@ pub(crate) async fn check(node: &Node, session: &Session, name: &str) -> Result<
         Some(what) => Err(crate::act::why(
             "waiting",
             RpcError::refused(format!(
-                "{name}'s last message waits on the person, who hasn't answered since: \"{what}\". Have it ask that \
-                 with `fleetlayer ask` before it closes (a question stays with the person after its session closes, \
-                 and answering it resumes the session), or close with --force once the person has dealt with it"
+                "{name}'s last message is still waiting on the person:\n  \"{what}\"\nAsk it with `fleetlayer ask` \
+                 before closing: the question stays with them after\nthe session closes, and their answer resumes \
+                 it.\nOr, once they've dealt with it: fleetlayer session close {name}@{} --force",
+                node.name
             )),
         )),
         None => Ok(()),
@@ -171,10 +175,10 @@ fn sentence_with<'a>(p: &'a str, lower: &str, phrase: &str) -> &'a str {
     p[start..end].trim()
 }
 
-/// A quote on one line, at most 160 characters.
+/// A quote on one line, short enough that the refusal's indented, quoted line fits 80 columns.
 fn excerpt(text: &str) -> String {
     let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match one.char_indices().nth(160) {
+    match one.char_indices().nth(EXCERPT) {
         Some((i, _)) => format!("{}…", &one[..i]),
         None => one,
     }
@@ -219,6 +223,15 @@ mod tests {
     fn a_question_in_code_or_early_on_does_not_count() {
         let t = "Why did it fail? The lock was held.\n\nI released it.\n\nIt passes now with `x?` and\n```\nok?\n```";
         assert_eq!(asks(t), None);
+    }
+
+    #[test]
+    fn a_long_question_is_cut_to_fit_80_columns() {
+        let long = format!("{} or should I wait?", "Shall I merge the branch now that every check has passed ".repeat(3));
+        let q = asks(&long).unwrap();
+        assert_eq!(q.chars().count(), EXCERPT + 1, "{q}");
+        assert!(q.ends_with('…'));
+        assert!(format!("  \"{q}\"").chars().count() <= 80);
     }
 
     #[test]

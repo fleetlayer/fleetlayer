@@ -100,9 +100,11 @@ decide, or hands you a page or a link, and you haven't answered since. So an age
 whose report or question you haven't seen:
 
 ```text
-taste's last message waits on the person, who hasn't answered since: "Screenshots: https://pages.example.com/taste/".
-Have it ask that with `fleetlayer ask` before it closes (a question stays with the person after its session closes,
-and answering it resumes the session), or close with --force once the person has dealt with it
+taste's last message is still waiting on the person:
+  "Screenshots: https://pages.example.com/taste/"
+Ask it with `fleetlayer ask` before closing: the question stays with them after
+the session closes, and their answer resumes it.
+Or, once they've dealt with it: fleetlayer session close taste@laptop --force
 ```
 
 A session that asked with `fleetlayer ask` closes: its questions stay on your list, and answering one resumes it.
