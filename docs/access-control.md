@@ -75,8 +75,9 @@ session's ID that no rule names is never a reason to refuse. A session named by 
 the tab it has now. Its node sets its tab names, so an agent you don't trust to rename its tab belongs on a node of its
 own. A resume is decided as a start of the session it resumes, under that session's names, as well as of the tab it's
 given, and its first prompt, if it has one, as a message from you into that session (a subscription's resume, by the
-session's own node, as `start` alone). A resume doesn't make you its parent, so it needs neither `close` nor `read`
-of the session: you can resume a session you can't read. Approvals and reasons are asked once, under the tab name.
+session's own node, as `start` alone). A resume doesn't make you its parent, so under the session's own tab it needs
+neither `close` nor `read` of it: you can resume a session you can't read. Under another tab it needs both, since the
+session would then go by a name your allow rules cover. Approvals and reasons are asked once, under the tab name.
 
 `*` matches any run of characters. A node is one machine, or one Unix user on a shared machine: the node is the trust
 boundary, because every process of that user can claim to be any of its sessions. Give an agent you trust less its

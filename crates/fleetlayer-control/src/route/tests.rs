@@ -952,10 +952,40 @@ pub(super) mod start {
         assert_eq!(crate::parents::started_by_id(&app, "default", "home", "s1").await.as_deref(), Some("p1@laptop"));
         // Planning gone: the next resume leaves it with no parent.
         crate::db::replace_sessions(&app.db, "default", "laptop", &lap(false)).await.unwrap();
+        let resumed = json!({"sessionId": "s1", "meta": {"tab": "old", "running": false}, "ended": null});
+        crate::db::replace_sessions(&app.db, "default", "home", &[resumed]).await.unwrap();
         r.spec.resume = Some("s1".into());
         start_session(&app, "default", "laptop", r).await.unwrap();
         assert!(crate::parents::of(&app, "default", "home", "s1", Some("old")).await.is_none());
         assert_eq!(home.served.lock().await.len(), 2);
+    }
+
+    /// A resume under another tab than the session's own would put it under someone else's allow rules (they're
+    /// decided under the tab it has now): that still needs close and read of it, with a prompt or without. Under its
+    /// own tab, start alone (audit of sc-11233).
+    #[tokio::test]
+    async fn a_resume_into_a_tab_the_caller_may_read_still_needs_read_of_the_session() {
+        let (app, home) = fleet().await;
+        let s = json!({"sessionId": "id-lee", "meta": {"tab": "lee-private", "running": false}, "ended": null});
+        crate::db::replace_sessions(&app.db, "default", "home", &[s]).await.unwrap();
+        let policy = "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: \"x@laptop\", can: start, to: [\"*@home\"] }\n  - { who: \"x@laptop\", can: [read, message, close], to: [\"scratch-*@home\"] }\n";
+        crate::authz::store(&app.db, "default", policy).await.unwrap();
+        for prompt in [None, Some("hello".to_string())] {
+            let mut r = req("x", "scratch-1");
+            r.spec.resume = Some("id-lee".into());
+            r.spec.prompt = prompt;
+            let e = start_session(&app, "default", "laptop", r).await.unwrap_err();
+            assert!(e.message.contains("takes it over"), "{}", e.message);
+        }
+        assert!(home.served.lock().await.is_empty(), "nothing reached home");
+        // Its own tab: start alone, without a prompt (a prompt still needs message, which it hasn't).
+        let mut r = req("x", "lee-private");
+        r.spec.resume = Some("id-lee".into());
+        r.spec.prompt = None;
+        start_session(&app, "default", "laptop", r).await.unwrap();
+        assert_eq!(home.served.lock().await.len(), 1);
+        // And it still may not read it afterwards.
+        assert!(!crate::authz::may_read(&app, "default", "x@laptop", "lee-private@home").await);
     }
 
     /// A resume's first prompt goes in as the caller's message, so it needs what that message needs (sc-11233).

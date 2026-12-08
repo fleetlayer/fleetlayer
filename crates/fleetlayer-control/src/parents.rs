@@ -230,7 +230,9 @@ pub async fn record(
 }
 
 /// Whether the parent `key` (`<session ID>@<node>`, or a name) is a session still running (sc-11233): listed by its
-/// node and not gone. A plugin or a shell is nobody's parent once its session has been resumed.
+/// node and not gone. A plugin or a shell is nobody's parent once its session has been resumed. A parent recorded by
+/// its name (no session ID came with its start) is whichever session holds that tab now: a tab is a role's identity
+/// across restarts, as everywhere else a session goes by its name.
 async fn still_running(app: &App, tenant: &str, key: &str) -> bool {
     if kind_of(key) != "session" {
         return false;

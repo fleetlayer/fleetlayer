@@ -265,7 +265,8 @@ don't poll it, sleep, or set a watch for its end. `--notify blocked` also tells 
 (answer it, or tell the person); `--no-notify` tells you nothing (for a session you hand off and forget). Read more of
 what it did with `fleetlayer transcript <tab>@<node>`, if the policy lets you. `fleetlayer fleet --tree` shows who
 started whom. A policy that keeps it from messaging you drops the notice; then use `fleetlayer watch --session`.
-Resuming a session doesn't make you its parent, and needs no right to read or close it: you aren't told when it's
+Resuming a session doesn't make you its parent, and under its own tab (or with no `--tab`) needs no right to read or
+close it (under another tab it does): you aren't told when it's
 done (the session that started it is, if it's still running), so use `fleetlayer watch --session` if you need to
 know. A resume's `--prompt` is checked like a message from you into that session.
 

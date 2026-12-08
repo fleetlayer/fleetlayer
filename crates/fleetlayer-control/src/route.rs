@@ -711,8 +711,8 @@ pub fn start_spec_tiered(t: &l::SessionStart, tier: Option<u8>) -> (String, Stri
 
 /// `start` on `target` for `caller`, the approval bound to the whole spec. A resume is also checked as `start` on the
 /// session it resumes, under every name it goes by, whatever tab it's given, and its first prompt as a message into
-/// it. A resume makes nobody its parent (sc-11233), so it needs neither `close` nor `read` of it. Answers the approvals
-/// to spend once the start is counted.
+/// it. A resume makes nobody its parent (sc-11233), so under the session's own tab it needs neither `close` nor `read`
+/// of it; under another tab it still needs both. Answers the approvals to spend once the start is counted.
 async fn check_start(
     app: &App,
     tenant: &str,
@@ -743,9 +743,35 @@ async fn check_start(
             return Err(e);
         }
         to_spend.extend(out.to_spend);
+        let own_shell = caller == format!("-@{}", t.node);
+        // Under another tab than its own, the session would go by a name whose allow rules are someone else's (allow
+        // rules are decided under the tab a session has now): taking it there takes it over, so that still needs
+        // `close` and `read` of it, as a resume always did before sc-11233. A session the plane hasn't seen with a
+        // tab counts as renamed by any tab. Not asked of a person, nor of the session's own node's shell.
+        let renamed = t.spec.tab.as_ref().is_some_and(|tab| {
+            resumed_names.first().map(String::as_str) != Some(format!("{tab}@{}", t.node).as_str())
+        });
+        if renamed && !own_shell && !caller.starts_with("person:") {
+            let once = || crate::authz::CallContext { once: true, ..call() };
+            for verb in ["close", "read"] {
+                let out =
+                    crate::authz::check_names(app, tenant, caller, verb, &resumed_names, Some(once()), why).await?;
+                if let Some(e) = out.refusal {
+                    if out.pending.is_some() {
+                        return Err(e);
+                    }
+                    let message = format!(
+                        "{} (resuming a session under another tab than its own takes it over, so it needs close and \
+                         read of it; resume it under its own tab, or without --tab)",
+                        e.message
+                    );
+                    return Err(RpcError { message, ..e });
+                }
+                to_spend.extend(out.to_spend);
+            }
+        }
         // Its first prompt goes into the session as the caller's message would, so it needs what that message needs.
         // Not asked of the session's own node's shell (a subscription's resume, inside that node's own trust boundary).
-        let own_shell = caller == format!("-@{}", t.node);
         if (t.spec.prompt.is_some() || t.prompt_sealed) && !own_shell {
             let once = || crate::authz::CallContext { once: true, ..call() };
             let out =
