@@ -5,10 +5,10 @@ package ai.fleetlayer.mobile.core
 object Copy {
     object Approval {
         const val approve: String = "Approve"
-        fun approved(id: String, line: String): String = "Approved ${id}: ${line}."
+        fun approved(line: String, id: String): String = "Approved: ${line}. (${id})"
         fun call(what: String): String = "wants to call ${what}"
         fun connect(host: String): String = "wants to connect to ${host}"
-        fun denied(id: String, line: String): String = "Denied ${id}: ${line}."
+        fun denied(line: String, id: String): String = "Denied: ${line}. (${id})"
         const val deny: String = "Deny"
         const val everyone: String = "everyone"
         fun message(whom: String): String = "wants to message ${whom}"

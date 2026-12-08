@@ -1853,14 +1853,14 @@ async fn main() -> anyhow::Result<()> {
                     let d = approvals::decide(&db, &pt, &id, true, hold, &cli.actor)
                         .await?
                         .ok_or_else(|| anyhow::anyhow!("no pending request {id}"))?;
-                    println!("{}", fleetlayer_protocol::copy::approval::approved(&id, &fleetlayer_protocol::plain::ask_line(&d.subject, &d.verb, &d.target)));
+                    println!("{}", fleetlayer_protocol::copy::approval::approved(&fleetlayer_protocol::plain::ask_line(&d.subject, &d.verb, &d.target), &id));
                     Ok(())
                 }
                 ApprovalsCommand::Deny { id } => {
                     let d = approvals::decide(&db, &pt, &id, false, None, &cli.actor)
                         .await?
                         .ok_or_else(|| anyhow::anyhow!("no pending request {id}"))?;
-                    println!("{}", fleetlayer_protocol::copy::approval::denied(&id, &fleetlayer_protocol::plain::ask_line(&d.subject, &d.verb, &d.target)));
+                    println!("{}", fleetlayer_protocol::copy::approval::denied(&fleetlayer_protocol::plain::ask_line(&d.subject, &d.verb, &d.target), &id));
                     Ok(())
                 }
             }

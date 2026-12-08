@@ -420,8 +420,8 @@ mod tests {
         assert_eq!(asker_in_sentence("release@studio"), "release on studio");
         let line = ask_line("release@studio", "call", "tool:1password/reveal@secrets");
         assert_eq!(
-            crate::copy::approval::denied("ap_1", &line),
-            "Denied ap_1: release on studio wants to call “reveal”, a tool of the 1password plugin on secrets."
+            crate::copy::approval::denied(&line, "ap_1"),
+            "Denied: release on studio wants to call “reveal”, a tool of the 1password plugin on secrets. (ap_1)"
         );
         assert_eq!(crate::copy::approval::written_by("the machine build"), "written by the machine build");
     }

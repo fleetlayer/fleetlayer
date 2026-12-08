@@ -4,10 +4,10 @@
 public enum Copy {
     public enum Approval {
         public static let approve = "Approve"
-        public static func approved(id: String, line: String) -> String { "Approved \(id): \(line)." }
+        public static func approved(line: String, id: String) -> String { "Approved: \(line). (\(id))" }
         public static func call(what: String) -> String { "wants to call \(what)" }
         public static func connect(host: String) -> String { "wants to connect to \(host)" }
-        public static func denied(id: String, line: String) -> String { "Denied \(id): \(line)." }
+        public static func denied(line: String, id: String) -> String { "Denied: \(line). (\(id))" }
         public static let deny = "Deny"
         public static let everyone = "everyone"
         public static func message(whom: String) -> String { "wants to message \(whom)" }
