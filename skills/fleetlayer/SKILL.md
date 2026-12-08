@@ -600,6 +600,12 @@ Your person answers requests on their phone (Face ID), on their Mac (Touch ID) o
 first. Setting up a device for that is theirs alone: they open the Fleetlayer Approve app on their Mac (or Settings in
 the phone app) and confirm with their passkey. You can't enrol one for them, by design (`docs/approvals.md`).
 
+To connect their phone to the fleet, they run `fleetlayer phone` on the computer that runs the control plane (where
+they ran `fleetlayer up`) and scan its QR code with the phone's camera. The code pairs one phone, once, within 10
+minutes: it's theirs to scan, so never copy it into a message or a page. Until the App Store app's next update, which
+pairs by code, they connect it with `fleetlayer phone --token` (an address and a token to paste into the app, theirs
+alone too).
+
 ## A role that's off until a window is open (the admin window)
 
 Some roles (an admin role that can change the machine) have no rights until the person starts a timed window for them. A

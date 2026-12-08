@@ -798,8 +798,9 @@ shared session has ended refuses rather than acting on a newer session in the sa
 can't name another member, so a phone can hold it. The sign-in service adds one for someone who has just signed in
 (`POST /v1/signin/device {tenant, person, label, sid}` → `{id, token}`, shown once; `sid` is the sign-in session
 that said yes, whose passkey freshness the device's requests count), or an admin does on the control plane's
-machine (`fleetlayer admin device add <handle> --label "…"`, with `device list <handle>` and `device remove <id>`).
-A phone can also pair itself from a QR code: `fleetlayer admin device pair [<handle>]` (what `fleetlayer up` will show as a QR
+machine (`fleetlayer admin device add [<handle>] --label "…"`, with `device list <handle>` and `device remove <id>`;
+without a handle, for the fleet's first admin, made as `device pair` makes it; `fleetlayer phone --token` uses that).
+A phone can also pair itself from a QR code: `fleetlayer admin device pair [<handle>]` (what `fleetlayer up` shows as a QR
 code) prints a one-time code, `flp_` and 32 base32 characters, for that person, or for the fleet's
 first admin when none is named. On a fleet nobody has joined yet, it first makes that admin, called `--owner`. The code
 works once, for 10 minutes, and only its hash is kept. The app trades it with no token:

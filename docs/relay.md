@@ -19,7 +19,10 @@ Fleetlayer runs the public relay at fleetlayer.link. Run your own to use a domai
 
 ## From a control plane
 
-`fleetlayer up` sets this up by itself on a computer without Tailscale. By hand:
+`fleetlayer up` sets this up by itself on a computer without Tailscale: it claims a name, adds the `tls:` block below
+to `control.yaml` (unless that file has TLS settings of its own), waits until the certificate has arrived and prints
+the QR code for the phone with the new address. `fleetlayer up --no-relay` leaves the relay out; remove the block from
+`control.yaml` to stop using it later. By hand:
 
 1. `fleetlayer admin relay claim` makes the control plane's key (`relay-key` in its TLS keys' directory) and prints
    its address, `https://k7m2qx4fpa.fleetlayer.link`. Run it again any time: it prints the same address. Pass `--url`

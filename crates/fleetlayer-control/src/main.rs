@@ -671,9 +671,12 @@ enum TokenCommand {
 enum DeviceCommand {
     /// Add a device for a person and print its token (shown once): for a device that can't sign in itself. The
     /// sign-in service adds one when a person signs in from the app. Recorded in the audit log.
+    /// Without a handle, the fleet's owner (made an admin called --owner if nobody has joined yet), as `pair` does.
     Add {
         /// The person's handle.
-        handle: String,
+        handle: Option<String>,
+        #[arg(long, default_value = "owner")]
+        owner: String,
         /// What they'll see it listed as.
         #[arg(long)]
         label: String,
@@ -2008,9 +2011,11 @@ async fn main() -> anyhow::Result<()> {
                     .ok_or_else(|| anyhow::anyhow!("no person {handle}"))
             };
             match command {
-                DeviceCommand::Add { handle, label } => {
-                    let fleet = directory::Fleet::load(&db).await?;
-                    let person = person_of(&fleet, &handle)?;
+                DeviceCommand::Add { handle, owner, label } => {
+                    let (person, handle) = match handle {
+                        Some(h) => (person_of(&directory::Fleet::load(&db).await?, &h)?, h),
+                        None => pairing::owner(&db, t, &owner, &cli.actor).await?,
+                    };
                     let (id, token) = devices::add(&db, t, &person, &label, None, &cli.actor).await?;
                     let what = format!("added for {}", serde_json::to_string(&label)?);
                     people::log(&db, t, &cli.actor, "device.add", &format!("device:{id}"), &what).await?;
