@@ -37,7 +37,9 @@
 //! offline (after their graces), or when the session has been blocked on the person (a prompt nobody answers) for
 //! `stalled_after`. A session that rests between events (idle, a finished turn) keeps it: `idle` doesn't apply. A
 //! script's lease (tied to a process) still has a TTL: the default 2h, at most `max_ttl`, and so does a session's
-//! that passes `--ttl`.
+//! that passes `--ttl`. Only a kind without `slots` may say it (a slot must come back when its holder rests), and
+//! `max_per_holder` is then the bound on how many one session keeps. A kind changed from `ttl: session` to a duration
+//! gives the session-long leases it holds that TTL from the change.
 //!
 //! ```yaml
 //! priority: ["-@agents", "deploy@agents"]   # who may jump the line (`--priority`): `<tab>@<node>` patterns, `*` any
@@ -409,6 +411,11 @@ fn kind(name: &str, raw: RawKind) -> Result<Kind, String> {
     };
     let session_long = raw.ttl.as_deref() == Some("session");
     let ttl = if session_long { DEFAULT_TTL } else { dur(&raw.ttl, DEFAULT_TTL, "ttl")? };
+    if session_long && raw.slots.is_some() {
+        return Err("ttl: session is for kinds without slots: a slot held while its session rests keeps everyone else \
+                    waiting (idle is what frees it)"
+            .into());
+    }
     if raw.stalled_after.is_some() && !session_long {
         return Err("stalled_after: only for a kind with ttl: session".into());
     }

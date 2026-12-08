@@ -1102,6 +1102,17 @@ impl Engine {
                 ending.push((l.id, EndReason::KindRemoved));
                 continue;
             }
+            // Its kind no longer says `ttl: session`: it gets the kind's TTL from now.
+            if l.session_long
+                && let Some(k) = settings.kinds.get(&l.kind)
+                && !k.session_long
+            {
+                l.session_long = false;
+                l.ttl_secs = k.ttl.as_secs();
+                if l.phase == Phase::Held {
+                    l.expires_at = Some(now + k.ttl);
+                }
+            }
             if l.phase == Phase::Held && l.expires_at.is_some_and(|e| e <= now) {
                 ending.push((l.id, EndReason::Expired));
                 continue;

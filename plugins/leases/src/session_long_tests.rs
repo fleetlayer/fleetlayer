@@ -26,6 +26,22 @@ fn ttl_session_is_parsed_and_checked() {
     let e = settings::parse("kinds:\n  b:\n    ttl: 2h\n    stalled_after: 1h\n").unwrap_err();
     assert!(e.contains("only for a kind with ttl: session"), "{e}");
     assert!(!super::s().kinds["build-server"].session_long);
+    let e = settings::parse("kinds:\n  b:\n    slots: 1\n    ttl: session\n").unwrap_err();
+    assert!(e.contains("ttl: session is for kinds without slots"), "{e}");
+}
+
+#[test]
+fn a_kind_back_on_a_ttl_gives_its_session_long_leases_one() {
+    let s = settings::parse(LONG).unwrap();
+    let mut e = Engine::new(State::default(), t0());
+    let (a, _) = e.acquire(&s, mail("coord@agents"), t0()).unwrap();
+    let f = fleet(&[("agents", "coord", "working", t0())]);
+    let back = settings::parse("kinds:\n  mail:\n    ttl: 3h\n").unwrap();
+    assert!(ended(&e.tick(&back, Some(&f), t0() + days(2))).is_empty());
+    let l = e.get(a).unwrap();
+    assert!(!l.session_long);
+    assert_eq!(l.expires_at, Some(t0() + days(2) + SignedDuration::from_hours(3)));
+    assert_eq!(ended(&e.tick(&back, Some(&f), t0() + days(2) + SignedDuration::from_hours(3))), vec![(a, EndReason::Expired)]);
 }
 
 #[test]
