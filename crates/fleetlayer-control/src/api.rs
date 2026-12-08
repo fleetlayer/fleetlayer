@@ -2,7 +2,7 @@
 //! `GET /v1/fleet`, `/v1/handoffs`, `/v1/events`, `/v1/subscriptions`, `/v1/endpoints`, `/v1/summaries`, `/v1/readings`, `/v1/tools`,
 //! and `POST
 //! /v1/sessions/<id>/catchup`. Each needs a bearer token: the admin token file's, or an API token
-//! (`fleetlayer-control token add <name> --scope read`). A self-hosted control plane has one tenant; the
+//! (`fleetlayer admin token add <name> --scope read`). A self-hosted control plane has one tenant; the
 //! hosted one will sign people in instead.
 
 use std::collections::HashMap;

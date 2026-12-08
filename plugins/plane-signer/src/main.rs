@@ -141,7 +141,7 @@ enum ApproversAction {
 
 #[derive(Subcommand, Debug)]
 enum DoorAction {
-    /// Take guests through this door (its settings are the control plane's: `fleetlayer-control peer guests open`).
+    /// Take guests through this door (its settings are the control plane's: `fleetlayer admin peer guests open`).
     Open { door: String },
     /// Stop taking guests through it. Guests already joined stay.
     Close { door: String },
@@ -1382,7 +1382,7 @@ async fn main() -> anyhow::Result<()> {
             promote(&dir, &peer, now(), None)?;
             println!(
                 "{peer} is a collaborator on this signer: it no longer expires. Its control plane sees it within a few \
-                 seconds and lets it reach the agents opened to collaborators (`fleetlayer-control peer open`)."
+                 seconds and lets it reach the agents opened to collaborators (`fleetlayer admin peer open`)."
             );
             Ok(())
         }
@@ -1400,7 +1400,7 @@ async fn main() -> anyhow::Result<()> {
             match (open, changed) {
                 (true, true) => println!(
                     "The door {door} is open on this signer: guest joins through it are answered, with the settings \
-                     `fleetlayer-control peer guests open {door}` gave it."
+                     `fleetlayer admin peer guests open {door}` gave it."
                 ),
                 (true, false) => println!("The door {door} was open already."),
                 (false, true) => println!("The door {door} is closed: no more guests join through it."),

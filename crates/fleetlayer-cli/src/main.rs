@@ -156,7 +156,7 @@ enum Command {
     /// parent). --json gives one flat record each (sessionId, node, tab, cwd, status, input, lastActiveAt, running); --raw
     /// the control plane's own view.
     Fleet {
-        /// Each session under the session that started it, instead of under its node.
+        /// Each session under the one that started it. Without it, under its node.
         #[arg(long)]
         tree: bool,
         /// Find sessions anywhere, ended ones too (the same as `fleetlayer find`).
@@ -553,6 +553,124 @@ enum SessionCommand {
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
+    /// Resume a stored session in a new tab, in the folder it worked in. Finds the node from the session ID when
+    /// --on is left out.
+    Resume {
+        /// The session's ID (`fleetlayer find` gives it). Without it, --tab names the tab whose most recent session
+        /// to resume, found anywhere (refused when that name is on several nodes and --on doesn't say which).
+        #[arg(required_unless_present = "tab")]
+        session_id: Option<String>,
+        /// The node it's stored on. Default: found from the session ID.
+        #[arg(long)]
+        on: Option<String>,
+        /// The tab's name. Default: the session's old tab, else "resumed <id>". With no session ID: the tab whose most
+        /// recent session to resume (it opens under the same name).
+        #[arg(long)]
+        tab: Option<String>,
+        /// A different folder than the one it worked in.
+        #[arg(long)]
+        cwd: Option<String>,
+        /// A prompt to type in once it takes input.
+        #[arg(long)]
+        prompt: Option<String>,
+        /// The model to go on with, as the agent names it. Default: its own.
+        #[arg(long)]
+        model: Option<String>,
+        /// How hard it thinks from now on: low, medium, high, xhigh or max. Default: its own.
+        #[arg(long)]
+        effort: Option<String>,
+        /// The session manager that opens its tab (to move a session from one to another, close its old tab first): herdr, rex, tmux or another session manager plugin on that node,
+        /// by its name in node.yaml. Default: the node's first that can open sessions.
+        #[arg(long)]
+        manager: Option<String>,
+        #[command(flatten)]
+        notify: NotifyArgs,
+        /// With a prompt: wait for its reply (up to five minutes, or this many seconds, at most 600) and print its first
+        /// lines. Without: answer as soon as the prompt went in.
+        #[arg(long, num_args = 0..=1, default_missing_value = "300", value_name = "SECONDS")]
+        wait: Option<u64>,
+        /// Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY.
+        #[arg(long, env = "FLEETLAYER_WHY")]
+        why: Option<String>,
+    },
+    /// Move a session's work to a new session, usually on another node: `fleetlayer session handoff --to server
+    /// --note "…"` hands off the session you're in. The new session's first prompt carries the note (or where to read
+    /// a long one) and how to read the old transcript; the fleet links old and new. The old session keeps running:
+    /// close it when you're done. Your subscriptions and watches move to the new session. With --json: `{handoff, node,
+    /// tab, address, sessionId, promptError, moved: {subscriptions, watches, kept}}`.
+    Handoff {
+        /// The session whose work moves: `<tab>@<node>`, a tab on this node, or a session ID. Default: the session
+        /// you're in.
+        from: Option<String>,
+        /// The node the new session starts on.
+        #[arg(long)]
+        to: String,
+        /// What the new session needs to know: where things stand, what's next, what to watch out for.
+        #[arg(long, conflicts_with = "note_file")]
+        note: Option<String>,
+        /// The note, from a file (`-` for stdin).
+        #[arg(long)]
+        note_file: Option<String>,
+        /// The new tab's name. Default: the old session's.
+        #[arg(long)]
+        tab: Option<String>,
+        /// The folder it works in, on that node. Default: the old session's, when it's on this node.
+        #[arg(long)]
+        cwd: Option<String>,
+        /// The agent: claude (default) or codex.
+        #[arg(long)]
+        harness: Option<String>,
+        /// More for it to do once it has read the handoff.
+        #[arg(long)]
+        prompt: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+        /// The session manager that opens its tab: herdr, rex, tmux or another session manager plugin on that node,
+        /// by its name in node.yaml. Default: the node's first that can open sessions.
+        #[arg(long)]
+        manager: Option<String>,
+        #[command(flatten)]
+        notify: NotifyArgs,
+        #[arg(long, env = "FLEETLAYER_WHY")]
+        why: Option<String>,
+    },
+    /// Close a session's tab (asked by default from another node). Refused while its input line holds text someone
+    /// typed and hasn't sent (a draft, `input: draft` in `fleetlayer sessions --json`), naming it.
+    Close {
+        to: String,
+        /// Close it even over a draft in its input line, losing that text.
+        #[arg(long)]
+        discard_draft: bool,
+        #[arg(long, env = "FLEETLAYER_WHY")]
+        why: Option<String>,
+    },
+    /// Share a session with a person or a team: `fleetlayer session share review --with dana --why "…"`. At the read
+    /// level (the default) it shows in their fleet, and its transcript, summaries, status and handoff notes open to
+    /// them. Never start, close, interrupt, resume or commands. It stays with the session (by its ID): a new session in
+    /// the same tab starts private. Your access rules decide; by default an agent's share asks its person first. A chat
+    /// share (approving its prompts) is made only by the person, from the dashboard or the Fleetlayer app.
+    Share {
+        /// `<tab>@<node>`, a tab on this node, or a session ID.
+        to: String,
+        /// The person's handle, or `team:<name>` for everyone in that team (its members as they change).
+        #[arg(long)]
+        with: String,
+        /// The chat level: they may also say things in it and approve its prompts, permission prompts included. Only a
+        /// person makes a chat share, from the dashboard or the Fleetlayer app: from an agent or a shell it's refused.
+        #[arg(long)]
+        chat: bool,
+        /// A read share also reaches the agents on nodes they own (or the team owns). Never with --chat.
+        #[arg(long)]
+        agents: bool,
+        /// How long it lasts (`1d`, `7d`, `30d`); default: until someone stops it.
+        #[arg(long = "for")]
+        hold: Option<String>,
+        /// Why, in one line (the person asked sees it, and the audit log keeps it). Default: $FLEETLAYER_WHY.
+        #[arg(long, env = "FLEETLAYER_WHY")]
+        why: Option<String>,
+    },
     /// Mark a session optional for usage: when the share of the week left across its harness's accounts drops below
     /// its tier's threshold (30%, 15%, 5% for tiers 1, 2, 3 unless the control plane's settings say otherwise), it's
     /// paused until they reset: told to park its work, then held from every automatic message. `none` (the default
@@ -580,8 +698,8 @@ enum SessionCommand {
         #[arg(long)]
         clear: bool,
     },
-    /// Carry a session paused for usage on now, with what was held for it: it stays running until usage next drops
-    /// below its tier's threshold.
+    /// Carry on a session paused for usage. What was held for it comes too, and it stays running until usage next
+    /// drops below its tier's threshold.
     Unpause {
         /// `<tab>@<node>`, a tab on this node, or a session ID.
         to: String,
@@ -619,23 +737,13 @@ enum SessionCommand {
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
-    /// Have a working session read the messages it queued now, as Claude Code's send-now key (ctrl+x ctrl+s,
-    /// ctrl+enter) does: what it's running carries on in the background. Claude Code only; refused when nothing is
+    /// Have a working session read its queued messages now. It's Claude Code's send-now key (ctrl+x ctrl+s,
+    /// ctrl+enter): what it's running carries on in the background. Claude Code only; refused when nothing is
     /// queued, a prompt or menu shows, or someone is typing in it. From another node it's `interrupt` on the session,
     /// asked each time by default.
     SendNow {
         /// `<tab>@<node>`, a tab on this node, or a session ID.
         to: String,
-        #[arg(long, env = "FLEETLAYER_WHY")]
-        why: Option<String>,
-    },
-    /// Close a session's tab (asked by default from another node). Refused while its input line holds text someone
-    /// typed and hasn't sent (a draft, `input: draft` in `fleetlayer sessions --json`), naming it.
-    Close {
-        to: String,
-        /// Close it even over a draft in its input line, losing that text.
-        #[arg(long)]
-        discard_draft: bool,
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
@@ -694,78 +802,10 @@ enum SessionCommand {
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
-    /// Move a session's work to a new session, usually on another node: `fleetlayer session handoff --to server
-    /// --note "…"` hands off the session you're in. The new session's first prompt carries the note (or where to read
-    /// a long one) and how to read the old transcript; the fleet links old and new. The old session keeps running:
-    /// close it when you're done. Your subscriptions and watches move to the new session. With --json: `{handoff, node,
-    /// tab, address, sessionId, promptError, moved: {subscriptions, watches, kept}}`.
-    Handoff {
-        /// The session whose work moves: `<tab>@<node>`, a tab on this node, or a session ID. Default: the session
-        /// you're in.
-        from: Option<String>,
-        /// The node the new session starts on.
-        #[arg(long)]
-        to: String,
-        /// What the new session needs to know: where things stand, what's next, what to watch out for.
-        #[arg(long, conflicts_with = "note_file")]
-        note: Option<String>,
-        /// The note, from a file (`-` for stdin).
-        #[arg(long)]
-        note_file: Option<String>,
-        /// The new tab's name. Default: the old session's.
-        #[arg(long)]
-        tab: Option<String>,
-        /// The folder it works in, on that node. Default: the old session's, when it's on this node.
-        #[arg(long)]
-        cwd: Option<String>,
-        /// The agent: claude (default) or codex.
-        #[arg(long)]
-        harness: Option<String>,
-        /// More for it to do once it has read the handoff.
-        #[arg(long)]
-        prompt: Option<String>,
-        #[arg(long)]
-        model: Option<String>,
-        #[arg(long)]
-        effort: Option<String>,
-        /// The session manager that opens its tab: herdr, rex, tmux or another session manager plugin on that node,
-        /// by its name in node.yaml. Default: the node's first that can open sessions.
-        #[arg(long)]
-        manager: Option<String>,
-        #[command(flatten)]
-        notify: NotifyArgs,
-        #[arg(long, env = "FLEETLAYER_WHY")]
-        why: Option<String>,
-    },
     /// A handoff's note, and where its work came from and went: `fleetlayer session handoff-note h…`. For the session
     /// it went to, or anyone who may read the session it came from.
     HandoffNote {
         id: String,
-        #[arg(long, env = "FLEETLAYER_WHY")]
-        why: Option<String>,
-    },
-    /// Share a session with a person or a team: `fleetlayer session share review --with dana --why "…"`. At the read
-    /// level (the default) it shows in their fleet, and its transcript, summaries, status and handoff notes open to
-    /// them. Never start, close, interrupt, resume or commands. It stays with the session (by its ID): a new session in
-    /// the same tab starts private. Your access rules decide; by default an agent's share asks its person first. A chat
-    /// share (approving its prompts) is made only by the person, from the dashboard or the Fleetlayer app.
-    Share {
-        /// `<tab>@<node>`, a tab on this node, or a session ID.
-        to: String,
-        /// The person's handle, or `team:<name>` for everyone in that team (its members as they change).
-        #[arg(long)]
-        with: String,
-        /// The chat level: they may also say things in it and approve its prompts, permission prompts included. Only a
-        /// person makes a chat share, from the dashboard or the Fleetlayer app: from an agent or a shell it's refused.
-        #[arg(long)]
-        chat: bool,
-        /// A read share also reaches the agents on nodes they own (or the team owns). Never with --chat.
-        #[arg(long)]
-        agents: bool,
-        /// How long it lasts (`1d`, `7d`, `30d`); default: until someone stops it.
-        #[arg(long = "for")]
-        hold: Option<String>,
-        /// Why, in one line (the person asked sees it, and the audit log keeps it). Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
@@ -781,46 +821,6 @@ enum SessionCommand {
     Shares {
         /// `<tab>@<node>`, a tab on this node, or a session ID.
         to: Option<String>,
-    },
-    /// Resume a stored session in a new tab, in the folder it worked in. Finds the node from the session ID when
-    /// --on is left out.
-    Resume {
-        /// The session's ID (`fleetlayer find` gives it). Without it, --tab names the tab whose most recent session
-        /// to resume, found anywhere (refused when that name is on several nodes and --on doesn't say which).
-        #[arg(required_unless_present = "tab")]
-        session_id: Option<String>,
-        /// The node it's stored on. Default: found from the session ID.
-        #[arg(long)]
-        on: Option<String>,
-        /// The tab's name. Default: the session's old tab, else "resumed <id>". With no session ID: the tab whose most
-        /// recent session to resume (it opens under the same name).
-        #[arg(long)]
-        tab: Option<String>,
-        /// A different folder than the one it worked in.
-        #[arg(long)]
-        cwd: Option<String>,
-        /// A prompt to type in once it takes input.
-        #[arg(long)]
-        prompt: Option<String>,
-        /// The model to go on with, as the agent names it. Default: its own.
-        #[arg(long)]
-        model: Option<String>,
-        /// How hard it thinks from now on: low, medium, high, xhigh or max. Default: its own.
-        #[arg(long)]
-        effort: Option<String>,
-        /// The session manager that opens its tab (to move a session from one to another, close its old tab first): herdr, rex, tmux or another session manager plugin on that node,
-        /// by its name in node.yaml. Default: the node's first that can open sessions.
-        #[arg(long)]
-        manager: Option<String>,
-        #[command(flatten)]
-        notify: NotifyArgs,
-        /// With a prompt: wait for its reply (up to five minutes, or this many seconds, at most 600) and print its first
-        /// lines. Without: answer as soon as the prompt went in.
-        #[arg(long, num_args = 0..=1, default_missing_value = "300", value_name = "SECONDS")]
-        wait: Option<u64>,
-        /// Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY.
-        #[arg(long, env = "FLEETLAYER_WHY")]
-        why: Option<String>,
     },
 }
 
@@ -839,7 +839,7 @@ struct ListArgs {
     /// Only sessions active since then: a duration back from now (30m, 2h, 3d) or a time.
     #[arg(long)]
     since: Option<String>,
-    /// The node's or control plane's own view, as JSON, instead of the flat records.
+    /// The node's or control plane's own JSON. Without it, flat records.
     #[arg(long)]
     raw: bool,
     /// One line per session from a template: `{tab}\t{status}` (fields: sessionId, node, tab, cwd, status,
@@ -916,7 +916,9 @@ impl NotifyArgs {
 
 #[derive(clap::Args)]
 struct SubscribeArgs {
+    /// ci, alerts, or a channel `fleetlayer endpoints` lists.
     channel: String,
+    /// Only events about this subject (`<owner/repo>@<branch>`, `<owner/repo>#<number>`).
     #[arg(long)]
     subject: Option<String>,
     /// A commit of the git repository here (default HEAD): its CI results, matched by commit, so a push to a branch
@@ -933,29 +935,29 @@ struct SubscribeArgs {
     /// `<owner/repo>#<number>`. Ends by itself when the pull request is merged or closed.
     #[arg(long, value_name = "NUMBER", conflicts_with_all = ["subject", "commit", "branch"])]
     pr: Option<u64>,
-    /// With --commit, --branch or --pr: the git remote whose GitHub repository it's about (a fork you push to).
+    /// The git remote whose GitHub repository it's about (a fork you push to), with --commit, --branch or --pr.
     /// Default: the remote you push to (the branch's pushRemote, remote.pushDefault, the branch's upstream), else
     /// origin.
     #[arg(long, value_name = "NAME", conflicts_with = "subject")]
     remote: Option<String>,
-    /// With --commit: how long to wait for its results, from the last time one of its runs started: 20m, 1h (default
-    /// 45m, at most 1d). Past it, you're told no result came (it may have been lost) and the subscription ends.
+    /// How long to wait for a commit's results (default 45m), from the last time one of its runs started: 20m, 1h, at
+    /// most 1d. Past it, you're told no result came (it may have been lost) and the subscription ends.
     #[arg(long, requires = "commit", value_name = "DURATION")]
     within: Option<String>,
-    /// With --commit: every result as a message of its own when it comes, successes too, in place of one summary.
+    /// Each of a commit's results as its own message. Successes come too; without it, one summary.
     #[arg(long, requires = "commit")]
     each: bool,
-    /// `<tab>@<node>`. Default: the session this runs in.
+    /// The session to subscribe, `<tab>@<node>`. Default: the session this runs in.
     #[arg(long)]
     target: Option<String>,
     /// Start the session when an event comes and it isn't running (closed, or its machine restarted): resume its
     /// newest session, or start one in --cwd, with the event as its first prompt. At most once in ten minutes.
     #[arg(long, conflicts_with = "commit")]
     start: bool,
-    /// With --start: the folder to start it in, and the only folder a resumed session may have worked in.
+    /// The folder to start it in with --start. A session it resumes must have worked in this folder too.
     #[arg(long, requires = "start")]
     cwd: Option<PathBuf>,
-    /// With --start: claude (the default) or codex, for a fresh start.
+    /// Which agent a fresh start with --start runs: claude by default, or codex.
     #[arg(long, requires = "start")]
     harness: Option<String>,
     /// Only events of these kinds (repeat it, or separate with commas): github.issues, github.issue_comment,
@@ -963,8 +965,8 @@ struct SubscribeArgs {
     /// again to the same channel and subject replaces the filters.
     #[arg(long = "kind", value_delimiter = ',')]
     kinds: Vec<String>,
-    /// CI results (GitHub workflow runs and checks, commit statuses, CircleCI) only when they failed, timed out or
-    /// didn't start; other kinds of event as they come.
+    /// Only failed CI results (failed, timed out or didn't start), from GitHub workflow runs and checks, commit
+    /// statuses and CircleCI; other kinds of event as they come.
     #[arg(long)]
     failures: bool,
     /// Only events with these GitHub actions (repeat it, or separate with commas): opened, closed, reopened, created,
@@ -999,7 +1001,7 @@ struct WatchArgs {
     /// gone (it stopped working). One it has already fires at once.
     #[arg(long, value_delimiter = ',', requires = "session")]
     status: Vec<String>,
-    /// How long to wait before giving up with a message: 30m, 2h, 7d (at most 30d).
+    /// How long to wait before giving up. Then you're told nothing came: 30m, 2h, 7d (at most 30d).
     #[arg(long = "for", default_value = "1d")]
     duration: String,
     /// What you want it for, shown when it fires or ends.
@@ -1088,7 +1090,7 @@ enum PagesCommand {
         /// The page, `<space>/<folder>`.
         page: String,
     },
-    /// A page's chat so far, oldest first, with each quote in full and where it is in the page.
+    /// A page's chat, oldest first. Each quote comes in full, with where it is in the page.
     Chat {
         /// The page, `<space>/<folder>`.
         page: String,

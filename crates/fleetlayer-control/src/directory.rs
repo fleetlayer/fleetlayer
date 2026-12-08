@@ -403,7 +403,7 @@ pub mod tests {
             t.handles = t.people.iter().map(|(h, p)| (p.id.clone(), h.clone())).collect();
         }
         let mut f = Fleet { tenants: vec![home, acme], ..Fleet::default() };
-        // Enrolled in the deployment's first tenant, as `fleetlayer-control node add` does, whoever owns them.
+        // Enrolled in the deployment's first tenant, as `fleetlayer admin node add` does, whoever owns them.
         f.set_node_owner("default", "laptop", Some(Owner::Person("p_a".into())));
         f.set_node_owner("default", "c-vm", Some(Owner::Person("p_c".into())));
         f.set_node_owner(

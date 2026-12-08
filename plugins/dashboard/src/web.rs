@@ -1243,7 +1243,7 @@ async fn search(State(app): St, headers: HeaderMap, Form(f): Form<SearchForm>) -
                     .to_string(),
             ),
             (Source::Control(_), None) => Err(
-                "Search needs the dashboard's token to act as you: give it a delegate token (fleetlayer-control token add dashboard --scope delegate)."
+                "Search needs the dashboard's token to act as you: give it a delegate token (fleetlayer admin token add dashboard --scope delegate)."
                     .to_string(),
             ),
         }
@@ -1268,7 +1268,7 @@ fn starter<'a>(app: &App, v: &'a Viewer) -> Result<Option<&'a str>, String> {
             Err("A session is started by a person: sign in with your account rather than the login key.".into())
         }
         (Source::Control(_), None) => Err(
-            "Starting a session needs the dashboard's token to act as you: give it a delegate token (fleetlayer-control token add dashboard --scope delegate)."
+            "Starting a session needs the dashboard's token to act as you: give it a delegate token (fleetlayer admin token add dashboard --scope delegate)."
                 .into(),
         ),
     }
@@ -1549,7 +1549,7 @@ async fn read_timeline(
             c.get_for(&path, Some(person)).await.map_err(|e| failed_words(&e))
         }
         (Source::Control(_), None) if v.person.is_none() => Err("A conversation is shown only to a person, as the access policy lets them read it: sign in with your passkey rather than the login key.".into()),
-        (Source::Control(_), None) => Err("Showing a conversation needs the dashboard's token to act as you: give it a delegate token (fleetlayer-control token add dashboard --scope delegate).".into()),
+        (Source::Control(_), None) => Err("Showing a conversation needs the dashboard's token to act as you: give it a delegate token (fleetlayer admin token add dashboard --scope delegate).".into()),
     }
 }
 
@@ -1635,7 +1635,7 @@ fn can_say(app: &App, v: &Viewer) -> Result<(), &'static str> {
             Err("Writing to a session needs a person: sign in with your passkey rather than the login key.")
         }
         (Source::Control(_), None) => Err(
-            "Writing to a session needs the dashboard's token to act as you: give it a delegate token (fleetlayer-control token add dashboard --scope delegate).",
+            "Writing to a session needs the dashboard's token to act as you: give it a delegate token (fleetlayer admin token add dashboard --scope delegate).",
         ),
     }
 }
@@ -1790,7 +1790,7 @@ async fn sharer(
             return Err(back_to_session(headers,
                 node,
                 id,
-                Err("Sharing needs the dashboard's token to act as you: give it a delegate token (fleetlayer-control token add dashboard --scope delegate).".into()),
+                Err("Sharing needs the dashboard's token to act as you: give it a delegate token (fleetlayer admin token add dashboard --scope delegate).".into()),
             ));
         }
     };
@@ -2381,7 +2381,7 @@ async fn actor(app: &App, headers: &HeaderMap, csrf: &str) -> Result<Viewer, Res
             StatusCode::FORBIDDEN,
             "Not from here",
             "<p>The dashboard's control plane token can't act for you. Signed-in people act through a delegate token \
-            (<code>fleetlayer-control token add dashboard --scope delegate</code>); the login key through an admin token.</p>",
+            (<code>fleetlayer admin token add dashboard --scope delegate</code>); the login key through an admin token.</p>",
         ));
     }
     Ok(v)

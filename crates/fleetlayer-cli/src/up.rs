@@ -20,15 +20,16 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(clap::Args, Debug)]
 pub struct UpArgs {
-    /// Join a control plane elsewhere (`wss://control.example/v1/link`) instead of running one here. Needs
-    /// --token-file: the node token from `fleetlayer-control node add <name>` on that machine.
-    #[arg(long, requires = "token_file")]
+    /// Join a fleet that runs elsewhere. Give its link address (`wss://control.example/v1/link`); its control plane
+    /// doesn't run here. Needs --token-file: the node token from `fleetlayer admin node add <name>` on
+    /// that machine.
+    #[arg(long, requires = "token_file", value_name = "LINK")]
     pub join: Option<String>,
     /// The node's token for --join (a file, mode 0600).
-    #[arg(long)]
+    #[arg(long, value_name = "FILE")]
     pub token_file: Option<PathBuf>,
-    /// With --join: the control plane is one someone else runs (a hosted plane), which this node doesn't trust to
-    /// decide for it. Writes `untrusted: true` in node.yaml's control block (docs/access-control.md).
+    /// Don't trust the joined fleet to decide here (one someone else runs, such as a hosted one). Writes
+    /// `untrusted: true` in node.yaml's control block (docs/access-control.md).
     #[arg(long, requires = "join")]
     pub untrusted: bool,
     /// With --join: the plane's root ID (`fr_…`) as its owner gave it, pinned without asking (sc-11112).
@@ -50,15 +51,15 @@ pub struct UpArgs {
     /// Also summarise this machine's sessions (it runs Claude Code for each summary, so it spends tokens).
     #[arg(long)]
     pub summaries: bool,
-    /// The session (`tab` or `tab@node`) that hears about anything going down.
-    #[arg(long)]
+    /// The session to tell when anything goes down (`tab` or `tab@node`).
+    #[arg(long, value_name = "SESSION")]
     pub alerts_to: Option<String>,
     /// The gateway's port. Default 7680, or 7690 for a second instance (`$FLEETLAYER_INSTANCE`).
-    #[arg(long = "port")]
+    #[arg(long = "port", value_name = "PORT")]
     pub port_arg: Option<u16>,
     /// The control plane's port, when it runs here; its hooks listen on the next one. Default 7600, or 7700 for a
     /// second instance.
-    #[arg(long = "control-port")]
+    #[arg(long = "control-port", value_name = "PORT")]
     pub control_port_arg: Option<u16>,
     #[arg(skip)]
     pub port: u16,

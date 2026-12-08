@@ -1,6 +1,6 @@
 //! Pairing a phone from a QR code (sc-11018): the way the owner of a self-hosted fleet reaches it from their phone
 //! without a sign-in service, an invite or a passkey. `fleetlayer up` asks for a one-time code here
-//! (`fleetlayer-control device pair`) and prints it in a QR code; the app trades it once at `POST /v1/devices/pair`
+//! (`fleetlayer admin device pair`) and prints it in a QR code; the app trades it once at `POST /v1/devices/pair`
 //! for an ordinary device token ([`crate::devices`]) acting as that person.
 //!
 //! It gives nothing `device add` doesn't: making a code takes the same access (the database, or the admin token), and

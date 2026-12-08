@@ -75,7 +75,7 @@ pub struct Tenant {
 /// The tenant a slug names.
 pub async fn tenant(db: &Db, slug: &str) -> anyhow::Result<Tenant> {
     let row = sqlx::query("SELECT id, slug, name FROM tenants WHERE slug = ?").bind(slug).fetch_optional(db).await?;
-    let r = row.ok_or_else(|| anyhow::anyhow!("no tenant called {slug} (fleetlayer-control tenant list)"))?;
+    let r = row.ok_or_else(|| anyhow::anyhow!("no tenant called {slug} (fleetlayer admin tenant list)"))?;
     Ok(Tenant { id: r.get(0), slug: r.get(1), name: r.get(2) })
 }
 
@@ -1361,7 +1361,7 @@ pub fn ownerless_note(nodes: &[String]) -> Option<String> {
     (!nodes.is_empty()).then(|| {
         format!(
             "{} {} no owner ({}): nobody signed in reads {} (people read what they own). Set one: \
-             fleetlayer-control node owner <name> <person>",
+             fleetlayer admin node owner <name> <person>",
             nodes.len(),
             if nodes.len() == 1 { "node has" } else { "nodes have" },
             nodes.join(", "),

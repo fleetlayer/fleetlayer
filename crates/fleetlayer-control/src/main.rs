@@ -1344,7 +1344,7 @@ async fn main() -> anyhow::Result<()> {
                     _ if std::time::Instant::now() >= until => {
                         let sent = r.as_ref().is_some_and(|r| r.state == "sent");
                         println!(
-                            "{}. Its old token still works meanwhile. The rotation times out at {}; `fleetlayer-control \
+                            "{}. Its old token still works meanwhile. The rotation times out at {}; `fleetlayer admin \
                              node list` shows where it stands, and `node rotate-token {name} --print` cuts the old \
                              token off now.",
                             if sent {
@@ -1451,7 +1451,7 @@ async fn main() -> anyhow::Result<()> {
                 println!(
                     "Added {handle} ({id}), who never signs in: role automation, in no team. Only rules that name \
                      person:{handle} give them anything (no role or team rule, and no default for people or admins). \
-                     Give them a device token with `fleetlayer-control device add {handle} --label <what it's for>` \
+                     Give them a device token with `fleetlayer admin device add {handle} --label <what it's for>` \
                      and keep it where no agent can read it (another Unix user)."
                 );
                 Ok(())
@@ -1791,7 +1791,7 @@ async fn main() -> anyhow::Result<()> {
                     if windows::deactivate_db(&db, &pt, &role, &cli.actor).await? {
                         println!(
                             "Closed {role}'s window. Within seconds its nodes close its sessions, remove what was \
-                             delivered to them and run their hook; `fleetlayer-control role list` shows when they've \
+                             delivered to them and run their hook; `fleetlayer admin role list` shows when they've \
                              confirmed."
                         );
                     } else {
@@ -2327,7 +2327,7 @@ async fn main() -> anyhow::Result<()> {
                     let text = peers::invite(&db, &t, &id, &address, &name, hours * 3600, &cli.actor).await?;
                     println!("{text}");
                     eprintln!(
-                        "Give this to the other plane's admin, who runs `fleetlayer-control peer join <invite> <name>`. It's good \
+                        "Give this to the other plane's admin, who runs `fleetlayer admin peer join <invite> <name>`. It's good \
                          once, for {hours} hour{}.",
                         if hours == 1 { "" } else { "s" }
                     );
@@ -2349,7 +2349,7 @@ async fn main() -> anyhow::Result<()> {
                     println!(
                         "Joined {name} ({plane}) as its guest, for 48 hours unless they promote you. Nothing here is \
                          opened to it: your agents may write to its agents you pair them with\n  \
-                         fleetlayer-control peer pair add {name} --local <tab>@<node> --remote <their agent> --send start\n\
+                         fleetlayer admin peer pair add {name} --local <tab>@<node> --remote <their agent> --send start\n\
                          and hear back only from agents they wrote to in the last 24 hours."
                     );
                 }
@@ -2852,10 +2852,22 @@ async fn serve(
         .route("/v1/plane/root/setup", axum::routing::post(plane_root::post_setup))
         .route("/v1/plane/init", axum::routing::post(plane::post_init))
         .route("/v1/seal-keys", get(plane_root::get_seal_keys).post(plane_root::post_seal_key))
-        .route("/v1/chains", get(chains::get_by_owner).post(chains::post).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
-        .route("/v1/chains/challenge", axum::routing::post(chains::post_challenge).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
-        .route("/v1/devices/pair", axum::routing::post(pairing::post_pair).layer(axum::extract::DefaultBodyLimit::max(pairing::MAX_BODY)))
-        .route("/v1/chains/verify", axum::routing::post(chains::post_verify).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
+        .route(
+            "/v1/chains",
+            get(chains::get_by_owner).post(chains::post).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)),
+        )
+        .route(
+            "/v1/chains/challenge",
+            axum::routing::post(chains::post_challenge).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)),
+        )
+        .route(
+            "/v1/devices/pair",
+            axum::routing::post(pairing::post_pair).layer(axum::extract::DefaultBodyLimit::max(pairing::MAX_BODY)),
+        )
+        .route(
+            "/v1/chains/verify",
+            axum::routing::post(chains::post_verify).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)),
+        )
         .route("/v1/chains/cards/{invite}", get(chain_cards::get))
         .route(
             "/v1/chains/pending",

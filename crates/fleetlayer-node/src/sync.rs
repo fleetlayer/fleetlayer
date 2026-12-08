@@ -105,7 +105,7 @@ impl Got {
             Got::Applied | Got::Offline => (None, None),
             Got::Approval(id) => (
                 Some(format!("{bundle} for {target} is waiting for the person's approval (request {id})")),
-                Some(format!("approve it with `fleetlayer-control approvals approve {id}` (or in the hub)")),
+                Some(format!("approve it with `fleetlayer admin approvals approve {id}` (or in the hub)")),
             ),
             Got::Refused(e) => {
                 (Some(e.clone()), Some("change the access rules for sync, or the publishing plugin's targets".into()))
@@ -772,7 +772,9 @@ pub(crate) async fn open_reveal(
     };
     let b: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
     if b["target"] != node.name.as_str() || b["plugin"] != plugin || source.is_some_and(|s| b["from"] != s) {
-        return Err("an answer sealed for another node, by another plugin, or by another source than the one asked".into());
+        return Err(
+            "an answer sealed for another node, by another plugin, or by another source than the one asked".into()
+        );
     }
     if untrusted {
         let Some(source) = source else { return Err(refuse("the asker didn't say which node it asked".into())) };
@@ -848,15 +850,19 @@ async fn delivered_items(node: &Node, d: &SyncDeliver, opened: &[u8]) -> Result<
         let key = crate::secret_put::signer_key(node, &d.from).await.map_err(|why| {
             crate::hosted::refuse(node, "a bundle from a node that isn't anchored", &format!("{}: {why}", d.bundle))
         })?;
-        fleetlayer_secrets::workload::verify_bundle(body.as_bytes(), sig, &key)
-            .map_err(|why| crate::hosted::refuse(node, "a bundle whose signature doesn't hold", &format!("{}: {why}", d.bundle)))?;
+        fleetlayer_secrets::workload::verify_bundle(body.as_bytes(), sig, &key).map_err(|why| {
+            crate::hosted::refuse(node, "a bundle whose signature doesn't hold", &format!("{}: {why}", d.bundle))
+        })?;
         // Signed says who sent it, not that they may: only this node itself, or a node with its owner (as the sign-in
         // service shows them), publishes to it, so another person's node can't write into its skills or secrets.
         if d.from != node.name && !crate::sealed::same_owner(node).await.iter().any(|(n, _)| *n == d.from) {
             return Err(crate::hosted::refuse(
                 node,
                 "a bundle from another owner's node",
-                &format!("{} comes from {}, which the sign-in service doesn't show with this node's owner", d.bundle, d.from),
+                &format!(
+                    "{} comes from {}, which the sign-in service doesn't show with this node's owner",
+                    d.bundle, d.from
+                ),
             ));
         }
     }
@@ -1010,7 +1016,7 @@ mod tests {
                  approve request ap_01JABC. Try again once they've approved it";
         assert_eq!(Got::of(false, Some(e)), Got::Approval("ap_01JABC".into()));
         let (_, action) = Got::of(false, Some(e)).explain("file-sync/skills", "server");
-        assert!(action.unwrap().contains("fleetlayer-control approvals approve ap_01JABC"));
+        assert!(action.unwrap().contains("fleetlayer admin approvals approve ap_01JABC"));
         let refused = Got::of(false, Some("-@a may not sync sync:x/y@b (access control: …)"));
         assert!(matches!(refused, Got::Refused(_)) && !refused.retried() && refused.needs_person());
         assert!(matches!(Got::of(false, Some("node b's key changed (k1 → k2); remove …")), Got::KeyChanged(_)));
@@ -1254,7 +1260,8 @@ mod tests {
 
     fn with_issuer(dir: &std::path::Path, issuer: Option<String>) -> Arc<Node> {
         let mut n = Node::for_test(dir);
-        Arc::get_mut(&mut n).unwrap().workload_identity = issuer.map(|issuer| crate::config::IdentityConfig { issuer, ..Default::default() });
+        Arc::get_mut(&mut n).unwrap().workload_identity =
+            issuer.map(|issuer| crate::config::IdentityConfig { issuer, ..Default::default() });
         n
     }
 
@@ -1351,10 +1358,16 @@ mod tests {
         let plan = || Plan::Nested { x25519: "age1x".into(), pq: "age1pq".into(), proven: true };
         let anchor = Anchor { checked: 1, binding_at: 1, issuer: "https://signin".into(), key: "k".into() };
         let pin = |anchored: bool| {
-            Pin { x25519: "age1x".into(), pq: Some("age1pq".into()), anchored: anchored.then(|| anchor.clone()), ..Default::default() }
-                .to_value()
+            Pin {
+                x25519: "age1x".into(),
+                pq: Some("age1pq".into()),
+                anchored: anchored.then(|| anchor.clone()),
+                ..Default::default()
+            }
+            .to_value()
         };
-        let pins = HashMap::from([("a".to_string(), pin(true)), ("b".to_string(), pin(false)), ("c".to_string(), pin(false))]);
+        let pins =
+            HashMap::from([("a".to_string(), pin(true)), ("b".to_string(), pin(false)), ("c".to_string(), pin(false))]);
         let held = HeldAnchors(vec![("c".into(), ("age1x".into(), "age1pq".into()), anchor.clone())]);
         let plans = || vec![("a".to_string(), plan()), ("b".to_string(), plan()), ("c".to_string(), plan())];
         let names = |p: &[(String, Plan)]| p.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>();
@@ -1390,7 +1403,8 @@ mod tests {
             token_file: "/t".into(),
             untrusted: None,
         });
-        let sent: Value = serde_json::from_slice(&sealed_items(&hosted, "file-sync/skills", 3, &items).unwrap()).unwrap();
+        let sent: Value =
+            serde_json::from_slice(&sealed_items(&hosted, "file-sync/skills", 3, &items).unwrap()).unwrap();
         assert!(sent["body"].is_string() && sent["sig"].is_string(), "{sent}");
         let deliver = |from: &str, version: u64| SyncDeliver {
             bundle: "file-sync/skills".into(),
@@ -1455,11 +1469,8 @@ mod tests {
         let mut source = Node::for_test(d1.path());
         let mut asker = Node::for_test(d2.path());
         let items = vec![SyncItem::text("answer.json", "{\"secrets\":[]}")];
-        let pq = crate::pq::Plan::Nested {
-            x25519: asker.public_key.clone(),
-            pq: asker.pq_public_key.clone(),
-            proven: true,
-        };
+        let pq =
+            crate::pq::Plan::Nested { x25519: asker.public_key.clone(), pq: asker.pq_public_key.clone(), proven: true };
         let seal = |plain: &[u8]| seal_planned("n", &pq, plain).unwrap();
         // Trusted: the bare items, read as before.
         let bare = seal(&reveal_plain(&source, "1password", "n", &items).unwrap());

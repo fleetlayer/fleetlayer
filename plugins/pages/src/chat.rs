@@ -53,7 +53,7 @@ const STOP_KICKS: u32 = 8;
 pub struct ControlConfig {
     /// The control plane's address (`https://control.example`).
     pub url: String,
-    /// A delegate token (`fleetlayer-control token add pages --scope delegate`), in a file only this user reads.
+    /// A delegate token (`fleetlayer admin token add pages --scope delegate`), in a file only this user reads.
     pub token_file: PathBuf,
 }
 

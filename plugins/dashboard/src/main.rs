@@ -112,7 +112,7 @@ struct Config {
 struct ControlConfig {
     /// The control plane's API address (`https://control.example.com`, or `http://127.0.0.1:7600` on one machine).
     url: String,
-    /// A token from `fleetlayer-control token add dashboard --scope delegate`, so each signed-in person decides as
+    /// A token from `fleetlayer admin token add dashboard --scope delegate`, so each signed-in person decides as
     /// themselves (or `admin` for a login key only, `read` to only look), in a file only this Unix user reads. Not
     /// needed by a view-only dashboard with no way to sign in yet, which asks the control plane nothing.
     #[serde(default)]

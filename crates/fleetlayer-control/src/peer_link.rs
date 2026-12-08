@@ -607,7 +607,7 @@ fn check_pin(pin: Option<&Pin>, agreed: Option<&Agreed>, name: &str, now: i64) -
 async fn downgrade(app: &App, peer: &Peer, what: String) -> String {
     tracing::warn!(peer = %peer.name, "refused a peer link as a downgrade: {what}");
     let why = format!(
-        "{what}: refused, as a downgrade (rolled back on purpose? `fleetlayer-control peer unpin {}` lets it link again)",
+        "{what}: refused, as a downgrade (rolled back on purpose? `fleetlayer admin peer unpin {}` lets it link again)",
         peer.name
     );
     alert(app, peer, "peer.downgrade", &why).await;
@@ -638,7 +638,8 @@ pub async fn unpin(db: &Db, tenant: &str, name: &str, by: &str) -> anyhow::Resul
     .execute(db)
     .await?;
     anyhow::ensure!(done.rows_affected() == 1, "no active peer called {name}");
-    crate::peers::log(db, tenant, by, "changed", "peer.unpin", &format!("peer:{name}"), "its link pin was forgotten").await;
+    crate::peers::log(db, tenant, by, "changed", "peer.unpin", &format!("peer:{name}"), "its link pin was forgotten")
+        .await;
     Ok(())
 }
 

@@ -52,7 +52,9 @@ impl Invite {
     pub fn new(join: &str, chain: &str, root: &str, now: i64) -> Result<Invite, String> {
         let join = join.trim();
         if !join.starts_with("flj_") || join.contains('.') || join.chars().any(char::is_whitespace) {
-            return Err("that isn't a node's join token (flj_…): `fleetlayer-control node add --join-token` makes one".into());
+            return Err(
+                "that isn't a node's join token (flj_…): `fleetlayer admin node add --join-token` makes one".into()
+            );
         }
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).map_err(|e| format!("no randomness for the invite's key: {e}"))?;

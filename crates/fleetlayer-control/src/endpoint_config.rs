@@ -88,7 +88,7 @@ impl EndpointConfig {
         {
             anyhow::bail!(
                 "the endpoint has a signing secret, and {} deliveries are never signed, so every one would be refused: \
-                 clear the secret first (fleetlayer-control endpoint secret <endpoint> --clear), or pick another reader",
+                 clear the secret first (fleetlayer admin endpoint secret <endpoint> --clear), or pick another reader",
                 r.name()
             );
         }

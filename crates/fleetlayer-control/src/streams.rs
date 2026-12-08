@@ -821,7 +821,7 @@ pub async fn finish(app: &App, id: &str, to_tool: i64, from_tool: i64, outcome: 
     .await;
 }
 
-/// The latest tool connections, for `fleetlayer-control tools`.
+/// The latest tool connections, for `fleetlayer admin tools`.
 pub async fn recent(db: &db::Db, tenant: &str, limit: i64) -> anyhow::Result<Vec<serde_json::Value>> {
     use sqlx::Row;
     let rows = sqlx::query(

@@ -2,7 +2,7 @@
 //! door, with no codes, and gets little: it reaches only the agents opened to its door, its messages arrive as outside
 //! data under tight caps, and it's gone after 48 hours unless promoted, or after an hour if it says nothing.
 //!
-//! - **Doors** (`fleetlayer-control peer guests open <door> --message "…" [--pow <bits>]`, `close`): each is described
+//! - **Doors** (`fleetlayer admin peer guests open <door> --message "…" [--pow <bits>]`, `close`): each is described
 //!   at `GET /join/<door>` (`{plane, card, address, door, open, message, pow?}`), the address a guest is given as
 //!   `https://<host>/join/<door>#<plane ID>`.
 //! - **The guest join** at `/v1/peer/guest`, its own path with its own pre-authentication slots (8 at once, 2 from one
@@ -19,7 +19,7 @@
 //!      proof over the transcript it computes itself, signs its own and records a guest; the control plane keeps the
 //!      peer (trust `guest`, its door and source, 48 hours): → `{proof}`.
 //!
-//!   The joining side (`fleetlayer-control peer connect <link>`) checks the plane ID in the link at `/join` and again on
+//!   The joining side (`fleetlayer admin peer connect <link>`) checks the plane ID in the link at `/join` and again on
 //!   `/v1/peer/guest` (by ID and history, since cards re-sign hourly), lets its own signer check the inviter's proof,
 //!   and keeps the inviter (trust `joined`): its agents may write to the inviter's agents they're paired with, and
 //!   hear back only from agents they wrote to in the last 24 hours. Then it dials the link as for any peer.
@@ -1492,7 +1492,7 @@ async fn connect_inner(
     Ok(plane_id.to_string())
 }
 
-/// `POST /v1/peers/connect` (admin token): `{link, name?, guest_name?, tenant?}` → `{name, plane}`. `fleetlayer-control
+/// `POST /v1/peers/connect` (admin token): `{link, name?, guest_name?, tenant?}` → `{name, plane}`. `fleetlayer admin
 /// peer connect` calls it, since only the running server can reach the plane's signer.
 pub async fn post_connect(
     State(app): State<Arc<App>>,

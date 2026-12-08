@@ -1,4 +1,4 @@
-# Expected decisions for policy.yaml: `fleetlayer-control acl test policy-tests.yaml --policy policy.yaml`.
+# Expected decisions for policy.yaml: `fleetlayer admin acl test policy-tests.yaml --policy policy.yaml`.
 # Triage: messages anyone, nothing else.
 - { from: "quietdeck triage@agents-triage", can: message, to: "billing@nathans-mac", expect: allow }
 - { from: "quietdeck triage@agents-triage", can: message, to: "homeserver pve@agents", expect: allow }

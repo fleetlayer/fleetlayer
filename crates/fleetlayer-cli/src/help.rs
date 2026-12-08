@@ -17,8 +17,8 @@ const COMMANDS: &[(usize, &str, &str, bool)] = &[
     (1, "session", "Start, resume, hand off or close a session", true),
     (1, "msg", "Message another session", true),
     (1, "ask", "Ask the person a question; the answer arrives as a message", true),
-    (1, "watch", "Be told once when something happens: CI, another session", true),
-    (1, "subscribe", "Hear CI results and other events as messages", true),
+    (1, "watch", "Be told once: a session stops, a CI run ends, an alert", true),
+    (1, "subscribe", "Every CI result or event as a message, until you stop", true),
     (1, "lease", "Take a slot on a shared build machine, or a lock", true),
     (1, "sessions", "The sessions on this machine", false),
     (1, "attach", "Watch or drive a session's terminal", false),
@@ -57,18 +57,159 @@ const COMMANDS: &[(usize, &str, &str, bool)] = &[
     (3, "contracts", "The protocol versions this build speaks", false),
 ];
 
+/// Examples shown before the flags in a front-page command's help (`fleetlayer <command> -h`): what it's for, then
+/// the command line. A test runs every one through the command line's own checks.
+const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
+    (
+        "up",
+        &[
+            ("Run everything on this machine", "fleetlayer up"),
+            (
+                "Join a fleet that runs elsewhere",
+                "fleetlayer up --join wss://control.example/v1/link --token-file node.token",
+            ),
+        ],
+    ),
+    (
+        "session",
+        &[
+            (
+                "Start a session on another machine, with its first prompt",
+                "fleetlayer session start --on server --tab ci --cwd /srv --prompt \"Fix CI\"",
+            ),
+            (
+                "Hand your work to a new session on another machine",
+                "fleetlayer session handoff --to server --note \"Over to you\"",
+            ),
+            ("Resume an ended session by its ID", "fleetlayer session resume 4f2c9e1a-…"),
+            ("Close a session you started", "fleetlayer session close review@server"),
+        ],
+    ),
+    (
+        "msg",
+        &[("Message another session", "fleetlayer msg send --to review@server \"The build is green: over to you.\"")],
+    ),
+    (
+        "ask",
+        &[
+            ("A yes-or-no question", "fleetlayer ask \"Ship it today?\""),
+            (
+                "Choices, with the one you recommend",
+                "fleetlayer ask \"Which one?\" --option SQLite --option Postgres --recommend 1",
+            ),
+            ("A step only they can do", "fleetlayer ask \"Approve the sign-in on your phone\" --done"),
+        ],
+    ),
+    (
+        "watch",
+        &[
+            ("Be told when another session stops working", "fleetlayer watch --session planning@laptop"),
+            ("Be told about the next alert, or after two hours that none came", "fleetlayer watch alerts --for 2h"),
+        ],
+    ),
+    (
+        "subscribe",
+        &[
+            ("This commit's CI results, then it ends", "fleetlayer subscribe ci --commit"),
+            (
+                "Only this branch's failed CI runs, and its pull request's reviews",
+                "fleetlayer subscribe ci --branch --failures",
+            ),
+            ("Stop", "fleetlayer unsubscribe ci --branch"),
+        ],
+    ),
+    (
+        "lease",
+        &[
+            ("Hold a build slot for one command", "fleetlayer lease run build-server -- cargo test"),
+            ("Take one now, release it later", "fleetlayer lease acquire build-server --reason \"cargo test\" --wait"),
+        ],
+    ),
+    (
+        "fleet",
+        &[
+            ("Who's working right now", "fleetlayer fleet --status working"),
+            ("Each session under the one that started it", "fleetlayer fleet --tree"),
+        ],
+    ),
+    ("find", &[("Sessions that worked on something, ended ones too", "fleetlayer find \"cli help\" --since 3d")]),
+    ("pages", &[("Show your person a report", "fleetlayer pages push ./2026-12-08-report --space personal")]),
+];
+
+/// Flags of a front-page command left out of its `-h`, being rarely used (`--help` still lists them).
+const RARE_FLAGS: &[(&str, &[&str])] = &[
+    ("ask", &["form", "replaces", "header", "title", "no_other"]),
+    ("subscribe", &["remote", "target", "start", "cwd", "harness", "actions", "skip_authors", "subject"]),
+];
+
+/// The first sentence of a description: up to its first full stop, colon, semicolon or bracket.
+fn first_sentence(text: &str) -> String {
+    let text = text.trim();
+    let mut end = text.len();
+    for stop in [". ", ": ", "; ", " ("] {
+        if let Some(i) = text.find(stop) {
+            end = end.min(i);
+        }
+    }
+    text[..end].trim_end_matches('.').to_string()
+}
+
+/// A front-page command, and every command under it, made short for `-h`: each subcommand's and flag's first
+/// sentence, with the whole text kept for `--help`; and its examples before the flags.
+fn shorten(cmd: Command) -> Command {
+    let mut cmd = cmd;
+    let subs: Vec<String> = cmd.get_subcommands().map(|c| c.get_name().to_string()).collect();
+    for name in subs {
+        cmd = cmd.mut_subcommand(name, |c| {
+            let long = c.get_long_about().or(c.get_about()).map(|a| a.to_string());
+            let c = match long {
+                Some(long) => c.about(first_sentence(&long)).long_about(long),
+                None => c,
+            };
+            shorten(c)
+        });
+    }
+    let rare = RARE_FLAGS.iter().find(|r| r.0 == cmd.get_name()).map(|r| r.1).unwrap_or(&[]);
+    let args: Vec<_> = cmd.get_arguments().map(|a| a.get_id().clone()).collect();
+    for id in args {
+        let hide = rare.contains(&id.as_str());
+        cmd = cmd.mut_arg(id, |a| {
+            let long = a.get_long_help().or(a.get_help()).map(|h| h.to_string());
+            let a = match long {
+                Some(long) => a.help(first_sentence(&long)).long_help(long),
+                None => a,
+            };
+            if hide { a.hide_short_help(true) } else { a }
+        });
+    }
+    if let Some((_, examples)) = EXAMPLES.iter().find(|e| e.0 == cmd.get_name()) {
+        let mut text = String::from("Examples:\n");
+        for (what, line) in *examples {
+            text.push_str(&format!("  {what}:\n    {line}\n"));
+        }
+        let text = text.trim_end().to_string();
+        cmd = cmd
+            .before_help(text.clone())
+            .before_long_help(text)
+            .help_template("{about-with-newline}\n{usage-heading} {usage}\n\n{before-help}{all-args}{after-help}");
+    }
+    cmd
+}
+
 /// The command line with the grouped help: each command's one line as its short help (its doc comment kept as the
 /// long one), and the root's help replaced by the front page.
 pub fn command(cmd: Command) -> Command {
-    let mut cmd = cmd;
-    for (_, name, line, _) in COMMANDS {
+    // On every command, so `-h` leaves them out: `fleetlayer help --all` names them once.
+    let mut cmd = cmd.mut_arg("socket", |a| a.hide_short_help(true)).mut_arg("json", |a| a.hide_short_help(true));
+    for (_, name, line, front) in COMMANDS {
         cmd = cmd.mut_subcommand(*name, |c| {
             let long = c.get_long_about().or(c.get_about()).cloned();
             let c = c.about(*line);
-            match long {
+            let c = match long {
                 Some(long) => c.long_about(long),
                 None => c,
-            }
+            };
+            if *front && *name != "admin" { shorten(c) } else { c }
         });
     }
     let front = render(&cmd, false);
@@ -171,5 +312,52 @@ mod tests {
             help.contains("Start here:") && help.contains("Admin:") && !help.contains("transcript-search"),
             "{help}"
         );
+    }
+
+    #[test]
+    fn every_example_parses_and_each_front_page_command_has_some() {
+        for (name, examples) in EXAMPLES {
+            assert!(COMMANDS.iter().any(|c| c.1 == *name && c.3), "examples for {name}, which isn't on the front page");
+            for (_, line) in *examples {
+                let mut words = vec!["fleetlayer".to_string()];
+                words.extend(crate::skill_check::invocations(line, "fleetlayer").remove(0));
+                if let Err(e) = command(crate::Cli::command()).try_get_matches_from(words) {
+                    panic!("{line}: {e}");
+                }
+            }
+        }
+        for (_, name, _, front) in COMMANDS {
+            if *front && !["status", "admin"].contains(name) {
+                assert!(EXAMPLES.iter().any(|e| e.0 == *name), "{name} is on the front page with no examples");
+            }
+        }
+    }
+
+    #[test]
+    fn short_help_is_first_sentences_and_long_help_keeps_the_rest() {
+        assert_eq!(first_sentence("Close a session's tab (asked by default). Refused while…"), "Close a session's tab");
+        assert_eq!(first_sentence("Start a session: `fleetlayer session start`. Answers once"), "Start a session");
+        let mut cmd = command(crate::Cli::command());
+        let short = cmd.try_get_matches_from_mut(["fleetlayer", "session", "-h"]).unwrap_err().render().to_string();
+        let long = cmd.try_get_matches_from_mut(["fleetlayer", "session", "--help"]).unwrap_err().render().to_string();
+        // Shown with --nocapture, to look at.
+        for name in ["up", "msg", "ask", "watch", "subscribe", "lease", "fleet", "find", "pages"] {
+            let e = cmd.try_get_matches_from_mut(["fleetlayer", name, "-h"]).unwrap_err();
+            std::println!("=== fleetlayer {name} -h\n{}", e.render());
+        }
+        std::println!("=== fleetlayer session -h\n{short}");
+        for (_, name, _, front) in COMMANDS {
+            if *front && *name != "admin" {
+                let page = cmd.try_get_matches_from_mut(["fleetlayer", name, "-h"]).unwrap_err().render().to_string();
+                for line in page.lines() {
+                    assert!(line.chars().count() <= 80, "fleetlayer {name} -h, past 80 columns: {line:?}");
+                }
+            }
+        }
+        assert!(short.find("Examples:").unwrap() < short.find("Commands:").unwrap(), "{short}");
+        assert!(short.find("  resume").unwrap() < short.find("  tier").unwrap(), "{short}");
+        assert!(!short.contains("--socket") && long.contains("--socket"), "{short}");
+        let send_now = cmd.try_get_matches_from_mut(["fleetlayer", "session", "send-now", "--help"]).unwrap_err();
+        assert!(!short.contains("ctrl+x") && send_now.render().to_string().contains("ctrl+x"), "{short}");
     }
 }

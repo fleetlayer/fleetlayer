@@ -93,7 +93,7 @@ enum Place {
 }
 
 /// First run: the fleet's address, then signing in at its sign-in service, or a device token from
-/// `fleetlayer-control device add` for a fleet that doesn't sign devices in yet.
+/// `fleetlayer admin device add` for a fleet that doesn't sign devices in yet.
 struct ConnectView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss

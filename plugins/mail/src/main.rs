@@ -226,7 +226,7 @@ impl Running {
     async fn publish_notice(&self, handle: &str, what: &str) {
         let e = json!({"channel": "notices", "kind": "mail.no_address", "subject": format!("person:{handle}"),
             "summary": format!("person:{handle} has no verified email address, so {what}: set one with \
-                fleetlayer-control person email"),
+                fleetlayer admin person email"),
             "body": {"handle": handle}, "at": jiff::Timestamp::now()});
         let _ = self.peer.request_within::<_, Value>(ext::method::EVENT_PUBLISH, &e, Duration::from_secs(20)).await;
     }

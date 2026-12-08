@@ -90,7 +90,7 @@ pub enum RootCommand {
         url: String,
         #[arg(long)]
         policy: std::path::PathBuf,
-        /// The tenant whose policy it is, by its ID (`fleetlayer-control tenant list`).
+        /// The tenant whose policy it is, by its ID (`fleetlayer admin tenant list`).
         #[arg(long, default_value = "default")]
         tenant: String,
         /// The hash of the plane's newest version, to sign on top of when this device didn't sign it.

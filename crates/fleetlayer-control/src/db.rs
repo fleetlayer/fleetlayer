@@ -192,7 +192,7 @@ pub async fn check_pq_key(db: &Db, tenant: &str, name: &str, key: &str) -> anyho
         Some(k) if k == key => Ok(Ok(())),
         Some(_) => Ok(Err(format!(
             "node {name} presented a different post-quantum key than the one it had; if it was rebuilt, enrol it \
-             again with fleetlayer-control node add {name}"
+             again with fleetlayer admin node add {name}"
         ))),
     }
 }
@@ -258,8 +258,8 @@ pub async fn check_sign_key_for(
     }
     Ok(Err(format!(
         "node {name} presented a different sign key than the one it had; if it was rebuilt or restored, let it join \
-         again (a join token from fleetlayer-control node join-token {name}, or the machines plugin's resume) or \
-         enrol it again with fleetlayer-control node add {name}"
+         again (a join token from fleetlayer admin node join-token {name}, or the machines plugin's resume) or \
+         enrol it again with fleetlayer admin node add {name}"
     )))
 }
 
@@ -323,7 +323,7 @@ pub async fn check_key(db: &Db, tenant: &str, name: &str, key: &str) -> anyhow::
         Some(k) if k == key => Ok(Ok(())),
         Some(k) => Ok(Err(format!(
             "node {name} presented a different key than the one it enrolled with ({k}); if it was rebuilt, enrol it \
-             again with fleetlayer-control node add {name}"
+             again with fleetlayer admin node add {name}"
         ))),
     }
 }
@@ -878,7 +878,7 @@ pub struct Subscription {
     /// The session that made it, `<session id>@<node>`, when the plane knew it (sc-9581).
     #[serde(skip)]
     pub session: Option<String>,
-    /// An admin made it for its target (`fleetlayer-control subscribe`): it keeps delivering whatever the target's own
+    /// An admin made it for its target (`fleetlayer admin subscribe`): it keeps delivering whatever the target's own
     /// grants say. Otherwise the target made it under its own `subscribe` grant, decided again at each delivery
     /// (sc-9905). The newest to subscribe decides.
     #[serde(skip)]

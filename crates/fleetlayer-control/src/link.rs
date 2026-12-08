@@ -814,7 +814,7 @@ async fn peek_approval(app: &App, tenant: &str, caller: &str, id: &str) -> Resul
     Ok(l::ToolCallDecision { decision: decision.into(), approval: Some(id.to_string()), reason, call_id: None })
 }
 
-/// When the person approves a `sync` request (from the hub, the API or `fleetlayer-control approvals approve`, which
+/// When the person approves a `sync` request (from the hub, the API or `fleetlayer admin approvals approve`, which
 /// may run as another process), tell the source node at once, so the refused version goes out without waiting for its
 /// next retry. Checked every 15 seconds.
 pub async fn sync_approved(app: Arc<App>) {

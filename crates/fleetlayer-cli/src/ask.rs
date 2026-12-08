@@ -63,8 +63,8 @@ enum AskCommand {
     Status { id: Option<String> },
     /// Withdraw an open question of this session's.
     Cancel { id: String },
-    /// Every question waiting for a person on the sessions this node may see, this session's first: what a terminal
-    /// shows above the prompt (sc-10596). --json gives `{questions: [{sessionId, node, tab, address, mine, form}]}`.
+    /// Every question waiting for a person here, this session's first. It's what a terminal shows above the prompt,
+    /// for the sessions this node may see (sc-10596). --json gives `{questions: [{sessionId, node, tab, address, mine, form}]}`.
     Pending {
         /// Keep going: print the list again each time it changes (a JSON line each with --json), woken by the control
         /// plane, never by polling.

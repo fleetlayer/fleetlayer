@@ -217,7 +217,7 @@ async fn an_agent_asks_and_once_approved_the_host_stays_allowed() {
     let r = e.ask("triage", &t("api.vendor.io", 443), why).await;
     assert_eq!(r.status, "waiting");
     assert_eq!(r.request.as_deref(), Some("ap_123"));
-    assert!(r.message.contains("fleetlayer-control approvals approve ap_123"), "{}", r.message);
+    assert!(r.message.contains("fleetlayer admin approvals approve ap_123"), "{}", r.message);
     assert_eq!(asker.asked.lock().unwrap()[0], ("agents-triage".into(), "host:api.vendor.io".into(), why.into()));
     let d = e.decide(Some("triage"), &t("api.vendor.io", 443)).await;
     assert!(!d.go && d.reason.contains("waiting for a person to approve host:api.vendor.io (request ap_123)"), "{d:?}");

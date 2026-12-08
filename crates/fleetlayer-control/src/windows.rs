@@ -184,7 +184,7 @@ pub async fn deactivate(app: &App, tenant: &str, role: &str, who: &str) -> anyho
     Ok(closed)
 }
 
-/// [`deactivate`] in the database alone (`fleetlayer-control role deactivate`, another process): the server's loop
+/// [`deactivate`] in the database alone (`fleetlayer admin role deactivate`, another process): the server's loop
 /// closes the window within seconds.
 pub async fn deactivate_db(db: &Db, tenant: &str, role: &str, who: &str) -> anyhow::Result<bool> {
     let now = now_ms();
@@ -760,7 +760,7 @@ pub async fn history(db: &Db, tenant: &str, limit: i64) -> anyhow::Result<Vec<se
         .collect())
 }
 
-/// Open a window as the person (`fleetlayer-control role activate`): filed and approved at once.
+/// Open a window as the person (`fleetlayer admin role activate`): filed and approved at once.
 pub async fn open_now(db: &Db, tenant: &str, p: &Compiled, role: &str, hold: &str, by: &str) -> anyhow::Result<i64> {
     let def = p
         .file

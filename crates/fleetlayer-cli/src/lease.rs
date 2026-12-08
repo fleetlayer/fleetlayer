@@ -89,7 +89,7 @@ pub enum LeaseCommand {
         #[command(flatten)]
         at: At,
     },
-    /// Every kind of lease, who holds and who waits, and the leases that ended lately.
+    /// Every kind of lease, who holds and who waits. The leases that ended lately come too.
     List {
         /// Only this kind's.
         #[arg(long)]
@@ -103,8 +103,8 @@ pub enum LeaseCommand {
         #[command(flatten)]
         at: At,
     },
-    /// Mark a kind down (it starts no lease until it's up again: its machine is paused or away) or up. Leases it
-    /// holds run on. The access policy decides (write on service:leases/kind/<kind>).
+    /// Mark a kind of lease down or up again. While it's down (its machine is paused or away) it starts no lease;
+    /// leases it holds run on. The access policy decides (write on service:leases/kind/<kind>).
     Kind {
         #[command(subcommand)]
         state: KindState,
@@ -133,9 +133,9 @@ pub enum LeaseCommand {
         #[command(flatten)]
         at: At,
     },
-    /// Run a command holding a lease, and release it when the command ends, however it ends (its exit, a failure, a
-    /// signal), passing its exit code through: `fleetlayer lease run build-server -- cargo test`. The way to take a
-    /// lease for one-shot work: nothing to release, and no lease left held after it.
+    /// Run a command holding a lease, released however the command ends (its exit, a failure, a signal), passing its
+    /// exit code through: `fleetlayer lease run build-server -- cargo test`. The way to take a lease for one-shot
+    /// work: nothing to release, and no lease left held after it.
     Run {
         /// The kind of lease.
         kind: String,
@@ -165,10 +165,9 @@ pub enum LeaseCommand {
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
-    /// For the service that applies a kind's leases (the kind's `applier:`): the values it takes for one payload
-    /// field, such as the mail accounts it can filter: `fleetlayer lease values gmail-filter account personal work`.
-    /// A request naming another is refused from then on, before anyone is asked to approve it. Say it again whenever
-    /// the list changes.
+    /// Say which values a kind's applier takes for one payload field (the kind's `applier:` service), such as the
+    /// mail accounts it can filter: `fleetlayer lease values gmail-filter account personal work`. A request naming
+    /// another is refused from then on, before anyone is asked to approve it. Say it again whenever the list changes.
     Values {
         kind: String,
         field: String,
@@ -177,7 +176,7 @@ pub enum LeaseCommand {
         #[command(flatten)]
         at: At,
     },
-    /// For the service that applies a kind's leases: whether it applied a held lease. `--failed "<why>"` ends the
+    /// Say whether a held lease was applied, as the kind's applier service. `--failed "<why>"` ends the
     /// lease with that reason, and its holder is told; without it, the lease is marked applied.
     Applied {
         id: u64,

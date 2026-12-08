@@ -1247,11 +1247,11 @@ pub async fn endpoint_config(
         return Err(RpcError::refused(match &e.owner {
             Some(o) => format!(
                 "endpoint {} belongs to node {o}: only its agents change its settings (the person moves it with \
-                 fleetlayer-control endpoint owner)",
+                 fleetlayer admin endpoint owner)",
                 e.label
             ),
             None => format!(
-                "endpoint {} has no owner, so only the person changes its settings (fleetlayer-control endpoint owner \
+                "endpoint {} has no owner, so only the person changes its settings (fleetlayer admin endpoint owner \
                  {} <node> gives it to a node's agents)",
                 e.label, e.label
             ),

@@ -498,7 +498,7 @@ pub fn rules(v: &Value) -> String {
         if signed.is_some() {
             "Who may do what. Read here; changed in the policy file, kept in git where the agents it limits can't change it, and signed as a new version on an admin's device with <code>fleetlayer plane root sign-policy</code>."
         } else {
-            "Who may do what. Read here; changed in the policy file, kept in git where the agents it limits can't change it, and applied with <code>fleetlayer-control acl apply</code>."
+            "Who may do what. Read here; changed in the policy file, kept in git where the agents it limits can't change it, and applied with <code>fleetlayer admin acl apply</code>."
         },
     );
     if let Some(sig) = signed {

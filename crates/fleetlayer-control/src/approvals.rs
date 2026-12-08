@@ -1,5 +1,5 @@
 //! Approvals for `ask:` rules: a request that needs the person is refused with a request ID until they approve it
-//! (`fleetlayer-control approvals approve <id>`, or `POST /v1/approvals/<id>`); then the same subject may do the same
+//! (`fleetlayer admin approvals approve <id>`, or `POST /v1/approvals/<id>`); then the same subject may do the same
 //! thing to the same target until the approval expires. Each new request is published as an `access.ask` event on the
 //! `access` channel, for whatever brings it to the person (an Inbox card, a phone push).
 
@@ -297,7 +297,7 @@ async fn file_with_id(
         "once": hold_ms == crate::policy::ONCE, "strong": strong, "approve_with": if strong {
             format!("Touch ID or Face ID on an approver device, or the passkey at the sign-in service's /stepup?approval={id}")
         } else {
-            format!("fleetlayer-control approvals approve {id}")
+            format!("fleetlayer admin approvals approve {id}")
         }}),
     };
     let source = match (detail, agent_detail) {
@@ -313,7 +313,7 @@ async fn file_with_id(
     Ok(Status::Pending(id))
 }
 
-/// Why the operator's command line (`fleetlayer-control approvals approve`) can't approve request `id`: a strong request
+/// Why the operator's command line (`fleetlayer admin approvals approve`) can't approve request `id`: a strong request
 /// (only the person's Touch ID, Face ID or passkey on it approves it) or an approver key's enrolment (only its own
 /// person's passkey and "These match"). None when it can, or when there's no such pending request (`decide` says so).
 pub async fn operator_refusal(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<String>> {
