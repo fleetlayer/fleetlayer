@@ -3,16 +3,20 @@
 //! - The chain is leaf first, in order, at most [`MAX_CHAIN`] certificates with the root.
 //! - At each step the certificate's issuer is the next one's subject, and its signature verifies under the next
 //!   one's key, with SHA-256 or stronger (never SHA-1).
-//! - Every certificate above the leaf is a CA (basicConstraints CA:true).
-//! - The path ends at a pinned root, matched by the SHA-256 of its SubjectPublicKeyInfo, never by name. A chain that
-//!   ends below the root (Apple's `x5c`) is completed with the pinned root that signed its last certificate.
+//! - Every certificate above the leaf is a CA (basicConstraints CA:true, its pathLenConstraint honoured) that may
+//!   sign certificates (keyUsage with keyCertSign).
+//! - No certificate has a critical extension other than basicConstraints, keyUsage and extendedKeyUsage.
+//! - The path ends at a pinned root, matched by the SHA-256 of its SubjectPublicKeyInfo, never by name, and the pinned
+//!   certificate stands in for the chain's copy (its validity counts, not a reissue's). A chain that ends below the
+//!   root (Apple's `x5c`) is completed with the pinned root that signed its last certificate.
 //! - Every certificate is valid at the link's time and, for the plane, at its own clock.
 //! - No certificate is DER with bytes after it.
 
 use x509_parser::certificate::X509Certificate;
+use x509_parser::der_parser::oid::Oid;
 use x509_parser::oid_registry::{
     OID_PKCS1_SHA256WITHRSA, OID_PKCS1_SHA384WITHRSA, OID_PKCS1_SHA512WITHRSA, OID_SIG_ECDSA_WITH_SHA256,
-    OID_SIG_ECDSA_WITH_SHA384,
+    OID_SIG_ECDSA_WITH_SHA384, OID_X509_EXT_BASIC_CONSTRAINTS, OID_X509_EXT_EXTENDED_KEY_USAGE, OID_X509_EXT_KEY_USAGE,
 };
 use x509_parser::prelude::{ASN1Time, FromDer};
 
@@ -53,17 +57,18 @@ pub(super) fn check(
         return Err(path_error(format!("a certificate path holds 2 to {MAX_CHAIN} certificates")));
     }
 
-    // The anchor: the chain's own last certificate when it's a pinned root, or the pinned root that signed it.
+    // The anchor: the pinned root whose key ends the chain, in place of the chain's copy, or the pinned root that
+    // signed the chain's last certificate.
     let mut path: Vec<&X509Certificate> = chain.iter().collect();
     if root_included {
         let top = chain.last().expect("checked non-empty");
-        if !pinned_hashes.contains(&spki_hash(top)) {
-            return Err(no(Reason::Root, "the chain doesn't end at a pinned root"));
-        }
+        let at = pinned_hashes.iter().position(|h| *h == spki_hash(top));
+        let root = &pinned[at.ok_or_else(|| no(Reason::Root, "the chain doesn't end at a pinned root"))?];
         if top.issuer().as_raw() != top.subject().as_raw() {
             return Err(path_error("the root isn't self-issued".into()));
         }
         signed_by(top, top).map_err(|e| path_error(format!("the root's own signature: {e}")))?;
+        *path.last_mut().expect("checked non-empty") = root;
     } else {
         let last = chain.last().expect("checked non-empty");
         let root = pinned
@@ -79,9 +84,22 @@ pub(super) fn check(
             return Err(path_error(format!("certificate {i}'s issuer isn't the next one's subject")));
         }
         signed_by(cert, issuer).map_err(|e| path_error(format!("certificate {i}'s signature: {e}")))?;
+        // `i` CA certificates stand between this issuer and the leaf.
         match issuer.basic_constraints() {
-            Ok(Some(bc)) if bc.value.ca => {}
-            _ => return Err(path_error(format!("certificate {} signs another but isn't a CA", i + 1))),
+            Ok(Some(bc)) if bc.value.ca && bc.value.path_len_constraint.is_none_or(|n| n as usize >= i) => {}
+            _ => return Err(path_error(format!("certificate {} signs another but isn't a CA that may", i + 1))),
+        }
+        match issuer.key_usage() {
+            Ok(Some(ku)) if ku.value.key_cert_sign() => {}
+            _ => {
+                return Err(path_error(format!("certificate {}'s key usage doesn't allow signing certificates", i + 1)));
+            }
+        }
+    }
+    for (i, cert) in path.iter().enumerate() {
+        let known = [OID_X509_EXT_BASIC_CONSTRAINTS, OID_X509_EXT_KEY_USAGE, OID_X509_EXT_EXTENDED_KEY_USAGE];
+        if cert.extensions().iter().any(|e| e.critical && !known.contains(&e.oid)) {
+            return Err(path_error(format!("certificate {i} has a critical extension we don't know")));
         }
     }
 
@@ -103,18 +121,42 @@ pub(super) fn check(
     Ok(())
 }
 
-/// Whether `cert`'s signature verifies under `issuer`'s key, with an algorithm we allow.
-fn signed_by(cert: &X509Certificate, issuer: &X509Certificate) -> Result<(), String> {
-    let alg = &cert.signature_algorithm.algorithm;
-    let allowed = [
+/// The signature algorithms allowed: ECDSA and RSA PKCS#1 v1.5 with SHA-256 or stronger. Never SHA-1, never PSS.
+fn allowed(alg: &Oid) -> bool {
+    [
         OID_SIG_ECDSA_WITH_SHA256,
         OID_SIG_ECDSA_WITH_SHA384,
         OID_PKCS1_SHA256WITHRSA,
         OID_PKCS1_SHA384WITHRSA,
         OID_PKCS1_SHA512WITHRSA,
-    ];
-    if !allowed.contains(alg) {
+    ]
+    .contains(alg)
+}
+
+/// Whether `cert`'s signature verifies under `issuer`'s key, with an algorithm we allow, named the same inside the
+/// signed part as outside it.
+fn signed_by(cert: &X509Certificate, issuer: &X509Certificate) -> Result<(), String> {
+    let alg = &cert.signature_algorithm.algorithm;
+    if !allowed(alg) {
         return Err(format!("signature algorithm {alg} isn't allowed"));
     }
+    if cert.tbs_certificate.signature != cert.signature_algorithm {
+        return Err("the signed part names another signature algorithm".into());
+    }
     cert.verify_signature(Some(issuer.public_key())).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use x509_parser::oid_registry::{OID_PKCS1_RSASSAPSS, OID_PKCS1_SHA1WITHRSA, OID_SIG_DSA_WITH_SHA1};
+
+    use super::*;
+
+    #[test]
+    fn sha1_and_pss_are_never_allowed() {
+        assert!(!allowed(&OID_PKCS1_SHA1WITHRSA));
+        assert!(!allowed(&OID_SIG_DSA_WITH_SHA1));
+        assert!(!allowed(&OID_PKCS1_RSASSAPSS));
+        assert!(allowed(&OID_SIG_ECDSA_WITH_SHA256));
+    }
 }

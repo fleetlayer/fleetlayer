@@ -15,25 +15,18 @@ const AAGUID_DEVELOPMENT: &[u8; 16] = b"appattestdevelop";
 
 pub(super) fn verify(object: &[u8], key_id: &[u8], subject: &Subject, pins: &Pins) -> Result<(), Unconfirmed> {
     let malformed = |m: &str| no(Reason::Malformed, m.to_string());
-    let value: Value = ciborium::from_reader(object).map_err(|e| no(Reason::Malformed, format!("not CBOR: {e}")))?;
-    let map = value.as_map().ok_or_else(|| malformed("the attestation isn't a map"))?;
-    let field = |name: &str| {
-        let mut found = map.iter().filter(|(k, _)| k.as_text() == Some(name));
-        match (found.next(), found.next()) {
-            (Some((_, v)), None) => Ok(v),
-            _ => Err(no(Reason::Malformed, format!("the attestation needs one {name}"))),
-        }
-    };
-    if field("fmt")?.as_text() != Some("apple-appattest") {
+    let mut rest = object;
+    let value: Value = ciborium::from_reader(&mut rest).map_err(|e| no(Reason::Malformed, format!("not CBOR: {e}")))?;
+    if !rest.is_empty() {
+        return Err(malformed("bytes after the attestation"));
+    }
+    let top = exact_map(&value, &["fmt", "attStmt", "authData"], &[])?;
+    if top[0].as_text() != Some("apple-appattest") {
         return Err(malformed("the format isn't apple-appattest"));
     }
-    let auth_data = field("authData")?.as_bytes().ok_or_else(|| malformed("authData isn't bytes"))?;
-    let statement = field("attStmt")?.as_map().ok_or_else(|| malformed("attStmt isn't a map"))?;
-    let x5c = statement
-        .iter()
-        .find(|(k, _)| k.as_text() == Some("x5c"))
-        .and_then(|(_, v)| v.as_array())
-        .ok_or_else(|| malformed("attStmt has no x5c"))?;
+    let auth_data = top[2].as_bytes().ok_or_else(|| malformed("authData isn't bytes"))?;
+    let statement = exact_map(top[1], &["x5c"], &["receipt"])?;
+    let x5c = statement[0].as_array().ok_or_else(|| malformed("x5c isn't an array"))?;
     let chain: Vec<Vec<u8>> = x5c
         .iter()
         .map(|c| c.as_bytes().cloned().ok_or_else(|| malformed("an x5c entry isn't bytes")))
@@ -102,6 +95,29 @@ pub(super) fn verify(object: &[u8], key_id: &[u8], subject: &Subject, pins: &Pin
         return Err(no(Reason::Key, "the credential ID isn't the key ID"));
     }
     Ok(())
+}
+
+/// A CBOR map with text keys: each of `required` once, each of `optional` at most once, and nothing else. The
+/// values in `required`'s order.
+fn exact_map<'a>(value: &'a Value, required: &[&str], optional: &[&str]) -> Result<Vec<&'a Value>, Unconfirmed> {
+    let map = value.as_map().ok_or_else(|| no(Reason::Malformed, "not a CBOR map"))?;
+    let mut seen: Vec<&str> = vec![];
+    for (k, _) in map {
+        let k = k.as_text().ok_or_else(|| no(Reason::Malformed, "a CBOR key that isn't text"))?;
+        if !(required.contains(&k) || optional.contains(&k)) || seen.contains(&k) {
+            return Err(no(Reason::Malformed, format!("an unknown or repeated key {k:?}")));
+        }
+        seen.push(k);
+    }
+    required
+        .iter()
+        .map(|name| {
+            map.iter()
+                .find(|(k, _)| k.as_text() == Some(name))
+                .map(|(_, v)| v)
+                .ok_or_else(|| no(Reason::Malformed, format!("no {name}")))
+        })
+        .collect()
 }
 
 /// The nonce extension: SEQUENCE { [1] EXPLICIT OCTET STRING (32) }.

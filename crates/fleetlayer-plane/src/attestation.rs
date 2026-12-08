@@ -32,8 +32,12 @@ use crate::chain::Kind;
 
 pub use android::android_challenge;
 
-/// Android's challenge domain: `SHA-256(domain "\n" plane "\n" root "\n" owner)`.
+/// Android's challenge domain, the first line of the bytes it hashes ([`android_challenge`]).
 pub const ANDROID_CHALLENGE_DOMAIN: &str = "fleetlayer device attestation v1";
+/// How old a revocation list may be before it counts for nothing: a device's rule. The plane may use a shorter one.
+pub const MAX_REVOCATION_AGE: i64 = 7 * 24 * 3600;
+/// How far a list's fetch time may be ahead of the checker's clock.
+pub const CLOCK_SKEW: i64 = 300;
 /// The most certificates a path may hold, the root included.
 pub const MAX_CHAIN: usize = 6;
 /// The largest attestation accepted, in bytes of each base64url field decoded.
@@ -73,6 +77,8 @@ pub struct Subject<'a> {
     /// The checker's clock, when it's the plane taking the link: every certificate must be valid then too, so a
     /// backdated `at` can't get an expired certificate accepted. `None` when a device replays a chain.
     pub now: Option<i64>,
+    /// The checker's clock for the revocation list's age, always set (the plane's or the device's).
+    pub clock: i64,
 }
 
 /// One Apple app that may attest: its App ID (`<team ID>.<bundle ID>`) and which kind of device it runs on.
@@ -135,26 +141,36 @@ fn pem_der(pem: &str) -> Result<Vec<u8>, String> {
     base64::engine::general_purpose::STANDARD.decode(body.trim()).map_err(|e| e.to_string())
 }
 
-/// Google's attestation status list (`https://android.googleapis.com/attestation/status`): the serials, in
-/// lowercase hex without leading zeros, of revoked or suspended certificates.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Google's attestation status list (`https://android.googleapis.com/attestation/status`) as fetched at a time: the
+/// serials, in lowercase hex without leading zeros, of the certificates it lists. Any status counts as revoked
+/// (REVOKED, SUSPENDED or one Google adds later). An empty list, or one older than [`MAX_REVOCATION_AGE`] at the
+/// checker's clock, confirms nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Revocations {
     serials: BTreeSet<String>,
+    fetched_at: i64,
 }
 
 impl Revocations {
-    /// From Google's JSON: `{"entries": {"<serial>": {"status": "REVOKED" | "SUSPENDED", …}}}`. Any status counts.
-    pub fn from_json(json: &str) -> Result<Revocations, String> {
+    /// From Google's JSON, `{"entries": {"<serial>": {"status": "REVOKED", …}}}`, fetched at `fetched_at`.
+    pub fn from_json(json: &str, fetched_at: i64) -> Result<Revocations, String> {
         #[derive(Deserialize)]
         struct List {
             entries: std::collections::BTreeMap<String, serde_json::Value>,
         }
         let list: List = serde_json::from_str(json).map_err(|e| format!("not a status list: {e}"))?;
-        Ok(Revocations { serials: list.entries.into_keys().map(|s| normal_serial(&s)).collect() })
+        Ok(Revocations { serials: list.entries.into_keys().map(|s| normal_serial(&s)).collect(), fetched_at })
     }
 
-    pub fn from_serials<I: IntoIterator<Item = S>, S: AsRef<str>>(serials: I) -> Revocations {
-        Revocations { serials: serials.into_iter().map(|s| normal_serial(s.as_ref())).collect() }
+    /// Whether this list may be used at `clock`: not empty, not older than [`MAX_REVOCATION_AGE`], not from the future.
+    fn current(&self, clock: i64) -> Result<(), Unconfirmed> {
+        if self.serials.is_empty() {
+            return Err(no(Reason::Revoked, "the revocation list is empty"));
+        }
+        if clock - self.fetched_at > MAX_REVOCATION_AGE || self.fetched_at > clock + CLOCK_SKEW {
+            return Err(no(Reason::Revoked, "the revocation list is out of date"));
+        }
+        Ok(())
     }
 
     fn revoked(&self, serial: &[u8]) -> bool {
@@ -236,6 +252,7 @@ pub fn confirm(
         (Attestation::AndroidKey { chain }, Kind::Phone) => {
             let revocations =
                 revocations.ok_or_else(|| no(Reason::Revoked, "no revocation list to check Android's against"))?;
+            revocations.current(subject.clock)?;
             let chain = decode_all(chain)?;
             android::verify(&chain, subject, pins, revocations)
         }
@@ -256,7 +273,7 @@ fn decode(s: &str) -> Result<Vec<u8>, Unconfirmed> {
 
 fn decode_all(chain: &[String]) -> Result<Vec<Vec<u8>>, Unconfirmed> {
     if chain.is_empty() || chain.len() > MAX_CHAIN {
-        return Err(no(Reason::Path, format!("a certificate chain holds 2 to {MAX_CHAIN} certificates")));
+        return Err(no(Reason::Path, format!("a certificate chain holds at most {MAX_CHAIN} certificates")));
     }
     chain.iter().map(|c| decode(c)).collect()
 }

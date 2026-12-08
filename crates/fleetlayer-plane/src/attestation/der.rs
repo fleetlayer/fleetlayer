@@ -1,6 +1,7 @@
 //! A small, strict DER reader for the two structures X.509 libraries don't parse: Android's KeyDescription and
-//! Apple's nonce extension. Definite lengths only, at most four length bytes, tag numbers below 2^28, and every
-//! read bounded by its parent's length. Fuzzed (`fuzz/`).
+//! Apple's nonce extension. DER, not BER: definite lengths in their shortest form (at most four length bytes),
+//! integers in their shortest form, tag numbers below 2^28 and in the short form when they fit, and every read
+//! bounded by its parent's length. Fuzzing comes next (sc-11235).
 
 use super::{Reason, Unconfirmed, no};
 
@@ -83,8 +84,15 @@ impl<'a> Reader<'a> {
                 return Err(bad("a length too large"));
             }
             let mut len = 0usize;
-            for _ in 0..n {
-                len = (len << 8) | usize::from(self.byte()?);
+            for i in 0..n {
+                let b = self.byte()?;
+                if i == 0 && b == 0 {
+                    return Err(bad("a length with a leading zero byte"));
+                }
+                len = (len << 8) | usize::from(b);
+            }
+            if len < 0x80 {
+                return Err(bad("a short length in the long form"));
             }
             len
         };
@@ -132,6 +140,9 @@ pub(super) fn integer(v: &[u8]) -> Result<i64, Unconfirmed> {
     if v.is_empty() || v.len() > 8 {
         return Err(bad("an integer of 0 or more than 8 bytes"));
     }
+    if v.len() > 1 && ((v[0] == 0 && v[1] & 0x80 == 0) || (v[0] == 0xff && v[1] & 0x80 != 0)) {
+        return Err(bad("an integer with a redundant leading byte"));
+    }
     let mut n: i64 = if v[0] & 0x80 != 0 { -1 } else { 0 };
     for &b in v {
         n = (n << 8) | i64::from(b);
@@ -145,9 +156,9 @@ mod tests {
 
     #[test]
     fn reads_high_tag_numbers_and_long_lengths() {
-        // [704] EXPLICIT, constructed: bf 85 40, then a 0x81 length of 3 holding a NULL and a byte.
-        let bytes = [0xbf, 0x85, 0x40, 0x81, 0x03, 0x05, 0x00, 0x01];
-        let mut r = Reader::new(&bytes[..7]);
+        // [704] EXPLICIT, constructed: bf 85 40, then a length of 3 holding a NULL and a byte.
+        let bytes = [0xbf, 0x85, 0x40, 0x03, 0x05, 0x00, 0x01];
+        let mut r = Reader::new(&bytes[..6]);
         let t = r.any().unwrap_err();
         assert_eq!(t.reason, Reason::Malformed, "a length past the end");
         let mut r = Reader::new(&bytes);
@@ -165,10 +176,22 @@ mod tests {
     }
 
     #[test]
+    fn refuses_lengths_not_in_their_shortest_form() {
+        assert!(Reader::new(&[0x04, 0x81, 0x05, 1, 2, 3, 4, 5]).any().is_err(), "81 05");
+        assert!(Reader::new(&[0x04, 0x82, 0x00, 0x05, 1, 2, 3, 4, 5]).any().is_err(), "82 00 05");
+        let mut long = vec![0x04, 0x81, 0x80];
+        long.extend([0; 0x80]);
+        assert!(Reader::new(&long).any().is_ok(), "81 80 is the shortest form of 128");
+    }
+
+    #[test]
     fn integers_are_twos_complement() {
         assert_eq!(integer(&[0x01, 0x2c]).unwrap(), 300);
         assert_eq!(integer(&[0xff]).unwrap(), -1);
         assert_eq!(integer(&[0x00, 0xff]).unwrap(), 255);
+        assert_eq!(integer(&[0xff, 0x7f]).unwrap(), -129);
+        assert!(integer(&[0x00, 0x7f]).is_err(), "a redundant 00");
+        assert!(integer(&[0xff, 0x80]).is_err(), "a redundant ff");
         assert!(integer(&[]).is_err());
         assert!(integer(&[1; 9]).is_err());
     }

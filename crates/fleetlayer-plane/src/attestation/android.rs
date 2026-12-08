@@ -23,18 +23,21 @@ const AUTH_PASSWORD: i64 = 1;
 const AUTH_BIOMETRIC: i64 = 2;
 const BOOT_VERIFIED: i64 = 0;
 
-/// The challenge the app sets before the key exists: `SHA-256("fleetlayer device attestation v1\n" + plane + "\n" +
-/// root + "\n" + owner)`, where owner is `person:p_…`.
+/// The challenge the app sets before the key exists: the SHA-256 of the domain line, then one line each for the
+/// plane, the root and the owner (`person:p_…`), as `<name> <length>:<value>`, like every other signed field:
+///
+/// ```text
+/// fleetlayer device attestation v1
+/// plane 12:fp_testplane
+/// root 11:rt_testroot
+/// owner 12:person:p_lee
+/// ```
 pub fn android_challenge(plane: &str, root: &str, owner: &str) -> [u8; 32] {
-    sha256(&[
-        ANDROID_CHALLENGE_DOMAIN.as_bytes(),
-        b"\n",
-        plane.as_bytes(),
-        b"\n",
-        root.as_bytes(),
-        b"\n",
-        owner.as_bytes(),
-    ])
+    let mut out = format!("{ANDROID_CHALLENGE_DOMAIN}\n");
+    crate::envelope::line(&mut out, "plane", plane);
+    crate::envelope::line(&mut out, "root", root);
+    crate::envelope::line(&mut out, "owner", owner);
+    sha256(&[out.as_bytes()])
 }
 
 pub(super) fn verify(
