@@ -206,8 +206,13 @@ An agent can ask the person something and keep working (a session's `forms`, [pr
 shows each one as a card in the conversation, under the agent's last words, and marks the session's row with a "?".
 While any waits, a Questions row on Sessions opens them all (`Chats.waitingForms`: high priority first, then the
 oldest), each answered in place. A question's own-words box grows to eight lines and Return starts a new one, as in a
-message (a blocked session's menu keeps one line: Claude Code's own box takes a line break as Enter). An answer that can't reach the plane is kept on the phone (`form-answers` in the
-fleet's files) and sent again after 2, 5, 10, 30 and then every 60 seconds; since it names the form's version, sending
+message (a blocked session's menu keeps one line: Claude Code's own box takes a line break as Enter). A question stays in the list while its answer goes, Send turning into a spinner, and leaves only once its session
+has taken it; a refusal shows why, with what was picked and typed still there (sc-11445). Every answer is written to
+the phone (`form-answers` in the fleet's files) before it's sent, and sent from the app's model, never from the card:
+a build that hid the question on Send took its card off screen, and that cancelled the answer a few milliseconds in
+(the control plane logged each as a 499, client closed the request), with nothing kept to retry. One that can't reach
+the control plane says so on the question ("Not sent: your fleet couldn't be reached"), can be stopped and changed, and
+is sent again after 2, 5, 10, 30 and then every 60 seconds; since it names the form's version, sending
 it twice can't answer anything twice, and the phone's own earlier answer coming back as `answeredBy` counts as taken.
 The card reuses the blocked-prompt card's pieces: a form becomes a question prompt (`SessionForm.asPrompt`), each
 option numbered by its place in the form, so what the card gathers maps straight back to the answer's `chosen`.

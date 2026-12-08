@@ -31,6 +31,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlin.time.Duration.Companion.minutes
@@ -43,6 +44,20 @@ private class CutAnswers(private val inner: Transport) : Transport {
 
     override suspend fun send(request: APIRequest): TransportResponse {
         if (cut && request.path.endsWith("sessions/form-answer")) throw IllegalStateException("no connection")
+        return inner.send(request)
+    }
+}
+
+/** The made-up fleet, holding each answer to a question until it's let go. */
+private class HeldAnswers(private val inner: Transport) : Transport {
+    val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+    var asked = 0
+
+    override suspend fun send(request: APIRequest): TransportResponse {
+        if (request.path.endsWith("sessions/form-answer")) {
+            asked++
+            held.await()
+        }
         return inner.send(request)
     }
 }
@@ -444,23 +459,26 @@ class ChatsTests {
         val docs = first.tab("docs")
         val form = chats.forms(docs).single()
         val answers = listOf(FormAnswer(chosen = listOf(0)), FormAnswer(text = "Pricing"))
-        // No problem to show: it's kept, and the card says it's waiting.
-        assertNull(chats.answerForm(docs, form, answers))
-        assertTrue(chats.queuedForm(docs, form))
+        // Not taken: the question stays, says why, and keeps the answer to send again.
+        assertEquals(ANSWER_UNREACHED, chats.answerForm(docs, form, answers))
+        assertEquals(Chats.FormState.Unreached, chats.formState(docs, form))
+        assertEquals(listOf(form), chats.forms(docs), "it stays in the list until it's taken")
         assertNotNull(store.read("form-answers"))
         advanceTimeBy(20.seconds)
-        assertTrue(chats.queuedForm(docs, form), "still kept while there's no connection")
+        assertEquals(Chats.FormState.Unreached, chats.formState(docs, form), "still kept while there's no connection")
         chats.close()
 
         // The app opens again with the connection back: the kept answer goes by itself.
         val again = model(store, options.copy(extras = true))
         val reopened = again.chats()
         assertEquals(1, reopened.queuedFormAnswers.size)
+        assertEquals(Chats.FormState.Unreached, reopened.formState(docs, form))
         advanceTimeBy(3.seconds)
         runCurrent()
         assertEquals(emptyList(), reopened.queuedFormAnswers)
         assertNull(store.read("form-answers"))
-        assertNull(reopened.formProblem(docs, form))
+        assertEquals(Chats.FormState.Open, reopened.formState(docs, form))
+        assertEquals(emptyList(), reopened.forms(again.tab("docs")), "taken: it leaves the list")
         // It was taken: another answer now is told it was answered.
         assertEquals("Answered by dana from Dana's iPhone.", reopened.answerForm(again.tab("docs"), form, answers))
         assertNotNull(cutting)
@@ -479,13 +497,42 @@ class ChatsTests {
         cutting!!.cut = false
         assertNull(chats.answerForm(docs, form, answers))
         cutting!!.cut = true
-        assertNull(chats.answerForm(docs, form, answers))
-        assertTrue(chats.queuedForm(docs, form))
+        assertEquals(ANSWER_UNREACHED, chats.answerForm(docs, form, answers))
+        assertEquals(Chats.FormState.Unreached, chats.formState(docs, form))
         cutting!!.cut = false
         advanceTimeBy(3.seconds)
         runCurrent()
-        assertFalse(chats.queuedForm(docs, form))
-        assertEquals("Answered by dana from Dana's iPhone.", chats.formProblem(docs, form))
+        assertTrue(chats.queuedFormAnswers.isEmpty())
+        assertEquals(Chats.FormState.Refused("Answered by dana from Dana's iPhone."), chats.formState(docs, form))
+    }
+
+    @Test
+    fun anAnswerStaysWithASpinnerUntilTakenAndAScreenThatGoesCantCancelIt() = runTest {
+        // sc-11445: build 2612082246 hid a question on Send, which took its card off screen and cancelled the answer
+        // 1-15 ms in (the control plane logged 499s). The answer now goes from the model, kept on the phone first.
+        val store = MemoryStore()
+        var holding: HeldAnswers? = null
+        val model = model(store, options.copy(extras = true)) { inner -> HeldAnswers(inner).also { holding = it } }
+        val chats = model.chats()
+        val docs = model.tab("docs")
+        val form = chats.forms(docs).single()
+        val answers = listOf(FormAnswer(chosen = listOf(0)), FormAnswer(text = "Pricing"))
+        val screen = kotlinx.coroutines.CoroutineScope(coroutineContext + Job())
+        screen.launch { chats.answerForm(docs, form, answers) }
+        runCurrent()
+        assertEquals(1, holding!!.asked)
+        assertEquals(Chats.FormState.Sending, chats.formState(docs, form))
+        assertEquals(listOf(form), chats.forms(docs), "it stays while it goes")
+        assertNotNull(store.read("form-answers"), "kept on the phone before it's sent")
+
+        // The card goes (the screen closed, or the list scrolled it away) while the answer is out.
+        screen.coroutineContext[Job]!!.cancel()
+        runCurrent()
+        holding!!.held.complete(Unit)
+        runCurrent()
+        assertTrue(chats.queuedFormAnswers.isEmpty())
+        assertNull(store.read("form-answers"))
+        assertEquals(emptyList(), chats.forms(docs), "taken: now it leaves")
     }
 
     @Test
