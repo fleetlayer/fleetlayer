@@ -65,6 +65,13 @@ async fn a_signed_policy_is_taken_only_from_an_admin_as_the_next_version_and_the
     accept(db, &v2, now()).await.unwrap();
     assert_eq!(effective(db, "default").await.unwrap().0, A);
     assert_eq!(newest(db, "default").await.unwrap(), Some(v2.clone()));
+    // Each version taken is in the key log, and nothing refused is.
+    let logged: Vec<(String, i64, String)> =
+        sqlx::query_as("SELECT subject, record_seq, hash FROM key_log WHERE kind = 'policy' ORDER BY record_seq")
+            .fetch_all(db)
+            .await
+            .unwrap();
+    assert_eq!(logged, vec![("default".to_string(), 1, v1.hash()), ("default".to_string(), 2, v2.hash())]);
     drop(v1);
 
     let s = signer_of(db, "default").await.unwrap();

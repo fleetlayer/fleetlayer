@@ -221,23 +221,26 @@ impl SignedPolicy {
     }
 }
 
-/// Take `versions` of `tenant`'s policy (oldest first) onto `head`, and return where they leave the chain. Each must
-/// follow the one before and be signed by the key it names; the last must pass [`SignedPolicy::check`] against the
-/// root `s` now. The version `head` names, sent again first, is skipped: nothing to do.
+/// Take `versions` of `tenant`'s policy (oldest first) onto `head`, and return where they leave the chain. `roots` is
+/// the plane root's state after each of its versions, oldest first (`crate::chain::root_states`); the last is the
+/// root now. Each version must follow the one before, and be signed by an admin of the root version it names, naming
+/// no older root version than the version before it; the last must pass [`SignedPolicy::check`] against the root now.
+/// The version `head` names, sent again first, is skipped: nothing to do.
 ///
-/// Versions between count on the last one's word: its signer, a current admin, signed its `prev`, which pins each of
-/// them by hash. Their own signatures are checked only against the keys they name, which may since have left the root
-/// (or, from a plane making history up, never been in it). Only the last version's text is enforced, so that's safe
-/// for deciding; but **whoever signs the next version** must build on a head they checked themselves (one they keep,
-/// or a replay from version 1 they've compared with what they meant to sign), never on whatever head a plane serves,
-/// or their signature vouches for history the plane wrote.
+/// A version between whose signer the root has since removed is still taken: the last version's signer, a current
+/// admin, signed its `prev`, which pins each version before by hash. What the root history adds is that a plane can't
+/// put a key that was never an admin into the history. A removed admin's key could still sign one dated back, which
+/// is why only the last version's text is enforced; and **whoever signs the next version** must build on a head they
+/// checked themselves (one they keep, or a replay from version 1 they've compared with what they meant to sign), never
+/// on whatever head a plane serves, or their signature vouches for history the plane wrote.
 pub fn replay(
     tenant: &str,
     head: Option<&Head>,
     versions: &[SignedPolicy],
-    s: &State,
+    roots: &[State],
     now: i64,
 ) -> Result<Head, String> {
+    let s = roots.last().ok_or("there's no plane root to check the policy against")?;
     let versions = match (head, versions.first()) {
         (Some(h), Some(f)) if f.version == h.version && f.tenant == h.tenant && f.hash() == h.hash => &versions[1..],
         _ => versions,
@@ -246,6 +249,7 @@ pub fn replay(
         return head.filter(|h| h.tenant == tenant).cloned().ok_or_else(|| "no signed policy to take".to_string());
     };
     let mut at = head.cloned();
+    let mut root_version = 0;
     for v in versions {
         if v.tenant != tenant {
             return Err(format!("version {} is tenant {}'s, not {tenant}'s", v.version, v.tenant));
@@ -254,7 +258,24 @@ pub fn replay(
             return Err(format!("version {} is signed for root {}, not {}", v.version, v.root, s.root));
         }
         v.follows(at.as_ref())?;
+        if v.root_version < root_version {
+            return Err(format!(
+                "version {} names root version {}, older than version {root_version} named before it",
+                v.version, v.root_version
+            ));
+        }
+        let named = usize::try_from(v.root_version).ok().and_then(|n| n.checked_sub(1)).and_then(|i| roots.get(i));
+        let Some(named) = named else {
+            return Err(format!("version {} names root version {}, which this root hasn't", v.version, v.root_version));
+        };
+        if !named.admins.contains(&v.signer) {
+            return Err(format!(
+                "version {} is signed by {}, who wasn't an admin in version {} of the root",
+                v.version, v.signer.kid, v.root_version
+            ));
+        }
         v.self_signed()?;
+        root_version = v.root_version;
         at = Some(v.head());
     }
     last.check(tenant, s, now)?;
@@ -271,8 +292,8 @@ pub enum Step {
 }
 
 /// Whether a checker that keeps `held` (`tenant`'s newest version it has taken, if any) takes `p`, sent by a plane
-/// that may be lying, with `between`, the versions from the one after `held` up to the one before `p`: `p` must pass
-/// [`SignedPolicy::check`], and every version from `held` on must follow the one before it ([`replay`]). An older
+/// that may be lying, with `between`, the versions from the one after `held` up to the one before `p`, given the
+/// root's history `roots` (oldest first, the last the root now): `p` must pass [`SignedPolicy::check`], and every version from `held` on must follow the one before it ([`replay`]). An older
 /// version is refused, and so is another version with the same number or one that names another before it (a fork).
 ///
 /// A version further ahead is never taken on its own (sc-10962): a plane that hid a version from one admin could have
@@ -283,9 +304,10 @@ pub fn advance(
     held: Option<&Head>,
     between: &[SignedPolicy],
     p: &SignedPolicy,
-    s: &State,
+    roots: &[State],
     now: i64,
 ) -> Result<Step, String> {
+    let s = roots.last().ok_or("there's no plane root to check the policy against")?;
     p.check(tenant, s, now)?;
     let Some(h) = held else { return Ok(Step::Newer) };
     if h.tenant != tenant {
@@ -299,7 +321,7 @@ pub fn advance(
     }
     let mut all = between.to_vec();
     all.push(p.clone());
-    replay(tenant, Some(h), &all, s, now).map(|_| Step::Newer)
+    replay(tenant, Some(h), &all, roots, now).map(|_| Step::Newer)
 }
 
 #[cfg(test)]
@@ -324,6 +346,11 @@ mod tests {
             admins,
             recovered: false,
         }
+    }
+
+    /// The root's state after each version up to `s`'s, every one with `s`'s admins.
+    fn history(s: &State) -> Vec<State> {
+        (1..=s.version).map(|version| State { version, ..s.clone() }).collect()
     }
 
     fn draft<'a>(version: u64, prev: Option<&'a str>, policy: &'a str, at: i64) -> Draft<'a> {
@@ -422,58 +449,63 @@ mod tests {
         let (a, b) = (signer(1), signer(2));
         let c = chain(&a);
         let s = state(vec![a.admin().clone()]);
-        assert_eq!(replay("t_1", None, &c, &s, NOW + 20), Ok(c[2].head()));
-        assert_eq!(replay("t_1", Some(&c[0].head()), &c[1..], &s, NOW + 20), Ok(c[2].head()));
-        assert_eq!(replay("t_1", Some(&c[2].head()), &[], &s, NOW), Ok(c[2].head()));
-        assert!(replay("t_1", None, &[], &s, NOW).is_err());
+        let r = history(&s);
+        assert_eq!(replay("t_1", None, &c, &r, NOW + 20), Ok(c[2].head()));
+        assert_eq!(replay("t_1", Some(&c[0].head()), &c[1..], &r, NOW + 20), Ok(c[2].head()));
+        assert_eq!(replay("t_1", Some(&c[2].head()), &[], &r, NOW), Ok(c[2].head()));
+        assert!(replay("t_1", None, &[], &r, NOW).is_err());
         // The head sent again is nothing to do, alone or before the versions after it.
-        assert_eq!(replay("t_1", Some(&c[2].head()), &c[2..], &s, NOW + 20), Ok(c[2].head()));
-        assert_eq!(replay("t_1", Some(&c[1].head()), &c[1..], &s, NOW + 20), Ok(c[2].head()));
-        assert!(replay("t_1", Some(&c[2].head()), &c[1..], &s, NOW + 20).unwrap_err().contains("older"));
+        assert_eq!(replay("t_1", Some(&c[2].head()), &c[2..], &r, NOW + 20), Ok(c[2].head()));
+        assert_eq!(replay("t_1", Some(&c[1].head()), &c[1..], &r, NOW + 20), Ok(c[2].head()));
+        assert!(replay("t_1", Some(&c[2].head()), &c[1..], &r, NOW + 20).unwrap_err().contains("older"));
         // Another tenant's chain, under the same root, for a node with no head yet (or with one).
-        assert!(replay("t_2", None, &c, &s, NOW + 20).unwrap_err().contains("tenant t_1's"));
-        assert!(replay("t_2", Some(&c[2].head()), &[], &s, NOW + 20).is_err());
+        assert!(replay("t_2", None, &c, &r, NOW + 20).unwrap_err().contains("tenant t_1's"));
+        assert!(replay("t_2", Some(&c[2].head()), &[], &r, NOW + 20).is_err());
         assert!(c[0].check("t_2", &s, NOW).unwrap_err().contains("tenant t_1's"));
-        assert!(replay("t_1", None, &c[1..], &s, NOW).is_err(), "not from version 1");
-        assert!(replay("t_1", None, &[c[0].clone(), c[2].clone()], &s, NOW + 20).is_err(), "a gap");
-        // `a` removed from the root, `b` added: the old versions still count once `b` signs the next.
-        let s2 = state(vec![b.admin().clone()]);
-        assert!(replay("t_1", None, &c, &s2, NOW + 20).unwrap_err().contains("isn't one of the root's admins"));
+        assert!(replay("t_1", None, &c[1..], &r, NOW).is_err(), "not from version 1");
+        assert!(replay("t_1", None, &[c[0].clone(), c[2].clone()], &r, NOW + 20).is_err(), "a gap");
+        // `a` removed from the root in its version 4, `b` added: the old versions still count once `b` signs the next.
+        let s2 = State { version: 4, admins: vec![b.admin().clone()], ..s.clone() };
+        let mut r2 = r.clone();
+        r2.push(s2.clone());
+        assert!(replay("t_1", None, &c, &r2, NOW + 20).unwrap_err().contains("isn't one of the root's admins"));
         let h3 = c[2].hash();
-        let v4 = SignedPolicy::make(&draft(4, Some(&h3), "version: 2\n", NOW + 30), &b).unwrap();
+        let v4 =
+            SignedPolicy::make(&Draft { root_version: 4, ..draft(4, Some(&h3), "version: 2\n", NOW + 30) }, &b).unwrap();
         let mut all = c.clone();
         all.push(v4.clone());
-        assert_eq!(replay("t_1", None, &all, &s2, NOW + 30), Ok(v4.head()));
+        assert_eq!(replay("t_1", None, &all, &r2, NOW + 30), Ok(v4.head()));
         // A version between with a broken signature is refused, though the last is good.
         let mut broken = all.clone();
         broken[1].sig = broken[0].sig.clone();
-        assert!(replay("t_1", None, &broken, &s2, NOW + 30).is_err());
+        assert!(replay("t_1", None, &broken, &r2, NOW + 30).is_err());
         // A version between for another root.
         let mut moved = all;
         moved[1].root = "fr_y".into();
-        assert!(replay("t_1", None, &moved, &s2, NOW + 30).is_err());
+        assert!(replay("t_1", None, &moved, &r2, NOW + 30).is_err());
     }
 
     #[test]
     fn a_keeper_takes_the_same_or_a_newer_version_and_refuses_older_and_forked_ones() {
         let a = signer(1);
         let s = state(vec![a.admin().clone()]);
+        let r = history(&s);
         let c = chain(&a);
         let at = NOW + 20;
-        assert_eq!(advance("t_1", None, &[], &c[1], &s, at), Ok(Step::Newer), "nothing kept yet");
-        assert_eq!(advance("t_1", Some(&c[1].head()), &[], &c[1], &s, at), Ok(Step::Same));
-        assert_eq!(advance("t_1", Some(&c[0].head()), &[], &c[1], &s, at), Ok(Step::Newer));
-        assert!(advance("t_1", Some(&c[0].head()), &[], &c[2], &s, at).unwrap_err().contains("fetch the ones between"));
-        assert_eq!(advance("t_1", Some(&c[0].head()), &c[1..2], &c[2], &s, at), Ok(Step::Newer), "with the one between");
-        assert!(advance("t_1", Some(&c[2].head()), &[], &c[0], &s, at).unwrap_err().contains("older"));
+        assert_eq!(advance("t_1", None, &[], &c[1], &r, at), Ok(Step::Newer), "nothing kept yet");
+        assert_eq!(advance("t_1", Some(&c[1].head()), &[], &c[1], &r, at), Ok(Step::Same));
+        assert_eq!(advance("t_1", Some(&c[0].head()), &[], &c[1], &r, at), Ok(Step::Newer));
+        assert!(advance("t_1", Some(&c[0].head()), &[], &c[2], &r, at).unwrap_err().contains("fetch the ones between"));
+        assert_eq!(advance("t_1", Some(&c[0].head()), &c[1..2], &c[2], &r, at), Ok(Step::Newer), "with the one between");
+        assert!(advance("t_1", Some(&c[2].head()), &[], &c[0], &r, at).unwrap_err().contains("older"));
         let fork = SignedPolicy::make(&draft(2, Some(&c[0].hash()), "x", NOW + 10), &a).unwrap();
-        assert!(advance("t_1", Some(&c[1].head()), &[], &fork, &s, at).unwrap_err().contains("forked"));
+        assert!(advance("t_1", Some(&c[1].head()), &[], &fork, &r, at).unwrap_err().contains("forked"));
         let fork3 = SignedPolicy::make(&draft(3, Some(&fork.hash()), "x", NOW + 20), &a).unwrap();
-        assert!(advance("t_1", Some(&c[1].head()), &[], &fork3, &s, at).unwrap_err().contains("forked"));
-        assert!(advance("t_2", None, &[], &c[1], &s, at).is_err(), "another tenant's");
-        assert!(advance("t_2", Some(&c[0].head()), &[], &c[1], &s, at).is_err());
+        assert!(advance("t_1", Some(&c[1].head()), &[], &fork3, &r, at).unwrap_err().contains("forked"));
+        assert!(advance("t_2", None, &[], &c[1], &r, at).is_err(), "another tenant's");
+        assert!(advance("t_2", Some(&c[0].head()), &[], &c[1], &r, at).is_err());
         let stranger = SignedPolicy::make(&draft(4, Some(&c[2].hash()), "x", at), &signer(2)).unwrap();
-        assert!(advance("t_1", Some(&c[2].head()), &[], &stranger, &s, at).unwrap_err().contains("admins"));
+        assert!(advance("t_1", Some(&c[2].head()), &[], &stranger, &r, at).unwrap_err().contains("admins"));
     }
 
     /// sc-10962: a plane hides version 2 from an admin, who signs 2', 3' and 4' on version 1. A keeper holding 2 takes
@@ -482,15 +514,57 @@ mod tests {
     fn a_fork_signed_on_a_hidden_version_is_refused_across_a_gap() {
         let a = signer(1);
         let s = state(vec![a.admin().clone()]);
+        let r = history(&s);
         let c = chain(&a);
         let at = NOW + 40;
         let f2 = SignedPolicy::make(&draft(2, Some(&c[0].hash()), "version: 2\ndefault: allow\n", NOW + 21), &a).unwrap();
         let f3 = SignedPolicy::make(&draft(3, Some(&f2.hash()), "version: 2\ndefault: allow\n", NOW + 22), &a).unwrap();
         let f4 = SignedPolicy::make(&draft(4, Some(&f3.hash()), "version: 2\ndefault: allow\n", NOW + 23), &a).unwrap();
         let held = c[1].head();
-        assert!(advance("t_1", Some(&held), &[], &f4, &s, at).unwrap_err().contains("fetch the ones between"));
-        assert!(advance("t_1", Some(&held), std::slice::from_ref(&f3), &f4, &s, at).unwrap_err().contains("forked"));
-        assert!(advance("t_1", Some(&held), &[f2, f3], &f4, &s, at).is_err());
+        assert!(advance("t_1", Some(&held), &[], &f4, &r, at).unwrap_err().contains("fetch the ones between"));
+        assert!(advance("t_1", Some(&held), std::slice::from_ref(&f3), &f4, &r, at).unwrap_err().contains("forked"));
+        assert!(advance("t_1", Some(&held), &[f2, f3], &f4, &r, at).is_err());
+    }
+
+    /// A version between is signed by an admin of the root version it names: never by a key the root never had, a
+    /// root version it hasn't got, or one older than a version before it named.
+    #[test]
+    fn a_version_between_is_signed_by_an_admin_of_the_root_version_it_names() {
+        let (a, b) = (signer(1), signer(2));
+        // Version 1 of the root has `b` alone, versions 2 and 3 `a` alone.
+        let s = state(vec![a.admin().clone()]);
+        let mut r = history(&s);
+        r[0].admins = vec![b.admin().clone()];
+        let at = NOW + 40;
+        let v1 = SignedPolicy::make(&draft(1, None, "version: 2\n", NOW), &a).unwrap();
+        let ok2 = SignedPolicy::make(&draft(2, Some(&v1.hash()), "version: 2\n", NOW + 1), &a).unwrap();
+        let last = |prev: &SignedPolicy| SignedPolicy::make(&draft(3, Some(&prev.hash()), "version: 2\n", NOW + 2), &a);
+        assert_eq!(advance("t_1", Some(&v1.head()), std::slice::from_ref(&ok2), &last(&ok2).unwrap(), &r, at), Ok(Step::Newer));
+        // Signed by a key that was never an admin, vouched for by `a`'s version 3 all the same.
+        let never = SignedPolicy::make(&draft(2, Some(&v1.hash()), "version: 2\n", NOW + 1), &signer(3)).unwrap();
+        let why = advance("t_1", Some(&v1.head()), std::slice::from_ref(&never), &last(&never).unwrap(), &r, at);
+        assert!(why.unwrap_err().contains("wasn't an admin in version 3"));
+        // `b`, an admin in root version 1 only, naming version 1: taken; naming version 3: refused.
+        let by_b1 =
+            SignedPolicy::make(&Draft { root_version: 1, ..draft(2, Some(&v1.hash()), "version: 2\n", NOW + 1) }, &b).unwrap();
+        assert_eq!(advance("t_1", Some(&v1.head()), std::slice::from_ref(&by_b1), &last(&by_b1).unwrap(), &r, at), Ok(Step::Newer));
+        let by_b3 = SignedPolicy::make(&draft(2, Some(&v1.hash()), "version: 2\n", NOW + 1), &b).unwrap();
+        let why = advance("t_1", Some(&v1.head()), std::slice::from_ref(&by_b3), &last(&by_b3).unwrap(), &r, at);
+        assert!(why.unwrap_err().contains("wasn't an admin in version 3"));
+        // A root version the root hasn't got.
+        let ahead =
+            SignedPolicy::make(&Draft { root_version: 9, ..draft(2, Some(&v1.hash()), "version: 2\n", NOW + 1) }, &a).unwrap();
+        let why = advance("t_1", Some(&v1.head()), std::slice::from_ref(&ahead), &last(&ahead).unwrap(), &r, at);
+        assert!(why.unwrap_err().contains("hasn't"));
+        // Root versions named go forwards: version 1 named after version 3 is refused, whoever signed it.
+        let v2 = ok2;
+        let back =
+            SignedPolicy::make(&Draft { root_version: 1, ..draft(3, Some(&v2.hash()), "version: 2\n", NOW + 2) }, &b).unwrap();
+        let v4 = SignedPolicy::make(&draft(4, Some(&back.hash()), "version: 2\n", NOW + 3), &a).unwrap();
+        let why = advance("t_1", Some(&v1.head()), &[v2, back], &v4, &r, at);
+        assert!(why.unwrap_err().contains("older than version 3"));
+        // No root at all.
+        assert!(advance("t_1", None, &[], &v1, &[], at).is_err());
     }
 
     #[test]

@@ -368,7 +368,12 @@ in `policy.json` in its state folder, refuses older versions and another version
 the rules for single sessions from the policy text, and checks one message at a time. It never skips a version: when
 the plane sends version 5 to a node that keeps version 3, the node refuses and asks for the versions after 3, and the
 plane sends the message again with version 4, which must follow on from the 3 the node keeps. So a plane that hid a
-version from one admin can't have them sign a fork on an older one and pass it to nodes that saw the hidden one. It
+version from one admin can't have them sign a fork on an older one and pass it to nodes that saw the hidden one. Each
+version between must be signed by an admin of the root version it names, checked against the root's history from
+version 1, so a plane can't slip a key that was never an admin into the history; the root's own versions name the
+admins at each one. A node that keeps no version of a tenant's policy yet takes the newest one the plane sends,
+signed by a current admin, without the versions before it: a node's first sight of a policy is the plane's word on
+which version is newest, which the key log below is for. It
 checks every message from another node's session, and anything that came by sealed address whatever kind the plane
 calls it, against the rules of every tenant it keeps, whatever the plane sends with it. So a plane can't change, drop
 or roll back a `deny` or `only` rule once a node has seen it. An `only` rule lets a reply through: the node keeps the
@@ -384,8 +389,11 @@ with a plane that attaches any rules it holds or none, two messages at once and 
 ([internals](internals.md#rules-for-single-sessions-the-node-checks-what-the-plane-cant-read)).
 
 What a node can't tell yet is whether the version it holds is the newest: a plane can keep a newer, stricter version
-from a node that hasn't seen it, and send it the older one. The key transparency log will settle that: every version is logged, and a
-node checks what it's given against a checkpoint witnesses have signed. A version signed by an admin the root has since
+from a node that hasn't seen it, and send it the older one. The [key transparency log](access-control.md#the-key-transparency-log)
+settles that: every version the plane takes is logged in the same transaction, and nodes checking what they're given
+against a checkpoint witnesses have signed come next. Versions a plane took before it logged them have no leaves: a
+checker starts at each tenant's first logged version, and a version older than that counts only as history the
+first logged one vouches for (by `prev`), never as one the log shows. A version signed by an admin the root has since
 dropped is refused by every node, and `/healthz` says so until an admin signs the policy again.
 
 The plane opens a reply window for a message only once the receiving node has taken it, so a message the node refuses
