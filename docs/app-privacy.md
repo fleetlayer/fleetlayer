@@ -1,7 +1,8 @@
 # Privacy: the Fleetlayer phone app
 
 The Fleetlayer app for iPhone and Android shows and steers the agent sessions on your own fleet. It talks to servers you run.
-The only thing it sends us is a report when it crashes, and you can turn that off.
+It sends us two things: a report when it crashes, which you can turn off, and, if you turn notifications on, what's
+needed to deliver them to your phone. We can't read the notifications themselves.
 
 ## What we collect
 
@@ -13,12 +14,19 @@ carries your fleet's address, session names, what your sessions say, the message
 anything that identifies you or your phone, and Sentry is set not to keep the IP address a report came from. We use
 the reports only to find and fix crashes, and Sentry keeps them for up to 90 days.
 
-Nothing else: the app has no analytics, no advertising, no tracking and no account with us. DocSpring runs no server the
-app talks to.
+Notifications, if you turn them on. Apple and Google deliver notifications only from the app's publisher, so the app
+registers with our push relay at push.fleetlayer.ai. The relay keeps the phone's push token from Apple or Google, which
+app and platform it's for, a hash of the handle and key the phone made, and when it was last used. Your fleet
+encrypts each notification to a key that never leaves your phone before it reaches the relay, so the relay, Apple and
+Google see only that something arrived for that phone, never what it says or which fleet sent it.
+
+Nothing else: the app has no analytics, no advertising, no tracking and no account with us.
 
 ## Where your data goes
 
 - **Crash reports**, as above, to Sentry, unless you turn them off.
+- **Notifications**, if you turn them on: the push token to our push relay, as above, and encrypted notifications from
+  your fleet through the relay to Apple or Google, and on to your phone.
 - **Your fleet.** The app connects to the control plane address you type in, and to that fleet's sign-in page. Session
   names, conversations, the messages and pictures you send, and usage readings travel between your phone and those
   servers over HTTPS. Whoever runs the fleet (usually you) holds that data.
@@ -56,10 +64,12 @@ owners share them with Google, under Google's privacy policy.
 ## Removing your data
 
 Tap Disconnect in Settings to remove the device token; remove the phone from your devices on your fleet's dashboard,
-or sign out everywhere at your fleet's sign-in page, to revoke it. A phone unused for 90 days is signed out by itself. There is no account with us to delete.
+or sign out everywhere at your fleet's sign-in page, to revoke it. A phone unused for 90 days is signed out by itself. Disconnecting also asks the push relay to delete the phone's
+registration, and the relay deletes any registration no notification has been sent to for six months. There is no
+account with us to delete.
 
 ## Contact
 
 hello@fleetlayer.ai
 
-Last changed: 5 December 2026.
+Last changed: 8 December 2026.
