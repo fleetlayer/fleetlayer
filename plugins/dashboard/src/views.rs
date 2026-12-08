@@ -254,9 +254,9 @@ pub fn parts_html(parts: &[fleetlayer_protocol::plain::Part]) -> String {
 pub fn addr(a: &str) -> String {
     let parts = fleetlayer_protocol::plain::principal_parts(a);
     if fleetlayer_protocol::plain::plain_text(&parts) == a {
-        format!(r#"<span class="who">{}</span>"#, parts_html(&parts))
+        format!(r#"<span class="named">{}</span>"#, parts_html(&parts))
     } else {
-        format!(r#"<span class="who" title="{}">{}</span>"#, esc(a), parts_html(&parts))
+        format!(r#"<span class="named" title="{}">{}</span>"#, esc(a), parts_html(&parts))
     }
 }
 
@@ -264,7 +264,7 @@ pub fn addr(a: &str) -> String {
 /// address as the tooltip.
 pub fn session_title(x: &Session) -> String {
     format!(
-        r#"<span class="who" title="{}"><span class="nm">{}</span> <span class="mach">{}</span></span>"#,
+        r#"<span class="named" title="{}"><span class="nm">{}</span> <span class="mach">{}</span></span>"#,
         esc(&x.address()),
         esc(&fleetlayer_protocol::plain::one_line(&x.name())),
         esc(&x.node),

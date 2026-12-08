@@ -193,10 +193,10 @@ section + .strip { margin-top: 2.5rem; }
 
 /* A name in words (copy.toml's voice): sessions, people and tools in the text's sans, the computer they're on in grey,
    mono only for code. In a row's title the name keeps the title's weight and the computer doesn't. */
-.who { font: inherit; }
-.who .mach { color: var(--color-ink-2); }
-.who code { font-family: var(--font-mono); font-size: 0.86em; letter-spacing: -0.02em; }
-.row-title .who .mach { font-weight: 400; }
+.named { font: inherit; }
+.named .mach { color: var(--color-ink-2); }
+.named code { font-family: var(--font-mono); font-size: 0.86em; letter-spacing: -0.02em; }
+.row-title .named .mach { font-weight: 400; }
 
 /* Icon tiles: a quiet square holding a line icon. The tone colours the icon, not the square. */
 .tile {
