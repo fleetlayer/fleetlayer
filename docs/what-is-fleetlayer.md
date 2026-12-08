@@ -95,7 +95,7 @@ source (Apache 2.0), and you run all of it yourself.
 ### Inviting someone
 
 ```sh
-fleetlayer-control --tenant home invite add --handle alex --role member
+fleetlayer admin --tenant home invite add --handle alex --role member
 ```
 
 The command prints a link that's good for seven days. They open it, make a passkey, and land on a page that links

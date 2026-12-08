@@ -141,7 +141,7 @@ fleetlayer plane root sign-policy --url https://fleet.example.com --policy polic
 
 It signs the file as the tenant's next version on top of the version this device signed last there. When another admin
 signed since, or this device never has, it stops and names the plane's newest version: check it with whoever signed it
-and run the command again with `--on <hash>`. From the first signed version on, `fleetlayer-control acl apply` is refused for
+and run the command again with `--on <hash>`. From the first signed version on, `fleetlayer admin acl apply` is refused for
 that tenant. For a plane that reads its policy from a file kept in git, add `--out policy.json` and commit that file
 in place of the YAML. It prints the policy's rules for single sessions first: with [names
 sealed](envelopes.md#rules-for-single-sessions), nodes check those against the signed policy, so pin the root on every

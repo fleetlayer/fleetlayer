@@ -7,8 +7,8 @@ You need the [sign-in service](sign-in.md) with your people in it (an invite eac
 other OpenID Connect provider), and a team for them:
 
 ```bash
-fleetlayer-control team add engineering
-fleetlayer-control team member engineering david
+fleetlayer admin team add engineering
+fleetlayer admin team member engineering david
 ```
 
 ## Agents the whole team can chat with
@@ -20,7 +20,7 @@ stop it if you let them.
 1. Make the machine the team's. Enrol its node with `--owner team:engineering`, or for one already enrolled:
 
    ```bash
-   fleetlayer-control node owner team-server team:engineering
+   fleetlayer admin node owner team-server team:engineering
    ```
 
 2. That's all it takes: the team's members may read its sessions, chat in them and start (or resume) them there by

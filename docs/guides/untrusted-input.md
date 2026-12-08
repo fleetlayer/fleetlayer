@@ -39,10 +39,10 @@ scopes they offer (a mailbox it can read and label, but not send from, if that's
 Enrol the new node in your control plane, on the machine and as the user that runs it:
 
 ```sh
-fleetlayer-control node add triage
+fleetlayer admin node add triage
 ```
 
-After [`fleetlayer up`](laptop.md), `fleetlayer-control` finds the control plane's database by itself. On a server
+After [`fleetlayer up`](laptop.md), `fleetlayer admin` finds the control plane's database by itself. On a server
 that keeps it elsewhere, pass `--db <path>` (or set `FLEETLAYER_CONTROL_DB`) on this and every command below.
 
 It prints a token. As the triage user, save it and install the node:
@@ -115,7 +115,7 @@ limits:
 ```
 
 ```sh
-fleetlayer-control acl apply policy.yaml
+fleetlayer admin acl apply policy.yaml
 ```
 
 The deny list names every verb that acts on another session, another machine or the fleet's shared state: shared tools
@@ -132,7 +132,7 @@ messages may still reply, and the triage agent may answer that reply within 24 h
 Ask the control plane what it would decide, and why:
 
 ```sh
-fleetlayer-control acl explain \
+fleetlayer admin acl explain \
   --from triage@triage --can use_tool --to tool:browser@laptop
 ```
 
@@ -150,7 +150,7 @@ Then write down what you expect, so a later change to the policy can't quietly b
 ```
 
 ```sh
-fleetlayer-control acl test policy-tests.yaml --policy policy.yaml
+fleetlayer admin acl test policy-tests.yaml --policy policy.yaml
 ```
 
 It runs offline and exits non-zero on any mismatch, so it belongs in the CI of the repo that holds the policy.
@@ -167,7 +167,7 @@ once you've agreed.
 Every refusal names the rule, and the agent that hit it is told to report it rather than work around it. To see them:
 
 ```sh
-fleetlayer-control acl log
+fleetlayer admin acl log
 ```
 
 To have a session hear about them as they happen, subscribe it to the `access` channel, where each one is published as

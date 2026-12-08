@@ -2857,7 +2857,10 @@ async fn serve(
         .route("/v1/devices/pair", axum::routing::post(pairing::post_pair).layer(axum::extract::DefaultBodyLimit::max(pairing::MAX_BODY)))
         .route("/v1/chains/verify", axum::routing::post(chains::post_verify).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
         .route("/v1/chains/cards/{invite}", get(chain_cards::get))
-        .route("/v1/chains/pending", axum::routing::post(chain_cards::post).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
+        .route(
+            "/v1/chains/pending",
+            axum::routing::post(chain_cards::post).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)),
+        )
         .route("/v1/chains/{id}", get(chains::get))
         .route("/v1/peer", get(peers::upgrade))
         .route("/v1/peers/join", axum::routing::post(peers::post_join))
@@ -3170,14 +3173,23 @@ mod skill_command_tests {
     use clap::CommandFactory;
 
     use super::Cli;
-    use super::skill_check::{check, invocations, problems};
+    use super::skill_check::{check, invocations, problems, problems_under};
 
     #[test]
     fn every_control_command_agents_are_told_to_run_exists() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let (seen, problems) = problems(&root, "fleetlayer-control", &Cli::command());
-        assert!(seen > 5, "found only {seen} fleetlayer-control commands in the skills: is the search broken?");
+        assert!(seen > 2, "found only {seen} fleetlayer-control commands in the skills: is the search broken?");
         assert!(problems.is_empty(), "skills or docs name commands that don't exist:\n{}", problems.join("\n"));
+    }
+
+    /// `fleetlayer admin …` runs this binary with the rest of its words, so those are checked against this command line.
+    #[test]
+    fn every_fleetlayer_admin_command_exists() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (seen, problems) = problems_under(&root, "fleetlayer", Some("admin"), &Cli::command());
+        assert!(seen > 50, "found only {seen} fleetlayer admin commands in the docs: is the search broken?");
+        assert!(problems.is_empty(), "skills or docs name admin commands that don't exist:\n{}", problems.join("\n"));
     }
 
     #[test]

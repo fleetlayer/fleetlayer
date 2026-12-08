@@ -10,17 +10,17 @@ Emails go to each person's verified address. Someone who signs in through Google
 already, when that provider vouches for it. For anyone else, set it:
 
 ```sh
-fleetlayer-control person email <person-id> sam@example.com
+fleetlayer admin person email <person-id> sam@example.com
 ```
 
-**Check:** `fleetlayer-control person list` shows an address beside each person who should get email.
+**Check:** `fleetlayer admin person list` shows an address beside each person who should get email.
 
 ## 2. A node for mail
 
 The mail plugin holds a password and hears people's addresses, so it runs on a node of its own Unix user, not beside
 your agents. Add a Unix user for it (`sudo useradd --create-home agents-mail`) and set a node up under that user as
 in [A second Unix user on the same machine](node-services.md#a-second-unix-user-on-the-same-machine), with its own
-node token (`fleetlayer-control node add agents-mail`). Its token and key stay readable only by that user. Run it
+node token (`fleetlayer admin node add agents-mail`). Its token and key stay readable only by that user. Run it
 against a control plane you run yourself: a node that marks its plane `untrusted` gives the mail plugin no events
 from it until events are signed, so no email goes out ([Mail](../plugins/mail.md)).
 
@@ -73,7 +73,7 @@ allow:
 
 Nothing else may subscribe to `security`: its events carry people's addresses and where they signed in from.
 
-**Check:** `fleetlayer-control acl test` with a case `{from: plugin:mail@agents-mail, can: subscribe, to:
+**Check:** `fleetlayer admin acl test` with a case `{from: plugin:mail@agents-mail, can: subscribe, to:
 channel:security, expect: allow}` passes, and the same case for an agent expects `deny`.
 
 ## 5. Send a test

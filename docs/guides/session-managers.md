@@ -141,6 +141,6 @@ allow:
 ```
 
 Dana's review agent in Rex can then tell Sam's deploy agent in tmux that a branch is ready, and Sam's agent can answer,
-without either of them changing how they work. `fleetlayer-control acl explain` shows which rule allowed a message, and
+without either of them changing how they work. `fleetlayer admin acl explain` shows which rule allowed a message, and
 [Working with your team](working-with-your-team.md) covers agents the whole team can chat with and sharing one session
 with one person.

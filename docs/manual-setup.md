@@ -48,10 +48,13 @@ your user that can read the session's key file; decide whether that's right for 
 ## A control plane, for several machines
 
 ```sh
-fleetlayer-control --db /var/lib/fleetlayer/control.db node add laptop    # prints the node's token once
-fleetlayer-control --db /var/lib/fleetlayer/control.db node add server
+fleetlayer admin --db /var/lib/fleetlayer/control.db node add laptop      # prints the node's token once
+fleetlayer admin --db /var/lib/fleetlayer/control.db node add server
 fleetlayer-control --db /var/lib/fleetlayer/control.db serve --listen 0.0.0.0:7600 --hooks-listen 127.0.0.1:7601
 ```
+
+`fleetlayer admin` runs the control plane's own commands (`fleetlayer-control`, installed beside `fleetlayer`) and
+passes everything after `admin` to it; `fleetlayer admin --help` lists them.
 
 On each node, save its token to a file (mode 0600) and add:
 
@@ -76,7 +79,7 @@ session on another machine.
 ## Webhooks into the session that owns the work
 
 ```sh
-fleetlayer-control endpoint add --label github --channel ci     # prints /hooks/<id>/<secret>
+fleetlayer admin endpoint add --label github --channel ci       # prints /hooks/<id>/<secret>
 ```
 
 Expose only the hooks listener to the internet (a Cloudflare Tunnel to port 7601, say) and give GitHub the URL. Then,
@@ -86,7 +89,7 @@ from the session working on a branch:
 fleetlayer subscribe ci --subject your-org/your-repo@your-branch
 ```
 
-CI results for that branch arrive in that session. `fleetlayer-control fallback ci <tab>@<node>` names where events go
+CI results for that branch arrive in that session. `fleetlayer admin fallback ci <tab>@<node>` names where events go
 when nobody subscribes.
 
 ## Using a tool on another machine
@@ -131,7 +134,7 @@ its own server, named after the calling session's tab (`{session}`), so each ses
 (`{caller}` in `args` is the caller as the control plane recorded it, `<tab>@<node>`, for a tool that decides by who
 calls, such as [the leases authority](plugins/leases.md)). The
 control plane checks access (`acl` rules on `tool:<name>@<node>`), joins the two nodes' streams and logs every
-connection (`fleetlayer-control tools`). It never reads what passes through.
+connection (`fleetlayer admin tools`). It never reads what passes through.
 
 A remote MCP server can be shared the same way, with `url:` (Streamable HTTP) in place of `command:` and its token in a
 file only this node's user can read (`bearer_file:`, or `header_files:` for other headers). With `check_calls: true`

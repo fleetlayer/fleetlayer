@@ -34,7 +34,7 @@ addresses with `peer_private_addresses: true`.
 1. **On the inviting plane**, make an invite, naming the other plane as you'll call it:
 
    ```sh
-   fleetlayer-control peer invite acme
+   fleetlayer admin peer invite acme
    ```
 
    It prints an invite (`fli_…`), good once, for an hour (`--hours` up to 168). Give it to the other plane's admin
@@ -43,7 +43,7 @@ addresses with `peer_private_addresses: true`.
 2. **On the joining plane**, join with it, naming the inviting plane as you'll call it:
 
    ```sh
-   fleetlayer-control peer join fli_… home
+   fleetlayer admin peer join fli_… home
    ```
 
    The two control planes check each other's cards and keys, each pins the other's key history, and each plane's
@@ -77,10 +77,10 @@ inviting plane's.
 ## Manage peers
 
 ```sh
-fleetlayer-control peer list           # name, state, plane ID, and each guest join's read-back code
-fleetlayer-control peer suspend acme --reason "investigating"
-fleetlayer-control peer resume acme
-fleetlayer-control peer remove acme    # forgets its keys; its row stays in the list with --all
+fleetlayer admin peer list             # name, state, plane ID, and each guest join's read-back code
+fleetlayer admin peer suspend acme --reason "investigating"
+fleetlayer admin peer resume acme
+fleetlayer admin peer remove acme      # forgets its keys; its row stays in the list with --all
 ```
 
 After `peer remove`, run `fleetlayer-plane-signer forget <plane>` on the signer too, so it stops signing link proofs
@@ -170,7 +170,7 @@ a message nobody waits for the answer to. Each plane answers at most eight at on
   version, each pins it and, once the pin has held for a day, refuses a handshake from the other that comes without one
   or agrees a lower one, so nobody in between can quietly take the link back to the older handshake, while a peer
   rolled back within the day still links; each such refusal sends `peer.downgrade` on `access`. A peer rolled back on
-  purpose later links again after `fleetlayer-control peer unpin <name>` on the refusing plane. A plane from before this is dialled as before, with a warning in the log when the first
+  purpose later links again after `fleetlayer admin peer unpin <name>` on the refusing plane. A plane from before this is dialled as before, with a warning in the log when the first
   dial finds no contract.
 - **Kept up.** A ping every 30 seconds; 75 seconds without a word closes it. The joining plane links again on a new
   socket every hour, with new keys and new proofs, and reconnects after a failure with backoff (from a second, doubling
@@ -199,13 +199,13 @@ word for who may write to whom:
 
 ```sh
 # on your plane: your pitch@laptop may write to acme's desk@home first; acme's desk may write back
-fleetlayer-control peer pair add acme --local pitch@laptop --remote desk@home
+fleetlayer admin peer pair add acme --local pitch@laptop --remote desk@home
 
 # on acme's plane: their desk may only answer your pitch, within 24 hours of a message from it
-fleetlayer-control peer pair add yours --local desk@home --remote pitch@laptop --send reply
+fleetlayer admin peer pair add yours --local desk@home --remote pitch@laptop --send reply
 
-fleetlayer-control peer pair list           # the pairs, and each reply window that's open
-fleetlayer-control peer pair remove acme --local pitch@laptop --remote desk@home
+fleetlayer admin peer pair list             # the pairs, and each reply window that's open
+fleetlayer admin peer pair remove acme --local pitch@laptop --remote desk@home
 ```
 
 `--send` is `start` (may write first, the default), `reply` (only within 24 hours of the other agent's last delivered
@@ -266,8 +266,8 @@ A guest you [promoted](#promoting-a-guest) to collaborator can have any of its a
 collaborators:
 
 ```sh
-fleetlayer-control peer open front@desk-box --to collaborators
-fleetlayer-control peer close front@desk-box --to collaborators
+fleetlayer admin peer open front@desk-box --to collaborators
+fleetlayer admin peer close front@desk-box --to collaborators
 ```
 
 An open agent may reply to them within 24 hours, and its node is held in like a paired agent's, with the same checks.
@@ -287,12 +287,12 @@ node that lies about itself, and it knows only nodes that have connected since t
 proxy's address and they all share one address's allowance (`peer guests open` says so).
 
 ```sh
-fleetlayer-control peer guests open cigen --message "Talk to us about cigen" \
+fleetlayer admin peer guests open cigen --message "Talk to us about cigen" \
   --interviewers intake-1,intake-2 --interviewer-model sonnet --interviewer-prompt-file cigen-intake.md
 # The door cigen's settings are saved. It takes guests once it's open on the plane signer: …
 fleetlayer-plane-signer door open cigen      # as the signer's Unix user: now it takes guests
-fleetlayer-control peer guests close cigen --message "Back on Monday"   # those who joined stay
-fleetlayer-control peer guests list
+fleetlayer admin peer guests close cigen --message "Back on Monday"     # those who joined stay
+fleetlayer admin peer guests list
 ```
 
 **A door opens only on the signer.** The signer keeps the list of open doors (`fleetlayer-plane-signer door open
@@ -333,7 +333,7 @@ the node also closes any other guest's session still running there (a start that
 else running there stops the wipe: the node is then **stalled**, takes no guest, and says so in `/healthz` and in
 `peer guests list`, naming the node and what still runs, until that session is closed.
 
-**Your candidates.** `fleetlayer-control peer list --guests` shows each guest of the last week: its door, when it
+**Your candidates.** `fleetlayer admin peer list --guests` shows each guest of the last week: its door, when it
 joined, messages each way in the last day and the latest's time, how many notes its interviewer wrote and when the
 latest was, and its state (waiting, interviewing, declining, or declined, with why). Notes are written from the guest's
 input, so they're outside data: only counts are shown unless you add `--notes`, which prints their text framed as
@@ -354,7 +354,7 @@ signer checks itself.
 fleetlayer-plane-signer promote fp_…        # on the signer's machine, as its user
 ```
 
-`fleetlayer-control peer promote guest-amber` never promotes by itself: it prints that command, naming the guest by its
+`fleetlayer admin peer promote guest-amber` never promotes by itself: it prints that command, naming the guest by its
 plane's fingerprint, with the name it asked for labelled as its own words. Nothing a guest says, and nothing the control
 plane does, makes a collaborator.
 
@@ -363,7 +363,7 @@ request on your Mac or phone with Touch ID or Face ID (the [approver app](approv
 plane signer's own text, built from its records alone: the guest's plane, the name it asked for and the door it came
 through (both from its join), how long ago it joined, and a **read-back code**, three words the Promote fold shows you
 too. Its operator sees the same words on their own fleet: under **Fleets you joined as a guest** on their Guests page,
-in `fleetlayer-control peer list`, or `fleetlayer-plane-signer peers` on their signer. Ask them to read theirs out before you approve: it's how you know the
+in `fleetlayer admin peer list`, or `fleetlayer-plane-signer peers` on their signer. Ask them to read theirs out before you approve: it's how you know the
 guest you're promoting is the one you've been talking to. The signer then checks the approval by itself: the text is
 the one it gave, the challenge is its own and less than ten minutes old, and the signature is from a device key pinned
 in its own node.yaml, which the sign-in service still pins for your fleet with the same fingerprint. It refuses a guest
@@ -400,7 +400,7 @@ confirmed plane.
 
 The control plane checks the signer's list every few seconds while it has guests or collaborators (so on every start
 and after a restore of its database): a collaborator the signer has as a guest is narrowed back to one, and one the
-signer doesn't list at all is removed. `fleetlayer-control peer demote <collaborator>` narrows one to a guest at once
+signer doesn't list at all is removed. `fleetlayer admin peer demote <collaborator>` narrows one to a guest at once
 and asks the signer to demote it too (`fleetlayer-plane-signer demote` does the same on the signer's side). A demoted
 guest reaches only its interview, which has ended, so it's declined once it's been quiet for an hour.
 
@@ -419,7 +419,7 @@ closed, and its message); expose `/join/` through the same proxy as `/v1/peer`.
 **Join by a door** on the other plane, with the link:
 
 ```sh
-fleetlayer-control peer connect 'https://fleet.example.com/join/cigen#fp_…' --guest-name amber
+fleetlayer admin peer connect 'https://fleet.example.com/join/cigen#fp_…' --guest-name amber
 # Joined cigen (fp_…) as its guest, for 48 hours unless they promote you.
 ```
 

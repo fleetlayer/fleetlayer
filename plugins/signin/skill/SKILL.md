@@ -27,7 +27,7 @@ settings: this skill covers what to do, not every field.
 
 - The sign-in service: one always-on machine, behind HTTPS, at an address on a domain the person owns. Passkeys
   belong to that domain, so the address must be settled before anyone makes one.
-- The control plane commands (`fleetlayer-control`) run on the control plane's machine.
+- The control plane commands (`fleetlayer admin`, which runs `fleetlayer-control`) run on the control plane's machine.
 - The `fleetlayer-signin` commands run on the sign-in service's machine, against its folder (`dir` in its settings).
 - If the one you need isn't yours, ask the session that runs there (`fleetlayer msg send`) or tell the person.
 
@@ -38,15 +38,15 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
 1. Its token, made on the control plane:
 
    ```sh
-   fleetlayer-control signin token > ~/.config/fleetlayer/signin-token
+   fleetlayer admin signin token > ~/.config/fleetlayer/signin-token
    chmod 600 ~/.config/fleetlayer/signin-token
    ```
 
    - It may look people up, use invites, ask access checks and record sign-ins. It also reports passkey uses (which
      unlock changes to people for ten minutes), confirms an admin's passkey for a request, adds people an upstream
      vouches for (`join`) and sets teams from a provider's groups. Keep it from every agent.
-   - `fleetlayer-control signin tokens` lists the tokens.
-   - `fleetlayer-control signin revoke signin` stops it at once.
+   - `fleetlayer admin signin tokens` lists the tokens.
+   - `fleetlayer admin signin revoke signin` stops it at once.
 2. The plugin goes in the node's config with `dir`, `issuer`, `control_plane`, `token_file`, `listen` and
    `clients`, behind the HTTPS proxy. Add a heartbeat and a health check on `/healthz` in the same change. The
    health check fails when:
@@ -59,7 +59,7 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
    For the phone app, add the client `mobile` (`device: true`, `redirect_uris: ["ai.fleetlayer.mobile:/signin"]`)
    and set `fleet:` to the control plane's public address: the page someone lands on after accepting an invite then
    tells them to get the app and what to type in it.
-3. The first admin's invite: `fleetlayer-control invite add --handle <them> --role admin` prints the code, and the
+3. The first admin's invite: `fleetlayer admin invite add --handle <them> --role admin` prints the code, and the
    link to send when `control.yaml` sets `signin:` (otherwise give them `https://<sign-in address>/invite?code=<code>`).
    They choose their name and make a passkey.
 
@@ -72,7 +72,7 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
 - **A service that needs an email** (it asks for the `email` scope; many refuse a sign-in without a verified
   address): the person needs one that someone vouched for. If they sign in through a provider, its verified email
   is used. For a passkey-only person, use
-  `fleetlayer-control person email <person id> <address>` (IDs from `fleetlayer-control person list`). That address
+  `fleetlayer admin person email <person id> <address>` (IDs from `fleetlayer admin person list`). That address
   is trusted as verified, so set it only when your person tells you it's theirs.
 - **Fleetlayer's own services:** each one's doc names its paths. For pages, see `docs/plugins/pages.md` ("Sign-in");
   its apps sign in through pages. For the AI auth hub, see `docs/plugins/ai-auth.md`. Keep a service's
@@ -97,20 +97,20 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
   - A tenant's admins may sign in everywhere by default, and everyone may sign in to the phone app
     (`service:mobile`); anything else needs a rule.
   - Before you change a rule, check what it decides:
-    `fleetlayer-control acl explain --from person:<handle> --can sign_in --to service:<name>`.
+    `fleetlayer admin acl explain --from person:<handle> --can sign_in --to service:<name>`.
   - A new decision applies within a minute.
 - People, roles and teams:
-  - Invite: `fleetlayer-control invite add --handle <h> [--role admin] [--team <t>] [--node <machine>]`. Each
+  - Invite: `fleetlayer admin invite add --handle <h> [--role admin] [--team <t>] [--node <machine>]`. Each
     `--node` (a machine of theirs you enrolled) becomes theirs when they join.
     After they make their passkey they're welcomed with a link to https://fleetlayer.ai/docs/what-is-fleetlayer/,
     written for someone new; point a non-technical person there when you send their invite.
-  - Lost passkeys: `fleetlayer-control invite add --handle <h> --person <id>`, which gets the same person back in.
+  - Lost passkeys: `fleetlayer admin invite add --handle <h> --person <id>`, which gets the same person back in.
     With `workload:` set, the passkey that adds is held: it signs in, but confirms no node key and approves nothing
     until the operator runs `fleetlayer-signin passkeys approve --dir <its dir> --person <id> --passkey <id>` on the
     sign-in service's machine (`passkeys held --dir <its dir>` lists those waiting, with when and how each was added;
     `--passkey` is needed when several wait). Approve only the ones your person confirms, outside Fleetlayer, that
     they added: a held passkey's name is whoever added it's choice.
-  - The rest: `fleetlayer-control invite list`, `invite revoke <h>`, `member list`, `member role <h> admin`,
+  - The rest: `fleetlayer admin invite list`, `invite revoke <h>`, `member list`, `member role <h> admin`,
     `member remove <h>`, `team add <t>`, `team member <t> <h> [--remove]`. Add `--tenant <slug>` when there's more
     than one place.
   - Admins can do the same on the dashboard's People and Teams pages.
@@ -165,7 +165,7 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
 - **A node's owner** (with `workload:` set): confirming a node's key also records its owner, exactly as the confirm
   page shows it (the control plane's: a person, a team, the organisation, or nobody), never the admin confirming.
   Other nodes take a node's owner only from here, to decide whose machines read a person's sealed summaries and who
-  may put secrets onto it. For someone else's machine, set its owner first (`fleetlayer-control node owner <node>
+  may put secrets onto it. For someone else's machine, set its owner first (`fleetlayer admin node owner <node>
   <person>`); after a handover, run `fleetlayer identity enrol` on the node again and have an admin confirm the new
   owner. `fleetlayer identity status` on the node shows the owner recorded.
 - **Changing its address:** put the old one in `previous_issuers` and repoint every client before the old address

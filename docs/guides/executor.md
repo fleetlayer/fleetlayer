@@ -22,7 +22,7 @@ own node ([why](../access-control.md#who-and-what)). On the always-on machine:
 
 ```sh
 sudo useradd --create-home --shell /usr/sbin/nologin fleetlayer-gate
-fleetlayer-control node add gate        # on the control plane: prints the node's token once
+fleetlayer admin node add gate          # on the control plane: prints the node's token once
 ```
 
 Install the node service for that user as for any machine ([Add a machine](node-services.md)), with the token in
@@ -105,8 +105,8 @@ nothing, where a list of what's dangerous always misses something. An `ask:` pat
 the first. Use `for: once` on calls: a timed approval (`for: 1h`) lets every call to that path through for the hour,
 whatever its arguments (`acl apply` warns about it).
 
-Apply it (`fleetlayer-control acl apply`, or let the control plane read the file itself), and check it with
-`fleetlayer-control acl explain --from inbox@triage --can call --to tool:executor/call/tools.google.gmail.send@gate`.
+Apply it (`fleetlayer admin acl apply`, or let the control plane read the file itself), and check it with
+`fleetlayer admin acl explain --from inbox@triage --can call --to tool:executor/call/tools.google.gmail.send@gate`.
 Paths are whatever Executor calls them: `search` lists them. The gate takes paths of ASCII letters, digits and
 `. _ / : -` only, so a path can't be dressed up (a space, a look-alike letter) to slip past a rule. Keep a test file
 (`acl test`) with the calls that matter, so a renamed path shows up in CI rather than in your inbox.
@@ -132,7 +132,7 @@ claude mcp add executor -- fleetlayer mcp executor@gate
 waits for you takes longer and then goes through; one you haven't answered within two minutes comes back with the
 request ID, and the agent makes the same call again once you've approved it (the `fleetlayer` skill tells agents
 this). You see each request as an `access.ask` event (the Inbox, a phone push, whoever subscribes to `access`) and
-with `fleetlayer-control approvals list`, which shows the call and its arguments.
+with `fleetlayer admin approvals list`, which shows the call and its arguments.
 
 ## 6. Sign in to Executor with Fleetlayer
 
@@ -149,7 +149,7 @@ clients:
 
 Executor creates an account for a new person only from a verified email at a domain you allow, so each person who
 signs in needs an email in Fleetlayer: one their upstream provider verified (Google Workspace, your company's OIDC),
-or one an operator sets with `fleetlayer-control person email <person id> <address>`. Then set four variables on
+or one an operator sets with `fleetlayer admin person email <person id> <address>`. Then set four variables on
 Executor's container and restart it:
 
 ```sh

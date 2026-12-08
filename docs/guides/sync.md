@@ -169,9 +169,9 @@ A publish is checked as the source node (`-@server`) doing `sync` to `sync:file-
 before you apply it:
 
 ```sh
-fleetlayer-control acl explain --from=-@server --can sync --to sync:file-sync/skills@laptop --policy policy.yaml
-fleetlayer-control acl explain --from=-@laptop --can sync --to sync:file-sync/skills@server --policy policy.yaml
-fleetlayer-control acl apply policy.yaml
+fleetlayer admin acl explain --from=-@server --can sync --to sync:file-sync/skills@laptop --policy policy.yaml
+fleetlayer admin acl explain --from=-@laptop --can sync --to sync:file-sync/skills@server --policy policy.yaml
+fleetlayer admin acl apply policy.yaml
 ```
 
 The first should allow, the second deny.
@@ -180,8 +180,8 @@ The first should allow, the second deny.
 a node's first `sync` to each target. List the waiting requests and approve them:
 
 ```sh
-fleetlayer-control approvals list
-fleetlayer-control approvals approve <id>
+fleetlayer admin approvals list
+fleetlayer admin approvals approve <id>
 ```
 
 The source sends within seconds of your approval: the control plane tells it the target is now wanted. The approval

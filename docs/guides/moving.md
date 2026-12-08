@@ -25,7 +25,7 @@ fleetlayer move pages server
 - **On a Linux server, lingering on** (`loginctl enable-linger "$USER"` there), so the user services it starts keep
   running after you log out.
 - **For a plugin (hub, pages, sign-in...), a node there**, linked to the same control plane. If it has none yet, enrol
-  one (`fleetlayer-control node add server` where the control plane runs) and on the server run
+  one (`fleetlayer admin node add server` where the control plane runs) and on the server run
   `fleetlayer up --join wss://control.example/v1/link --token-file <file> --no-hub --no-pages`.
 - **For the control plane, its settings file** (`~/.config/fleetlayer/control.yaml`), which the move carries. If it's
   missing, the plan stops and tells you to run `fleetlayer up` once on that machine, which writes it.

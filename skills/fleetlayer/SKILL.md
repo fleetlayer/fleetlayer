@@ -616,7 +616,7 @@ it's open, work quickly and close it when you're done: `fleetlayer role deactiva
 the role is closed and what was delivered to it is removed, so save your work and notes before the window ends
 (`fleetlayer me` shows when).
 
-If you're setting up the deck or inbox the person approves from, give it an approve token (`fleetlayer-control token
+If you're setting up the deck or inbox the person approves from, give it an approve token (`fleetlayer admin token
 add deck --scope approve --owner <their handle>`), never the admin token: [Approving from a deck or an
 inbox](https://fleetlayer.ai/docs/access-control/#approving-from-a-deck-or-an-inbox).
 

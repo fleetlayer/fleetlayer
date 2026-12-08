@@ -86,7 +86,7 @@ workspace. Run it on a machine that's always on.
 
    ```sh
    fleetlayer subscribe infrastructure-alerts --subject backup     # in the session that owns backups
-   fleetlayer-control fallback infrastructure-alerts infra@server  # everything nobody else subscribed to
+   fleetlayer admin fallback infrastructure-alerts infra@server    # everything nobody else subscribed to
    ```
 
 ### Settings

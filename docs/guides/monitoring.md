@@ -198,7 +198,7 @@ Fleetlayer channel instead, the same way webhooks reach the session that owns th
 Create a webhook endpoint for the monitor:
 
 ```sh
-fleetlayer-control endpoint add --label monitor --channel alerts    # prints /hooks/<id>/<secret>, once
+fleetlayer admin endpoint add --label monitor --channel alerts      # prints /hooks/<id>/<secret>, once
 ```
 
 Point your monitor's webhook alert at the control plane's hooks listener with that path, adding `?subject=<service>`.
@@ -220,7 +220,7 @@ fleetlayer subscribe alerts --subject backup
 And name where everything else goes:
 
 ```sh
-fleetlayer-control fallback alerts infra@server
+fleetlayer admin fallback alerts infra@server
 ```
 
 A session subscribed to `alerts` without `--subject` gets every alert on the channel. The fallback gets an alert only
@@ -251,7 +251,7 @@ resolution comes through.
 its project's slug.
 
 ```sh
-fleetlayer-control endpoint add --label sentry --channel errors --reader sentry --secret-file sentry-client-secret \
+fleetlayer admin endpoint add --label sentry --channel errors --reader sentry --secret-file sentry-client-secret \
   --owner server    # the node whose agents may change its settings
 ```
 
@@ -272,7 +272,7 @@ leave `--secret-file` off for it.
 
 ```sh
 fleetlayer subscribe errors --subject api            # in the session that owns the api project
-fleetlayer-control fallback errors errors@server     # a session for projects nobody owns
+fleetlayer admin fallback errors errors@server       # a session for projects nobody owns
 ```
 
 The session that owns a project needn't stay open for its errors. Subscribe it with `--start` and an error that
@@ -289,7 +289,7 @@ Closing the session doesn't end that; unsubscribing does ([Events](../events.md#
 `<owner/repo>@<branch>`.
 
 ```sh
-fleetlayer-control endpoint add --label circleci --channel ci --reader circleci --secret-file circleci-secret \
+fleetlayer admin endpoint add --label circleci --channel ci --reader circleci --secret-file circleci-secret \
   --owner server
 ```
 

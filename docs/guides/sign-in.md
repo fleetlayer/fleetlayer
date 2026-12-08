@@ -34,7 +34,7 @@ your other services lean on, never the laptop ([A server VM for your agents](age
 On the control plane's machine, your agent makes the sign-in service's token:
 
 ```sh
-fleetlayer-control signin token > ~/.config/fleetlayer/signin-token
+fleetlayer admin signin token > ~/.config/fleetlayer/signin-token
 chmod 600 ~/.config/fleetlayer/signin-token
 ```
 
@@ -66,7 +66,7 @@ for sign-in, with its own node, is enough.
 It points the proxy's `signin.example.com` at `127.0.0.1:7650`, restarts the node (`fleetlayer-node install` again,
 or restart its service), and checks `https://signin.example.com/healthz`.
 
-**You:** your agent makes an invite with `fleetlayer-control invite add --handle you --role admin` and gives you the
+**You:** your agent makes an invite with `fleetlayer admin invite add --handle you --role admin` and gives you the
 link. Open it, choose your name and make a passkey on your device. Admins can sign in to every service from the start.
 
 ## 3. Let people in
@@ -85,13 +85,13 @@ allow:
 ```
 
 Invite people from the dashboard's **People** page (**Invite someone** gives a link that works once, for a week),
-or have your agent run `fleetlayer-control invite add`. An invite can also hand them machines: each `--node <machine>`
+or have your agent run `fleetlayer admin invite add`. An invite can also hand them machines: each `--node <machine>`
 it names becomes theirs when they join ([A household and a company on one fleet](household-and-company.md)). Once
 they've made their passkey, the sign-in page welcomes them and links to [What is Fleetlayer?](../what-is-fleetlayer.md), which tells someone new what it is, what stays private
 and what to do next (the phone app, their first chat). Removing someone there takes their access away: no service
 signs them in again, services that check access on each request (pages) and forward-auth stop them within a minute,
 and a service that only checked at sign-in keeps its own session until its limit (12 hours for pages and the hub).
-When access must end now, also sign them out everywhere (step 6). `fleetlayer-control acl explain` says why someone can or can't reach a service, the same as for
+When access must end now, also sign them out everywhere (step 6). `fleetlayer admin acl explain` says why someone can or can't reach a service, the same as for
 agents ([Access control](../access-control.md)).
 
 ### A passkey left behind by a sign-up that failed
@@ -150,7 +150,7 @@ Many self-hosted apps sign someone in only when the ID token has an email with `
 you allow. With passkeys, nobody ever verified an address, and mailing everyone a code would add a mail service and a
 step for each person. Instead, the sign-in service gives the `email` scope only an address someone vouched for:
 
-- **You, for each person:** `fleetlayer-control person email <person ID> <address>` (`fleetlayer-control person list`
+- **You, for each person:** `fleetlayer admin person email <person ID> <address>` (`fleetlayer admin person list`
   shows the IDs). It's trusted as verified, so set only an address you know is theirs. This is what a passkey-only
   account needs.
 - **Their company's sign-in**, when they signed in through it ([step 7](#7-your-companys-sign-in-and-its-groups)) and
@@ -282,7 +282,7 @@ And if it takes back-channel logouts itself rather than through a library, it ch
 ## When it doesn't work
 
 - **"You don't have access" after signing in:** no rule gives that person `sign_in` on `service:<name>`, or the
-  `name` in the clients list differs from the one in the rule. `fleetlayer-control acl explain` says which.
+  `name` in the clients list differs from the one in the rule. `fleetlayer admin acl explain` says which.
 - **The service says the return address is invalid:** its `redirect_uris` entry differs from what the service sends,
   often by a trailing slash or `http` instead of `https`.
 - **The service gets `invalid_request` and no code:** turn PKCE (S256) on in the service.

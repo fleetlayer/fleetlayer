@@ -116,7 +116,7 @@ decides like any other request:
 
 - Fleetlayer's default asks first ([access control](access-control.md#asking-the-person-approval-and-justification)):
   the request is published as `access.ask` on the `access` channel for your Inbox or phone, and you approve it with
-  `fleetlayer-control approvals approve <id>`. The approval holds 30 days and renews while the host is used, so it
+  `fleetlayer admin approvals approve <id>`. The approval holds 30 days and renews while the host is used, so it
   lapses only after 30 days unused. The proxy also remembers it, so an approved host keeps working while the control
   plane is out of reach.
 - A fleet with `ask: []` (no approvals) allows any host an agent asks for. Every request and its reason are still in

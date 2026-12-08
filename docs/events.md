@@ -11,8 +11,8 @@ A subscription or a watch a session makes rests on its `subscribe` grant on the 
 that grant is decided again, quietly, before each event is delivered: once the policy stops allowing it (a deny, a
 narrower rule, a role window that closed), the subscription delivers nothing more, from the next event on. An `ask:` or
 `justify:` rule isn't put to anyone again per event: it was met when the subscription was made. One an admin made for a
-session (`fleetlayer-control subscribe`) keeps delivering whatever the session's own grants say, and so does one made before
-this was added, until the session subscribes again. `fleetlayer-control acl
+session (`fleetlayer admin subscribe`) keeps delivering whatever the session's own grants say, and so does one made before
+this was added, until the session subscribes again. `fleetlayer admin acl
 apply` (and `--check`) lists the subscriptions the new policy stops, and records each in the audit log.
 
 A session subscribes with `fleetlayer subscribe <channel> [--subject <s>]`, and reads the events it missed while it
@@ -92,18 +92,18 @@ trouble_fallback: lead@laptop    # trouble nobody subscribes to, on any channel 
 ```
 
 ```sh
-fleetlayer-control fallback alerts oncall@laptop        # a channel's fallback: everything nobody subscribes to there
+fleetlayer admin fallback alerts oncall@laptop          # a channel's fallback: everything nobody subscribes to there
 fleetlayer endpoints                                     # the endpoints, then the subjects nobody heard in the last day
 ```
 
-Without `trouble_fallback`, `fleetlayer-control fallback --trouble lead@laptop` sets one in the database instead
+Without `trouble_fallback`, `fleetlayer admin fallback --trouble lead@laptop` sets one in the database instead
 (`--trouble --none` removes it); while control.yaml names one, that command refuses and the setting wins.
 
 - **Trouble** is what an event's sender marks with a `severity` of `warning`, `error` or `critical` at the top of its
   body (`info` marks it as no trouble), and, from webhooks, an Alertmanager alert that's firing (unless its `severity`
   label is `info` or `none`), a Sentry issue alert, and CI that failed on a default branch. The leases plugin marks a
   tripped `lease.queue` as a warning; publish your own alerts with a `severity` and they're covered too.
-- **Where it goes:** to the fallback for the event's subject when the channel has one (`fleetlayer-control fallback
+- **Where it goes:** to the fallback for the event's subject when the channel has one (`fleetlayer admin fallback
   <channel> <tab>@<node> --subject <pattern>`: a subject, a whole repository or a prefix like `your-org/*`; the
   closest wins, and its delivery says it came as that fallback), otherwise to the channel's own fallback when it has one (everything nobody subscribes to goes there, as
   before), otherwise to the fleet's trouble fallback. Its all-clear follows it there: the next event of the same kind
@@ -153,7 +153,7 @@ fleetlayer unwatch <id>
 
 ## Webhooks: a sender's deliveries as events
 
-A webhook endpoint turns another service's deliveries into events on one channel (`fleetlayer-control endpoint add
+A webhook endpoint turns another service's deliveries into events on one channel (`fleetlayer admin endpoint add
 --label <l> --channel <c>` prints its URL once: the path holds a secret). A **reader** turns each delivery into
 events, recognised by its headers and shape:
 
@@ -191,7 +191,7 @@ fleetlayer endpoints                              # the endpoints you may read, 
 - A CircleCI endpoint without filters of its own passes on every workflow's result, success too (the agent that
   pushed waits for it), and only the jobs that failed (`failed`, `error`, `unauthorized`); give it filters
   (`--filter workflow.status=failed`) to hear less, or `endpoint add --all-actions` to hear every job.
-- Changing them takes an agent on the endpoint's **owner node** (`fleetlayer-control endpoint add --owner <node>`, or
+- Changing them takes an agent on the endpoint's **owner node** (`fleetlayer admin endpoint add --owner <node>`, or
   `endpoint owner <endpoint> <node>` later) and `write` on `endpoint:<label>` in the [access policy](access-control.md);
   seeing them takes `read`. An endpoint with no owner is changed only by the person, with `fleetlayer-control
   endpoint config`, which takes the same flags. Fleetlayer's default approvals ask the person before an agent's
@@ -440,7 +440,7 @@ needs `publish` on the channel. The control plane's own `node.*` events, looked 
 ## Reading events from a service
 
 A program that isn't a session (a deck, a dashboard, a bridge to another chat) reads the event log over HTTP with a
-cursor, using a read token (`fleetlayer-control token add <name> --scope read`):
+cursor, using a read token (`fleetlayer admin token add <name> --scope read`):
 
 ```
 GET /v1/events?after=latest
@@ -462,7 +462,7 @@ GET /v1/events?after=4182&channel=alerts,ci&wait=30
 - **A read token reads every event's body, on every channel**: Matrix messages, webhook payloads, access requests'
   details, the prompts sessions are blocked on. Give one only to a service you'd let read all of that, and keep it in
   a file only that service's Unix user reads.
-- **A read token scoped to a person** reads only what that person may: `fleetlayer-control token add deck --scope read
+- **A read token scoped to a person** reads only what that person may: `fleetlayer admin token add deck --scope read
   --owner sam --channel 'rooms.*,session.status'`. An event about a session (`session.status`) is in its feed only if
   Sam may read that session, under every name it goes by (the rule delivery to sessions uses). On any other channel,
   `access` included, it shows only if Sam is one of the tenant's admins or a rule lets him `subscribe` to it

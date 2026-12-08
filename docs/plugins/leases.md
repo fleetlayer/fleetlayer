@@ -247,7 +247,7 @@ ask:
 - A lease whose reason and payload together are too long to show the person whole (over 1000 characters) is refused,
   never put to them cut short.
 - The person sees an approval request naming the holder, the reason and the payload
-  (`fleetlayer-control approvals list`, or wherever `access.ask` events reach them). Approving it approves that
+  (`fleetlayer admin approvals list`, or wherever `access.ask` events reach them). Approving it approves that
   payload of that kind for every session, because the request is the plugin's: the next session that asks for the
   same payload starts at once.
 - While it waits, the lease is `asking`: `acquire` returns at once with its ID unless `--wait`, and the session gets a

@@ -95,7 +95,7 @@ read it. Whoever is root on the machine still can, so put the hub on a machine y
 Enrol it on the control plane (`--db <path>` if the control plane keeps its database elsewhere):
 
 ```sh
-fleetlayer-control node add server-aiauthhub
+fleetlayer admin node add server-aiauthhub
 ```
 
 As `aiauthhub`, install Fleetlayer, save the token it printed to `~/.config/fleetlayer/node-token` (mode 0600), and
@@ -323,7 +323,7 @@ Keep `sync` out of your `ask:` rules, or write an `ask:` of your own as above. F
 policy is applied or a policy leaves it out, holds each target's first bundle for your approval, and the approval
 lasts 30 days from the last bundle sent, so it lapses only if the hub stops publishing for a month. While a bundle
 waits, the hub's node reports it (a `sync.status` reading with the command that approves it) and tries again once you
-approve, without a restart. `fleetlayer-control acl explain --from=-@server-aiauthhub --can sync --to
+approve, without a restart. `fleetlayer admin acl explain --from=-@server-aiauthhub --can sync --to
 sync:ai-auth/tokens@laptop` shows the decision.
 
 ## When it doesn't work

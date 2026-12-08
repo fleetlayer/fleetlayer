@@ -75,7 +75,7 @@ path the node has run from leaves a `fleetlayer-node` row under Files and Folder
 
 The node's `allow:` list is one half; the control plane's access policy is the other, and both must agree. A fleet
 with no policy of its own asks you before each session's first use of a shared tool
-(`fleetlayer-control approvals list`, then `approvals approve <id>`), and the approval holds for 30 days.
+(`fleetlayer admin approvals list`, then `approvals approve <id>`), and the approval holds for 30 days.
 
 Keep the node's list broad and let the policy be the one place that says who. A list written only for other machines
 (`["*@server"]`) also refuses this machine's own sessions, and that looks like a policy denial until you notice the

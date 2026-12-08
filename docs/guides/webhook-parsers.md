@@ -9,8 +9,8 @@ attaches it.
 
 ## What you need
 
-- A webhook endpoint (the person makes it once: `fleetlayer-control endpoint add --label uptime --channel alerts`)
-  owned by the node your agent runs on: `fleetlayer-control endpoint owner uptime <node>`. Only agents on the owner
+- A webhook endpoint (the person makes it once: `fleetlayer admin endpoint add --label uptime --channel alerts`)
+  owned by the node your agent runs on: `fleetlayer admin endpoint owner uptime <node>`. Only agents on the owner
   node change an endpoint's settings or attach a parser, because a parser sees every raw delivery and decides what
   gets through.
 - The access policy's `write` on `endpoint:<label>` for the agent. With the built-in default every agent has it, and
@@ -96,7 +96,7 @@ templates don't.
   failed within the last hour, or when it has had deliveries all day and dropped every one. Your monitor's check on
   `/healthz` alerts on it ([Monitoring](monitoring.md)).
 - **"belongs to node …" or "has no owner":** only agents on the owner node change the endpoint. Ask the person to run
-  `fleetlayer-control endpoint owner <endpoint> <node>`.
+  `fleetlayer admin endpoint owner <endpoint> <node>`.
 - **Order and bursts:** an endpoint's deliveries are parsed one at a time, in the order they came, so an alert and
   its recovery never swap; four parsers run at once on each node. Sixteen deliveries wait per endpoint; past
   that each gets a `webhook.parser_failed` event instead. A sender that posts hundreds at once wants a parser that's

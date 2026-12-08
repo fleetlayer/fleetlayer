@@ -38,12 +38,12 @@ remembers the PATH you install it with.
 On the machine that runs the control plane:
 
 ```sh
-fleetlayer-control node add server
+fleetlayer admin node add server
 ```
 
 It prints the node's token once. Enrolling the same name again replaces the token. For a machine you delete and
 recreate (a build box from cloud-init), print a one-time join token instead (`--join-token`) and see [Machines you
-delete and recreate](recreated-machines.md); `fleetlayer-control node rotate-token server` gives a node a new token. It finds the database
+delete and recreate](recreated-machines.md); `fleetlayer admin node rotate-token server` gives a node a new token. It finds the database
 `fleetlayer up` made by itself; on a control plane that keeps it elsewhere, add `--db <path>` (or set
 `FLEETLAYER_CONTROL_DB`).
 

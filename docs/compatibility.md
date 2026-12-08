@@ -127,7 +127,7 @@ them back to an older handshake:
   pin is enforced only once it has held for a day, so a peer rolled back from a bad build soon after an upgrade still
   links and the pin follows it down (a plain hello within the day leaves it as it was), and a plane is held only to what
   its own build speaks. Each refusal is logged as a warning and sent as `peer.downgrade` on `access`. A peer
-  rolled back on purpose after its pin settled links again once an admin runs `fleetlayer-control peer unpin <name>`
+  rolled back on purpose after its pin settled links again once an admin runs `fleetlayer admin peer unpin <name>`
   on the plane that refuses it (logged as `peer.unpin`); the next handshake pins again from then.
 
 Before dialling, a plane reads the other's `GET /v1/contracts`, and offers only when it lists `peer-link` (or when it

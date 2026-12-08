@@ -263,7 +263,7 @@ inform it (`events_informational`), and a node whose control plane is
 [untrusted](../access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do) still passes them on:
 
 ```sh
-fleetlayer-control token add pages-chat --scope speak     # on the control plane; shown once
+fleetlayer admin token add pages-chat --scope speak       # on the control plane; shown once
 ```
 
 ```yaml
@@ -310,7 +310,7 @@ it with them: they can open that page, its files and its live updates, and nothi
   `deny` or an `only` list in the policy still keeps them out. It ends at its time, when someone removes it, as soon
   as whoever shared it may no longer share the page, and when the page's folder goes (the service checks every few
   seconds, so a folder made again under the same name isn't shared). A page they have open stops at its next check, within a
-  minute; **Remove** in the pane takes effect at once. Admins list and remove shares with `fleetlayer-control shares`
+  minute; **Remove** in the pane takes effect at once. Admins list and remove shares with `fleetlayer admin shares`
   ([access control](../access-control.md)).
 - **Can ask this page's agent for changes: it acts with your agent's access.** Tick it under People and the person
   may also chat with the page's agent, through this page's chat only, to ask for changes. Their messages reach it named

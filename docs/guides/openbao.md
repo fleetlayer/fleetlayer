@@ -98,7 +98,7 @@ fleetlayer identity status    # the key's fingerprint, to compare, and its owner
 
 An admin opens the link, signs in with their passkey, checks the fingerprint matches `fleetlayer identity status` on
 the node and the owner is right (the person whose machine it is, a team, or nobody for the admins' own), and confirms
-it for their fleet. Set the owner first (`fleetlayer-control node owner <node> <person>`) when it's someone else's machine: the page shows
+it for their fleet. Set the owner first (`fleetlayer admin node owner <node> <person>`) when it's someone else's machine: the page shows
 what the control plane says, and confirming records exactly that. The passkey must be the sign-in service's own, used after the node asked
 and within the last ten minutes: a sign-in through Google or another provider doesn't count. The control plane must
 know the node (it's enrolled there), or confirming is refused.
@@ -107,7 +107,7 @@ know the node (it's enrolled there), or confirming is refused.
   name has one trusted key per fleet, and one key belongs to one node.
 - **A node enrolled again at the control plane, removed and added, or recreated with a join token,** loses its trusted
   key the next time it asks for a token, and needs a new confirmation. A removed node's key is dropped the same way.
-  Rotating its token (`fleetlayer-control node rotate-token`) keeps it ([Machines you delete and
+  Rotating its token (`fleetlayer admin node rotate-token`) keeps it ([Machines you delete and
   recreate](recreated-machines.md#openbao-and-other-workload-identity)).
 - **`fleetlayer move`** carries the key, so a moved node needs nothing.
 - **To stop trusting a key,** an admin opens `/workload/nodes` on the sign-in service and stops trusting it there.

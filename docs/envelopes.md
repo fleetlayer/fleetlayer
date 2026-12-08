@@ -155,8 +155,8 @@ sender's name and label to what the plane holds a clear one to, and keeps only t
   `sealed_names` on: `fleetlayer identity status` lists every
   other node and whether this one anchored it, and `fleetlayer identity status --fleet` shows each node's, from its
   status reading. With `sealed_names` on, the control plane also says at start which nodes have gaps.
-- **Subscriptions and fallbacks an admin set by tab** (`fleetlayer-control fallback --trouble lead@laptop`,
-  `fleetlayer-control subscribe`) still deliver: the plane hands the event to that node by the tab it was given, and
+- **Subscriptions and fallbacks an admin set by tab** (`fleetlayer admin fallback --trouble lead@laptop`,
+  `fleetlayer admin subscribe`) still deliver: the plane hands the event to that node by the tab it was given, and
   the node finds the session itself. The plane holds that tab in the clear because an admin gave it, so name the
   session by its ID to keep it out ([events](events.md#events-nobody-hears)).
 - **Only the fleet's nodes can ask.** A node resolves only addresses signed by a node it trusts through its own

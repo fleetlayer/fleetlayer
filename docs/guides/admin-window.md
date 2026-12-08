@@ -35,7 +35,7 @@ sudo useradd --create-home --shell /usr/sbin/nologin fleetlayer-runner
 sudo loginctl enable-linger fleetlayer-runner
 ```
 
-Give each its own node (`fleetlayer-control node add server-admin` and `node add server-runner`, then the node set up
+Give each its own node (`fleetlayer admin node add server-admin` and `node add server-runner`, then the node set up
 as in [Add a machine](node-services.md), run as that user).
 
 ## 2. The script that adds and removes the sudo rule
@@ -118,10 +118,10 @@ allow:
     can: [use_tool, sync, message]
 ```
 
-Apply it (`fleetlayer-control acl apply policy.yaml`, or let the server read it with `--policy-file`), and check it:
+Apply it (`fleetlayer admin acl apply policy.yaml`, or let the server read it with `--policy-file`), and check it:
 
 ```yaml
-# policy-tests.yaml, for `fleetlayer-control acl test`: the role's own rules, as if its window were open.
+# policy-tests.yaml, for `fleetlayer admin acl test`: the role's own rules, as if its window were open.
 - { from: ops@server-admin, can: use_tool, to: "tool:db@server", expect: allow }
 ```
 
@@ -134,11 +134,11 @@ fleetlayer role activate admin --for 1h --why "upgrade postgres to 17 and restar
 fleetlayer role list
 ```
 
-You approve it like any other request (`fleetlayer-control approvals approve <id>`, or wherever your approvals reach
+You approve it like any other request (`fleetlayer admin approvals approve <id>`, or wherever your approvals reach
 you; `--for` there can shorten it, never stretch it past `longest:`). Within seconds the runner adds the sudo rule,
 the role's grants apply, and secrets granted to it are delivered. Closing early: `fleetlayer role deactivate admin`.
 
-To open one yourself without the request: `fleetlayer-control role activate admin --for 1h`.
+To open one yourself without the request: `fleetlayer admin role activate admin --for 1h`.
 
 **Opening the window asks for your passkey, not only that you're signed in.** A browser left signed in shouldn't be
 enough to give an agent admin rights, and how long ago you signed in doesn't prove you're there now. So the request's
@@ -150,7 +150,7 @@ always shows what you're approving, so you never confirm blind, and it sends you
 knows, so its link can't be used to send someone to another site.
 
 The [phone app](phone.md) approves it with Face ID, which counts as that fresh check. To approve from a deck instead
-of the server's command line, give the deck an approve token (`fleetlayer-control token add deck --scope approve
+of the server's command line, give the deck an approve token (`fleetlayer admin token add deck --scope approve
 --owner <your handle>`): it approves requests as you, and opening a window asks for your passkey first, enforced by
 the control plane ([Approving from a deck or an
 inbox](../access-control.md#approving-from-a-deck-or-an-inbox)).

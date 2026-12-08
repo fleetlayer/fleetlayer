@@ -80,8 +80,8 @@ A new fleet asks you before an agent does something sensitive:
 Sessions on the same machine aren't checked. The agent's request is refused with a request ID until you answer:
 
 ```sh
-fleetlayer-control approvals list            # pending requests: a line in plain words, then id, who, what, to what
-fleetlayer-control approvals approve <id>    # or: approvals deny <id> (it stands for an hour)
+fleetlayer admin approvals list              # pending requests: a line in plain words, then id, who, what, to what
+fleetlayer admin approvals approve <id>      # or: approvals deny <id> (it stands for an hour)
 ```
 
 Then the agent tries again. `--for 1h` on `approve` changes how long it holds.
@@ -101,10 +101,10 @@ ask:
 ```
 
 ```sh
-fleetlayer-control acl apply policy.yaml
+fleetlayer admin acl apply policy.yaml
 ```
 
-`fleetlayer-control acl show` prints the policy in force. Who may do what, and how to ask before only some things,
+`fleetlayer admin acl show` prints the policy in force. Who may do what, and how to ask before only some things,
 is in [Access control](../access-control.md).
 
 ## When something stops
@@ -142,7 +142,7 @@ It stops the piece here, copies it encrypted and checked, starts it there, and p
 the gateway routes `pages` there, so `http://pages.localhost:7680` keeps working here. [Moving a piece](moving.md) has
 the details: what each piece carries, addresses, the control plane's nodes following it, and what happens if it fails.
 
-- **Joining a fleet that already has a control plane:** on the server, `fleetlayer-control node add <laptop name>`
+- **Joining a fleet that already has a control plane:** on the server, `fleetlayer admin node add <laptop name>`
   prints a token; on the laptop, save it to a file and run
   `fleetlayer up --join wss://control.example/v1/link --token-file <file>`. No control plane starts on the laptop.
   When someone else runs that control plane (a hosted one), add `--untrusted`: the node then refuses what such a plane

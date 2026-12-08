@@ -24,7 +24,7 @@ it gets no events from that plane until events are signed, since forged ones wou
 ## What it hears
 
 The control plane's [`security` channel](../events.md#security-security), whose events carry the person's verified
-address (`fleetlayer-control person email`, or the one an upstream sign-in vouched for). Only a plugin a policy rule
+address (`fleetlayer admin person email`, or the one an upstream sign-in vouched for). Only a plugin a policy rule
 names exactly may subscribe:
 
 ```yaml
@@ -199,7 +199,7 @@ Set it up:
 
 ```sh
 umask 077; head -c 24 /dev/urandom | base64 > postmark-hook-password
-fleetlayer-control endpoint add --label postmark --channel mail-bounces --reader postmark --secret-file postmark-hook-password
+fleetlayer admin endpoint add --label postmark --channel mail-bounces --reader postmark --secret-file postmark-hook-password
 ```
 
 In Postmark's server, under Webhooks, add one for Bounce and Spam Complaint at the URL it printed, with basic auth
