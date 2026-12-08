@@ -184,9 +184,9 @@ section + .strip { margin-top: 2.5rem; }
 .clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 @media (max-width: 40rem) {
   .row { grid-template-columns: auto minmax(0, 1fr); padding: var(--space-sm); }
-  .row-end { grid-column: 2; flex-direction: row-reverse; justify-content: flex-end; align-items: center; margin-top: var(--space-xs); }
+  .row-end { grid-column: 2; min-width: 0; flex-direction: row-reverse; justify-content: flex-end; align-items: center; margin-top: var(--space-xs); }
   .row-end:not(:has(*)) { display: none; }
-  .row-end .row-meta { line-height: 1.5; }
+  .row-end .row-meta { line-height: 1.5; white-space: normal; }
 }
 
 /* An address (tab@node, a role, a tool): mono, a touch smaller, never louder than the words around it. */
@@ -199,7 +199,7 @@ section + .strip { margin-top: 2.5rem; }
 .named .mach, .named .on { color: var(--color-ink-3); }
 a .named .mach, a .named .on { color: inherit; }
 .named code { font-family: var(--font-mono); font-size: 0.86em; letter-spacing: -0.02em; }
-.row-title .named .mach, .row-title .named .on { font-weight: 400; }
+.row-title .named .mach, .row-title .named .on, .session-title h1 .named .mach, .session-title h1 .named .on { font-weight: 400; }
 
 /* Icon tiles: a quiet square holding a line icon. The tone colours the icon, not the square. */
 .tile {
