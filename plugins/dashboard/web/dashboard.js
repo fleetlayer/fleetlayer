@@ -1,3 +1,140 @@
+// Signed out while on a page. The session usually outlives restarts and slides with use, but it can still lapse (a tab
+// left for more than 12 hours, 14 days since the passkey). Then whatever finds out (an answer, a message, the live
+// view's read) calls `signin.lost`: everything typed on the page is kept in this browser, with which Send was pressed,
+// and the page goes through sign-in and back. While the sign-in service still has the person signed in, that's a
+// bounce of a second or two; back on the page, the text is put back, and an answer whose Send was pressed is sent
+// again if the bounce was quick and its question hasn't changed (the server refused it only because the session was
+// gone, so nothing was taken; anything slower, or a changed question, comes back with "press Send" instead). One
+// automatic trip per five minutes: a second loss within that, or a trip that needed a passkey and was left, shows
+// "You're signed out" with a link to sign in again, which comes back to the same page with the text restored. What's
+// kept is dropped once it's put back, after a day, and on Sign out.
+const signin = (() => {
+  const KEEP = "fleetlayer-signin-keep";
+  const TRIP = "fleetlayer-signin-trip";
+  const QUIET = 5 * 60000;
+  const STALE = 24 * 3600000;
+  // A trip back within this was a bounce nobody saw: an answer whose Send was pressed goes again on its own.
+  const BOUNCE = 2 * 60000;
+  const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+  const set = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
+  const drop = (k) => { try { localStorage.removeItem(k); } catch { /* private mode */ } };
+  const url = () => `/_/login?next=${encodeURIComponent(location.pathname + location.search)}`;
+  const kept = (f) => f.method === "post" && !f.matches('form[action="/_/logout"]');
+  const typed = (el) => el.name && el.name !== "csrf" && !el.disabled
+    && (el.matches("textarea, input[type=text], input:not([type])") || el.matches("input[type=radio], input[type=checkbox]"));
+
+  // `pressed`: the form whose Send found the session gone, with the button pressed and any text it had already taken
+  // out of its box (the message box empties as it sends).
+  const save = (pressed) => {
+    const fields = [];
+    document.querySelectorAll("form").forEach((f) => {
+      if (!kept(f)) return;
+      const action = f.getAttribute("action");
+      [...f.elements].filter(typed).forEach((el) => {
+        if (el.type === "radio" || el.type === "checkbox") {
+          if (el.checked) fields.push({ action, name: el.name, value: el.value, checked: true });
+        } else if (el.value) {
+          fields.push({ action, name: el.name, value: el.value });
+        }
+      });
+    });
+    let press = null;
+    if (pressed && pressed.form) {
+      const f = pressed.form;
+      const action = f.getAttribute("action");
+      if (pressed.text) {
+        const box = f.querySelector("textarea");
+        if (box && !fields.some((x) => x.action === action && x.name === box.name)) fields.push({ action, name: box.name, value: pressed.text });
+      }
+      // The question as the page showed it (its version, the prompt): sent again only to that same question.
+      const guard = [...f.querySelectorAll("input[type=hidden]")].filter((el) => el.name !== "csrf").map((el) => [el.name, el.value]);
+      const b = pressed.submitter;
+      press = { action, guard, submitter: b && b.name ? { name: b.name, value: b.value } : null, resend: Boolean(pressed.resend) };
+    }
+    if (fields.length || press) set(KEEP, JSON.stringify({ path: location.pathname, at: Date.now(), fields, press }));
+  };
+
+  let shown = null;
+  let lastPressed = null;
+  const notice = () => {
+    if (shown) return;
+    const wrap = document.createElement("div");
+    wrap.className = "signed-out-wrap";
+    const box = document.createElement("div");
+    box.className = "notice is-warn signed-out";
+    box.setAttribute("role", "alert");
+    const p = document.createElement("p");
+    p.className = "notice-text";
+    const b = document.createElement("strong");
+    b.textContent = "You're signed out.";
+    p.append(b, " What you typed is kept and comes back after you sign in.");
+    const a = document.createElement("a");
+    a.className = "btn btn-primary btn-sm";
+    a.href = url();
+    a.textContent = "Sign in again";
+    // Signing in on purpose may take a passkey: what was pressed comes back to be sent by hand.
+    a.addEventListener("click", () => { save(lastPressed && { ...lastPressed, resend: false }); drop(TRIP); });
+    box.append(p, a);
+    wrap.append(box);
+    const main = document.getElementById("main");
+    if (main) main.prepend(wrap); else document.body.prepend(wrap);
+    shown = wrap;
+  };
+
+  // Whether a response says the session is gone.
+  const out = (res) => res.status === 401 || res.redirected;
+
+  const lost = (pressed) => {
+    if (pressed) lastPressed = pressed;
+    save(pressed || lastPressed);
+    const last = Number(get(TRIP) || 0);
+    if (Date.now() - last < QUIET) { notice(); return "notice"; }
+    set(TRIP, String(Date.now()));
+    location.assign(url());
+    return "trip";
+  };
+
+  // Back on the page: put the text back, then send again what may go again.
+  const restore = () => {
+    let k;
+    try { k = JSON.parse(get(KEEP) || "null"); } catch { k = null; }
+    if (!k) return;
+    if (Date.now() - k.at > STALE) { drop(KEEP); return; }
+    if (k.path !== location.pathname) return;
+    drop(KEEP);
+    const forms = (action) => [...document.querySelectorAll("form")].filter((f) => kept(f) && f.getAttribute("action") === action);
+    for (const x of k.fields || []) {
+      for (const f of forms(x.action)) {
+        const els = [...f.elements].filter((el) => el.name === x.name && typed(el));
+        for (const el of els) {
+          if (x.checked) { if (el.value === x.value && !el.checked) { el.checked = true; el.dispatchEvent(new Event("change", { bubbles: true })); } }
+          else if (!el.value) { el.value = x.value; el.dispatchEvent(new Event("input", { bubbles: true })); }
+        }
+      }
+    }
+    const p = k.press;
+    if (!p) return;
+    const f = forms(p.action)[0];
+    if (!f) return;
+    const same = (p.guard || []).every(([n, v]) => { const el = f.querySelector(`input[type=hidden][name="${CSS.escape(n)}"]`); return el && el.value === v; });
+    const submitter = p.submitter
+      ? [...f.querySelectorAll("button")].find((b) => b.name === p.submitter.name && b.value === p.submitter.value)
+      : f.querySelector('button[type="submit"]:not([formaction])');
+    if (p.resend && same && Date.now() - k.at < BOUNCE && submitter && !submitter.disabled) {
+      f.requestSubmit(submitter);
+      return;
+    }
+    const note = f.closest(".chat-prompt")?.querySelector(".prompt-note") || f.querySelector(".composer-note");
+    if (note) {
+      note.textContent = same ? "Restored after signing in again: press Send." : "Restored after signing in again. The question changed: check it, then press Send.";
+      note.classList.remove("is-bad");
+    }
+  };
+
+  const forget = () => { drop(KEEP); drop(TRIP); };
+  return { lost, out, restore, forget, notice };
+})();
+
 // Swaps in fresh HTML but keeps the question cards ([data-keep]) the person is filling in or sending, or has the
 // focus in, when the fresh HTML still has them (sc-10503): the live view mustn't wipe a half-written answer, and a new
 // card arriving mustn't take the cursor out of the one being typed in. A kept fold (a <details> with data-keep, such
@@ -10,7 +147,10 @@ function swapKeeping(target, html) {
     if (el.dataset.dirty || el.open || el.querySelector(".is-sending") || el.contains(active)) kept.set(el.dataset.keep, el);
   });
   const caret = active && "selectionStart" in active ? [active.selectionStart, active.selectionEnd] : null;
+  // The signed-out notice (`signin`) isn't part of the view: it stays at the top across updates.
+  const pinned = target.querySelector(":scope > .signed-out-wrap");
   target.innerHTML = html;
+  if (pinned) target.prepend(pinned);
   kept.forEach((el, key) => {
     const fresh = [...target.querySelectorAll("[data-keep]")].find((n) => n.dataset.keep === key);
     if (fresh) fresh.replaceWith(el);
@@ -177,10 +317,12 @@ const setCounts = (() => {
     busy = true;
     try {
       const res = await fetch(main.dataset.refresh, { credentials: "same-origin", headers: { Accept: "text/html" } });
-      if (res.redirected || res.status === 401 || res.status === 403) {
-        location.reload();
+      if (signin.out(res)) {
+        if (signin.lost(null) === "notice") state("off", "Signed out");
         return;
       }
+      // Access taken away: the page says so.
+      if (res.status === 403) { location.reload(); return; }
       if (!res.ok) throw new Error(String(res.status));
       // The questions, and the requests this person may decide: what the tab's count has besides them.
       const q = res.headers.get("x-fleetlayer-questions");
@@ -372,9 +514,13 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
   const toBottom = () => window.scrollTo(0, page.scrollHeight);
   const fetchJson = async (q) => {
     const res = await fetch(`${url}?${q}`, { credentials: "same-origin", headers: { Accept: "application/json" } });
-    if (res.redirected || res.status === 401 || res.status === 403) {
-      location.reload();
+    if (signin.out(res)) {
+      signin.lost(null);
       throw new Error("signed out");
+    }
+    if (res.status === 403) {
+      location.reload();
+      throw new Error("no access");
     }
     if (!res.ok) throw new Error(String(res.status));
     const data = await res.json();
@@ -724,7 +870,13 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
       }
       try {
         const res = await fetch(action, { method: "POST", body, credentials: "same-origin", headers });
-        if (res.redirected || res.status === 401) { location.reload(); return; }
+        if (signin.out(res)) {
+          if (pending) pending.remove();
+          if (saying && !box.value) { box.value = text; grow(); save(); }
+          if (sending.length) { pics = sending.concat(pics); drawPics(); }
+          if (signin.lost({ form, submitter: btn, resend: saying && !sending.length }) === "notice") tell(false, "You're signed out: sign in again above, and this message is still here.");
+          return;
+        }
         const data = await res.json().catch(() => ({ ok: false, words: "That didn't go through: reload the page and try again." }));
         // A message that went in says so beside itself; everything else (queued, Stop, a refusal) under the box.
         const besideIt = pending && data.ok && !(data.words || "").startsWith("Queued");
@@ -774,7 +926,10 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
     let ok = false;
     try {
       const res = await fetch(f.getAttribute("action"), { method: "POST", body, credentials: "same-origin", headers: { Accept: "application/json" } });
-      if (res.redirected || res.status === 401) { location.reload(); return; }
+      if (signin.out(res)) {
+        if (signin.lost({ form: f, submitter: e.submitter, resend: true }) === "notice") show(false, "You're signed out: sign in again above.");
+        return;
+      }
       const data = await res.json().catch(() => ({ ok: false, words: "That didn't go through: reload the page and try again." }));
       ok = Boolean(data.ok);
       // Gone is the answer that it went (Nathan, 7 Dec: no "Sent." first); only a refusal is said.
@@ -853,6 +1008,7 @@ document.addEventListener("submit", (e) => {
   try {
     Object.keys(localStorage).filter((k) => k.startsWith("fleetlayer-draft:")).forEach((k) => localStorage.removeItem(k));
   } catch { /* private mode */ }
+  signin.forget();
 });
 
 // Questions (sc-10503): a card agents' questions are answered on, on the Questions page and a session's page, and the
@@ -919,13 +1075,20 @@ document.addEventListener("submit", (e) => {
     pressed?.classList.add("is-busy");
     show(true, "");
     let ok = false;
+    let out = false;
     try {
       const res = await fetch(f.getAttribute("action"), { method: "POST", body, credentials: "same-origin", headers: { Accept: "application/json" } });
-      if (res.redirected || res.status === 401) { location.reload(); return; }
-      const data = await res.json().catch(() => ({ ok: false, words: "That didn't go through: reload the page and try again." }));
-      ok = Boolean(data.ok);
-      // Gone is the answer that it went (Nathan, 7 Dec: no "Sent." first); only a refusal is said.
-      if (!ok) show(false, data.words || "That didn't go through: try again.");
+      if (signin.out(res)) {
+        out = true;
+        // The controls are still off here (the form is sending): back on first, so what's typed is read and kept.
+        controls.forEach((el) => { el.disabled = false; });
+        if (signin.lost({ form: f, submitter: e.submitter, resend: true }) === "notice") show(false, "You're signed out: sign in again above. Your answer is still here.");
+      } else {
+        const data = await res.json().catch(() => ({ ok: false, words: "That didn't go through: reload the page and try again." }));
+        ok = Boolean(data.ok);
+        // Gone is the answer that it went (Nathan, 7 Dec: no "Sent." first); only a refusal is said.
+        if (!ok) show(false, data.words || "That didn't go through: try again.");
+      }
     } catch {
       show(false, "That didn't go through: check your connection and try again.");
     } finally {
@@ -946,9 +1109,12 @@ document.addEventListener("submit", (e) => {
         if (left) setCounts({ questions: Math.max(0, Number(left.textContent || 0) - 1) });
       } else {
         controls.forEach((el) => { el.disabled = false; });
-        if (pressed && pressed.textContent.trim() === "Send") pressed.textContent = "Send again";
+        if (!out && pressed && pressed.textContent.trim() === "Send") pressed.textContent = "Send again";
         ready(f);
       }
     }
   });
 })();
+
+// Every handler is in place by now: put back what was typed before a trip through sign-in, and send again what may go.
+signin.restore();

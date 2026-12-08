@@ -192,6 +192,7 @@ live view, opens it for the counts alone.
 - After a restart of the dashboard or the control plane, the browser reconnects within a few seconds and the page
   fetches its view once, for whatever it missed. The sidebar's **Live** turns to **Reconnecting** while the stream is
   down, and the page falls back to fetching every five seconds.
+- A page whose sign-in has lapsed signs in again on its own, keeping what you typed ("Who sees what", below).
 - Coming back to the page (showing its tab, focusing the window, going back to it, the network returning) fetches
   its view at once, even with the cursor in an answer box, and after 30 seconds away opens the stream afresh: a
   laptop's sleep can leave a stream that looks open but carries nothing.
@@ -431,8 +432,22 @@ figures from an earlier month, and marks a figure not read for twice its interva
   `allow: [{who: "role:admin", can: [read], to: ["-@billing"]}]`. With a token that can't act as the person (admin,
   read), those pages leave out every `spend.*` reading instead, and the dashboard's shared view never holds any. The other pages show
   machine health (`node.status`, `plugin.status`) to everyone who may look, as the Machines page always has.
-- A session lasts 12 hours, in memory: restarting the dashboard signs everyone out. Signing out at the sign-in
-  service ends it here too (back-channel logout).
+- A session lasts 12 hours after you last used it (any page, including an open page's live view), and 14 days at
+  most from when you last used your passkey, which is as long as the sign-in service's own session. It's kept in the
+  dashboard's state directory (`state_dir`, by default `~/.local/state/fleetlayer/dashboard`, `sessions.json`), so
+  restarting or upgrading the dashboard signs nobody out. The file holds only a SHA-256 of each session's ID, never
+  the ID, and is readable by the dashboard's Unix user only; the form tokens are derived from the ID, so they aren't
+  in it either. Whether you may still look is asked on every page as before, so taking someone's access away still
+  takes effect within a minute. Signing out at the sign-in service ends the session here too (back-channel logout,
+  which the sign-in service retries while the dashboard is down). Without a writable state directory, sessions live
+  in memory and end with a restart, and the log says so once.
+- When your session has lapsed while a page is open, the page keeps what you typed (answers, a message) in this
+  browser and goes through sign-in and back. While the sign-in service still has you signed in, that's a bounce of a
+  second or two: the text comes back, and an answer you'd pressed Send on is sent again if its question hasn't
+  changed (otherwise it's back in its box, saying to press Send). If sign-in wants your passkey, or the session is
+  lost again within five minutes, the page says "You're signed out" with a **Sign in again** link that brings you back
+  to the same page with your text restored. Kept text is dropped once it's back in its box, after a day, and when you
+  sign out.
 
 
 ## Reading sealed conversations
@@ -543,7 +558,8 @@ placement:
 
 ## Moving it
 
-It keeps no state of its own: its settings are its section of `node.yaml` and its two secret files (the control plane
-token and the sign-in client secret). `fleetlayer move dashboard <machine>` copies them, or do it by hand: stop it,
-copy the section and the files, start it on the new node, and repoint the gateway if its address changed. Signed-in
-people sign in again.
+Its settings are its section of `node.yaml` and its two secret files (the control plane token and the sign-in client
+secret); its only state is who's signed in, in `state_dir`. `fleetlayer move dashboard <machine>` copies all three,
+or do it by hand: stop it, copy the section, the files and `state_dir`, start it on the new node, and repoint the
+gateway if its address changed. Without `state_dir`, each open page signs its person in again on its own (a bounce
+through the sign-in service), and people signed in with the login key or a browser key sign in again.

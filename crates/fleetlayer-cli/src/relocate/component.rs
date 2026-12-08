@@ -263,6 +263,8 @@ fn declared(command: &str, config: &Value) -> Declared {
             d.files.extend(strs(&config["login_file"]));
             d.files.extend(strs(&config["control"]["token_file"]));
             d.files.extend(strs(&config["signin"]["secret_file"]));
+            // Who's signed in, so a move signs nobody out.
+            d.dirs.push(or(&config["state_dir"], "~/.local/state/fleetlayer/dashboard"));
         }
         // No state of their own: shared-folders and file-sync serve folders that stay where they are, herdr-fleet's
         // folder holds only a socket and a link it makes again, summaries and the session managers keep theirs above
@@ -882,5 +884,6 @@ mod tests {
             &cfg(r#"{"control": {"token_file": "~/t"}, "signin": {"secret_file": "~/s"}}"#),
         );
         assert_eq!(d.files, ["~/t", "~/s"]);
+        assert_eq!(d.dirs, ["~/.local/state/fleetlayer/dashboard"]);
     }
 }

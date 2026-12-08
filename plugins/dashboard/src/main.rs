@@ -40,6 +40,7 @@ mod pictures;
 mod prompt;
 mod questions;
 mod services;
+mod session_store;
 mod share;
 mod sync;
 mod through_node;
@@ -97,6 +98,10 @@ struct Config {
     /// token and `base_url`, the address browsers are paired on.
     #[serde(default)]
     browser_keys: bool,
+    /// All its state: the sign-in sessions (`sessions.json`), so a restart signs nobody out. By default
+    /// `~/.local/state/fleetlayer/dashboard`.
+    #[serde(default)]
+    state_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -208,9 +213,11 @@ fn build(
     } else {
         None
     };
+    let state_dir =
+        cfg.state_dir.as_deref().map_or_else(|| home.join(".local/state/fleetlayer/dashboard"), |d| expand(home, d));
     let mut app = web::App::new(
         source,
-        auth::Auth::new(key, oidc, checker, client, browser.is_some())?,
+        auth::Auth::new(key, oidc, checker, client, browser.is_some())?.keep_sessions_in(&state_dir),
         cfg.base_url.map(|b| b.trim_end_matches('/').to_string()),
         cfg.trusted_proxies,
     );

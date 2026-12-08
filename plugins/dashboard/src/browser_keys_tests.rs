@@ -333,5 +333,5 @@ async fn a_late_yes_to_an_older_question_never_undoes_a_newer_no() {
     send_old.send(Ok(true)).unwrap();
     assert_eq!(first.await.unwrap(), crate::auth::Access::No, "the older yes is dropped");
     assert_eq!(auth.browser_may_view("k", async { Ok(true) }).await, crate::auth::Access::No, "the no stays cached");
-    assert!(!auth.sessions.lock().await.contains_key(&sid), "and the session started in between is ended");
+    assert!(!auth.sessions.lock().await.contains(&sid), "and the session started in between is ended");
 }

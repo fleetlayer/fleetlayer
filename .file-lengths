@@ -21,7 +21,7 @@
 2800 crates/fleetlayer-sync/tests/integration/sharing_tests.rs
 2500 crates/fleetlayer-sync/tests/integration/sync_props.rs
 2600 plugins/ai-auth/src/hub.rs
-4510 plugins/dashboard/src/web.rs
+4276 plugins/dashboard/src/web.rs
 2300 plugins/leases/src/tests.rs
 2050 plugins/leases/src/runner.rs
 3500 plugins/machines/src/engine.rs

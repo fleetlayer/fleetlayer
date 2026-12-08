@@ -12,11 +12,13 @@
 //!   says the browser's key is for. Each page asks the control plane whether the key can still sign in, remembered
 //!   for a minute, and a "no" ends the browser's sessions; they never act.
 //!
-//! Each way the session is a cookie (HttpOnly, Secure, SameSite=Strict) lasting 12 hours, kept in memory, with a
-//! CSRF token for its forms.
+//! Each way the session is a cookie (HttpOnly, Secure, SameSite=Strict) with a CSRF token for its forms, lasting 12
+//! hours after it was last used and 14 days at most, kept in the dashboard's state directory so a restart signs
+//! nobody out (`crate::session_store`).
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, header};
@@ -27,8 +29,9 @@ use fleetlayer_protocol::link::{AccessCheck, AccessDecision};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
+use crate::session_store::{self, Session, Sessions};
+
 pub const COOKIE: &str = "dashboard_session";
-const SESSION: Duration = Duration::from_secs(12 * 3600);
 const LOCKOUT_FAILURES: usize = 5;
 const LOCKOUT: Duration = Duration::from_secs(15 * 60);
 const DECISION: Duration = Duration::from_secs(60);
@@ -149,7 +152,7 @@ pub struct Auth {
     demo_viewer: Option<Viewer>,
     /// Browsers sign in with their keys (`browser_keys` in the config).
     pub browser: bool,
-    pub(crate) sessions: Mutex<HashMap<String, (Viewer, Instant)>>,
+    pub(crate) sessions: Mutex<Sessions>,
     decisions: Mutex<HashMap<(String, String), (bool, Instant)>>,
     /// Whether each browser key can still sign in, as the control plane last said.
     browser_checks: Mutex<HashMap<String, BrowserCheck>>,
@@ -168,6 +171,10 @@ struct BrowserCheck {
 
 /// Longer than any question to the control plane can take (each attempt times out after 10 seconds).
 const ASK_MEMORY: Duration = Duration::from_secs(600);
+
+fn now_ms() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
+}
 
 impl Auth {
     pub fn new(
@@ -223,6 +230,11 @@ impl Auth {
         }
     }
 
+    /// Keep the sessions in `dir` (its `sessions.json`), so they outlive a restart.
+    pub fn keep_sessions_in(self, dir: &Path) -> Auth {
+        Auth { sessions: Mutex::new(Sessions::open(dir, now_ms())), ..self }
+    }
+
     pub fn is_open(&self) -> bool {
         self.open
     }
@@ -234,20 +246,16 @@ impl Auth {
     /// A session for someone who used their passkey at `auth_time` (seconds).
     pub async fn start_at(&self, person: Option<Person>, auth_time: Option<i64>) -> String {
         let sid = new_id();
-        let v = Viewer { person, csrf: new_id(), auth_time, browser_key: None };
-        let mut s = self.sessions.lock().await;
-        s.retain(|_, (_, t)| t.elapsed() < SESSION);
-        s.insert(sid.clone(), (v, Instant::now()));
+        let now = now_ms();
+        self.sessions.lock().await.insert(&sid, Session::new(person.as_ref(), auth_time, None, now), now);
         sid
     }
 
     /// A session for `person`, signed in with browser key `kid`.
     pub async fn start_browser(&self, person: Person, kid: String) -> String {
         let sid = new_id();
-        let v = Viewer { person: Some(person), csrf: new_id(), auth_time: None, browser_key: Some(kid) };
-        let mut s = self.sessions.lock().await;
-        s.retain(|_, (_, t)| t.elapsed() < SESSION);
-        s.insert(sid.clone(), (v, Instant::now()));
+        let now = now_ms();
+        self.sessions.lock().await.insert(&sid, Session::new(Some(&person), None, Some(kid), now), now);
         sid
     }
 
@@ -278,7 +286,7 @@ impl Auth {
                 };
                 drop(c);
                 if !ok {
-                    self.sessions.lock().await.retain(|_, (v, _)| v.browser_key.as_deref() != Some(kid));
+                    self.sessions.lock().await.retain(|x| x.browser_key.as_deref() != Some(kid));
                     return Access::No;
                 }
                 Access::Yes
@@ -292,14 +300,12 @@ impl Auth {
 
     pub async fn end(&self, headers: &HeaderMap) -> Option<Viewer> {
         let sid = session_id(headers)?;
-        self.sessions.lock().await.remove(&sid).map(|(v, _)| v)
+        let x = self.sessions.lock().await.remove(&sid)?;
+        Some(viewer_of(&sid, &x))
     }
 
     pub async fn end_signed_out(&self, out: &fleetlayer_oidc::SignedOut) -> usize {
-        let mut s = self.sessions.lock().await;
-        let before = s.len();
-        s.retain(|_, (v, _)| !v.person.as_ref().is_some_and(|p| out.ends(p)));
-        before - s.len()
+        self.sessions.lock().await.retain(|x| !x.person().is_some_and(|p| out.ends(&p)))
     }
 
     pub async fn viewer(&self, headers: &HeaderMap) -> Option<Viewer> {
@@ -312,10 +318,15 @@ impl Auth {
             }));
         }
         let sid = session_id(headers)?;
-        let mut s = self.sessions.lock().await;
-        s.retain(|_, (_, t)| t.elapsed() < SESSION);
-        let (v, _) = s.get(&sid)?;
-        (v.person.is_some() || self.key.is_some()).then(|| v.clone())
+        let x = self.sessions.lock().await.touch(&sid, now_ms())?;
+        // A kept session counts only while the way it signed in is still set up: a person's needs the sign-in
+        // service, a browser key's browser keys, the login key's holder the login key.
+        let still = match (&x.person, &x.browser_key) {
+            (None, _) => self.key.is_some(),
+            (Some(_), Some(_)) => self.browser,
+            (Some(_), None) => self.oidc.is_some(),
+        };
+        still.then(|| viewer_of(&sid, &x))
     }
 
     async fn may(&self, viewer: &Viewer, can: &str) -> Access {
@@ -364,6 +375,15 @@ impl Auth {
     }
 }
 
+fn viewer_of(sid: &str, x: &Session) -> Viewer {
+    Viewer {
+        person: x.person(),
+        csrf: session_store::csrf_for(sid),
+        auth_time: x.auth_time,
+        browser_key: x.browser_key.clone(),
+    }
+}
+
 pub fn session_id(headers: &HeaderMap) -> Option<String> {
     cookie_value(headers, COOKIE)
 }
@@ -375,7 +395,7 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
 
 pub fn cookie(sid: &str, secure: bool) -> String {
     let s = if secure { "; Secure" } else { "" };
-    format!("{COOKIE}={sid}; HttpOnly{s}; SameSite=Strict; Path=/; Max-Age={}", SESSION.as_secs())
+    format!("{COOKIE}={sid}; HttpOnly{s}; SameSite=Strict; Path=/; Max-Age={}", session_store::CAP_MS / 1000)
 }
 
 pub fn clear_cookie(secure: bool) -> String {
@@ -454,6 +474,36 @@ mod tests {
         assert_eq!(auth.may_act(&v).await, Access::Yes);
         assert!(auth.end(&h).await.is_some());
         assert!(auth.viewer(&h).await.is_none());
+    }
+
+    /// A deploy or a restart signs nobody out (Nathan, 8 Dec 2026: signed out "regularly"), the form tokens stay the
+    /// same, and a kept session counts only while its way of signing in is still set up.
+    #[tokio::test]
+    async fn sessions_outlive_a_restart_while_their_way_in_is_still_set_up() {
+        let dir = std::env::temp_dir().join(format!("dashboard-auth-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let keyed = || {
+            Auth::new(Some(LoginKey::new("k".repeat(40)).unwrap()), None, None, "dashboard".into(), false)
+                .unwrap()
+                .keep_sessions_in(&dir)
+        };
+        let auth = keyed();
+        let sid = auth.start(None).await;
+        let mut h = HeaderMap::new();
+        h.insert(header::COOKIE, format!("{COOKIE}={sid}").parse().unwrap());
+        let csrf = auth.viewer(&h).await.unwrap().csrf;
+        drop(auth);
+
+        let again = keyed();
+        let v = again.viewer(&h).await.expect("still signed in after the restart");
+        assert_eq!(v.csrf, csrf, "the page's forms still work");
+        // Without the login key in the settings any more, its holder's session no longer counts.
+        let browser_only = Auth::new(None, None, None, "dashboard".into(), true).unwrap().keep_sessions_in(&dir);
+        assert!(browser_only.viewer(&h).await.is_none());
+        // Signing out ends it for good, restart or not.
+        assert!(again.end(&h).await.is_some());
+        assert!(keyed().viewer(&h).await.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
