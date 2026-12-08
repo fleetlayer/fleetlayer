@@ -113,7 +113,7 @@
 }
 .hp-hero__line {
   margin-top: var(--space-lg);
-  font-size: var(--text-xl);
+  font-size: var(--text-lg);
   line-height: 1.5;
   max-width: 32rem;
 }
