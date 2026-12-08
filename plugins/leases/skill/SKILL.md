@@ -20,6 +20,9 @@ fleetlayer lease run build-server --reason "full test run for the billing change
 fleetlayer lease run terraform --payload '{"component":"dns"}' --reason "apply the DNS change" -- terraform apply
 ```
 
+When a message says a machine's builds take turns now, run each build or test run there with
+`fleetlayer lease run <machine> -- <command>` from then on: the person made a one-slot kind for it.
+
 A lease marked "(another person's)" (`hidden` in `--json`) is someone else's: you see that it holds or waits, not
 what it claims or why. That's the plane's privacy, not a fault.
 

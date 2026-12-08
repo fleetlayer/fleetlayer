@@ -331,7 +331,20 @@ reaches the plugin through the control plane as that person (`POST /v1/plugins/c
 ends it only when the access policy lets them `close` the holder's session: its owner, or an admin. It ends as
 `ended_by_person`, with `by` the person, and the holder gets a message saying who ended it. The page asks the plugin
 for each lease's payload and reason the same way (`list`), so a person sees what another person's lease claims only
-as that person's own agents would. The plugin takes `release`, `show` and `list` from people, nothing else.
+as that person's own agents would. The plugin takes `release`, `show`, `list` and `turns` (below) from people,
+nothing else.
+
+### Builds that take turns
+
+When a machine is short of room ("strained" or "critical" in its `capacity.host` reading) while two or more sessions
+work on it, and no kind of lease names it, the dashboard's Machines page offers **Let them take turns** on its card.
+One tap calls the plugin's `turns` method as that person (`{"machine": "<name>", "on": true}`), which needs `write` on
+`service:leases/kind/<machine>`. The plugin adds a kind named after the machine with one slot, and messages each
+session working on any of its nodes to run builds and test runs with `fleetlayer lease run <machine> -- <command>`.
+The card then reads "Builds on <machine> take turns now." with **Stop**, which removes the kind (`"on": false`),
+ending its leases. These kinds live in the plugin's state file, never in your settings file; a kind your settings
+give the same name wins, and `turns` refuses to add one over it. The `lease.kind` reading marks them `turns: true`.
+An agent can do the same with the `turns` tool.
 
 ### What another person's agents see
 

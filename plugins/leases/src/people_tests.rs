@@ -31,7 +31,7 @@ async fn a_person_ends_a_lease_only_when_they_may_close_its_holder() {
     assert!(e.contains("only a person"), "{e}");
     let e = a.clone().person_call("person:nathan", "acquire", &json!({"kind": "build-server"})).await.unwrap_err();
     assert!(e.contains("can't call acquire"), "{e}");
-    assert_eq!(runner::PERSON_METHODS, ["release", "show", "list"]);
+    assert_eq!(runner::PERSON_METHODS, ["release", "show", "list", "turns"]);
     // Someone who may not close her session can't end her lease, and sees what it claims hidden.
     let e = a.clone().person_call("person:nathan", "release", &json!({"id": hers})).await.unwrap_err();
     assert!(e.contains("nathan may not end lease") && e.contains("m@hers"), "{e}");
@@ -82,4 +82,33 @@ async fn a_person_ends_a_lease_only_when_they_may_close_its_holder() {
     assert_eq!(a.engine.lock().await.ended(w).map(|e| e.why), Some(EndReason::EndedByPerson));
     let answer = waiter.await.unwrap();
     assert!(answer.is_err(), "its waiting caller hears it ended: {answer:?}");
+}
+
+/// Builds that take turns (sc-11020): a person's one tap adds a one-slot kind named after the machine and tells the
+/// sessions working on its nodes; Stop takes it away; a kind the settings already have is never covered over.
+#[tokio::test]
+async fn a_person_makes_a_machines_builds_take_turns_and_stops_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    *fake.decisions.lock().unwrap() = vec![decision(true, "allowed")];
+    *fake.fleet.lock().unwrap() = json!({"nodes": [{"name": "ci", "machine": "box", "online": true}, {"name": "laptop", "online": true}],
+        "sessions": [{"node": "ci", "ended": null, "meta": {"tab": "a", "status": "working"}},
+                     {"node": "ci", "ended": null, "meta": {"tab": "b", "status": "idle"}},
+                     {"node": "laptop", "ended": null, "meta": {"tab": "c", "status": "working"}}]});
+    let a = authority(dir.path(), fake.clone()).await;
+    let on = a.clone().person_call("person:nathan", "turns", &json!({"machine": "box", "on": true})).await.unwrap();
+    assert_eq!(on["changed"], true, "{on}");
+    assert_eq!(a.settings.lock().await.kinds["box"].slots, Some(1));
+    let sent = fake.sent.lock().unwrap().clone();
+    let to: Vec<&str> = sent.iter().filter(|(_, t)| t.contains("lease run box")).map(|(to, _)| to.as_str()).collect();
+    assert_eq!(to, ["a@ci"], "only the session working on the machine is told: {sent:?}");
+    let marked = |f: &Fake| {
+        f.readings.lock().unwrap().iter().any(|r| r.kind == "lease.kind" && r.key == "box" && r.data["turns"] == true)
+    };
+    eventually(|| marked(&fake)).await;
+    let off = a.clone().person_call("person:nathan", "turns", &json!({"machine": "box", "on": false})).await.unwrap();
+    assert_eq!(off["changed"], true, "{off}");
+    assert!(!a.settings.lock().await.kinds.contains_key("box"));
+    let e = a.clone().person_call("person:nathan", "turns", &json!({"machine": "build-server", "on": true})).await;
+    assert!(e.unwrap_err().contains("already have a kind called build-server"));
 }

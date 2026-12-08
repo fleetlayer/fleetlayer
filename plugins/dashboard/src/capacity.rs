@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
-use crate::model::{Reading, Snapshot};
+use crate::model::{Node, Reading, Snapshot};
 use crate::views::{Ctx, ago, dot, empty, errors, esc, page_head, sec_head, tile};
 
 /// A machine's figures older than this are stale: its node stopped publishing them. A plugin that publishes less
@@ -547,6 +547,17 @@ fn wait_words(ms: i64) -> String {
     }
 }
 
+/// The machine's swap in use, from its fresh `capacity.host` reading (keyed by the machine's name, or published by one
+/// of its nodes).
+pub(crate) fn machine_swap(s: &Snapshot, machine: &str, nodes: &[&Node], now: i64) -> Option<String> {
+    let r = newest(s, "capacity.host")
+        .into_iter()
+        .filter(|r| !is_stale(r, now))
+        .find(|r| r.key == machine || nodes.iter().any(|n| n.name == r.node))?;
+    let used = r.data["swapUsed"].as_u64()?;
+    Some(if used == 0 { "no swap used".into() } else { format!("{} in swap", bytes(used as f64)) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,7 +572,7 @@ mod tests {
         let s = crate::demo::Demo::new().snapshot();
         let o = page(&s, &ctx(now_ms()));
         assert!(o.contains("<h1>Capacity</h1>"), "{o}");
-        assert!(o.contains("short of room: build"), "{o}");
+        assert!(o.contains("short of room: ") && o.contains("build-server"), "{o}");
         assert!(o.contains("Inside: ") && o.contains("LXC container"));
         assert!(o.contains("Queues now"));
         assert!(o.contains("23 waits in the last day, typically 4 min") && o.contains("2.3 agent-hours lost"), "{o}");

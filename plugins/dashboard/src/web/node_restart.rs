@@ -19,21 +19,11 @@ pub(crate) async fn node_restart(
     UrlPath(node): UrlPath<String>,
     Form(f): Form<NodeRestartForm>,
 ) -> Response {
-    let back = |ok: bool, words: &str| {
-        Redirect::to(&format!("/machines?{}", flash_qs(&headers, if ok { "msg" } else { "err" }, words)))
-            .into_response()
-    };
-    let v = match viewer(&app, &headers, "/machines").await {
+    let back = |ok: bool, words: &str| to_machines(&headers, ok, words);
+    let v = match machines_viewer(&app, &headers, &f.csrf).await {
         Ok(v) => v,
         Err(r) => return r,
     };
-    if !auth_eq(&v.csrf, &f.csrf) {
-        return simple(
-            StatusCode::FORBIDDEN,
-            "Try again",
-            "<p>That form had expired. Go back, reload and try again.</p>",
-        );
-    }
     if !app.snapshot(&v).await.nodes.iter().any(|n| n.name == node) {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -61,6 +51,25 @@ pub(crate) async fn node_restart(
         }
         Err(Failed::Down(m)) => back(false, &format!("That didn't go through: {m}. Try again.")),
     }
+}
+
+/// Back to Machines, saying how a form there went.
+pub(crate) fn to_machines(headers: &HeaderMap, ok: bool, words: &str) -> Response {
+    Redirect::to(&format!("/machines?{}", flash_qs(headers, if ok { "msg" } else { "err" }, words))).into_response()
+}
+
+/// Who sent a form on Machines, once its CSRF token checks out.
+#[allow(clippy::result_large_err, reason = "an axum Response as the error, as viewer returns it, never stored")]
+pub(crate) async fn machines_viewer(app: &App, headers: &HeaderMap, csrf: &str) -> Result<Viewer, Response> {
+    let v = viewer(app, headers, "/machines").await?;
+    if !auth_eq(&v.csrf, csrf) {
+        return Err(simple(
+            StatusCode::FORBIDDEN,
+            "Try again",
+            "<p>That form had expired. Go back, reload and try again.</p>",
+        ));
+    }
+    Ok(v)
 }
 
 /// The node's Restart sessions on its row in Machines: how far a rolling restart got while one runs (and its outcome a

@@ -118,6 +118,16 @@ fn tools() -> Value {
             }, "required": ["kind", "down"]}
         },
         {
+            "name": "turns",
+            "description": "Let a machine's heavy builds take turns (on: true), one at a time, as a one-slot kind named \
+                after the machine, or stop that (on: false). Sessions working there are told how to take a turn. \
+                Decided by the access policy as write on service:leases/kind/<machine>.",
+            "inputSchema": {"type": "object", "properties": {
+                "machine": {"type": "string", "description": "The machine's node name."},
+                "on": {"type": "boolean"}
+            }, "required": ["machine", "on"]}
+        },
+        {
             "name": "values",
             "description": "For the service that applies a kind's leases (its `applier:`): the values it takes for one \
                 payload field. From then on a request naming another is refused before anyone is asked to approve it.",
@@ -250,7 +260,7 @@ mod tests {
     fn every_listed_tool_is_served() {
         let names: Vec<String> =
             tools()["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-        for n in ["acquire", "release", "list", "show", "check", "wait", "hold", "kind", "values", "applied"] {
+        for n in ["acquire", "release", "list", "show", "check", "wait", "hold", "kind", "turns", "values", "applied"] {
             assert!(names.iter().any(|x| x == n), "{n} is listed");
             assert!(served(n), "{n} is served");
         }
