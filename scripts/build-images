@@ -120,5 +120,8 @@ fi
 log="${TMPDIR:-/tmp}/build-images-$sha.log"
 detach=(nohup)
 command -v setsid > /dev/null && detach=(nohup setsid)
-"${detach[@]}" "${waiter[@]}" < /dev/null > "$log" 2>&1 &
+# Tied to itself: the slot helper otherwise ties a waiting request to its parent, this launcher, which exits at once,
+# so the request left the line four seconds later and the build never ran (8 Dec 2026, the auto-deploy hung). The
+# shell's PID carries on through each exec (helper, then `fleetlayer lease run`), which takes a tie to itself as none.
+"${detach[@]}" sh -c 'FLEETLAYER_LEASE_PID=$$; export FLEETLAYER_LEASE_PID; exec "$@"' build-images "${waiter[@]}" < /dev/null > "$log" 2>&1 &
 echo "Building $sha in the background (waiting for a slot first if they're taken): $log, and $root/$sha.status on $host."
