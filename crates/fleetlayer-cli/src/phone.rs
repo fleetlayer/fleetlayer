@@ -309,7 +309,7 @@ mod tests {
             "https://a.k7m2qx4fpa.fleetlayer.link",
             "https://k7m2qx4fpa.evilfleetlayer.link",
             "http://k7m2qx4fpa.fleetlayer.link",
-            "https://K7M2QX9FPA.fleetlayer.link",
+            "https://K7M2QX4FPA.fleetlayer.link",
         ] {
             assert_eq!(claimed_host(bad), None, "{bad}");
         }
