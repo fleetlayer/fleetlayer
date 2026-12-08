@@ -3388,6 +3388,8 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(h[header::CACHE_CONTROL], "no-store, no-transform");
         assert!(body.contains("api-refactor@workers") && body.contains("Handed over from"), "{body}");
+        // Its heading names it as the copy deck does: the name, then its computer in grey (sc-11543).
+        assert!(body.contains(r#"<h1><span class="named" title="api-refactor@workers"><span class="nm">api-refactor</span> <span class="on">on <span class="mach">workers</span></span></span></h1>"#), "{body}");
         assert!(body.contains("cargo test -p billing"), "{body}");
         let (status, _, body) = get(&app, "/sessions/workers/d1f0?before=4120", None).await;
         assert_eq!(status, StatusCode::OK);

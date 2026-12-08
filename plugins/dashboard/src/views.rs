@@ -1586,11 +1586,11 @@ pub fn session_page(
     // The head stays at the top while the conversation scrolls under it, with Details at its right (sc-9814).
     let _ = write!(
         o,
-        r#"<header class="session-top"><div class="session-title"><h1 title="{name}">{name}</h1><p class="summary" id="session-status" aria-live="polite">{}</p></div><details class="session-details"{}><summary class="btn btn-sm">{}Details</summary><div class="session-details-body">{facts}{sharing}</div></details></header>"#,
+        r#"<header class="session-top"><div class="session-title"><h1>{name}</h1><p class="summary" id="session-status" aria-live="polite">{}</p></div><details class="session-details"{}><summary class="btn btn-sm">{}Details</summary><div class="session-details-body">{facts}{sharing}</div></details></header>"#,
         session_status(x, c.now),
         if details_open { " open" } else { "" },
         icon("list-details"),
-        name = esc(&x.address()),
+        name = crate::names::session_title(x),
     );
 
     let w = crate::chat::Where { node: &x.node, id: &x.session_id };
