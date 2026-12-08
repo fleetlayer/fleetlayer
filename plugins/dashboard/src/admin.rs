@@ -280,10 +280,17 @@ pub fn people(v: &Value, f: &Forms, me: Option<&str>, invite_link: Option<&str>)
     o.push_str(&sec_head("invite-h", "Invite someone", None, None));
     let _ = write!(
         o,
-        r#"<div class="list"><div class="row">{}{}<div class="row-body form-fields"><label class="field"><span class="label">Their handle</span><input class="input" name="handle" required pattern="[a-z0-9][a-z0-9._-]{{0,63}}" placeholder="sam" autocomplete="off" spellcheck="false"><span class="sub">What rules call them: person:sam.</span></label><label class="field"><span class="label">Role</span><select class="input" name="role"><option value="member">Member</option><option value="admin">Admin</option></select><span class="sub">Admins manage people and approve requests.</span></label></div><div class="row-end"><span class="label form-spacer" aria-hidden="true">&nbsp;</span><button class="btn btn-primary">{}Make an invite link</button></div></form></div></div>"#,
+        r#"<div class="list"><div class="row">{}{}<div class="row-body form-fields"><label class="field"><span class="label">Their handle</span><input class="input" name="handle" required pattern="[a-z0-9][a-z0-9._-]{{0,63}}" placeholder="sam" autocomplete="off" spellcheck="false"><span class="sub">What rules call them: person:sam.</span></label>{role}</div><div class="row-end"><span class="label form-spacer" aria-hidden="true">&nbsp;</span><button class="btn btn-primary">{}Make an invite link</button></div></form></div></div>"#,
         tile("mail-plus", "accent"),
         f.open("invite"),
-        icon("plus")
+        icon("plus"),
+        role = crate::settings::segmented_field(
+            "role",
+            "Role",
+            &[("member", "Member"), ("admin", "Admin")],
+            "member",
+            r#"<span class="sub">Admins manage people and approve requests.</span>"#
+        ),
     );
     o.push_str("</section>");
 
@@ -602,6 +609,8 @@ mod tests {
         assert!(o.contains("in design") && !o.contains("in everyone"));
         assert!(o.contains("person:kim") && o.contains("invite_revoke"));
         assert!(!o.contains("Advanced"));
+        // The role is a segmented control, Member chosen (sc-11058).
+        assert!(o.contains(r#"<div class="segmented"><label><input type="radio" name="role" value="member" checked><span>Member</span></label><label><input type="radio" name="role" value="admin"><span>Admin</span></label></div>"#), "{o}");
     }
 
     #[test]

@@ -848,23 +848,9 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 
 /* ---------------------------------------------------------------- segmented control (DESIGN.md: pick one of up to ~6) */
 
-/* Links (a tab, as on Sessions | Models, with aria-current) or radios (a setting, Keep first), one look for both. */
+/* The control itself is web/segmented.css; here, the page head that holds a tab one. */
 .page-head-row { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--space-sm); }
 .page-head-text { display: grid; justify-items: start; gap: 0.375rem; }
-.segmented { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border: 1px solid var(--color-rule); border-radius: var(--radius-md); background: var(--color-surface-2); }
-.segmented > a, .segmented > label > span {
-  display: inline-flex; align-items: center; height: 1.75rem; padding: 0 0.75rem; border-radius: var(--radius-sm);
-  font-size: var(--text-sm); font-weight: 500; color: var(--color-ink-3); text-decoration: none; white-space: nowrap; cursor: pointer;
-  transition: color var(--dur-short) var(--ease-out), background-color var(--dur-short) var(--ease-out);
-}
-.segmented > label { position: relative; display: inline-flex; }
-.segmented > label > input { position: absolute; opacity: 0; pointer-events: none; }
-@media (hover: hover) { .segmented > a:hover, .segmented > label:hover > span { color: var(--color-ink); } }
-.segmented > a[aria-current="page"], .segmented > label > input:checked + span {
-  background: var(--color-surface); color: var(--color-ink); font-weight: 600; box-shadow: 0 0 0 1px var(--color-rule);
-}
-.segmented > a:focus-visible, .segmented > label > input:focus-visible + span { outline: 2px solid var(--color-focus); outline-offset: 1px; }
-.segmented > label > input:disabled + span { opacity: 0.45; cursor: not-allowed; }
 
 /* ---------------------------------------------------------------- Sessions: Change settings */
 
@@ -894,6 +880,10 @@ button.link:focus-visible { outline: 2px solid var(--color-focus); outline-offse
 .pick-node { color: var(--color-ink-3); }
 .settings-set { display: grid; align-content: start; gap: var(--space-sm); padding: var(--space-xs) var(--space-sm); }
 .settings-field { margin: 0; padding: 0; border: 0; min-width: 0; }
+/* A form field that's a segmented control: a fieldset that lays out as a .field, its legend a row of the grid. */
+.seg-field { margin: 0; padding: 0; border: 0; max-width: none; }
+.seg-field > legend { float: left; width: 100%; padding: 0; }
+.seg-field > .segmented { justify-self: start; }
 .settings-field .label { padding: 0; }
 .settings-field .hint { margin-top: var(--space-3xs); font-size: var(--text-xs); }
 .settings-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2xs) var(--space-sm); padding: var(--space-xs) var(--space-sm); border-top: 1px solid var(--color-rule); background: var(--color-surface-2); }

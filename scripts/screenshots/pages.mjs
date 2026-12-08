@@ -124,6 +124,16 @@ try {
       await p.goto(base + page, { waitUntil: "load" });
       await p.waitForSelector('#live[data-state="on"]');
       await shot(p, "page", theme, width);
+      // The Share pane, with its end dates as segmented controls (sc-11058), where this demo offers sharing.
+      if (await p.locator(".share-toggle").count()) {
+        await p.click(".share-toggle");
+        await p.waitForSelector(".share-pane[open]");
+        await p.evaluate(() => document.activeElement?.blur());
+        await shot(p, "share", theme, width, false);
+        await p.click(".share-close");
+      } else {
+        console.error(`pages-share-${theme}-${width}: this demo offers no sharing, so no shot`);
+      }
       await p.goto(`${base}/_/history${page}`, { waitUntil: "load" });
       await shot(p, "history", theme, width);
       await p.goto(`${base}/_/history${page}3/`, { waitUntil: "load" });

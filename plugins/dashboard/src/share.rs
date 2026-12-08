@@ -253,9 +253,16 @@ pub fn pane(node: &str, id: &str, s: &Sharing, csrf: &str, now: i64) -> String {
 <label class="choice"><input type="radio" name="verb" value="chat"><span><span class="choice-title">Chat</span><span class="sub">Chat lets them talk to this session and approve its prompts, as if they were you. It asks for your passkey first.</span></span></label>
 </fieldset>
 <label class="choice choice-agents"><input type="checkbox" name="agents" value="1"><span><span class="choice-title">Also their agents</span><span class="sub">Their agents can read the transcript too. With Read only.</span></span></label>
-<div class="form-fields"><label class="field"><span class="label">For</span><select class="input" name="for"><option value="hour">An hour</option><option value="day" selected>A day</option><option value="week">A week</option><option value="stopped">Until you stop it</option></select></label>
+<div class="form-fields">{for_field}
 <label class="field"><span class="label">Why <span class="sub">(optional)</span></span><input class="input" name="why" maxlength="300" placeholder="Pairing on the review" autocomplete="off"></label></div>
 <div class="share-actions"><button class="btn btn-primary">Share</button></div></form></details>"#,
+        for_field = crate::settings::segmented_field(
+            "for",
+            "For",
+            &[("hour", "An hour"), ("day", "A day"), ("week", "A week"), ("stopped", "Until you stop it")],
+            "day",
+            ""
+        ),
         open = if s.open { " open" } else { "" },
         share_icon = icon("share"),
         action = esc(&format!("{base}/share")),
@@ -341,6 +348,9 @@ mod tests {
         assert!(o.contains("team qa") && o.contains("Chat: talks to it and approves its prompts · until you stop it"));
         assert!(o.contains(r#"action="/_/sessions/laptop/s1/shares/sh%201/end""#), "{o}");
         assert_eq!(o.matches(r#"name="csrf" value="tok""#).count(), 3, "every form carries the token");
+        // How long, as a segmented control with A day chosen (sc-11058).
+        assert!(o.contains(r#"<input type="radio" name="for" value="day" checked><span>A day</span>"#), "{o}");
+        assert!(!o.contains(r#"name="for"><option"#), "no dropdown for it");
         assert!(o.contains(r#"<option value="jun">Jun Takeda (jun)</option>"#) && o.contains(r#"value="team:design""#));
         assert!(o.contains("Chat lets them talk to this session and approve its prompts, as if they were you"));
         assert!(o.contains(r#"<details class="share-pane" id="share" open>"#));

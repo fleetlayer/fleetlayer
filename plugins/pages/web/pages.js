@@ -980,10 +980,10 @@
       <section class="share-section share-people" hidden>
         <form class="person-add">
           <input class="input person-handle" list="share-people-list" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Handle, such as david" aria-label="Their handle">
-          <select class="input person-days" aria-label="Until">
-            <option value="">No end</option><option value="1">A day</option><option value="7">A week</option><option value="30">30 days</option>
-          </select>
           <button class="btn btn-primary person-share" type="submit">Share</button>
+          <div class="share-until"><span id="share-until-label">Until</span><div class="segmented person-days" role="radiogroup" aria-labelledby="share-until-label">
+            <label><input type="radio" name="person-days" value="" checked><span>No end</span></label><label><input type="radio" name="person-days" value="1"><span>A day</span></label><label><input type="radio" name="person-days" value="7"><span>A week</span></label><label><input type="radio" name="person-days" value="30"><span>30 days</span></label>
+          </div></div>
           <label class="check person-chat-row"><input type="checkbox" class="person-chat"> Can ask this page's agent for changes: it acts with your agent's access</label>
           <label class="check person-edit-row"><input type="checkbox" class="person-edit"> Can change the page themselves</label>
         </form>
@@ -999,9 +999,9 @@
       <section class="share-section share-link">
         <label class="switch-row"><span class="switch-text"><b>Anyone with the link</b><span class="hint">can see this page without signing in</span></span>
         <input class="switch" type="checkbox" role="switch"></label>
-        <label class="share-expiry"><span>Link expires</span><select class="input input-sm">
-          <option value="">Never</option><option value="1">In a day</option><option value="7">In a week</option><option value="30">In 30 days</option>
-        </select></label>
+        <div class="share-expiry"><span id="share-expiry-label">Link expires</span><div class="segmented" role="radiogroup" aria-labelledby="share-expiry-label">
+          <label><input type="radio" name="link-days" value="" checked><span>Never</span></label><label><input type="radio" name="link-days" value="1"><span>A day</span></label><label><input type="radio" name="link-days" value="7"><span>A week</span></label><label><input type="radio" name="link-days" value="30"><span>30 days</span></label>
+        </div></div>
         <div class="share-on" hidden>
           <div class="link-row"><input class="input mono share-url" readonly aria-label="The link"><button class="btn btn-primary share-copy" type="button">Copy</button></div>
           <p class="hint share-gone" hidden>The link is shown only when it's made. A new link replaces it.</p>
@@ -1017,7 +1017,10 @@
     const q = (s) => pane.querySelector(s);
     const sw = q(".switch");
     const expiry = q(".share-expiry");
-    const days = q(".share-expiry select");
+    // The segmented controls' value and their disabled state, as a select's (sc-11058).
+    const picked = (box) => box.querySelector("input:checked")?.value || "";
+    const disable = (box, off) => box.querySelectorAll("input").forEach((i) => { i.disabled = off; });
+    const days = q(".share-expiry .segmented");
     const on = q(".share-on");
     const urlBox = q(".share-url");
     const copy = q(".share-copy");
@@ -1052,7 +1055,7 @@
       sw.checked = !!state.shared;
       sw.disabled = busy || !state.canShare && !(state.shared && state.mine);
       expiry.hidden = !!state.shared || !state.canShare;
-      days.disabled = busy || !state.canShare;
+      disable(days, busy || !state.canShare);
       on.hidden = !state.shared;
       denied.hidden = state.canShare || !!state.error;
       untrusted.hidden = !state.untrusted || !!state.shared || !state.canShare;
@@ -1071,7 +1074,9 @@
     }
     function renderPeople() {
       if (!withPeople) return;
-      handle.disabled = personDays.disabled = personShare.disabled = q(".person-chat").disabled = q(".person-edit").disabled = peopleBusy || !people.mayShare;
+      const off = peopleBusy || !people.mayShare;
+      handle.disabled = personShare.disabled = q(".person-chat").disabled = q(".person-edit").disabled = off;
+      disable(personDays, off);
       personDenied.hidden = people.mayShare || !!people.error || people.shares.length > 0;
       personList.replaceChildren(...people.shares.map((s) => {
         const li = el("li", "person-item");
@@ -1182,7 +1187,7 @@
     }
 
     sw.addEventListener("change", () => {
-      if (sw.checked) call("", days.value ? { days: Number(days.value) } : {});
+      if (sw.checked) call("", picked(days) ? { days: Number(picked(days)) } : {});
       else call("/unshare");
     });
     q(".share-new").addEventListener("click", () => {
@@ -1203,7 +1208,7 @@
       if (!who) { handle.focus(); return; }
       sent.hidden = true;
       const body = { with: who, chat: q(".person-chat").checked, edit: q(".person-edit").checked };
-      if (personDays.value) body.days = Number(personDays.value);
+      if (picked(personDays)) body.days = Number(picked(personDays));
       const data = await peopleCall("/people", body);
       if (!data) return;
       handle.value = "";

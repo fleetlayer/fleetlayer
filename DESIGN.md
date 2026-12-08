@@ -96,7 +96,7 @@ One of each. A new variant needs a reason in its commit, and an entry here.
 | Button (`.btn`) | Other actions | Secondary actions beside the primary |
 | Text link (or `.btn-ghost`) | Cancel, Learn how, secondary paths | Never two links that look like buttons. Cancel and Dismiss are never red |
 | Danger button (`.btn-danger`) | Deleting or stopping something | Asks to confirm only when undo isn't possible; otherwise does it and offers Undo |
-| Segmented control (`.segmented`, new) | Pick one of up to about 6 options, including filters | Replaces radio rows and chip rows. A "Keep" or "All" choice is a segment, selected by default |
+| Segmented control (`.segmented`, web/segmented.css) | Pick one of up to about 6 options, including filters | Replaces radio rows and chip rows. A "Keep" or "All" choice is a segment, selected by default |
 | Select (designed, sc-11008) | Pick one of more than 6 | The designed select, never a native `<select>`. Past about 15 options (sessions, people), `data-search` adds a search field to its list |
 | Pill (`.pill-*`) | A state: ok, waiting, failed, rented, quiet | Rounded, soft background, sans. A state pill and the row's text never say the same thing |
 | Tag (`.tag`) | A setting that differs from the default (model, window, mode) | Outline, sans, secondary ink. Only a non-default permission mode gets the accent-soft fill |
