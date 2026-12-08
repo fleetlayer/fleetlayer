@@ -91,7 +91,7 @@ Unix user. You can also start with everything on your laptop (`fleetlayer up`) a
 ## When OpenClaw is the better fit
 
 - **You want one thing to install.** OpenClaw is one Gateway with a guided setup. Fleetlayer is a node, a control
-  plane and plugins, plus the harness and session manager you bring.
+  control plane and plugins, plus the harness and session manager you bring.
 - **You want to talk to it from your chat apps.** OpenClaw reaches about 30 of them today, Telegram and WhatsApp
   included ([Channels](https://docs.openclaw.ai/channels)). Fleetlayer has Matrix and Slack.
 - **You want a model of your choice, local ones included, behind one assistant.** OpenClaw talks to dozens of

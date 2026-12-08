@@ -272,7 +272,7 @@ nothing else hears these, not even a policy that allows everything), the bot sen
 - **someone shares a page with them**: "Nathan shared “QA results” with you (nathan/2026-12-01-qa)", whether they can
   ask its agent for changes, and the link. An agent's share names its person and the agent.
 
-On a node whose control plane it doesn't trust (`control.untrusted`), the plugin gets none of these, since that plane
+On a node whose control plane it doesn't trust (`control.untrusted`), the plugin gets none of these, since that control plane
 could forge them to post to your team as the bot.
 
 It hears `person.mentioned` and `person.shared` on the `people` channel, which only the control plane publishes

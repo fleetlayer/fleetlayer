@@ -73,7 +73,7 @@ removing those folders. Have your agent do it, or follow these steps on each mac
    [Cursor](plugins/cursor.md#starting-and-resuming-sessions)).
 
 2. **Stop the services.** On the machine you ran `fleetlayer up` on, `fleetlayer down` stops the node, the control
-   plane and the gateway and removes their service files. On a machine with only a node, `fleetlayer-node uninstall`
+   control plane and the gateway and removes their service files. On a machine with only a node, `fleetlayer-node uninstall`
    does the same for the node. Both leave every file in place.
 
 3. **Revoke the machine** (if the control plane carries on without it). On the control plane:

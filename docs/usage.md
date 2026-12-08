@@ -47,7 +47,7 @@ the first one resets, the control plane publishes **`usage.forecast`** on the `u
 When the forecast recovers (a reset, a bigger plan, a quieter day), **`usage.ok`** follows, once. Its `body` carries
 the pool's figures: `left`, `capacity`, `ratePerHour`, `avgPerHour`, `atAvg {dryAt, backAt, gapHours}`. Subscribe a
 session that should act on it (`fleetlayer subscribe usage`), or route the channel to your alerts. Only the control
-plane publishes on `usage`.
+control plane publishes on `usage`.
 
 ## Pausing optional sessions
 

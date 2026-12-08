@@ -24,7 +24,7 @@ When a message says a machine's builds take turns now, run each build or test ru
 `fleetlayer lease run <machine> -- <command>` from then on: the person made a one-slot kind for it.
 
 A lease marked "(another person's)" (`hidden` in `--json`) is someone else's: you see that it holds or waits, not
-what it claims or why. That's the plane's privacy, not a fault.
+what it claims or why. That's the control plane's privacy, not a fault.
 
 A kind that locks one named thing at a time (`fleetlayer lease list` shows it "per" a field) takes that thing in
 `--payload`, as JSON, on `lease run` as on `acquire`.

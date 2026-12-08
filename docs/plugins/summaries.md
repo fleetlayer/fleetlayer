@@ -36,7 +36,7 @@ reads only its own sealed summaries.
 **Only the same owner's machines,** once there are several. A node seals its summaries and session names only to the
 anchored nodes with its own owner (the same person, the same team, the whole organisation, or nobody: the admins'), and
 believes them only from those, so a member's summaries never reach another member's machine or the admins' machines (the
-admins' devices still follow the plane's `adminDevices`, below). It takes each owner only from the sign-in service, as
+admins' devices still follow the control plane's `adminDevices`, below). It takes each owner only from the sign-in service, as
 an admin confirmed it there with their passkey, never from the control plane, and asks again every 15 minutes, so a
 machine handed to someone else stops reading within 15 minutes (within the hour while the sign-in service can't be
 reached). A node whose owner isn't confirmed, or can't be checked for over an hour, is left out (and the node logs
@@ -45,7 +45,7 @@ which, and why, asking again a minute later); while its own owner isn't known, a
 It starts by itself, the first time the owners the sign-in service shows, this node's and those of the nodes it
 anchored, include two different people or teams (machines nobody or the whole organisation owns don't count, so a server
 nobody owns starts too once it sees two people's machines), and stays on from then (`same-owner` in its state folder
-records when): a plane with one person, or whose owners aren't recorded, changes nothing, and the control plane can't
+records when): a control plane with one person, or whose owners aren't recorded, changes nothing, and the control plane can't
 turn it off by saying anything. node.yaml can decide instead:
 
 ```yaml
@@ -58,33 +58,33 @@ Owners are recorded when an admin confirms a node's key, so nodes confirmed befo
 sign-in service's `/workload/owners` (an admin's passkey, one button), or confirm each again (`fleetlayer identity
 enrol` on it, then `/workload/confirm`), or it's left out once its neighbours start. `fleetlayer identity status` on a
 node shows its `owner`, or `ownerError`. A machine whose owner
-isn't confirmed neither starts it nor is left out while it's off, so on a shared plane confirm every machine's owner
+isn't confirmed neither starts it nor is left out while it's off, so on a shared control plane confirm every machine's owner
 before the second person's machines join. Once it's on, nobody's machines (the admins') count as another owner than a
 person's: give your own machines to you. The `same-owner` file belongs to the node's own Unix user, so deleting it turns
 it off again, as `same_owner: false` does.
 
-**The plane's admin devices** are readers too, on the admins' machines only: every machine while one person signs
+**The control plane's admin devices** are readers too, on the admins' machines only: every machine while one person signs
 in, then a machine an admin, the tenant or nobody owns. A member's machine and a team's never seal to the admins'
 devices, so a member's sessions stay hers (the control plane says which in its fleet answer, `adminDevices`; one that
-doesn't say gets no devices). On those machines, once the node knows which plane root to trust: pin it as the node's
-Unix user with `fleetlayer plane root show --url <control plane> --root fr_…` ([plane root](../plane-root.md)). The
-node then checks the root's chain against that pin and against how far it has checked the chain itself
-(`plane-root-seen.json` in its state folder, so a plane can't hide an admin's removal by serving an older chain),
-takes the sealing keys the control plane serves (`GET /v1/seal-keys`) only when one of the root's admins signed them,
+doesn't say gets no devices). On those machines, once the node knows which fleet key to trust: pin it as the node's
+Unix user with `fleetlayer plane root show --url <control plane> --root fr_…` ([fleet key](../plane-root.md)). The
+node then checks the fleet key's chain against that pin and against how far it has checked the chain itself
+(`plane-root-seen.json` in its state folder, so a control plane can't hide an admin's removal by serving an older chain),
+takes the sealing keys the control plane serves (`GET /v1/seal-keys`) only when one of the fleet key's admins signed them,
 one per admin and never older than one it has already seen from that admin, and seals to them as well. It asks again
-every five minutes; when the plane can't be asked it keeps what it learnt for 15 minutes, then seals to nodes only.
+every five minutes; when the control plane can't be asked it keeps what it learnt for 15 minutes, then seals to nodes only.
 With no pin it seals to nodes only, and says once in its log where it looked: the pin is read from
 `$XDG_CONFIG_HOME/fleetlayer/plane-roots.json` or `~/.config/fleetlayer/plane-roots.json` as the node's service sees
-them, so pin as the node's Unix user. Once it has used a root, the node finds its pin by that root, never by an
-address the control plane moves it to. When the plane is replaced (a new root), re-pin node.yaml's address to the new
+them, so pin as the node's Unix user. Once it has used a fleet key, the node finds its pin by that fleet key, never by an
+address the control plane moves it to. When the control plane is replaced (a new fleet key), re-pin node.yaml's address to the new
 root (`--repin`): the node follows that re-pin and starts its record (`plane-root-seen.json`) again. A chain that
-fails its checks (a rolled-back or forked chain, another root) is a warning in the node's log. A node with a fresh state folder
-trusts the chain the plane serves from the pin onwards, so keep the pin current (`plane root show` again after an
+fails its checks (a rolled-back or forked chain, another fleet key) is a warning in the node's log. A node with a fresh state folder
+trusts the chain the control plane serves from the pin onwards, so keep the pin current (`plane root show` again after an
 admin is removed).
 
-**Reading them on a phone.** On a phone that holds one of the plane root's admin keys, the plane root settings have
+**Reading them on a phone.** On a phone that holds one of the fleet key's admin keys, the fleet key settings have
 **Read sealed summaries here**: it makes the phone's own sealing key (kept on the phone, never synced), signs its
-binding with the admin key (asking for your face or fingerprint) and sends it to the plane. From then on the nodes on
+binding with the admin key (asking for your face or fingerprint) and sends it to the control plane. From then on the nodes on
 the admins' machines seal each new summary to the phone too, and the phone shows its sentence. The phone believes a
 summary only when it's sealed to it, it's for the node and session it's shown under, and that node's signing key
 signed it, the key the fleet lists for the node and that the phone pinned the first time it opened one from it (a
@@ -127,13 +127,13 @@ summaries:
 
 The node then seals every summary it publishes from its start on, whatever the control plane says, records it in the
 same file, and treats unsealed summaries as above. The control plane keeps the sealed envelope it gets either way, so
-only a plane with `sealed_summaries` on also drops what other nodes send readable. Set it on every node of the fleet
+only a control plane with `sealed_summaries` on also drops what other nodes send readable. Set it on every node of the fleet
 to keep all summaries sealed.
 
 **What it protects, and what it doesn't:**
 
 - The control plane, its database and its backups never hold a sealed summary's text. Once a node seals, the control
-  plane can't show it a summary of its own making, move one to another node, session or hour, or show an older one in
+  control plane can't show it a summary of its own making, move one to another node, session or hour, or show an older one in
   place of one the node has already read (the node remembers what it read until it restarts).
 - It can still drop summaries, hold them back, or show a session's older summary to a node that hasn't read the newer
   one. A node trusted for its own sessions could sign summaries under another node's session IDs as its own. The

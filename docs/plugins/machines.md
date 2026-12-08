@@ -395,4 +395,4 @@ nodes with nothing to re-approve.
   never anything given to a node by its name.
 - On a node whose control plane it doesn't trust (`control.untrusted`, such as a hosted one), the plugin gets no events
   from it (`node.idle`, `lease.idle`, `lease.queue`), since a forged one could wake boxes or pause them: run the
-  provisioner on a node of a plane you run, or pause boxes by hand there, until events are signed.
+  provisioner on a node of a control plane you run, or pause boxes by hand there, until events are signed.

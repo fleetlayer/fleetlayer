@@ -33,7 +33,7 @@ TLS for it (Caddy, Traefik, a Cloudflare tunnel), you don't need this.
 `/healthz` shows the certificate's state under `tls` (`waiting`, or `ready` with when it ends and the last error). It
 reports the control plane degraded when the certificate ends within a week (renewal starts about a month before) or an
 HTTPS listener stopped, and warns when a renewal failed or the first certificate has taken over a day. Waiting for
-the first certificate becomes degraded only after three days, well past any rollout, so a new plane whose DNS is slow
+the first certificate becomes degraded only after three days, well past any rollout, so a new control plane whose DNS is slow
 doesn't fail its rollout but one that never gets a certificate still alerts.
 
 That's the full answer on the plain listener (`listen`). On the HTTPS listener, which faces the internet, `/healthz`
@@ -64,7 +64,7 @@ tls:
   isn't there, the control plane starts without its HTTPS listeners and says so in its log; a missing
   `hooks_names_file` or `acme_directory_file` counts as empty.
 - The plain listeners (`listen`, `hooks_listen` at the top level) keep working beside the TLS ones. Keep them for the
-  machine or the cluster's own traffic (health checks, a plane signer in the same cell), and don't route outside
+  machine or the cluster's own traffic (health checks, a control plane signer in the same cell), and don't route outside
   traffic to them.
 - `relay` makes the name under the relay's (`k7m2qx4fpa.fleetlayer.link`, from `fleetlayer admin relay claim`)
   reach the control plane through [the relay](relay.md), for a control plane with no public address: `listen` can

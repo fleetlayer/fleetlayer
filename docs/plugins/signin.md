@@ -303,7 +303,7 @@ deny:
 - Signing out here doesn't remove the device: the person removes it from another device, or an admin does
   (`fleetlayer admin device remove <id>`).
 - The app needs only the control plane's address: set `signin: https://<this service's address>` in the control
-  plane's `control.yaml`, and the app reads it from `/.well-known/fleetlayer` there. Without the setting, the person
+  control plane's `control.yaml`, and the app reads it from `/.well-known/fleetlayer` there. Without the setting, the person
   types this service's address into the app too.
 
 ## Services that can't sign people in themselves: forward-auth
@@ -571,17 +571,17 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
   `GET /workload/passkeys/<tenant>/<id>`: a passkey's public key (`{passkey, tenant, person, rpId, alg, key, e}`,
   ES256, EdDSA or RS256), served only for a passkey that counts here (its person's alone, not held) of a member of
   that tenant, as the control plane says at that moment; anything else is the same 404, and a 503 while the control
-  plane can't be asked; 60 a minute from one address. A form for a machine that isn't hers (a `?node=` link) says
+  control plane can't be asked; 60 a minute from one address. A form for a machine that isn't hers (a `?node=` link) says
   whose it is, and the page reports a put done only when the machine's receipt checks out in the browser. Whoever serves the form could read what's typed into it: this service, trusted already as the
   keeper of every passkey ([credentials](../credentials.md)).
 - `/workload/nodes`: the trusted node keys in an admin's fleets, each with a button to stop trusting it
   (`workload_key_revoked`).
 - **Who may.** Confirming a key, stopping trusting one, and approving an ask-each-time read need someone on this
   service's own list of the fleet's workload admins (`workload/admins.json`, read on every check) whom the control
-  plane also calls an admin of the fleet, with a passkey that isn't held (below). The control plane can take the
+  control plane also calls an admin of the fleet, with a passkey that isn't held (below). The control plane can take the
   right away, never give it: the list is checked for the person signed in here with this service's passkey (an answer
   from the control plane about anyone else is refused), and for the fleet by its exact ID (never a slug the control
-  plane names). The operator adds
+  control plane names). The operator adds
   the first admin on this machine (`fleetlayer-signin admins add --dir <folder> --tenant <id> --person <id>`, which
   changes nothing and exits 0 for someone already listed; also `list [--json]` and `remove`), or lists them in the
   config (`workload: admins: [{tenant, person}]`), where they stay for as long as they're in the file. `/healthz`

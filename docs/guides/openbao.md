@@ -21,7 +21,7 @@ GITHUB_TOKEN=bao://secret/agents/github#token fleetlayer secrets run -- gh api u
      tokens);
    - `aud: openbao-workload`, which no people client may be named;
    - `sub: <tenant ID>/node/<node>`, plus `token_use: workload`, `fleetlayer_tenant` and `fleetlayer_node` (no
-     owner claim yet: only the control plane knows a node's owner, and a role must never trust the plane's word);
+     owner claim yet: only the control plane knows a node's owner, and a role must never trust the control plane's word);
    - lasting five minutes by default.
 3. **OpenBao checks it.** The JWT auth method trusts only those keys. The node's role binds that exact subject,
    audience and `token_use`, and its policy says what the node may read.
@@ -155,10 +155,10 @@ EOF
   each one.
 - **Bind the node, never the audience or tenant alone.** Every token for `openbao-workload` names the node it was
   given to, from the key an admin confirmed, never from what the node asks. A role bound only on the audience or the
-  tenant lets any node with a token log in. On a plane with several people, member machines get no workload token
+  tenant lets any node with a token log in. On a control plane with several people, member machines get no workload token
   unless a rule names the audience ([access control](../access-control.md#what-an-agent-reaches-under-default-allow)),
-  but the role's own binding is what keeps one person's machine out of another's secrets: the plane's policy only
-  decides whether a node gets a token at all, so a plane that's wrong or hostile can at most have a token minted for a
+  but the role's own binding is what keeps one person's machine out of another's secrets: the control plane's policy only
+  decides whether a node gets a token at all, so a control plane that's wrong or hostile can at most have a token minted for a
   node, never for another node's identity, and the role bound on `fleetlayer_node` is what limits it.
 - **Bind the tenant's ID, never its slug.** Don't write policies or templates on `fleetlayer_tenant_slug`: a slug can
   change, and it's in the token only to read.

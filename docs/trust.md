@@ -71,7 +71,7 @@ run as you unless you give them a user of their own.
 | Piece | Reads or holds | Can do |
 |---|---|---|
 | `fleetlayer-node` | Its key and token (`~/.config/fleetlayer/`), the session list from your session manager | Start, message and close sessions it's allowed to; deliver sealed secrets to plugins |
-| Control plane | Session names and status, summaries, who messaged whom and when, handoff notes, the audit log, and event bodies: webhook payloads, Matrix room messages, and session status with a blocked prompt's text (kept for `event_days` in `control.yaml`, 30 days by default; session status at most 7 days). The text of messages between sessions passes through and isn't stored. No credentials: hashes of tokens, each webhook endpoint's signing secret (GitHub's, Sentry's, CircleCI's), and each phone's push handle, which can only send that phone notifications sealed to the phone's own key (with a plane signer, stored sealed under a key from the signer, so a copy of the database holds none in clear) | Decide every request by the access policy; relay ciphertext it can't read |
+| Control plane | Session names and status, summaries, who messaged whom and when, handoff notes, the audit log, and event bodies: webhook payloads, Matrix room messages, and session status with a blocked prompt's text (kept for `event_days` in `control.yaml`, 30 days by default; session status at most 7 days). The text of messages between sessions passes through and isn't stored. No credentials: hashes of tokens, each webhook endpoint's signing secret (GitHub's, Sentry's, CircleCI's), and each phone's push handle, which can only send that phone notifications sealed to the phone's own key (with a control plane signer, stored sealed under a key from the signer, so a copy of the database holds none in clear) | Decide every request by the access policy; relay ciphertext it can't read |
 | Claude Code plugin | Claude Code's session registry and transcripts on its machine; adds hooks to `~/.claude/settings.json` | Type messages into sessions; answer a blocked prompt when allowed |
 | Summaries | Transcripts on its machine | Send them to Claude with your own accounts, to write the summaries |
 | AI auth hub | Your Claude sign-ins and setup tokens, and your Codex sign-ins (on the hub); a setup token per account (on each node) | Run Claude and Codex as you; move sessions between your accounts |
@@ -98,7 +98,7 @@ files, its node's token and key, and act as any of its sessions. So:
   pins each machine's key the first time, so a control plane that lied about a key still couldn't read what's sent
   ([Credentials](credentials.md)).
 - **A control plane someone else runs** can be marked untrusted in each machine's node.yaml, and the node then refuses
-  what such a plane could abuse on its word alone ([What an untrusted control plane can't make a node
+  what such a control plane could abuse on its word alone ([What an untrusted control plane can't make a node
   do](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)).
 - **Within one user, sessions trust each other.** Which session did something is recorded, but nothing stops one
   session in a role reading what another in the same role can.

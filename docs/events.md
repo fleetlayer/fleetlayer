@@ -118,9 +118,9 @@ Without `trouble_fallback`, `fleetlayer admin fallback --trouble lead@laptop` se
   takes it off the list. Sessions' statuses, and the webhook events no fallback takes (green runs, pushes), never count.
 - **With session names encrypted end to end** ([`sealed_names`](envelopes.md#sealed-session-names)), a fallback or a
   subscription an admin set by `<tab>@<node>` still delivers: the control plane hands the event to that node by the tab
-  it was given, and the node finds the session in its own list. The plane keeps that tab in the clear, since an admin
+  it was given, and the node finds the session in its own list. The control plane keeps that tab in the clear, since an admin
   told it the tab. To keep it out, name the session by its ID (`<session id>@<node>`), as a session's own subscriptions
-  do. A subscription that starts its session (`--start`) still starts it once a delivery fails, though the plane can no
+  do. A subscription that starts its session (`--start`) still starts it once a delivery fails, though the control plane can no
   longer see whether a session with that tab runs (the node refuses a second session in the same tab).
 
 ## Watches: tell me once
@@ -377,7 +377,7 @@ The control plane publishes, on `access`:
   token and ends it. Announced again at most every ten minutes; `/healthz` lists it as degraded meanwhile. On a node
   that hasn't proved its keys yet (a build from before proofs, or just joined), where a copied token still links on
   its own, the same event says it can't tell yet. The counts are kept in memory: they start again when the control
-  plane restarts.
+  control plane restarts.
 
 None of them names a token. [Machines you delete and recreate](guides/recreated-machines.md) has the details.
 

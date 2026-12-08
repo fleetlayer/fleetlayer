@@ -24,7 +24,7 @@ dashboard. If you spend your day in Claude Code's terminal, it shows there too: 
   A session with no question of its own shows only that line.
 - **It updates as it happens.** A question asked, answered on your phone, changed or withdrawn shows or goes at
   once, in every terminal. Nothing polls: the plugin runs `fleetlayer ask pending --follow --json`, which the control
-  plane answers when the questions change (or every 20 seconds with nothing new).
+  control plane answers when the questions change (or every 20 seconds with nothing new).
 - Claude Code's own band controls work on it: ctrl+x ctrl+a or `[-]` folds it, and a survey or a question of Claude
   Code's own takes the band while it's up.
 

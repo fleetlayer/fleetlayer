@@ -168,11 +168,11 @@ admin (People, Teams, Rules, Access, Guests).
 - **Rules**: the access policy in force, as sentences (who may never, may only, may do what to what), the agent roles
   and which of them are off until someone starts a timed window, and the policy file itself. Rules are changed in that file, kept
   in git where the agents it limits can't change it, and applied with `fleetlayer admin acl apply`.
-- **Guests**: planes that came in by one of your public doors ([connected fleets](connected-fleets.md)) in the last
+- **Guests**: control planes that came in by one of your public doors ([connected fleets](connected-fleets.md)) in the last
   week: each one's door, when it joined, messages each way, its state (waiting, interviewing, declining or declined,
   with why) and its interviewer's notes. Notes are written from what the guest said, so they're folded away and, once
   opened, shown in a box marked as outside data. **Decline** (with an optional message the guest is told) ends a
-  guest's interview; it needs no fresh passkey, since it only takes access away. **Promote** shows the plane signer's
+  guest's interview; it needs no fresh passkey, since it only takes access away. **Promote** shows the control plane signer's
   command, since only the signer promotes. The name of a guest being interviewed opens its interview session, to
   watch it; `/guests?notes=<guest>` opens with that guest's notes unfolded. Only the fleet's admins see the page.
 
@@ -236,7 +236,7 @@ anyone can click around: no sign-in, and nothing you do there is kept or seen by
 machine). Nothing you click changes anything. `--listen 127.0.0.1:<port>` serves it on another port, and `--frozen`
 stops its clock (1 December 2026, 12:00 UTC), so every page looks the same on every run: for screenshots compared
 between versions. `--view-only` shows it as a [view-only](#set-it-up) dashboard, and `--browser-keys` as a hosted
-plane's owner sees it, signed in with a [browser key](browser-keys.md). `--fleet one` shows the dashboard as you first
+control plane's owner sees it, signed in with a [browser key](browser-keys.md). `--fleet one` shows the dashboard as you first
 see it, with one computer and no sessions yet, and `--fleet none` before any computer has joined.
 
 `--public` serves the same demo to the internet, as demo.fleetlayer.ai does (behind an HTTPS proxy, which it
@@ -339,8 +339,8 @@ role windows from the dashboard: that needs a person's passkey. Both can be set 
 | `login_file` | A login key, for a dashboard without the sign-in service. |
 | `trusted_proxies` | Addresses whose `X-Forwarded-For` is believed, for the login key's lockout. |
 | `heartbeat` | `url` and `token_file`: pushed every minute (below). |
-| `browser_keys` | `true` to sign browsers in with their own keys, paired by the plane's owner from the Fleetlayer app ([browser keys](browser-keys.md)). Needs `view_only`, `base_url` and a `view` token. Without `signin` or `login_file` it's the only way in. |
-| `view_only` | `true` to show everything and change nothing. With neither `signin` nor `login_file`, a view-only dashboard needs no token and says on every page that sign-in isn't set up yet (a [hosted cell's](cells.md), until its plane's devices can sign in). The dashboard doesn't serve any route that changes something (approvals, message boxes, sharing, people, links, notifications, starting sessions), shows no form for one, and says it's view-only on every page. The control plane still decides what each person sees. |
+| `browser_keys` | `true` to sign browsers in with their own keys, paired by the control plane's owner from the Fleetlayer app ([browser keys](browser-keys.md)). Needs `view_only`, `base_url` and a `view` token. Without `signin` or `login_file` it's the only way in. |
+| `view_only` | `true` to show everything and change nothing. With neither `signin` nor `login_file`, a view-only dashboard needs no token and says on every page that sign-in isn't set up yet (a [hosted cell's](cells.md), until its control plane's devices can sign in). The dashboard doesn't serve any route that changes something (approvals, message boxes, sharing, people, links, notifications, starting sessions), shows no form for one, and says it's view-only on every page. The control plane still decides what each person sees. |
 
 ### Spend readings, for provider plugins
 
@@ -406,7 +406,7 @@ figures from an earlier month, and marks a figure not read for twice its interva
   `GET /v1/sessions/image`, and passed on only as a PNG, JPEG, GIF or WebP, at most 20 MiB. Its handoffs are read the same way: only those with an end the person may read, the other end left
   blank, never a note.
 - The **message box** on a session's page writes as the signed-in person, the way the phone app does: the control
-  plane's `POST /v1/sessions/say`, `/interrupt` and `/send-now` with the delegate token and their `Fleetlayer-Person`,
+  control plane's `POST /v1/sessions/say`, `/interrupt` and `/send-now` with the delegate token and their `Fleetlayer-Person`,
   checked as their `attach` on that session and audited as them with the exact words. A refusal (a prompt waiting, no
   `attach`) shows in the control plane's words under the box. The page works without script too: the form posts and
   comes back with what happened. Pictures need script: the page shrinks each one to a JPEG at most 2048 pixels a side
@@ -417,7 +417,7 @@ figures from an earlier month, and marks a figure not read for twice its interva
   files but not pictures is still shrunk the same way and goes as a JPEG file. The agent finds each as a
   `File: <path>` line after your words, in its session's inbox on its machine, kept 30 days.
 - The **prompt card** at the end of the conversation answers the session's blocked prompt as the signed-in person: the control
-  plane's `POST /v1/sessions/answer` with the delegate token and their `Fleetlayer-Person`, checked as their `answer`
+  control plane's `POST /v1/sessions/answer` with the delegate token and their `Fleetlayer-Person`, checked as their `answer`
   on that session and audited as them. The dashboard sends an answer only for the prompt the session shows now, and
   only the options its menu lists; what the session's node can't answer from elsewhere (its `capabilities`) says to
   answer it in the terminal instead. A refusal's "what to do instead" goes after it as a message, through say.
@@ -468,7 +468,7 @@ figures from an earlier month, and marks a figure not read for twice its interva
 
 A machine that seals its transcripts (`transcripts: {sealed: true}` in its node.yaml, [Sealed
 transcripts](envelopes.md#sealed-transcripts)) shows them only to its owner's own machines and devices, so the control
-plane, and a dashboard reading through it with a delegate token, gets only ciphertext. The dashboard reads them
+control plane, and a dashboard reading through it with a delegate token, gets only ciphertext. The dashboard reads them
 through its own node instead: the node asks for each page as `plugin:dashboard@<node>`, for the signed-in person, and
 the session's machine seals the page to the dashboard's node, which opens it and hands it to the dashboard. Nothing is
 kept; every answer is `Cache-Control: no-store`.
@@ -485,7 +485,7 @@ Two settings turn it on:
 Then each read is decided as the person's own `read`, exactly as on their phone, and audited as the dashboard reading
 for them. A machine that seals answers only when the dashboard's machine has the same owner as its own (her
 dashboard on one of her machines; a team's on the team's), and on a person's machine only for her. Elsewhere the page
-says the conversation is sealed to its owner's devices: on a household plane where the dashboard is yours, your
+says the conversation is sealed to its owner's devices: on a household control plane where the dashboard is yours, your
 partner's sealed machines open on her phone, not on your dashboard. A machine that doesn't seal serves it as the
 policy decides.
 

@@ -98,7 +98,7 @@ bundled with every release) does that:
 - **The source node watches a folder** and publishes a new version when its contents change (checked every
   `every_minutes`, 5 by default).
 - **Each version is encrypted end to end** to each target node's own key before it leaves the source, so the control
-  plane relays it without being able to read it, and doesn't store it.
+  control plane relays it without being able to read it, and doesn't store it.
 - **Each target makes its folder match**: every file written, and files the plugin wrote for an earlier version
   removed. A file it didn't write is never touched. It keeps its record of what it wrote in
   `.fleetlayer-file-sync.json` in that folder.

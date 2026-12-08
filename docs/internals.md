@@ -233,7 +233,7 @@ stateDiagram-v2
 ```
 <!-- end generated -->
 
-A plane connected to another ([Connected fleets](connected-fleets.md)) pins that peer's key history, and takes a card
+A control plane connected to another ([Connected fleets](connected-fleets.md)) pins that peer's key history, and takes a card
 from it only if the card's history extends the pinned one. That's what stops someone holding one of the peer's old
 keys from presenting a history of their own (a fork) once the real one has moved past that key. Cards arrive in a
 handshake and over a live link when the peer refreshes its card. Each is checked against the peer's row as read when
@@ -270,7 +270,7 @@ delivered.
 
 ## Connected fleets: a message is delivered once, and the sender told the truth
 
-**How it works.** The receiving plane keeps a record for each federation ID. A request claims an ID nobody has
+**How it works.** The receiving control plane keeps a record for each federation ID. A request claims an ID nobody has
 claimed and decides it. A delivered message, or one that may have been, stays recorded, so a resend is answered from
 the record; a refused one is forgotten and decided afresh next time.
 
@@ -287,7 +287,7 @@ stateDiagram-v2
 ```
 <!-- end generated -->
 
-A message to a connected fleet (`peer/send`) carries a federation ID, and the receiving plane claims the ID before it
+A message to a connected fleet (`peer/send`) carries a federation ID, and the receiving control plane claims the ID before it
 decides, so a second request with the same ID is answered from its record instead of being delivered again. The
 receiver answers each request in a task of its own, so two requests for one message can be decided at once. The model
 (`crates/fleetlayer-models/src/peer_send.rs`) has a sender that may send the same text twice, requests and answers
@@ -359,7 +359,7 @@ sequenceDiagram
 Now the ID is the one the text's first send took, for ten minutes; a request whose ID is still being decided is
 answered "pending", which the sender reports as "it may still arrive"; and a delivery that may have gone in is kept as
 such and answered "pending" too, then and to every resend. With all three, the checker finds none of these. The
-receiver also delivers within what the sender still waits: the sending plane tells it (`deadlineMs`, its wait less the
+receiver also delivers within what the sender still waits: the sending control plane tells it (`deadlineMs`, its wait less the
 way back), so it never hands over a message after the sender has stopped waiting for the answer. The model
 leaves out the message's limits and pairs (a refusal stands for them all, so not a pair added between two sends of
 the same text, seconds apart) and a receiver that restarts while deciding,
@@ -761,22 +761,22 @@ that tell people it's waiting.
 ## Sealed names: the control plane never reads a session's name
 
 **How it works.** With names sealed ([Envelopes](envelopes.md#sealed-session-names)), nodes name sessions to the
-control plane by their session IDs, and only to each other by their tabs. A node learns from the plane's welcome that
+control plane by their session IDs, and only to each other by their tabs. A node learns from the control plane's welcome that
 names are sealed, and seals from then on. It shows other nodes' sessions by names it opens from their sealed directory
-entries. It sends a message to a session on another node with an address only that node can open. The plane passes
+entries. It sends a message to a session on another node with an address only that node can open. The control plane passes
 all of these on without reading them, so it could still try to misuse them: pass on an old entry again, put a name of
 its own beside a session, deliver a message to another session, or deliver it twice. Three models check that it
 can't, one per part.
 
-### On the wire: a plane that seals never receives a clear name
+### On the wire: a control plane that seals never receives a clear name
 
 A request works out the name it sends (a session's tab, or its ID once the node seals), then waits for the link if
-it's down. A plane can be restarted with sealing switched on while the link is down, so a name worked out before the
-node knew could reach a plane that seals. The node's link counts the times the node began sealing (the welcome
+it's down. A control plane can be restarted with sealing switched on while the link is down, so a name worked out before the
+node knew could reach a control plane that seals. The node's link counts the times the node began sealing (the welcome
 raises the count before the new link is published), and a request is refused, to be asked again sealed, if the count
 changed after it was checked. The model (`crates/fleetlayer-models/src/sealed_wire.rs`) has one node, two of its
-requests and its session reports, a plane that may restart once with sealing on, and a link that may also drop.
-The rule: **a plane that seals never receives a clear name**. A node that seals on its own (`names: {sealed: true}`)
+requests and its session reports, a control plane that may restart once with sealing on, and a link that may also drop.
+The rule: **a control plane that seals never receives a clear name**. A node that seals on its own (`names: {sealed: true}`)
 never sends one at all.
 
 <!-- generated: sealed-wire-states -->
@@ -816,15 +816,15 @@ sequenceDiagram
 <!-- end generated -->
 
 Now the count is taken where the name is worked out (sc-10145), for a task the request hands the name to as well, and
-with that the checker finds no clear name reaching a plane that seals.
+with that the checker finds no clear name reaching a control plane that seals.
 
 ### The directory: a reader shows only names the session's node sealed
 
 Each node puts its sessions' names in its reports as entries sealed to the nodes it trusts, with a sequence number
 that only grows. A reader believes an entry only from the node it names, keeps the highest sequence it has opened for
-each session, and drops every name the plane puts beside a session in the clear. The model
+each session, and drops every name the control plane puts beside a session in the clear. The model
 (`crates/fleetlayer-models/src/sealed_directory.rs`) has one session, renamed once. Another node can seal an entry
-naming that session, and the plane answers the reader with any entry it has seen, a name of its own, or nothing. The
+naming that session, and the control plane answers the reader with any entry it has seen, a name of its own, or nothing. The
 rules: **a reader shows only a name the session's node sealed for it**, and **never an older name after a newer one**.
 Each check is needed: without any one of them, the model finds a run that breaks a rule.
 
@@ -841,7 +841,7 @@ stateDiagram-v2
 ```
 <!-- end generated -->
 
-The sequences a reader has opened are kept in memory only, so after it restarts the plane can show it a session's
+The sequences a reader has opened are kept in memory only, so after it restarts the control plane can show it a session's
 older name until a newer entry comes (as documented). It's still a name the session once had, sealed by its node:
 
 <!-- generated: sealed-directory-restart -->
@@ -868,9 +868,9 @@ clock catches up.
 
 The address carries the target's tab, the sending session and the message's delivery ID, sealed to the target node.
 The target node refuses an address over ten minutes old. It checks the address was sealed for this sending session and
-this delivery ID, and that it names the session the plane delivered to. Then it hands the message over once per
+this delivery ID, and that it names the session the control plane delivered to. Then it hands the message over once per
 delivery ID, as it does every delivery. The model (`crates/fleetlayer-models/src/sealed_address.rs`) has two sessions,
-one of which may take the other's name, and one sealed message. The plane delivers it to either session, under either
+one of which may take the other's name, and one sealed message. The control plane delivers it to either session, under either
 delivery ID, as often as it likes; it can also send deliveries of its own. The rules: **a sealed message reaches only
 the session it names**, and **at most once**.
 
@@ -888,9 +888,9 @@ stateDiagram-v2
 <!-- end generated -->
 
 It found that the node forgot a delivery ID sooner than the address stopped working, in two ways. It remembered at most
-512 IDs, and a plane picks the IDs of the deliveries it starts itself. It remembered each for ten minutes from its
+512 IDs, and a control plane picks the IDs of the deliveries it starts itself. It remembered each for ten minutes from its
 claim by its own clock, while the address's age counts from the sealer's clock, which may be up to a minute ahead. So
-a plane that sent enough deliveries of its own, or waited out that minute, could deliver a sealed message twice:
+a control plane that sent enough deliveries of its own, or waited out that minute, could deliver a sealed message twice:
 
 <!-- generated: sealed-address-replay -->
 ```mermaid
@@ -910,23 +910,23 @@ delivered twice.
 ### What they leave out
 
 Re-keying (a node's sealing key replaced, and a sender refusing an older binding) and sealed starts aren't modelled.
-Nor is what the plane can learn from what it still sees in the clear: session IDs, timing, and a start's folder
+Nor is what the control plane can learn from what it still sees in the clear: session IDs, timing, and a start's folder
 (sc-10058).
 
-## Rules for single sessions: the node checks what the plane can't read
+## Rules for single sessions: the node checks what the control plane can't read
 
 **How it works.** With names sealed, a rule such as `only: [{who: worker@build, can: message, to: [review@home]}]` is
 split ([Envelopes](envelopes.md#rules-for-single-sessions)): the control plane checks its nodes, and the node a message
 goes to, which opens both sessions' tabs from the sealed address, checks the rest against the policy an admin signed. That
 the two halves add up to the policy's own answer is a property of the rules, not of timing, so a test checks it every
 way for small policies, with the real code on both sides (`crates/fleetlayer-control/src/session_rules_tests.rs`).
-What can go wrong with timing is which rules the node checks against: the plane passes the tenant's signed policy on
-with each message, and a plane that doesn't follow the rules can attach an older version it kept, or none.
+What can go wrong with timing is which rules the node checks against: the control plane passes the tenant's signed policy on
+with each message, and a control plane that doesn't follow the rules can attach an older version it kept, or none.
 
 So the node keeps the newest rules it has seen, on disk, refuses older ones, decides a message that comes with none by
 the rules it keeps, and checks one message at a time. The model (`crates/fleetlayer-models/src/session_rules.rs`) has a
 session A on one node and B on the target node. Version 1 of the rules, kept by the node from the start, lets B message
-nobody but to reply, and an admin may sign version 2, which also refuses A messaging B. The plane sends A's message or
+nobody but to reply, and an admin may sign version 2, which also refuses A messaging B. The control plane sends A's message or
 B's, with either version it holds or none, up to three messages and two at once, and the node may restart once. The
 rules: **a node never delivers a message the newest rules it has seen refuse**, and **a session answers past its `only`
 list only a message it took**. Each check is needed: without any one of them, the model finds a run that breaks a rule.
@@ -941,7 +941,7 @@ stateDiagram-v2
 ```
 <!-- end generated -->
 
-Without refusing older rules, a plane holding both versions sends one message with each, and the node goes back to the
+Without refusing older rules, a control plane holding both versions sends one message with each, and the node goes back to the
 first:
 
 <!-- generated: session-rules-older -->
@@ -977,7 +977,7 @@ sequenceDiagram
 ```
 <!-- end generated -->
 
-And with the plane opening a reply window when it sends a message rather than when the node takes it, a message the
+And with the control plane opening a reply window when it sends a message rather than when the node takes it, a message the
 node hasn't taken (or then refuses) lets its target answer past its `only` list:
 
 <!-- generated: session-rules-window -->
@@ -992,8 +992,8 @@ sequenceDiagram
 ```
 <!-- end generated -->
 
-**What it leaves out.** A plane that lies about `reply` or `needsAllow`, which the node takes on trust (the envelopes
-page says what that means), and a plane that never passes newer rules on to a node that hasn't seen them. Two tenants,
+**What it leaves out.** A control plane that lies about `reply` or `needsAllow`, which the node takes on trust (the envelopes
+page says what that means), and a control plane that never passes newer rules on to a node that hasn't seen them. Two tenants,
 the signature itself (checked by tests), and `until:`.
 
 ## Browser keys: a key that can't sign in shows nothing more

@@ -1,14 +1,14 @@
 # Browser keys
 
-A browser key signs a browser in to a plane's [view-only dashboard](dashboard.md) as one person, when the plane has no
-[sign-in service](sso.md): a hosted cell before its owner sets one up, for example. The plane's owner adds it from the
-Fleetlayer phone app with their [plane root](plane-root.md) admin key. The control plane takes a browser key only in a
-statement signed by a current admin of the plane's root, so the admin token, and whoever runs the plane's machines with
+A browser key signs a browser in to a control plane's [view-only dashboard](dashboard.md) as one person, when the control plane has no
+[sign-in service](sso.md): a hosted cell before its owner sets one up, for example. The control plane's owner adds it from the
+Fleetlayer phone app with their [fleet key](plane-root.md) admin key. The control plane takes a browser key only in a
+statement signed by a current admin of the fleet key, so the admin token, and whoever runs the control plane's machines with
 it, can't add one.
 
 Two things are trusted at pairing. Whoever serves the pairing page (for a hosted cell, the hosting provider) makes the
 key in your browser and shows you its fingerprint, so a page that lied could hand you its own key to approve. And
-before the plane has a root, whoever holds its setup code decides who its admins are: set the root up from your own
+before the control plane has a fleet key, whoever holds its setup code decides who its admins are: set the fleet key up from your own
 phone first.
 
 A browser key is for viewing only. The dashboard it signs in to reads as its person with a `view` token
@@ -28,12 +28,12 @@ A browser key is for viewing only. The dashboard it signs in to reads as its per
    `https://host[:port]`, as the browser's `location.origin` writes it (no default port). `label` is at most 64
    bytes.
 2. In the Fleetlayer app, the owner scans the code (or pastes it, for a browser on the phone itself). The app refuses a
-   plane it holds no admin key for, and any origin but that of the dashboard the plane names in
+   control plane it holds no admin key for, and any origin but that of the dashboard the control plane names in
    `/.well-known/fleetlayer` (`dashboard`, its origin taken as a browser takes it: no path or default port). It shows the label as the browser's own claim, and the fingerprint to
    compare with the one on the pairing page.
-3. The owner picks who the browser is for: someone the plane already has, or a new person, whom the plane makes on first
+3. The owner picks who the browser is for: someone the control plane already has, or a new person, whom the control plane makes on first
    use (a person who never signs in, as [`fleetlayer admin person add`](access-control.md) makes). The app signs an enrol statement
-   with the owner's admin key and sends it to the plane.
+   with the owner's admin key and sends it to the control plane.
 4. The pairing page signs in with the key ([Signing in](#signing-in)).
 
 The app takes codes only from its own scanner or paste box. It doesn't register `fleetlayer-browser:` as a link, so a
@@ -41,7 +41,7 @@ web page can't open its confirm screen.
 
 ## Statements
 
-Statements use the plane root's format: a header line, then one `name length:value` line per field, where `length`
+Statements use the fleet key's format: a header line, then one `name length:value` line per field, where `length`
 is the value's length in bytes, and each line ends with `\n`. Times are in seconds. The signature is over those bytes:
 ASN.1 DER for an ES256 admin key (as the Secure Enclave makes them), 64 bytes for EdDSA. Both are sent as base64url
 without padding.
@@ -50,13 +50,13 @@ without padding.
 
 | Field    | Value                                                                                     |
 | -------- | ----------------------------------------------------------------------------------------- |
-| `plane`  | the plane's ID (`fp_…`)                                                                   |
-| `root`   | the plane root's ID (`fr_…`)                                                              |
+| `plane`  | the control plane's ID (`fp_…`)                                                                   |
+| `root`   | the fleet key's ID (`fr_…`)                                                              |
 | `key`    | the browser's public key, as in the code                                                  |
 | `origin` | the dashboard's origin, as in the code                                                    |
 | `label`  | the browser's label, 1 to 64 bytes, no control or invisible formatting characters         |
 | `handle` | the person's handle: lowercase letters, digits, `.`, `_` and `-`, at most 64, not `p_…`   |
-| `person` | `new` (the handle must be free) or `existing` (the plane must have it)                    |
+| `person` | `new` (the handle must be free) or `existing` (the control plane must have it)                    |
 | `name`   | a new person's display name, 1 to 100 characters; empty for an existing person            |
 | `scope`  | `view`                                                                                    |
 | `at`     | when it was signed                                                                        |
@@ -65,16 +65,16 @@ without padding.
 `POST /v1/browser_keys` with `{"statement": {…the fields…}, "sig": "…"}` (`at` a JSON number, the rest strings).
 A bearer token sent with a statement is ignored: the statement alone decides. The control plane takes it only when:
 
-- `by` is an admin of the root's latest version, and the signature is good;
-- `plane` and `root` are this plane's;
+- `by` is an admin in the fleet key's latest version, and the signature is good;
+- `plane` and `root` are this control plane's;
 - `at` is within five minutes of the control plane's clock, so a statement can't be kept and used much later;
 - `origin` is the dashboard `control.yaml` names (`dashboard`), and `scope` is `view`;
 - the key was never enrolled before. A revoked key stays on record, so sending a statement again does nothing;
 - the person has fewer than 10 active browser keys.
 
 It answers `{kid, person, handle, label, fingerprint}`, or a status with a plain-text reason: 400 for a malformed
-statement, 403 for a signature, admin, plane, root, time or origin it refuses, 404 for an `existing` person it doesn't
-have, and 409 for a key enrolled before, a `new` handle that's taken, too many keys, or a plane with no root or no
+statement, 403 for a signature, admin, control plane, fleet key, time or origin it refuses, 404 for an `existing` person it doesn't
+have, and 409 for a key enrolled before, a `new` handle that's taken, too many keys, or a control plane with no root or no
 dashboard. Each key added is on the audit record, with its fingerprint.
 
 **Revoke.** Header `fleetlayer browser key revoke v1`, fields `plane`, `root`, `kid`, `at`, `by`. Send it as the body
@@ -115,7 +115,7 @@ a browser key signs someone in only to a view-only dashboard.
    at least every minute, and signs the browser out when it gets 403.
 
 Each of these answers 403, the same whatever the reason, unless the key is active, its person is still a member, it has
-signed something in the last 90 days, and the origin it was paired on is the plane's dashboard as `control.yaml` names
+signed something in the last 90 days, and the origin it was paired on is the control plane's dashboard as `control.yaml` names
 it now. `verify` also needs the request's origin to be that one. So revoking a key, removing its person, or moving the
 dashboard signs the browser out within a minute.
 
@@ -130,7 +130,7 @@ from these routes beyond the person behind a key ID it already holds. It still c
 ## The dashboard's side
 
 `browser_keys: true` in a [dashboard's settings](dashboard.md#set-it-up) turns this on. It needs `view_only`,
-`base_url` (the address browsers are paired on, which must be the dashboard the plane names) and a `view` token, and
+`base_url` (the address browsers are paired on, which must be the dashboard the control plane names) and a `view` token, and
 can be set with or without `signin` and `login_file`.
 
 A dashboard started beside its control plane (a [hosted cell's](cells.md)) gets both from files, so nobody runs a
@@ -163,7 +163,7 @@ adds nothing.
   until the control plane answers again. A browser-key session only looks: it never acts, even on a dashboard that isn't
   view-only (which can't offer browser keys anyway).
 
-`fleetlayer-dashboard demo --browser-keys` shows a hosted plane's dashboard as its owner sees it: view-only, a made-up
+`fleetlayer-dashboard demo --browser-keys` shows a hosted control plane's dashboard as its owner sees it: view-only, a made-up
 person signed in with a browser key, and `/_/browser` with a made-up code.
 
 ## Test vector

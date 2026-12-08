@@ -55,10 +55,10 @@ with the default paths on the machine that runs each piece:
 - **The gateway:** `~/.config/fleetlayer/gateway.yaml`, and the heartbeat token files it names.
 - **The sync server**, if you run one: its settings file and its `data_dir`, stopped or from a filesystem snapshot so
   the index and the files are from the same moment ([Run your own sync server](sync-server.md#back-it-up)).
-- **The plane signer**, if you run one: its state directory (`~/.local/state/fleetlayer/plane-signer` as its own
+- **The control plane signer**, if you run one: its state directory (`~/.local/state/fleetlayer/plane-signer` as its own
   user), in a backup kept apart from the control plane's database, since together they hold both halves of the key
   that encrypts phones' push handles. Its recovery key belongs in your password manager, not in a backup
-  ([Plane identity](../plane-identity.md)).
+  ([Control plane identity](../plane-identity.md)).
 - **Your policy files**, if they live outside a git repository.
 
 The node key, tokens and signing keys are secrets: they belong only in an encrypted backup (restic encrypts), never in

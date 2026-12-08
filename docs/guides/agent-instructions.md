@@ -46,7 +46,7 @@ Your own text in those files is never moved or rewritten: the line goes after it
 you like afterwards (Fleetlayer looks for it before adding one). Nothing is written until an admin sets instructions.
 Clearing every part, or `instructions: false` in a node's `node.yaml`, removes Fleetlayer's file and Codex's block,
 leaving the rest of `AGENTS.md` byte for byte as it was. The import line stays, since an import of a missing file does
-nothing; delete it by hand if you like. Don't edit Fleetlayer's copy: the next version replaces it. A node whose `node.yaml` marks its control plane `untrusted` (a hosted plane) takes no fleet instructions from it at all, and leaves what's installed as it is ([untrusted planes](../access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)).
+nothing; delete it by hand if you like. Don't edit Fleetlayer's copy: the next version replaces it. A node whose `node.yaml` marks its control plane `untrusted` (a hosted control plane) takes no fleet instructions from it at all, and leaves what's installed as it is ([untrusted control planes](../access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)).
 
 **If you sync `~/.claude` between machines** (Syncthing, a dotfiles repo), leave `fleetlayer.md` out of the sync, the
 way you'd leave out `CLAUDE.this-machine.md`: each node writes its own, and a node with its own `node:` part writes
@@ -142,7 +142,7 @@ puts the newest kept copy back (`--from <copy>` for an older one).
 The control plane sees what's proposed: to build the request, it reads the file from that machine, and the request
 it keeps shows the diff and the new text in full. Grant a file only if the control plane may read it, as it reads the
 fleet's instructions; keep secrets out of it either way. A machine whose control plane it doesn't trust
-(`control.untrusted`, the default under a hosted plane) never shows the file to it, so proposals for it are refused there.
+(`control.untrusted`, the default under a hosted control plane) never shows the file to it, so proposals for it are refused there.
 
 What's never changed this way, whatever node.yaml says: `CLAUDE.this-machine.md` (or any `*.this-machine.md`),
 Fleetlayer's own `fleetlayer.md`, any file but Claude Code's `CLAUDE.md` for now, anything outside the home folder, and

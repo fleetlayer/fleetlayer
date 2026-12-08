@@ -125,7 +125,7 @@ not read the app's pasteboard and sees it empty.
 
 SwiftUI gestures placed outside the representable never fired. `apps/mobile/ios/Fleetlayer/MessageField.swift`.
 
-**A chat that never blanks.** The plane's list of sessions leaves a live one out for a moment while its node
+**A chat that never blanks.** The control plane's list of sessions leaves a live one out for a moment while its node
 reconnects (a restart, a deploy, a network change). A chat shown only while its session was in the latest list
 flashed "ended" and lost the message box each time. The chat keeps the session as last heard, shows "Reconnecting…"
 while it's missing, and calls it ended only on the session's own word (it stopped running) or after its node has been
@@ -159,17 +159,17 @@ Every request carries `Fleetlayer-Contract: app-api=1` (`APP_API_OFFER` in `core
 this build speaks ([Compatibility](../compatibility.md)). A control plane with no version in common answers 426 with a
 sentence saying which side to upgrade; the app shows it as is at the top of Sessions (`Link.OUTDATED`), with a tap to
 the store when `upgrade` is `app`, and keeps asking on its usual backoff. Once the fleet answers, the app reads the
-plane's capabilities from `GET /v1/contracts` (`AppModel.planeCan`): a feature newer than the version it offers checks
+control plane's capabilities from `GET /v1/contracts` (`AppModel.planeCan`): a feature newer than the version it offers checks
 there before it's shown. Only to show or hide a feature: that answer is public and unsigned, so nothing that protects
 (sealing, signatures, what the app refuses) may depend on it ([Pins](../compatibility.md#pins-never-agreeing-less)). When the app API's version goes up, raise `APP_API_OFFER` to the range this build speaks.
 
-## Notification settings and icons come from the plane
+## Notification settings and icons come from the control plane
 
 What notifies the person, on which devices, and their mutes are kept on the control plane
 ([Notifications](../notifications.md)), so every app follows one set and an agent can set them up. Each session in the
 device's fleet carries `notify` (`{events, devices, muted, byAgent}`): show a local notification only when `events`
 holds its kind (`done`, `message`) and `devices` holds this kind of device, and write the person's changes back with
-`PUT /v1/me/notify`. A session's `icon` comes from the plane's icon rules; the person's own icon for it (their view)
+`PUT /v1/me/notify`. A session's `icon` comes from the control plane's icon rules; the person's own icon for it (their view)
 still wins.
 
 ## Asking for notifications
@@ -217,7 +217,7 @@ it twice can't answer anything twice, and the phone's own earlier answer coming 
 The card reuses the blocked-prompt card's pieces: a form becomes a question prompt (`SessionForm.asPrompt`), each
 option numbered by its place in the form, so what the card gathers maps straight back to the answer's `chosen`.
 
-Lessons from an earlier forms screen shaped it. Answers go back through the plane in the form's own shape, not as a
+Lessons from an earlier forms screen shaped it. Answers go back through the control plane in the form's own shape, not as a
 comment the agent has to go and find. Nothing is sent on a tap: a question with several parts is filled in, then sent
 once. The answer names the version it was given to, so one the agent has since changed is refused rather than applied
 to a different question, and a second answer is told who answered first and from which device. A form addressed to
@@ -400,7 +400,7 @@ Files of any kind take three things the pictures didn't:
 ## Reading your own summaries: the key goes to the sign-in service, signed by the device
 
 A phone opens sealed summaries with its own sealing key (`SealingKey`: kept on the phone, never synced). An admin's
-phone binds it to the plane root (the plane root settings). A person's own phone records it at the fleet's sign-in
+phone binds it to the fleet key (the fleet key settings). A person's own phone records it at the fleet's sign-in
 service instead ([summaries](../plugins/summaries.md#sealed-summaries)), and her machines learn of it from there,
 never from the control plane (sc-10382):
 
@@ -494,12 +494,12 @@ of an image, and each search hit to the person's own devices, for that one reque
 carries a fresh nonce, and a sealed answer is opened and turned into the answer the route would have given in the
 clear, so the screens don't know the difference:
 
-- **The sender's key comes from the sign-in service**, never the plane: `workload/node_keys/<tenant>/<node>`, signed
+- **The sender's key comes from the sign-in service**, never the control plane: `workload/node_keys/<tenant>/<node>`, signed
   by the key it names, for the tenant the service pins this phone's approver key to (`IssuerSenderKeys`).
-- **The range is rebuilt as the plane builds it** from the app's own query (`SealedReads`: the timeline's default
+- **The range is rebuilt as the control plane builds it** from the app's own query (`SealedReads`: the timeline's default
   2 MiB tail and its 16 MiB limit included), and the page must answer exactly that, for a name the session goes by.
 - **A clear page from a machine that sealed one before is refused** (`sealed-transcripts-seen` in the fleet's store),
-  so the plane can't answer for it in its own words. A hit that doesn't open is left out of a search.
+  so the control plane can't answer for it in its own words. A hit that doesn't open is left out of a search.
 - **The speaker** of a person's message in a sealed timeline comes from the session's own machine, inside the seal
   (from this release on; an older machine's sealed timeline names nobody).
 
@@ -509,7 +509,7 @@ clear, so the screens don't know the difference:
 
 A machine that seals names ([envelopes](../envelopes.md#sealed-session-names)) sends each session's tab, title and
 folder only in a sealed directory entry (`directory` on the session, kind `session.directory`, subject `<node>
-<session id>`), which the plane passes on only for the sealing key a fleet read names: once the phone is a reader it
+<session id>`), which the control plane passes on only for the sealing key a fleet read names: once the phone is a reader it
 asks `GET /v1/fleet?reader=<its sealing key ID>`. `core/SealedDirectory.kt` opens it with the node's checks (sealed_directory.rs), the sender's key from
 the sign-in service as for conversations above. A key not had yet is fetched in the background and the fleet opened
 again once it's in (asked again after a minute when the service had none). Once a machine has sent an entry, none of
@@ -522,8 +522,8 @@ A phone joins your [device chain](../device-chains.md) as the new device in type
 and the same relay as `fleetlayer plane chain join` (`core/Enrol.kt`, `core/EnrolRelay.kt`, `core/EnrolJoin.kt`).
 "Join with a code" on the first screen and "Add this phone with a code" in Settings both run `app/ChainJoin.kt`.
 
-- **The root comes from the fleet's address, so it starts unconfirmed.** The command line asks you for `--root`. The
-  phone instead reads the root the fleet serves, checks it from version 1 (and against any pin it already has), and
+- **The fleet key comes from the fleet's address, so it starts unconfirmed.** The command line asks you for `--root`. The
+  phone instead reads the fleet key the fleet serves, checks it from version 1 (and against any pin it already has), and
   keeps nothing. The device that's already yours names its own root in the link it signs. The phone joins only if that
   root is the one it read, and only then pins it (`PlaneRoots.served`, `pinJoined`). Before that, the only token is
   the relay's, which is good for this enrolment alone. The person's name the fleet gives on the "Join this chain?" step
@@ -534,7 +534,7 @@ and the same relay as `fleetlayer plane chain join` (`core/Enrol.kt`, `core/Enro
   whose chain couldn't be read: if your other device lists the phone, remove it there. A phone that's already on a chain
   at that control plane, through a fleet it keeps, refuses to join again before touching its keys: sign out of that
   fleet first.
-- **The phone keeps its place per fleet** (`app/Chains.kt`): control plane, root key, chain, its key's ID and its device. Approvals
+- **The phone keeps its place per fleet** (`app/Chains.kt`): control plane, fleet key, chain, its key's ID and its device. Approvals
   are signed from that, never from what the control plane says, with the chain key and `fleetlayer-chain-key` and
   `fleetlayer-chain-signature` (`core/Approvals.kt`, `ChainDecision`; `app/ChainApprover.kt`). Signing out forgets
   the place, and removes the keys when no other fleet on the phone uses that control plane.

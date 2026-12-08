@@ -57,7 +57,7 @@ Each question reaches the phones of the people who may read the asking session, 
 (the app shows those once opened). A question `--to` one person (by handle) notifies only them, if they may read the
 session. A changed question updates in the apps without notifying again, a session notifies at most once a minute,
 and a `--priority low` question doesn't notify: it waits in the apps. The control plane takes this event only from
-the node's plugin named `questions`, about a session that node has, named as the plane knows it.
+the node's plugin named `questions`, about a session that node has, named as the control plane knows it.
 
 ## Answering
 

@@ -111,7 +111,7 @@
   newest rules they've seen, so the plane can't change, drop or roll them back. Where a node can't check (an older
   node, no root pinned, a connected fleet) the plane refuses whatever the rule might refuse. A reply window now opens
   only once the receiving node takes the message. Checked by a test over every small policy and a new model on the
-  [internals](internals.md#rules-for-single-sessions-the-node-checks-what-the-plane-cant-read) page.
+  [internals](internals.md#rules-for-single-sessions-the-node-checks-what-the-control-plane-cant-read) page.
 - **Answer agents' questions on the dashboard** (sc-10503). A Questions page, under Sessions with the number waiting,
   lists every question for you: those agents asked with `fleetlayer ask`, and sessions stopped on a prompt. Answer in
   place, as on the phone (the recommended option chosen to start with, your own words, Send), or open the session;

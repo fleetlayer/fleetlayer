@@ -34,7 +34,7 @@ pushed hears about its own build, success or failure, as a message in its own se
 ends.
 
 **1. An endpoint on the control plane.** Make up a signing secret for GitHub, then your agent runs, on the control
-plane's machine:
+control plane's machine:
 
 ```sh
 openssl rand -hex 32 > github-secret
@@ -113,7 +113,7 @@ public repository, or with that machine's own `gh` sign-in for a private one (th
 so it can't). Without either, it says GitHub couldn't be asked. It's one request per subscription, never a loop.
 
 That covers every way a result goes missing before it reaches Fleetlayer: a delivery GitHub sent while the control
-plane was restarting (GitHub gets an error and never retries), a webhook that was switched off, a workflow that never
+control plane was restarting (GitHub gets an error and never retries), a webhook that was switched off, a workflow that never
 reports. A result Fleetlayer has but couldn't hand to the agent (its machine's link was down for a moment, or the
 control plane was restarting) is tried again every minute for as long as the subscription would have waited, and the
 subscription ends only once the commit's last result, or its summary, has reached the agent.
