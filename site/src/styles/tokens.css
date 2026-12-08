@@ -22,6 +22,9 @@
   --color-accent: oklch(55% 0.2 256);
   --color-accent-strong: oklch(48% 0.2 258);
   --color-accent-ink: oklch(98.5% 0.004 250);
+  /* Behind text: text on the blue is always white, so dark mode fills a step deeper than its accent. */
+  --color-accent-fill: var(--color-accent);
+  --color-accent-fill-strong: var(--color-accent-strong);
   --color-accent-wash: oklch(94% 0.03 256);
   --color-ok: oklch(55% 0.13 150);
   --color-fail: oklch(56% 0.19 25);
@@ -92,7 +95,9 @@
     --color-rule-2: oklch(36% 0.018 260);
     --color-accent: oklch(72% 0.15 256);
     --color-accent-strong: oklch(80% 0.12 256);
-    --color-accent-ink: oklch(17.5% 0.012 260);
+    --color-accent-ink: oklch(99% 0 0);
+    --color-accent-fill: oklch(60% 0.19 256);
+    --color-accent-fill-strong: oklch(65% 0.19 256);
     --color-accent-wash: oklch(27% 0.05 258);
     --color-ok: oklch(76% 0.13 150);
     --color-fail: oklch(70% 0.16 25);
@@ -113,7 +118,9 @@
   --color-rule-2: oklch(36% 0.018 260);
   --color-accent: oklch(72% 0.15 256);
   --color-accent-strong: oklch(80% 0.12 256);
-  --color-accent-ink: oklch(17.5% 0.012 260);
+  --color-accent-ink: oklch(99% 0 0);
+  --color-accent-fill: oklch(60% 0.19 256);
+  --color-accent-fill-strong: oklch(65% 0.19 256);
   --color-accent-wash: oklch(27% 0.05 258);
   --color-ok: oklch(76% 0.13 150);
   --color-fail: oklch(70% 0.16 25);

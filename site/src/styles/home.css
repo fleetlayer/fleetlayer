@@ -179,11 +179,11 @@ code {
   transform: translateY(1px);
 }
 .btn--primary {
-  background: var(--color-accent);
+  background: var(--color-accent-fill);
   color: var(--color-accent-ink);
 }
 .btn--primary:hover {
-  background: var(--color-accent-strong);
+  background: var(--color-accent-fill-strong);
 }
 .btn--quiet {
   color: var(--color-ink);
@@ -594,7 +594,7 @@ main > section {
 }
 .v-chat__me {
   justify-self: end;
-  background: var(--color-accent);
+  background: var(--color-accent-fill);
   color: var(--color-accent-ink);
 }
 .v-chat__agent {
@@ -1481,7 +1481,7 @@ main > section {
   width: fit-content;
   padding: var(--space-xs) var(--space-md);
   border-radius: var(--radius-sm);
-  background: var(--color-accent);
+  background: var(--color-accent-fill);
   color: var(--color-accent-ink);
   font-size: var(--text-xs);
   font-weight: 500;
@@ -1630,13 +1630,13 @@ main > section {
   color: var(--color-ink);
 }
 .pill--accent {
-  background: var(--color-accent);
+  background: var(--color-accent-fill);
   border-color: var(--color-accent);
   color: var(--color-accent-ink);
 }
 .pill--accent:hover {
-  background: var(--color-accent-strong);
-  border-color: var(--color-accent-strong);
+  background: var(--color-accent-fill-strong);
+  border-color: var(--color-accent-fill-strong);
   color: var(--color-accent-ink);
 }
 @media (max-width: 47.99rem) {
