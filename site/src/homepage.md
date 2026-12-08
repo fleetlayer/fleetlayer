@@ -34,14 +34,16 @@ answer from anywhere. https://fleetlayer.ai/docs/approvals/
 - Agents ask before they reach anything new.
 - Open source, so you can read every line.
 
-## Keep what you already use.
-
-Fleetlayer works on top of the tools you run today. Nothing to switch away from.
-
-Claude Code · Codex · Gemini CLI · herdr · tmux · Rex · 1Password · GitHub · Tailscale
-
 Everything a company needs is there too: single sign-on, teams, separate organisations and audit.
 https://fleetlayer.ai/docs/sso/
+
+## Why I built this
+
+I run about 90 agent sessions on five computers, across eight projects. I kept missing the moment one needed me, and
+I kept passing messages between them by hand. Fleetlayer is what I built so they can reach each other, and reach me
+wherever I am.
+
+Nathan Broadbent, December 2026
 
 ## Set it up in one message.
 

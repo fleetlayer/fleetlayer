@@ -10,7 +10,12 @@ import { site, repo } from "../../site.config.mjs";
 import "../styles/homepage.css";
 
 const title = "Fleetlayer: manage your AI agents across every machine";
-const tools = ["Claude Code", "Codex", "Gemini CLI", "herdr", "tmux", "Rex", "1Password", "GitHub", "Tailscale"];
+// "Why I built this": Nathan's words, a draft he edits here (and in homepage.md, which repeats them).
+const why = {
+  title: "Why I built this",
+  text: "I run about 90 agent sessions on five computers, across eight projects. I kept missing the moment one needed me, and I kept passing messages between them by hand. Fleetlayer is what I built so they can reach each other, and reach me wherever I am.",
+  by: "Nathan Broadbent, December 2026",
+};
 ---
 
 <!-- An uptime check looks for "Fleetlayer connects the Claude Code and Codex sessions" on this page: it's in the meta
@@ -90,18 +95,18 @@ const tools = ["Claude Code", "Codex", "Gemini CLI", "herdr", "tmux", "Rex", "1P
           <li>Agents ask before they reach anything new.</li>
           <li>Open source, so you can read every line.</li>
         </ul>
+        <p class="hp-safe__more">Everything a company needs is there too: single sign-on, teams, separate organisations and audit.</p>
       </div>
     </section>
 
-    <section class="hp-keep" aria-labelledby="keep-title">
-      <header class="hp-head">
-        <h2 id="keep-title">Keep what you already use.</h2>
-        <p>Fleetlayer works on top of the tools you run today. Nothing to switch away from.</p>
-      </header>
-      <ul class="hp-names" aria-label="Works with">
-        {tools.map((t) => <li>{t}</li>)}
-      </ul>
-      <p class="hp-keep__more">Everything a company needs is there too: single sign-on, teams, separate organisations and audit.</p>
+    <section class="hp-why" aria-labelledby="why-title">
+      <img class="hp-why__photo" src="/img/setup.webp" width="1200" height="514" loading="lazy" decoding="async"
+        alt="Nathan's desk: an ultrawide monitor showing Fleetlayer's Questions and Capacity pages beside a terminal of agent sessions, and a laptop on a stand." />
+      <div class="hp-why__words">
+        <h2 id="why-title">{why.title}</h2>
+        <p>{why.text}</p>
+        <p class="hp-why__by">{why.by}</p>
+      </div>
     </section>
 
     <section class="hp-start" id="start" aria-labelledby="start-title">

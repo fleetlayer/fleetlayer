@@ -79,13 +79,13 @@ const products = [
         <nav class="nav__links" aria-label="Main">
           {links.map((l) => <a href={l.href}>{l.label}</a>)}
         </nav>
-        <a class="btn btn--primary nav__cta" href="/#start">Set it up</a>
+        <a class="btn btn--primary nav__cta" href="/docs/getting-started/">Get started</a>
         <!-- On a phone the links and the button fold into a menu, so nothing runs off the edge. -->
         <details class="nav__menu">
           <summary class="nav__menu-button">Menu</summary>
           <nav class="nav__menu-panel" aria-label="Main">
             {links.map((l) => <a href={l.href}>{l.label}</a>)}
-            <a class="btn btn--primary" href="/#start">Set it up</a>
+            <a class="btn btn--primary" href="/docs/getting-started/">Get started</a>
           </nav>
         </details>
       </div>
