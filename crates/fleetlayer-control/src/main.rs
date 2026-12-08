@@ -69,6 +69,7 @@ mod push;
 mod readers;
 mod readings;
 mod reconnecting;
+mod relay;
 mod revocation;
 mod rolling;
 mod room;
@@ -266,6 +267,11 @@ enum Command {
     Device {
         #[command(subcommand)]
         command: DeviceCommand,
+    },
+    /// The relay that gives this control plane an https name when it has none (docs/relay.md).
+    Relay {
+        #[command(subcommand)]
+        command: relay::RelayCommand,
     },
     /// The sign-in service's token (`docs/sso.md`): it reads memberships, redeems invites, asks checks and records
     /// sign-ins, for every tenant, adds a device for someone who has just signed in, and nothing else.
@@ -1123,6 +1129,9 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     };
+    if let Command::Relay { command } = &cli.command {
+        return relay::command(command, settings.tls.as_ref(), db_path.as_deref()).await;
+    }
     let db = match &db_path {
         None => db::open_memory().await?,
         Some(p) => open(p.clone()).await?,
@@ -1972,6 +1981,7 @@ async fn main() -> anyhow::Result<()> {
                 Ok(())
             }
         },
+        Command::Relay { .. } => unreachable!("relay commands run before the database opens"),
         Command::Device { command } => {
             let person_of = |fleet: &directory::Fleet, handle: &str| -> anyhow::Result<String> {
                 let handle = handle.trim_start_matches("person:");

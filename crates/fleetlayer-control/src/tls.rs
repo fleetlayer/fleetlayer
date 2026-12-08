@@ -11,6 +11,7 @@
 //!   hooks_listen: 0.0.0.0:7444             # webhooks
 //!   dir: /data/tls                         # optional: the private key's directory (default: tls/ beside the database)
 //!   acme_directory: https://…              # optional (Let's Encrypt), or acme_directory_file
+//!   relay: https://fleetlayer.link         # optional: carry the name under it through that relay (docs/relay.md)
 //! ```
 
 use std::net::SocketAddr;
@@ -40,6 +41,8 @@ pub struct TlsFile {
     acme_directory_file: Option<String>,
     /// A CA root for the ACME server itself: only for a test CA.
     acme_root: Option<String>,
+    /// A relay to carry the name under it (`<label>.fleetlayer.link`): the control plane keeps a tunnel open to it.
+    relay: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +54,7 @@ pub struct TlsSettings {
     dir: Option<PathBuf>,
     acme_directory: Names,
     acme_root: Option<PathBuf>,
+    pub relay: Option<String>,
 }
 
 /// Values given in the settings, or a file read at start (one per line, `#` comments and blank lines ignored).
@@ -108,6 +112,7 @@ impl TlsFile {
                 self.acme_directory_file.as_deref().map(&expand),
             )?,
             acme_root: self.acme_root.as_deref().map(&expand),
+            relay: self.relay,
         })
     }
 }
@@ -136,6 +141,15 @@ impl fleetlayer_tls::Store for DbStore {
         .execute(&self.0)
         .await?;
         Ok(())
+    }
+}
+
+/// Where the TLS keys (and the relay's key) live: `tls.dir`, or `tls/` beside the database.
+pub fn key_dir(settings: Option<&TlsSettings>, db_path: Option<&Path>) -> anyhow::Result<PathBuf> {
+    match (settings.and_then(|s| s.dir.as_ref()), db_path.and_then(Path::parent)) {
+        (Some(d), _) => Ok(d.clone()),
+        (None, Some(parent)) => Ok(parent.join("tls")),
+        (None, None) => anyhow::bail!("tls: an in-memory database needs tls.dir for the key"),
     }
 }
 
@@ -173,7 +187,11 @@ pub fn health() -> (Vec<String>, Vec<String>, Option<fleetlayer_tls::Status>) {
     let Some(tls) = RUNNING.get() else { return (vec![], vec![], None) };
     let stopped = STOPPED.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let status = tls.status();
-    let (degraded, warnings) = judge(&status, &stopped, jiff::Timestamp::now().as_second().max(0) as u64);
+    let now = jiff::Timestamp::now().as_second();
+    let (mut degraded, mut warnings) = judge(&status, &stopped, now.max(0) as u64);
+    let (relay_degraded, relay_warnings) = crate::relay::health(now);
+    degraded.extend(relay_degraded);
+    warnings.extend(relay_warnings);
     (degraded, warnings, Some(status))
 }
 
@@ -189,7 +207,9 @@ fn judge(status: &fleetlayer_tls::Status, stopped: &[&str], now: u64) -> (Vec<St
             not_after.saturating_sub(now) / 3600,
             why(last_error)
         )),
-        Status::Ready { last_error: Some(e), .. } => warnings.push(format!("tls: the last renewal attempt failed: {e}")),
+        Status::Ready { last_error: Some(e), .. } => {
+            warnings.push(format!("tls: the last renewal attempt failed: {e}"))
+        }
         Status::Ready { .. } => {}
         Status::Waiting { since, last_error, .. } if now.saturating_sub(*since) >= FIRST_WARN => {
             let line = format!(
@@ -226,22 +246,22 @@ async fn start_one(settings: &TlsSettings, db: &Db, db_path: Option<&Path>) -> a
         [one] => one.clone(),
         more => anyhow::bail!("tls: acme_directory: one address, not {}", more.len()),
     };
-    let dir = match (&settings.dir, db_path.and_then(Path::parent)) {
-        (Some(d), _) => d.clone(),
-        (None, Some(parent)) => parent.join("tls"),
-        (None, None) => anyhow::bail!("tls: an in-memory database needs tls.dir for the key"),
-    };
+    let dir = key_dir(Some(settings), db_path)?;
     let tls = fleetlayer_tls::Tls::new(
         fleetlayer_tls::Settings {
             names: api_names.into_iter().chain(hooks_names).collect(),
             directory,
-            dir,
+            dir: dir.clone(),
             acme_root: settings.acme_root.clone(),
             eab: None,
         },
         Arc::new(DbStore(db.clone())),
     )?;
+    let names = tls.names().to_vec();
     let api = tokio::net::TcpListener::bind(settings.listen).await?;
+    if let Some(relay) = &settings.relay {
+        crate::relay::start(relay, &dir, &names, api.local_addr()?)?;
+    }
     let hooks = match settings.hooks_listen {
         Some(a) => Some(tokio::net::TcpListener::bind(a).await?),
         None => None,
