@@ -981,8 +981,8 @@
         <form class="person-add">
           <input class="input person-handle" list="share-people-list" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Handle, such as david" aria-label="Their handle">
           <button class="btn btn-primary person-share" type="submit">Share</button>
-          <div class="share-until"><span id="share-until-label">Until</span><div class="segmented person-days" role="radiogroup" aria-labelledby="share-until-label">
-            <label><input type="radio" name="person-days" value="" checked><span>No end</span></label><label><input type="radio" name="person-days" value="1"><span>A day</span></label><label><input type="radio" name="person-days" value="7"><span>A week</span></label><label><input type="radio" name="person-days" value="30"><span>30 days</span></label>
+          <div class="share-until"><span id="share-until-label">For</span><div class="segmented person-days" role="radiogroup" aria-labelledby="share-until-label">
+            <label><input type="radio" name="person-days" value="1"><span>A day</span></label><label><input type="radio" name="person-days" value="7"><span>A week</span></label><label><input type="radio" name="person-days" value="30"><span>30 days</span></label><label><input type="radio" name="person-days" value="" checked><span>No end</span></label>
           </div></div>
           <label class="check person-chat-row"><input type="checkbox" class="person-chat"> Can ask this page's agent for changes: it acts with your agent's access</label>
           <label class="check person-edit-row"><input type="checkbox" class="person-edit"> Can change the page themselves</label>
@@ -999,8 +999,8 @@
       <section class="share-section share-link">
         <label class="switch-row"><span class="switch-text"><b>Anyone with the link</b><span class="hint">can see this page without signing in</span></span>
         <input class="switch" type="checkbox" role="switch"></label>
-        <div class="share-expiry"><span id="share-expiry-label">Link expires</span><div class="segmented" role="radiogroup" aria-labelledby="share-expiry-label">
-          <label><input type="radio" name="link-days" value="" checked><span>Never</span></label><label><input type="radio" name="link-days" value="1"><span>A day</span></label><label><input type="radio" name="link-days" value="7"><span>A week</span></label><label><input type="radio" name="link-days" value="30"><span>30 days</span></label>
+        <div class="share-expiry"><span id="share-expiry-label">For</span><div class="segmented" role="radiogroup" aria-labelledby="share-expiry-label">
+          <label><input type="radio" name="link-days" value="1"><span>A day</span></label><label><input type="radio" name="link-days" value="7"><span>A week</span></label><label><input type="radio" name="link-days" value="30"><span>30 days</span></label><label><input type="radio" name="link-days" value="" checked><span>No end</span></label>
         </div></div>
         <div class="share-on" hidden>
           <div class="link-row"><input class="input mono share-url" readonly aria-label="The link"><button class="btn btn-primary share-copy" type="button">Copy</button></div>

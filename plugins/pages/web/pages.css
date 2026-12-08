@@ -18,6 +18,10 @@
   --color-accent: oklch(50% 0.2 266);
   --color-accent-hover: oklch(45% 0.2 266);
   --color-accent-ink: oklch(99% 0.003 266);
+  /* A fill of the accent (the primary button): text on it is --color-on-accent, white in both themes (DESIGN.md). */
+  --color-accent-fill: oklch(50% 0.2 266);
+  --color-accent-fill-hover: oklch(45% 0.2 266);
+  --color-on-accent: oklch(99% 0.003 266);
   --color-accent-soft: oklch(95% 0.03 266);
   --color-focus: oklch(58% 0.19 266);
   --color-ok: oklch(60% 0.15 152);
@@ -83,6 +87,10 @@
     --color-accent: oklch(72% 0.15 266);
     --color-accent-hover: oklch(77% 0.13 266);
     --color-accent-ink: oklch(15% 0.03 266);
+    /* A step deeper than the dark accent, so white on it reads (about 5:1). */
+    --color-accent-fill: oklch(53% 0.19 266);
+    --color-accent-fill-hover: oklch(57% 0.18 266);
+    --color-on-accent: oklch(99% 0.003 266);
     --color-accent-soft: oklch(27% 0.06 266);
     --color-focus: oklch(70% 0.16 266);
     --color-ok: oklch(72% 0.15 152);
@@ -143,11 +151,11 @@ code, pre, kbd, .mono { font-family: var(--font-mono); }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
 .btn-sm { height: var(--control-h-sm); padding: 0 var(--space-xs); }
 .btn-block { width: 100%; }
-.btn-primary { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-accent-ink); }
+.btn-primary { background: var(--color-accent-fill); border-color: var(--color-accent-fill); color: var(--color-on-accent); }
 .btn-ghost { background: transparent; border-color: transparent; color: var(--color-ink-2); }
 @media (hover: hover) {
   .btn:hover { background: var(--color-surface-2); border-color: var(--color-rule-2); color: var(--color-ink); }
-  .btn-primary:hover { background: var(--color-accent-hover); border-color: var(--color-accent-hover); color: var(--color-accent-ink); }
+  .btn-primary:hover { background: var(--color-accent-fill-hover); border-color: var(--color-accent-fill-hover); color: var(--color-on-accent); }
   .btn-ghost:hover { background: var(--color-surface-2); border-color: transparent; }
 }
 

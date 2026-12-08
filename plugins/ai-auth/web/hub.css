@@ -17,6 +17,10 @@
   --color-accent: oklch(50% 0.2 266);
   --color-accent-hover: oklch(45% 0.2 266);
   --color-accent-ink: oklch(99% 0.003 266);
+  /* A fill of the accent (the primary button): text on it is --color-on-accent, white in both themes (DESIGN.md). */
+  --color-accent-fill: oklch(50% 0.2 266);
+  --color-accent-fill-hover: oklch(45% 0.2 266);
+  --color-on-accent: oklch(99% 0.003 266);
   --color-accent-soft: oklch(95% 0.03 266);
   --color-focus: oklch(58% 0.19 266);
   --color-ok: oklch(60% 0.15 152);
@@ -74,6 +78,10 @@
     --color-accent: oklch(66% 0.17 266);
     --color-accent-hover: oklch(71% 0.15 266);
     --color-accent-ink: oklch(15% 0.03 266);
+    /* A step deeper than the dark accent, so white on it reads (about 5:1). */
+    --color-accent-fill: oklch(53% 0.19 266);
+    --color-accent-fill-hover: oklch(57% 0.18 266);
+    --color-on-accent: oklch(99% 0.003 266);
     --color-accent-soft: oklch(27% 0.06 266);
     --color-focus: oklch(70% 0.16 266);
     --color-ok: oklch(72% 0.15 152);
@@ -132,7 +140,7 @@ svg.i { width: 1rem; height: 1rem; flex: none; stroke: currentColor; fill: none;
 .btn:disabled, .btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; transform: none; }
 .btn-sm { height: var(--control-h-sm); padding: 0 var(--space-xs); }
 .btn-block { width: 100%; }
-.btn-primary { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-accent-ink); }
+.btn-primary { background: var(--color-accent-fill); border-color: var(--color-accent-fill); color: var(--color-on-accent); }
 .btn-danger { background: var(--color-bad); border-color: var(--color-bad); color: var(--color-accent-ink); }
 .btn-ghost { background: transparent; border-color: transparent; color: var(--color-ink-2); }
 /* A primary or danger button that can't be pressed yet reads as off, not as a faded version of on: a neutral fill and
@@ -143,10 +151,11 @@ svg.i { width: 1rem; height: 1rem; flex: none; stroke: currentColor; fill: none;
 }
 .btn.is-loading { color: transparent; position: relative; pointer-events: none; }
 .btn.is-loading::after { content: ""; position: absolute; inset: 0; margin: auto; width: 1rem; height: 1rem; border-radius: 50%; border: 2px solid var(--color-accent-ink); border-right-color: transparent; animation: spin 1.1s linear infinite; }
+.btn-primary.is-loading::after { border-color: var(--color-on-accent); border-right-color: transparent; }
 .btn:not(.btn-primary):not(.btn-danger).is-loading::after { border-color: var(--color-ink-2); border-right-color: transparent; }
 @media (hover: hover) {
   .btn:hover:not(:disabled) { background: var(--color-surface-2); border-color: var(--color-ink-3); }
-  .btn-primary:hover:not(:disabled) { background: var(--color-accent-hover); border-color: var(--color-accent-hover); }
+  .btn-primary:hover:not(:disabled) { background: var(--color-accent-fill-hover); border-color: var(--color-accent-fill-hover); }
   .btn-danger:hover:not(:disabled) { background: var(--color-bad-hover); border-color: var(--color-bad-hover); }
   .btn-ghost:hover { background: var(--color-surface-2); border-color: transparent; color: var(--color-ink); }
 }
@@ -358,7 +367,7 @@ dialog[open]::backdrop { animation: fade-in var(--dur-med) var(--ease-out); }
 .copy-btn { width: 1.75em; height: 1.75em; margin-block: -0.4em; }
 .copy-btn .i { width: 1em; height: 1em; }
 .step.is-current h3 { color: var(--color-ink); }
-.step.is-current .step-mark { border-color: var(--color-accent); background: var(--color-accent); color: var(--color-accent-ink); }
+.step.is-current .step-mark { border-color: var(--color-accent-fill); background: var(--color-accent-fill); color: var(--color-on-accent); }
 .step.is-current .step-content { display: block; }
 .step.is-done h3 { color: var(--color-ink-2); }
 .step.is-done .step-mark { border-color: var(--color-ok); color: var(--color-ok); }
