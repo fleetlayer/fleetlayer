@@ -195,6 +195,10 @@ private func counted(_ data: Data) -> Data { Data([UInt8(data.count), data.first
         // the line alone, which names who asks in the same words (copy deck).
         let named = try JSONDecoder().decode(ApprovalAnswer.self, from: Data(json.replacingOccurrences(of: #""line":"#, with: #""askedBy": "The machine build", "line":"#).utf8))
         #expect(named.askedBy == "The machine build" && named.reason() == answer.reason())
+        // Asked by is said again only when the line doesn't already start with it.
+        var opens = named
+        opens.line = "The machine build wants to run deploy.sh"
+        #expect(opens.askedByOpensLine && !named.askedByOpensLine && !answer.askedByOpensLine)
         #expect(answer.askedBy == nil, "a control plane that doesn't send it: the policy's name, as before")
         let row = try JSONDecoder().decode(ListedApproval.self, from: Data(#"{"id": "ap_3", "line": "x", "from": "-@b", "askedBy": "The machine b", "verb": "close", "to": "s@c"}"#.utf8))
         #expect(row.askedBy == "The machine b")

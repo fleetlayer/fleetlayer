@@ -7,3 +7,6 @@
 - **A machine acting as itself reads as one.** A request from a node itself, or from a session with no tab to act
   under, now starts "The machine laptop wants to …", the same words as its "Asked by". Before, it was a bare "laptop",
   which read like a session's name.
+- **An approval's own words are marked the same way in all three apps.** The iPhone and Mac apps drop the "In its own
+  words" caption: the orange bar beside the agent's text marks it, as on Android. "Asked by" shows only when it names
+  someone other than the sentence's subject.

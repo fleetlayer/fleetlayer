@@ -254,7 +254,8 @@ fun ApprovalContent(answer: ApprovalAnswer, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         LineText(answer.parts, answer.line, Type.headline)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Fact("Asked by", answer.askedBy ?: request.from)
+            // Who asks, unless the sentence already starts with them in the same words (nearly always).
+            if (!answer.askedByOpensLine) Fact("Asked by", answer.askedBy ?: request.from)
             Row {
                 Txt("Asked", Type.callout, colours.secondary, Modifier.width(80.dp).alignBy(FirstBaseline))
                 AskedAt(request.createdAt, Type.callout, colours.label, Modifier.alignBy(FirstBaseline))

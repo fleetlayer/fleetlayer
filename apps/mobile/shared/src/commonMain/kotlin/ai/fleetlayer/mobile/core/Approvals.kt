@@ -207,6 +207,10 @@ data class ApprovalAnswer(
      * which names the asker), and for a reveal how many secrets, for which command and why. Cut to `most` characters
      * (iOS shows about two lines).
      */
+    /** Whether the line starts with who asks in the same words ("release on studio wants to …"), so a screen needn't say it again under it. */
+    val askedByOpensLine: Boolean
+        get() = !askedBy.isNullOrEmpty() && line.lowercase().startsWith(askedBy.lowercase() + " ")
+
     fun reason(most: Int = 140): String {
         var text = splitOnLineEnds(line).firstOrNull() ?: line
         val reveal = RevealDetail.parse(request.detail)

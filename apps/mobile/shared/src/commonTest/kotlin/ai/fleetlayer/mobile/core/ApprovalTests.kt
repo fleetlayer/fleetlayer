@@ -289,6 +289,10 @@ class ApprovingTest {
         val named = readJson(json.replace(""""line":""", """"askedBy": "The machine build", "line":""")) { ApprovalAnswer.fromJson(it) }
         assertEquals("The machine build", named.askedBy)
         assertEquals(answer.reason(), named.reason())
+        // Asked by is said again only when the line doesn't already start with it.
+        assertTrue(named.copy(line = "The machine build wants to run deploy.sh").askedByOpensLine)
+        assertFalse(named.askedByOpensLine)
+        assertFalse(answer.askedByOpensLine)
         assertNull(answer.askedBy, "a control plane that doesn't send it: the policy's name, as before")
         val row = readJson("""{"id": "ap_3", "line": "x", "from": "-@b", "askedBy": "The machine b", "verb": "close", "to": "s@c"}""") { ListedApproval.fromJson(it) }
         assertEquals("The machine b", row.askedBy)

@@ -285,6 +285,13 @@ extension ApprovalAnswer {
     /// The line beside the Face ID or Touch ID prompt, from the fetched request alone: who wants what (the control
     /// plane's line, which names the asker), and for a reveal how many secrets, for which command and why. Cut to
     /// `most` characters (iOS shows about two lines).
+    /// Whether the line starts with who asks in the same words ("release on studio wants to …"), so a screen needn't
+    /// say it again under it.
+    public var askedByOpensLine: Bool {
+        guard let by = askedBy, !by.isEmpty else { return false }
+        return line.lowercased().hasPrefix(by.lowercased() + " ")
+    }
+
     public func reason(most: Int = 140) -> String {
         var text = line.split(whereSeparator: \.isNewline).first.map(String.init) ?? line
         if let reveal = RevealDetail(request.detail) {
