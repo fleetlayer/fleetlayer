@@ -2,7 +2,13 @@ package ai.fleetlayer.mobile.core
 
 import ai.fleetlayer.mobile.ui.toByteArray
 import ai.fleetlayer.mobile.ui.toNSData
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.usePinned
 import platform.Foundation.NSData
+import platform.Foundation.NSMakeRange
+import platform.Foundation.NSMutableData
+import platform.Foundation.resetBytesInRange
+import platform.Foundation.dataWithBytes
 
 /**
  * A plane root's cryptography on iOS: CryptoKit's Curve25519 and P256, which Kotlin can't call, so the host app sets
@@ -30,9 +36,9 @@ private class CryptoKitPlaneRootCrypto(
     val xPublic: (NSData) -> NSData?,
     val xAgree: (NSData, NSData) -> NSData?,
 ) : PlaneRootCrypto {
-    override fun x25519Public(secret: ByteArray) = xPublic(secret.toNSData())?.toByteArray() ?: throw PlaneRootProblem("not an X25519 secret")
+    override fun x25519Public(secret: ByteArray) = withSecret(secret) { xPublic(it) }?.toByteArray() ?: throw PlaneRootProblem("not an X25519 secret")
     override fun x25519Agree(secret: ByteArray, theirPublic: ByteArray) =
-        xAgree(secret.toNSData(), theirPublic.toNSData())?.toByteArray()?.takeIf { it.size == 32 }
+        withSecret(secret) { xAgree(it, theirPublic.toNSData()) }?.toByteArray()?.takeIf { it.size == 32 }
     override fun ed25519Public(seed: ByteArray) = edPublic(seed.toNSData())?.toByteArray() ?: throw PlaneRootProblem("not an Ed25519 seed")
     override fun ed25519Sign(seed: ByteArray, message: ByteArray) =
         edSign(seed.toNSData(), message.toNSData())?.toByteArray() ?: throw PlaneRootProblem("couldn't sign with the recovery key")
@@ -52,4 +58,18 @@ actual fun platformPlaneRootCrypto(): PlaneRootCrypto? = with(IosPlaneRootBridge
         p256Verify ?: return null, p256OnCurve ?: return null, random32 ?: return null,
         x25519Public ?: return null, x25519Agree ?: return null,
     )
+}
+
+/**
+ * Hands Swift a copy of `secret` that's wiped once the call returns (hosted audit, #125). CryptoKit keeps its own copy
+ * for as long as it needs one, out of the app's reach.
+ */
+@OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+private inline fun <T> withSecret(secret: ByteArray, use: (NSData) -> T): T {
+    val copy: NSMutableData = secret.usePinned { NSMutableData.dataWithBytes(it.addressOf(0), secret.size.toULong()) } as NSMutableData
+    try {
+        return use(copy)
+    } finally {
+        copy.resetBytesInRange(NSMakeRange(0u, copy.length))
+    }
 }

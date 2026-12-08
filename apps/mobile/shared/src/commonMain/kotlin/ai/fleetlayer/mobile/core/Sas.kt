@@ -183,15 +183,26 @@ class Sas private constructor(private val secret: ByteArray, private val crypto:
         internal fun hkdf(ikm: ByteArray, info: ByteArray, length: Int): ByteArray {
             require(length in 1..255 * 32)
             val prk = PlaneRoot.hmacSha256(ByteArray(32), ikm)
-            val out = ArrayList<Byte>(length)
+            val out = ByteArray(length)
             var t = ByteArray(0)
+            var at = 0
             var i = 1
-            while (out.size < length) {
-                t = PlaneRoot.hmacSha256(prk, t + info + byteArrayOf(i.toByte()))
-                out.addAll(t.toList())
-                i++
+            // Every intermediate buffer is wiped: they're as secret as what comes out (hosted audit, #125).
+            try {
+                while (at < length) {
+                    val input = t + info + byteArrayOf(i.toByte())
+                    t.fill(0)
+                    t = PlaneRoot.hmacSha256(prk, input)
+                    input.fill(0)
+                    t.copyInto(out, at, 0, minOf(t.size, length - at))
+                    at += t.size
+                    i++
+                }
+            } finally {
+                prk.fill(0)
+                t.fill(0)
             }
-            return out.subList(0, length).toByteArray()
+            return out
         }
 
         private val B64 = kotlin.io.encoding.Base64.Default.withPadding(kotlin.io.encoding.Base64.PaddingOption.ABSENT)
@@ -219,12 +230,18 @@ class SasEstablished internal constructor(private val shared: ByteArray) {
     /** The six bytes the code comes from, for `info` ([Sas.sasInfo]). */
     fun bytes(info: String): ByteArray = Sas.hkdf(shared, info.encodeToByteArray(), 6)
 
-    fun decimals(info: String): List<Int> = Sas.decimals(bytes(info))
+    fun decimals(info: String): List<Int> = bytes(info).let { b -> Sas.decimals(b).also { b.fill(0) } }
 
-    fun emojiIndexes(info: String): List<Int> = Sas.emojiIndexes(bytes(info))
+    fun emojiIndexes(info: String): List<Int> = bytes(info).let { b -> Sas.emojiIndexes(b).also { b.fill(0) } }
 
-    private fun macOf(input: String, info: String): ByteArray =
-        PlaneRoot.hmacSha256(Sas.hkdf(shared, info.encodeToByteArray(), 32), input.encodeToByteArray())
+    private fun macOf(input: String, info: String): ByteArray {
+        val key = Sas.hkdf(shared, info.encodeToByteArray(), 32)
+        try {
+            return PlaneRoot.hmacSha256(key, input.encodeToByteArray())
+        } finally {
+            key.fill(0)
+        }
+    }
 
     /** `hkdf-hmac-sha256.v2` over `input` with `info` ([Sas.macInfo]), unpadded base64. */
     fun mac(input: String, info: String): String = Sas.b64(macOf(input, info))

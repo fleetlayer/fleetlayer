@@ -121,6 +121,52 @@ sealed class EnrolMessage {
 
         private fun JsonElement.asStrings(): List<String> = (this as? JsonArray ?: notShaped("a list")).map { it.asString() }
 
+        /**
+         * A relayed message as its text: [fromJson], after refusing an object that names a field twice (serde refuses
+         * those in enrol.rs; a JSON parser that keeps the last one would read a message the Rust side never could).
+         */
+        fun parse(text: String): EnrolMessage {
+            if (repeatsAKey(text)) throw Enrol.unexpected("a message that names a field twice")
+            val json = try {
+                kotlinx.serialization.json.Json.parseToJsonElement(text)
+            } catch (_: Exception) {
+                throw Enrol.unexpected("a message that isn't JSON")
+            }
+            return fromJson(json)
+        }
+
+        /** Whether any object in `text` names a key twice. Text that isn't JSON is left to the parser to refuse. */
+        internal fun repeatsAKey(text: String): Boolean {
+            val keys = ArrayDeque<MutableSet<String>?>()
+            var i = 0
+            while (i < text.length) {
+                when (text[i]) {
+                    '{' -> keys.addLast(mutableSetOf())
+                    '[' -> keys.addLast(null)
+                    '}', ']' -> keys.removeLastOrNull()
+                    '"' -> {
+                        val start = i
+                        i++
+                        while (i < text.length && text[i] != '"') i += if (text[i] == '\\') 2 else 1
+                        val raw = text.substring(start, minOf(i + 1, text.length))
+                        var j = i + 1
+                        while (j < text.length && text[j].isWhitespace()) j++
+                        val inObject = keys.lastOrNull()
+                        if (j < text.length && text[j] == ':' && inObject != null) {
+                            val key = try {
+                                kotlinx.serialization.json.Json.parseToJsonElement(raw).asString()
+                            } catch (_: Exception) {
+                                return false
+                            }
+                            if (!inObject.add(key)) return true
+                        }
+                    }
+                }
+                i++
+            }
+            return false
+        }
+
         /** A relayed message, or [EnrolEnded] (`m.unexpected_message`) for anything not shaped as one. */
         fun fromJson(json: JsonElement): EnrolMessage = try {
             val o = json.asObject()
@@ -236,11 +282,21 @@ object Enrol {
     internal fun deviceOk(d: ChainDevice, crypto: PlaneRootCrypto) {
         fun bad(m: String): Nothing = throw end("fleetlayer.bad_device", m)
         if (!d.kind.signsLinks) bad("a ${d.kind.wire} can't be added this way")
-        if (!DeviceChain.labelOk(d.label)) bad("that device's label can't go on a chain")
+        if (!DeviceChain.labelOk(d.label) || !Enrol.validUnicode(d.label)) bad("that device's label can't go on a chain")
         try {
             DeviceChain.deviceOk(d, crypto)
         } catch (_: ChainProblem) {
             bad("that device's keys aren't valid for its kind")
+        }
+    }
+
+    /** Whether `s` has no lone surrogate, which no JSON from the Rust side can carry and canonical JSON refuses. */
+    internal fun validUnicode(s: String): Boolean = s.indices.all { i ->
+        val c = s[i]
+        when {
+            c.isHighSurrogate() -> i + 1 < s.length && s[i + 1].isLowSurrogate()
+            c.isLowSurrogate() -> i > 0 && s[i - 1].isHighSurrogate()
+            else -> true
         }
     }
 
@@ -318,7 +374,21 @@ abstract class EnrolSide internal constructor() {
         } catch (e: SasProblem) {
             end()
             throw Enrol.end("m.key_mismatch", e.message ?: "the other device's key doesn't work")
+        } catch (e: Throwable) {
+            // Anything else (a signer that threw, the person cancelling Face ID's coroutine) ends it too (hosted audit, #125).
+            end()
+            throw e
         }
+    }
+
+    /**
+     * Signs with this device's key inside the latch: the side may end while the phone asks for Face ID (the other side
+     * cancelled, the person gave up), and then nothing signed is given out.
+     */
+    internal suspend fun signed(sign: EnrolSigner, bytes: ByteArray, cant: String): ByteArray = latched {
+        val sig = sign(bytes) ?: throw Enrol.end("fleetlayer.bad_device", cant)
+        if (ended) throw Enrol.unexpected("a message after this enrolment ended")
+        sig
     }
 }
 
@@ -406,6 +476,8 @@ class EnrolNew private constructor(
             throw Enrol.end("m.key_mismatch", "the other device's MACs don't check: nothing was added. Start again")
         }
         macsOk = true
+        // Nothing after the MACs needs the shared secret.
+        e.wipe()
     }
 
     /**
@@ -424,17 +496,18 @@ class EnrolNew private constructor(
             if (d.owner != ChainOwner.Person(target.person)) bad("that link is for someone else's chain")
             if (d.by != ChainBy.Device(a.key.kid)) bad("that link isn't signed by the device this one checked")
             if (d.chain == null || d.prev == null || d.seq < 2) bad("that link doesn't add to a chain that exists")
-            proved = d
+            if (start.device.login != null && signLogin == null) throw Enrol.end("fleetlayer.bad_device", "this device names a login key it can't use")
             d
         }
         val bytes = d.bytes
-        val proof = sign(bytes) ?: latched { throw Enrol.end("fleetlayer.bad_device", "this device's key can't sign that") }
-        val loginProof = when {
-            start.device.login == null -> null
-            signLogin == null -> latched { throw Enrol.end("fleetlayer.bad_device", "this device names a login key it can't use") }
-            else -> PlaneRoot.base64url(signLogin(bytes) ?: latched { throw Enrol.end("fleetlayer.bad_device", "this device's login key can't sign") })
+        val proof = signed(sign, bytes, "this device's key can't sign that")
+        val loginProof = signLogin?.takeIf { start.device.login != null }?.let { signed(it, bytes, "this device's login key can't sign") }
+        // Proved only once it's signed: a side that ended meanwhile never counts the link as its own.
+        latched {
+            if (proved != null) throw Enrol.unexpected("a link out of turn")
+            proved = d
         }
-        return EnrolMessage.Proof(transactionId, PlaneRoot.base64url(proof), loginProof)
+        return EnrolMessage.Proof(transactionId, PlaneRoot.base64url(proof), loginProof?.let(PlaneRoot::base64url))
     }
 
     /**
@@ -560,6 +633,8 @@ class EnrolExisting private constructor(
         }
         val reply = Enrol.macs(e, listOf(own), me, n, transactionId)
         macsOk = true
+        // Nothing after the MACs needs the shared secret.
+        e.wipe()
         reply
     }
 
@@ -585,9 +660,11 @@ class EnrolExisting private constructor(
             sent = null
             val bytes = d.bytes
             fun bad(): Nothing = throw Enrol.end("fleetlayer.bad_link", "the new device's proof doesn't check: nothing was added. Start again")
+            // Kept as this device encodes it, never the other device's spelling of the same bytes.
             fun verified(key: PlaneRootAdmin, sig: String) = try {
-                key.verifies(crypto, bytes, PlaneRoot.unbase64url(sig) ?: bad())
-                sig
+                val raw = PlaneRoot.unbase64url(sig) ?: bad()
+                key.verifies(crypto, bytes, raw)
+                PlaneRoot.base64url(raw)
             } catch (_: PlaneRootProblem) {
                 bad()
             }
@@ -600,7 +677,7 @@ class EnrolExisting private constructor(
             }
             Triple(d, proof, loginProof)
         }
-        val sig = sign(d.bytes) ?: latched { throw Enrol.end("fleetlayer.bad_device", "this device's key can't sign that") }
+        val sig = signed(sign, d.bytes, "this device's key can't sign that")
         return ChainLink(d, PlaneRoot.base64url(sig), proof, loginProof)
     }
 
@@ -630,9 +707,15 @@ class EnrolExisting private constructor(
                 sas.wipe()
                 throw e
             }
+            val commitment = try {
+                Sas.commitment(sas.publicB64, Enrol.startCanonical(s))
+            } catch (_: SasProblem) {
+                sas.wipe()
+                throw Enrol.unexpected("a start that isn't well formed")
+            }
             val accept = EnrolMessage.Accept(
                 s.transactionId, own.kid, Enrol.METHOD, Enrol.KEY_AGREEMENT, Enrol.HASH, Enrol.MAC, listOf(Enrol.SAS_METHOD),
-                Sas.commitment(sas.publicB64, Enrol.startCanonical(s)), own,
+                commitment, own,
             )
             return EnrolExisting(person, own, s, sas, crypto) to accept
         }
