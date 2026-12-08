@@ -87,6 +87,29 @@ pub enum ChainCommand {
         #[arg(long)]
         yes: bool,
     },
+    /// Add another device to your own chain: prints a code to run `join` with on the new device, then asks you to type
+    /// the numbers that device shows. When they match, it shows a confirmation for you to type there, signs the link
+    /// that adds the device, and the device proves it. The code works once, for ten minutes.
+    AddDevice {
+        #[arg(long)]
+        url: String,
+    },
+    /// Join someone's chain from this new device, with the code `add-device` printed on a device already on it. Shows
+    /// numbers to type on that device, then asks for the confirmation it shows. Makes this device's key, sealed with a
+    /// passphrase.
+    Join {
+        #[arg(long)]
+        url: String,
+        /// The plane root's ID (`fr_…`), as `add-device` printed it: this device trusts only that root.
+        #[arg(long)]
+        root: String,
+        /// The code from `add-device`. Without it you're asked for it, which keeps it out of your shell's history.
+        #[arg(long)]
+        code: Option<String>,
+        /// What this device calls itself on the chain.
+        #[arg(long, default_value = "command line")]
+        label: String,
+    },
 }
 
 /// What this device keeps about device chains, per plane: its own chain, and the latest link it has seen of each chain.
@@ -538,6 +561,10 @@ pub(crate) async fn run_in(
                 println!("Added node {} ({}) to chain {mine}.", card.name, card.sign.kid);
             }
         }
+        ChainCommand::AddDevice { url } => enrol::add_device(dir, &client, &url, passphrase, &mut all, json_out).await?,
+        ChainCommand::Join { url, root, code, label } => {
+            enrol::join(dir, &client, enrol::Join { url, root, code, label }, passphrase, &mut all, json_out).await?;
+        }
     }
     Ok(())
 }
@@ -573,6 +600,9 @@ fn print_chain(s: &chain::State, json_out: bool) {
         }
     }
 }
+
+#[path = "plane_enrol.rs"]
+mod enrol;
 
 #[cfg(test)]
 #[path = "plane_chain_tests.rs"]

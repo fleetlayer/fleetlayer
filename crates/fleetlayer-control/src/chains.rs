@@ -588,4 +588,4 @@ pub async fn verify(db: &Db, r: &VerifyRequest) -> Result<Json<Value>, Refusal> 
 
 #[cfg(test)]
 #[path = "chains_tests.rs"]
-mod tests;
+pub(crate) mod tests;

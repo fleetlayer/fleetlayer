@@ -256,7 +256,7 @@ pub fn device_path(dir: &Path, plane: &str) -> PathBuf {
 }
 
 /// A folder only its owner can open.
-fn private_dir(p: &Path) -> anyhow::Result<()> {
+pub(crate) fn private_dir(p: &Path) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(p)?;
     std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700))?;
@@ -295,7 +295,7 @@ pub struct DeviceKeys {
 }
 
 impl DeviceKeys {
-    fn generate() -> anyhow::Result<DeviceKeys> {
+    pub(crate) fn generate() -> anyhow::Result<DeviceKeys> {
         Ok(DeviceKeys { sign: Key::generate().map_err(|e| anyhow!(e))?, seal: age::pq::Identity::generate() })
     }
 
@@ -428,7 +428,7 @@ pub(crate) fn ask(prompt: &str, hidden: bool) -> anyhow::Result<String> {
 pub(crate) type Secret = zeroize::Zeroizing<String>;
 
 /// The passphrase for a new device key: `FLEETLAYER_DEVICE_PASSPHRASE` for scripts and tests, else asked twice.
-fn new_passphrase(given: Option<&str>) -> anyhow::Result<Secret> {
+pub(crate) fn new_passphrase(given: Option<&str>) -> anyhow::Result<Secret> {
     if let Some(p) = given {
         return check_passphrase(Secret::new(p.to_string()));
     }

@@ -259,7 +259,7 @@ fn device_id_ok(s: &str) -> bool {
 }
 
 /// The device a start may add: one that signs links, with valid keys for its kind and a label a chain takes.
-fn device_ok(d: &Device) -> Result<(), Ended> {
+pub fn device_ok(d: &Device) -> Result<(), Ended> {
     let bad = |m: &str| Err(end("fleetlayer.bad_device", m.to_string()));
     if !d.kind.signs_links() {
         return bad(&format!("a {} can't be added this way", d.kind.name()));
