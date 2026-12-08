@@ -108,7 +108,6 @@ pub fn page(snap: &Snapshot, services: &[Service], c: &Ctx) -> String {
     }
     if run.is_empty() {
         o.push_str(&empty(
-            "server",
             "No services yet",
             "Pages, the AI auth hub, sign-in and every service a gateway routes show here, once a node reports them.",
         ));

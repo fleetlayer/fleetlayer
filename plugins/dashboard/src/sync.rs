@@ -85,9 +85,7 @@ pub fn page(s: &Snapshot, c: &Ctx) -> String {
     o.push_str(&sec_head("folders-h", "Folders", Some(sets.len()), None));
     o.push_str(r#"<div class="list">"#);
     if sets.is_empty() {
-        o.push_str(&empty(
-            "folders",
-            "No folders sync yet",
+        o.push_str(&empty("No folders sync yet",
             "Keep skills, notes or instructions the same on every machine with <a href=\"https://fleetlayer.ai/docs/guides/sync/\">the file-sync plugin</a>.",
         ));
     }

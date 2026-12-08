@@ -30,6 +30,7 @@ mod capacity;
 mod chat;
 mod control;
 mod demo;
+mod first_run;
 mod icons;
 mod leases;
 mod live;
@@ -382,7 +383,7 @@ const WAITING_HEADING: &str = "Sign-in isn't set up yet";
 /// Where `demo --frozen` pins the clock: 1 December 2026, 12:00 UTC.
 const FROZEN_AT: i64 = 1_796_126_400_000;
 
-const USAGE: &str = "usage: fleetlayer-dashboard [serve <config.json> | demo [--listen <addr>] [--frozen] [--public] [--view-only] [--browser-keys]]";
+const USAGE: &str = "usage: fleetlayer-dashboard [serve <config.json> | demo [--listen <addr>] [--frozen] [--fleet full|one|none] [--public] [--view-only] [--browser-keys]]";
 
 /// `serve` with no file takes its settings (JSON) from this variable.
 const CONFIG_ENV: &str = "FLEETLAYER_DASHBOARD_CONFIG";
@@ -458,7 +459,18 @@ async fn main() {
             // A hosted plane's dashboard as its owner sees it: view-only, signed in with a browser key.
             let browser = args.iter().any(|a| a == "--browser-keys");
             let auth = if browser { auth::Auth::open_as_browser() } else { auth::Auth::open() };
-            let mut app = web::App::new(model::Source::Demo(demo::Demo::new()), auth, base_url, vec![]);
+            // How much of the fleet: all of it, or a newcomer's first run (one computer, or none yet).
+            let fleet = match args.iter().position(|a| a == "--fleet") {
+                None => demo::Fleet::Full,
+                Some(i) => match args.get(i + 1).and_then(|w| demo::Fleet::parse(w)) {
+                    Some(f) => f,
+                    None => {
+                        eprintln!("{USAGE}");
+                        std::process::exit(2);
+                    }
+                },
+            };
+            let mut app = web::App::new(model::Source::Demo(demo::Demo::of(fleet)), auth, base_url, vec![]);
             app.view_only = browser || args.iter().any(|a| a == "--view-only");
             if public {
                 app.public = Some(web::Public::default());

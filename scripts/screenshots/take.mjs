@@ -1,10 +1,13 @@
 // Screenshots of the dashboard's main pages for VisualCI: `fleetlayer-dashboard demo --frozen` serves a made-up fleet
 // on a fixed clock, so two runs of the same commit are identical and a changed pixel means changed code.
 //
-//   node scripts/screenshots/take.mjs [base URL] [out dir] [browser-keys]
+//   node scripts/screenshots/take.mjs [base URL] [out dir] [browser-keys | fleet-one | fleet-none]
 //
 // With `browser-keys`, against `demo --frozen --browser-keys`: a hosted plane's dashboard as its owner sees it, the page
 // that pairs a browser and the view-only pages signed in with a browser key (sc-9994).
+//
+// With `fleet-one` or `fleet-none`, against `demo --frozen --fleet one|none`: the dashboard a newcomer first sees, with
+// one computer and no sessions, or no computer yet (sc-11014), as first-one-<page> and first-none-<page>.
 //
 // Writes <out>/<page>-<theme>-<width>.png. Chromium only. PLAYWRIGHT_MODULE and CHROMIUM_PATH point it at another
 // Playwright build or browser (a laptop's), for trying it outside CI.
@@ -13,7 +16,9 @@ import { mkdirSync } from "node:fs";
 const base = process.argv[2] ?? "http://127.0.0.1:7690";
 const out = process.argv[3] ?? "screenshots";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
-const browserKeys = process.argv[4] === "browser-keys";
+const mode = process.argv[4] ?? "";
+const browserKeys = mode === "browser-keys";
+const firstRun = mode.startsWith("fleet-");
 
 const fleetPages = [
   ["overview", "/"],
@@ -45,7 +50,25 @@ const fleetPages = [
   ["guests-notes", "/guests?notes=guest-harbor"],
   ["architecture", "/architecture"],
 ];
-const pages = browserKeys
+// The first run: every page a newcomer reaches from the sidebar's first items, empty.
+const firstPages = {
+  "fleet-one": [
+    ["first-one-overview", "/"],
+    ["first-one-sessions", "/sessions"],
+    ["first-one-session-new", "/sessions/new"],
+    ["first-one-machines", "/machines"],
+    ["first-one-approvals", "/approvals"],
+    ["first-one-questions", "/questions"],
+  ],
+  "fleet-none": [
+    ["first-none-overview", "/"],
+    ["first-none-sessions", "/sessions"],
+    ["first-none-machines", "/machines"],
+  ],
+};
+const pages = firstRun
+  ? firstPages[mode]
+  : browserKeys
   ? [
       ["browser-keys-pair", "/_/browser"],
       ["browser-keys-overview", "/"],
@@ -159,11 +182,11 @@ try {
           caret: "hide",
         });
       }
-      if (!browserKeys) await sessionWindow(page, theme, width);
+      if (!browserKeys && !firstRun) await sessionWindow(page, theme, width);
       await context.close();
     }
-    if (!browserKeys && theme === "light") await tabBadges(browser);
-    if (browserKeys) continue;
+    if (!browserKeys && !firstRun && theme === "light") await tabBadges(browser);
+    if (browserKeys || firstRun) continue;
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
     const page = await context.newPage();
     mkdirSync(`${out}/architecture`, { recursive: true });

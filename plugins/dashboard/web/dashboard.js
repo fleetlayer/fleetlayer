@@ -1116,5 +1116,21 @@ document.addEventListener("submit", (e) => {
   });
 })();
 
+// A command with a Copy button (first_run.rs): copies it, says so for two seconds, and selects the text instead when
+// the browser won't copy (an http:// page that isn't localhost).
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-copy]");
+  if (!b) return;
+  const label = b.textContent;
+  try {
+    await navigator.clipboard.writeText(b.dataset.copy);
+    b.textContent = b.dataset.copied || label;
+    setTimeout(() => { b.textContent = label; }, 2000);
+  } catch {
+    const code = b.parentElement.querySelector("code");
+    if (code) getSelection().selectAllChildren(code);
+  }
+});
+
 // Every handler is in place by now: put back what was typed before a trip through sign-in, and send again what may go.
 signin.restore();

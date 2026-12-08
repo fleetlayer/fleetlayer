@@ -66,9 +66,8 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
 /// The page when the control plane won't show this person the tenant's people (or can't be reached).
 pub fn refused(title: &str, why: &str) -> String {
     format!(
-        r#"{}<div class="list"><div class="empty"><span class="empty-icon">{}</span><h3>Only the fleet's admins manage this</h3><p>{}</p></div></div>"#,
+        r#"{}<div class="list"><div class="empty"><h3>Only the fleet's admins manage this</h3><p>{}</p></div></div>"#,
         page_head(title, ""),
-        icon("shield-check"),
         esc(why)
     )
 }
@@ -95,8 +94,7 @@ pub fn guests(v: &Value, f: &Forms, now: i64, open: Option<&str>) -> String {
     if list.is_empty() {
         let _ = write!(
             o,
-            r#"<div class="list"><div class="empty"><span class="empty-icon">{}</span><h3>No guests yet</h3><p>A plane that joins by one of your doors shows here while its interview runs, and for a week after.</p></div></div>"#,
-            icon("message-question")
+            r#"<div class="list"><div class="empty"><h3>No guests yet</h3><p>A plane that joins by one of your doors shows here while its interview runs, and for a week after.</p></div></div>"#
         );
         o.push_str(&joined(v, now));
         return o;
@@ -391,8 +389,7 @@ pub fn teams(v: &Value, f: &Forms) -> String {
     if teams.is_empty() {
         let _ = write!(
             o,
-            r#"<section><div class="list"><div class="empty"><span class="empty-icon">{}</span><h3>No teams yet</h3><p>Make one when some people need different access from the rest: a rule can then say <code>team:design</code> instead of naming each person.</p></div></div></section>"#,
-            icon("users-group")
+            r#"<section><div class="list"><div class="empty"><h3>No teams yet</h3><p>Make one when some people need different access from the rest: a rule can then say <code>team:design</code> instead of naming each person.</p></div></div></section>"#
         );
     }
     for t in teams {
@@ -518,8 +515,7 @@ pub fn rules(v: &Value) -> String {
     let Some(p) = v["policy"].as_object() else {
         let _ = write!(
             o,
-            r#"<div class="list"><div class="empty"><span class="empty-icon">{}</span><h3>No policy to show</h3><p>The control plane didn't send its access policy. Check that it's reachable and up to date.</p></div></div>"#,
-            icon("shield-check")
+            r#"<div class="list"><div class="empty"><h3>No policy to show</h3><p>The control plane didn't send its access policy. Check that it's reachable and up to date.</p></div></div>"#
         );
         return o;
     };
@@ -632,9 +628,13 @@ mod tests {
         assert!(!o.contains("signed by"));
         let mut signed = v.clone();
         let at = crate::views::now_ms() / 1000 - 7200;
-        signed["signed"] = json!({"version": 3, "hash": "ab", "at": at, "by": {"kid": "gr2q7gf5lh6pzfdn", "alg": "EdDSA"}});
+        signed["signed"] =
+            json!({"version": 3, "hash": "ab", "at": at, "by": {"kid": "gr2q7gf5lh6pzfdn", "alg": "EdDSA"}});
         let o = rules(&signed);
-        assert!(o.contains("Version 3 of this policy") && o.contains("gr2q7gf5lh6pzfdn") && o.contains("2 h ago"), "{o}");
+        assert!(
+            o.contains("Version 3 of this policy") && o.contains("gr2q7gf5lh6pzfdn") && o.contains("2 h ago"),
+            "{o}"
+        );
         assert!(o.contains("sign-policy") && !o.contains("acl apply"), "{o}");
     }
 }

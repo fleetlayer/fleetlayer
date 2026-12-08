@@ -319,15 +319,10 @@ pub fn forms_key(x: &Session, forms: &[Form]) -> String {
 pub fn page(waiting: &[Waiting<'_>], answered: &[Answered], csrf: &str, can: Result<(), &str>, now: i64) -> String {
     let mut o = views::page_head("Questions", "What your agents are waiting on you for.");
     o.push_str(r#"<section aria-labelledby="q-waiting">"#);
-    o.push_str(&views::sec_head("q-waiting", "Waiting", Some(waiting.len()), None));
     if waiting.is_empty() {
-        o.push_str(r#"<div class="list">"#);
-        o.push_str(&views::empty(
-            "circle-check",
-            "Nothing waiting",
-            "Agents ask with <code>fleetlayer ask</code> and carry on; their questions show here and on your phone.",
-        ));
-        o.push_str("</div>");
+        o.push_str(&crate::first_run::quiet(crate::first_run::questions::TITLE));
+    } else {
+        o.push_str(&views::sec_head("q-waiting", "Waiting", Some(waiting.len()), None));
     }
     o.push_str(r#"<div class="q-list">"#);
     for w in waiting {

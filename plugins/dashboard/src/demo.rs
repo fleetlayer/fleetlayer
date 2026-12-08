@@ -1,13 +1,39 @@
 //! A made-up fleet for `fleetlayer-dashboard demo`: four machines, a dozen sessions, events, a request waiting for
 //! approval and an open admin window, all with generic names and times relative to now, in the shapes the control
-//! plane's API answers. For trying the dashboard out and for the screenshots on fleetlayer.ai.
+//! plane's API answers. For trying the dashboard out and for the screenshots on fleetlayer.ai. With `--fleet one` or
+//! `--fleet none`, the same dashboard as a newcomer first sees it: one computer and no sessions, or no computer yet
+//! (sc-11014).
 
 use serde_json::{Value, json};
 
 use crate::model::Snapshot;
 
+/// How much of the made-up fleet the demo shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Fleet {
+    /// Every machine and session: the fleet the screenshots show at its fullest.
+    #[default]
+    Full,
+    /// One computer (laptop) with no sessions, nothing waiting and nothing heard yet: the first run.
+    One,
+    /// No computer yet: the very first screen.
+    None,
+}
+
+impl Fleet {
+    pub fn parse(word: &str) -> Option<Fleet> {
+        match word {
+            "full" => Some(Fleet::Full),
+            "one" => Some(Fleet::One),
+            "none" => Some(Fleet::None),
+            _ => None,
+        }
+    }
+}
+
 pub struct Demo {
     start: i64,
+    fleet: Fleet,
 }
 
 fn now_ms() -> i64 {
@@ -96,8 +122,13 @@ fn iso(ms: i64) -> String {
 }
 
 impl Demo {
+    #[cfg(test)]
     pub fn new() -> Demo {
-        Demo { start: now_ms() }
+        Demo::of(Fleet::Full)
+    }
+
+    pub fn of(fleet: Fleet) -> Demo {
+        Demo { start: now_ms(), fleet }
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -107,6 +138,15 @@ impl Demo {
     /// Where the made-up fleet lets its person start a session (New session): workers with room and the most of it,
     /// build with room, the laptop full.
     pub fn start_options(&self) -> Value {
+        match self.fleet {
+            Fleet::Full => {}
+            Fleet::One => {
+                return json!({"suggested": "laptop", "nodes": [
+                    {"node": "laptop", "harnesses": ["claude", "codex"], "managers": ["herdr"],
+                     "folders": ["/Users/alex/code/site"], "full": null, "room": null, "sessions": 0, "ask": false}]});
+            }
+            Fleet::None => return json!({"suggested": null, "nodes": []}),
+        }
         json!({"suggested": "workers", "nodes": [
             {"node": "workers", "harnesses": ["claude", "codex"], "managers": ["herdr", "tmux"],
              "folders": ["/home/agent/code/api-refactor", "/home/agent/code/docs-site", "/home/agent/code/billing"],
@@ -188,6 +228,9 @@ impl Demo {
     /// The handoffs in the demo: one session's work moved to the workers machine.
     /// An answer given a little while ago, for the Questions page's "Answered recently".
     pub fn answered(&self, now: i64) -> Vec<crate::questions::Answered> {
+        if self.fleet != Fleet::Full {
+            return vec![];
+        }
         vec![
             crate::questions::Answered {
                 key: "reviewer/c310/q_pr9a/1".into(),
@@ -212,6 +255,9 @@ impl Demo {
     }
 
     pub fn handoffs(&self) -> Vec<Value> {
+        if self.fleet != Fleet::Full {
+            return vec![];
+        }
         let now = now_ms();
         vec![json!({"id": "h0000000000000001", "from": "api-refactor@laptop",
             "to": "api-refactor@workers", "toSessionId": "d1f0", "by": "api-refactor@laptop",
@@ -254,6 +300,15 @@ impl Demo {
 
     /// The fleet as it is at `now`: the same `now` gives the same fleet, byte for byte.
     pub fn snapshot_at(&self, now: i64) -> Snapshot {
+        let full = self.full_at(now);
+        match self.fleet {
+            Fleet::Full => full,
+            Fleet::One => first_run(full, &["laptop"]),
+            Fleet::None => first_run(full, &[]),
+        }
+    }
+
+    fn full_at(&self, now: i64) -> Snapshot {
         let min = 60_000;
         let hour = 60 * min;
         let day = 24 * hour;
@@ -934,6 +989,16 @@ impl Demo {
     }
 }
 
+/// The full fleet cut down to a newcomer's: only the nodes named (and only their own `node.status`), and nothing else
+/// yet: no sessions, events, requests, windows, shared tools, links, usage or endpoints.
+fn first_run(full: Snapshot, keep: &[&str]) -> Snapshot {
+    let mut s = Snapshot { errors: full.errors, ..Snapshot::default() };
+    s.nodes = full.nodes.into_iter().filter(|n| keep.contains(&n.name.as_str())).collect();
+    s.readings =
+        full.readings.into_iter().filter(|r| r.kind == "node.status" && keep.contains(&r.node.as_str())).collect();
+    s
+}
+
 /// The demo's access map (`GET /v1/access`), for the demo's shared tools (laptop's browser and folders, build's GPU):
 /// the reviewer reads strangers' pull requests, so a policy keeps it to messaging and away from shared tools; the edge
 /// node asks before it starts sessions elsewhere.
@@ -1131,13 +1196,43 @@ mod tests {
         assert_eq!(s.shared_sessions().len(), 1, "a session shared by a teammate");
     }
 
+    /// `--fleet one`: a newcomer's first run, one computer that's online and nothing else; `--fleet none`: nothing.
+    /// The pages say what shows up there and how, and the computer offers to start a session on it (sc-11014).
+    #[test]
+    fn a_first_run_shows_one_computer_and_what_to_do() {
+        use crate::views::{Ctx, approvals, overview, sessions};
+        let c = Ctx { can_act: true, csrf: "tok", now: crate::views::now_ms(), stepup: &|_: &str| None, here: "/" };
+        let s = super::Demo::of(super::Fleet::One).snapshot();
+        assert!(s.errors.is_empty(), "{:?}", s.errors);
+        assert_eq!(s.machines().len(), 1);
+        assert!(s.nodes[0].online && s.nodes[0].status.is_some(), "laptop, online, with its plugins");
+        assert!(s.sessions.is_empty() && s.events.is_empty() && s.approvals.is_empty() && s.tools.is_empty());
+        let o = overview(&s, &c);
+        assert!(o.contains("Start your first session") && o.contains(r#"href="/sessions/new?node=laptop""#), "{o}");
+        assert!(!o.contains("Machines online") && !o.contains("No events yet"), "nothing that reads zero: {o}");
+        assert!(!o.contains("1 node"), "a newcomer's words: {o}");
+        let x = sessions(&s, &c, Default::default());
+        assert!(x.contains("Your sessions show up here") && x.contains(r#"href="/sessions/new""#), "{x}");
+        let a = approvals(&s, &c);
+        assert!(a.contains("Nothing waiting for you") && !a.contains("req-h"), "one quiet line: {a}");
+        assert!(!a.contains("Touch ID"), "no devices to speak of yet: {a}");
+        assert_eq!(super::Demo::of(super::Fleet::One).start_options()["suggested"], "laptop");
+
+        let none = super::Demo::of(super::Fleet::None).snapshot();
+        assert!(none.nodes.is_empty() && none.readings.is_empty());
+        assert!(overview(&none, &c).contains("Add your first computer"));
+        assert!(super::Demo::of(super::Fleet::None).answered(0).is_empty());
+        assert_eq!(super::Fleet::parse("one"), Some(super::Fleet::One));
+        assert_eq!(super::Fleet::parse("some"), None);
+    }
+
     /// `demo --frozen` pins the clock: at one moment every page renders the same, run after run, so screenshots of
     /// two commits differ only where the code changed.
     #[test]
     fn at_a_fixed_moment_every_page_renders_the_same() {
         let at = crate::FROZEN_AT;
         let render = || {
-            let d = super::Demo { start: at };
+            let d = super::Demo { start: at, fleet: super::Fleet::Full };
             let s = d.snapshot_at(at);
             let c = crate::views::Ctx { can_act: true, csrf: "tok", now: at, stepup: &|_: &str| None, here: "/" };
             [

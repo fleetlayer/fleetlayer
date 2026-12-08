@@ -23,6 +23,9 @@ admin (People, Teams, Rules, Access, Guests).
   every machine with its nodes, sessions and plugins, the newest events and the sessions working now. A machine the
   [machines plugin](plugins/machines.md) rented carries a purple **rented** pill (its profile, type and place on
   hover); one it paused to a snapshot shows as paused, not offline, and isn't a problem.
+  Before your first computer joins, Overview shows only the line that installs Fleetlayer on one, with Copy. With a
+  computer and no session yet, it shows that computer with **Start a session** on it, and leaves out the numbers and
+  lists that would all read zero.
 - **Machines**: each machine and its nodes (one per Unix user), each node's version, when it was last heard from, its
   plugins and their state, its problems, and the tools it shares and with whom. Each machine's swap in use, and each
   node's sessions against its `capacity.max_sessions` ("28 of 30 sessions"), marked "full", with why on hover, while
@@ -223,7 +226,8 @@ anyone can click around: no sign-in, and nothing you do there is kept or seen by
 machine). Nothing you click changes anything. `--listen 127.0.0.1:<port>` serves it on another port, and `--frozen`
 stops its clock (1 December 2026, 12:00 UTC), so every page looks the same on every run: for screenshots compared
 between versions. `--view-only` shows it as a [view-only](#set-it-up) dashboard, and `--browser-keys` as a hosted
-plane's owner sees it, signed in with a [browser key](browser-keys.md).
+plane's owner sees it, signed in with a [browser key](browser-keys.md). `--fleet one` shows the dashboard as you first
+see it, with one computer and no sessions yet, and `--fleet none` before any computer has joined.
 
 `--public` serves the same demo to the internet, as demo.fleetlayer.ai does (behind an HTTPS proxy, which it
 assumes: its cookies are Secure). It may then listen on any address, and adds:
