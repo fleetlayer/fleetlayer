@@ -106,7 +106,7 @@ fn a_kit_holds_a_code_that_parses_back() {
     assert_eq!(root::parse_recovery_code(code).map(|k| k.public()).unwrap(), k.public());
 }
 
-/// A stand-in control plane: the card, the root's chain and the one setup code, with the same paths, shapes and
+/// A stand-in control plane: the card, the fleet key's chain and the one setup code, with the same paths, shapes and
 /// rules as `fleetlayer-control`'s `plane_root.rs` (whose own tests cover its storage).
 fn id_root(fake: &std::sync::Arc<std::sync::Mutex<Fake>>) -> String {
     root::replay(&fake.lock().unwrap().versions, None, i64::MAX / 2).unwrap().root
@@ -121,13 +121,13 @@ struct Fake {
     bindings: Vec<Binding>,
     /// The kit proof sent with version 1.
     proof: Option<String>,
-    /// A plane waiting for its owner: its genesis key, until `/v1/plane/init` sets it up (then `card` is made).
+    /// A control plane waiting for its owner: its genesis key, until `/v1/plane/init` sets it up (then `card` is made).
     waiting: Option<Key>,
     /// The signer's recovery key's hash once set up by init: version 1 then needs a kit proof that checks out.
     init_recovery: Option<Vec<u8>>,
-    /// Answer the next init with a 503 after setting the plane up, as if the answer were lost.
+    /// Answer the next init with a 503 after setting the control plane up, as if the answer were lost.
     lose_init_answer: bool,
-    /// Set the plane up with a hand-mode card (fp_, no `recovery`) around the owner's recovery key: a host that
+    /// Set the control plane up with a hand-mode card (fp_, no `recovery`) around the owner's recovery key: a host that
     /// wants the kit proof skipped (sc-10929).
     hand_card_on_init: bool,
     /// One device chain's links (`plane_chain`), taken with the chain's own checks.
@@ -425,13 +425,13 @@ fn fake_plane() -> (String, std::sync::Arc<std::sync::Mutex<Fake>>) {
     (id, std::sync::Arc::new(std::sync::Mutex::new(fake)))
 }
 
-/// A plane's signed card, from its genesis and recovery keys' seeds.
+/// A control plane's signed card, from its genesis and recovery keys' seeds.
 fn fake_card(genesis: u8, recovery: u8) -> (String, Value) {
     card_for(&Key::from_seed(&[genesis; 32]), &Key::from_seed(&[recovery; 32]).public(), false)
 }
 
-/// A plane's signed card, from its genesis key and its recovery key's public half; `kit` as a signer that awaited
-/// its owner makes it.
+/// A control plane's signed card, from its genesis key and its recovery key's public half; `kit` as a signer that
+/// awaited its owner makes it.
 fn card_for(g: &Key, recovery: &[u8; 32], kit: bool) -> (String, Value) {
     let id = if kit { fleetlayer_plane::plane_id_kit } else { fleetlayer_plane::plane_id }(&g.public(), recovery);
     let now = jiff::Timestamp::now().as_second();
@@ -460,11 +460,11 @@ const PASS: &str = "a passphrase long enough";
 /// An account service nobody answers at, for runs that never ask one (`--plane` given).
 const NO_ACCOUNT: &str = "http://127.0.0.1:9";
 
-/// sc-10763: a plane that waits for its owner is set up from the CLI as the phone does, around the kit the root is
-/// then made with; a lost answer is asked again with the same key; and a plane someone else set up refuses a root
-/// from another kit.
-/// sc-10929: a plane that answers the owner's kit-based init with a hand-mode card (fp_, no `recovery`) around the
-/// owner's own recovery key is refused, so other devices can't be led to skip the kit proof; nothing is pinned.
+/// sc-10763: a control plane that waits for its owner is set up from the CLI as the phone does, around the kit the
+/// fleet key is then made with; a lost answer is asked again with the same key; and a control plane someone else set up
+/// refuses a fleet key from another kit. sc-10929: a control plane that answers the owner's kit-based init with a
+/// hand-mode card (fp_, no `recovery`) around the owner's own recovery key is refused, so other devices can't be led to
+/// skip the kit proof; nothing is pinned.
 #[tokio::test]
 async fn init_refuses_a_plane_that_sets_itself_up_by_hand_around_the_kit() {
     let (_, fake) = fake_plane();
@@ -598,9 +598,10 @@ async fn init_sets_up_a_waiting_plane_with_one_kit() {
     assert!(other.lock().unwrap().versions.is_empty() && !kit2.exists());
 }
 
-/// sc-10896: a plane this device sets up is confirmed by the account that gave the setup code, by the code's hash,
-/// before anything is made or pinned: another plane's ID, a code it never gave and no answer in time each stop the
-/// run, and a rerun (the plane set up, its seed kept) is checked the same way; `--self-hosted` checks nothing.
+/// sc-10896: a control plane this device sets up is confirmed by the account that gave the setup code, by the code's
+/// hash, before anything is made or pinned: another control plane's ID, a code it never gave and no answer in time each
+/// stop the run, and a rerun (the control plane set up, its seed kept) is checked the same way; `--self-hosted` checks
+/// nothing.
 #[tokio::test]
 async fn the_account_confirms_a_plane_just_set_up_before_its_root() {
     let (_, fake) = fake_plane();
@@ -789,8 +790,8 @@ fn addresses_compare_without_case_default_port_or_slash() {
     assert_ne!(address_key("https://fleet.example/a"), address_key("https://fleet.example/b"));
 }
 
-/// A taken-over control plane puts another plane at the pinned address, with a root of its own: every command
-/// refuses it, until the person re-pins by typing the new plane's ID and giving its root's.
+/// A taken-over control plane puts another control plane at the pinned address, with a root of its own: every command
+/// refuses it, until the person re-pins by typing the new control plane's ID and giving its fleet key's.
 #[tokio::test]
 async fn a_root_admin_starts_shows_and_revokes_on_its_own_chain() {
     use crate::plane_chain::{ChainCommand, run_in as chain};
@@ -1066,8 +1067,8 @@ async fn another_plane_at_a_pinned_address_is_refused_until_re_pinned() {
     assert_eq!(read_pins(&cfg).unwrap()[&third].url, copy);
 }
 
-/// A plane with a root, made by `plane root init` in `<dir>/owner`: a hosted one (`kit`: set up around the owner's
-/// kit, `fk_`) or one set up by hand (`fp_`). Its address, the fake and the folder.
+/// A control plane with a fleet key, made by `plane root init` in `<dir>/owner`: a hosted one (`kit`: set up around the
+/// owner's kit, `fk_`) or one set up by hand (`fp_`). Its address, the fake and the folder.
 async fn rooted(kit: bool) -> (String, std::sync::Arc<std::sync::Mutex<Fake>>, tempfile::TempDir) {
     let (hand_id, fake) = fake_plane();
     if kit {
@@ -1102,13 +1103,14 @@ async fn rooted(kit: bool) -> (String, std::sync::Arc<std::sync::Mutex<Fake>>, t
     (url, fake, dir)
 }
 
-/// The link a node joins `url`'s plane with.
+/// The link a node joins `url`'s control plane with.
 fn link_of(url: &str) -> String {
     format!("{}/v1/link", url.replacen("http://", "ws://", 1))
 }
 
-/// sc-11112, sc-11392: a hosted plane's root is pinned on its kit proof once the person names the plane (`--plane`),
-/// without asking, and a fresh kit plane at the same address, whose card and proof agree only with each other, isn't.
+/// sc-11112, sc-11392: a hosted control plane's root is pinned on its kit proof once the person names the control plane
+/// (`--plane`), without asking, and a fresh kit control plane at the same address, whose card and proof agree only with
+/// each other, isn't.
 #[tokio::test]
 async fn joining_a_hosted_plane_pins_its_root_only_for_the_plane_named() {
     use crate::join_pin::{Given, Joined, pin_on_join};
@@ -1144,9 +1146,9 @@ async fn joining_a_hosted_plane_pins_its_root_only_for_the_plane_named() {
     assert!(read_pins(&at("c")).unwrap().is_empty());
 }
 
-/// sc-11112: a plane set up by hand is pinned only on its root ID as the person has it: `--root`, or typed at the
-/// prompt (`--plane` alone isn't enough: nothing ties its root to its card). Once pinned, joining again checks the
-/// chain against the pin without asking.
+/// sc-11112: a control plane set up by hand is pinned only on its fleet key ID as the person has it: `--root`, or typed
+/// at the prompt (`--plane` alone isn't enough: nothing ties its fleet key to its card). Once pinned, joining again
+/// checks the chain against the pin without asking.
 #[tokio::test]
 async fn joining_a_hand_set_up_plane_pins_its_root_only_on_the_root_id() {
     use crate::join_pin::{Given, Joined, pin_on_join};
@@ -1178,7 +1180,7 @@ async fn joining_a_hand_set_up_plane_pins_its_root_only_on_the_root_id() {
     // The pinned plane then stops serving its root, or answering: not joined
     fake.lock().unwrap().versions.clear();
     let gone = pin_on_join(&at("a"), &link, Given::default(), None).await.unwrap_err().to_string();
-    assert!(gone.contains(&format!("is pinned as plane {id}, and it serves no root")), "{gone}");
+    assert!(gone.contains(&format!("is pinned as control plane {id}, and it serves no fleet key")), "{gone}");
 }
 
 /// A server that answers every request with a 503.
@@ -1198,8 +1200,9 @@ async fn always_503() -> String {
     url
 }
 
-/// sc-11112: a plane with no root yet, or one that doesn't answer, is joined without a pin, and `up` says how to pin it
-/// later, with the root ID; one that answers with an error stops `up`. The plane's address is the link's, path kept.
+/// sc-11112: a control plane with no fleet key yet, or one that doesn't answer, is joined without a pin, and `up` says
+/// how to pin it later, with the fleet key ID; one that answers with an error stops `up`. The control plane's address
+/// is the link's, path kept.
 #[tokio::test]
 async fn joining_a_plane_with_no_root_or_no_answer_pins_nothing() {
     use crate::join_pin::{Given, Joined, note, pin_on_join, plane_base};
