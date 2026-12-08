@@ -859,7 +859,10 @@ impl Cache {
                 let mine = async {
                     tokio::join!(
                         c.get_for("/v1/fleet", person),
-                        c.get_for("/v1/events", person),
+                        // The events are read only for the pages that show them (`App::with_events`): asked as a
+                        // person, the control plane reads its last thousand with their bodies to choose them, and
+                        // every page's refresh asked for them (8 Dec 2026: the plane at two cores on that query).
+                        async { Ok::<Value, Failed>(serde_json::json!({"events": []})) },
                         c.get_for("/v1/readings", person),
                         c.get_for("/v1/approvals", person),
                         c.get_for("/v1/windows", person),

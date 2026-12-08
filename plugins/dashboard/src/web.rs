@@ -48,6 +48,8 @@ pub struct App {
     flashes: tokio::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
     /// The usage trend per viewer (a person, or "" for the dashboard's own token), for a minute: it changes every five.
     trends: tokio::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Value)>>,
+    /// The newest events per viewer, for Overview and Events, kept [`EVENTS_FRESH`].
+    events: tokio::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Value)>>,
     /// Invites each person made in the last hour (`admin::INVITES_PER_HOUR`).
     invites_made: tokio::sync::Mutex<std::collections::HashMap<String, Vec<std::time::Instant>>>,
     /// The public demo (`demo --public`): a banner on every page, a visitor cookie for notices, a per-address limit.
@@ -86,6 +88,8 @@ type St = State<Arc<App>>;
 
 /// How long a usage trend is reused.
 const TREND_FRESH: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long the events Overview and Events show are kept before the control plane is asked again.
+const EVENTS_FRESH: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl App {
     pub fn new(source: Source, auth: Auth, base_url: Option<String>, trusted_proxies: Vec<IpAddr>) -> App {
@@ -100,6 +104,7 @@ impl App {
             invites_made: Default::default(),
             flashes: Default::default(),
             trends: Default::default(),
+            events: Default::default(),
             public: None,
             view_only: false,
             browser: None,
@@ -274,6 +279,34 @@ impl App {
                     mine.errors.insert("usage trend", e.to_string());
                 }
             },
+        }
+        Arc::new(mine)
+    }
+
+    /// The newest events, for Overview and Events only, as the viewer may see them, into the snapshot: the control
+    /// plane's events read is its heaviest for a person, so other pages never ask for it. A failure is said on the page.
+    pub async fn with_events(&self, v: &Viewer, snap: Arc<crate::model::Snapshot>) -> Arc<crate::model::Snapshot> {
+        let Source::Control(c) = &self.source else { return snap };
+        let person = self.acting_as(v);
+        let key = person.unwrap_or_default().to_string();
+        let cached = {
+            let mut cache = self.events.lock().await;
+            cache.retain(|_, (at, _)| at.elapsed() < EVENTS_FRESH);
+            cache.get(&key).map(|(_, e)| e.clone())
+        };
+        let got = match cached {
+            Some(e) => Ok(e),
+            None => c.get_for("/v1/events", person).await,
+        };
+        let mut mine = (*snap).clone();
+        match got {
+            Ok(v) => {
+                self.events.lock().await.entry(key).or_insert_with(|| (std::time::Instant::now(), v.clone()));
+                mine.events = serde_json::from_value(v["events"].clone()).unwrap_or_default();
+            }
+            Err(e) => {
+                mine.errors.insert("events", e.to_string());
+            }
         }
         Arc::new(mine)
     }
@@ -1030,6 +1063,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         (snap, None)
     };
     let snap = if which == Page::Usage { app.with_trend(&v, snap).await } else { snap };
+    let snap = if matches!(which, Page::Overview | Page::Events) { app.with_events(&v, snap).await } else { snap };
     let snap = if which == Page::Architecture {
         let access = crate::arch::layout(q.layout.as_deref()) == "access";
         app.with_endpoints(&v, snap, access).await
