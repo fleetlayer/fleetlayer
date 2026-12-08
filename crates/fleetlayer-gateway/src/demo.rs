@@ -22,17 +22,22 @@ use crate::{App, proxy};
 pub const FROZEN_AT_MS: i64 = 1_796_126_400_000;
 
 /// The demo's app, ready to serve: made-up services and checks, nothing running behind them.
-pub async fn app(listen: SocketAddr, state_dir: PathBuf) -> anyhow::Result<Arc<App>> {
+///
+/// `fresh`: the page right after `fleetlayer up`, before anything has answered: no check has run, no heartbeat is
+/// set up, and alerts go only to the desktop.
+pub async fn app(listen: SocketAddr, state_dir: PathBuf, fresh: bool) -> anyhow::Result<Arc<App>> {
     let at = Timestamp::from_millisecond(FROZEN_AT_MS)?;
     crate::status::freeze(at);
     let mut cfg = Config {
         listen,
         public_port: Some(7680),
         state_dir: Some(state_dir),
-        alerts: AlertsConfig { session: Some("ops".into()), desktop: true },
+        alerts: AlertsConfig { session: (!fresh).then(|| "ops".into()), desktop: true },
         ..Config::default()
     };
-    cfg.heartbeats.insert("backup".into(), HeartbeatConfig { every: 3600, token_file: None });
+    if !fresh {
+        cfg.heartbeats.insert("backup".into(), HeartbeatConfig { every: 3600, token_file: None });
+    }
     // A service of its own beside the plugins': the control plane, listed in gateway.yaml.
     cfg.services.insert(
         "control".into(),
@@ -56,9 +61,9 @@ pub async fn app(listen: SocketAddr, state_dir: PathBuf) -> anyhow::Result<Arc<A
         announced("shared-folders", "files", false),
     ])
     .await;
-    *reg.node_ok.write().await = Some(Ok(()));
     let monitor = Monitor::new(reg.clone());
-    {
+    if !fresh {
+        *reg.node_ok.write().await = Some(Ok(()));
         let mut s = monitor.state.lock().await;
         let ago = |secs: i64| Some(at - SignedDuration::from_secs(secs));
         let up = |secs: i64| Check { up: Some(true), since: ago(86_400), last_ok: ago(secs), ..Default::default() };
@@ -93,10 +98,10 @@ pub async fn app(listen: SocketAddr, state_dir: PathBuf) -> anyhow::Result<Arc<A
     }))
 }
 
-pub async fn run(listen: SocketAddr) -> anyhow::Result<()> {
+pub async fn run(listen: SocketAddr, fresh: bool) -> anyhow::Result<()> {
     anyhow::ensure!(listen.ip().is_loopback(), "the demo serves only on loopback (127.0.0.1)");
     let state = std::env::temp_dir().join(format!("fleetlayer-gateway-demo-{}", std::process::id()));
-    let app = app(listen, state).await?;
+    let app = app(listen, state, fresh).await?;
     let listener = tokio::net::TcpListener::bind(listen).await?;
     println!("A made-up laptop's status page at http://fleetlayer.localhost:{}/", listen.port());
     let svc = crate::router(app).into_make_service_with_connect_info::<SocketAddr>();
@@ -113,7 +118,7 @@ mod tests {
     #[tokio::test]
     async fn the_demo_status_page_shows_made_up_services_on_a_pinned_clock() {
         let dir = tempfile::tempdir().unwrap();
-        let app = app("127.0.0.1:0".parse().unwrap(), dir.path().into()).await.unwrap();
+        let app = app("127.0.0.1:0".parse().unwrap(), dir.path().into(), false).await.unwrap();
         let res = crate::status::page(&app, None).await;
         let body = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
         let html = String::from_utf8(body.to_vec()).unwrap();
@@ -125,8 +130,28 @@ mod tests {
             "Heartbeat backup",
             "41 min ago",
             "a message to <b>ops</b>",
+            "Fleetlayer is running on this machine",
+            r#"href="http://dashboard.localhost:7680/">Open the dashboard"#,
         ] {
             assert!(html.contains(want), "{want:?} isn't on the page");
+        }
+        fleetlayer_web::check_page(&html, None).unwrap();
+    }
+
+    /// `--fresh`: right after `fleetlayer up`, nothing has answered yet. The page says it's starting and that services
+    /// show up as they answer, and still offers the dashboard (sc-11014).
+    #[tokio::test]
+    async fn a_fresh_status_page_says_it_is_starting() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app("127.0.0.1:0".parse().unwrap(), dir.path().into(), true).await.unwrap();
+        let res = crate::status::page(&app, None).await;
+        let body = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        for want in ["Fleetlayer is starting on this machine", "checking", "Open the dashboard"] {
+            assert!(html.contains(want), "{want:?} isn't on the page: {html}");
+        }
+        for not in ["Heartbeat", "is running on this machine", "The node"] {
+            assert!(!html.contains(not), "{not:?} is on the page: {html}");
         }
         fleetlayer_web::check_page(&html, None).unwrap();
     }

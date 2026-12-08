@@ -4,8 +4,10 @@
 // nothing runs under, and the page a service that isn't answering gets, in each theme and width. Chromium resolves
 // every *.localhost name to this machine itself, so no hosts file is needed.
 //
-//   node scripts/screenshots/status.mjs [port] [out dir]
+//   node scripts/screenshots/status.mjs [port] [out dir] [fresh]
 //
+// With `fresh`, against `fleetlayer-gateway demo --fresh`: the page right after `fleetlayer up`, before any service
+// has answered (sc-11014), as status-fresh-<theme>-<width>.
 // Writes <out>/status-<screen>-<theme>-<width>.png. PLAYWRIGHT_MODULE and CHROMIUM_PATH as in take.mjs.
 import { mkdirSync } from "node:fs";
 
@@ -13,13 +15,15 @@ const port = process.argv[2] ?? "7698";
 const out = process.argv[3] ?? "screenshots";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 
-const screens = [
-  ["page", "fleetlayer"],
-  // A name nothing runs under: the status page, saying so.
-  ["unknown", "notes"],
-  // The demo's sign-in service is down.
-  ["down", "signin"],
-];
+const screens = process.argv[4] === "fresh"
+  ? [["fresh", "fleetlayer"]]
+  : [
+      ["page", "fleetlayer"],
+      // A name nothing runs under: the status page, saying so.
+      ["unknown", "notes"],
+      // The demo's sign-in service is down.
+      ["down", "signin"],
+    ];
 const widths = [
   [1440, 900],
   [390, 844],

@@ -204,7 +204,8 @@ node: true                     # follow the services the node's plugins announce
 
 - **The status page with nothing running:** `fleetlayer-gateway demo` serves it for a made-up laptop (one service
   down, the node, a heartbeat) at `http://fleetlayer.localhost:7698`, on a clock pinned to 1 December 2026. It asks
-  no node and sends no alert. The screenshots on fleetlayer.ai/screenshots are taken from it.
+  no node and sends no alert. `--fresh` shows it as it is right after `fleetlayer up`, before anything has answered.
+  The screenshots on fleetlayer.ai/screenshots are taken from it.
 
 </details>
 

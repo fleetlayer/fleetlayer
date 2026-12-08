@@ -99,6 +99,10 @@ jobs:
           target/debug/fleetlayer-gateway demo --listen 127.0.0.1:7698 &
           for _ in $(seq 1 50); do curl -sf -H 'Host: fleetlayer.localhost' http://127.0.0.1:7698/healthz >/dev/null && break; sleep 0.2; done
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/status.mjs 7698 screenshots
+          # Right after `fleetlayer up`, before anything has answered (sc-11014).
+          target/debug/fleetlayer-gateway demo --fresh --listen 127.0.0.1:7694 &
+          for _ in $(seq 1 50); do curl -sf -H 'Host: fleetlayer.localhost' http://127.0.0.1:7694/healthz >/dev/null && break; sleep 0.2; done
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/status.mjs 7694 screenshots fresh
           target/debug/fleetlayer-signin demo --listen 127.0.0.1:7699 &
           for _ in $(seq 1 50); do curl -sf http://127.0.0.1:7699/healthz >/dev/null && break; sleep 0.2; done
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/signin.mjs http://localhost:7699 screenshots

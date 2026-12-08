@@ -58,6 +58,9 @@ enum Command {
     Demo {
         #[arg(long, default_value = "127.0.0.1:7698")]
         listen: SocketAddr,
+        /// The page right after `fleetlayer up`, before any service has answered its first check.
+        #[arg(long)]
+        fresh: bool,
     },
     /// Config for a server's proxy or monitor, from the same registry.
     Emit {
@@ -335,8 +338,8 @@ async fn main() {
         .init();
     let cli = Cli::parse();
     let path = cli.config.unwrap_or_else(config::default_path);
-    if let Some(Command::Demo { listen }) = cli.command {
-        if let Err(e) = demo::run(listen).await {
+    if let Some(Command::Demo { listen, fresh }) = cli.command {
+        if let Err(e) = demo::run(listen, fresh).await {
             eprintln!("fleetlayer-gateway demo: {e}");
             std::process::exit(1);
         }
