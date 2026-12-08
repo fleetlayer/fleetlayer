@@ -653,6 +653,12 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
     const grow = () => { box.style.height = "auto"; box.style.height = `${Math.min(box.scrollHeight, 240)}px`; };
     try { const d = localStorage.getItem(key); if (d && !box.value) box.value = d; } catch { /* private mode */ }
     grow();
+    // On a phone the placeholder is "Message" alone: a session's name cut off mid-word is worse than none.
+    const fullHint = box.placeholder;
+    const narrow = window.matchMedia("(max-width: 30rem)");
+    const fitHint = () => { box.placeholder = narrow.matches ? "Message" : fullHint; };
+    fitHint();
+    narrow.addEventListener("change", fitHint);
     const tell = (ok, words) => {
       note.textContent = "";
       const span = document.createElement("span");

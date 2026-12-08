@@ -54,6 +54,9 @@ Use a token by name. A value that doesn't exist yet goes into the token block fi
   decoration on product screens.
 - **The state colours mean state, never decoration.** They are ok (green), warn (amber, for "waiting on you"), bad
   (red, only for failures and destructive actions), off (grey) and rented (purple).
+- **Mix state tints in oklab, never oklch.** `color-mix(in oklch, …)` interpolates hue, and amber and the dark surface's
+  blue are more than half a turn apart, so the mix goes round through red: a "waiting on you" card came out maroon,
+  like an error (8 Dec 2026).
 - **Dark mode is designed, not inverted.** Every screen is checked in both modes.
 
 **Type.**
