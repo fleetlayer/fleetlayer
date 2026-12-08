@@ -172,4 +172,4 @@ pub fn proof_for(
 
 #[cfg(test)]
 #[path = "chain_invite_tests.rs"]
-mod tests;
+pub(crate) mod tests;

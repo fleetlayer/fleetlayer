@@ -1,0 +1,380 @@
+{
+  "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+  "now": 1765000000,
+  "person": "p_lee",
+  "rootVersions": [
+    {
+      "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+      "version": 1,
+      "at": 1765000000,
+      "recovery": "dbc298251c51321b7266e78d1c151c2b62aff8cb95b293096d3463018544face",
+      "admins": [
+        {
+          "kid": "gr2q7gf5lh6pzfdn",
+          "alg": "EdDSA",
+          "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "by": {
+        "kind": "admin",
+        "kid": "gr2q7gf5lh6pzfdn"
+      },
+      "sig": "2anFaJQztLTifrE7ZmAuID8tpXzXxQJ8nlQS0A8xSra_HjDC-IFrAsh_9HedKdD1tX76ctD6llr1VeAFiYfFBw"
+    }
+  ],
+  "chainBefore": [
+    {
+      "link": {
+        "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+        "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+        "owner": {
+          "kind": "person",
+          "id": "p_lee"
+        },
+        "seq": 1,
+        "at": 1765000000,
+        "op": {
+          "kind": "add",
+          "device": {
+            "key": {
+              "kid": "gr2q7gf5lh6pzfdn",
+              "alg": "EdDSA",
+              "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+            },
+            "kind": "cli",
+            "label": "laptop"
+          }
+        },
+        "by": {
+          "kind": "admin",
+          "kid": "gr2q7gf5lh6pzfdn",
+          "root_version": 1
+        }
+      },
+      "sig": "Rcy0DOORToJ0LpwMg_KxKmHpirSHdcYZlFk-PpA9ekkrP5T1nB-S9TDo780OWwyV6EVCcvNKGIYkR8QUL-WmAg"
+    }
+  ],
+  "newDevice": {
+    "seed": "0202020202020202020202020202020202020202020202020202020202020202",
+    "device": {
+      "key": {
+        "kid": "ni4ahvpqlgicuhdn",
+        "alg": "EdDSA",
+        "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+      },
+      "kind": "cli",
+      "label": "desktop"
+    }
+  },
+  "existingDevice": {
+    "seed": "0101010101010101010101010101010101010101010101010101010101010101",
+    "key": {
+      "kid": "gr2q7gf5lh6pzfdn",
+      "alg": "EdDSA",
+      "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+    }
+  },
+  "sasSecrets": {
+    "new": "0303030303030303030303030303030303030303030303030303030303030303",
+    "existing": "0404040404040404040404040404040404040404040404040404040404040404"
+  },
+  "messages": [
+    {
+      "type": "start",
+      "transaction_id": "00112233445566778899aabbccddeeff",
+      "from_device": "ni4ahvpqlgicuhdn",
+      "method": "m.sas.v1",
+      "key_agreement_protocols": [
+        "curve25519-hkdf-sha256"
+      ],
+      "hashes": [
+        "sha256"
+      ],
+      "message_authentication_codes": [
+        "hkdf-hmac-sha256.v2"
+      ],
+      "short_authentication_string": [
+        "decimal"
+      ],
+      "device": {
+        "key": {
+          "kid": "ni4ahvpqlgicuhdn",
+          "alg": "EdDSA",
+          "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+        },
+        "kind": "cli",
+        "label": "desktop"
+      }
+    },
+    {
+      "type": "accept",
+      "transaction_id": "00112233445566778899aabbccddeeff",
+      "from_device": "gr2q7gf5lh6pzfdn",
+      "method": "m.sas.v1",
+      "key_agreement_protocol": "curve25519-hkdf-sha256",
+      "hash": "sha256",
+      "message_authentication_code": "hkdf-hmac-sha256.v2",
+      "short_authentication_string": [
+        "decimal"
+      ],
+      "commitment": "6N8IILJi5j+uzkRQOAFKEdUDYcoISxcWz96A6bYuJtQ",
+      "key": {
+        "kid": "gr2q7gf5lh6pzfdn",
+        "alg": "EdDSA",
+        "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+      }
+    },
+    {
+      "type": "key",
+      "transaction_id": "00112233445566778899aabbccddeeff",
+      "key": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI"
+    },
+    {
+      "type": "key",
+      "transaction_id": "00112233445566778899aabbccddeeff",
+      "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs"
+    },
+    {
+      "type": "mac",
+      "transaction_id": "00112233445566778899aabbccddeeff",
+      "mac": {
+        "ed25519:ni4ahvpqlgicuhdn": "e4v2utx6B8xvUKr/pASceUD9Poii6/QpVSfuGLTWPVs"
+      },
+      "keys": "6fBiYijsEVvz3aUzXPJpHkLElM9iCcJQysqb/nMF2LY"
+    },
+    {
+      "type": "mac",
+      "transaction_id": "00112233445566778899aabbccddeeff",
+      "mac": {
+        "ed25519:gr2q7gf5lh6pzfdn": "A+YWizZG7h6v3BOnTClSFpfEfpCxpVqGSDtvsr5BZFc"
+      },
+      "keys": "xdPNZtca9vAB+ofMF/QQXGXaCzJa8QYKWWRhjgXGucQ"
+    },
+    {
+      "type": "link",
+      "transaction_id": "00112233445566778899aabbccddeeff",
+      "link": {
+        "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+        "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+        "owner": {
+          "kind": "person",
+          "id": "p_lee"
+        },
+        "chain": "fc_ouro32o2a4tnq3cptqslqmct62",
+        "seq": 2,
+        "prev": "2ca03c1185e457ef6f68b78b3a7ed6089be29ba1bebb954bf9732d84d18d9cdf",
+        "at": 1765000000,
+        "op": {
+          "kind": "add",
+          "device": {
+            "key": {
+              "kid": "ni4ahvpqlgicuhdn",
+              "alg": "EdDSA",
+              "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+            },
+            "kind": "cli",
+            "label": "desktop"
+          }
+        },
+        "by": {
+          "kind": "device",
+          "kid": "gr2q7gf5lh6pzfdn"
+        }
+      }
+    },
+    {
+      "type": "proof",
+      "transaction_id": "00112233445566778899aabbccddeeff",
+      "proof": "GmAxMjGRoGUvGIYjWukrse1LDOfp8uu6cx1kX6d8URqXWIeNy5crUc2k7Jvgp3EO2EIiFyj8xwtdvZOBxQdNAA"
+    }
+  ],
+  "numbers": [
+    6236,
+    6171,
+    7743
+  ],
+  "link": {
+    "link": {
+      "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+      "root": "fr_kxcqjhl3luc6xztrkjyuf2hvuh",
+      "owner": {
+        "kind": "person",
+        "id": "p_lee"
+      },
+      "chain": "fc_ouro32o2a4tnq3cptqslqmct62",
+      "seq": 2,
+      "prev": "2ca03c1185e457ef6f68b78b3a7ed6089be29ba1bebb954bf9732d84d18d9cdf",
+      "at": 1765000000,
+      "op": {
+        "kind": "add",
+        "device": {
+          "key": {
+            "kid": "ni4ahvpqlgicuhdn",
+            "alg": "EdDSA",
+            "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+          },
+          "kind": "cli",
+          "label": "desktop"
+        }
+      },
+      "by": {
+        "kind": "device",
+        "kid": "gr2q7gf5lh6pzfdn"
+      }
+    },
+    "sig": "c5C9HWvu5qF6t3ra_BBQzjD-QGuYd-_eL-dDJAsfpQuDsDLUqwjB70UTJYTx8EAfwQyNTb7L12Qt7aWWIA19CQ",
+    "proof": "GmAxMjGRoGUvGIYjWukrse1LDOfp8uu6cx1kX6d8URqXWIeNy5crUc2k7Jvgp3EO2EIiFyj8xwtdvZOBxQdNAA"
+  },
+  "linkHash": "5b5083f444878a10994bb15c3a0a306347c79c931c8f692bee256ef56a312a68",
+  "mismatch": {
+    "typed": [
+      6236,
+      6171,
+      7744
+    ],
+    "existingSends": {
+      "type": "cancel",
+      "transaction_id": "00112233445566778899aabbccddeeff",
+      "code": "m.mismatched_sas",
+      "reason": "the numbers didn't match: someone may have been in between the two devices. Nothing was added. Start again from add-device on the device that's already on the chain"
+    }
+  },
+  "downgrades": [
+    {
+      "to": "existing",
+      "message": {
+        "type": "start",
+        "transaction_id": "00112233445566778899aabbccddeeff",
+        "from_device": "ni4ahvpqlgicuhdn",
+        "method": "m.sas.v1",
+        "key_agreement_protocols": [
+          "curve25519-hkdf-sha256"
+        ],
+        "hashes": [
+          "sha256"
+        ],
+        "message_authentication_codes": [
+          "hkdf-hmac-sha256.v2"
+        ],
+        "short_authentication_string": [
+          "decimal",
+          "emoji"
+        ],
+        "device": {
+          "key": {
+            "kid": "ni4ahvpqlgicuhdn",
+            "alg": "EdDSA",
+            "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+          },
+          "kind": "cli",
+          "label": "desktop"
+        }
+      },
+      "answer": {
+        "type": "cancel",
+        "transaction_id": "00112233445566778899aabbccddeeff",
+        "code": "m.unknown_method",
+        "reason": "the other device offered a method this one doesn't use: this enrolment has ended"
+      }
+    },
+    {
+      "to": "existing",
+      "message": {
+        "type": "start",
+        "transaction_id": "00112233445566778899aabbccddeeff",
+        "from_device": "ni4ahvpqlgicuhdn",
+        "method": "m.sas.v1",
+        "key_agreement_protocols": [
+          "curve25519-hkdf-sha256"
+        ],
+        "hashes": [
+          "sha256"
+        ],
+        "message_authentication_codes": [
+          "hkdf-hmac-sha256"
+        ],
+        "short_authentication_string": [
+          "decimal"
+        ],
+        "device": {
+          "key": {
+            "kid": "ni4ahvpqlgicuhdn",
+            "alg": "EdDSA",
+            "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+          },
+          "kind": "cli",
+          "label": "desktop"
+        }
+      },
+      "answer": {
+        "type": "cancel",
+        "transaction_id": "00112233445566778899aabbccddeeff",
+        "code": "m.unknown_method",
+        "reason": "the other device offered a method this one doesn't use: this enrolment has ended"
+      }
+    },
+    {
+      "to": "existing",
+      "message": {
+        "type": "start",
+        "transaction_id": "00112233445566778899aabbccddeeff",
+        "from_device": "ni4ahvpqlgicuhdn",
+        "method": "m.sas.v1",
+        "key_agreement_protocols": [
+          "curve25519"
+        ],
+        "hashes": [
+          "sha256"
+        ],
+        "message_authentication_codes": [
+          "hkdf-hmac-sha256.v2"
+        ],
+        "short_authentication_string": [
+          "decimal"
+        ],
+        "device": {
+          "key": {
+            "kid": "ni4ahvpqlgicuhdn",
+            "alg": "EdDSA",
+            "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+          },
+          "kind": "cli",
+          "label": "desktop"
+        }
+      },
+      "answer": {
+        "type": "cancel",
+        "transaction_id": "00112233445566778899aabbccddeeff",
+        "code": "m.unknown_method",
+        "reason": "the other device offered a method this one doesn't use: this enrolment has ended"
+      }
+    },
+    {
+      "to": "new",
+      "message": {
+        "type": "accept",
+        "transaction_id": "00112233445566778899aabbccddeeff",
+        "from_device": "gr2q7gf5lh6pzfdn",
+        "method": "m.sas.v1",
+        "key_agreement_protocol": "curve25519-hkdf-sha256",
+        "hash": "sha256",
+        "message_authentication_code": "hkdf-hmac-sha256",
+        "short_authentication_string": [
+          "decimal"
+        ],
+        "commitment": "6N8IILJi5j+uzkRQOAFKEdUDYcoISxcWz96A6bYuJtQ",
+        "key": {
+          "kid": "gr2q7gf5lh6pzfdn",
+          "alg": "EdDSA",
+          "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      },
+      "answer": {
+        "type": "cancel",
+        "transaction_id": "00112233445566778899aabbccddeeff",
+        "code": "m.unknown_method",
+        "reason": "the other device offered a method this one doesn't use: this enrolment has ended"
+      }
+    }
+  ]
+}

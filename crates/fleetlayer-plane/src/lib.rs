@@ -14,6 +14,7 @@
 
 pub mod chain;
 pub mod chain_invite;
+pub mod enrol;
 pub mod sas;
 pub mod envelope;
 pub mod guest;
