@@ -383,6 +383,9 @@ pub fn provisioner_cell_role() -> Value {
                                 crate::render::PLANE_SETTINGS_SECRET] },
             // RBAC can't limit a create by name: the provisioner's policy allows only those seven.
             { "apiGroups": [""], "resources": ["secrets"], "verbs": ["create"] },
+            // The cell's route (with `tls:`), only ever created: `fleetlayer-cells-routes` admits it only with the
+            // cell's own names.
+            { "apiGroups": ["traefik.io"], "resources": ["ingressroutetcps"], "verbs": ["create"] },
         ]
     })
 }
@@ -420,6 +423,8 @@ pub fn provisioner_policy(config: &Config) -> Value {
               && object.metadata.name in ['{s1}', '{s2}', '{s3}', '{s4}', '{s5}', '{s6}', '{s7}'] \
               && (!has(object.type) || object.type == 'Opaque') \
               && (!has(object.immutable) || !object.immutable)) \
+         : request.resource.resource == 'ingressroutetcps' \
+           ? (request.operation == 'CREATE' && request.namespace.startsWith('{NAMESPACE_PREFIX}')) \
          : request.resource.resource == 'cells' \
            ? ((request.operation == 'CREATE' && !has(object.spec.node) && !has(object.spec.storage) \
                && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers) \
@@ -590,6 +595,81 @@ fn quoted(items: &[&str]) -> String {
     items.iter().map(|r| format!("'{r}'")).collect::<Vec<_>>().join(", ")
 }
 
+/// Who may route a cell's names (with `tls:`), whoever asks: whoever routes a name can get a certificate for it
+/// (TLS-ALPN-01), so the routes are what keeps one cell's names away from another. In a cell's namespace a Traefik TCP
+/// route is admitted only in exactly the shape the provisioner makes (`render::route_object`): that cell's own names,
+/// compared whole, passed through to its own control. Anywhere else, no TCP route may name a host under the zone (in
+/// any case: Traefik compares names case-insensitively), none may route by regular expression or catch every name
+/// (`HostSNI(\`*\`)`), either of which could take a cell's names, and none may use a double-quoted string, whose
+/// escapes could spell a name past any check.
+pub fn routes_policy(config: &Config) -> Value {
+    let (zone, entry) = match &config.tls {
+        Some(t) => (t.zone.clone(), t.entry_point.clone()),
+        // No zone: no route in a cell's namespace at all.
+        None => (String::new(), String::new()),
+    };
+    let tls_on = config.tls.is_some();
+    let cell = format!("request.namespace.substring({})", NAMESPACE_PREFIX.len());
+    // Field by field (CEL compares a CRD's typed object with a map literal badly): the entry point, exactly two
+    // routes with the cell's own names, each to control's HTTPS port in this namespace with no middleware, and
+    // passthrough with no certificate of Traefik's own.
+    let route = |i: usize, name: &str, port: u16| {
+        format!(
+            "object.spec.routes[{i}].match == 'HostSNI(`' + {cell} + '{name}.{zone}`)' \
+             && object.spec.routes[{i}].services.size() == 1 \
+             && object.spec.routes[{i}].services[0].name == 'control' \
+             && object.spec.routes[{i}].services[0].port == {port} \
+             && !has(object.spec.routes[{i}].services[0].namespace) \
+             && !has(object.spec.routes[{i}].middlewares)"
+        )
+    };
+    let in_cell = format!(
+        "object.metadata.name == '{name}' && object.spec.entryPoints == ['{entry}'] \
+         && object.spec.routes.size() == 2 && ({api}) && ({hooks}) \
+         && has(object.spec.tls) && object.spec.tls.passthrough == true \
+         && !has(object.spec.tls.secretName) && !has(object.spec.tls.certResolver) \
+         && !has(object.spec.tls.options) && !has(object.spec.tls.domains) && !has(object.spec.tls.store)",
+        name = crate::render::ROUTE,
+        api = route(0, "", crate::render::TLS_PORT),
+        hooks = route(1, ".hooks", crate::render::HOOKS_TLS_PORT),
+    );
+    // Traefik's rules take Go string literals: a double-quoted one can spell any name with escapes, so only raw
+    // (backtick) literals are admitted outside the cells' namespaces, and those are checked for the zone anywhere.
+    let elsewhere = format!(
+        "!has(object.spec.routes) || object.spec.routes.all(r, !has(r.match) \
+            || (!r.match.contains('\"') && !r.match.contains('\\\\') \
+                && !r.match.lowerAscii().contains('hostsniregexp') && !r.match.contains('`*`') \
+                && !r.match.lowerAscii().contains('.{zone}') && !r.match.lowerAscii().contains('`{zone}')))"
+    );
+    let rule = if tls_on {
+        format!("request.namespace.startsWith('{NAMESPACE_PREFIX}') ? ({in_cell}) : ({elsewhere})")
+    } else {
+        format!("!request.namespace.startsWith('{NAMESPACE_PREFIX}')")
+    };
+    json!({
+        "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy",
+        "metadata": { "name": "fleetlayer-cells-routes" },
+        "spec": {
+            "failurePolicy": "Fail",
+            "matchConstraints": { "resourceRules": [{
+                "apiGroups": ["traefik.io"], "apiVersions": ["*"], "operations": ["CREATE", "UPDATE"],
+                "resources": ["ingressroutetcps"]
+            }]},
+            "validations": [{ "expression": rule,
+                "message": "a cell's TCP route passes only that cell's own names through to its own control, and no \
+                    other route names a host under the cells' zone" }]
+        }
+    })
+}
+
+pub fn routes_binding() -> Value {
+    json!({
+        "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicyBinding",
+        "metadata": { "name": "fleetlayer-cells-routes" },
+        "spec": { "policyName": "fleetlayer-cells-routes", "validationActions": ["Deny"] }
+    })
+}
+
 /// The provisioner's objects, when the settings have a `provisioner:` section.
 fn provisioner_objects(config: &Config, image: &str) -> Vec<Value> {
     let Some(p) = &config.provisioner else { return vec![] };
@@ -718,6 +798,8 @@ pub fn install(config: &Config, config_yaml: &str, image: &str) -> anyhow::Resul
         templates_binding(),
         scope_policy(config),
         scope_binding(),
+        routes_policy(config),
+        routes_binding(),
         json!({ "apiVersion": "v1", "kind": "ConfigMap",
             "metadata": { "name": "fleetlayer-cells-config", "namespace": ns },
             "data": { "config.yaml": config_yaml } }),

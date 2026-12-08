@@ -20,7 +20,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use k8s_openapi::api::core::v1::{Namespace, Secret};
 use k8s_openapi::api::rbac::v1::RoleBinding;
-use kube::api::{Api, ListParams, Patch, PatchParams, PostParams};
+use kube::api::{Api, ApiResource, DynamicObject, GroupVersionKind, ListParams, Patch, PatchParams, PostParams};
 use kube::{Client, ResourceExt};
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
@@ -201,6 +201,11 @@ impl Settings {
         for r in &self.escrow_recipients {
             recipient(r).with_context(|| format!("provisioner.escrow_recipients {r}"))?;
         }
+        ensure!(
+            config.tls.is_none() || self.public.hooks_url.is_none(),
+            "provisioner.public.hooks_url and tls: both name the cells' webhook addresses; with tls: leave hooks_url out \
+             (each cell's is https://<cell>.hooks.<zone>)"
+        );
         self.public.check()
     }
 
@@ -506,6 +511,13 @@ pub async fn create_cell(
         if let Some(url) = read(render::DASHBOARD_URL_KEY) {
             data[render::DASHBOARD_URL_KEY] = json!(url);
         }
+        // The names control gets its certificate for and answers to (docs/tls.md), and where it gets it.
+        if let Some(tls) = &config.tls {
+            let names = tls.names(&new.name);
+            data[render::TLS_NAMES_KEY] = json!(names.api);
+            data[render::TLS_HOOKS_NAMES_KEY] = json!(names.hooks);
+            data[render::ACME_DIRECTORY_KEY] = json!(tls.acme_directory);
+        }
         let cell_secrets: Secret =
             serde_json::from_value(json!({ "metadata": { "name": render::SECRETS }, "stringData": data }))?;
         create_or_keep(&secrets, &cell_secrets).await?;
@@ -530,6 +542,13 @@ pub async fn create_cell(
             Err(e) => return Err(e.into()),
         }
     }
+    // The cell's route, before its Cell: the control plane asks for its certificate as it starts, and the CA's check
+    // must reach it.
+    if let Some(tls) = &config.tls {
+        let routes: Api<DynamicObject> = Api::namespaced_with(client.clone(), &ns, &route_resource());
+        let route: DynamicObject = serde_json::from_value(render::route_object(&new.name, tls))?;
+        create_or_keep(&routes, &route).await?;
+    }
     if cells.get_opt(&new.name).await?.is_none() {
         let mut cell = Cell::new(
             &new.name,
@@ -550,6 +569,11 @@ pub async fn create_cell(
         return Err(CreateError::Taken(format!("the cell {} was just made for another plane", new.name)));
     }
     Ok(Created { key_used, setup_code })
+}
+
+/// Traefik's IngressRouteTCP, for the cells' routes.
+pub fn route_resource() -> ApiResource {
+    ApiResource::from_gvk_with_plural(&GroupVersionKind::gvk("traefik.io", "v1alpha1", "IngressRouteTCP"), "ingressroutetcps")
 }
 
 /// What [`create_cell`] did.
@@ -868,15 +892,24 @@ pub fn state(cell: &Cell, config: &Config, public: &PublicUrls) -> Value {
         _ => "ready",
     };
     let ns = namespace(&cell.name_any());
-    let address = (state == "ready").then(|| format!("control.{ns}.svc:{}", render::API_PORT));
-    // Webhooks from outside (GitHub's, Sentry's) reach the cell here, through the ingress, which routes the cell's
-    // hooks hostname to it (docs/cells.md).
-    let hooks_address = (state == "ready").then(|| format!("control.{ns}.svc:{}", render::HOOKS_PORT));
+    // Where the ingress sends the cell's API and its webhooks from outside (GitHub's, Sentry's): with `tls:`, control's
+    // own HTTPS, which the ingress passes through; without, plain HTTP the ingress ends TLS for (docs/cells.md).
+    let (api_port, hooks_port) =
+        if config.tls.is_some() { (render::TLS_PORT, render::HOOKS_TLS_PORT) } else { (render::API_PORT, render::HOOKS_PORT) };
+    let address = (state == "ready").then(|| format!("control.{ns}.svc:{api_port}"));
+    let hooks_address = (state == "ready").then(|| format!("control.{ns}.svc:{hooks_port}"));
     // Its dashboard, when its release runs one.
     let dashboard = state == "ready" && config.release(&s.release).is_some_and(|r| r.dashboard.is_some());
     let dashboard_address = dashboard.then(|| format!("{}.{ns}.svc:{}", render::DASHBOARD, render::DASHBOARD_PORT));
     let fill = |pattern: &Option<String>| pattern.as_ref().map(|p| p.replace("{cell}", &cell.name_any()));
     let (reasons, suspended_at) = suspended_reasons(&cell.spec);
+    // With `tls:` the cell's own names, routed by the provisioner's route; without, the ingress's patterns.
+    let names = config.tls.as_ref().map(|t| t.names(&cell.name_any()));
+    let api_url = names.as_ref().map(|n| format!("https://{}", n.api));
+    let hooks_url = match &names {
+        Some(n) => Some(format!("https://{}", n.hooks)),
+        None => fill(&public.hooks_url),
+    };
     let updated = s.last_check.clone().or_else(|| cell.metadata.creation_timestamp.as_ref().map(|t| t.0.to_string()));
     json!({
         "name": cell.name_any(),
@@ -888,7 +921,8 @@ pub fn state(cell: &Cell, config: &Config, public: &PublicUrls) -> Value {
         "address": address,
         "hooks_address": hooks_address,
         "dashboard_address": dashboard_address,
-        "hooks_url": hooks_address.is_some().then(|| fill(&public.hooks_url)).flatten(),
+        "api_url": address.is_some().then_some(api_url).flatten(),
+        "hooks_url": hooks_address.is_some().then_some(hooks_url).flatten(),
         "dashboard_url": dashboard_address.is_some().then(|| fill(&public.dashboard_url)).flatten(),
         "release": if s.release.is_empty() { None } else { Some(s.release.clone()) },
         "updated_at": updated,
@@ -1245,10 +1279,13 @@ mod tests {
     fn the_contract_examples_are_what_the_provisioner_answers() {
         let mut config = crate::config::tests::sample();
         config.releases[0].dashboard = Some("registry.example/fleetlayer/node@sha256:x".into());
-        let public = PublicUrls {
-            hooks_url: Some("https://hooks-{cell}.example.com".into()),
-            dashboard_url: Some("https://{cell}.dash.example.com".into()),
-        };
+        // As the hosted service runs it: HTTPS in each cell, so its own names come from the zone.
+        config.tls = Some(crate::config::Tls {
+            zone: "example.com".into(),
+            acme_directory: "https://acme-v02.api.letsencrypt.org/directory".into(),
+            entry_point: "websecure".into(),
+        });
+        let public = PublicUrls { hooks_url: None, dashboard_url: Some("https://{cell}.dash.example.com".into()) };
         let at = "2026-12-08T09:00:00Z";
         let running = |plane: bool| {
             let mut cell = Cell::new("acme", CellSpec { release: "0.5.0".into(), ..Default::default() });
@@ -1691,5 +1728,26 @@ mod tests {
         assert!(state(&cell, &config)["address"].is_null());
         assert!(state(&cell, &config)["hooks_address"].is_null());
         assert!(super::state(&cell, &config, &public)["hooks_url"].is_null(), "nothing until it's ready");
+    }
+
+    #[test]
+    fn with_tls_a_cells_state_names_its_own_https_addresses() {
+        let mut config = crate::config::tests::sample();
+        config.tls = Some(crate::config::Tls {
+            zone: "cells.example.com".into(),
+            acme_directory: "https://acme.example/dir".into(),
+            entry_point: "websecure".into(),
+        });
+        let mut cell = Cell::new("acme", CellSpec::default());
+        assert!(state(&cell, &config, &PublicUrls::default())["api_url"].is_null(), "nothing until it's ready");
+        let st = cell.status.get_or_insert_with(Default::default);
+        st.phase = Phase::Running;
+        st.last_good = 1;
+        st.release = "0.5.0".into();
+        let s = state(&cell, &config, &PublicUrls::default());
+        assert_eq!(s["address"], "control.cell-acme.svc:7443");
+        assert_eq!(s["hooks_address"], "control.cell-acme.svc:7444");
+        assert_eq!(s["api_url"], "https://acme.cells.example.com");
+        assert_eq!(s["hooks_url"], "https://acme.hooks.cells.example.com");
     }
 }

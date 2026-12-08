@@ -47,6 +47,9 @@ pub struct Config {
     pub purger: Option<crate::purge::Settings>,
     #[serde(default)]
     pub resources: Resources,
+    /// Cells serve HTTPS themselves behind a passthrough ingress (docs/tls.md, docs/cells.md "HTTPS"). Optional.
+    #[serde(default)]
+    pub tls: Option<Tls>,
     /// Where the manager answers its own `/healthz` (and nothing else).
     #[serde(default = "default_listen")]
     pub listen: String,
@@ -176,6 +179,71 @@ pub struct Network {
     /// other connection is refused.
     #[serde(default)]
     pub egress: Vec<Egress>,
+}
+
+/// `tls:`: each cell gets its own certificate (TLS-ALPN-01, from inside the cell) for its names under `zone`, and a
+/// Traefik route that passes its connections through by name without opening them.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Tls {
+    /// The DNS zone the cells' names are under: `<cell>.<zone>` (API, links, pages), `<cell>.hooks.<zone>` (webhooks)
+    /// and `<cell>.dash.<zone>` (dashboard). Its DNS points every one of them at the ingress (three wildcard records).
+    pub zone: String,
+    /// The ACME directory each cell gets its certificate from.
+    #[serde(default = "default_acme_directory")]
+    pub acme_directory: String,
+    /// The Traefik entry point the routes attach to (k3s's Traefik: `websecure`, port 443).
+    #[serde(default = "default_entry_point")]
+    pub entry_point: String,
+}
+
+fn default_acme_directory() -> String {
+    "https://acme-v02.api.letsencrypt.org/directory".into()
+}
+fn default_entry_point() -> String {
+    "websecure".into()
+}
+
+impl Tls {
+    /// The cell's names, each compared whole: its API's, its webhooks' and its dashboard's.
+    pub fn names(&self, cell: &str) -> CellNames {
+        CellNames {
+            api: format!("{cell}.{}", self.zone),
+            hooks: format!("{cell}.hooks.{}", self.zone),
+            dashboard: format!("{cell}.dash.{}", self.zone),
+        }
+    }
+
+    fn check(&self) -> anyhow::Result<()> {
+        let z = &self.zone;
+        ensure!(
+            z.len() <= 200
+                && z.split('.').count() >= 2
+                && z.split('.').all(|l| {
+                    !l.is_empty()
+                        && l.len() <= 63
+                        && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                        && !l.starts_with('-')
+                        && !l.ends_with('-')
+                }),
+            "tls.zone {z:?} must be a lowercase DNS name like example.com (no trailing dot, no wildcard)"
+        );
+        ensure!(self.acme_directory.starts_with("https://"), "tls.acme_directory must be an https:// URL");
+        ensure!(
+            !self.entry_point.is_empty() && self.entry_point.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+            "tls.entry_point {:?} isn't a Traefik entry point name",
+            self.entry_point
+        );
+        Ok(())
+    }
+}
+
+/// A cell's public host names under `tls.zone`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellNames {
+    pub api: String,
+    pub hooks: String,
+    pub dashboard: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -316,6 +384,9 @@ impl Config {
         if let Some(p) = &self.purger {
             p.check()?;
         }
+        if let Some(tls) = &self.tls {
+            tls.check()?;
+        }
         for ns in std::iter::once(&self.manager_namespace).chain(&self.network.ingress_namespaces) {
             ensure!(
                 !ns.starts_with(NAMESPACE_PREFIX),
@@ -367,8 +438,20 @@ pub fn check_cell_name(name: &str) -> anyhow::Result<()> {
          with a dash: {name:?}",
         63 - NAMESPACE_PREFIX.len()
     );
+    ensure!(!RESERVED.contains(&name), "{name:?} is reserved for the service's own addresses");
     Ok(())
 }
+
+/// Names no cell may take, since each cell's name is a host name under the zone (`<cell>.<zone>`, docs/cells.md):
+/// the labels that hold every cell's webhooks and dashboards, and the ones people read as the service itself.
+pub const RESERVED: &[&str] = &[
+    "hooks", "dash", "www", "api", "app", "admin", "account", "accounts", "auth", "login", "signin", "signup", "status",
+    "mail", "email", "smtp", "docs", "help", "support", "billing", "blog", "cdn", "static", "assets", "dashboard",
+    "console", "control", "staging", "test", "dev", "ns1", "ns2", "mx", "security", "abuse", "postmaster",
+    "hostmaster", "webmaster", "root", "pages", "push", "cloud", "demo", "internal", "staff", "fleetlayer",
+    // Mail discovery: a host at one of these could steer the domain's mail.
+    "autoconfig", "autodiscover", "bimi", "mta-sts", "webmail", "imap", "pop", "ftp", "dns", "ns", "ns3",
+];
 
 pub fn namespace(cell: &str) -> String {
     format!("{NAMESPACE_PREFIX}{cell}")
@@ -436,7 +519,7 @@ network:
     #[test]
     fn cell_names() {
         check_cell_name("acme-1").unwrap();
-        for bad in ["", "Acme", "-a", "a-", "a_b", "xn--80ak6aa92e", "a--b", &"a".repeat(59)] {
+        for bad in ["", "Acme", "-a", "a-", "a_b", "xn--80ak6aa92e", "a--b", "hooks", "dash", "www", "mta-sts", &"a".repeat(59)] {
             assert!(check_cell_name(bad).is_err(), "{bad}");
         }
         check_cell_name(&"a".repeat(58)).unwrap();

@@ -215,6 +215,14 @@ enum Cmd {
         #[arg(long, default_value = "control")]
         template: String,
     },
+    /// Print the TCP route `create` makes for a cell (with `tls:` in the settings), for checking it against the
+    /// admission policy (`kubectl create --dry-run=server -f -`).
+    RenderRoute {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        cell: String,
+    },
     /// The restore step in a cell's pod (its init container). Not for people.
     #[command(hide = true)]
     CellInit {
@@ -279,6 +287,12 @@ async fn main() -> anyhow::Result<()> {
             meta.name = Some(format!("{template}-check"));
             meta.namespace = Some(namespace(&cell));
             print_docs(&[json!({ "apiVersion": "v1", "kind": "Pod", "metadata": meta, "spec": tpl.spec })])
+        }
+        Cmd::RenderRoute { config, cell } => {
+            let c = Config::load(&config)?;
+            config::check_cell_name(&cell)?;
+            let tls = c.tls.as_ref().context("the settings have no tls:, so cells have no route")?;
+            print_docs(&[render::route_object(&cell, tls)])
         }
         Cmd::CellInit { cell_dir, replica_dir, data_dir, scratch_dir, control_config } => init::run(&init::Paths {
             cell_dir: &cell_dir,
@@ -548,6 +562,7 @@ async fn admin(cmd: Cmd) -> anyhow::Result<()> {
         | Cmd::Install { .. }
         | Cmd::Policy { .. }
         | Cmd::RenderPod { .. }
+        | Cmd::RenderRoute { .. }
         | Cmd::CellInit { .. }
         | Cmd::SignerInit { .. }
         | Cmd::Provision { .. }

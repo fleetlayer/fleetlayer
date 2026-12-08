@@ -48,6 +48,20 @@ pub const REPLICA_DIR: &str = "/secrets/replica";
 pub const CELL_SECRETS_DIR: &str = "/secrets/cell";
 pub const API_PORT: u16 = 7600;
 pub const HOOKS_PORT: u16 = 7601;
+/// HTTPS, ended in control itself with the cell's own certificate (docs/tls.md): the API's and the webhooks'. The
+/// ingress reaches only these when `tls:` is set; 7600 and 7601 then serve only the cell's own pods and the manager.
+pub const TLS_PORT: u16 = 7443;
+pub const HOOKS_TLS_PORT: u16 = 7444;
+/// In `cell-secrets`, written by the provisioner when `tls:` is set: the cell's API name, its webhooks' name and the
+/// ACME directory, each read by control at start (`names_file`, `hooks_names_file`, `acme_directory_file`).
+pub const TLS_NAMES_KEY: &str = "tls-names";
+pub const TLS_HOOKS_NAMES_KEY: &str = "tls-hooks-names";
+pub const ACME_DIRECTORY_KEY: &str = "acme-directory";
+/// The certificate's private key: on the cell's volume, beside the database but never in it, so the replica and its
+/// escrowed key never hold it.
+pub const TLS_DIR: &str = "/data/tls";
+/// The cell's Traefik route (an IngressRouteTCP), made by the provisioner.
+pub const ROUTE: &str = "control";
 /// The manager's field owner for server-side apply.
 pub const FIELD_MANAGER: &str = "fleetlayer-cells";
 /// The plane signer's node name, ServiceAccount, Deployment and Secret (its join token).
@@ -220,6 +234,8 @@ pub fn render(
             "ports": [
                 { "name": "api", "port": API_PORT, "targetPort": "api" },
                 { "name": "hooks", "port": HOOKS_PORT, "targetPort": "hooks" },
+                { "name": "https", "port": TLS_PORT, "targetPort": "https" },
+                { "name": "hooks-https", "port": HOOKS_TLS_PORT, "targetPort": "hooks-https" },
             ]
         }
     }))?;
@@ -451,12 +467,37 @@ pub fn control_config() -> String {
          setup_code_hash_file: {SETUP_DIR}/{SETUP_CODE_HASH_KEY}\n\
          dashboard_file: {CELL_SECRETS_DIR}/{DASHBOARD_URL_KEY}\n\
          view_token_at_start: {{ name: {DASHBOARD}, token_hash_file: {CELL_SECRETS_DIR}/{VIEW_TOKEN_HASH_KEY} }}\n\
+         tls:\n  names_file: {CELL_SECRETS_DIR}/{TLS_NAMES_KEY}\n  hooks_names_file: {CELL_SECRETS_DIR}/{TLS_HOOKS_NAMES_KEY}\n  \
+         acme_directory_file: {CELL_SECRETS_DIR}/{ACME_DIRECTORY_KEY}\n  listen: 0.0.0.0:{TLS_PORT}\n  \
+         hooks_listen: 0.0.0.0:{HOOKS_TLS_PORT}\n  dir: {TLS_DIR}\n\
          sealed_summaries: true\n\
          sealed_names: true\n\
          key_log_key_file: {CELL_SECRETS_DIR}/{KEY_LOG_KEY}\n\
          key_log_required: true\n\
          support: {{ file: {PLANE_SETTINGS_DIR}/{SUPPORT_SETTINGS_KEY} }}\n"
     )
+}
+
+/// The cell's Traefik route: its API's and its webhooks' names, each passed through untouched (Traefik reads only the
+/// name a client asks for) to control's HTTPS ports. The `fleetlayer-cells-routes` admission policy admits a route in
+/// a cell's namespace only in exactly this shape, with that cell's own names.
+pub fn route_object(cell: &str, tls: &crate::config::Tls) -> Value {
+    let names = tls.names(cell);
+    json!({
+        "apiVersion": "traefik.io/v1alpha1", "kind": "IngressRouteTCP",
+        "metadata": { "name": ROUTE, "namespace": crate::config::namespace(cell),
+                      "labels": { CELL_LABEL: cell } },
+        "spec": {
+            "entryPoints": [tls.entry_point],
+            "routes": [
+                { "match": format!("HostSNI(`{}`)", names.api),
+                  "services": [{ "name": "control", "port": TLS_PORT }] },
+                { "match": format!("HostSNI(`{}`)", names.hooks),
+                  "services": [{ "name": "control", "port": HOOKS_TLS_PORT }] },
+            ],
+            "tls": { "passthrough": true }
+        }
+    })
 }
 
 fn from<T: serde::de::DeserializeOwned>(v: Value) -> anyhow::Result<T> {
@@ -523,6 +564,8 @@ fn pod_spec(release: &Release, generation: u64, volume: u64, node_selector: Valu
             "ports": [
                 { "name": "api", "containerPort": API_PORT },
                 { "name": "hooks", "containerPort": HOOKS_PORT },
+                { "name": "https", "containerPort": TLS_PORT },
+                { "name": "hooks-https", "containerPort": HOOKS_TLS_PORT },
             ],
             "env": [
                 { "name": "FLEETLAYER_CONTROL_DB", "value": DB_PATH },
@@ -613,9 +656,12 @@ fn network_policies(
         }));
     }
     if !config.network.ingress_namespaces.is_empty() {
+        // With `tls:` the ingress passes connections through to the cell's own HTTPS and never reaches plain HTTP,
+        // which would show it node tokens and links.
+        let (api, hooks) = if config.tls.is_some() { (TLS_PORT, HOOKS_TLS_PORT) } else { (API_PORT, HOOKS_PORT) };
         ingress.push(json!({
             "from": config.network.ingress_namespaces.iter().map(|n| from_ns(n)).collect::<Vec<_>>(),
-            "ports": [{ "protocol": "TCP", "port": API_PORT }, { "protocol": "TCP", "port": HOOKS_PORT }]
+            "ports": [{ "protocol": "TCP", "port": api }, { "protocol": "TCP", "port": hooks }]
         }));
     }
     let dns = json!({
@@ -936,5 +982,39 @@ mod tests {
         assert_ne!(signature(&apart), signature(&joined));
         let moved = Container { name: "c".into(), command: args(&["a"]), args: args(&["b"]), ..Default::default() };
         assert_ne!(signature(&apart), signature(&moved));
+    }
+
+    #[test]
+    fn with_tls_the_ingress_reaches_only_https_and_each_cell_routes_its_own_names() {
+        let mut c = sample();
+        c.network.ingress_namespaces = vec!["kube-system".into()];
+        let ingress_ports = |c: &crate::config::Config| -> Vec<i64> {
+            let policies = network_policies("cell-acme", &json!({}), c, false, false).unwrap();
+            let allow = serde_json::to_value(&policies[1]).unwrap();
+            allow["spec"]["ingress"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["from"][0]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"] == "kube-system")
+                .flat_map(|r| r["ports"].as_array().unwrap().iter().map(|p| p["port"].as_i64().unwrap()))
+                .collect()
+        };
+        assert_eq!(ingress_ports(&c), [7600, 7601]);
+        c.tls = Some(crate::config::Tls {
+            zone: "cells.example.com".into(),
+            acme_directory: "https://acme.example/dir".into(),
+            entry_point: "websecure".into(),
+        });
+        assert_eq!(ingress_ports(&c), [7443, 7444], "never plain HTTP from the ingress");
+        let route = route_object("acme", c.tls.as_ref().unwrap());
+        assert_eq!(route["metadata"]["namespace"], "cell-acme");
+        assert_eq!(route["spec"]["tls"]["passthrough"], true);
+        assert_eq!(route["spec"]["routes"][0]["match"], "HostSNI(`acme.cells.example.com`)");
+        assert_eq!(route["spec"]["routes"][0]["services"][0]["port"], 7443);
+        assert_eq!(route["spec"]["routes"][1]["match"], "HostSNI(`acme.hooks.cells.example.com`)");
+        assert_eq!(route["spec"]["routes"][1]["services"][0]["port"], 7444);
+        let control = control_config();
+        assert!(control.contains("names_file: /secrets/cell/tls-names"), "{control}");
+        assert!(control.contains("listen: 0.0.0.0:7443") && control.contains("dir: /data/tls"), "{control}");
     }
 }
