@@ -29,10 +29,11 @@ fn bin_dir() -> PathBuf {
     ])
 }
 
-/// A free port the kernel never hands to an outgoing connection: from below its ephemeral range
-/// (`ip_local_port_range`, 32768 and up on Linux). A port from `bind(0)` is in that range, so while a control plane
-/// is down during a move, another test's connection could be given its port, the control plane put back here couldn't
-/// listen again, and the node had nothing to link to (sc-11263). Each port is handed out once per test binary.
+/// A free port the kernel never hands out by itself: from below its ephemeral range (`ip_local_port_range`, 32768 and
+/// up on Linux), which both `bind(0)` and outgoing connections draw from. A port from `bind(0)` is in that range, so
+/// while a control plane is down during a move, another test's listener (or, less often, a connection) could be given
+/// its port, the control plane put back here couldn't listen again, and the node had nothing to link to (sc-11263).
+/// Each port is handed out once per test binary.
 fn free_port() -> u16 {
     loop {
         let port = candidate_port();
@@ -203,10 +204,12 @@ impl Machine {
             std::thread::sleep(Duration::from_millis(200));
         }
         let tail = |name: &str| {
-            let log = std::fs::read_to_string(self.path(&format!(".local/state/fleetlayer/run/{name}.log")))
-                .unwrap_or_default();
+            let log = String::from_utf8_lossy(
+                &std::fs::read(self.path(&format!(".local/state/fleetlayer/run/{name}.log"))).unwrap_or_default(),
+            )
+            .into_owned();
             let lines: Vec<&str> = log.lines().collect();
-            lines[lines.len().saturating_sub(40)..].join("\n")
+            lines[lines.len().saturating_sub(80)..].join("\n")
         };
         panic!(
             "timed out waiting for the node to link here again\n--- node.log ---\n{}\n--- control.log ---\n{}",
