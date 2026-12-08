@@ -39,12 +39,25 @@ pub fn is_label(label: &str) -> bool {
     label.len() == NAME_LEN && label.bytes().all(|b| ALPHABET.contains(&b))
 }
 
-/// What the daily limit counts by: the address hashed with a salt kept in the database's directory, so the table
-/// never holds an address.
+/// Who a limit counts a client as: an IPv4 address (an IPv4-mapped IPv6 one folded into it), or an IPv6 address's
+/// /64, since one machine gets a whole /64 and could otherwise count as billions of clients.
+pub fn client_key(ip: std::net::IpAddr) -> std::net::IpAddr {
+    use std::net::{IpAddr, Ipv6Addr};
+    match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !u128::from(u64::MAX))),
+        },
+    }
+}
+
+/// What the daily limit counts by: the client's [`client_key`] hashed with a salt kept in the database's directory,
+/// so the table never holds an address.
 pub fn address_hash(salt: &[u8], ip: std::net::IpAddr) -> String {
     let mut h = Sha256::new();
     h.update(salt);
-    h.update(ip.to_string().as_bytes());
+    h.update(client_key(ip).to_string().as_bytes());
     hex::encode(&h.finalize()[..16])
 }
 
@@ -70,28 +83,31 @@ pub async fn claim(db: &SqlitePool, key: &[u8], by: &str, now: i64, per_day: u32
             None => Claim::Name { label, new: false },
         });
     }
-    let (today,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM names WHERE created_by = ? AND created_at > ?")
-        .bind(by)
-        .bind(now - 86_400)
-        .fetch_one(db)
-        .await?;
-    if today >= i64::from(per_day) {
-        return Ok(Claim::TooMany);
-    }
     for _ in 0..8 {
         let label = random_label();
+        // Counting and inserting in one statement, so claims racing each other can't all pass the count.
         let done = sqlx::query(
-            "INSERT INTO names (name, key, created_at, created_by, last_seen) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+            "INSERT INTO names (name, key, created_at, created_by, last_seen) SELECT ?1, ?2, ?3, ?4, ?3 \
+             WHERE (SELECT COUNT(*) FROM names WHERE created_by = ?4 AND created_at > ?5) < ?6 ON CONFLICT DO NOTHING",
         )
         .bind(&label)
         .bind(key)
         .bind(now)
         .bind(by)
-        .bind(now)
+        .bind(now - 86_400)
+        .bind(i64::from(per_day))
         .execute(db)
         .await?;
         if done.rows_affected() == 1 {
             return Ok(Claim::Name { label, new: true });
+        }
+        let (today,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM names WHERE created_by = ? AND created_at > ?")
+            .bind(by)
+            .bind(now - 86_400)
+            .fetch_one(db)
+            .await?;
+        if today >= i64::from(per_day) {
+            return Ok(Claim::TooMany);
         }
         // The same key claimed in a race: hand back what it got.
         if let Some((label,)) =
@@ -199,6 +215,33 @@ mod tests {
         assert_eq!(claim(&db, &[9; 32], "a", 1000, 3).await.unwrap(), Claim::TooMany);
         assert!(matches!(claim(&db, &[9; 32], "other", 1000, 3).await.unwrap(), Claim::Name { .. }));
         assert!(matches!(claim(&db, &[8; 32], "a", 1000 + 86_401, 3).await.unwrap(), Claim::Name { .. }), "a day on");
+    }
+
+    #[test]
+    fn a_64_and_a_mapped_address_count_as_one_client() {
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        assert_eq!(client_key(ip("2001:db8:1:2:aaaa::1")), client_key(ip("2001:db8:1:2:ffff::9")));
+        assert_ne!(client_key(ip("2001:db8:1:2::1")), client_key(ip("2001:db8:1:3::1")));
+        assert_eq!(client_key(ip("::ffff:203.0.113.7")), ip("203.0.113.7"));
+        let salt = [7u8; 32];
+        assert_eq!(address_hash(&salt, ip("::ffff:203.0.113.7")), address_hash(&salt, ip("203.0.113.7")));
+    }
+
+    #[tokio::test]
+    async fn claims_racing_each_other_stay_within_the_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(dir.path()).await.unwrap();
+        let tries = (0..20u8).map(|i| {
+            let db = db.clone();
+            tokio::spawn(async move { claim(&db, &[i; 32], "a", 1000, 3).await })
+        });
+        let mut new = 0;
+        for t in tries {
+            if let Ok(Ok(Claim::Name { new: true, .. })) = t.await {
+                new += 1;
+            }
+        }
+        assert_eq!(new, 3);
     }
 
     #[tokio::test]

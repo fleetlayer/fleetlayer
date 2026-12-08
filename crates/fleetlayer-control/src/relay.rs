@@ -82,6 +82,19 @@ pub fn status() -> Option<Status> {
     STATUS.get().map(|rx| rx.borrow().clone())
 }
 
+/// Middleware for the TLS listener, inside `plain_connect_info`: a connection the relay carried reaches the listener
+/// from loopback, so its `ConnectInfo` becomes the client the relay named, and the limits per address (joins, guests,
+/// peers) and the audit log count that client rather than every relayed one as one.
+pub async fn client_address(mut req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    use axum::extract::ConnectInfo;
+    if let Some(ConnectInfo(peer)) = req.extensions().get::<ConnectInfo<SocketAddr>>().copied()
+        && let Some(client) = fleetlayer_relay::client::relayed_client(peer)
+    {
+        req.extensions_mut().insert(ConnectInfo(SocketAddr::new(client, peer.port())));
+    }
+    next.run(req).await
+}
+
 /// `/healthz`'s view of the tunnel: (degraded, warnings), both empty without a relay.
 pub fn health(now: i64) -> (Vec<String>, Vec<String>) {
     let Some(rx) = STATUS.get() else { return (vec![], vec![]) };
@@ -108,8 +121,8 @@ mod tests {
 
     #[test]
     fn the_label_is_the_one_name_under_the_relay() {
-        let names = vec!["fleet.example.com".to_owned(), "k7m2qx9fpa.fleetlayer.link".to_owned()];
-        assert_eq!(label_for("https://fleetlayer.link", &names).unwrap(), "k7m2qx9fpa");
+        let names = vec!["fleet.example.com".to_owned(), "k7m2qx4fpa.fleetlayer.link".to_owned()];
+        assert_eq!(label_for("https://fleetlayer.link", &names).unwrap(), "k7m2qx4fpa");
         assert!(label_for("https://fleetlayer.link", &names[..1]).is_err());
         let two = vec!["aaaaaaaaaa.fleetlayer.link".to_owned(), "bbbbbbbbbb.fleetlayer.link".to_owned()];
         assert!(label_for("https://fleetlayer.link", &two).is_err());

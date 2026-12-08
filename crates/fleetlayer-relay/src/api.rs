@@ -44,7 +44,7 @@ async fn home() -> Response {
         "Fleetlayer relay",
         "<p>This relay gives computers running <a href=\"https://fleetlayer.ai\">Fleetlayer</a> an https address, so \
          their owners' phones can reach them. It passes each connection through to that computer without opening \
-         it: it can't read what goes through.</p><p>Report abuse of an address here to \
+         it: the computer holds the certificate for its address.</p><p>Report abuse of an address here to \
          <a href=\"mailto:abuse@fleetlayer.ai\">abuse@fleetlayer.ai</a>.</p>",
     )
 }
