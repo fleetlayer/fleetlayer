@@ -211,7 +211,7 @@ has taken it; a refusal shows why, with what was picked and typed still there (s
 the phone (`form-answers` in the fleet's files) before it's sent, and sent from the app's model, never from the card:
 a build that hid the question on Send took its card off screen, and that cancelled the answer a few milliseconds in
 (the control plane logged each as a 499, client closed the request), with nothing kept to retry. One that can't reach
-the control plane says so on the question ("Not sent: your fleet couldn't be reached"), can be stopped and changed, and
+the control plane says so on the question ("Not sent: your fleet couldn't be reached"), can be changed ("Change the answer"), and
 is sent again after 2, 5, 10, 30 and then every 60 seconds; since it names the form's version, sending
 it twice can't answer anything twice, and the phone's own earlier answer coming back as `answeredBy` counts as taken.
 The card reuses the blocked-prompt card's pieces: a form becomes a question prompt (`SessionForm.asPrompt`), each

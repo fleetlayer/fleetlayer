@@ -727,7 +727,7 @@ private fun FormProblem(state: Chats.FormState, drop: (() -> Unit)? = null) {
         is Chats.FormState.Refused -> Notice(NoticeKind.ERROR, state.why)
         Chats.FormState.Unreached -> {
             Notice(NoticeKind.WARNING, ANSWER_UNREACHED)
-            if (drop != null) StepLink("Stop and change the answer", drop)
+            if (drop != null) StepLink("Change the answer", drop)
         }
         else -> {}
     }
@@ -835,7 +835,7 @@ private const val WORDS_LINES = 8
 private fun SendButton(title: String, enabled: Boolean, busy: Boolean = false, go: () -> Unit) {
     BigButton(enabled = enabled && !busy, prominent = true, modifier = Modifier.fillMaxWidth(), height = 42.dp, go = go) { ink ->
         // While it goes: a spinner in place of the words, so the button keeps its size.
-        if (busy) Spinner(size = 18.dp, colour = ink) else Txt(title, Type.subheadline.weight(FontWeight.SemiBold), ink)
+        if (busy) Spinner(Modifier.semantics { contentDescription = "Sending your answer" }, size = 18.dp, colour = ink) else Txt(title, Type.subheadline.weight(FontWeight.SemiBold), ink)
     }
 }
 
