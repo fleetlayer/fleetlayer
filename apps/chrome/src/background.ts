@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+// Modified by Fleetlayer (2026): the button opens the chat panel; the panel's tab context.
 
 
 import { ChromeListeners } from './chromeListeners';
@@ -20,12 +21,14 @@ import { ConnectionBroker } from './connectionBroker';
 import { TabGroupManager } from './tabGroupManager';
 import { TabPicker } from './tabPicker';
 import { TabRegistry } from './tabRegistry';
+import { SessionDirectory } from './sessions';
 
 import type { PageMessage } from './types';
 
 class Extension {
   private _broker: ConnectionBroker;
   private _picker: TabPicker;
+  private _sessions: SessionDirectory;
   private _ready: Promise<unknown>;
 
   constructor() {
@@ -35,19 +38,11 @@ class Extension {
     this._ready = Promise.all([registry.ready, groups.ready]);
     this._picker = new TabPicker(registry, groups);
     this._broker = new ConnectionBroker(registry, groups, this._picker, listeners);
+    this._sessions = new SessionDirectory(registry);
     chrome.runtime.onMessage.addListener(this._onMessage.bind(this));
-    chrome.action.onClicked.addListener(() => void this._showManagePage());
-  }
-
-  private async _showManagePage(): Promise<void> {
-    const url = chrome.runtime.getURL('manage.html');
-    const [tab] = await chrome.tabs.query({ url });
-    if (!tab) {
-      await chrome.tabs.create({ url });
-      return;
-    }
-    await chrome.tabs.update(tab.id!, { active: true });
-    await chrome.windows.update(tab.windowId, { focused: true });
+    // Fleetlayer: the button opens the side panel, with the chat of the agent whose tab this is. The panel links to
+    // the page of agents using this browser, which the button used to open.
+    void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
   }
 
   // Chrome does not support promise-based message handlers: https://issues.chromium.org/issues/40753031
@@ -71,6 +66,8 @@ class Extension {
         return { sessions: this._broker.status() };
       case 'disconnect':
         return this._broker.disconnect(message.sessionId);
+      case 'tabContext':
+        return await this._sessions.context(message.tabId);
       case 'keepalive':
         // The message itself resets the idle timer of the service worker.
         return;

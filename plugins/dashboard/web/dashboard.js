@@ -1239,3 +1239,16 @@ signin.restore();
     sync(panel);
   });
 })();
+
+// In Fleetlayer for Chrome's side panel (body.framed, src/panel.rs), a link to another page opens in a tab of its own,
+// so the panel stays on the session the person is chatting with. Links within the page (older messages) stay here.
+if (document.body.classList.contains("framed")) {
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest("a[href]");
+    if (!a || a.target || e.defaultPrevented || e.button !== 0) return;
+    const u = new URL(a.href, location.href);
+    if (u.origin === location.origin && u.pathname === location.pathname) return;
+    e.preventDefault();
+    window.open(u.href, "_blank", "noopener");
+  });
+}

@@ -185,6 +185,17 @@ each time someone uses their passkey (over its own token), so neither a session 
 dashboard's token can skip it. An invite's link is shown once, on the page, never in an address. One person makes at
 most 20 invites an hour.
 
+## In Chrome's side panel
+
+[Fleetlayer for Chrome](chrome.md) shows a session's page in Chrome's side panel, beside the tabs that agent opened:
+its conversation, the message box and the questions waiting for you. Inside the panel the page drops the sidebar and
+opens other links in a new tab. It uses your dashboard sign-in; signed out, the panel offers **Sign in**, which opens
+the sign-in page in a tab and comes back by itself once you've signed in.
+
+The dashboard lets only that extension frame its pages (`frame-ancestors` naming the extension's own origin, in place
+of the `X-Frame-Options: DENY` it sent before), so no website can put the dashboard's forms inside its page. Chrome
+sends the dashboard's sign-in cookie to frames inside an extension's own pages, so the panel needs nothing else.
+
 ## Live updates
 
 Each open page holds a stream from the dashboard (`GET /_/live`, server-sent events). It says at once when a question

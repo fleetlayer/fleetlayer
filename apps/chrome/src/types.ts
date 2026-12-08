@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// Modified by Fleetlayer (2026): a session's name in its status.
+// Modified by Fleetlayer (2026): a session's name in its status, the session a connection is for, the panel's message.
 
 
 export type GroupColor = `${chrome.tabGroups.Color}`;
@@ -24,6 +24,8 @@ export type SessionOptions = {
   tabGroup?: { title?: string, color?: string };
   background: boolean;
   closeTabsOnDisconnect: boolean;
+  // Fleetlayer: the session this connection is for, as the Fleetlayer node named it (`<tab>@<node>`).
+  fleetlayerSession?: string;
 };
 
 export type Selection = {
@@ -57,4 +59,6 @@ export type PageMessage =
   | { type: 'connect', options: SessionOptions, selection: Selection }
   | { type: 'keepalive' }
   | { type: 'getStatus' }
-  | { type: 'disconnect', sessionId: number };
+  | { type: 'disconnect', sessionId: number }
+  // Fleetlayer: what the chat panel shows for a tab.
+  | { type: 'tabContext', tabId: number };

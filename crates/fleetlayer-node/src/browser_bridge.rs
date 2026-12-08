@@ -68,6 +68,10 @@ pub const READY_ENV: &str = "FLEETLAYER_BROWSER_BRIDGE_READY";
 /// ([`Note`]): how the node tells a tab taken away from the agent from one that was closed, or whose debugging the
 /// person cancelled, when Playwright says only that the page has gone.
 pub const EVENTS_ENV: &str = "FLEETLAYER_BROWSER_BRIDGE_EVENTS";
+/// The session the connection is for, as the control plane named the caller (`<tab>@<node>`, or `<session ID>@<node>`
+/// while names are sealed): the bridge adds it to the connect page's address (`fleetlayerSession`), so Fleetlayer's
+/// extension knows which session a tab group is, for its chat panel, from the node rather than from a group's title.
+pub const SESSION_ENV: &str = "FLEETLAYER_BROWSER_SESSION";
 /// The browser to open the connect page in: an app bundle (`…/Google Chrome Beta.app`) or a program. Default on
 /// macOS: Google Chrome. Needed everywhere else.
 pub const CHROME_ENV: &str = "FLEETLAYER_CHROME";
@@ -1540,10 +1544,11 @@ fn failed(command: &str, error: &str) -> Option<String> {
     Some(json!({"id": id, "error": error}).to_string())
 }
 
-/// The connect page's address with the bridge's address in place of the relay's, the relay's address, and whether
-/// the page carries a token (the extension then connects by itself). None when the address isn't a connect page's
-/// (no `mcpRelayUrl`), or the relay isn't on this machine.
-pub fn reroute(page: &str, port: u16) -> Option<(String, String, bool)> {
+/// The connect page's address with the bridge's address in place of the relay's (and the session's, [`SESSION_ENV`],
+/// in place of any the page had), the relay's address, and whether the page carries a token (the extension then
+/// connects by itself). None when the address isn't a connect page's (no `mcpRelayUrl`), or the relay isn't on this
+/// machine.
+pub fn reroute(page: &str, port: u16, session: Option<&str>) -> Option<(String, String, bool)> {
     let mut url = reqwest::Url::parse(page).ok()?;
     let pairs: Vec<(String, String)> = url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
     let relay = pairs.iter().find(|(k, _)| k == "mcpRelayUrl").map(|(_, v)| v.clone())?;
@@ -1555,9 +1560,17 @@ pub fn reroute(page: &str, port: u16) -> Option<(String, String, bool)> {
     let token = pairs.iter().any(|(k, v)| k == "token" && !v.is_empty());
     // The same path: its random part is what lets the extension, and nobody else on this machine, in.
     let own = format!("ws://127.0.0.1:{port}{}", parsed.path());
-    url.query_pairs_mut().clear().extend_pairs(
-        pairs.iter().map(|(k, v)| (k.as_str(), if k == "mcpRelayUrl" { own.as_str() } else { v.as_str() })),
+    let mut query = url.query_pairs_mut();
+    query.clear().extend_pairs(
+        pairs
+            .iter()
+            .filter(|(k, _)| k != "fleetlayerSession")
+            .map(|(k, v)| (k.as_str(), if k == "mcpRelayUrl" { own.as_str() } else { v.as_str() })),
     );
+    if let Some(session) = session {
+        query.append_pair("fleetlayerSession", session);
+    }
+    drop(query);
     Some((url.to_string(), relay, token))
 }
 
@@ -1618,6 +1631,8 @@ pub struct Settings {
     pub fill: bool,
     /// [`VIEW_ENV`].
     pub view: Option<std::path::PathBuf>,
+    /// [`SESSION_ENV`].
+    pub session: Option<String>,
 }
 
 impl Settings {
@@ -1636,6 +1651,7 @@ impl Settings {
                 .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off")),
             fill: var(FILL_ENV).is_some_and(|v| v == "1"),
             view: var(VIEW_ENV).map(Into::into),
+            session: var(SESSION_ENV),
         }
     }
 }
@@ -1767,7 +1783,7 @@ async fn accept(listener: tokio::net::TcpListener, path: String, relay: String, 
 }
 
 async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()> {
-    let Settings { chrome, key, log: to, ready, notes, refused, hide_password_managers, fill, view: view_path } =
+    let Settings { chrome, key, log: to, ready, notes, refused, hide_password_managers, fill, view: view_path, session } =
         settings;
     let log = |line: &str| log(to.as_deref(), line);
     let macos = cfg!(target_os = "macos");
@@ -1775,7 +1791,7 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
     let page = if args.last().is_some_and(|a| !a.starts_with('-')) { args.pop() } else { None };
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
-    let Some((page, relay, token)) = page.as_deref().and_then(|p| reroute(p, port)) else {
+    let Some((page, relay, token)) = page.as_deref().and_then(|p| reroute(p, port, session.as_deref())) else {
         // Not a connect page: open what was asked, as the opener did before there was a bridge.
         let cmd = opener(chrome.as_deref(), macos, &args, page.as_deref()).map_err(anyhow::Error::msg)?;
         spawn(&cmd)?;
@@ -2949,7 +2965,7 @@ mod tests {
     fn the_connect_page_names_the_bridge_and_keeps_everything_else() {
         let page = "chrome-extension://abc/connect.html?mcpRelayUrl=ws%3A%2F%2F%5B%3A%3A1%5D%3A62890%2Fextension%2F7b69&\
                     client=%7B%22name%22%3A%22my+tab%22%7D&protocolVersion=2&tabGroupTitle=my+tab&background=true&token=t0k";
-        let (rerouted, relay, token) = reroute(page, 5000).unwrap();
+        let (rerouted, relay, token) = reroute(page, 5000, None).unwrap();
         assert!(token, "the extension connects by itself");
         assert_eq!(relay, "ws://[::1]:62890/extension/7b69");
         let url = reqwest::Url::parse(&rerouted).unwrap();
@@ -2962,10 +2978,17 @@ mod tests {
             ("true".into(), "t0k".into(), "2".into())
         );
         assert!(rerouted.starts_with("chrome-extension://abc/connect.html?"));
+        assert!(!rerouted.contains("fleetlayerSession"), "no session, none added");
+        // The session the node named, in place of any the page had: the extension's chat opens that session.
+        let named = format!("{page}&fleetlayerSession=other%40elsewhere");
+        let (rerouted, _, _) = reroute(&named, 5000, Some("my tab@laptop")).unwrap();
+        let url = reqwest::Url::parse(&rerouted).unwrap();
+        let sessions: Vec<_> = url.query_pairs().filter(|(k, _)| k == "fleetlayerSession").map(|(_, v)| v.into_owned()).collect();
+        assert_eq!(sessions, ["my tab@laptop"]);
         // Not a connect page, or a relay somewhere else: left alone.
-        assert_eq!(reroute("https://example.com/", 5000), None);
-        assert_eq!(reroute("chrome-extension://abc/connect.html?mcpRelayUrl=ws%3A%2F%2Fexample.com%2Fx", 5000), None);
-        assert_eq!(reroute("--no-first-run", 5000), None);
+        assert_eq!(reroute("https://example.com/", 5000, None), None);
+        assert_eq!(reroute("chrome-extension://abc/connect.html?mcpRelayUrl=ws%3A%2F%2Fexample.com%2Fx", 5000, None), None);
+        assert_eq!(reroute("--no-first-run", 5000, None), None);
     }
 
     #[test]
@@ -3046,6 +3069,7 @@ mod tests {
             hide_password_managers: true,
             fill: false,
             view: Some(dir.path().join("view.sock")),
+            session: Some("my tab@laptop".into()),
         };
         let bridge = tokio::spawn(run(vec!["--open-in-background".into(), page], settings));
         // The extension: reads the page's address and connects to the bridge it names.
@@ -3058,6 +3082,8 @@ mod tests {
         let url = reqwest::Url::parse(&rerouted).unwrap();
         let own = url.query_pairs().find(|(k, _)| k == "mcpRelayUrl").unwrap().1.into_owned();
         assert_ne!(own, format!("ws://127.0.0.1:{relay_port}/extension/id1"));
+        let session = url.query_pairs().find(|(k, _)| k == "fleetlayerSession").map(|(_, v)| v.into_owned());
+        assert_eq!(session.as_deref(), Some("my tab@laptop"), "the page names the session the node gave");
         // Another path on the bridge's port is turned away.
         assert!(tokio_tungstenite::connect_async(own.replace("/extension/id1", "/other")).await.is_err());
         let (mut ext, _) = tokio_tungstenite::connect_async(own).await.unwrap();

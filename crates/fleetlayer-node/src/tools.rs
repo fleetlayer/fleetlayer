@@ -2755,6 +2755,11 @@ pub async fn serve(node: Arc<Node>, req: ToolServe) -> Result<Value, RpcError> {
         && open_chrome(&node.home, chrome).map_err(RpcError::refused)?
     {
         focus = Focus::start(&node, &tool.name, &mut env);
+        if focus.is_some() {
+            // Which session this browser is for, as the control plane named the caller: Fleetlayer's extension opens
+            // that session's chat beside its tabs.
+            env.insert(crate::browser_bridge::SESSION_ENV.into(), req.caller.clone());
+        }
         if focus.is_some() && tool.fill_secret.is_some() {
             env.insert(crate::browser_bridge::FILL_ENV.into(), "1".into());
             let filter = effective_filter(&tool);

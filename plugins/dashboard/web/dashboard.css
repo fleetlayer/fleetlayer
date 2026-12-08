@@ -72,6 +72,10 @@ body.app { display: grid; grid-template-columns: 15rem minmax(0, 1fr); min-heigh
 .live[data-state="updated"] .live-dot { animation: ping 900ms var(--ease-out) 1; }
 @keyframes ping { from { transform: scale(1.9); opacity: 0.35; } to { transform: scale(1); opacity: 1; } }
 .mobilebar, .scrim { display: none; }
+/* In Fleetlayer for Chrome's side panel (src/panel.rs): the page alone, no sidebar, for a narrow panel. */
+body.app.framed { display: block; background: var(--color-paper); }
+.framed .side, .framed .mobilebar, .framed .scrim { display: none; }
+.framed main.wrap { padding-left: var(--space-xs); padding-right: var(--space-xs); }
 @media (max-width: 47.99rem) {
   body.app { display: block; }
   .mobilebar {
@@ -519,6 +523,10 @@ main.wrap:has(> .session-top) {
   .session-top { top: 3.25rem; }
   main.wrap:has(> .session-top) { min-height: calc(100dvh - 3.25rem); padding-top: var(--space-sm); }
 }
+/* Framed, there's no bar above it: the session's head sticks to the top. */
+.framed .session-top { top: 0; }
+.framed main.wrap:has(> .session-top) { min-height: 100dvh; }
+.framed .signed-out-wrap { top: var(--space-sm); }
 .session-details-body .facts { margin-bottom: 0; }
 .session-details-body section { margin-top: var(--space-md); }
 .restart-form { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-sm); margin-top: var(--space-xs); }

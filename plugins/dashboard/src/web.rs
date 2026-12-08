@@ -457,6 +457,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/live", get(crate::live::stream))
         .route("/managers", get(page_managers))
         .route("/sessions/{node}/{session}", get(page_session))
+        .route("/_/panel/session", get(crate::panel::open_session))
         .route("/_/sessions/{node}/{session}/chat", get(session_chat))
         .route("/_/sessions/{node}/{session}/image", get(session_image))
         // A POST, but it only reads.
@@ -508,6 +509,7 @@ pub fn router(app: Arc<App>) -> Router {
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(app.clone(), crate::view_only::layer))
         .layer(axum::middleware::map_response(security_headers))
+        .layer(axum::middleware::from_fn(crate::panel::layer))
         .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
         .layer(axum::middleware::from_fn_with_state(app.clone(), public_layer))
         .with_state(app)
@@ -519,12 +521,14 @@ pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener) -> anyhow::
 }
 
 /// Scripts and styles from the dashboard itself, plus the inline styles of Fleetlayer's shared pages (the first
-/// paint's background, the sign-in hop), allowed by their hashes.
+/// paint's background, the sign-in hop), allowed by their hashes. Framed only by Fleetlayer for Chrome's panel
+/// ([`crate::panel`]), never by a web page.
 static CSP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
         "default-src 'none'; script-src 'self'; style-src 'self' {}; style-src-attr 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; \
-        connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-        *fleetlayer_web::STYLE_SRC
+        connect-src 'self'; form-action 'self'; {}; base-uri 'none'",
+        *fleetlayer_web::STYLE_SRC,
+        crate::panel::FRAME_ANCESTORS
     )
 });
 
@@ -534,7 +538,8 @@ async fn security_headers(mut res: Response) -> Response {
         h.insert(header::HeaderName::from_static(k), HeaderValue::from_static(v));
     };
     h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&CSP).expect("a header value"));
-    set(h, "x-frame-options", "DENY");
+    // No X-Frame-Options: its DENY would also refuse the extension's panel, which the policy's frame-ancestors allows
+    // (and browsers that know frame-ancestors follow it over X-Frame-Options anyway).
     set(h, "referrer-policy", "no-referrer");
     set(h, "x-content-type-options", "nosniff");
     if !h.contains_key(header::CACHE_CONTROL) {
@@ -783,7 +788,7 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
 <script src="/_/assets/dashboard.js" defer></script>
 {select}
 </head>
-<body class="app" data-waiting="0">
+<body class="app{framed}" data-waiting="0">
 <header class="mobilebar">{brand}<button class="btn btn-sm btn-ghost menu-btn" type="button" aria-controls="side" aria-expanded="false">{menu}<span>Menu</span></button></header>
 <aside class="side" id="side">
 <div class="side-top">{brand}</div>
@@ -797,6 +802,7 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
         esc(refresh),
         menu = crate::icons::icon("menu-2"),
         head = fleetlayer_web::HEAD,
+        framed = if crate::panel::framed() { " framed" } else { "" },
         banner = if app.public.is_some() { DEMO_BANNER } else { "" },
         // What the live stream covers in full: these pages poll only slowly while it's up.
         // A frozen demo holds no stream: nothing changes, and a browser waiting for a quiet network would wait forever.

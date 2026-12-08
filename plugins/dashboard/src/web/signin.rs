@@ -19,6 +19,8 @@ pub(crate) fn safe_next(next: Option<&str>) -> String {
         Some(n) if n.starts_with('/') && !n.starts_with("//") && !n.starts_with("/\\") && !n.starts_with("/_/") => {
             n.to_string()
         }
+        // The extension's panel, back on the session it was opening (`crate::panel`).
+        Some(n) if n.starts_with("/_/panel/session?") => n.to_string(),
         // The one app page someone comes back to after signing in: confirming a window after their passkey.
         Some(n) if is_confirm_path(n) => n.to_string(),
         _ => "/".into(),
@@ -73,6 +75,10 @@ pub(super) async fn login_page(State(app): St, Query(q): Query<NextQuery>) -> Re
     let next = safe_next(q.next.as_deref());
     if app.auth.is_open() {
         return Redirect::to(&next).into_response();
+    }
+    // In the extension's panel, a passkey can't be asked for: sign in in a tab, and the panel follows.
+    if crate::panel::framed() {
+        return crate::panel::sign_in(&next);
     }
     let enc: String = form_urlencoded::byte_serialize(next.as_bytes()).collect();
     if app.auth.oidc.is_some() && app.auth.key.is_none() && !app.auth.browser {
