@@ -240,7 +240,7 @@ class AppModel(
         private set
 
     /** Whether this phone answers for the fleet, so the Approvals tab shows, and how many requests wait. */
-    val approvalsShown: Boolean get() = approvals?.enrolment != null
+    val approvalsShown: Boolean get() = approvals.let { it != null && (it.enrolment != null || it.chain != null) }
     val approvalsPending: Int get() = approvals?.pending?.size ?: 0
 
     /** The current fleet's client, for the screens still to come. */
@@ -520,7 +520,10 @@ class AppModel(
         val reading = issuerReads?.takeIf { sealingKey !== NoSealingKey }?.let { reads ->
             SummaryReading(reads, sealingKey, signIn, store, deviceName) { kotlin.time.Clock.System.now().toEpochMilliseconds() }
         }
-        approvals = Approvals(scope, client, signers(account), store, account.address, account.handle, signIn, deviceName, reading)
+        approvals = Approvals(
+            scope, client, signers(account), store, account.address, account.handle, signIn, deviceName, reading,
+            chain = chains?.approver(client, account),
+        )
         // Transcript pages and hits a node sealed to this phone open here, with node keys from the sign-in service.
         val reads = issuerReads?.takeIf { reading != null }
         val approvals = approvals

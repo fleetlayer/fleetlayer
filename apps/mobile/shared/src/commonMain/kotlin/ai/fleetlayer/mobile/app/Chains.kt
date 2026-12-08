@@ -14,8 +14,8 @@ class Chains(
     private val hardware: ApproverHardware,
     private val crypto: PlaneRootCrypto,
     private val preferences: Preferences,
-    /** A fleet's plane root, by its address, with no token. */
-    private val roots: (address: String) -> JoinRoots,
+    /** A fleet's plane root, by its address, with no token; null for an address with none (the made-up fleets). */
+    private val roots: (address: String) -> JoinRoots?,
     /** A fleet's control plane, by its address, with no token. */
     private val transport: (address: String) -> Transport,
     /** Seconds since 1970. */
@@ -24,8 +24,10 @@ class Chains(
     /** Why this phone can't join a chain (no secure hardware, no face or fingerprint set up); null when it can. */
     fun unavailable(): String? = hardware.unavailable()
 
-    suspend fun join(address: String, code: String, label: String, host: JoinHost): JoinResult =
-        ChainJoin(transport(address), roots(address), hardware, crypto, now).run(code, label, host)
+    suspend fun join(address: String, code: String, label: String, host: JoinHost): JoinResult {
+        val roots = roots(address) ?: return JoinResult.NotJoined("That fleet has no chains to join.")
+        return ChainJoin(transport(address), roots, hardware, crypto, now).run(code, label, host)
+    }
 
     /** The place this phone keeps on the chain at that fleet, when it joined one there. */
     fun record(account: Account): ChainRecord? = preferences.string(key(account))?.let(ChainRecord::parse)

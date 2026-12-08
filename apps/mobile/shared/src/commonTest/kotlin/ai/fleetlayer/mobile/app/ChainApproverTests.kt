@@ -82,4 +82,17 @@ class ChainApproverTests {
         runCatching { approver.fetch("ap_1") }
         assertEquals(emptyMap<String, String>(), sent.single().headers)
     }
+
+    @Test
+    fun approvalsOnAChainListAndAnswerWithTheChainKey() = runTest {
+        val approvals = Approvals(
+            backgroundScope, client, DemoSigner(), MemoryStore(), "https://fleet.example.com", "lee", DemoSignIn(), "phone",
+            chain = approver,
+        )
+        assertEquals(approver, approvals.decider)
+        assertNull(approvals.approver, "no approver key is needed")
+        runCatching { approvals.refresh() }
+        assertEquals("v1/approvals", sent.first().path)
+        assertEquals(emptyMap<String, String>(), sent.first().headers)
+    }
 }

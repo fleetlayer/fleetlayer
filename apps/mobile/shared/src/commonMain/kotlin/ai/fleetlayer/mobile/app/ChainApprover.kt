@@ -27,18 +27,18 @@ class ChainApprover(
     private val client: Client<Transport>,
     private val keys: ChainKeys,
     val signer: ChainSigner,
-) {
+) : Decider {
     /** The pending requests, newest first. */
-    suspend fun pending(): List<ListedApproval> = client.approvals(null)
+    override suspend fun pending(): List<ListedApproval> = client.approvals(null)
 
     /** One request, as the control plane holds it now. */
-    suspend fun fetch(id: String): ApprovalAnswer {
+    override suspend fun fetch(id: String): ApprovalAnswer {
         if (!Approval.isID(id)) throw APIError.NotFound
         return client.approval(id, null)
     }
 
     /** Approves or refuses the request as it was fetched, signed with the chain key after the person's face or finger. */
-    suspend fun decide(fetched: ApprovalAnswer, approve: Boolean, reason: String): Decided {
+    override suspend fun decide(fetched: ApprovalAnswer, approve: Boolean, reason: String): Decided {
         // The tenant is the fleet the plane says the request is in: it's signed, so a decision for one tenant never
         // counts in another; plane, root, chain and key are this phone's own.
         val tenant = fetched.fleet?.id ?: throw NoFleet()
