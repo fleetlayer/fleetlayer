@@ -25,7 +25,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -64,8 +63,12 @@ fun ConnectScreen(adding: Boolean = false) {
     }
     Column(Modifier.fillMaxSize().background(colours.background).then(if (adding) Modifier else Modifier.statusBarsPadding())) {
         if (!adding) {
-            // The navigation bar's large title, lower than a tab's.
-            Txt("Fleetlayer", Type.largeTitle, modifier = Modifier.padding(start = Measure.side + 0.6.dp, top = 58.dp, bottom = 0.dp), maxLines = 1)
+            // What the app is for, in the reader's words, then the two ways in.
+            Column(Modifier.padding(start = Measure.side + 0.6.dp, end = Measure.side, top = 58.dp)) {
+                Txt(SIGN_IN_TITLE, Type.largeTitle.size(Type.body.fontSize * (28f / 17f)).copy(lineHeight = Type.body.lineHeight * (33.4f / 20.3f)))
+                Spacer(Modifier.height(6.dp))
+                Txt(SIGN_IN_LINE, Type.body, colours.secondary)
+            }
         }
         FormScroll {
             FormSection(header = "Fleet", gap = if (adding) 13.dp else 21.dp) {
@@ -91,14 +94,8 @@ fun ConnectScreen(adding: Boolean = false) {
                     row { ButtonRow(it, "Look around a demo fleet", enabled = !form.working, centred = true) { scope.launch { form.demo() } } }
                 }
             }
-            FormSection(gap = if (form.offersDemo) 24.dp else SECTION_GAP + 1.dp) {
-                row { place ->
-                    FormRow(place, onClick = { showsToken = !showsToken }) {
-                        Txt("Device token", Type.body, modifier = Modifier.weight(1f), maxLines = 1)
-                        Symbol(Symbols.chevron, colours.label, 15.dp, Modifier.rotate(if (showsToken) 90f else 0f))
-                    }
-                }
-                if (showsToken) {
+            if (showsToken) {
+                FormSection(header = "Device token", gap = if (form.offersDemo) 24.dp else SECTION_GAP + 1.dp) {
                     row { FieldRow(it, "fld_…", form.token, { text -> form.token = text }, FieldKind.SECRET) }
                     row { place ->
                         FormRow(place) {
@@ -108,10 +105,19 @@ fun ConnectScreen(adding: Boolean = false) {
                         }
                     }
                 }
+            } else {
+                // For a fleet that doesn't sign devices in yet: a quiet link, under everything else.
+                Box(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 16.dp), contentAlignment = Alignment.Center) {
+                    Txt(USE_TOKEN, Type.footnote, colours.accent, Modifier.clickable { showsToken = true }.padding(8.dp), maxLines = 1)
+                }
             }
         }
     }
 }
+
+private const val SIGN_IN_TITLE = "Answer your agents from anywhere"
+private const val SIGN_IN_LINE = "Sign in to your fleet, or look around a demo fleet first."
+private const val USE_TOKEN = "Use a device token"
 
 /**
  * Covers the app until the person unlocks it with Face ID, Touch ID or the phone's passcode, and again each time it
