@@ -85,7 +85,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -138,12 +141,17 @@ fun ChatList(
     // Two rows with one key would stop the app (the list refuses them): the first one is shown.
     val reversed = remember(entries) { entries.distinctBy { it.id }.asReversed() }
     val accent = colours.accent
+    // A finger held still long enough to start a text selection: the list doesn't scroll until it lifts, so dragging
+    // it extends the selection (Nathan, 8 Dec: the drag scrolled the chat instead).
+    var holding by remember { mutableStateOf(false) }
     LazyColumn(
         modifier
+            .holdStopsScrolling { holding = it }
             .nestedScroll(dismissal)
             // A tap anywhere in the conversation puts the keyboard away. Buttons and links under it still get the tap.
             .pointerInput(focus) { detectTapGestures { focus.clearFocus() } },
         state = state,
+        userScrollEnabled = !holding,
         reverseLayout = true,
         // A little air between the last message and the message box.
         contentPadding = PaddingValues(top = top, bottom = 10.dp),
@@ -899,5 +907,34 @@ private fun FoldButton(folded: Boolean, tint: Color, toggle: () -> Unit, modifie
         contentAlignment = Alignment.Center,
     ) {
         Symbol(if (folded) Symbols.chevronDown else Symbols.chevronUp, tint, 13.dp)
+    }
+}
+
+/**
+ * Tells when a finger has been held still for a long press (where a text selection starts) and when it lifts. It only
+ * watches (the Initial pass, nothing consumed), so the selection, taps and links still get every event.
+ */
+internal fun Modifier.holdStopsScrolling(holding: (Boolean) -> Unit): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        val slop = viewConfiguration.touchSlop
+        // True when the finger lifted or moved before the long press: a tap or a scroll, not a hold.
+        val ended = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+            var over = false
+            while (!over) {
+                val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id }
+                over = change == null || !change.pressed || (change.position - down.position).getDistance() > slop
+            }
+            true
+        }
+        if (ended != null) return@awaitEachGesture
+        holding(true)
+        try {
+            while (awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }) {
+                // Held: the selection follows the finger.
+            }
+        } finally {
+            holding(false)
+        }
     }
 }
