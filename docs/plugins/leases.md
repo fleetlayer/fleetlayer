@@ -11,7 +11,8 @@ Leases for agents across a fleet. A lease is a claim on something for a while, h
 
 Every lease ends on its own: when its holder releases it, at its time limit (TTL), or when its holder dies. A holder
 is a session (it stops running, its node goes offline, or it stays idle too long) or, for a script, a process (it
-exits).
+exits). A kind with `ttl: session` gives a session's lease no time limit: it lasts as long as the session works, for
+months if need be, and ends when the session stops or stalls.
 
 It's a node plugin that ships with Fleetlayer as `fleetlayer-leases`. One authority keeps every lease: run it on a
 machine that's always on (a home server, a VPS). Agents everywhere reach it through a tool its node shares, so the
@@ -74,7 +75,8 @@ kinds:
 
   gmail-filter:
     approval: true              # the access policy decides each new payload, once
-    ttl: 24h
+    ttl: session                # a session's lease lasts while the session works (below)
+    stalled_after: 6h           # ...and ends once it's been blocked on the person this long (default 6h)
     max_per_holder: 5
     events: leases              # lease.started and lease.ended go to this channel
     applier: ["-@mail-box"]     # the service that applies its leases (below); `*` matches any characters
@@ -93,8 +95,9 @@ the last good kinds running, and the plugin reports the problem.
 |---|---|
 | `slots` | At most this many held at once; the others wait, first come first served. Leave it out for no limit. |
 | `per` | Count `slots` per value of this payload field instead of for the whole kind: a lock per named thing. `terraform` above lets one session hold `racks/us` while another holds `dns`, and a second session asking for `racks/us` waits in that component's own line. The field must be one of the payload's `required` fields, with a pattern; its value is kept in one spelling (trimmed, lower case, no empty or `./` path parts), so `Racks//US/` and `racks/us` are the same lock. The policy decides who may take a lease of the kind (`tool:leases/acquire/<kind>`), not which values: anyone who may take it may lock any value its pattern allows. |
-| `ttl`, `max_ttl` | The time limit a lease gets, and the most a caller may ask for with `--ttl`. |
-| `idle` | A held lease whose session has been idle (or waiting on the person) this long ends. `--idle` sets it per lease. |
+| `ttl`, `max_ttl` | The time limit a lease gets, and the most a caller may ask for with `--ttl`. `ttl: session`: a session's lease has no time limit and lasts while the session works (a mail filter kept while a coordinator watches CI for months); a script's still gets 2h, and a session that passes `--ttl` gets that. Only for a kind without `slots` (a slot must come back when its holder rests); `max_per_holder` then bounds how many one session keeps. |
+| `idle` | A held lease whose session has been idle (or waiting on the person) this long ends. `--idle` sets it per lease. Not for a session's lease under `ttl: session`: resting between events is what such a session does. |
+| `stalled_after` | Only with `ttl: session`: a session's lease ends once its session has been blocked on the person (a permission prompt or a question nobody answers) this long. Default 6h. |
 | `approval` | Each new payload is decided by the access policy (below) before the lease can start. Needs `payload`. |
 | `payload` | The kind takes a JSON object of strings, at most 600 bytes: `required` fields, a pattern per field in `fields` that must match the whole value, and `others: true` to allow fields not named. Control and invisible characters (zero-width, direction marks) are refused, so the person sees everything they approve. Leave it out and the kind takes none. |
 | `max_per_holder` | The most leases of this kind one holder may have at once. |
@@ -185,7 +188,7 @@ of its sessions). On the authority's machine, `fleetlayer-leases release <id>` e
 
 | Holder | Tied to | Ends when |
 |---|---|---|
-| A session (`acquire` run by an agent) | The session, by its `<tab>@<node>` | The session stops running (after 2 minutes unseen), its node goes offline (after 5 minutes), or a held lease's session stays idle or waits on the person for the idle limit |
+| A session (`acquire` run by an agent) | The session, by its `<tab>@<node>` | The session stops running (after 2 minutes unseen), its node goes offline (after 5 minutes), or a held lease's session stays idle or waits on the person for the idle limit. Under `ttl: session`: only once it's been blocked on the person for `stalled_after`, never for resting, and never at a TTL |
 | A script, or `--pid` | A process on the caller's machine | The process exits: a keeper (`fleetlayer lease keep`, started in the background by `acquire` as soon as the request is in line) watches it, holds a connection to the authority while it lives, and releases the lease (or withdraws the request from the line) within seconds of it exiting, a `kill -9` included. If the keeper itself goes away, the lease ends 2 minutes later |
 
 If the connection drops while a caller waits with `--wait` (the authority, its node or the control plane
@@ -205,7 +208,7 @@ come back: the node cancels the calls the caller left running (MCP's `notificati
 them, so a wait nobody follows any more doesn't stay attached to its request. (Before, a request whose caller died could
 stay in line until someone released it by hand.)
 
-Every lease also ends at its TTL. A session-tied lease suits work done in the agent's own turns. For a long build in
+Every lease also ends at its TTL, except a session's under `ttl: session`. A session-tied lease suits work done in the agent's own turns. For a long build in
 the background, tie the lease to the build's process (`--pid`), or keep waiting for it in the foreground: an agent
 that ends its turn is idle, and loses the lease after the idle limit. If the authority can't read the fleet (its node
 isn't linked), sessions are left alone, and the plugin reports it after 5 minutes.
@@ -263,7 +266,7 @@ A kind with `events: <channel>` publishes on that channel, with the kind as the 
 
 - `lease.started`: `body.lease` says which lease and when (`id`, `kind`, `holder`, `phase`, `startedAt`,
   `expiresAt`...), and `body.firstOfKey` is true when no other held lease has the same payload: create the filter.
-- `lease.ended`: `body.lease` adds `endedAt`, `why` (`released`, `expired`, `idle`, `session_gone`, `node_gone`,
+- `lease.ended`: `body.lease` adds `endedAt`, `why` (`released`, `expired`, `idle`, `stalled`, `session_gone`, `node_gone`,
   `process_gone`, `cancelled`, `kind_removed`, `not_applied`, `ended_by_person`) and `by`, and `body.lastOfKey` is true when no held lease has the same
   payload any more: remove the filter. Only leases that started have an ended event.
 

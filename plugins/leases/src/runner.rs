@@ -1797,7 +1797,7 @@ impl Authority {
                     "description": k.description,
                     "slots": k.slots,
                     "approval": k.approval,
-                    "ttl": crate::engine::words(k.ttl),
+                    "ttl": if k.session_long { "session".to_string() } else { crate::engine::words(k.ttl) },
                     "idle": crate::engine::words(k.idle),
                     "held": of(Phase::Held),
                     // In turn: priority requests first.
@@ -1886,6 +1886,7 @@ const SHOWN: &[&str] = &[
     "requestedAt",
     "startedAt",
     "expiresAt",
+    "sessionLong",
     "priority",
     "appliedAt",
     "endedAt",
@@ -1963,6 +1964,7 @@ pub fn parse_fleet(v: &Value) -> FleetView {
         let status = s["meta"]["status"].as_str().unwrap_or("unknown");
         let info = SessionInfo {
             resting: matches!(status, "idle" | "done" | "blocked"),
+            blocked: status == "blocked",
             since: s["meta"]["statusChangedAt"].as_str().and_then(|t| t.parse().ok()),
         };
         // Two sessions in tabs of one name: the one at work counts.
@@ -2033,7 +2035,8 @@ pub fn expired_text(ended: &crate::engine::Ended) -> String {
     format!(
         "Your {} lease #{} ({}) ran into its TTL of {}{held} and is released: anything it guarded may now be someone \
          else's. If the work goes on, take a new lease; next time pass a longer --ttl (up to the kind's max_ttl), and \
-         release it when you're done.",
+         release it when you're done. A lease you keep for as long as your session works (a mail filter while you watch \
+         CI) belongs in a kind with `ttl: session`, which has no TTL: ask whoever runs the leases authority.",
         lease.kind,
         lease.id,
         lease.reason,

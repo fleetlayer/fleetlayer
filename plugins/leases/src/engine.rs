@@ -5,7 +5,9 @@
 //! person), `waiting` (in the kind's queue for a slot, first come first served) and `held`. It ends when its holder
 //! releases it, at its TTL, or when its holder dies:
 //! - tied to a **session** (`<tab>@<node>`): the session stops running, its node goes offline, or a held lease's
-//!   session stays idle (or blocked on the person) past the lease's idle limit;
+//!   session stays idle (or blocked on the person) past the lease's idle limit. A session-long lease (its kind's
+//!   `ttl: session`) has no TTL and no idle limit: it ends when its session has been blocked on the person past the
+//!   kind's `stalled_after`;
 //! - tied to a **process** (a script outside a session): no connection keeps it (the CLI's keeper, which watches the
 //!   process, or a waiting `--wait`) for [`PROCESS_GRACE`].
 //!
@@ -119,6 +121,9 @@ pub struct Lease {
     pub expires_at: Option<Timestamp>,
     pub ttl_secs: i64,
     pub idle_secs: i64,
+    /// Lasts while its session works, with no TTL or idle limit (its kind's `ttl: session`, taken without `--ttl`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_long: bool,
     /// The idle the request asked for when it was more than its kind allows (`idle_secs` is the kind's then).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_asked_secs: Option<i64>,
@@ -210,6 +215,8 @@ pub enum EndReason {
     Released,
     Expired,
     Idle,
+    /// A session-long lease's session was blocked on the person past its kind's `stalled_after`.
+    Stalled,
     SessionGone,
     NodeGone,
     ProcessGone,
@@ -229,6 +236,7 @@ impl EndReason {
             EndReason::Released => "released",
             EndReason::Expired => "expired at its TTL",
             EndReason::Idle => "its session was idle past the lease's idle limit",
+            EndReason::Stalled => "its session was blocked on the person for too long",
             EndReason::SessionGone => "its session stopped running",
             EndReason::NodeGone => "its holder's node went offline",
             EndReason::ProcessGone => "the process holding it went away",
@@ -404,6 +412,8 @@ pub struct FleetView {
 pub struct SessionInfo {
     /// Idle, done (a turn nobody looked at) or blocked on the person: not working.
     pub resting: bool,
+    /// Blocked on the person (a permission prompt or a question): stalled until someone answers.
+    pub blocked: bool,
     pub since: Option<Timestamp>,
 }
 
@@ -771,6 +781,9 @@ impl Engine {
             }
             (None, _) => Tie::Session,
         };
+        // Under `ttl: session`, a session's lease lasts while the session works; a script's keeps its TTL, and so does a
+        // session's that asked for one.
+        let session_long = kind.session_long && matches!(tie, Tie::Session) && req.ttl.is_none();
         let request_key = match req.request_key.as_deref().map(str::trim) {
             None | Some("") => None,
             Some(k) if k.chars().count() > MAX_REQUEST_KEY || k.chars().any(char::is_control) => {
@@ -850,6 +863,7 @@ impl Engine {
             expires_at: None,
             ttl_secs: ttl.as_secs(),
             idle_secs: idle.as_secs(),
+            session_long,
             idle_asked_secs,
             approval: None,
             request_key,
@@ -1088,6 +1102,17 @@ impl Engine {
                 ending.push((l.id, EndReason::KindRemoved));
                 continue;
             }
+            // Its kind no longer says `ttl: session`: it gets the kind's TTL from now.
+            if l.session_long
+                && let Some(k) = settings.kinds.get(&l.kind)
+                && !k.session_long
+            {
+                l.session_long = false;
+                l.ttl_secs = k.ttl.as_secs();
+                if l.phase == Phase::Held {
+                    l.expires_at = Some(now + k.ttl);
+                }
+            }
             if l.phase == Phase::Held && l.expires_at.is_some_and(|e| e <= now) {
                 ending.push((l.id, EndReason::Expired));
                 continue;
@@ -1134,7 +1159,8 @@ impl Engine {
                             l.missing_since = None;
                             let s = &f.sessions[&(node, tab)];
                             // Held-but-idle time: held while its session rests, which is room nobody uses.
-                            if l.phase == Phase::Held {
+                            // (Not for a session-long lease: resting between events is what its session does.)
+                            if l.phase == Phase::Held && !l.session_long {
                                 match (s.resting, l.resting_since) {
                                     (true, None) => {
                                         let from = s.since.unwrap_or(now).max(l.started_at.unwrap_or(now));
@@ -1147,13 +1173,24 @@ impl Engine {
                                     _ => {}
                                 }
                             }
+                            // A session-long lease outlasts rests (its session waits for events between turns) and
+                            // ends only when its session is stalled on the person.
+                            let (rested, limit, why) = if l.session_long {
+                                let stalled = settings.kinds.get(&l.kind).map_or(
+                                    crate::settings::DEFAULT_STALLED_AFTER,
+                                    |k| k.stalled_after,
+                                );
+                                (s.blocked, stalled, EndReason::Stalled)
+                            } else {
+                                (s.resting, SignedDuration::from_secs(l.idle_secs), EndReason::Idle)
+                            };
                             if l.phase == Phase::Held
-                                && s.resting
+                                && rested
                                 && let Some(since) = s.since
                             {
                                 let from = since.max(l.started_at.unwrap_or(since));
-                                if from + SignedDuration::from_secs(l.idle_secs) <= now {
-                                    ending.push((l.id, EndReason::Idle));
+                                if from + limit <= now {
+                                    ending.push((l.id, why));
                                 }
                             }
                         }
@@ -1267,7 +1304,7 @@ impl Engine {
         }
         l.phase = Phase::Held;
         l.started_at = Some(now);
-        l.expires_at = Some(now + SignedDuration::from_secs(l.ttl_secs));
+        l.expires_at = (!l.session_long).then(|| now + SignedDuration::from_secs(l.ttl_secs));
         l.events = kind.events.clone();
         Change::Started { lease: l.clone(), first_of_key, in_call: false }
     }

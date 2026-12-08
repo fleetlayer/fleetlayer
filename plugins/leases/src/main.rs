@@ -385,7 +385,10 @@ pub fn list_text(v: &Value) -> String {
         for (what, key) in [("held", "held"), ("waiting", "waiting"), ("asking", "asking")] {
             for l in k[key].as_array().into_iter().flatten() {
                 let extra = match key {
-                    "held" => format!(" (until {})", l["expiresAt"].as_str().unwrap_or("?")),
+                    "held" => match l["expiresAt"].as_str() {
+                        Some(t) => format!(" (until {t})"),
+                        None => " (while its session works)".to_string(),
+                    },
                     "asking" => l["approval"].as_str().map(|a| format!(" ({a})")).unwrap_or_default(),
                     _ => String::new(),
                 };
@@ -430,7 +433,11 @@ fn check(file: &Path) -> anyhow::Result<()> {
         println!(
             "  {}: {slots}, ttl {} (at most {}), idle {}{}",
             k.name,
-            engine::words(k.ttl),
+            if k.session_long {
+                format!("session, stalled after {}; a script's {}", engine::words(k.stalled_after), engine::words(k.ttl))
+            } else {
+                engine::words(k.ttl)
+            },
             engine::words(k.max_ttl),
             engine::words(k.idle),
             if extras.is_empty() { String::new() } else { format!(", {}", extras.join(", ")) }

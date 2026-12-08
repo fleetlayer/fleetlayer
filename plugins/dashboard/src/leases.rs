@@ -202,6 +202,7 @@ fn table(s: &Snapshot, c: &Ctx, to: &At, leases: &[&Value], columns: &[String], 
             let since = at("startedAt").or_else(|| at("requestedAt")).map(|t| ago(t, c.now)).unwrap_or_default();
             let ends = match (phase, at("expiresAt")) {
                 (_, Some(t)) => until(t, c.now),
+                ("held", None) if l["sessionLong"] == true => "while its session works".to_string(),
                 ("asking", _) if l["approval"].is_string() => {
                     r#"<a href="/approvals">waits for approval</a>"#.to_string()
                 }

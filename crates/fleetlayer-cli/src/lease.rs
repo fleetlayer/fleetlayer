@@ -590,9 +590,16 @@ fn held_line(lease: &Value) -> String {
             "Holding {kind} lease #{id} until {by} exits ({until} at the latest); it's released then, or with fleetlayer lease release {id}"
         );
     }
-    let mut line = format!(
-        "Holding {kind} lease #{id} until {until} at the latest. Release it when you're done: fleetlayer lease release {id}"
-    );
+    let mut line = if lease["sessionLong"] == true {
+        format!(
+            "Holding {kind} lease #{id} for as long as this session works: it ends when the session stops, or when it's \
+             been blocked on a prompt for hours. Release it when you're done: fleetlayer lease release {id}"
+        )
+    } else {
+        format!(
+            "Holding {kind} lease #{id} until {until} at the latest. Release it when you're done: fleetlayer lease release {id}"
+        )
+    };
     if let Some(f) = lease["fence"].as_u64() {
         line.push_str(&format!(
             "\nIts fencing number is {f}: fleetlayer lease check {id} --fence {f} before a write it guards."
@@ -1144,7 +1151,10 @@ fn list_text(v: &Value) -> String {
         for key in ["held", "waiting", "asking"] {
             for l in k[key].as_array().into_iter().flatten() {
                 let extra = match key {
-                    "held" => format!(" (until {})", l["expiresAt"].as_str().unwrap_or("?")),
+                    "held" => match l["expiresAt"].as_str() {
+                        Some(t) => format!(" (until {t})"),
+                        None => " (while its session works)".to_string(),
+                    },
                     "asking" => l["approval"].as_str().map(|a| format!(" ({a})")).unwrap_or_default(),
                     _ => String::new(),
                 };
@@ -1243,6 +1253,10 @@ mod tests {
         let session = json!({"id": 8, "kind": "gmail-filter", "expiresAt": "2026-12-02T00:00:00Z",
             "tie": {"kind": "session"}});
         assert!(held_line(&session).contains("Release it when you're done: fleetlayer lease release 8"));
+        // A session-long one (its kind's `ttl: session`) has no time to give: it lasts while the session works.
+        let long = json!({"id": 9, "kind": "gmail-filter", "sessionLong": true, "tie": {"kind": "session"}});
+        let line = held_line(&long);
+        assert!(line.contains("for as long as this session works") && !line.contains('?'), "{line}");
     }
 
     #[test]
