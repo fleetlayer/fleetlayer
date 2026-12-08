@@ -441,7 +441,7 @@ mod tests {
             let worker = &worker;
             let secret = &secret;
             let st = st.clone();
-            async move { decide_with(node, (worker, None), Some(&c), secret, (false, reply_here), || async { Ok(st) }).await }
+            async move { decide_with(node, (worker, None), Some(&c), secret, (false, reply_here), || async { Ok(vec![st]) }).await }
         };
         // Vouched, and this node's record says secret never messaged worker: the plane's "reply" changes nothing.
         assert!(go(carried(true), Some(false)).await.is_err());
