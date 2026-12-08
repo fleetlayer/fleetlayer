@@ -48,8 +48,15 @@ pub async fn new_code(db: &Db, tenant: &str, person: &str, by: &str) -> anyhow::
     .bind(now)
     .execute(&mut *tx)
     .await?;
-    crate::people::log(&mut *tx, tenant, by, "device.pair_code", &format!("person:{person}"), "a pairing code was made")
-        .await?;
+    crate::people::log(
+        &mut *tx,
+        tenant,
+        by,
+        "device.pair_code",
+        &format!("person:{person}"),
+        "a pairing code was made",
+    )
+    .await?;
     tx.commit().await?;
     Ok((code, expires))
 }
@@ -109,7 +116,8 @@ pub struct PairRequest {
 /// Use a code up and add its device: `{token, device, person, handle}`. A wrong, used or expired code is refused the
 /// same way, so nothing tells them apart.
 pub async fn pair(db: &Db, code: &str, label: &str) -> Result<Value, Refusal> {
-    let no = || (StatusCode::FORBIDDEN, "that code is wrong, used or expired: make a new one with fleetlayer phone".to_string());
+    let no =
+        || (StatusCode::FORBIDDEN, "that code is wrong, used or expired: make a new one on your computer".to_string());
     if !code.starts_with(PREFIX) || code.len() > 64 {
         return Err(no());
     }
@@ -130,7 +138,9 @@ pub async fn pair(db: &Db, code: &str, label: &str) -> Result<Value, Refusal> {
     let (id, token) = crate::devices::add(db, &tenant, &person, label, None, &format!("pair:{by}"))
         .await
         .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
-    let handle = crate::people::handle_of(db, &tenant, &person).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let handle = crate::people::handle_of(db, &tenant, &person)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let what = format!("added for {} from a pairing code", serde_json::to_string(label).unwrap_or_default());
     crate::people::log(db, &tenant, &format!("person:{person}"), "device.add", &format!("device:{id}"), &what)
         .await
