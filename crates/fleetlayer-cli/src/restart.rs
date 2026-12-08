@@ -13,11 +13,11 @@ pub struct RestartArgs {
     /// The session: a tab or session ID on this node. With none and no --all, --harness, --project or --tab, the
     /// session you're in.
     pub session: Option<String>,
-    /// Restart every running session on this node, one at a time, waiting for each to come back before the next.
+    /// Restart every running session on this node, one at a time. Each comes back before the next starts.
     #[arg(long)]
     pub all: bool,
-    /// Roll through the sessions on these nodes of the fleet instead of this one: a name, a pattern (`*` matches any run
-    /// of characters, so `agents-*` is every role node named so) or several, comma-separated.
+    /// Roll through these nodes' sessions instead of this one's: a name, a pattern (`*` matches any run of characters,
+    /// so `agents-*` is every role node named so) or several, comma-separated.
     #[arg(long, conflicts_with = "fleet")]
     pub on: Option<String>,
     /// Roll through the sessions on every node of the fleet you may restart (each checked there as `close`).
@@ -32,21 +32,21 @@ pub struct RestartArgs {
     /// Roll through this node's sessions whose tab matches (`*` matches any run of characters).
     #[arg(long)]
     pub tab: Option<String>,
-    /// Roll through the sessions that say they need a restart to pick up a change (a newer Claude Code, Fleetlayer's
-    /// MCP tools changed): `fleetlayer sessions` shows why.
+    /// Roll through the sessions that need a restart for a change (a newer Claude Code, Fleetlayer's MCP tools
+    /// changed): `fleetlayer sessions` shows why.
     #[arg(long)]
     pub needed: bool,
     /// Only sessions whose agent started before this time (RFC 3339): to carry on a rolling restart that stopped, give
     /// the time it printed.
     #[arg(long)]
     pub started_before: Option<String>,
-    /// List what would be restarted and what would be skipped, and restart nothing.
+    /// List what would be restarted or skipped, and restart nothing.
     #[arg(long)]
     pub dry_run: bool,
     /// Why, in one line: the restarted sessions that were working or had background work are told it.
     #[arg(long)]
     pub reason: Option<String>,
-    /// Restart a working session at once, cutting its turn, instead of waiting for it to end.
+    /// Restart a working session at once, cutting its turn. Without it, the restart waits for the turn to end.
     #[arg(long)]
     pub now: bool,
     /// One session: wait until it's back (or failed) and say how it went.

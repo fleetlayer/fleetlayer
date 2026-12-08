@@ -36,16 +36,16 @@ pub enum SecretsCommand {
         /// it with the command and the references, and approves the whole run once. Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
-        /// How long to wait for the person to approve before giving up (`10m`, `1h`).
+        /// How long to wait for approval (`10m`, `1h`).
         #[arg(long, default_value = "10m")]
         wait: String,
         /// The command and its arguments, after `--`.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         command: Vec<String>,
     },
-    /// Redact every delivered secret from files, in place, as `[REDACTED <reference>]`. For the copy of a transcript
-    /// that's about to be synced or backed up: live transcripts (`~/.claude/projects`, `~/.codex/sessions`) are
-    /// refused.
+    /// Redact every delivered secret in files, in place. Each becomes `[REDACTED <reference>]`. For the copy of a
+    /// transcript that's about to be synced or backed up: live transcripts (`~/.claude/projects`, `~/.codex/sessions`)
+    /// are refused.
     Scrub {
         /// Files or folders (every file below a folder).
         #[arg(required = true)]
@@ -54,20 +54,20 @@ pub enum SecretsCommand {
         /// on PATH.
         #[arg(long)]
         gitleaks: bool,
-        /// Say what would be redacted, change nothing, and exit 1 if anything would be.
+        /// Say what would be redacted and change nothing. Exits 1 if anything would be.
         #[arg(long)]
         check: bool,
     },
     /// What's delivered to this node, by reference (never values), and which source brought it.
     List,
-    /// Print the link that opens a 1Password item in the person's 1Password app (Mac, iPhone, or 1Password.com), for
-    /// asking them to paste a secret into it. Makes the item first when it isn't there (a Secure Note, the field
-    /// holding a placeholder they replace), or adds the field to an item that lacks it. Runs this machine's `op`,
-    /// signed in as a service account (OP_SERVICE_ACCOUNT_TOKEN) or as the person; prints no value.
+    /// Print the link that opens a 1Password item in their app (Mac, iPhone, or 1Password.com), for asking them to
+    /// paste a secret into it. Makes the item first when it isn't there (a Secure Note, the field holding a placeholder
+    /// they replace), or adds the field to an item that lacks it. Runs this machine's `op`, signed in as a service
+    /// account (OP_SERVICE_ACCOUNT_TOKEN) or as the person; prints no value.
     Link {
         /// The field to paste into: `op://<vault>/<item>/[<section>/]<field>`.
         reference: String,
-        /// The 1Password account, when `op` is signed in to more than one (its shorthand, sign-in address or ID).
+        /// The 1Password account, if `op` has several (its shorthand, sign-in address or ID).
         #[arg(long)]
         account: Option<String>,
         /// Make nothing: fail when the item or its field isn't there.
@@ -77,9 +77,9 @@ pub enum SecretsCommand {
         #[arg(long, default_value = "op", hide = true)]
         op: String,
     },
-    /// Put a secret on a node for its role, without it entering any chat: the value is read from the terminal (hidden)
-    /// or from stdin, sealed on this machine to that node's keys, and relayed by the control plane, which can't read it
-    /// and keeps nothing. On the node it's `secret://<name>` for `fleetlayer secrets run`, redacted like any delivered
+    /// Put a secret on a node for its role, outside any chat: the value is read from the terminal (hidden) or from
+    /// stdin, sealed on this machine to that node's keys, and relayed by the control plane, which can't read it and
+    /// keeps nothing. On the node it's `secret://<name>` for `fleetlayer secrets run`, redacted like any delivered
     /// secret. Putting the same name again replaces it. The node must be online.
     Put {
         /// The secret's name (letters, digits, -, _ and .): `secret://<name>` on the node.
@@ -87,7 +87,7 @@ pub enum SecretsCommand {
         /// The node to put it on.
         #[arg(long)]
         node: String,
-        /// The environment variable `fleetlayer secrets run` sets to it there (`OPENAI_API_KEY`).
+        /// The variable `secrets run` sets to it there (`OPENAI_API_KEY`).
         #[arg(long)]
         env: Option<String>,
         /// A file to write it to there, under its user's home (relative paths start at the home), mode 0600.
@@ -105,9 +105,9 @@ pub enum SecretsCommand {
         #[arg(long)]
         node: Option<String>,
     },
-    /// The secrets a checkout's secretspec.toml declares for Fleetlayer (its `fleetlayer://` providers), and whether
-    /// this node's role can get each: delivered, asks each time, or not granted (with who is granted it). Exits 1 when
-    /// any isn't granted.
+    /// The secrets a checkout's secretspec.toml declares (its `fleetlayer://` providers), and whether this node's role
+    /// can get each: delivered, asks each time, or not granted (with who is granted it). Exits 1 when any isn't
+    /// granted.
     Check {
         /// The manifest (default: secretspec.toml here or in a folder above).
         #[arg(long)]
@@ -116,11 +116,11 @@ pub enum SecretsCommand {
         #[arg(long, env = "SECRETSPEC_PROFILE")]
         profile: Option<String>,
     },
-    /// Register Fleetlayer as secretspec's `fleetlayer://` provider for this user: a claim in secretspec's
-    /// providers.d naming this `fleetlayer` binary.
+    /// Be secretspec's `fleetlayer://` provider for this user: a claim in secretspec's providers.d naming this
+    /// `fleetlayer` binary.
     SecretspecInstall,
-    /// Print the `bao` commands that let a node read from OpenBao with its workload tokens: the JWT auth method
-    /// trusting the sign-in service, and the node's policy and role. Run them as an OpenBao admin.
+    /// Print the `bao` commands that let a node read from OpenBao. It reads with its workload tokens: the JWT auth
+    /// method trusting the sign-in service, and the node's policy and role. Run them as an OpenBao admin.
     OpenbaoConfig {
         /// The node (its role is named after it).
         #[arg(long)]
@@ -132,15 +132,15 @@ pub enum SecretsCommand {
         /// The sign-in service's address.
         #[arg(long)]
         issuer: String,
-        /// What the node may read, as OpenBao paths under the KV v2 mount (repeat; default `<node>/*`). `*` alone
-        /// means everything on that mount (ask-each-time items are on their own mount).
+        /// What the node may read: paths under the KV v2 mount (repeat; default `<node>/*`). `*` alone means everything
+        /// on that mount (ask-each-time items are on their own mount).
         #[arg(long = "read")]
         read: Vec<String>,
         /// The KV v2 mount (default `secret`).
         #[arg(long, default_value = "secret")]
         kv: String,
         /// The KV v2 mount of ask-each-time items (default `secret-ask`): no plain policy names it.
-        #[arg(long, default_value = "secret-ask")]
+        #[arg(long, default_value = "secret-ask", hide_default_value = true)]
         ask_kv: String,
         /// The JWT auth mount (default `fleetlayer`).
         #[arg(long, default_value = "fleetlayer")]
@@ -148,8 +148,8 @@ pub enum SecretsCommand {
         /// Restrict logins to these addresses (repeat; OpenBao's token_bound_cidrs), such as the node's.
         #[arg(long = "cidr")]
         cidrs: Vec<String>,
-        /// An ask-each-time item the node may read with the person's approval for a run, as its path on the ask mount
-        /// (`agents/hetzner`; repeat): its own policy and role, which only a token naming it can use.
+        /// An item read only with approval each run. Give its path on the ask mount (`agents/hetzner`; repeat): its own
+        /// policy and role, which only a token naming it can use.
         #[arg(long = "ask")]
         asks: Vec<String>,
     },

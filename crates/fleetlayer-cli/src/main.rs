@@ -102,12 +102,12 @@ enum Command {
     },
     /// A new QR code for your phone: scan it with the camera to answer your agents from there.
     Phone {
-        /// Print the address and a device token to paste into the app instead (today's App Store app, until its next
+        /// Print an address and token to paste in instead. They go into the app (today's App Store app, until its next
         /// update pairs by code). The token is shown once.
         #[arg(long)]
         token: bool,
-        /// The control plane's port, if `up` was given --control-port.
-        #[arg(long)]
+        /// The control plane's port, as given to `up`.
+        #[arg(long, value_name = "PORT")]
         control_port: Option<u16>,
     },
     /// Move one piece (control, node, gateway, hub, pages, sign-in, any plugin) to another machine over SSH, keeping
@@ -202,14 +202,14 @@ enum Command {
         /// The nodes to search (repeat it, or comma-separated). Default: this one.
         #[arg(long, value_delimiter = ',')]
         on: Vec<String>,
-        /// Every linked node, each answering as it finishes.
+        /// Every linked node, each as it finishes.
         #[arg(long, conflicts_with = "on")]
         all: bool,
         /// At most this many hits per node (up to 500).
         #[arg(long, default_value_t = 50)]
         limit: u32,
-        /// At most this many hits in one transcript.
-        #[arg(long, default_value_t = 3)]
+        /// Hits per transcript, at most.
+        #[arg(long, default_value_t = 3, value_name = "N")]
         per_session: u32,
     },
     /// Read part of another session's transcript (its harness's JSONL, with delivered secrets redacted), on this node
@@ -229,8 +229,7 @@ enum Command {
         /// End at this byte offset (an `offset` from an earlier read, with --tail: the lines before it).
         #[arg(long)]
         before: Option<u64>,
-        /// Cut each line longer than this many bytes, marking where (`…[cut: 1.4 MB]`); 0 cuts only lines that
-        /// don't fit in --max.
+        /// Cut lines past this many bytes (`…[cut: 1.4 MB]`); 0 cuts only lines that don't fit in --max.
         #[arg(long, default_value_t = 16384)]
         line_max: u64,
         /// Only lines of these kinds, comma-separated: a Claude Code line's `type` (`user`, `assistant`, `system`...),
@@ -304,7 +303,7 @@ enum Command {
         /// Sessions whose summaries mention this exact text (an ID such as sc-1234), newest mention each.
         #[arg(long)]
         mentions: Option<String>,
-        /// Import claude-summarizer's history from this directory (once per machine).
+        /// Import claude-summarizer's history from this folder (once per machine).
         #[arg(long)]
         import: Option<String>,
     },
@@ -324,8 +323,7 @@ enum Command {
     Run {
         /// `<command>@<node>`.
         target: String,
-        /// Why this session runs it, in one line, when its access rules ask for a reason (also `--why` after the
-        /// target). Default: $FLEETLAYER_WHY.
+        /// Why, in one line, if the access rules ask (also `--why` after the target). Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
         /// Its parameters: `--<name> <value>`; a file parameter takes the file's path here.
@@ -338,12 +336,12 @@ enum Command {
     Mcp {
         /// `<tool>@<node>`, or `serve` for Fleetlayer's own tools.
         target: String,
-        /// Why this session uses it, in one line, when its access rules ask for a reason. Default: $FLEETLAYER_WHY.
+        /// Why, in one line, if the access rules ask. Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
-        /// Seconds one call may take before it's answered with an error (the machine may be asleep, or its node
+        /// Seconds a call may take. Past it, it's answered with an error (the machine may be asleep, or its node
         /// restarting).
-        #[arg(long, default_value_t = 120)]
+        #[arg(long, default_value_t = 120, value_name = "SECONDS")]
         call_timeout: u64,
     },
     /// Watch or drive a session's terminal anywhere in the fleet: `fleetlayer attach planning@laptop`. Ctrl-] leaves. A
@@ -354,7 +352,7 @@ enum Command {
         /// Only watch: nothing you type reaches it (needs `read`; driving it needs `attach`).
         #[arg(long)]
         observe: bool,
-        /// Print the terminal stream's JSON lines instead of drawing them (for other programs).
+        /// Print the stream's JSON lines instead of drawing them (for other programs).
         #[arg(long)]
         raw: bool,
         /// Why, in one line, when its access rules ask for a reason. Default: $FLEETLAYER_WHY.
@@ -440,8 +438,8 @@ enum IdentityCommand {
     /// Ask the sign-in service to trust this node's key: it prints a page for an admin to confirm with their passkey,
     /// comparing the fingerprint with `fleetlayer identity status`.
     Enrol,
-    /// The key's fingerprint, the sign-in service and OpenBao this node uses, and which other nodes' sealing keys it
-    /// anchored there (with session names sealed, the only nodes it can name sessions on).
+    /// This node's key fingerprint, sign-in service and OpenBao. Also which other nodes' sealing keys it anchored there
+    /// (with session names sealed, the only nodes it can name sessions on).
     Status {
         /// Every node's anchoring, from the nodes' status readings: check this before turning on sealed_names.
         #[arg(long)]
@@ -478,8 +476,8 @@ enum InstructionsCommand {
         #[arg(long)]
         base: Option<i64>,
     },
-    /// Put back a kept copy of one of the person's own instruction files on this machine (the newest when `--from`
-    /// isn't given): the undo for an applied proposal.
+    /// Put back a kept copy of one of the person's instruction files here (the newest when `--from` isn't given): the
+    /// undo for an applied proposal.
     Restore {
         /// The file's name in node.yaml's `own_instructions`.
         name: String,
@@ -499,21 +497,21 @@ enum RoleCommand {
         /// How long: 1h, 12h, 1d (at most the role's `longest:`).
         #[arg(long = "for", default_value = "1h")]
         hold: String,
-        /// What it's for, in one line, shown to the person and kept in the audit log. Default: $FLEETLAYER_WHY.
+        /// What it's for, in one line. The person sees it, and the audit log keeps it. Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
     /// Close a role's window now, before its end.
     Deactivate { role: String },
-    /// The windowed roles this session is in or may ask for, and whether each is open.
+    /// This session's windowed roles, and whether each is open. They're the ones it's in or may ask for.
     List,
 }
 
 #[derive(Subcommand)]
 enum NodeCommand {
-    /// Stop a node taking new sessions and ask each of its sessions to push its work and hand off to a node with
-    /// room (or close if it's finished); wait, and report what moved, closed and stayed. --undo lets it take sessions
-    /// again.
+    /// Move a node's sessions to nodes with room, and take no new ones. Each is asked to push its work and hand off to
+    /// a node with room (or close if it's finished); wait, and report what moved, closed and stayed. --undo lets it
+    /// take sessions again.
     Drain(drain::DrainArgs),
 }
 
@@ -562,7 +560,7 @@ enum SessionCommand {
         /// lines. Without: answer as soon as the prompt went in.
         #[arg(long, num_args = 0..=1, default_missing_value = "300", value_name = "SECONDS")]
         wait: Option<u64>,
-        /// Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY.
+        /// Why, in one line, if the access rules ask. Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
@@ -602,7 +600,7 @@ enum SessionCommand {
         /// lines. Without: answer as soon as the prompt went in.
         #[arg(long, num_args = 0..=1, default_missing_value = "300", value_name = "SECONDS")]
         wait: Option<u64>,
-        /// Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY.
+        /// Why, in one line, if the access rules ask. Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
@@ -653,7 +651,7 @@ enum SessionCommand {
     /// typed and hasn't sent (a draft, `input: draft` in `fleetlayer sessions --json`), naming it.
     Close {
         to: String,
-        /// Close it even over a draft in its input line, losing that text.
+        /// Close it even over an unsent draft, losing that text.
         #[arg(long)]
         discard_draft: bool,
         #[arg(long, env = "FLEETLAYER_WHY")]
@@ -667,7 +665,7 @@ enum SessionCommand {
     Share {
         /// `<tab>@<node>`, a tab on this node, or a session ID.
         to: String,
-        /// The person's handle, or `team:<name>` for everyone in that team (its members as they change).
+        /// A person's handle, or `team:<name>` for a team (its members as they change).
         #[arg(long)]
         with: String,
         /// The chat level: they may also say things in it and approve its prompts, permission prompts included. Only a
@@ -912,9 +910,10 @@ fn print_records(records: &[Value]) {
 /// When the session that starts another (its parent) hears from it.
 #[derive(clap::Args, Debug, Clone, Default)]
 struct NotifyArgs {
-    /// When you hear from it: done (the default: once, when it has finished its work or gone, with its last message),
-    /// blocked (also each time it's blocked on a prompt), or off. Only a session or a plugin that starts it hears.
-    #[arg(long, value_parser = ["done", "blocked", "off"], conflicts_with = "no_notify")]
+    /// When you hear from it, by default once it's done: done (the default: once, when it has finished its work or
+    /// gone, with its last message), blocked (also each time it's blocked on a prompt), or off. Only a session or a
+    /// plugin that starts it hears.
+    #[arg(long, value_parser = ["done", "blocked", "off"], conflicts_with = "no_notify", hide_possible_values = true)]
     notify: Option<String>,
     /// Never hear from it (the same as --notify off).
     #[arg(long)]
@@ -944,8 +943,8 @@ struct SubscribeArgs {
     /// reviews, comments, merge and close, as `<owner/repo>@<branch>`. Stays until you unsubscribe (the same flag).
     #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "BRANCH", conflicts_with_all = ["subject", "commit"])]
     branch: Option<String>,
-    /// A pull request of the git repository here, by number: its reviews, comments, merge and close, as
-    /// `<owner/repo>#<number>`. Ends by itself when the pull request is merged or closed.
+    /// A pull request here, by number: its reviews, comments, merge and close, as `<owner/repo>#<number>`. Ends by
+    /// itself when the pull request is merged or closed.
     #[arg(long, value_name = "NUMBER", conflicts_with_all = ["subject", "commit", "branch"])]
     pr: Option<u64>,
     /// The git remote whose GitHub repository it's about (a fork you push to), with --commit, --branch or --pr.
@@ -957,14 +956,14 @@ struct SubscribeArgs {
     /// most 1d. Past it, you're told no result came (it may have been lost) and the subscription ends.
     #[arg(long, requires = "commit", value_name = "DURATION")]
     within: Option<String>,
-    /// Each of a commit's results as its own message. Successes come too; without it, one summary.
+    /// Each result as its own message. Successes come too; without it, one summary.
     #[arg(long, requires = "commit")]
     each: bool,
     /// The session to subscribe, `<tab>@<node>`. Default: the session this runs in.
     #[arg(long)]
     target: Option<String>,
-    /// Start the session when an event comes and it isn't running (closed, or its machine restarted): resume its
-    /// newest session, or start one in --cwd, with the event as its first prompt. At most once in ten minutes.
+    /// Start the session if it isn't running when an event comes (closed, or its machine restarted): resume its newest
+    /// session, or start one in --cwd, with the event as its first prompt. At most once in ten minutes.
     #[arg(long, conflicts_with = "commit")]
     start: bool,
     /// The folder to start it in with --start. A session it resumes must have worked in this folder too.
@@ -992,7 +991,7 @@ struct SubscribeArgs {
     #[arg(long)]
     skip_bots: bool,
     /// No event this GitHub login did or wrote (repeat it, or separate with commas). CI results still come.
-    #[arg(long = "skip-author", value_delimiter = ',')]
+    #[arg(long = "skip-author", value_delimiter = ',', value_name = "LOGIN")]
     skip_authors: Vec<String>,
 }
 
@@ -1052,10 +1051,10 @@ enum PagesCommand {
         /// The page's short name (lower case, hyphens). Default: the folder's name without its date.
         #[arg(long)]
         name: Option<String>,
-        /// Start a new dated folder even if a page with this name exists.
+        /// Start a new dated folder even if the page exists.
         #[arg(long)]
         new: bool,
-        /// Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY.
+        /// Why, in one line, if the access rules ask. Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
@@ -1066,7 +1065,7 @@ enum PagesCommand {
         page: String,
         /// What to say, in Markdown (`-` reads it from stdin).
         text: String,
-        /// Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY.
+        /// Why, in one line, if the access rules ask. Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
@@ -1081,7 +1080,7 @@ enum PagesCommand {
         /// How long it lasts (`1d`, `7d`, `30d`); default: until someone stops it.
         #[arg(long = "for")]
         hold: Option<String>,
-        /// They may also ask the page's agent for changes through its chat: it acts with your access.
+        /// They may also ask for changes in the page's chat. The page's agent makes them: it acts with your access.
         #[arg(long)]
         chat: bool,
         /// They may also change the page themselves, from the browser (only while you may change it).
@@ -1123,10 +1122,9 @@ enum ToolsCommand {
     },
     /// End an opt-in now.
     Disable { tool: String },
-    /// Call one tool of a shared MCP server once, without setting it up as an MCP server:
-    /// `fleetlayer tools call matrix@server post room=alerts text='fixed'`. Arguments are key=value (strings), or
-    /// --params '{…}' for any JSON. Prints the result's text (the whole result with --json); exits 1 when the tool
-    /// answers with an error.
+    /// Call one tool of a shared MCP server once, with no MCP setup: `fleetlayer tools call matrix@server post
+    /// room=alerts text='fixed'`. Arguments are key=value (strings), or --params '{…}' for any JSON. Prints the
+    /// result's text (the whole result with --json); exits 1 when the tool answers with an error.
     Call {
         /// `<tool>@<node>`: the shared tool.
         target: String,
@@ -1138,7 +1136,7 @@ enum ToolsCommand {
         /// flag for JSON output.
         #[arg(long)]
         params: Option<String>,
-        /// Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY.
+        /// Why, in one line, if the access rules ask. Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
         /// Seconds the call may take.
@@ -1149,7 +1147,7 @@ enum ToolsCommand {
     List {
         /// `<tool>@<node>`.
         target: String,
-        /// Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY.
+        /// Why, in one line, if the access rules ask. Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
@@ -1166,10 +1164,10 @@ enum Msg {
         /// The message. Say who you are and what you need: the receiver has none of your context.
         #[arg(required_unless_present = "message")]
         text: Option<String>,
-        /// The message, as Claude Code's own SendMessage names it: the same as giving it as text.
+        /// The message, as SendMessage names it: the same as giving it as text.
         #[arg(long, conflicts_with = "text")]
         message: Option<String>,
-        /// Why, in one line, when the access rules ask for a reason.
+        /// Why, in one line, if the access rules ask.
         #[arg(long)]
         why: Option<String>,
         /// Send it even if the session is waiting on its person (a question, a permission prompt): it waits in the
@@ -2150,8 +2148,8 @@ enum EndpointCommand {
         /// auto (by each delivery's headers and shape), generic, github, alertmanager, sentry, circleci or postmark.
         #[arg(long)]
         reader: Option<String>,
-        /// Keep only deliveries where `<path>=<value>[|<value>…]` (or `!=`), a path into the JSON body like
-        /// `workflow.status`; repeat for more, all must match. Replaces the filters.
+        /// Keep `<path>=<value>[|<value>…]` deliveries (or `!=`), a path into the JSON body like `workflow.status`;
+        /// repeat for more, all must match. Replaces the filters.
         #[arg(long = "filter")]
         filters: Vec<String>,
         /// Remove every filter.
@@ -2177,7 +2175,7 @@ enum EndpointCommand {
 
 #[derive(Subcommand)]
 enum ParserCommand {
-    /// Copy the file in as the endpoint's parser, on this machine, and point the endpoint at it.
+    /// Make the file the endpoint's parser. It's copied in on this machine, and the endpoint points at it.
     Set {
         /// Its label or ID.
         endpoint: String,

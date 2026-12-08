@@ -22,7 +22,7 @@ use crate::plane_root::{
 
 #[derive(Subcommand)]
 pub enum ChainCommand {
-    /// Start your own device chain with this device's fleet admin key, which becomes its first device (a command line).
+    /// Start your own device chain with this device's fleet admin key. This device becomes its first (a command line).
     /// Without `--person`, you're new on the control plane: give `--handle`, and the control plane makes you (an admin,
     /// since your key is a fleet admin's).
     Start {
@@ -32,13 +32,13 @@ pub enum ChainCommand {
         /// Your person ID (`p_…`) when the control plane has you already.
         #[arg(long)]
         person: Option<String>,
-        /// Your handle, when the control plane doesn't have you yet.
+        /// Your handle, if you're new to the control plane.
         #[arg(long, conflicts_with = "person")]
         handle: Option<String>,
-        /// Your display name, when the control plane doesn't have you yet.
+        /// Your display name, if you're new to the control plane.
         #[arg(long, requires = "handle")]
         name: Option<String>,
-        /// What this device calls itself on the chain.
+        /// Its name on the chain.
         #[arg(long, default_value = "command line")]
         label: String,
     },
@@ -52,8 +52,8 @@ pub enum ChainCommand {
         #[arg(long, conflicts_with = "person")]
         plane: bool,
     },
-    /// Revoke a device from your own chain by its key ID, signing with this device's key. Its sign-ins end at once,
-    /// and its key never comes back.
+    /// Revoke a device from your own chain by its key ID. This device's key signs it. Its sign-ins end at once, and its
+    /// key never comes back.
     Revoke {
         #[arg(long)]
         url: String,
@@ -70,8 +70,8 @@ pub enum ChainCommand {
     InviteNode {
         #[arg(long)]
         url: String,
-        /// Read the join token from this file instead of standard input.
-        #[arg(long)]
+        /// Read the join token from this file, not stdin.
+        #[arg(long, value_name = "FILE")]
         token_file: Option<std::path::PathBuf>,
     },
     /// Add a node you invited to your own chain: waits up to two minutes for its card, checks the node you invited
@@ -103,7 +103,7 @@ pub enum ChainCommand {
         /// The request's ID (`ap_…`).
         id: String,
     },
-    /// Refuse a request with this device's key on your own chain, as `approve` does.
+    /// Refuse a request on your own chain. This device's key signs it, as with `approve`.
     Deny {
         /// The control plane's address (https://…).
         #[arg(long)]
@@ -111,7 +111,7 @@ pub enum ChainCommand {
         /// The request's ID (`ap_…`).
         id: String,
     },
-    /// Join someone's chain from this new device, with the code `add-device` printed on a device already on it. Shows
+    /// Join someone's chain from this new device. Use the code `add-device` printed on a device already on it. Shows
     /// numbers to type on that device, then asks for the confirmation it shows. Makes this device's key, sealed with a
     /// passphrase.
     Join {
@@ -123,7 +123,7 @@ pub enum ChainCommand {
         /// The code from `add-device`. Without it you're asked for it, which keeps it out of your shell's history.
         #[arg(long)]
         code: Option<String>,
-        /// What this device calls itself on the chain.
+        /// Its name on the chain.
         #[arg(long, default_value = "command line")]
         label: String,
     },

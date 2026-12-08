@@ -4,7 +4,7 @@
     "inputSchema": {
       "properties": {
         "message": {
-          "description": "The message, as Claude Code's own SendMessage names it: the same as giving it as text",
+          "description": "The message, as SendMessage names it: the same as giving it as text",
           "type": "string"
         },
         "queue": {
@@ -24,7 +24,7 @@
           "type": "boolean"
         },
         "why": {
-          "description": "Why, in one line, when the access rules ask for a reason",
+          "description": "Why, in one line, if the access rules ask",
           "type": "string"
         }
       },
@@ -123,7 +123,7 @@
         },
         "line_max": {
           "default": 16384,
-          "description": "Cut each line longer than this many bytes, marking where (`…[cut: 1.4 MB]`); 0 cuts only lines that don't fit in --max",
+          "description": "Cut lines past this many bytes (`…[cut: 1.4 MB]`); 0 cuts only lines that don't fit in --max",
           "type": "integer"
         },
         "max": {
@@ -218,7 +218,7 @@
           "type": "string"
         },
         "why": {
-          "description": "Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY",
+          "description": "Why, in one line, if the access rules ask. Default: $FLEETLAYER_WHY",
           "type": "string"
         }
       },
@@ -259,7 +259,7 @@
           "type": "string"
         },
         "notify": {
-          "description": "When you hear from it: done (the default: once, when it has finished its work or gone, with its last message), blocked (also each time it's blocked on a prompt), or off. Only a session or a plugin that starts it hears",
+          "description": "When you hear from it, by default once it's done: done (the default: once, when it has finished its work or gone, with its last message), blocked (also each time it's blocked on a prompt), or off. Only a session or a plugin that starts it hears",
           "enum": [
             "done",
             "blocked",
@@ -291,7 +291,7 @@
           ]
         },
         "why": {
-          "description": "Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY",
+          "description": "Why, in one line, if the access rules ask. Default: $FLEETLAYER_WHY",
           "type": "string"
         }
       },
@@ -324,7 +324,7 @@
           "type": "string"
         },
         "notify": {
-          "description": "When you hear from it: done (the default: once, when it has finished its work or gone, with its last message), blocked (also each time it's blocked on a prompt), or off. Only a session or a plugin that starts it hears",
+          "description": "When you hear from it, by default once it's done: done (the default: once, when it has finished its work or gone, with its last message), blocked (also each time it's blocked on a prompt), or off. Only a session or a plugin that starts it hears",
           "enum": [
             "done",
             "blocked",
@@ -356,7 +356,7 @@
           ]
         },
         "why": {
-          "description": "Why, in one line, when the access rules ask for a reason. Default: $FLEETLAYER_WHY",
+          "description": "Why, in one line, if the access rules ask. Default: $FLEETLAYER_WHY",
           "type": "string"
         }
       },
@@ -395,7 +395,7 @@
           "description": "For a pool: leave out this member (repeat for more), such as a build machine this caller can't use"
         },
         "payload": {
-          "description": "What exactly is claimed, as a JSON object, for kinds that take one (`lease list` shows the values each kind's service takes): `{\"account\":\"<account>\",\"query\":\"from:x\"}`",
+          "description": "What's claimed, as JSON, for kinds that take one (`lease list` shows the values each kind's service takes): `{\"account\":\"<account>\",\"query\":\"from:x\"}`",
           "type": "object"
         },
         "priority": {
@@ -448,7 +448,7 @@
     "inputSchema": {
       "properties": {
         "all": {
-          "description": "Every lease that ended in the last day, not only the latest",
+          "description": "All leases that ended in the last day. Not only the latest",
           "type": "boolean"
         },
         "at": {

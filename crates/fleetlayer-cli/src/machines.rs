@@ -19,7 +19,7 @@ pub struct At {
 
 #[derive(Subcommand)]
 pub enum MachinesCommand {
-    /// The kinds of machine the provisioner makes, how many of each are in use, and the month's limit.
+    /// Each kind of machine, how many are in use, and the month's limit. The provisioner makes them.
     Profiles {
         #[command(flatten)]
         at: At,
@@ -55,10 +55,10 @@ pub enum MachinesCommand {
     /// its snapshot.
     Pause {
         name: String,
-        /// Pause even with sessions still on it after the drain (the pause-force tool).
+        /// Pause even if sessions are left after the drain (the pause-force tool).
         #[arg(long)]
         force: bool,
-        /// Snapshot even when delivered secrets are left in files on it (the pause-force tool).
+        /// Snapshot even with delivered secrets left on it (the pause-force tool).
         #[arg(long)]
         accept_leftover_secrets: bool,
         #[arg(long)]

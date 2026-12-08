@@ -80,7 +80,7 @@ enum AskCommand {
         to: String,
         /// The question's ID (`q_3`).
         id: String,
-        /// The version of the question answered, as `ask pending` showed it.
+        /// The question's version, as `ask pending` showed it.
         #[arg(long)]
         version: u32,
         /// One answer per question, as JSON: `[{"chosen": [0]}, {"text": "eu first"}]` (options by index from 0).
