@@ -53,11 +53,12 @@ pub fn detail_block(d: &str) -> String {
     out
 }
 
-/// What the agent wrote on a sensitive tool's request, labelled as its words (a control plane keeps it apart from the
-/// detail it wrote itself), or nothing.
+/// What the agent wrote on a sensitive tool's request, set apart by a bar beside it (a control plane keeps it apart
+/// from the detail it wrote itself), or nothing. No heading saying whose words they are: it's obvious (Nathan, 8 Dec
+/// 2026).
 fn agent_words(a: &Approval) -> String {
     match a.agent_detail.as_deref().filter(|d| !d.trim().is_empty()) {
-        Some(d) => format!("<p class=\"row-sub\">Written by the agent:</p>{}", short_or_block(d, esc)),
+        Some(d) => format!("<div class=\"agent-words\">{}</div>", short_or_block(d, esc)),
         None => String::new(),
     }
 }
