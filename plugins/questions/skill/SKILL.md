@@ -38,7 +38,8 @@ fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: a
   the CLI.
 - **A step for the person to do** (create a token, sign in somewhere, paste a key into 1Password, press a button only
   they may press) is `--done`: one "Done" checkbox they tick when it's done, with a box for their own words. Never a
-  yes-or-no question: "Yes" to "Can you create the token?" says nothing. The answer reads `→ Done`, `→ Done; in
+  yes-or-no question: "Yes" to "Can you create the token?" says nothing. For more than one step, put a lead line first
+  and each step on a line of its own (up to three): the dashboard numbers them. The answer reads `→ Done`, `→ Done; in
   their own words: …`, or `→ not ticked Done; in their own words: …` when they wrote instead (something's in the
   way: read it and act on it). In a form it's `"kind": "done"`, with no options.
 - Options are short labels; `--recommend` takes the option's number from 1. The person may also answer in their own
