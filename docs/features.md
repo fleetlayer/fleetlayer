@@ -8,7 +8,7 @@ the page that explains each. What changed in each release is in the [changelog](
   **[Every agent in one list](guides/day-to-day.md).** Every session on every computer: what it's doing, and which ones are waiting for you.
 - ![A conversation with an agent in the iPhone app](/img/docs/conversation-light.webp)
   ![A conversation with an agent in the iPhone app](/img/docs/conversation-dark.webp)
-  **[Answer from your phone](guides/phone.md).** Read any agent's conversation and type a reply, wherever you are.
+  **[Answer from your phone](guides/your-phone.md).** Read any agent's conversation and type a reply, wherever you are.
 - ![A question from an agent, with the recommended answer marked](/img/docs/questions-light.webp)
   ![A question from an agent, with the recommended answer marked](/img/docs/questions-dark.webp)
   **[Questions that don't stop the work](plugins/questions.md).** Agents ask and keep working. Your answer goes back to the one that asked.

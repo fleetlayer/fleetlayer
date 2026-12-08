@@ -29,8 +29,8 @@ claim, as of 8 December 2026. Fleetlayer's side is checked against its own docs.
 - **You want to be working in minutes.** Download the app, pick an agent it found on your computer, add a repository.
   Sign-in is optional ([First session](https://orca.dev/docs/first-session),
   [Managed configuration](https://orca.dev/docs/managed-configuration)). Fleetlayer takes two commands to start
-  on one computer ([Start here](getting-started.md)), but reaching it from your phone away from home needs a control
-  plane the phone can reach, which today you set up yourself ([Every machine on your phone](guides/phone.md)).
+  on one computer ([Start here](getting-started.md)), and it gets your phone an address that works away from home,
+  through Tailscale or Fleetlayer's relay ([Answer your agents from your phone](guides/your-phone.md)).
 - **You want your phone paired in a few taps.** Orca's app pairs with a code, through Orca's relay or your local
   network, and shows every worktree on every computer you've paired, with chat, files and source control
   ([Mobile](https://orca.dev/docs/mobile)).

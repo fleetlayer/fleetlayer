@@ -39,8 +39,7 @@ The question arrives in `api`, labelled with who sent it, and the answer comes b
 
 ## Where to go next
 
-- **Answer your agents from your phone.** The phone app needs to reach your computer from anywhere: hosted
-  Fleetlayer does that for you, or [set it up yourself](guides/phone.md).
+- **[Answer your agents from your phone](guides/your-phone.md):** scan the QR code `fleetlayer up` prints.
 - **Add another computer:** a server, a second Mac or a VM ([the ten-minute walkthrough](walkthrough.md) links two).
 - **See everything else it does:** [Features](features.md).
 - **Have your agent set it up.** Point it at https://fleetlayer.ai/llms.txt, which has every page as Markdown.
