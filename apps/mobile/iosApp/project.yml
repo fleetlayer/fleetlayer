@@ -44,6 +44,9 @@ targets:
         com.apple.security.application-groups: [$(APP_GROUP)]
         # Push notifications (sc-9545). Development here; the App Store's export signs it as production.
         aps-environment: development
+        # fleetlayer.ai's connect links open the app (sc-11061): the QR code `fleetlayer up` prints, read by ConnectLink.kt
+        # through onOpenURL. fleetlayer.ai serves the apple-app-site-association file that names this app.
+        com.apple.developer.associated-domains: [applinks:fleetlayer.ai]
     # Written by xcodegen, merged with the generated keys below. Compose needs full frame rates on ProMotion screens.
     info:
       path: iosApp/Info.plist
