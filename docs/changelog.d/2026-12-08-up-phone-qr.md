@@ -7,4 +7,4 @@
   The addresses and login keys `up` used to end with are in `fleetlayer status`.
 - **`fleetlayer phone --token`** prints the address and a device token to paste into the phone app (its first screen,
   then Device token), which is how today's App Store app connects, and names who the token signs in as.
-  `fleetlayer-control device add` without a handle adds the device for the fleet's first admin, as `device pair` does.
+  `fleetlayer admin device add` without a handle adds the device for the fleet's first admin, as `device pair` does.
