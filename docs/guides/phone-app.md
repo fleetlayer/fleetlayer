@@ -176,8 +176,8 @@ still wins.
 
 Ask with the reason first, and only when there's something to notify about. The app reads what the system says
 without asking (`PushPlatform.permission`) and asks the system (`token()`, whose first call brings up its question)
-only after the person says yes to its own question: "Turn on notifications? So your agents can reach you when they
-need you." It asks once a fleet offers a push relay (`push.relays` in `GET /v1/me`), never on a fleet that doesn't
+only after the person says yes to its own question: "Turn on notifications? So your agents can reach you.", with a made-up
+notification showing what one looks like (DESIGN.md: show what a notification will be before the system asks). It asks once a fleet offers a push relay (`push.relays` in `GET /v1/me`), never on a fleet that doesn't
 push. "Not now" is kept (`push.later` in its preferences), and from then on Settings offers "Turn on notifications"
 instead. A refusal at the system's question leaves only the system's settings, which Settings opens. The system asks
 only once, so asking with no reason spends that one chance (sc-11101).

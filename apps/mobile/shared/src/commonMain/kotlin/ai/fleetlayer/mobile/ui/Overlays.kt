@@ -151,19 +151,20 @@ fun Alert(title: String, message: String, dismiss: () -> Unit) {
 }
 
 /**
- * A question with two answers, as [Alert] looks: `yes` in the accent, `no` under it. Only an answer closes it (the back
+ * A question with two answers, as [Alert] looks: `yes` in the accent, `no` under it, and `shows` (what saying yes
+ * brings) above them. Only an answer closes it (the back
  * gesture is `no`): a stray tap outside never answers for the person.
  */
 @Composable
-fun Ask(title: String, message: String, yes: String, no: String, onYes: () -> Unit, onNo: () -> Unit) {
-    AlertCard(title, message, onNo, DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
+fun Ask(title: String, message: String, yes: String, no: String, onYes: () -> Unit, onNo: () -> Unit, shows: @Composable () -> Unit = {}) {
+    AlertCard(title, message, onNo, DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false), shows) {
         AlertButton(yes, colours.accent, Color.White, onYes)
         AlertButton(no, Color.Transparent, colours.accent, onNo)
     }
 }
 
 @Composable
-private fun AlertCard(title: String, message: String, dismiss: () -> Unit, properties: DialogProperties, buttons: @Composable () -> Unit) {
+private fun AlertCard(title: String, message: String, dismiss: () -> Unit, properties: DialogProperties, shows: @Composable () -> Unit = {}, buttons: @Composable () -> Unit) {
     Dialog(onDismissRequest = dismiss, properties = properties) {
         Column(
             Modifier.width(300.dp).background(if (colours.dark) Color(0xFF2C2C2E) else Color(0xFFF7F7F7), RoundedCornerShape(30.dp)).padding(20.dp),
@@ -172,6 +173,7 @@ private fun AlertCard(title: String, message: String, dismiss: () -> Unit, prope
         ) {
             Txt(title, Type.headline, align = TextAlign.Center)
             Txt(message, Type.subheadline, colours.label, align = TextAlign.Center)
+            shows()
             Spacer(Modifier.height(10.dp))
             buttons()
         }
