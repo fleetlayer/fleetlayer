@@ -336,14 +336,17 @@ impl Demo {
         ]);
 
         let session = |id: &str, node: &str, tab: &str, harness: &str, status: &str, ago: i64, sentence: &str| {
-            // A Claude Code session says which model it's on: most are on Opus, a few on others.
+            // A session says which model it's on: most Claude Code ones on Opus, a few on others; one Codex session
+            // says its model and the other doesn't.
             let (name, model_id, value) = match tab {
+                "flaky-tests" => ("GPT-6 Astra", "gpt-6-astra", "gpt-6-astra"),
                 "video-captions" => ("Fable 5.2", "claude-fable-5-2", "fable"),
                 "design-review" => ("Sonnet 5.5", "claude-sonnet-5-5", "sonnet"),
                 "release-notes" => ("Haiku 5.5", "claude-haiku-5-5", "haiku"),
                 _ => ("Opus 5.5", "claude-opus-5-5", "opus"),
             };
-            let model = (harness == "claude").then(|| json!({"name": name, "id": model_id, "value": value}));
+            let model = (harness == "claude" || tab == "flaky-tests")
+                .then(|| json!({"name": name, "id": model_id, "value": value}));
             json!({"sessionId": id, "manager": "herdr", "harnessPlugin": if harness == "codex" { "codex" } else { "claude-code" },
                 "cwd": format!("/home/agent/code/{tab}"), "title": tab, "updatedAt": iso(now - ago),
                 "meta": {"harness": harness, "tab": tab, "status": status, "statusChangedAt": iso(now - ago), "running": true,

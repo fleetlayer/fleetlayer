@@ -1,0 +1,1 @@
+- **Codex rows name their model.** A Codex session in the dashboard's session list shows its model, or "Codex" when it reports none; every group on the Models tab says "Change settings".

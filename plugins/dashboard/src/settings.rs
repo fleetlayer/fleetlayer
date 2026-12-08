@@ -198,9 +198,8 @@ pub(crate) fn models_page(s: &Snapshot, accounts: &[Account], c: &Ctx, can_chang
         let meters =
             if meters.is_empty() { String::new() } else { format!(r#"<div class="meters use-meters">{meters}</div>"#) };
         let change = if can_change && !g.value.is_empty() && g.sessions.iter().any(|x| !offered(x).is_empty()) {
-            let words = if n == 1 { "Change its settings".to_string() } else { format!("Change these {n}") };
             format!(
-                r#"<div class="row-end"><a class="btn btn-sm" href="/sessions?settings=1&amp;model={}">{words}</a></div>"#,
+                r#"<div class="row-end"><a class="btn btn-sm" href="/sessions?settings=1&amp;model={}">Change settings</a></div>"#,
                 esc(&g.value)
             )
         } else {
@@ -299,10 +298,10 @@ mod tests {
         assert!(fable.contains("71%"), "{o}");
         // Running low is amber here, never red.
         assert!(o.contains("is-warn") && !o.contains("is-bad"), "{o}");
-        assert!(o.contains(&format!(r#"href="/sessions?settings=1&amp;model=opus">Change these {n}</a>"#)), "{o}");
+        assert!(o.contains(r#"href="/sessions?settings=1&amp;model=opus">Change settings</a>"#), "{o}");
         // Someone who can't change sessions sees the counts and the allowances, and no way to change them.
         let o = models_page(&s, &accounts, &c, false);
-        assert!(o.contains("92%") && !o.contains("Change these"), "{o}");
+        assert!(o.contains("92%") && !o.contains("Change settings"), "{o}");
         // No session says its model: one line saying so.
         assert!(
             models_page(&Snapshot::default(), &accounts, &c, true)

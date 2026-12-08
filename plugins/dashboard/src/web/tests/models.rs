@@ -23,6 +23,12 @@ async fn sessions_count_per_model_and_change_settings_for_the_ticked_ones() {
     let (_, _, list) = get(&app, "/sessions", None).await;
     assert!(list.contains(r#"href="/sessions?settings=1""#) && !list.contains(r#"id="settings""#), "{list}");
     assert!(list.contains(r#"<span class="tag" title="claude">Fable 5.2</span>"#), "each row says its model: {list}");
+    // A Codex session says its model when it reports one, else "Codex", never the lower-case harness id.
+    assert!(list.contains(r#"<span class="tag" title="codex">GPT-6 Astra</span>"#), "{list}");
+    assert!(
+        list.contains(r#"<span class="tag">Codex</span>"#) && !list.contains(r#"<span class="tag">codex</span>"#),
+        "{list}"
+    );
     let (_, _, open) = get(&app, "/sessions?settings=1&model=opus", None).await;
     assert!(open.contains(r#"action="/_/sessions/settings""#) && open.contains(r#"data-label="Fable""#), "{open}");
     assert!(open.contains(r#"value="workers/d1f0" checked"#), "the Opus sessions come ticked: {open}");

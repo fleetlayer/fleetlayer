@@ -1010,7 +1010,7 @@ fn questions_tag(x: &Session) -> String {
 fn session_row(x: &Session, now: i64) -> String {
     let tag = match x.model_name() {
         Some(m) => format!(r#"<span class="tag" title="{}">{}</span>"#, esc(x.harness()), esc(m)),
-        None => format!(r#"<span class="tag">{}</span>"#, esc(x.harness())),
+        None => format!(r#"<span class="tag">{}</span>"#, esc(&crate::usage::harness_word(x.harness()))),
     };
     format!(
         r#"<div class="row">{}<div class="row-body"><p class="row-title"><a class="row-link" href="/sessions/{}/{}">{}</a> {tag}{}</p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
@@ -1483,7 +1483,7 @@ fn reading_cell(kind: &str, data: &serde_json::Value) -> String {
 /// what it waits on, who shared it and its parent, and since when.
 pub fn session_status(x: &Session, now: i64) -> String {
     let mut sub = vec![format!(r#"{} {}"#, session_dot(x), esc(status_word(x.status())))];
-    sub.push(esc(x.harness()));
+    sub.push(esc(&crate::usage::harness_word(x.harness())));
     if let Some(m) = x.model_name() {
         sub.push(esc(m));
     }
