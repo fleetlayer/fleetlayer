@@ -1015,15 +1015,18 @@ fn questions_tag(x: &Session) -> String {
     }
 }
 
-/// One session's line in a list.
+/// One session's line in a list, its model in the tag beside its name (its harness on hover) once it has said one.
 fn session_row(x: &Session, now: i64) -> String {
+    let tag = match x.model_name() {
+        Some(m) => format!(r#"<span class="tag" title="{}">{}</span>"#, esc(x.harness()), esc(m)),
+        None => format!(r#"<span class="tag">{}</span>"#, esc(x.harness())),
+    };
     format!(
-        r#"<div class="row">{}<div class="row-body"><p class="row-title"><a class="row-link" href="/sessions/{}/{}">{}</a> <span class="tag">{}</span>{}</p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
+        r#"<div class="row">{}<div class="row-body"><p class="row-title"><a class="row-link" href="/sessions/{}/{}">{}</a> {tag}{}</p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
         session_dot(x),
         esc(&enc(&x.node)),
         esc(&enc(&x.session_id)),
         session_title(x),
-        esc(x.harness()),
         x.prompt_line().map(|p| format!(r#" <span class="tag is-warn">{}</span>"#, esc(&p))).unwrap_or_default()
             + &questions_tag(x)
             + &usage_tag(x)
@@ -1037,14 +1040,13 @@ fn session_row(x: &Session, now: i64) -> String {
     )
 }
 
-const STATES: [(&str, &str); 5] =
-    [
-        ("blocked", fleetlayer_protocol::copy::status::NEEDS_YOU),
-        ("working", fleetlayer_protocol::copy::status::WORKING),
-        ("idle", fleetlayer_protocol::copy::status::IDLE),
-        ("done", fleetlayer_protocol::copy::status::FINISHED),
-        ("unknown", fleetlayer_protocol::copy::status::OTHER),
-    ];
+const STATES: [(&str, &str); 5] = [
+    ("blocked", fleetlayer_protocol::copy::status::NEEDS_YOU),
+    ("working", fleetlayer_protocol::copy::status::WORKING),
+    ("idle", fleetlayer_protocol::copy::status::IDLE),
+    ("done", fleetlayer_protocol::copy::status::FINISHED),
+    ("unknown", fleetlayer_protocol::copy::status::OTHER),
+];
 
 pub fn sessions(s: &Snapshot, c: &Ctx, f: SessionsFilter) -> String {
     let (node, manager) = (f.node, f.manager);

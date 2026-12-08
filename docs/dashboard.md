@@ -90,7 +90,7 @@ admin (People, Teams, Rules, Access, Guests).
   [`@fleetlayer/tab-badge`](https://github.com/fleetlayer/fleetlayer/tree/main/crates/fleetlayer-tab-badge), a small
   module with no dependencies that any web app can use.
 - **Sessions**: every running session, grouped by whether it's waiting on you, working, idle or done, with who
-  started it and its latest one-line summary, its usage tier and whether it's paused for usage
+  started it, its model (its harness until it says one) and its latest one-line summary, its usage tier and whether it's paused for usage
   ([Pausing](usage.md#pausing-optional-sessions)); filter by node, or by session manager from the Managers page. On machines with `projects:` in their node.yaml,
   sessions show under their project's heading instead, in those machines' order, waiting ones first in each, with
   **By state** for the grouping above ([Group sessions by project](guides/project-groups.md)). **Sessions | Models**
