@@ -96,4 +96,25 @@ class ChainJoinTests {
         assertTrue("fp_other" in out.words)
         assertEquals(emptySet(), hardware.keys.keys)
     }
+
+    @Test
+    fun aRootOtherThanTheOneTheOtherDeviceTrustsEndsAtItsLink() = runTest {
+        // A plane serving another root, validly signed by keys it holds: only the other device's link can tell, and
+        // it names its own root, so nothing is signed, kept or pinned.
+        val fleet = PlayedFleet(v)
+        val other = object : JoinRoots {
+            var pinned = false
+
+            override suspend fun served(): ServedRoot = ServedRoot(v.plane, v.roots.last().copy(root = "fr_bbbbbbbbbbbbbbbbbbbbbbbbbb"), v.roots)
+
+            override fun pinJoined(served: ServedRoot) {
+                pinned = true
+            }
+        }
+        val out = ChainJoin(fleet, other, hardware, v.crypto, { v.now }, retryEvery = 1).run("ABCDE-FGHIJ", "phone", PlayedPerson(fleet))
+        assertIs<JoinResult.NotJoined>(out)
+        assertTrue(!other.pinned)
+        assertEquals(emptySet(), hardware.keys.keys)
+        assertTrue(fleet.calls.none { it == "POST v1/chains/verify" }, "it never signs in")
+    }
 }

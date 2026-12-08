@@ -269,6 +269,28 @@ class PlaneRootsTests {
     }
 
     @Test
+    fun aForgedRootIsRefusedBeforeAJoiningPhoneMakesAnyKey() = runTest {
+        val server = FakePlane()
+        roots(server, SoftHardware()).make(plane, "frs_good")
+        // Version 1 changed after it was signed: its root's ID no longer comes from what was signed.
+        server.versions[0] = server.versions[0].let { it.copy(draft = it.draft.copy(at = it.draft.at + 1)) }
+        val prefs = MemoryPreferences()
+        val hardware = SoftHardware(presenceOnly = false)
+        val joining = roots(server, hardware, prefs)
+        problem { joining.served() }
+        val host = object : ai.fleetlayer.mobile.core.JoinHost {
+            override suspend fun join(person: String, handle: String?): Boolean = fail("nothing is asked")
+
+            override suspend fun confirmation(numbers: List<Int>): Int? = fail("nothing is asked")
+        }
+        val out = ChainJoin(server, joining, hardware, crypto, { now }).run("ABCDE-FGHIJ", "phone", host)
+        assertIs<JoinResult.NotJoined>(out)
+        assertEquals(emptySet(), hardware.keys.keys, "no key was made")
+        assertNull(prefs.string(PlaneRoots.prefKey(plane)))
+        assertNull(prefs.string("planeRoot.fleet.https://fleet.example"))
+    }
+
+    @Test
     fun aBrowserIsPairedForThePlanesOwnDashboardWithTheRootsAdminKey() = runTest {
         val server = BrowserPlane(FakePlane())
         val hardware = SoftHardware()
