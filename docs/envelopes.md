@@ -391,7 +391,9 @@ with a plane that attaches any rules it holds or none, two messages at once and 
 What a node can't tell yet is whether the version it holds is the newest: a plane can keep a newer, stricter version
 from a node that hasn't seen it, and send it the older one. The [key transparency log](access-control.md#the-key-transparency-log)
 settles that: every version the plane takes is logged in the same transaction, and nodes checking what they're given
-against a checkpoint witnesses have signed come next. A version signed by an admin the root has since
+against a checkpoint witnesses have signed come next. Versions a plane took before it logged them have no leaves: a
+checker starts at each tenant's first logged version, and a version older than that counts only as history the
+first logged one vouches for (by `prev`), never as one the log shows. A version signed by an admin the root has since
 dropped is refused by every node, and `/healthz` says so until an admin signs the policy again.
 
 The plane opens a reply window for a message only once the receiving node has taken it, so a message the node refuses
