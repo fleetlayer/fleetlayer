@@ -1476,7 +1476,7 @@ pub async fn post_approval(
     // the fingerprints match (`signin::post_enrol_confirm`): never by a token or a key, the admin token included.
     let enrols = crate::approvers::enrols(&verb, &to);
     // Support access is approved only by an owner's signed device decision: never a token, the admin token included.
-    if let Some(why) = crate::support::approval_refusal(&verb, &to, body.approve, signed.is_some()) {
+    if let Some(why) = crate::support::approval_refusal(&verb, &to, body.approve, device_signed) {
         audit_refusal(&app, &by, &id, why.clone()).await;
         return Err((StatusCode::FORBIDDEN, why));
     }

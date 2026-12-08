@@ -187,7 +187,7 @@ pub fn is_support(verb: &str, target: &str) -> bool {
 /// an owner's device, never by a token (the admin token is the cluster operator's, the very party a window limits).
 pub fn approval_refusal(verb: &str, target: &str, approve: bool, device_signed: bool) -> Option<String> {
     (approve && is_support(verb, target) && !device_signed)
-        .then(|| "only an owner's device approves support access (Face ID or Touch ID in the app)".to_string())
+        .then(|| "only an owner's device approves support access (Face ID or Touch ID in the app, or a device on the owner's chain)".to_string())
 }
 
 /// Who a window's staff member is in the plane's names: `support:<staff>`, which no node, tab or caller may name
@@ -479,13 +479,20 @@ async fn window_of(app: &App, tenant: &str, r: &Stored, now: i64) -> Window {
     r.window(now, decides)
 }
 
-use fs::{DECIDES, NOBODY_DECIDES};
+pub(crate) use fs::{DECIDES, NOBODY_DECIDES};
 
-async fn decides(db: &Db, tenant: &str) -> String {
-    let devices: i64 = sqlx::query_scalar(
+/// Whether an owner has a device that decides: an approver key, or on a plane whose approvals come only from chains
+/// (sc-10981), a device on an admin's own chain.
+pub(crate) async fn decides(db: &Db, tenant: &str) -> String {
+    let sql = if crate::chain_approvals::on(db).await.unwrap_or(true) {
+        "SELECT COUNT(*) FROM chain_keys k JOIN chain_owners o ON o.chain = k.chain
+         JOIN members m ON o.owner = 'person:' || m.person
+         WHERE m.tenant = ? AND m.role = 'admin' AND m.removed_at IS NULL AND k.kind IN ('phone', 'mac', 'cli')"
+    } else {
         "SELECT COUNT(*) FROM approver_keys k JOIN members m ON m.tenant = k.tenant AND m.handle = k.handle
-         WHERE k.tenant = ? AND k.status = 'active' AND m.role = 'admin' AND m.removed_at IS NULL",
-    )
+         WHERE k.tenant = ? AND k.status = 'active' AND m.role = 'admin' AND m.removed_at IS NULL"
+    };
+    let devices: i64 = sqlx::query_scalar(sql)
     .bind(tenant)
     .fetch_one(db)
     .await

@@ -409,3 +409,19 @@ async fn the_operator_can_neither_open_a_window_nor_change_the_policy() {
     let e = crate::authz::stored(&app.db, DEFAULT_TENANT).await.unwrap_err().to_string();
     assert!(e.contains("missing here"), "{e}");
 }
+
+/// Support access (sc-10773) on a chain plane: the owner's chain device approves a window or a CA, never the operator's
+/// token, and the window page says an owner has a device that decides once one is on an admin's chain.
+#[tokio::test]
+async fn support_access_is_approved_from_the_owners_chain() {
+    let (app, _, owner, _) = plane().await;
+    for (id, verb, to) in [("ap_sw", "open", "support-window:sw_1"), ("ap_ca", "trust", "support-ca:acme")] {
+        pending(&app, id, verb, to, None, None).await;
+        assert_eq!(decide(&app, admin(), id, true).await.unwrap_err().0, StatusCode::FORBIDDEN, "{verb}");
+        decide(&app, signed(&app, &owner, 1, id, true).await, id, true).await.unwrap_or_else(|e| panic!("{verb}: {e:?}"));
+        assert_eq!(status(&app, id).await, "approved");
+    }
+    assert_eq!(crate::support::decides(&app.db, DEFAULT_TENANT).await, crate::support::DECIDES);
+    sqlx::query("DELETE FROM chain_keys").execute(&app.db).await.unwrap();
+    assert_eq!(crate::support::decides(&app.db, DEFAULT_TENANT).await, crate::support::NOBODY_DECIDES);
+}
