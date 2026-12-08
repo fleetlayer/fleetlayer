@@ -224,6 +224,9 @@ async fn revoked(db: &Db, fingerprint: &str) -> anyhow::Result<bool> {
         > 0)
 }
 
+/// What a support CA's approval says once another CA was pinned: it no longer counts.
+const SUPERSEDED: &str = "superseded: another support CA was pinned";
+
 /// How long after an owner refuses a support CA the plane may ask them about it again.
 const CA_ASK_AGAIN_MS: i64 = 24 * 60 * 60_000;
 
@@ -247,8 +250,10 @@ async fn pinned_ca(app: &App, tenant: &str) -> Result<[u8; 32], Refusal> {
     }
     // The newest request for exactly this key: found by its target, never by an ID made from part of the key.
     let now = now_ms();
-    let latest: Option<(String, String, Option<i64>, Option<i64>)> = sqlx::query_as(
-        "SELECT id, status, decided_at, expires_at FROM approvals
+    // Its ID, status, decided_at, expires_at and decided_by.
+    type Request = (String, String, Option<i64>, Option<i64>, Option<String>);
+    let latest: Option<Request> = sqlx::query_as(
+        "SELECT id, status, decided_at, expires_at, decided_by FROM approvals
          WHERE tenant = ? AND subject = 'support' AND verb = 'trust' AND target = ?
          ORDER BY created_at DESC, rowid DESC LIMIT 1",
     )
@@ -264,7 +269,7 @@ async fn pinned_ca(app: &App, tenant: &str) -> Result<[u8; 32], Refusal> {
         )
     };
     match latest {
-        Some((id, status, _, _)) if status == "approved" => {
+        Some((id, status, _, _, _)) if status == "approved" => {
             // Recorded first: a pin the audit log doesn't show never happens.
             app.audit
                 .record(
@@ -289,6 +294,18 @@ async fn pinned_ca(app: &App, tenant: &str) -> Result<[u8; 32], Refusal> {
                 .execute(&mut *tx)
                 .await
                 .map_err(internal)?;
+            // Every other CA's approval stops counting, so going back to one needs a new approval.
+            sqlx::query(
+                "UPDATE approvals SET status = 'denied', decided_by = ?
+                 WHERE tenant = ? AND subject = 'support' AND verb = 'trust' AND target != ?
+                 AND status IN ('approved', 'pending')",
+            )
+            .bind(SUPERSEDED)
+            .bind(tenant)
+            .bind(ca_target(&key_b64))
+            .execute(&mut *tx)
+            .await
+            .map_err(internal)?;
             sqlx::query("INSERT INTO support_cas (tenant, key, approval, pinned_at) VALUES (?, ?, ?, ?)")
                 .bind(tenant)
                 .bind(&key_b64)
@@ -300,8 +317,15 @@ async fn pinned_ca(app: &App, tenant: &str) -> Result<[u8; 32], Refusal> {
             tx.commit().await.map_err(internal)?;
             Ok(key)
         }
-        Some((id, status, _, expires)) if status == "pending" && expires.is_none_or(|e| e > now) => Err(waiting(&id)),
-        Some((_, status, decided, _)) if status == "denied" && decided.is_some_and(|d| now - d < CA_ASK_AGAIN_MS) => {
+        Some((id, status, _, expires, _)) if status == "pending" && expires.is_none_or(|e| e > now) => {
+            Err(waiting(&id))
+        }
+        // Refused by an owner (not superseded by another CA's pin): asked about again only after a day.
+        Some((_, status, decided, _, by))
+            if status == "denied"
+                && by.as_deref() != Some(SUPERSEDED)
+                && decided.is_some_and(|d| now - d < CA_ASK_AGAIN_MS) =>
+        {
             Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "an owner refused this plane's support CA"))
         }
         _ => {
@@ -1273,6 +1297,34 @@ mod tests {
         let r = ask(&app, T, PLANE, &asking(&staff, 30, week(), "n-nonce-0000000000000"), now_ms()).await.unwrap_err();
         assert!(r.error.contains("waiting"), "{r:?}");
         assert_ne!(ca_request(&app).await, second);
+    }
+
+    #[tokio::test]
+    async fn pinning_a_ca_supersedes_every_other_cas_approval() {
+        let app = app().await;
+        // An earlier CA's approval, approved before this one was pinned.
+        crate::approvals::file_strong(
+            &app,
+            T,
+            "sca_old",
+            "support",
+            "trust",
+            &ca_target("A"),
+            crate::policy::ONCE,
+            "{}",
+        )
+        .await
+        .unwrap();
+        approve(&app, "sca_old").await;
+        pinned(&app).await;
+        let staff = Key::from_seed(&[2; 32]);
+        ask(&app, T, PLANE, &asking(&staff, 30, week(), "t-nonce-0000000000000"), now_ms()).await.unwrap();
+        let (st, by): (String, String) =
+            sqlx::query_as("SELECT status, decided_by FROM approvals WHERE id = 'sca_old'")
+                .fetch_one(&app.db)
+                .await
+                .unwrap();
+        assert_eq!((st.as_str(), by.as_str()), ("denied", SUPERSEDED), "going back to it needs a new approval");
     }
 
     #[tokio::test]
