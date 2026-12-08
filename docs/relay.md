@@ -4,10 +4,14 @@ A phone can reach a control plane only at an https address. A control plane on a
 none: no Tailscale, no domain, behind NAT. The relay, `fleetlayer-relay`, gives it one, such as
 `k7m2qx4fpa.fleetlayer.link`, and passes each connection through to it without opening it:
 
-- **The relay can't read the traffic.** It reads only the name a connection asks for (the ClientHello's SNI) and
+- **The relay doesn't open the traffic.** It reads only the name a connection asks for (the ClientHello's SNI) and
   copies every byte on to the control plane. The control plane ends TLS with a certificate of its own, which it gets
   from Let's Encrypt with the TLS-ALPN-01 check ([HTTPS from the control plane itself](tls.md)). The check passes
-  through the relay like any other connection, so the relay never holds a key for anyone's name.
+  through the relay like any other connection, so the relay holds no key for anyone's name.
+- **You trust whoever runs the relay.** The relay's operator controls its domain, so a dishonest one could get a
+  certificate for your name and sit in the middle, reading what passes, a pairing code or a device token included.
+  An honest relay running this code never does. Run your own relay, or use Tailscale, to depend on nobody else. A
+  check that the phone is talking to your own control plane, whatever the certificate, is planned.
 - **A name belongs to a key.** A control plane claims its name with an Ed25519 key it keeps, and only a tunnel signed
   by that key carries the name's connections. There are no accounts. Names are 10 random letters and digits, so they
   never pass for anyone's brand.
@@ -19,10 +23,12 @@ Fleetlayer runs the public relay at fleetlayer.link. Run your own to use a domai
 
 ## From a control plane
 
-`fleetlayer up` sets this up by itself on a computer without Tailscale: it claims a name, adds the `tls:` block below
-to `control.yaml` (unless that file has TLS settings of its own), waits until the certificate has arrived and prints
-the QR code for the phone with the new address. `fleetlayer up --no-relay` leaves the relay out; remove the block from
-`control.yaml` to stop using it later. By hand:
+`fleetlayer up` sets this up by itself on a computer where Tailscale isn't installed (one with Tailscale stopped or
+signed out is told to start it, so a plane meant for the tailnet never lands on the internet): it claims a name, adds
+the `tls:` block below to `control.yaml` (unless that file has TLS settings of its own), waits until the certificate
+has arrived and prints the QR code for the phone with the new address. It writes its choice to `relay-choice` beside
+`control.yaml` and never claims again, so removing the block stops the relay for good; `fleetlayer up --no-relay`
+leaves the relay out from the start. Delete `relay-choice` to have `up` offer it again. By hand:
 
 1. `fleetlayer admin relay claim` makes the control plane's key (`relay-key` in its TLS keys' directory) and prints
    its address, `https://k7m2qx4fpa.fleetlayer.link`. Run it again any time: it prints the same address. Pass `--url`

@@ -952,7 +952,15 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
             println!("Wrote {}.", control_yaml.display());
         }
         // No Tailscale: the relay gives the control plane its address, before the control plane (re)starts below.
-        if !a.no_relay && (a.no_tailscale || crate::tailnet::detect().is_err()) {
+        // Only where Tailscale isn't installed: one that's stopped or signed out means a plane meant for the tailnet,
+        // which mustn't end up on the internet. --no-relay is remembered.
+        if a.no_relay && crate::phone::relay_address(&std::fs::read_to_string(&control_yaml)?).is_none() {
+            let choice = crate::phone::relay_choice(&l.config);
+            if !choice.exists() {
+                std::fs::write(&choice, "off\n")?;
+            }
+        }
+        if !a.no_relay && matches!(crate::tailnet::detect(), Err(crate::tailnet::NotHere::Missing)) {
             match crate::phone::use_relay(control_bin, &db, &control_yaml, a.control_port) {
                 Ok(addr) => relay_addr = addr,
                 Err(e) => notes.push(format!("The relay couldn't give this computer an address for your phone: {e}")),

@@ -79,21 +79,38 @@ pub fn relay_address(control_yaml: &str) -> Option<String> {
     Some(format!("https://{name}"))
 }
 
+/// Whether `control.yaml` has TLS settings, or can't be read as YAML (then it's left alone too).
 fn has_tls(control_yaml: &str) -> bool {
-    yaml_serde::from_str::<serde_json::Value>(control_yaml).is_ok_and(|v| !v["tls"].is_null())
+    yaml_serde::from_str::<serde_json::Value>(control_yaml).map_or(true, |v| !v["tls"].is_null())
+}
+
+/// The file that remembers `up` already chose about the relay for this computer: `added` once it added the block,
+/// `off` after `--no-relay`. Either way `up` never claims again, so a block the person removed stays removed.
+pub fn relay_choice(config: &Path) -> std::path::PathBuf {
+    config.join("relay-choice")
+}
+
+/// The host in what `relay claim` printed, only if it's exactly `https://<label>.<relay's host>` with a label the
+/// relay hands out (10 of a–z and 2–7): what goes into `control.yaml` is built from that, never copied.
+fn claimed_host(printed: &str) -> Option<String> {
+    let relay_host = RELAY.strip_prefix("https://")?;
+    let label = printed.trim().strip_prefix("https://")?.strip_suffix(relay_host)?.strip_suffix('.')?;
+    (label.len() == 10 && label.bytes().all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b)))
+        .then(|| format!("{label}.{relay_host}"))
 }
 
 /// The block `up` adds to `control.yaml` for the relay: the name, a TLS listener only the tunnel reaches, the relay.
 pub fn relay_block(host: &str, tls_port: u16) -> String {
     format!(
-        "\n# The relay gives this computer an https address for your phone, and passes connections through without\n\
-         # reading them (fleetlayer.ai/docs/relay). Remove this block to stop using it.\n\
+        "\n# The relay gives this computer an https address for your phone and passes connections through without\n\
+         # opening them (fleetlayer.ai/docs/relay). Remove this block to stop using it: fleetlayer up won't add it again.\n\
          tls:\n  names: [{host}]\n  listen: 127.0.0.1:{tls_port}\n  relay: {RELAY}\n"
     )
 }
 
 /// Without Tailscale: gets this computer's name from the relay and adds it to `control.yaml`, so the control plane
-/// serves it when it (re)starts. The address, or none when `control.yaml` has TLS settings of its own.
+/// serves it when it (re)starts. The address, or none when `control.yaml` has TLS settings of its own or `up` chose
+/// before ([`relay_choice`]).
 pub fn use_relay(
     control_bin: &Path,
     db: &Path,
@@ -104,16 +121,18 @@ pub fn use_relay(
     if let Some(addr) = relay_address(&text) {
         return Ok(Some(addr));
     }
-    if has_tls(&text) {
+    let choice = relay_choice(control_yaml.parent().unwrap_or(Path::new(".")));
+    if has_tls(&text) || choice.exists() {
         return Ok(None);
     }
     let out = up::run(Command::new(control_bin).arg("--db").arg(db).args(["relay", "claim", "--url", RELAY]))?;
-    let addr = out.trim().to_string();
-    anyhow::ensure!(addr.starts_with("https://"), "fleetlayer-control relay claim printed no address");
-    let host = addr.trim_start_matches("https://");
+    let host = claimed_host(&out)
+        .ok_or_else(|| anyhow::anyhow!("the relay answered with an address that isn't one of its names"))?;
+    let addr = format!("https://{host}");
     use std::io::Write;
     let mut f = std::fs::OpenOptions::new().append(true).open(control_yaml)?;
-    f.write_all(relay_block(host, control_port.saturating_add(2)).as_bytes())?;
+    f.write_all(relay_block(&host, control_port.saturating_add(2)).as_bytes())?;
+    std::fs::write(&choice, "added\n")?;
     Ok(Some(addr))
 }
 
@@ -172,7 +191,7 @@ pub fn print(machine: &str, reach: &Reach, code: Option<&str>) -> anyhow::Result
         (Reach::Tailnet(addr, _) | Reach::Relay(addr), Some(code)) => {
             println!("{addr}");
             if let Reach::Relay(_) = reach {
-                println!("(through Fleetlayer's relay, which passes the connection on without reading it)");
+                println!("(through Fleetlayer's relay: fleetlayer.ai/docs/relay)");
             }
             println!();
             if let Reach::Tailnet(_, false) = reach {
@@ -198,14 +217,15 @@ pub fn print(machine: &str, reach: &Reach, code: Option<&str>) -> anyhow::Result
 }
 
 /// `fleetlayer phone`: a new code for the phone, on the machine whose control plane `up` started.
-pub fn phone(token: bool) -> anyhow::Result<()> {
+pub fn phone(token: bool, control_port: Option<u16>) -> anyhow::Result<()> {
     let db = up::state_dir().join("control/control.db");
     anyhow::ensure!(
         db.exists(),
         "This computer doesn't run your fleet. Run fleetlayer phone on the computer where you ran fleetlayer up."
     );
     let control_bin = up::find_bin("fleetlayer-control")?;
-    let control_port = if fleetlayer_protocol::local::instance().is_some() { 7700 } else { 7600 };
+    let default_port = if fleetlayer_protocol::local::instance().is_some() { 7700 } else { 7600 };
+    let control_port = control_port.unwrap_or(default_port);
     let yaml = std::fs::read_to_string(up::config_dir().join("control.yaml")).unwrap_or_default();
     let reach = match relay_address(&yaml) {
         Some(addr) => Reach::Relay(addr),
@@ -232,17 +252,22 @@ fn print_token(reach: &Reach, control_bin: &Path, db: &Path) -> anyhow::Result<(
         }
     };
     let owner = owner_handle(&std::env::var("USER").unwrap_or_default());
-    let out = up::run(
-        Command::new(control_bin).arg("--db").arg(db).args(["device", "add", "--owner", &owner, "--label", "Phone"]),
-    )?;
-    let token = out.trim();
+    let mut cmd = Command::new(control_bin);
+    cmd.arg("--db").arg(db).args(["device", "add", "--owner", &owner, "--label", "Phone"]);
+    let out = cmd.output()?;
+    let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    anyhow::ensure!(out.status.success(), "fleetlayer-control device add: {said}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let token = stdout.trim();
     anyhow::ensure!(token.starts_with("fld_"), "fleetlayer-control device add printed no token");
+    // "Device … added for <handle>. …": who it signs in as, the fleet's first admin.
+    let who = said.split(" added for ").nth(1).and_then(|r| r.split('.').next()).unwrap_or(&owner).to_string();
     println!("In the Fleetlayer app on your phone, enter this address:");
     println!();
     println!("  {addr}");
     println!();
     println!("Then, on the same screen, turn on Device token and paste this. It's shown only once, and it signs in as");
-    println!("you, so keep it to yourself:");
+    println!("{who}, so keep it to yourself:");
     println!();
     println!("  {token}");
     println!();
@@ -271,6 +296,23 @@ mod tests {
         assert!(!has_tls(base));
         let own = format!("{base}tls:\n  names: [fleet.example.com]\n  listen: 0.0.0.0:7443\n");
         assert!(has_tls(&own) && relay_address(&own).is_none());
+        assert!(has_tls("db: [unclosed\n"), "a control.yaml that isn't YAML is left alone");
+    }
+
+    #[test]
+    fn only_a_name_the_relay_hands_out_goes_into_control_yaml() {
+        assert_eq!(claimed_host("https://k7m2qx9fpa.fleetlayer.link\n").as_deref(), Some("k7m2qx9fpa.fleetlayer.link"));
+        for bad in [
+            "https://k7m2qx9fpa.fleetlayer.link]\n  relay: https://evil",
+            "https://k7m2qx9fp1.fleetlayer.link",
+            "https://k7m2qx9fpaa.fleetlayer.link",
+            "https://a.k7m2qx9fpa.fleetlayer.link",
+            "https://k7m2qx9fpa.evilfleetlayer.link",
+            "http://k7m2qx9fpa.fleetlayer.link",
+            "https://K7M2QX9FPA.fleetlayer.link",
+        ] {
+            assert_eq!(claimed_host(bad), None, "{bad}");
+        }
     }
 
     /// Prints what `up` ends with, for a person to look at: `cargo test -p fleetlayer-cli show_the_end -- --ignored
