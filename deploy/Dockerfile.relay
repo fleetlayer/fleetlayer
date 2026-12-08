@@ -1,0 +1,26 @@
+# The relay (crates/fleetlayer-relay, docs/relay.md): a public https name for control planes without one, passing
+# their connections through by name, unread. Its state is one directory (a volume): the names' SQLite file and its own
+# TLS key and ACME account. Its settings are a file mounted read-only. Built by the Relay image workflow
+# (.github/workflows/relay.yml) and pushed to ghcr.io/fleetlayer/fleetlayer-relay. Build from the repository root:
+#   docker build -f deploy/Dockerfile.relay -t fleetlayer-relay .
+
+FROM rust:1.99.1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS build
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=fleetlayer-relay-target,target=/src/target \
+    cargo build --release --locked -p fleetlayer-relay \
+    && cp target/release/fleetlayer-relay /fleetlayer-relay \
+    && /fleetlayer-relay --version
+
+FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+LABEL org.opencontainers.image.source="https://github.com/fleetlayer/fleetlayer" \
+      org.opencontainers.image.description="Fleetlayer's relay: a public https name for a control plane, its connections passed through unread" \
+      org.opencontainers.image.licenses="Apache-2.0"
+COPY --from=build /fleetlayer-relay /usr/local/bin/fleetlayer-relay
+USER 65532:65532
+# A read-only root filesystem is fine: it writes only to its dir. The load balancer's 443 reaches 8443.
+EXPOSE 8443
+# The config path comes from FLEETLAYER_RELAY_CONFIG, else /etc/fleetlayer-relay/relay.yaml (no CMD: a --config here
+# would override the variable).
+ENTRYPOINT ["/usr/local/bin/fleetlayer-relay"]
