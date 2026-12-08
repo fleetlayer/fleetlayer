@@ -13,6 +13,7 @@
 //! integers only): the same bytes on every side.
 
 pub mod approval;
+pub mod attestation;
 pub mod chain;
 pub mod chain_invite;
 pub mod enrol;

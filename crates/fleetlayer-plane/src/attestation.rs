@@ -1,0 +1,274 @@
+//! Confirmed phones and Macs (sc-11235): the platform attestation a device's `add` or `rotate` link carries beside
+//! its signatures, and the checks that decide whether it confirms the device.
+//!
+//! A device's kind is a claim in the link its chain signs. An attestation proves it for phones and Macs:
+//!
+//! - **Android** (Key Attestation) certifies the chain key itself: generated in StrongBox or the TEE, usable only
+//!   after the person authenticates, on a locked phone with verified boot, by our app. Its challenge binds it to the
+//!   plane, the root and the person ([`android_challenge`]).
+//! - **Apple** (App Attest) certifies a genuine build of our app on a genuine device, which attests the link's own
+//!   bytes (`clientDataHash` = SHA-256 of them). That the chain key is the app's own Secure Enclave key, with Face ID
+//!   per use, rests on the app refusing to attest a link naming any other key: no verifier can see it.
+//!
+//! Being confirmed is only ever computed, by the plane and by every device replaying a chain, never signed or taken
+//! from the plane's word. A link without an attestation, or with one that doesn't verify, is still a valid link: its
+//! device is only unconfirmed. Nothing here makes anything valid that wasn't.
+//!
+//! The certificate paths are checked strictly ([`path`]): a fixed order, at most [`MAX_CHAIN`] certificates, issuer
+//! and signature at each step, CA certificates above the leaf, and the root matched by its key's SHA-256 against the
+//! pinned set. Design: `Fleetlayer/design/device-attestation.md` in the team vault.
+
+mod android;
+mod apple;
+mod der;
+mod path;
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::chain::Kind;
+
+pub use android::android_challenge;
+
+/// Android's challenge domain: `SHA-256(domain "\n" plane "\n" root "\n" owner)`.
+pub const ANDROID_CHALLENGE_DOMAIN: &str = "fleetlayer device attestation v1";
+/// The most certificates a path may hold, the root included.
+pub const MAX_CHAIN: usize = 6;
+/// The largest attestation accepted, in bytes of each base64url field decoded.
+pub const MAX_BYTES: usize = 32 * 1024;
+
+/// What a link carries beside its signatures. Byte fields are base64url without padding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "format")]
+pub enum Attestation {
+    /// Apple App Attest: the attestation object (CBOR) and the App Attest key's ID (SHA-256 of its public key).
+    #[serde(rename = "apple-app-attest")]
+    AppleAppAttest {
+        object: String,
+        #[serde(rename = "keyId")]
+        key_id: String,
+    },
+    /// Android Key Attestation: the chain key's certificate chain, leaf first, root last.
+    #[serde(rename = "android-key")]
+    AndroidKey { chain: Vec<String> },
+}
+
+/// What an attestation is checked against: the link it rides beside.
+#[derive(Debug, Clone, Copy)]
+pub struct Subject<'a> {
+    /// The kind the link claims.
+    pub kind: Kind,
+    /// The device key the link brings in: an uncompressed P-256 point (65 bytes, starting 0x04).
+    pub device_key: &'a [u8],
+    /// The link's signed bytes ([`crate::chain::Draft::bytes`]).
+    pub link_bytes: &'a [u8],
+    /// The plane, root and person the chain belongs to (`person:p_…`).
+    pub plane: &'a str,
+    pub root: &'a str,
+    pub owner: &'a str,
+    /// The link's own time, at which every certificate must be valid.
+    pub at: i64,
+    /// The checker's clock, when it's the plane taking the link: every certificate must be valid then too, so a
+    /// backdated `at` can't get an expired certificate accepted. `None` when a device replays a chain.
+    pub now: Option<i64>,
+}
+
+/// One Apple app that may attest: its App ID (`<team ID>.<bundle ID>`) and which kind of device it runs on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppleApp {
+    pub kind: Kind,
+    #[serde(rename = "appId")]
+    pub app_id: String,
+}
+
+/// One Android app that may attest: its package and the SHA-256 digests of its signing certificates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AndroidApp {
+    pub package: String,
+    /// Lowercase hex.
+    pub digests: Vec<String>,
+}
+
+/// What's trusted: the roots, the apps, and whether App Attest's development environment counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pins {
+    /// Apple App Attestation roots, as DER (base64url).
+    #[serde(rename = "appleRoots")]
+    pub apple_roots: Vec<String>,
+    #[serde(rename = "appleApps")]
+    pub apple_apps: Vec<AppleApp>,
+    /// Accept the development environment's `appattestdevelop`. Only ever in a test's own pins.
+    #[serde(rename = "appleDevelopment", default)]
+    pub apple_development: bool,
+    /// Android hardware attestation roots, as DER (base64url).
+    #[serde(rename = "androidRoots")]
+    pub android_roots: Vec<String>,
+    #[serde(rename = "androidApps")]
+    pub android_apps: Vec<AndroidApp>,
+}
+
+const APPLE_ROOT: &str = include_str!("attestation/roots/apple-app-attestation-root.pem");
+const GOOGLE_ROOT_RSA: &str = include_str!("attestation/roots/google-hardware-attestation-root-rsa.pem");
+const GOOGLE_ROOT_EC: &str = include_str!("attestation/roots/google-key-attestation-ca1.pem");
+
+impl Pins {
+    /// Production: Apple's App Attestation Root CA and Google's two hardware attestation roots. The apps are
+    /// pinned when they first attest (sc-11243); until then no device is confirmed.
+    pub fn production() -> Pins {
+        let der = |pem: &str| crate::b64(&pem_der(pem).expect("a pinned root is PEM"));
+        Pins {
+            apple_roots: vec![der(APPLE_ROOT)],
+            apple_apps: vec![],
+            apple_development: false,
+            android_roots: vec![der(GOOGLE_ROOT_RSA), der(GOOGLE_ROOT_EC)],
+            android_apps: vec![],
+        }
+    }
+}
+
+/// One certificate's PEM body as DER.
+fn pem_der(pem: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    base64::engine::general_purpose::STANDARD.decode(body.trim()).map_err(|e| e.to_string())
+}
+
+/// Google's attestation status list (`https://android.googleapis.com/attestation/status`): the serials, in
+/// lowercase hex without leading zeros, of revoked or suspended certificates.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Revocations {
+    serials: BTreeSet<String>,
+}
+
+impl Revocations {
+    /// From Google's JSON: `{"entries": {"<serial>": {"status": "REVOKED" | "SUSPENDED", …}}}`. Any status counts.
+    pub fn from_json(json: &str) -> Result<Revocations, String> {
+        #[derive(Deserialize)]
+        struct List {
+            entries: std::collections::BTreeMap<String, serde_json::Value>,
+        }
+        let list: List = serde_json::from_str(json).map_err(|e| format!("not a status list: {e}"))?;
+        Ok(Revocations { serials: list.entries.into_keys().map(|s| normal_serial(&s)).collect() })
+    }
+
+    pub fn from_serials<I: IntoIterator<Item = S>, S: AsRef<str>>(serials: I) -> Revocations {
+        Revocations { serials: serials.into_iter().map(|s| normal_serial(s.as_ref())).collect() }
+    }
+
+    fn revoked(&self, serial: &[u8]) -> bool {
+        let hex: String = serial.iter().map(|b| format!("{b:02x}")).collect();
+        self.serials.contains(&normal_serial(&hex))
+    }
+}
+
+fn normal_serial(s: &str) -> String {
+    let t = s.trim().to_ascii_lowercase();
+    let t = t.trim_start_matches('0');
+    if t.is_empty() { "0".into() } else { t.into() }
+}
+
+/// Why a device isn't confirmed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Reason {
+    /// The link carries no attestation.
+    Missing,
+    /// This kind is never confirmed (command lines, browsers), or the format doesn't fit the kind.
+    Kind,
+    /// Not well formed: base64, DER, CBOR or a field.
+    Malformed,
+    /// The certificate path: order, length, issuer, signature or CA constraints.
+    Path,
+    /// The path doesn't end at a pinned root.
+    Root,
+    /// A certificate isn't valid at the link's time or the checker's clock.
+    Expired,
+    /// A certificate's serial is on the revocation list, or no list was given for Android.
+    Revoked,
+    /// The challenge (Android) or nonce (Apple) doesn't match.
+    Challenge,
+    /// The attested key isn't the link's device key (Android), or the key ID doesn't match (Apple).
+    Key,
+    /// Software-only keys, or KeyMint older than version 100.
+    SecurityLevel,
+    /// The key's authorizations: purpose, algorithm, curve, origin, or no authentication per use.
+    Authorizations,
+    /// Not our app: package and signing digests, or App ID.
+    App,
+    /// The bootloader is unlocked or verified boot didn't pass.
+    Boot,
+    /// App Attest's development environment, under pins that don't allow it.
+    Development,
+}
+
+/// A device that isn't confirmed, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unconfirmed {
+    pub reason: Reason,
+    pub message: String,
+}
+
+impl std::fmt::Display for Unconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+pub(crate) fn no(reason: Reason, message: impl Into<String>) -> Unconfirmed {
+    Unconfirmed { reason, message: message.into() }
+}
+
+/// Whether `attestation` confirms the device `subject` brings in. Android needs the revocation list: without one,
+/// nothing Android is confirmed.
+pub fn confirm(
+    attestation: Option<&Attestation>,
+    subject: &Subject,
+    pins: &Pins,
+    revocations: Option<&Revocations>,
+) -> Result<(), Unconfirmed> {
+    let attestation = attestation.ok_or_else(|| no(Reason::Missing, "added without proof it's a phone or Mac"))?;
+    if subject.device_key.len() != 65 || subject.device_key[0] != 4 {
+        return Err(no(Reason::Kind, "only a P-256 device key can be confirmed"));
+    }
+    match (attestation, subject.kind) {
+        (Attestation::AndroidKey { chain }, Kind::Phone) => {
+            let revocations =
+                revocations.ok_or_else(|| no(Reason::Revoked, "no revocation list to check Android's against"))?;
+            let chain = decode_all(chain)?;
+            android::verify(&chain, subject, pins, revocations)
+        }
+        (Attestation::AppleAppAttest { object, key_id }, Kind::Phone | Kind::Mac) => {
+            apple::verify(&decode(object)?, &decode(key_id)?, subject, pins)
+        }
+        (_, Kind::Cli | Kind::Browser) => Err(no(Reason::Kind, "command lines and browsers are never confirmed")),
+        (_, kind) => Err(no(Reason::Kind, format!("that attestation doesn't fit a {}", kind.name()))),
+    }
+}
+
+fn decode(s: &str) -> Result<Vec<u8>, Unconfirmed> {
+    if s.len() > MAX_BYTES * 4 / 3 + 4 {
+        return Err(no(Reason::Malformed, "the attestation is too large"));
+    }
+    crate::unb64(s).map_err(|e| no(Reason::Malformed, e))
+}
+
+fn decode_all(chain: &[String]) -> Result<Vec<Vec<u8>>, Unconfirmed> {
+    if chain.is_empty() || chain.len() > MAX_CHAIN {
+        return Err(no(Reason::Path, format!("a certificate chain holds 2 to {MAX_CHAIN} certificates")));
+    }
+    chain.iter().map(|c| decode(c)).collect()
+}
+
+fn sha256(parts: &[&[u8]]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    for p in parts {
+        h.update(p);
+    }
+    h.finalize().into()
+}
+
+#[cfg(test)]
+#[path = "attestation_tests.rs"]
+mod tests;
