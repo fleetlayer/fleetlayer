@@ -204,7 +204,7 @@ fn table(s: &Snapshot, c: &Ctx, to: &At, leases: &[&Value], columns: &[String], 
                 (_, Some(t)) => until(t, c.now),
                 ("held", None) if l["sessionLong"] == true => "while its session works".to_string(),
                 ("asking", _) if l["approval"].is_string() => {
-                    r#"<a href="/todo">waits for approval</a>"#.to_string()
+                    r#"<a href="/needs-you">waits for approval</a>"#.to_string()
                 }
                 _ => String::new(),
             };
@@ -333,7 +333,7 @@ mod tests {
             "<th>Account</th><th>Query</th><th>In place</th>",
             "<code>from:ci@example.com subject:api</code>",
             r#"<span class="pill pill-warn">not yet</span>"#,
-            r#"<a href="/todo">waits for approval</a>"#,
+            r#"<a href="/needs-you">waits for approval</a>"#,
             "Ended in the last day",
             r#"<span class="pill pill-bad">not applied</span>"#,
             "no account named personal",

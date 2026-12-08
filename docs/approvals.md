@@ -13,7 +13,7 @@ You answer in whichever place you see it first:
 - **On your phone:** the Fleetlayer app's Approvals tab. Approve with Face ID, or Deny.
 - **On your Mac:** a window opens with the request, ready for your fingerprint. Touch to approve ("Touch ID to
   approve"), or press Deny.
-- **In the dashboard:** To do, from any browser you're signed in on.
+- **In the dashboard:** Needs you, from any browser you're signed in on.
 
 The first answer wins, and the others close. Every request and every answer goes into the audit log.
 

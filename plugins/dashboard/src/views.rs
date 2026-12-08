@@ -452,7 +452,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
         cell("/machines", "Machines online", online_machines, format!("of {}", machines.len()), ""),
         cell("/sessions", "Sessions", live.len(), format!("{working} working"), ""),
         cell(
-            "/todo",
+            "/needs-you",
             fleetlayer_protocol::copy::status::NEEDS_YOU,
             waiting,
             format!(
@@ -1001,8 +1001,8 @@ fn manager_word(m: &str) -> &str {
 fn questions_tag(x: &Session) -> String {
     match x.forms().len() {
         0 => String::new(),
-        1 => r#" <a class="tag is-warn" href="/todo">Has a question</a>"#.into(),
-        n => format!(r#" <a class="tag is-warn" href="/todo">Has {n} questions</a>"#),
+        1 => r#" <a class="tag is-warn" href="/needs-you">Has a question</a>"#.into(),
+        n => format!(r#" <a class="tag is-warn" href="/needs-you">Has {n} questions</a>"#),
     }
 }
 
@@ -1857,20 +1857,20 @@ mod tests {
         assert!(o.contains(r#"<div class="mgroup is-paused">"#) && o.contains("Paused to a snapshot"), "{o}");
         assert!(!o.contains("rented-2</span></span> is offline"), "a paused box isn't a problem: {o}");
         assert!(o.contains("old-mini</span></span> is offline"), "a machine that's really offline still is: {o}");
-        assert!(o.contains(r#"<a href="/todo">Needs you</a>"#), "{o}");
+        assert!(o.contains(r#"<a href="/needs-you">Needs you</a>"#), "{o}");
     }
 
-    /// A request opened on To do (`crate::todo`), as the first entry.
+    /// A request opened on Needs you (`crate::todo`), as the first entry.
     fn approvals(s: &Snapshot, c: &Ctx) -> String {
         crate::todo::page(&crate::todo::entries(&[], &s.pending_approvals()), None, Ok(()), c)
     }
 
-    /// To do has the requests; Access keeps the windows and the approving devices, and nothing to decide.
+    /// Needs you has the requests; Access keeps the windows and the approving devices, and nothing to decide.
     #[test]
     fn approvals_and_access_are_separate_pages() {
         let s = crate::demo::Demo::new().snapshot();
         let a = approvals(&s, &ctx());
-        assert!(a.contains("<h1>To do</h1>") && a.contains(r#"action="/_/approvals/ap_7d21""#), "{a}");
+        assert!(a.contains("<h1>Needs you</h1>") && a.contains(r#"action="/_/approvals/ap_7d21""#), "{a}");
         let x = access(&s, &ctx());
         assert!(!x.contains("/_/approvals/ap_7d21") && x.contains(r#"id="win-h""#), "{x}");
     }

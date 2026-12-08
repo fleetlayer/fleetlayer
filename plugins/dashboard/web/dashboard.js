@@ -175,7 +175,7 @@ function swapKeeping(target, html) {
   }
 }
 
-// The count by To do in the sidebar: questions waiting on the viewer plus requests they may decide. Every change (the live
+// The count by Needs you in the sidebar: questions waiting on the viewer plus requests they may decide. Every change (the live
 // stream, a refreshed view, an answer sent from this page) comes through here, and is announced as the
 // `fleetlayer:counts` event on document, {questions, approvals} (numbers), for whatever else shows them (the tab's icon).
 const setCounts = (() => {
@@ -208,7 +208,7 @@ const setCounts = (() => {
       }
     }
     if (!changed) return;
-    show("data-questions", "/todo", (now.questions ?? 0) + (now.approvals ?? 0));
+    show("data-questions", "/needs-you", (now.questions ?? 0) + (now.approvals ?? 0));
     document.dispatchEvent(new CustomEvent("fleetlayer:counts", { detail: { questions: now.questions ?? 0, approvals: now.approvals ?? 0 } }));
   };
   // One question fewer (answered on this page), whatever the counts were.
@@ -1154,8 +1154,8 @@ document.addEventListener("submit", (e) => {
           else c.remove();
         });
         setCounts.answered();
-        // On To do the next one opens in its place.
-        if (location.pathname === "/todo") location.assign("/todo");
+        // On Needs you the next one opens in its place.
+        if (location.pathname === "/needs-you") location.assign("/needs-you");
       } else {
         controls.forEach((el) => { el.disabled = false; });
         if (!out && pressed && pressed.textContent.trim() === "Send") pressed.textContent = "Send again";

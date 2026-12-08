@@ -3,7 +3,7 @@
 Questions an agent asks its person without stopping. The agent runs `fleetlayer ask "Ship it today?"` and carries on
 with whatever doesn't depend on the answer. The question shows on its session in the person's phone app, with a mark
 of its own beside a session that's still working, and in the app's list of every question waiting for them; the
-[dashboard](../dashboard.md) shows it on the session's page and on its To do page. The person answers from
+[dashboard](../dashboard.md) shows it on the session's page and on its Needs you page. The person answers from
 whichever device they have, and the answer comes back to the session as a message:
 
 ```

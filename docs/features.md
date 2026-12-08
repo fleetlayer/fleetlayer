@@ -64,7 +64,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [A summary of each hour of every session](plugins/summaries.md)
 - [Prompts sent to a session on a schedule](plugins/scheduler.md)
 - [Presence: agents know whether you're at your desk, away or asleep](plugins/presence.md)
-- [Agents ask you questions without stopping: answer from the phone app or the dashboard's To do page, and the answer comes back to the session as a message](plugins/questions.md)
+- [Agents ask you questions without stopping: answer from the phone app or the dashboard's Needs you page, and the answer comes back to the session as a message](plugins/questions.md)
 - [A step only you can do asked as one click on Done, or "Can't do it yet" with a note, never a yes or no](plugins/questions.md)
 - [Claude Code's own questions (AskUserQuestion) asked the same way, so a session keeps working while it waits for you](plugins/questions.md#claude-codes-askuserquestion)
 - [Questions in Claude Code's terminal: this session's above the prompt, every other session's one key away, answered in place](plugins/claude-code-terminal.md)

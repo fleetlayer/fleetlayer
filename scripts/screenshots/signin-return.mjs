@@ -47,16 +47,16 @@ await page.route("**/_/login?*", (route) => {
   return route.fulfill({ status: 200, contentType: "text/html", body: `<!DOCTYPE html><script>location.replace(${JSON.stringify(next)})</script>` });
 });
 
-// Opens To do on the first entry whose card has a text box (one card shows at a time), skipping `skip`'s actions.
+// Opens Needs you on the first entry whose card has a text box (one card shows at a time), skipping `skip`'s actions.
 const open = async (skip = []) => {
-  await page.goto(`${base}/todo`);
+  await page.goto(`${base}/needs-you`);
   const rows = await page.evaluate(() => [...document.querySelectorAll("a.todo-row")].map((a) => a.getAttribute("href")));
   for (const href of rows) {
     await page.goto(`${base}${href}`);
     const ok = await page.evaluate((skip) => [...document.querySelectorAll("form.q-answer")].some((x) => x.querySelector("textarea") && !x.querySelector("[data-step-done]") && !skip.includes(x.getAttribute("action"))), skip);
     if (ok) return href;
   }
-  fail("no question card with a text box on /todo");
+  fail("no question card with a text box on /needs-you");
 };
 
 // Answers every question of the card with a text box (not a lone step: its note box is behind "Can't do it yet"), the text box with `words`; returns the card's action.
@@ -77,7 +77,7 @@ const fill = async (words, skip = []) => {
     });
     return f.getAttribute("action");
   }, { words, skip });
-  check(action, "no question card with a text box on /todo");
+  check(action, "no question card with a text box on /needs-you");
   return action;
 };
 const send = (action) => page.locator(`form[action="${action}"] .prompt-send button`).click();
@@ -124,7 +124,7 @@ if (out) {
   mkdirSync(out, { recursive: true });
   for (const width of [1440, 390]) {
     const shot = await browser.newPage({ viewport: { width, height: 900 } });
-    await shot.goto(`${base}/todo`);
+    await shot.goto(`${base}/needs-you`);
     await shot.evaluate(() => signin.notice());
     await shot.locator(".signed-out").waitFor({ state: "visible" });
     const wide = await shot.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);

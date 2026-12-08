@@ -226,16 +226,13 @@ impl Demo {
     }
 
     /// The handoffs in the demo: one session's work moved to the workers machine.
-    /// Answers given a little while ago, which To do leaves out until their sessions catch up.
+    /// Answers given a little while ago, which Needs you leaves out until their sessions catch up.
     pub fn answered(&self, now: i64) -> Vec<crate::questions::Answered> {
         if self.fleet != Fleet::Full {
             return vec![];
         }
         vec![
-            crate::questions::Answered {
-                key: "reviewer/c310/q_pr9a/1".into(),
-                at: now - 41 * 60_000,
-            },
+            crate::questions::Answered { key: "reviewer/c310/q_pr9a/1".into(), at: now - 41 * 60_000 },
             crate::questions::Answered {
                 // A step done, with a note (sc-10984).
                 key: "edge/f4e2/q_wh2c/1".into(),
@@ -1272,7 +1269,7 @@ mod tests {
         };
         let first = render();
         assert!(first.contains("38 min"), "times are relative to the pinned moment");
-        assert!(first.contains("<h1>To do</h1>"));
+        assert!(first.contains("<h1>Needs you</h1>"));
         for _ in 0..3 {
             assert_eq!(render(), first);
         }

@@ -242,6 +242,11 @@ impl Session {
         self.meta.forms.iter().flatten().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()
     }
 
+    /// The kind of prompt it's stopped on (`permission`, `question`...), when it's stopped on one.
+    pub fn prompt_kind(&self) -> Option<&str> {
+        self.meta.prompt.as_ref().filter(|p| !p.is_null())?["kind"].as_str()
+    }
+
     /// What it's blocked on, in a few words.
     pub fn prompt_line(&self) -> Option<String> {
         let p = self.meta.prompt.as_ref().filter(|p| !p.is_null())?;

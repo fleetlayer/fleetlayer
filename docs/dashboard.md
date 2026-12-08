@@ -15,7 +15,7 @@ look around, not the only way in. The same dashboard works with a control plane 
 ## The pages
 
 The pages are down the left (on a phone, behind the Menu button), in three groups: what's happening (Overview,
-Sessions, To do, Managers, Events), the fleet (Machines, Capacity, Leases, Usage, Services, Sync, Architecture, Readings) and its
+Sessions, Needs you, Managers, Events), the fleet (Machines, Capacity, Leases, Usage, Services, Sync, Architecture, Readings) and its
 admin (People, Teams, Rules, Access, Guests).
 
 - **Overview**: what needs you first (an agent waiting at a prompt, a request to approve, an open admin window, an
@@ -77,7 +77,7 @@ admin (People, Teams, Rules, Access, Guests).
   service's clients (the `signin.clients` reading, which needs the `reading.publish` grant on the sign-in plugin) and
   the links (`/v1/links`). Behind a proxy that serves TLS, set `public_scheme: https` in `gateway.yaml` so the links say
   https.
-- **To do**: everything waiting on you, in one list in the order it was asked, with its number in the sidebar: the
+- **Needs you**: everything waiting on you, in one list in the order it was asked, with its number in the sidebar: the
   questions agents asked without stopping and the steps they left for you (`fleetlayer ask`, `--done`,
   [fleetlayer-questions](plugins/questions.md)), sessions stopped on a harness question or permission prompt, and
   requests waiting for your approval ([Approvals](approvals.md)). Each row is a title and who asked; the selected one
@@ -235,7 +235,7 @@ live view, opens it for the counts alone.
   its view at once, even with the cursor in an answer box, and after 30 seconds away opens the stream afresh: a
   laptop's sleep can leave a stream that looks open but carries nothing.
 - While the dashboard can't read the fleet from the control plane (a restart or a deploy), a refresh keeps what's on
-  screen and the page shows Reconnecting: To do never says "Nothing waiting" because a read failed.
+  screen and the page shows Reconnecting: Needs you never says "Nothing waiting" because a read failed.
 - A heartbeat comment every 15 seconds keeps proxies from closing a quiet stream, and the answer carries
   `X-Accel-Buffering: no` and `Cache-Control: no-cache`. A proxy in front must not buffer or compress
   `text/event-stream` (Caddy and Traefik don't by default; nginx needs `proxy_buffering off` unless it honours that

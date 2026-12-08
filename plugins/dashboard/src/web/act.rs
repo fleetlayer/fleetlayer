@@ -570,9 +570,10 @@ pub(super) async fn form_answer(
             let status = if ok { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY };
             return no_store((status, axum::Json(serde_json::json!({"ok": ok, "words": words}))).into_response());
         }
-        Redirect::to(&format!("/todo?{}", flash_qs(&headers, if ok { "msg" } else { "err" }, &words))).into_response()
+        Redirect::to(&format!("/needs-you?{}", flash_qs(&headers, if ok { "msg" } else { "err" }, &words)))
+            .into_response()
     };
-    let v = match viewer(&app, &headers, "/todo").await {
+    let v = match viewer(&app, &headers, "/needs-you").await {
         Ok(v) => v,
         Err(r) => return r,
     };

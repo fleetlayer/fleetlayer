@@ -418,9 +418,17 @@ mod tests {
             }
         }
         // Everything else, framed or not: never in a frame.
-        for path in
-            ["/", "/approvals", "/people", "/rules", "/access", "/sessions", "/sessions/new", "/questions", "/todo"]
-        {
+        for path in [
+            "/",
+            "/approvals",
+            "/people",
+            "/rules",
+            "/access",
+            "/sessions",
+            "/sessions/new",
+            "/questions",
+            "/needs-you",
+        ] {
             for framed in [true, false] {
                 let (_, h, _) = get(&demo(), path, framed).await;
                 assert_eq!(framing(&h), ("frame-ancestors 'none'".into(), Some("DENY".into())), "{path}");
