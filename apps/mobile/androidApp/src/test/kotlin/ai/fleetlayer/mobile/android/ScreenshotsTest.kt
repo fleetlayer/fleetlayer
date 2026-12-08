@@ -76,7 +76,7 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             // Joining the person's chain with a code from a device that's already theirs (sc-10755): the code typed,
             // whose chain it is, and the three numbers to type there.
             "join" to Screen(listOf("-fresh", "-demoPage", "signin.join"), "K7QMP-4XR2D"),
-            "join-asked" to Screen(listOf("-fresh", "-demoPage", "signin.join.asked"), "Join this chain?"),
+            "join-asked" to Screen(listOf("-fresh", "-demoPage", "signin.join.asked"), "dana's devices?"),
             "join-numbers" to Screen(listOf("-fresh", "-demoPage", "signin.join.numbers"), "Type these on your other device"),
         )
 

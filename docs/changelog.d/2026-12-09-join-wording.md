@@ -1,0 +1,1 @@
+- **Joining with a code says what happens.** The phone asks "Add this phone to dana's devices?" in place of "Join this chain?", both steps offer a plain Cancel (no red Stop), and the code box's hint reads "From your other device".
