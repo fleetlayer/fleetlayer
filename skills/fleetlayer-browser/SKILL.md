@@ -62,6 +62,10 @@ or passkey)", and an earlier ordinary approval doesn't count.
   Get the page ready first (navigate, fill in what you can), then call it once, and say in your reply what you put in
   front and what's left for them to do. If the tool isn't in your list, the sharing machine doesn't offer it: tell the
   person which tab group to look in instead.
+- **Handing a tab to the person** (a sign-in, a form only they can fill, any step in the page): ask with
+  `fleetlayer ask --done "<what to do, in which tab>"`, go on with other work, and carry on in the tab when it's
+  answered. With Fleetlayer for Chrome the step shows in the side panel beside your tab, with its Done button, and
+  the person can chat with you there too.
 - **`browser_fill_secret` types a password from the person's 1Password into a password field, and you never see
   it.** Give `secret` (the item's op:// reference, which `fleetlayer secrets grants` lists with access `fill` or
   `ask`), the field's `element` and `ref` from your latest snapshot, and `why` in one line the person can judge from

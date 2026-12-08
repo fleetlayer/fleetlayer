@@ -5,14 +5,10 @@ works in a tab group named after it, so you can see at a glance which agent open
 [Share your browser](guides/browser.md) installs on the laptop whose Chrome your agents use.
 
 It's a fork of Microsoft's [Playwright Extension](https://github.com/microsoft/playwright/tree/main/packages/extension)
-(Apache 2.0), the extension Playwright MCP's extension mode connects to. Today it does everything that extension does,
-under Fleetlayer's name and look, with each agent shown by its session's name. Coming next, in this order:
-
-- **Chat with the agent beside its page.** Click the Fleetlayer button on a tab in a session's group, and a side panel
-  opens with that session's conversation and a box to write to it ("I added the payment method"), its questions
-  answered there too.
-- **Invite an agent to a tab.** On any tab, pick one of your sessions from a list you can type into. The tab joins that
-  session's group, and the session is told it has the tab (its address and title) and can use it now.
+(Apache 2.0), the extension Playwright MCP's extension mode connects to. It does everything that extension does, under
+Fleetlayer's name and look, with each agent shown by its session's name, and adds a chat beside each agent's tabs.
+Coming next: **invite an agent to a tab**, picking one of your sessions from a list you can type into, so the tab
+joins that session's group and the session is told it has it.
 
 ## Install it
 
@@ -32,6 +28,21 @@ is new: put it in the token file again.
 **To update,** unzip the new release over the same folder and click the extension's reload button on
 `chrome://extensions` (or restart Chrome). The token stays.
 
+## Chat with the agent beside its page
+
+Click the Fleetlayer button on a tab in one of your agents' groups, and Chrome's side panel opens with that session:
+its recent conversation, the box to write to it ("I added the payment method"), and its questions waiting for you,
+answered right there. When the agent hands you the tab for a step only you can do (signing in, a form, a 2FA code),
+that step shows in the panel with its **Done** button: do it in the page, click Done, and the agent carries on.
+
+The panel follows the tab you're on. On a tab no agent opened it says so, with a link to the agents using your
+browser.
+
+**The first time,** the panel asks for your Fleetlayer dashboard's address: copy it from your dashboard's tab
+(`https://fleetlayer.example.com`, say) and click Connect. If you aren't signed in to the dashboard, the panel shows
+**Sign in** and opens the dashboard's sign-in in a tab; once you've signed in there, the panel picks it up by itself.
+**Change dashboard** at the bottom of the "not an agent's tab" view takes you back to that first step.
+
 ## Why it takes the Playwright Extension's place
 
 Playwright MCP finds its extension by a fixed ID, written into Playwright, and Chrome gives an extension its ID from
@@ -42,24 +53,28 @@ side, and why the Chrome Web Store can't carry this one: its ID belongs to Micro
 Chrome turns off unpacked extensions only when you remove them yourself; it warns about Developer mode now and then,
 and that warning is safe to close.
 
-## How the chat and invites will work
+## How the chat works
 
-Both talk to your Fleetlayer [dashboard](dashboard.md), as you, the way the dashboard's own pages and the phone app do.
+The panel is your Fleetlayer [dashboard](dashboard.md)'s own session page, shown inside the panel, so everything you
+do there is what you'd do on the dashboard, as you.
 
 - **Signing in is the dashboard's.** The extension keeps no token or key of its own, and your fleet keeps nothing new
-  for it. The first time you open the panel you give it your dashboard's address once; if you aren't signed in there,
-  it opens the dashboard's sign-in in a tab (your passkey, as always), and the panel uses that sign-in from then on.
-  Signing out of the dashboard signs the panel out too.
+  for it: it stores only the dashboard's address. The panel uses your dashboard sign-in (your passkey, as always), and
+  signing out of the dashboard signs the panel out too.
 - **Who's writing comes from that sign-in,** checked by the dashboard and your fleet, never from anything the page or
   the extension says. A message from the panel is your `attach` on that session, checked and recorded as you, exactly
   like one from the dashboard's message box.
 - **Which session a tab belongs to comes from your computer.** The Fleetlayer node that starts each agent's browser
   connection knows which session asked for it, and tells the extension with the connection, so the panel opens the
   right session even when two machines each have a session with the same name. A tab group's title alone never
-  decides it.
-- **An invitation is a message from you** to the session you picked, saying which tab it now has (address and title),
-  sent the same way. The extension puts the tab in that session's group: straight away when the session is connected,
-  or in a grey group with its name that it picks up at its next connection.
+  decides it. The extension remembers each group's session until Chrome closes, so the chat stays after the agent
+  disconnects.
+- **Only this extension can show the dashboard in a frame, and only the chat.** No website can put your dashboard's
+  forms inside its page, and approvals, sharing, restarts and the rest of the dashboard never show in the panel: a
+  permission to approve opens in a tab of its own ([details](dashboard.md#in-chromes-side-panel)).
+- **An invitation (coming next) is a message from you** to the session you picked, saying which tab it now has
+  (address and title), sent the same way. The extension puts the tab in that session's group: straight away when the
+  session is connected, or in a grey group with its name that it picks up at its next connection.
 
 ## Build it from source
 
@@ -74,5 +89,6 @@ npm run package        # builds dist/ and zips it as fleetlayer-chrome-<version>
 
 `dist/` is the folder to load unpacked. `tests/run.sh` checks it end to end in Playwright's Docker image: Chromium
 with the extension, the Playwright MCP version the browser guide pins opening and reading a page through it, the
-session's tab group named after it, and screenshots of the extension's pages in light and dark. Run it on a machine
+session's tab group named after it, the side panel against the dashboard's demo (signed-out frames included), and
+screenshots of the extension's pages in light and dark. Run it on a machine
 with Docker, never on a laptop.

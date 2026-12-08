@@ -185,6 +185,27 @@ each time someone uses their passkey (over its own token), so neither a session 
 dashboard's token can skip it. An invite's link is shown once, on the page, never in an address. One person makes at
 most 20 invites an hour.
 
+## In Chrome's side panel
+
+[Fleetlayer for Chrome](chrome.md) shows a session's page in Chrome's side panel, beside the tabs that agent opened:
+its conversation, the message box and the questions waiting for you. Inside the panel the page drops the sidebar and
+opens other links in a new tab. It uses your dashboard sign-in; signed out, the panel offers **Sign in**, which opens
+the sign-in page in a tab and comes back by itself once you've signed in.
+
+Only that extension may frame the dashboard, and only the panel's pages: a session's page with its live updates and
+pictures, writing to the session, answering its questions, and the sign-in hop (`frame-ancestors` naming the
+extension's own origin). Every other page (approvals, sharing, restarts, people, rules, access) keeps
+`frame-ancestors 'none'` and `X-Frame-Options: DENY`, and a form sent from the panel to anything else is refused. So
+nothing that grants or takes away rights can be clicked inside a frame. In the panel the session page leaves out its
+share, model and restart controls, and a permission or plan to approve shows **Open it in a tab** in place of its
+buttons. Chrome sends the dashboard's sign-in cookie to frames inside an extension's own pages, so the panel needs
+nothing else.
+
+The extension's ID is fixed (it's the Playwright Extension's, which Playwright MCP looks for), so any extension
+built with the same public key would get the same origin. That changes nothing: it has that origin only once it's
+installed in your own Chrome profile, and an extension there that can reach your dashboard could read its pages
+directly anyway, without a frame.
+
 ## Live updates
 
 Each open page holds a stream from the dashboard (`GET /_/live`, server-sent events). It says at once when a question

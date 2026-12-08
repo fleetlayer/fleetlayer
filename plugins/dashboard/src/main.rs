@@ -38,6 +38,7 @@ mod managers;
 mod model;
 mod names;
 mod new_session;
+mod panel;
 mod pictures;
 mod prompt;
 mod questions;

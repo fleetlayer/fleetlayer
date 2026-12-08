@@ -86,7 +86,8 @@ What each line is for:
   to access data from other apps" at every connection. Pointed at `~/.local/state/fleetlayer/open-chrome` (the node
   writes it the first time), the page goes to the Chrome that's running through Launch Services (`open`) instead, and
   macOS asks nothing. The opener is also what puts Fleetlayer's browser bridge on the connection, which the
-  background tabs and `browser_focus` need. It opens Google Chrome; for another browser set `FLEETLAYER_CHROME` in
+  background tabs and `browser_focus` need, and that tells [Fleetlayer for Chrome](../chrome.md) which
+  session the connection is for, so its side panel opens that session's chat. It opens Google Chrome; for another browser set `FLEETLAYER_CHROME` in
   `env:` to its app (`/Applications/Google Chrome Beta.app`). On Linux set both: the opener as
   `PLAYWRIGHT_MCP_EXECUTABLE_PATH` and the browser's program as `FLEETLAYER_CHROME` (`/usr/bin/google-chrome`).
   Tested on Linux under X (Chrome 132): agents' tabs work in the background (they render, take clicks and keys, and

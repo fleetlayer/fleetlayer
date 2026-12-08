@@ -1,3 +1,16 @@
+// In Fleetlayer for Chrome's side panel (body.framed, src/panel.rs), this page's own requests say so, so what they
+// bring back (live updates, a re-drawn prompt) is laid out for the panel too, without the controls it leaves out.
+if (document.body.classList.contains("framed")) {
+  const own = window.fetch.bind(window);
+  window.fetch = (input, init = {}) => {
+    const u = new URL(input instanceof Request ? input.url : String(input), location.href);
+    if (u.origin !== location.origin) return own(input, init);
+    const headers = new Headers(init.headers || (input instanceof Request ? input.headers : undefined));
+    headers.set("X-Fleetlayer-Panel", "1");
+    return own(input, { ...init, headers });
+  };
+}
+
 // Signed out while on a page. The session usually outlives restarts and slides with use, but it can still lapse (a tab
 // left for more than 12 hours, 14 days since the passkey). Then whatever finds out (an answer, a message, the live
 // view's read) calls `signin.lost`: everything typed on the page is kept in this browser, with which Send was pressed,
@@ -1245,3 +1258,16 @@ signin.restore();
     sync(panel);
   });
 })();
+
+// In Fleetlayer for Chrome's side panel (body.framed, src/panel.rs), a link to another page opens in a tab of its own,
+// so the panel stays on the session the person is chatting with. Links within the page (older messages) stay here.
+if (document.body.classList.contains("framed")) {
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest("a[href]");
+    if (!a || a.target || e.defaultPrevented || e.button !== 0) return;
+    const u = new URL(a.href, location.href);
+    if (u.origin === location.origin && u.pathname === location.pathname) return;
+    e.preventDefault();
+    window.open(u.href, "_blank", "noopener");
+  });
+}

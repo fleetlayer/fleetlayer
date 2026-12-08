@@ -51,6 +51,7 @@ function sessionOptions(): SessionOptions {
     tabGroup,
     background: params.get('background') === 'true',
     closeTabsOnDisconnect: params.get('closeTabsOnDisconnect') === 'true',
+    fleetlayerSession: params.get('fleetlayerSession') ?? undefined,
   };
 }
 

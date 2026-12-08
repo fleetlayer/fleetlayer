@@ -457,6 +457,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/live", get(crate::live::stream))
         .route("/managers", get(page_managers))
         .route("/sessions/{node}/{session}", get(page_session))
+        .route("/_/panel/session", get(crate::panel::open_session))
         .route("/_/sessions/{node}/{session}/chat", get(session_chat))
         .route("/_/sessions/{node}/{session}/image", get(session_image))
         // A POST, but it only reads.
@@ -508,6 +509,7 @@ pub fn router(app: Arc<App>) -> Router {
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(app.clone(), crate::view_only::layer))
         .layer(axum::middleware::map_response(security_headers))
+        .layer(axum::middleware::from_fn(crate::panel::layer))
         .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
         .layer(axum::middleware::from_fn_with_state(app.clone(), public_layer))
         .with_state(app)
@@ -519,8 +521,9 @@ pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener) -> anyhow::
 }
 
 /// Scripts and styles from the dashboard itself, plus the inline styles of Fleetlayer's shared pages (the first
-/// paint's background, the sign-in hop), allowed by their hashes.
-static CSP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+/// paint's background, the sign-in hop), allowed by their hashes. Never framed, except the few pages of Fleetlayer for
+/// Chrome's panel, which [`crate::panel::layer`] lets that extension alone frame.
+pub(crate) static CSP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
         "default-src 'none'; script-src 'self'; style-src 'self' {}; style-src-attr 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; \
         connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
@@ -783,7 +786,7 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
 <script src="/_/assets/dashboard.js" defer></script>
 {select}
 </head>
-<body class="app" data-waiting="0">
+<body class="app{framed}" data-waiting="0">
 <header class="mobilebar">{brand}<button class="btn btn-sm btn-ghost menu-btn" type="button" aria-controls="side" aria-expanded="false">{menu}<span>Menu</span></button></header>
 <aside class="side" id="side">
 <div class="side-top">{brand}</div>
@@ -797,6 +800,7 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
         esc(refresh),
         menu = crate::icons::icon("menu-2"),
         head = fleetlayer_web::HEAD,
+        framed = if crate::panel::framed() { " framed" } else { "" },
         banner = if app.public.is_some() { DEMO_BANNER } else { "" },
         // What the live stream covers in full: these pages poll only slowly while it's up.
         // A frozen demo holds no stream: nothing changes, and a browser waiting for a quiet network would wait forever.
@@ -1486,8 +1490,13 @@ async fn page_session(
         views::session_queue(x, &base, &v.csrf, can.is_ok()),
         views::composer(x, &base, &v.csrf, person_id(&v).unwrap_or("you"), can, note)
     );
-    let sharing =
-        sharing + &act::model_form(x, &base, &v.csrf, can.is_ok()) + &act::restart_form(x, &base, &v.csrf, can.is_ok());
+    // In Fleetlayer for Chrome's panel, only the chat: sharing, the model and restarts stay in the dashboard's own tab
+    // (`crate::panel`).
+    let sharing = if crate::panel::framed() {
+        String::new()
+    } else {
+        sharing + &act::model_form(x, &base, &v.csrf, can.is_ok()) + &act::restart_form(x, &base, &v.csrf, can.is_ok())
+    };
     let mut main = views::session_page(
         x,
         &c,

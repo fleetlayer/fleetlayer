@@ -54,7 +54,7 @@ jobs:
             case $file in
               docs/guides/agents-know-fleetlayer.md) code=true ;;
               docs/* | site/* | plugins-directory/* | README.md | CONTRIBUTING.md) ;;
-              apps/chrome/* | web/fleetlayer.css | web/fonts/*) code=true; chrome=true ;;
+              apps/chrome/* | web/fleetlayer.css | web/fonts/* | plugins/dashboard/* | crates/fleetlayer-web/*) code=true; chrome=true ;;
               *) code=true ;;
             esac
           done < <(git diff --name-only "$base" HEAD)
@@ -217,12 +217,13 @@ jobs:
           docker run --rm -v "$PWD/apps/mobile:/w" -w /w/android-core android-core-jvm scripts/android-test.sh
 
   # Fleetlayer for Chrome (apps/chrome, docs/chrome.md): built, and checked end to end with the real Playwright MCP in
-  # Playwright's Docker image, when it or the web tokens it uses change.
+  # Playwright's Docker image, its side panel against the dashboard's frozen demo, when it, the dashboard or the web
+  # tokens it uses change.
   chrome:
     needs: changes
     if: needs.changes.outputs.chrome == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -230,6 +231,11 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.99.1"
+      # No cache of its own: the repository's 10 GB of Actions cache goes to the jobs above (5 Dec 2026).
+      - run: cargo build --locked -p fleetlayer-dashboard
       - run: npm ci --no-audit --no-fund
         working-directory: apps/chrome
       - run: apps/chrome/tests/run.sh

@@ -99,6 +99,9 @@ impl Can<'_> {
 
 /// The card with its own element IDs (`dom`), for a page that shows several (the Questions page, sc-10503): its
 /// heading's and its text boxes' IDs are made from it.
+/// Why a permission or a plan isn't answered in Fleetlayer for Chrome's panel.
+const IN_TAB: &str = "Approvals are answered in the dashboard's own tab.";
+
 pub fn card_as(x: &Session, base: &str, csrf: &str, can: Result<(), &str>, dom: &str) -> String {
     card(x, base, csrf, can)
         .replace(r#"id="chat-prompt""#, &format!(r#"id="{}""#, esc(dom)))
@@ -116,6 +119,9 @@ pub fn card(x: &Session, base: &str, csrf: &str, can: Result<(), &str>) -> Strin
     };
     let id = p["id"].as_str().unwrap_or_default();
     let caps = Can::of(x);
+    // A permission or a plan is an approval: never clicked inside Fleetlayer for Chrome's panel (`crate::panel`).
+    let in_panel = crate::panel::framed() && matches!(kind(p), "permission" | "plan");
+    let can = if in_panel { Err(IN_TAB) } else { can };
     let answerable = can.is_ok() && caps.all(p) && kind(p) != "startup";
     let mut o = format!(
         r#"<section class="chat-prompt" id="chat-prompt" data-prompt="{}" aria-labelledby="prompt-head">"#,
@@ -254,7 +260,16 @@ pub fn card(x: &Session, base: &str, csrf: &str, can: Result<(), &str>) -> Strin
             Ok(()) if kind(p) == "permission" && options(p).is_empty() && caps.all(p) => "",
             Ok(()) => IN_TERMINAL,
         };
-        if !why.is_empty() {
+        if in_panel {
+            // The session's own page, in a tab (web/dashboard.js opens it there from the panel).
+            let page = base.strip_prefix("/_").unwrap_or(base);
+            let _ = write!(
+                o,
+                r#"<p class="hint prompt-off">{} <a href="{}" target="_blank" rel="noopener">Open it in a tab</a></p>"#,
+                esc(why),
+                esc(page)
+            );
+        } else if !why.is_empty() {
             let _ = write!(o, r#"<p class="hint prompt-off">{}</p>"#, esc(why));
         }
     }
@@ -538,5 +553,22 @@ mod tests {
         let startup = session(json!({"id": "p5", "kind": "startup", "questions": []}), None);
         let h = card(&startup, "/b", "c", Ok(()));
         assert!(!h.contains("<form") && h.contains("in its terminal"), "{h}");
+    }
+
+    #[tokio::test]
+    async fn an_approval_is_answered_in_a_tab_never_in_the_panel() {
+        let plan = session(
+            json!({"id": "p4", "kind": "plan", "plan": "1. Fix it",
+                "options": [{"n": 1, "label": "Yes"}, {"n": 2, "label": "No"}]}),
+            None,
+        );
+        assert!(card(&plan, "/_/sessions/laptop/s1", "c", Ok(())).contains("<form"));
+        let h = crate::panel::FRAMED.scope(true, async { card(&plan, "/_/sessions/laptop/s1", "c", Ok(())) }).await;
+        assert!(!h.contains("<form") && h.contains(&esc(IN_TAB)), "{h}");
+        assert!(h.contains(r#"href="/sessions/laptop/s1" target="_blank""#), "{h}");
+        // A question is still answered there.
+        let q = session(json!({"id": "p6", "kind": "question", "questions": [{"question": "Which?", "options": [{"n": 1, "label": "A"}]}]}), None);
+        let h = crate::panel::FRAMED.scope(true, async { card(&q, "/_/sessions/laptop/s1", "c", Ok(())) }).await;
+        assert!(h.contains("<form"), "{h}");
     }
 }
