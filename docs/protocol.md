@@ -799,7 +799,13 @@ can't name another member, so a phone can hold it. The sign-in service adds one 
 (`POST /v1/signin/device {tenant, person, label, sid}` → `{id, token}`, shown once; `sid` is the sign-in session
 that said yes, whose passkey freshness the device's requests count), or an admin does on the control plane's
 machine (`fleetlayer-control device add <handle> --label "…"`, with `device list <handle>` and `device remove <id>`).
-Only its hash is kept, a person keeps at most 20, and adding and removing are audited. A device unused for 90 days
+A phone can also pair itself from a QR code: `fleetlayer-control device pair [<handle>]` (what `fleetlayer up` will show as a QR
+code) prints a one-time code, `flp_` and 32 base32 characters, for that person, or for the fleet's
+first admin when none is named. On a fleet nobody has joined yet, it first makes that admin, called `--owner`. The code
+works once, for 10 minutes, and only its hash is kept. The app trades it with no token:
+`POST /v1/devices/pair {code, label?}` → `{token, device, person, handle}`. The label defaults to `Phone`. A wrong,
+used or expired code answers 403, all three alike. A bad label answers 400 and leaves the code unused. A person who
+already has 20 devices gets 409. Making a code needs what `device add` needs, so it gives nothing more. Only its hash is kept, a person keeps at most 20, and adding and removing are audited. A device unused for 90 days
 (since it was added or last used) is signed out: its token answers 401, it gets no more push notifications, and the
 control plane removes it within ten minutes (a `/healthz` problem if it doesn't). A device's approver keys (those it
 enrolled with its token) are removed with it, however it goes. With it:

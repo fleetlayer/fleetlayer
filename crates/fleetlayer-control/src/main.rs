@@ -49,6 +49,7 @@ mod node_tokens;
 mod notifications;
 mod notify;
 mod pages;
+mod pairing;
 mod parents;
 mod pausing;
 mod peer_link;
@@ -675,6 +676,13 @@ enum DeviceCommand {
     },
     /// Remove a device by its ID: its token stops working at once.
     Remove { id: String },
+    /// Print a one-time code (10 minutes) that pairs a phone with a person, the fleet's owner when none is named (made
+    /// an admin called --owner if nobody has joined yet). `fleetlayer up` shows it as a QR code.
+    Pair {
+        handle: Option<String>,
+        #[arg(long, default_value = "owner")]
+        owner: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1981,6 +1989,16 @@ async fn main() -> anyhow::Result<()> {
                     eprintln!("Device {id} added for {handle}. Its token isn't shown again.");
                     Ok(())
                 }
+                DeviceCommand::Pair { handle, owner } => {
+                    let person = match handle {
+                        Some(h) => person_of(&directory::Fleet::load(&db).await?, &h)?,
+                        None => pairing::owner(&db, t, &owner, &cli.actor).await?.0,
+                    };
+                    let (code, expires) = pairing::new_code(&db, t, &person, &cli.actor).await?;
+                    println!("{code}");
+                    eprintln!("Works once, until {}.", jiff::Timestamp::from_millisecond(expires)?);
+                    Ok(())
+                }
                 DeviceCommand::List { handle } => {
                     let fleet = directory::Fleet::load(&db).await?;
                     let person = person_of(&fleet, &handle)?;
@@ -2834,6 +2852,7 @@ async fn serve(
         .route("/v1/seal-keys", get(plane_root::get_seal_keys).post(plane_root::post_seal_key))
         .route("/v1/chains", get(chains::get_by_owner).post(chains::post).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
         .route("/v1/chains/challenge", axum::routing::post(chains::post_challenge).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
+        .route("/v1/devices/pair", axum::routing::post(pairing::post_pair).layer(axum::extract::DefaultBodyLimit::max(pairing::MAX_BODY)))
         .route("/v1/chains/verify", axum::routing::post(chains::post_verify).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
         .route("/v1/chains/cards/{invite}", get(chain_cards::get))
         .route("/v1/chains/pending", axum::routing::post(chain_cards::post).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)))
