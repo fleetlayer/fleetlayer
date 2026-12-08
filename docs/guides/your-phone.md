@@ -48,9 +48,9 @@ leaves your settings alone.
 
 ## Remove a phone
 
-On the computer that runs your fleet, list your devices with `fleetlayer-control device list <your name>` (your name in
+On the computer that runs your fleet, list your devices with `fleetlayer admin device list <your name>` (your name in
 the fleet is your user name on the computer where you first ran `fleetlayer up`), then sign one out at once with
-`fleetlayer-control device remove <its ID>`.
+`fleetlayer admin device remove <its ID>`.
 
 ## More than you
 
