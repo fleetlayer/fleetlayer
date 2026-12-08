@@ -18,6 +18,7 @@ mod browser_keys;
 mod browser_login;
 mod browser_view;
 mod chain_cards;
+mod chain_approvals;
 mod chain_enrolments;
 mod chains;
 mod commit_summary;
@@ -1128,6 +1129,10 @@ async fn main() -> anyhow::Result<()> {
         None => db::open_memory().await?,
         Some(p) => open(p.clone()).await?,
     };
+    // Once on, kept in the database: the file can't turn it off again (sc-10981).
+    let serving = matches!(cli.command, Command::Serve { .. });
+    chain_approvals::settle(&db, settings.chain_approvals, settings.device_chains, !read_only && db_path.is_some(), serving)
+        .await?;
     let t = DEFAULT_TENANT;
     match cli.command {
         Command::Serve { listen, hooks_listen, admin_token_file, audit_key_file, audit_anchor_dir, policy_files } => {
@@ -1847,6 +1852,9 @@ async fn main() -> anyhow::Result<()> {
                     Ok(())
                 }
                 ApprovalsCommand::Approve { id, hold } => {
+                    if chain_approvals::on(&db).await? {
+                        anyhow::bail!("{}", chain_approvals::refusal(&id));
+                    }
                     if let Some(why) = approvals::operator_refusal(&db, &pt, &id).await? {
                         anyhow::bail!("{why}");
                     }
@@ -1955,6 +1963,12 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Signin { command } => match command {
             SigninCommand::Token { name } => {
+                if chain_approvals::on(&db).await? {
+                    anyhow::bail!(
+                        "this plane's approvals come from people's device chains (chain_approvals), so it takes no \
+                         sign-in tokens: a sign-in service can't sign anyone in or enrol a device here"
+                    );
+                }
                 println!("{}", signin::token_add(&db, &name).await?);
                 eprintln!(
                     "Sign-in token {name} made. Give it to the sign-in service (its token file); it isn't shown again."

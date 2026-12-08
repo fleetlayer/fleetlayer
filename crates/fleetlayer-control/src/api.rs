@@ -334,7 +334,7 @@ struct Approver {
 
 /// Write a refused deck decision to the audit log (an approve token refused by its owner's standing or a missing
 /// passkey), so attempts with a stolen token show.
-async fn audit_refusal(app: &App, subject: &str, target: &str, reason: String) {
+pub(crate) async fn audit_refusal(app: &App, subject: &str, target: &str, reason: String) {
     let entry = crate::audit::Entry {
         decision: "denied".into(),
         subject: subject.into(),
@@ -1384,6 +1384,13 @@ pub struct ApprovalBody {
     hold: Option<String>,
 }
 
+#[cfg(test)]
+impl ApprovalBody {
+    pub(crate) fn new(approve: bool) -> Json<ApprovalBody> {
+        Json(ApprovalBody { approve, hold: None })
+    }
+}
+
 /// `POST /v1/approvals/<id>` `{approve, for?}`: decide a pending request, with the admin token or an approve token
 /// (`stepup.rs`): approving widens what an agent may do. Or signed by an approver key (`approvers.rs`), a device's own
 /// key behind a fingerprint or Face ID: the signature covers this very request and the hold it asked for, so `for` isn't
@@ -1397,8 +1404,11 @@ pub async fn post_approval(
     // Whose it is to decide: who it goes to, and a sensitive tool's owner (sc-9039, sc-10116).
     let route = crate::stepup::route_of_request(&app.db, DEFAULT_TENANT, &id).await.map_err(internal)?;
     let owner = route.owner.clone();
+    // A decision signed with a device on its person's chain (sc-10981); on a plane whose approvals come from chains,
+    // nothing else approves.
+    let chained = crate::chain_approvals::decision(&app, &headers, &id, body.approve, body.hold.is_some()).await?;
     // A signed decision: the key, checked against the request as it stands.
-    let signed = if crate::approvers::presented(&headers) {
+    let signed = if chained.is_none() && crate::approvers::presented(&headers) {
         let r = crate::approvers::request(&app.db, DEFAULT_TENANT, &id)
             .await
             .map_err(internal)?
@@ -1436,10 +1446,14 @@ pub async fn post_approval(
     } else {
         None
     };
-    let Approver { by, person, as_admin } = match &signed {
-        Some((k, pid, as_admin)) => Approver { by: k.by(), person: Some(pid.clone()), as_admin: *as_admin },
-        None => approver(&app, &headers, "deciding a request", &id, &route).await?,
+    let Approver { by, person, as_admin } = match (&chained, &signed) {
+        (Some(c), _) => Approver { by: c.by(), person: Some(c.person.clone()), as_admin: false },
+        (None, Some((k, pid, as_admin))) => Approver { by: k.by(), person: Some(pid.clone()), as_admin: *as_admin },
+        (None, None) => approver(&app, &headers, "deciding a request", &id, &route).await?,
     };
+    // Signed on a device, either way: the device's own check (a fingerprint, Face ID or a passphrase) stands for the
+    // passkey a strong request needs.
+    let device_signed = signed.is_some() || chained.is_some();
     let asked = body
         .hold
         .as_deref()
@@ -1532,7 +1546,7 @@ pub async fn post_approval(
     // person's dashboard, or reach a token, mustn't approve its own call.
     let strong = view["strong"] == true;
     let stepped = crate::stepup::needs_stepup(&verb, &to, strong);
-    if body.approve && strong && signed.is_none() && person.is_none() {
+    if body.approve && strong && !device_signed && person.is_none() {
         let why = format!(
             "request {id} is approved only by its person's own Touch ID, Face ID or passkey on it, never by a token"
         );
@@ -1541,7 +1555,7 @@ pub async fn post_approval(
     }
     if body.approve
         && stepped
-        && signed.is_none()
+        && !device_signed
         && let Some(p) = &person
         && !crate::stepup::consume(&app.db, DEFAULT_TENANT, &id, p, hold.unwrap_or(request_hold))
             .await
@@ -1556,10 +1570,11 @@ pub async fn post_approval(
         audit_refusal(&app, &by, &id, why.clone()).await;
         return Err((StatusCode::FORBIDDEN, why));
     }
-    let confirmed = match (&signed, body.approve && stepped && person.is_some()) {
-        (Some((k, _, _)), _) => format!(" (signed with approver key {}, {})", k.id, k.name),
-        (None, true) => " (confirmed with a passkey)".to_string(),
-        (None, false) => String::new(),
+    let confirmed = match (&chained, &signed, body.approve && stepped && person.is_some()) {
+        (Some(c), _, _) => c.evidence(),
+        (None, Some((k, _, _)), _) => format!(" (signed with approver key {}, {})", k.id, k.name),
+        (None, None, true) => " (confirmed with a passkey)".to_string(),
+        (None, None, false) => String::new(),
     };
     // Fail closed, like every decision: nothing is approved without its entry in the audit log.
     let entry = crate::audit::Entry {
@@ -1584,15 +1599,22 @@ pub async fn post_approval(
         tracing::error!(id, "the audit log can't be written, so refusing to decide a request: {e}");
         (StatusCode::SERVICE_UNAVAILABLE, "the control plane's audit log can't be written now".to_string())
     })?;
-    let done =
-        crate::approvals::decide(&app.db, DEFAULT_TENANT, &id, body.approve, hold, &by).await.map_err(internal)?;
+    let done = match &chained {
+        Some(c) => crate::chain_approvals::decide(&app.db, c, &id, body.approve, &by).await.map_err(internal)?,
+        None => {
+            crate::approvals::decide(&app.db, DEFAULT_TENANT, &id, body.approve, hold, &by).await.map_err(internal)?
+        }
+    };
     let Some(d) = done else {
         // Decided by someone else between the check and now: the entry above didn't take effect, and says so here.
         audit_refusal(
             &app,
             &by,
             &id,
-            format!("request {id} was decided by someone else first; this decision didn't count"),
+            format!(
+                "request {id} was decided by someone else first, or the device that signed left its chain; this \
+                 decision didn't count"
+            ),
         )
         .await;
         return Err((StatusCode::NOT_FOUND, format!("no pending request {id}")));

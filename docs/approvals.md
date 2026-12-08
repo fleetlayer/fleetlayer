@@ -193,6 +193,10 @@ decide (an admin's agents also get the requests that go to nobody in particular)
 them, nor their agents' words. The `secrets` channel works the same way: a redacted secret reaches the agents of its
 machine's owner, and the admins' agents when nobody owns the machine. A tenant's own machine counts as the admins'.
 
+On a plane whose approvals come only from people's device chains (hosted planes, `chain_approvals`), only a device on
+your own chain approves, tokens and the dashboard only refuse, and an admin can't approve for someone else: see
+[Approve from a device on your chain](device-chains.md#approve-from-a-device-on-your-chain).
+
 ## The device API
 
 The Fleetlayer apps use these endpoints, and so can any other device that keeps its keys in secure hardware. Keys are

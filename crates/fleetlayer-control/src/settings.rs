@@ -37,6 +37,8 @@
 //! sealed_names: true                     # optional: nodes name sessions on other nodes by sealed addresses
 //! signed_policy: true                    # optional: tenants decide only with a policy a root admin signed
 //! device_chains: true                    # optional: store people's device chains and sign devices in with them
+//! chain_approvals: true                  # optional, for good once on: only a device on the deciding person's chain
+//!                                        # approves; tokens and this command line only refuse (needs device_chains)
 //! trouble_fallback: lead@laptop          # optional: where trouble nobody subscribes to goes (docs/events.md)
 //! tls: { names: [fleet.example.com], listen: 0.0.0.0:7443 }   # optional: serve HTTPS itself (`crate::tls`)
 //! support:                               # optional, off: support access windows on a hosted plane (`crate::support`)
@@ -104,6 +106,8 @@ struct File {
     signed_policy: bool,
     #[serde(default)]
     device_chains: bool,
+    #[serde(default)]
+    chain_approvals: bool,
     push_relays: Option<Vec<String>>,
     trouble_fallback: Option<String>,
     #[serde(default)]
@@ -260,6 +264,10 @@ pub struct Settings {
     /// `device_chains`: the control plane stores people's device chains and signs a device in with a key on its
     /// person's chain (`crate::chains`).
     pub device_chains: bool,
+    /// `chain_approvals`: only a decision signed by a device on the deciding person's chain approves a request; tokens
+    /// (the admin token included) and `fleetlayer-control approvals approve` only refuse (`crate::chain_approvals`).
+    /// Kept in the database once on, so it can't be turned off again. On in hosted cells.
+    pub chain_approvals: bool,
     /// `trouble_fallback`: the session (`<tab>@<node>`) that gets trouble nobody subscribes to, on channels without a
     /// fallback of their own (`crate::unheard`). It wins over `fleetlayer admin fallback --trouble`.
     pub trouble_fallback: Option<String>,
@@ -358,6 +366,7 @@ impl Settings {
             key_log_anchor_dir: f.key_log_anchor_dir.as_deref().map(expand),
             key_log_required: f.key_log_required,
             device_chains: f.device_chains,
+            chain_approvals: f.chain_approvals,
             policy_files: policy,
             handoff_days: f.handoff_days,
             event_days: f.event_days,

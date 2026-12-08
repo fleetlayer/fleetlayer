@@ -67,6 +67,14 @@ fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
 
 /// Only a sign-in token passes. Returns its name, which audit entries record as `signin:<name>`.
 pub(crate) async fn guard(app: &App, headers: &HeaderMap) -> Result<String, (StatusCode, String)> {
+    // A plane whose approvals come from people's chains trusts no sign-in service: its token could otherwise mint
+    // device tokens, record passkey step-ups and enrol approver keys for anyone (sc-10981).
+    if crate::chain_approvals::on(&app.db).await.map_err(internal)? {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "this plane's approvals come from people's device chains, so it takes no sign-in service".to_string(),
+        ));
+    }
     let token = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())

@@ -94,6 +94,23 @@ pub enum ChainCommand {
         #[arg(long)]
         url: String,
     },
+    /// Approve a request with this device's key on your own chain: shows the request as the plane stored it, asks you
+    /// to confirm, and signs exactly that. Asks for this device's passphrase at the terminal every time.
+    Approve {
+        /// The control plane's address (https://…).
+        #[arg(long)]
+        url: String,
+        /// The request's ID (`ap_…`).
+        id: String,
+    },
+    /// Refuse a request with this device's key on your own chain, as `approve` does.
+    Deny {
+        /// The control plane's address (https://…).
+        #[arg(long)]
+        url: String,
+        /// The request's ID (`ap_…`).
+        id: String,
+    },
     /// Join someone's chain from this new device, with the code `add-device` printed on a device already on it. Shows
     /// numbers to type on that device, then asks for the confirmation it shows. Makes this device's key, sealed with a
     /// passphrase.
@@ -561,6 +578,12 @@ pub(crate) async fn run_in(
                 println!("Added node {} ({}) to chain {mine}.", card.name, card.sign.kid);
             }
         }
+        ChainCommand::Approve { url, id } => {
+            approve::decide(dir, &client, &url, &id, true, passphrase, &mut all, json_out).await?;
+        }
+        ChainCommand::Deny { url, id } => {
+            approve::decide(dir, &client, &url, &id, false, passphrase, &mut all, json_out).await?;
+        }
         ChainCommand::AddDevice { url } => enrol::add_device(dir, &client, &url, passphrase, &mut all, json_out).await?,
         ChainCommand::Join { url, root, code, label } => {
             enrol::join(dir, &client, enrol::Join { url, root, code, label }, passphrase, &mut all, json_out).await?;
@@ -603,6 +626,9 @@ fn print_chain(s: &chain::State, json_out: bool) {
 
 #[path = "plane_enrol.rs"]
 mod enrol;
+
+#[path = "plane_approve.rs"]
+mod approve;
 
 #[cfg(test)]
 #[path = "plane_chain_tests.rs"]

@@ -1,0 +1,21 @@
+{
+  "seed": 7,
+  "kid": "72asyextvngonlc5",
+  "decision": {
+    "plane": "fp_abcdefghijklmnopqrstuvwxyz",
+    "root": "fr_abcdefghijklmnopqrstuvwxyz",
+    "chain": "fc_lee",
+    "tenant": "default",
+    "id": "ap_1",
+    "from": "deploy@laptop",
+    "verb": "activate",
+    "to": "window:support",
+    "detail": "Open a support window for 2h: “read-only”.",
+    "holdMs": 7200000,
+    "createdAt": 1765000000000
+  },
+  "bytes": "fleetlayer chain approval decision v1\nplane 29:fp_abcdefghijklmnopqrstuvwxyz\nroot 29:fr_abcdefghijklmnopqrstuvwxyz\nchain 6:fc_lee\nkey 16:72asyextvngonlc5\ntenant 7:default\nid 4:ap_1\ndecision 7:approve\nfrom 13:deploy@laptop\nverb 8:activate\nto 14:window:support\ndetail-sha256 64:81a16f8917f07155eb98f77ac90478fd1c53061c627b8594a04a4f03d72b7df8\nhold-ms 7:7200000\ncreated-at 13:1765000000000\n",
+  "signature": "dMCz2U2Z0O_x5rpHWNNUdNr3vUa-bpjS16HLkAtxJhxQbjpSiOiAOJSzgCHZ20oCGPFpaxRCqe_DX3v_lv0jAQ",
+  "refuseBytes": "fleetlayer chain approval decision v1\nplane 29:fp_abcdefghijklmnopqrstuvwxyz\nroot 29:fr_abcdefghijklmnopqrstuvwxyz\nchain 6:fc_lee\nkey 16:72asyextvngonlc5\ntenant 7:default\nid 4:ap_1\ndecision 6:refuse\nfrom 13:deploy@laptop\nverb 8:activate\nto 14:window:support\ndetail-sha256 64:81a16f8917f07155eb98f77ac90478fd1c53061c627b8594a04a4f03d72b7df8\nhold-ms 7:7200000\ncreated-at 13:1765000000000\n",
+  "noDetailBytes": "fleetlayer chain approval decision v1\nplane 29:fp_abcdefghijklmnopqrstuvwxyz\nroot 29:fr_abcdefghijklmnopqrstuvwxyz\nchain 6:fc_lee\nkey 16:72asyextvngonlc5\ntenant 7:default\nid 4:ap_1\ndecision 7:approve\nfrom 13:deploy@laptop\nverb 8:activate\nto 14:window:support\ndetail-sha256 1:-\nhold-ms 7:7200000\ncreated-at 13:1765000000000\n"
+}
