@@ -2364,8 +2364,8 @@ async fn main() -> anyhow::Result<()> {
                     let text = peers::invite(&db, &t, &id, &address, &name, hours * 3600, &cli.actor).await?;
                     println!("{text}");
                     eprintln!(
-                        "Give this to the other control plane's admin, who runs `fleetlayer admin peer join <invite> <name>`. It's good \
-                         once, for {hours} hour{}.",
+                        "Give this to the other control plane's admin, who runs `fleetlayer admin peer join <invite> \
+                         <name>`. It's good once, for {hours} hour{}.",
                         if hours == 1 { "" } else { "s" }
                     );
                 }
@@ -2451,8 +2451,8 @@ async fn main() -> anyhow::Result<()> {
                         } else {
                             println!(
                                 "The door {door}'s settings are saved. It takes guests once it's open on the control \
-                                 plane signer: run `fleetlayer-plane-signer door open {door}` as the signer's Unix \
-                                 user. {link}"
+                                 control plane signer: run `fleetlayer-plane-signer door open {door}` as the signer's \
+                                 Unix user. {link}"
                             );
                         }
                     }
@@ -2558,10 +2558,11 @@ async fn main() -> anyhow::Result<()> {
                             println!(
                                 "Only the control plane signer promotes. On its machine, as its Unix user, run:\n\n  \
                                  fleetlayer-plane-signer promote {plane}\n\nThat's the guest {name}, by its control \
-                                 plane's fingerprint. \"{}\" is the name it asked for: its own words, not checked. Or \
-                                 press Promote on the dashboard's Guests page and approve it on your approver device, \
-                                 if the signer has your device's key in its promote_approvers. Within a few seconds of \
-                                 the promotion this control plane makes it a collaborator and ends its interview.",
+                                 control plane's fingerprint. \"{}\" is the name it asked for: its own words, not \
+                                 checked. Or press Promote on the dashboard's Guests page and approve it on your \
+                                 approver device, if the signer has your device's key in its promote_approvers. Within \
+                                 a few seconds of the promotion this control plane makes it a collaborator and ends \
+                                 its interview.",
                                 guests::clean(asked, 64)
                             );
                         }

@@ -64,9 +64,9 @@ pub enum ChainCommand {
         #[arg(long = "self")]
         own: bool,
     },
-    /// Turn a node's join token (from `fleetlayer admin node add --join-token`, read from standard input) into an invite to your own
-    /// chain. Put the invite in the node's token file in place of the join token: the node joins the control plane with it,
-    /// and joins your chain when you run `add-node`. Shown once; it lasts a day.
+    /// Turn a node's join token (from `fleetlayer admin node add --join-token`, read from standard input) into an
+    /// invite to your own chain. Put the invite in the node's token file in place of the join token: the node joins the
+    /// control plane with it, and joins your chain when you run `add-node`. Shown once; it lasts a day.
     InviteNode {
         #[arg(long)]
         url: String,
@@ -137,7 +137,7 @@ pub struct ChainPins {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mine: Option<String>,
     /// The person this device started its chain as: what it checks its own chain's owner against, never the control
-    /// plane's word.
+    /// control plane's word.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person: Option<String>,
     #[serde(default)]

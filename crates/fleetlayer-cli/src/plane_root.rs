@@ -186,7 +186,7 @@ pub(crate) fn address_key(url: &str) -> String {
 }
 
 /// The control planes this device pinned at `base` other than `id`: a card there with another ID is another control
-/// plane put in the pinned one's place, whose root no pin would check.
+/// control plane put in the pinned one's place, whose root no pin would check.
 fn pinned_elsewhere<'a>(pins: &'a std::collections::BTreeMap<String, Pin>, base: &str, id: &str) -> Vec<&'a str> {
     let at = address_key(base);
     pins.iter().filter(|(p, pin)| p.as_str() != id && address_key(&pin.url) == at).map(|(p, _)| p.as_str()).collect()
@@ -608,8 +608,8 @@ pub(crate) async fn fetch_chain(client: &reqwest::Client, base: &str) -> anyhow:
 type Served = (Vec<Version>, root::State, Option<fleetlayer_plane::kit::Proof>);
 
 /// The served chain, checked from version 1 and against the control plane's card: the fleet key must name the control
-/// plane whose card this address serves, so a fleet key naming another control plane can't dodge that control plane's
-/// pin, and the card must show the control plane this device pinned at the address (or one the person re-pins:
+/// control plane whose card this address serves, so a fleet key naming another control plane can't dodge that control
+/// plane's pin, and the card must show the control plane this device pinned at the address (or one the person re-pins:
 /// `check_address`). On a control plane its owner's app set up (the card says `recovery: "kit"`), version 1 must come
 /// with a kit proof that checks against the card (sc-10810).
 pub(crate) async fn fetch_for(

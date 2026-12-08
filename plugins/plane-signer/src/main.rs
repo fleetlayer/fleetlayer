@@ -358,9 +358,9 @@ fn init(dir: &Path, recovery_out: &Path) -> anyhow::Result<String> {
 }
 
 /// A signer waiting for its owner (`await_init`: a hosted cell, set up with nobody at its machine) makes the control
-/// plane's keys when asked, around the recovery key's public half the owner's app sent: the owner keeps the private
-/// half, so nobody hosting the signer ever holds it. There's no self-revocation here (the recovery key replaces a
-/// stolen key anyway). Asking again with the same key answers the same control plane, so an app that died midway can
+/// control plane's keys when asked, around the recovery key's public half the owner's app sent: the owner keeps the
+/// private half, so nobody hosting the signer ever holds it. There's no self-revocation here (the recovery key replaces
+/// a stolen key anyway). Asking again with the same key answers the same control plane, so an app that died midway can
 /// ask again; another key is refused (`Ok(Err(why))`).
 fn init_for_owner(dir: &Path, recovery_public: &[u8; 32]) -> anyhow::Result<Result<String, String>> {
     private_dir(dir)?;
@@ -655,8 +655,8 @@ fn record(
 }
 
 /// `confirm`: the code the other admin read out must be the other side's code for the pending join (from both control
-/// plane IDs and the transcript). This side's own code is refused without changing anything; any other ends the join
-/// here.
+/// control plane IDs and the transcript). This side's own code is refused without changing anything; any other ends the
+/// join here.
 fn confirm(dir: &Path, us: &str, peer: &str, typed: &str, at: i64) -> anyhow::Result<()> {
     let _lock = lock(dir)?;
     let mut peers = load_peers(dir, at)?;
@@ -1684,7 +1684,7 @@ mod tests {
 
     /// The control plane can't steer a join: the signer makes its own nonces, so it refuses a reveal it didn't begin, a
     /// finish for a commitment it never answered or with an opening that doesn't match, and a card for another control
-    /// plane than the one named. Each answer's nonce is fresh.
+    /// control plane than the one named. Each answer's nonce is fresh.
     #[tokio::test]
     async fn the_control_plane_cant_steer_a_join() {
         use plane::join::Step;
