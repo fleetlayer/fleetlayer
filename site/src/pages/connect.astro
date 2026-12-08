@@ -1,0 +1,57 @@
+---
+// Where the QR code `fleetlayer up` prints leads (sc-11018): https://fleetlayer.ai/connect#fleet=<host>&pair=<code>.
+// With the app installed, iOS opens the app on that link (apple-app-site-association) and this page never shows. Without
+// it, this page offers the App Store, then "Open in Fleetlayer", built here from the fragment into the app's own link.
+// The fragment never leaves the phone: browsers don't send it, and this page has no analytics.
+import Marketing from "../layouts/Marketing.astro";
+import { appStore } from "../../site.config.mjs";
+---
+
+<Marketing
+  title="Connect your phone to Fleetlayer"
+  description="Open Fleetlayer on your phone to answer your agents from anywhere."
+  path="/connect/"
+  private>
+  <section class="p-hero connect">
+    <h1>Answer your agents from your phone</h1>
+    <ol class="connect__steps">
+      <li>Get the Fleetlayer app.</li>
+      <li data-when-code>Come back here and tap Open in Fleetlayer.</li>
+    </ol>
+    <div class="actions">
+      <a class="btn btn--primary" href={appStore}>Get it on the App Store</a>
+      <a class="btn btn--quiet" data-open hidden href="#">Open in Fleetlayer</a>
+    </div>
+    <p class="works" data-when-none hidden>
+      This page opens from the QR code <code>fleetlayer up</code> prints on your computer.
+    </p>
+  </section>
+  <script>
+    // fleet=<host[:port]>&pair=flp_<32 base32>, as the app reads it (ConnectLink): anything else offers only the store.
+    const fields = new URLSearchParams(location.hash.slice(1));
+    const fleet = fields.getAll("fleet");
+    const pair = fields.getAll("pair");
+    const host = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[0-9]{1,5})?$/i;
+    const ok = fleet.length === 1 && host.test(fleet[0]) && pair.length <= 1 && (pair.length === 0 || /^flp_[a-z2-7]{32}$/.test(pair[0]));
+    const open = document.querySelector<HTMLAnchorElement>("[data-open]");
+    if (ok && open) {
+      const link = new URL("ai.fleetlayer.mobile:/connect");
+      link.searchParams.set("fleet", `https://${fleet[0]}`);
+      if (pair.length === 1) link.searchParams.set("pair", pair[0]);
+      open.href = link.toString();
+      open.hidden = false;
+    } else {
+      for (const el of document.querySelectorAll<HTMLElement>("[data-when-code]")) el.hidden = true;
+      for (const el of document.querySelectorAll<HTMLElement>("[data-when-none]")) el.hidden = false;
+    }
+  </script>
+</Marketing>
+
+<style>
+  .connect__steps {
+    margin: 1.5rem 0 0;
+    padding-left: 1.25rem;
+    font-size: 1.125rem;
+    line-height: 1.6;
+  }
+</style>

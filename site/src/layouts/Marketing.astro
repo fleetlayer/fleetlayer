@@ -13,8 +13,11 @@ interface Props {
   // A blog post: its own link-preview picture (an absolute address) and the article's date.
   image?: string | null;
   published?: string;
+  // A page whose address carries something private in its fragment (/connect's pairing code): no analytics script,
+  // which would read the whole address, and kept out of search.
+  private?: boolean;
 }
-const { title, description, path, markdown, image, published } = Astro.props;
+const { title, description, path, markdown, image, published, private: unlisted } = Astro.props;
 // The footer links the blog, and the head names its feed, only once a post is published.
 const hasBlog = (await loadPosts()).length > 0;
 const links = [
@@ -59,14 +62,17 @@ const products = [
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={image ?? site.url + "/og.png"} />
     {hasBlog && <link rel="alternate" type="application/atom+xml" title="Fleetlayer blog" href={feedPath} />}
+    {unlisted && <meta name="robots" content="noindex" />}
     <!-- Privacy-friendly analytics by Plausible (no cookies); the docs pages get the same from astro.config.mjs. -->
-    <script async src="https://pa.docspring.com/js/pa-uqEecMZ-VpxrX9c2zdVKv.js"></script>
-    <script is:inline>
-      // Plausible's own snippet, as it gives it.
-      // oxlint-disable-next-line no-unused-expressions
-      window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)},plausible.init=plausible.init||function(i){plausible.o=i||{}};
-      plausible.init()
-    </script>
+    {!unlisted && <script async src="https://pa.docspring.com/js/pa-uqEecMZ-VpxrX9c2zdVKv.js"></script>}
+    {!unlisted && (
+      <script is:inline>
+        // Plausible's own snippet, as it gives it.
+        // oxlint-disable-next-line no-unused-expressions
+        window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)},plausible.init=plausible.init||function(i){plausible.o=i||{}};
+        plausible.init()
+      </script>
+    )}
   </head>
   <body>
     <a class="skip" href="#main">Skip to content</a>
