@@ -267,22 +267,28 @@ class AppModel(
      * A fleet's address from a link ([ConnectLink]) that the phone isn't signed in to: the sign-in form (the first
      * screen, or the sheet that adds a fleet) fills it in and leaves signing in to the person.
      */
-    var invited: String? by mutableStateOf(null)
+    var invited: Invite? by mutableStateOf(null)
         private set
 
-    /** A link named a fleet: shown when the phone is signed in to it, otherwise offered to sign in to. */
-    fun linked(address: String) {
-        val account = accounts.firstOrNull { it.address.equals(address, ignoreCase = true) && tokens.token(it.tokenName) != null }
-        if (account == null) {
-            invited = address
+    /**
+     * A link named a fleet: shown when the phone is signed in to it, otherwise offered to sign in to. A link with a
+     * pairing code is always offered, even for a fleet that's here (it adds this phone again, as a new device).
+     */
+    fun linked(invite: Invite) {
+        val account = accounts.firstOrNull { it.address.equals(invite.fleet, ignoreCase = true) && tokens.token(it.tokenName) != null }
+        if (account == null || invite.pair != null) {
+            invited = invite
             return
         }
         invited = null
         show(account)
     }
 
-    /** The address a link offered, once: the form that fills it in takes it. */
-    fun takeInvited(): String? = invited.also { invited = null }
+    /** Whether the phone is signed in to the fleet at `address` already. */
+    fun hasFleet(address: String): Boolean = accounts.any { it.address.equals(address, ignoreCase = true) && tokens.token(it.tokenName) != null }
+
+    /** What a link offered, once: the form that fills it in takes it. */
+    fun takeInvited(): Invite? = invited.also { invited = null }
 
     /** Shows another of the fleets the phone is signed in to. */
     fun show(account: Account) {

@@ -123,6 +123,13 @@ class Fetch(private val http: HttpClient) {
         setBody(FormDataContent(parameters { for ((name, value) in form) append(name, value) }))
     }
 
+    /** `POST`s a JSON body. */
+    suspend fun postJson(url: String, json: String, most: Int = 100_000): Answer = answer(most) {
+        url(url)
+        method = HttpMethod.Post
+        setBody(ByteArrayContent(json.encodeToByteArray(), ContentType.Application.Json))
+    }
+
     /**
      * Asks again while the phone says it isn't online, for up to two minutes: on iOS a fleet at a home address fails
      * that way until the person has answered whether the app may reach devices on their local network, and the next

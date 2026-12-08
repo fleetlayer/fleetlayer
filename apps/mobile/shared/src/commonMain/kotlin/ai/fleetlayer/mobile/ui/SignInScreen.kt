@@ -1,6 +1,7 @@
 package ai.fleetlayer.mobile.ui
 
 import ai.fleetlayer.mobile.app.ConnectForm
+import ai.fleetlayer.mobile.app.Invite
 import ai.fleetlayer.mobile.app.Lock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
@@ -50,6 +52,10 @@ fun ConnectScreen(adding: Boolean = false) {
             form.signIn()
         }
     }
+    // The picture of a QR code from `fleetlayer up` just scanned (`-demoPage signin.pair`): the question it asks.
+    if (startPage == "signin.pair" && !adding) {
+        LaunchedEffect(Unit) { form.prefill(Invite("https://laptop.tail1234.ts.net", "flp_" + "a".repeat(32))) }
+    }
     // A link that named a fleet (ConnectLink): its address in the field. Signing in stays the person's tap.
     LaunchedEffect(model.invited) { model.takeInvited()?.let(form::prefill) }
     LaunchedEffect(form.focusService) {
@@ -61,6 +67,11 @@ fun ConnectScreen(adding: Boolean = false) {
             }
             form.focusService = false
         }
+    }
+    // A link from `fleetlayer up` with a pairing code: one question in place of the form.
+    form.pairing?.let {
+        PairingQuestion(form, adding)
+        return
     }
     Column(Modifier.fillMaxSize().background(colours.background).then(if (adding) Modifier else Modifier.statusBarsPadding())) {
         if (!adding) {
@@ -110,6 +121,51 @@ fun ConnectScreen(adding: Boolean = false) {
                 }
             }
         }
+    }
+}
+
+/**
+ * "Connect to laptop?": what a QR code from `fleetlayer up` asks (sc-11018). The host is shown exactly as it will be
+ * used, its port too; Connect trades the link's one-time code for this phone's place in the fleet, and Cancel forgets
+ * the code.
+ */
+@Composable
+private fun PairingQuestion(form: ConnectForm, adding: Boolean) {
+    val scope = rememberCoroutineScope()
+    val host = form.pairingHost ?: return
+    val machine = host.substringBefore('.').substringBefore(':')
+    Column(
+        Modifier.fillMaxSize().background(colours.background).then(if (adding) Modifier else Modifier.statusBarsPadding())
+            .padding(horizontal = Measure.cardSide),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(Modifier.weight(1f))
+        Txt("Connect to $machine?", Type.largeTitle.size(Type.largeTitle.fontSize * (28f / 34f)), align = TextAlign.Center)
+        Spacer(Modifier.height(10.dp))
+        Txt(host, Type.footnote, colours.secondary, align = TextAlign.Center)
+        Spacer(Modifier.height(18.dp))
+        Txt(
+            if (form.pairingAgain) "This adds this phone to $machine again, as a new device." else "You'll answer $machine's agents from this phone.",
+            Type.body,
+            colours.secondary,
+            align = TextAlign.Center,
+        )
+        form.problem?.let { problem ->
+            Spacer(Modifier.height(14.dp))
+            Txt(problem, Type.footnote, colours.red, align = TextAlign.Center)
+        }
+        Spacer(Modifier.weight(1f))
+        BigButton(enabled = !form.working, prominent = true, modifier = Modifier.fillMaxWidth(), go = { scope.launch { form.pair() } }) { ink ->
+            if (form.working) Spinner(colour = ink) else Txt("Connect", Type.headline.size(Type.body.fontSize * (19f / 17f)), ink, maxLines = 1)
+        }
+        Spacer(Modifier.height(6.dp))
+        Box(
+            Modifier.fillMaxWidth().height(50.dp).clickable(remember { MutableInteractionSource() }, indication = null, enabled = !form.working) { form.dismissPairing() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Txt("Cancel", Type.body, colours.accent, maxLines = 1)
+        }
+        Spacer(Modifier.height(24.dp))
     }
 }
 

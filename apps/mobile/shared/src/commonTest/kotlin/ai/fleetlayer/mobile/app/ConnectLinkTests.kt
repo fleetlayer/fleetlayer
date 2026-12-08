@@ -66,4 +66,37 @@ class ConnectLinkTests {
         Links.arrived("ai.fleetlayer.mobile:/connect?fleet=b")
         assertEquals(listOf("ai.fleetlayer.mobile:/connect?fleet=a", "ai.fleetlayer.mobile:/connect?fleet=b"), heard)
     }
+
+    private val code = "flp_abcdefghijklmnopqrstuvwxyz234567"
+
+    @Test
+    fun theQrCodeFromUpCarriesTheHostAndCodeInItsFragment() {
+        assertEquals(
+            Invite("https://laptop.tail1234.ts.net:8443", code),
+            ConnectLink.read("https://fleetlayer.ai/connect#fleet=laptop.tail1234.ts.net:8443&pair=$code"),
+        )
+        assertEquals(Invite("https://laptop.tail1234.ts.net", code), ConnectLink.read("https://fleetlayer.ai/connect/#fleet=Laptop.tail1234.ts.net&pair=$code"))
+        assertEquals(Invite("https://fleet.example.com", code), ConnectLink.read("ai.fleetlayer.mobile:/connect?fleet=https%3A%2F%2Ffleet.example.com&pair=$code"))
+        assertEquals(Invite("https://fleet.example.com"), ConnectLink.read("https://fleetlayer.ai/connect#fleet=fleet.example.com"))
+    }
+
+    @Test
+    fun aBareHostCarriesNothingElseAndOnlyFleetlayerAiIsRead() {
+        for (fleet in listOf("https://laptop.t.ts.net", "laptop.t.ts.net/x", "user@laptop.t.ts.net", "laptop.t.ts.net%3Fx", "laptop.t.ts.net%23x", "laptop.t.ts.net%5Cx", "")) {
+            assertNull(ConnectLink.read("https://fleetlayer.ai/connect#fleet=$fleet&pair=$code"), fleet)
+        }
+        assertNull(ConnectLink.read("https://evil.example/connect#fleet=laptop.t.ts.net&pair=$code"))
+        assertNull(ConnectLink.read("https://fleetlayer.ai.evil.example/connect#fleet=laptop.t.ts.net"))
+        assertNull(ConnectLink.read("https://fleetlayer.ai/connect?fleet=laptop.t.ts.net"), "the query would reach the server: refused")
+    }
+
+    @Test
+    fun aRepeatedFieldOrABadCodeRefusesTheLink() {
+        assertNull(ConnectLink.read("https://fleetlayer.ai/connect#fleet=a.example.com&fleet=b.example.com&pair=$code"))
+        assertNull(ConnectLink.read("https://fleetlayer.ai/connect#fleet=a.example.com&pair=$code&pair=$code"))
+        assertNull(ConnectLink.read("ai.fleetlayer.mobile:/connect?fleet=https%3A%2F%2Fa.example.com&fleet=https%3A%2F%2Fb.example.com"))
+        for (bad in listOf("fld_abcdefghijklmnopqrstuvwxyz234567", "flp_short", "flp_ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", "")) {
+            assertNull(ConnectLink.read("https://fleetlayer.ai/connect#fleet=a.example.com&pair=$bad"), bad)
+        }
+    }
 }
