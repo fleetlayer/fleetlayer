@@ -126,11 +126,29 @@ try {
       await shot(p, "page", theme, width);
       // The Share pane, with its end dates as segmented controls (sc-11058), where this demo offers sharing.
       if (await p.locator(".share-toggle").count()) {
+        // The demo has no control plane to share through, so the pane is given made-up state: a page shared with one
+        // person, with no end date, and the person free to share it further.
+        await p.route("**/_/share/**", (r) =>
+          r.request().method() === "GET"
+            ? r.fulfill({
+                json: {
+                  shared: false, canShare: true, mine: false, link: true, untrusted: false, maxDays: 30,
+                  people: {
+                    mayShare: true,
+                    shares: [{ id: "s1", handle: "robin", name: "Robin Hale", by: "sam", at: "2026-11-28T09:00:00Z", until: null, chat: false, edit: false }],
+                  },
+                },
+              })
+            : r.continue(),
+        );
         await p.click(".share-toggle");
         await p.waitForSelector(".share-pane[open]");
         await p.evaluate(() => document.activeElement?.blur());
         await shot(p, "share", theme, width, false);
         await p.click(".share-close");
+        await p.unroute("**/_/share/**");
+        // Off the page: the next shot's links would wear their hover colour under a mouse left on the close button.
+        await p.mouse.move(0, 0);
       } else {
         console.error(`pages-share-${theme}-${width}: this demo offers no sharing, so no shot`);
       }
