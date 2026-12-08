@@ -86,7 +86,10 @@ pub async fn layer(req: Request, next: Next) -> Response {
     if ok {
         let csp = crate::web::CSP.replace("frame-ancestors 'none'", FRAME_ANCESTORS);
         let h = res.headers_mut();
-        h.insert(axum::http::header::CONTENT_SECURITY_POLICY, axum::http::HeaderValue::from_str(&csp).expect("a header value"));
+        h.insert(
+            axum::http::header::CONTENT_SECURITY_POLICY,
+            axum::http::HeaderValue::from_str(&csp).expect("a header value"),
+        );
         h.remove("x-frame-options");
     }
     res
@@ -176,11 +179,7 @@ fn tab_url(url: &str) -> Option<String> {
 fn tab_title(title: &str) -> String {
     let one: String = title.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let one = one.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one.chars().count() > TITLE_MAX {
-        one.chars().take(TITLE_MAX - 1).collect::<String>() + "…"
-    } else {
-        one
-    }
+    if one.chars().count() > TITLE_MAX { one.chars().take(TITLE_MAX - 1).collect::<String>() + "…" } else { one }
 }
 
 /// The invitation's page: which of the person's agents gets this tab (Fleetlayer's select), and Invite.
@@ -254,7 +253,11 @@ pub async fn invite(State(app): State<std::sync::Arc<App>>, headers: HeaderMap, 
     };
     let snap = app.snapshot(&v).await;
     if tab == 0 {
-        return simple(StatusCode::BAD_REQUEST, "No tab", "<p>Open the panel beside the tab to invite an agent to.</p>");
+        return simple(
+            StatusCode::BAD_REQUEST,
+            "No tab",
+            "<p>Open the panel beside the tab to invite an agent to.</p>",
+        );
     }
     invite_response(&app, &v, &invite_page(&app, &v, &snap, tab, &url, &title, None))
 }
@@ -306,7 +309,11 @@ pub async fn invite_send(
         Err(r) => return r,
     };
     if !crate::web::auth_eq(&v.csrf, &f.csrf) {
-        return simple(StatusCode::FORBIDDEN, "Try again", "<p>That form had expired. Reload the panel and try again.</p>");
+        return simple(
+            StatusCode::FORBIDDEN,
+            "Try again",
+            "<p>That form had expired. Reload the panel and try again.</p>",
+        );
     }
     let Some(url) = tab_url(&f.url) else {
         return simple(StatusCode::BAD_REQUEST, "Not a web page", "<p>Agents can use web pages only.</p>");
@@ -324,9 +331,10 @@ pub async fn invite_send(
     if let Err(why) = crate::web::can_say(&app, &v) {
         return fail(why);
     }
-    let Some(x) = f.to.rsplit_once('@').and_then(|(id, node)| {
-        snap.sessions.iter().find(|s| s.session_id == id && s.node == node && s.is_live())
-    }) else {
+    let Some(x) =
+        f.to.rsplit_once('@')
+            .and_then(|(id, node)| snap.sessions.iter().find(|s| s.session_id == id && s.node == node && s.is_live()))
+    else {
         return fail("That agent isn't running any more. Pick another.");
     };
     let text = invite_words(&url, &title, &outside_token());
@@ -401,14 +409,18 @@ mod tests {
     #[tokio::test]
     async fn only_the_extension_may_frame_only_the_panels_pages() {
         let ext = "frame-ancestors chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm".to_string();
-        for path in ["/sessions/workers/a7c2", "/_/panel/session?to=docs-site%40workers", "/_/sessions/workers/a7c2/chat"] {
+        for path in
+            ["/sessions/workers/a7c2", "/_/panel/session?to=docs-site%40workers", "/_/sessions/workers/a7c2/chat"]
+        {
             for framed in [true, false] {
                 let (_, h, _) = get(&demo(), path, framed).await;
                 assert_eq!(framing(&h), (ext.clone(), None), "{path}");
             }
         }
         // Everything else, framed or not: never in a frame.
-        for path in ["/", "/approvals", "/people", "/rules", "/access", "/sessions", "/sessions/new", "/questions"] {
+        for path in
+            ["/", "/approvals", "/people", "/rules", "/access", "/sessions", "/sessions/new", "/questions", "/todo"]
+        {
             for framed in [true, false] {
                 let (_, h, _) = get(&demo(), path, framed).await;
                 assert_eq!(framing(&h), ("frame-ancestors 'none'".into(), Some("DENY".into())), "{path}");
@@ -543,7 +555,10 @@ mod tests {
         assert!(framing(&h).1.is_none(), "the panel may frame it");
         assert!(page.contains("Invite an agent to this tab") && page.contains("Payment method"), "{page}");
         assert!(page.contains(r#"Payment method<span class="invite-tab-host"> · shop.example</span>"#), "{page}");
-        assert!(page.contains(r#"<select class="input" name="to" required data-search="Find a session">"#), "Fleetlayer's select: {page}");
+        assert!(
+            page.contains(r#"<select class="input" name="to" required data-search="Find a session">"#),
+            "Fleetlayer's select: {page}"
+        );
         assert!(page.contains(r#"<option value="a7c2@workers">docs-site on workers</option>"#), "{page}");
         assert!(page.contains(r#"action="/_/panel/invited""#) && page.contains(r#"name="tab" value="7""#));
         let (status, _, _) = get(&app, "/_/panel/invite?url=https%3A%2F%2Fshop.example%2F", true).await;
@@ -566,11 +581,13 @@ mod tests {
         );
         assert!(page.contains("Invited docs-site"), "{page}");
         let (status, page) =
-            post_body(&app, "/_/panel/invited", "csrf=demo&to=gone%40workers&url=https%3A%2F%2Fshop.example%2F&tab=7").await;
+            post_body(&app, "/_/panel/invited", "csrf=demo&to=gone%40workers&url=https%3A%2F%2Fshop.example%2F&tab=7")
+                .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(page.contains("running any more") && !page.contains("data-invited"), "{page}");
         let (status, _) =
-            post_body(&app, "/_/panel/invited", "csrf=nope&to=a7c2%40workers&url=https%3A%2F%2Fshop.example%2F&tab=7").await;
+            post_body(&app, "/_/panel/invited", "csrf=nope&to=a7c2%40workers&url=https%3A%2F%2Fshop.example%2F&tab=7")
+                .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
 
