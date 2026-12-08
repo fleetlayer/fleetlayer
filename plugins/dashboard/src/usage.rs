@@ -42,6 +42,14 @@ pub fn page(s: &Snapshot, c: &Ctx, tag: Option<&str>) -> String {
     o
 }
 
+/// Whether Usage earns a place in the sidebar (sc-11020): once a second subscription account is seen, of Claude, Codex or
+/// any harness whose node reads its usage. With one there's nothing to compare or spread work across yet.
+pub fn in_use(s: &Snapshot) -> bool {
+    let accounts: std::collections::BTreeSet<(&str, &str)> =
+        s.readings.iter().filter(|r| r.kind.ends_with(".usage")).map(|r| (r.kind.as_str(), r.key.as_str())).collect();
+    accounts.len() >= 2
+}
+
 /// Usage over time and when each limit will be reached (`trend.rs`), first on the page. Nothing until the control plane
 /// has a history.
 fn trend(s: &Snapshot, _c: &Ctx) -> String {
@@ -390,6 +398,25 @@ mod tests {
 
     fn iso(ms: i64) -> String {
         jiff::Timestamp::from_millisecond(ms).unwrap().to_string()
+    }
+
+    #[test]
+    fn usage_shows_in_the_sidebar_from_the_second_account() {
+        let r = |kind: &str, key: &str, node: &str| Reading {
+            kind: kind.into(),
+            key: key.into(),
+            node: node.into(),
+            at: iso(now_ms()),
+            data: serde_json::json!({}),
+        };
+        let mut s = Snapshot::default();
+        assert!(!in_use(&s), "no account yet");
+        s.readings =
+            vec![r("claude.usage", "a", "laptop"), r("claude.usage", "a", "server"), r("node.status", "", "x")];
+        assert!(!in_use(&s), "one account, read by two machines");
+        s.readings.push(r("codex.usage", "b", "laptop"));
+        assert!(in_use(&s), "a second account, of another harness");
+        assert!(in_use(&crate::demo::Demo::new().snapshot()), "the demo's three");
     }
 
     #[test]
