@@ -51,6 +51,15 @@ pub struct UpArgs {
     /// Also summarise this machine's sessions (it runs Claude Code for each summary, so it spends tokens).
     #[arg(long)]
     pub summaries: bool,
+    /// Don't use Tailscale for the fleet's address. The fleet isn't served on this machine's Tailscale name. With
+    /// Tailscale installed, the relay stays off too, so your phone can't reach the fleet until you give it another
+    /// address.
+    #[arg(long)]
+    pub no_tailscale: bool,
+    /// Don't use Fleetlayer's relay. Without Tailscale, your phone then has no way to reach the fleet (docs/relay.md).
+    /// `up` remembers this choice.
+    #[arg(long)]
+    pub no_relay: bool,
     /// The session to tell when anything goes down (`tab` or `tab@node`).
     #[arg(long, value_name = "SESSION")]
     pub alerts_to: Option<String>,
@@ -777,6 +786,7 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
         let joined = crate::join_pin::pin_on_join(&l.config, link, given, None).await?;
         notes.push(crate::join_pin::note(link, &joined));
     }
+    let mut relay_addr: Option<String> = None;
 
     // The node's file first: its name decides the control plane's enrolment.
     let node_yaml = l.node_yaml();
@@ -944,6 +954,21 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
         if create(&control_yaml, &control_yaml_text(&dir, a.control_port), 0o600)? {
             println!("Wrote {}.", control_yaml.display());
         }
+        // No Tailscale: the relay gives the control plane its address, before the control plane (re)starts below.
+        // Only where Tailscale isn't installed: one that's stopped or signed out means a plane meant for the tailnet,
+        // which mustn't end up on the internet. --no-relay is remembered.
+        if a.no_relay && crate::phone::relay_address(&std::fs::read_to_string(&control_yaml)?).is_none() {
+            let choice = crate::phone::relay_choice(&l.config);
+            if !choice.exists() {
+                std::fs::write(&choice, "off\n")?;
+            }
+        }
+        if !a.no_relay && matches!(crate::tailnet::detect(), Err(crate::tailnet::NotHere::Missing)) {
+            match crate::phone::use_relay(control_bin, &db, &control_yaml, a.control_port) {
+                Ok(addr) => relay_addr = addr,
+                Err(e) => notes.push(format!("The relay couldn't give this computer an address for your phone: {e}")),
+            }
+        }
         units.push(control_unit(control_bin, &control_yaml));
     } else if a.join.is_some() && !token_file.exists() {
         anyhow::bail!("--join needs the node's token: --token-file <file>");
@@ -1027,48 +1052,66 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    let host = |n: &str| {
-        if a.port == 80 { format!("http://{n}.localhost") } else { format!("http://{n}.localhost:{}", a.port) }
-    };
-    println!();
     match &status {
         None => println!(
-            "The gateway isn't answering yet on 127.0.0.1:{}. Logs: {}",
+            "\nThe gateway isn't answering yet on 127.0.0.1:{}. Logs: {}",
             a.port,
             units.last().map(|u| u.where_logs()).unwrap_or_default()
         ),
         Some(v) => {
-            println!("Fleetlayer is running. Status: {}", host("fleetlayer"));
-            for s in v["services"].as_array().into_iter().flatten() {
-                println!("  {:<12} {}", s["name"].as_str().unwrap_or(""), s["address"].as_str().unwrap_or(""));
-            }
             let names: Vec<&str> =
                 v["services"].as_array().into_iter().flatten().filter_map(|s| s["name"].as_str()).collect();
-            for w in &want {
-                if !names.contains(w) {
-                    println!("  {w:<12} not up yet: `fleetlayer status` shows the node's plugins");
-                }
+            for w in want.iter().filter(|w| !names.contains(w)) {
+                println!("\n{w} isn't up yet: fleetlayer status shows why.");
             }
-        }
-    }
-    if fresh_node_yaml {
-        if !a.no_hub {
-            println!("Hub login key: {}", l.state.join("ai-auth-hub-login").display());
-        }
-        if !a.no_pages {
-            println!(
-                "Pages login key: {}  Pages go in ~/Fleetlayer/personal/pages/",
-                l.state.join("pages/login").display()
-            );
-        }
-        if dashboard {
-            println!("Dashboard login key: {}", l.state.join("dashboard/login").display());
         }
     }
     for n in notes {
         println!("\n{n}");
     }
+    // Last, so it's what's on the screen: how the phone gets in (the addresses and login keys are in `status`).
+    println!();
+    match &control_bin {
+        Some(control_bin) => {
+            let reach = if let Some(addr) = &relay_addr {
+                crate::phone::wait_for_relay(a.control_port, addr).await
+            } else if a.no_tailscale {
+                crate::phone::Reach::Not("Tailscale is off for this fleet (--no-tailscale).".into())
+            } else {
+                crate::phone::reach(a.control_port, true)
+            };
+            let code = match &reach {
+                crate::phone::Reach::Tailnet(..) | crate::phone::Reach::Relay(_) => {
+                    Some(crate::phone::pair_code(control_bin, &l.control().join("control.db"))?)
+                }
+                crate::phone::Reach::Not(_) => None,
+            };
+            crate::phone::print(&crate::phone::machine_name(), &reach, code.as_deref())?;
+        }
+        None => {
+            println!("Fleetlayer is running on {}. See what's running: fleetlayer status", crate::phone::machine_name())
+        }
+    }
     Ok(())
+}
+
+/// The addresses `up` serves and the login keys it made, for `fleetlayer status` (they were the end of `up`'s output
+/// before the phone's code took that place).
+pub async fn print_addresses() {
+    let port = if fleetlayer_protocol::local::instance().is_some() { 7690 } else { 7680 };
+    let Some(body) = local_get(port, "fleetlayer.localhost", "/api/status").await else { return };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) else { return };
+    println!("addresses (status page: http://fleetlayer.localhost:{port})");
+    for s in v["services"].as_array().into_iter().flatten() {
+        println!("  {:<16} {}", s["name"].as_str().unwrap_or(""), s["address"].as_str().unwrap_or(""));
+    }
+    let state = state_dir();
+    for (what, file) in [("hub", "ai-auth-hub-login"), ("pages", "pages/login"), ("dashboard", "dashboard/login")] {
+        let path = state.join(file);
+        if path.exists() {
+            println!("  {what} login key: {}", path.display());
+        }
+    }
 }
 
 pub fn down() -> anyhow::Result<()> {
