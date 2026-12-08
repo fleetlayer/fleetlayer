@@ -419,7 +419,7 @@ struct SessionsView: View {
                     ContentUnavailableView {
                         Text(Copy.Empty.Sessions.title)
                     } description: {
-                        Text(Copy.Empty.Sessions.body)
+                        Text(Copy.Empty.Sessions.terminalOnly)
                     }
                 } else if typed && sections.isEmpty && TranscriptSearch.problem(with: search) != nil {
                     ContentUnavailableView.search(text: search)

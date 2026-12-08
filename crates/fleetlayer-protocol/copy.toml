@@ -138,6 +138,8 @@ no_sessions_yet = "No sessions yet"
 [empty.sessions]
 title = "Your sessions show up here"
 body = "Start one here, or in your terminal as you always do."
+# Where there is no way to start a session on this screen yet (the iPhone app until it has one, sc-9584).
+terminal_only = "Start one in your terminal as you always do. It shows up here."
 no_computer = "Add a computer first, then start a session on it."
 start = "Start a session"
 add_computer = "Add a computer"

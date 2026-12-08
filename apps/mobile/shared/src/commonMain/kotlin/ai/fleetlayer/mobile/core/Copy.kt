@@ -62,6 +62,7 @@ object Copy {
             const val filtered: String = "No sessions here"
             const val noComputer: String = "Add a computer first, then start a session on it."
             const val start: String = "Start a session"
+            const val terminalOnly: String = "Start one in your terminal as you always do. It shows up here."
             const val title: String = "Your sessions show up here"
         }
         object Todo {

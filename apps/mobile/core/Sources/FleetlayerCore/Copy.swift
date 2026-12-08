@@ -61,6 +61,7 @@ public enum Copy {
             public static let filtered = "No sessions here"
             public static let noComputer = "Add a computer first, then start a session on it."
             public static let start = "Start a session"
+            public static let terminalOnly = "Start one in your terminal as you always do. It shows up here."
             public static let title = "Your sessions show up here"
         }
         public enum Todo {
