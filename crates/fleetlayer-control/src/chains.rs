@@ -246,6 +246,14 @@ pub async fn take(app: &App, p: &PostLink, at: i64) -> Result<chain::State, Refu
     if inserted.rows_affected() != 1 {
         return Err(refuse(StatusCode::CONFLICT, format!("link {} was taken meanwhile: fetch the chain again", s.seq)));
     }
+    // In the key transparency log, with the link (sc-9497): a link nobody can see logged isn't taken.
+    let leaf = fleetlayer_tlog::KeyLeaf {
+        kind: fleetlayer_tlog::key_leaf::Kind::ChainLink,
+        subject: s.chain.clone(),
+        seq: s.seq,
+        hash: l.hash(),
+    };
+    crate::key_log::append(&mut tx, &leaf).await.map_err(internal)?;
     sqlx::query("UPDATE chain_owners SET state = ? WHERE chain = ?")
         .bind(serde_json::to_string(&s).map_err(internal)?)
         .bind(&s.chain)
