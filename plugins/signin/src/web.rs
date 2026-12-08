@@ -432,10 +432,10 @@ fn no_access(service: &str, place: &str, reason: &str) -> Response {
 }
 
 /// A refusal's reason as a person reads it: without the control plane's closing line ("report it to your person" for
-/// agents, "ask one of this place's admins" for people), which this page says in its own words.
+/// agents, "ask one of your fleet's admins" for people), which this page says in its own words.
 fn for_people(reason: &str) -> &str {
     let r = reason.split(" If this stops you doing your job").next().unwrap_or(reason);
-    r.split(" If you need it, ask one of this place's admins").next().unwrap_or(r).trim_end()
+    r.split(fleetlayer_protocol::copy::refusal::ASK_ADMINS).next().unwrap_or(r).trim_end()
 }
 
 pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {

@@ -635,7 +635,7 @@ impl Demo {
                 "access",
                 "refused",
                 "gpu@build",
-                "Refused: notes@laptop asked to use gpu@build",
+                "Refused: notes on laptop can't use gpu on build",
                 "policy",
                 54 * min,
                 &["notes@laptop"],

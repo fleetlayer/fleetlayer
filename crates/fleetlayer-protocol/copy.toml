@@ -73,3 +73,33 @@ tool_call = "{what}, a tool of the {tool} plugin on {machine}"
 wants_to_run = "Wants to run {tool}"
 has_plan = "Has a plan to approve"
 has_question = "Has a question"
+
+# What a person reads when access control says no (the dashboard, the phone apps, the sign-in pages), and the event
+# that records it. Why the policy said no is for the admins: the audit log and `acl explain` (sc-10139). An agent
+# reads the policy's own words instead.
+[refusal]
+you_cant = "You can't {verb} {what}."
+ask_admins = "If you need it, ask one of your fleet's admins."
+event = "Refused: {who} can't {verb} {what}"
+
+# A policy verb in a person's words, as "You can't …" goes on.
+[refusal.verb]
+read = "see"
+attach = "chat in"
+start = "start a session on"
+answer = "answer the prompts of"
+interrupt = "interrupt"
+close = "close"
+command = "send commands to"
+message = "message"
+sign_in = "use"
+admin = "manage"
+write = "change"
+put_secret = "put secrets on"
+share = "share"
+use_tool = "use"
+call = "use"
+run = "run"
+connect = "connect to"
+subscribe = "follow"
+publish = "post to"

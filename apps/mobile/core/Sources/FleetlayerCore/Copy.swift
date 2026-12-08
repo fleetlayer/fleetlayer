@@ -39,6 +39,32 @@ public enum Copy {
         public static let hasQuestion = "Has a question"
         public static func wantsToRun(tool: String) -> String { "Wants to run \(tool)" }
     }
+    public enum Refusal {
+        public static let askAdmins = "If you need it, ask one of your fleet's admins."
+        public static func event(who: String, verb: String, what: String) -> String { "Refused: \(who) can't \(verb) \(what)" }
+        public static func youCant(verb: String, what: String) -> String { "You can't \(verb) \(what)." }
+        public enum Verb {
+            public static let admin = "manage"
+            public static let answer = "answer the prompts of"
+            public static let attach = "chat in"
+            public static let call = "use"
+            public static let close = "close"
+            public static let command = "send commands to"
+            public static let connect = "connect to"
+            public static let interrupt = "interrupt"
+            public static let message = "message"
+            public static let publish = "post to"
+            public static let putSecret = "put secrets on"
+            public static let read = "see"
+            public static let run = "run"
+            public static let share = "share"
+            public static let signIn = "use"
+            public static let start = "start a session on"
+            public static let subscribe = "follow"
+            public static let useTool = "use"
+            public static let write = "change"
+        }
+    }
     public enum Session {
         public static func everyOnMachine(machine: String) -> String { "every session on \(machine)" }
         public static func onMachine(name: String, machine: String) -> String { "\(name) on \(machine)" }

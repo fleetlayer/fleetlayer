@@ -40,6 +40,32 @@ object Copy {
         const val hasQuestion: String = "Has a question"
         fun wantsToRun(tool: String): String = "Wants to run ${tool}"
     }
+    object Refusal {
+        const val askAdmins: String = "If you need it, ask one of your fleet's admins."
+        fun event(who: String, verb: String, what: String): String = "Refused: ${who} can't ${verb} ${what}"
+        fun youCant(verb: String, what: String): String = "You can't ${verb} ${what}."
+        object Verb {
+            const val admin: String = "manage"
+            const val answer: String = "answer the prompts of"
+            const val attach: String = "chat in"
+            const val call: String = "use"
+            const val close: String = "close"
+            const val command: String = "send commands to"
+            const val connect: String = "connect to"
+            const val interrupt: String = "interrupt"
+            const val message: String = "message"
+            const val publish: String = "post to"
+            const val putSecret: String = "put secrets on"
+            const val read: String = "see"
+            const val run: String = "run"
+            const val share: String = "share"
+            const val signIn: String = "use"
+            const val start: String = "start a session on"
+            const val subscribe: String = "follow"
+            const val useTool: String = "use"
+            const val write: String = "change"
+        }
+    }
     object Session {
         fun everyOnMachine(machine: String): String = "every session on ${machine}"
         fun onMachine(name: String, machine: String): String = "${name} on ${machine}"
