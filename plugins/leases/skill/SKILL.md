@@ -55,7 +55,9 @@ your own leases.
   waits for it elsewhere, and `fleetlayer lease release 14` withdraws it.
 - Always release, even when the work failed. A lease you forget ends at its TTL (2h by default). If you're told
   "Your … lease #N … ran into its TTL", it's gone: what it guarded may be someone else's now. If the work is still
-  going, take a new lease before going on, and next time pass a `--ttl` that covers it (up to the kind's max).
+  going, take a new lease before going on, and next time pass a `--ttl` that covers it (up to the kind's max). A kind
+  whose `fleetlayer lease list` shows `ttl session` (a mail filter) has no TTL for a session: leave `--ttl` out and
+  the lease lasts as long as you work, ending when your session stops or stays blocked on a prompt for hours.
 - A person (your session's owner, or an admin) can end your lease from the dashboard. You're told "Your … lease #N …
   has ended: a person ended it (by <name>)": stop using what it guarded, and take a new lease before going on only if
   the work still needs it (they may have ended it on purpose: if it's unclear why, ask them).
@@ -126,7 +128,8 @@ Use an account the kind's service takes: `fleetlayer lease list --kind gmail-fil
 refused. It returns at once with the lease's ID while the person decides (`--wait` to wait here, or `fleetlayer lease wait
 <id>` later), and you get a message when it starts. A payload the person approved before starts at once, for any
 session. The service that owns the claim acts on it when it starts and undoes it when it ends; you just release it
-when you're done. If it can't act on it, the lease ends and you're told why.
+when you're done. If it can't act on it, the lease ends and you're told why. A filter kept while you watch a repository's CI belongs to
+that watch: release it when you unsubscribe from the repository's events.
 
 If you run the service that applies a kind's leases (you're named in its `applier:`), say which values you take
 (`fleetlayer lease values <kind> <field> <value>...`, again when they change), and report each held lease:

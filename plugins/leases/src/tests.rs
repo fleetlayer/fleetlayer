@@ -14,6 +14,8 @@ use crate::settings::{self, Settings, payload_key};
 
 #[path = "people_tests.rs"]
 mod people;
+#[path = "session_long_tests.rs"]
+mod session_long;
 #[path = "wake_tests.rs"]
 mod wake;
 
@@ -74,7 +76,11 @@ fn fleet(sessions: &[(&str, &str, &str, Timestamp)]) -> FleetView {
         f.online.insert(node.to_string());
         f.sessions.insert(
             (node.to_string(), tab.to_string()),
-            SessionInfo { resting: matches!(*status, "idle" | "done" | "blocked"), since: Some(*since) },
+            SessionInfo {
+                resting: matches!(*status, "idle" | "done" | "blocked"),
+                blocked: *status == "blocked",
+                since: Some(*since),
+            },
         );
     }
     f

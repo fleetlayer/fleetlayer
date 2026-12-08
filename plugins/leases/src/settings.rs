@@ -17,7 +17,8 @@
 //!         component: '[a-z0-9_-]{1,40}(/[a-z0-9_-]{1,40})?'
 //!   gmail-filter:             # no slots: any number, each approved once per payload
 //!     approval: true
-//!     ttl: 24h
+//!     ttl: session            # a session's lease lasts while the session does: no TTL, and resting isn't idle
+//!     stalled_after: 6h       # it ends when its session is blocked on the person this long (default 6h)
 //!     max_per_holder: 5
 //!     events: leases          # start and end events go to this channel
 //!     applier: ["-@mail-box"]  # who applies it: may say which values it takes (`lease values`) and report each
@@ -30,6 +31,13 @@
 //! ```
 //!
 //! A field's pattern must match its whole value.
+//!
+//! `ttl: session` is for a lease a session keeps for as long as it works (a mail filter while it watches CI for
+//! months): no clock ends it. It ends when its holder releases it, when the session stops running or its node goes
+//! offline (after their graces), or when the session has been blocked on the person (a prompt nobody answers) for
+//! `stalled_after`. A session that rests between events (idle, a finished turn) keeps it: `idle` doesn't apply. A
+//! script's lease (tied to a process) still has a TTL: the default 2h, at most `max_ttl`, and so does a session's
+//! that passes `--ttl`.
 //!
 //! ```yaml
 //! priority: ["-@agents", "deploy@agents"]   # who may jump the line (`--priority`): `<tab>@<node>` patterns, `*` any
@@ -47,6 +55,9 @@ use serde::Deserialize;
 pub const DEFAULT_TTL: SignedDuration = SignedDuration::from_hours(2);
 pub const DEFAULT_MAX_TTL: SignedDuration = SignedDuration::from_hours(24);
 pub const DEFAULT_IDLE: SignedDuration = SignedDuration::from_mins(30);
+/// How long a session-long lease's session may stay blocked on the person before the lease ends: a night's sleep and
+/// then some, so a question asked late in the evening doesn't cost the session its mail filter.
+pub const DEFAULT_STALLED_AFTER: SignedDuration = SignedDuration::from_hours(6);
 /// Small enough that the person always sees a payload whole, with its reason, when asked to approve it.
 const MAX_PAYLOAD_BYTES: usize = 600;
 
@@ -114,6 +125,7 @@ struct RawKind {
     ttl: Option<String>,
     max_ttl: Option<String>,
     idle: Option<String>,
+    stalled_after: Option<String>,
     #[serde(default)]
     approval: bool,
     max_per_holder: Option<u32>,
@@ -192,9 +204,14 @@ pub struct Kind {
     /// Slots are counted per value of this payload field: a lock per named thing (one Terraform component, one
     /// database). Leases with different values never wait for each other. None: one count for the whole kind.
     pub per: Option<String>,
+    /// A script's lease's limit (and a session's under `ttl: session`, when it passes `--ttl`).
     pub ttl: SignedDuration,
     pub max_ttl: SignedDuration,
+    /// `ttl: session`: a session's lease has no TTL and lasts while its session works (the file's header).
+    pub session_long: bool,
     pub idle: SignedDuration,
+    /// Under `ttl: session`: a session blocked on the person this long loses its lease.
+    pub stalled_after: SignedDuration,
     /// The access policy decides each new payload (`write` on `service:leases/<kind>/<key>`), asking the person when
     /// it says ask.
     pub approval: bool,
@@ -390,7 +407,12 @@ fn kind(name: &str, raw: RawKind) -> Result<Kind, String> {
         Some(s) => parse_duration(s).map_err(|e| format!("{what}: {e}")),
         None => Ok(d),
     };
-    let ttl = dur(&raw.ttl, DEFAULT_TTL, "ttl")?;
+    let session_long = raw.ttl.as_deref() == Some("session");
+    let ttl = if session_long { DEFAULT_TTL } else { dur(&raw.ttl, DEFAULT_TTL, "ttl")? };
+    if raw.stalled_after.is_some() && !session_long {
+        return Err("stalled_after: only for a kind with ttl: session".into());
+    }
+    let stalled_after = dur(&raw.stalled_after, DEFAULT_STALLED_AFTER, "stalled_after")?;
     let max_ttl = dur(&raw.max_ttl, DEFAULT_MAX_TTL.max(ttl), "max_ttl")?;
     if ttl > max_ttl {
         return Err("ttl is longer than max_ttl".into());
@@ -501,7 +523,9 @@ fn kind(name: &str, raw: RawKind) -> Result<Kind, String> {
         per: raw.per,
         ttl,
         max_ttl,
+        session_long,
         idle,
+        stalled_after,
         approval: raw.approval,
         max_per_holder: raw.max_per_holder,
         stuck_after,
