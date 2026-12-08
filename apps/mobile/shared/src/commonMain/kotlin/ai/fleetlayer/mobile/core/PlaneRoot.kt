@@ -521,8 +521,10 @@ object PlaneRoot {
 
     private const val KIT_PROOF_SIGNED = "fleetlayer plane root kit v1\n"
 
+    private val KIT_PROOF_FIELDS = setOf("root_recovery", "plane_recovery", "root_sig", "plane_sig")
+
     /** The bytes both recovery keys sign in a kit proof (`fleetlayer_plane::kit::bytes`). */
-    private fun kitProofBytes(plane: String, version1Hash: String, rootRecovery: String, planeRecovery: String): ByteArray {
+    internal fun kitProofBytes(plane: String, version1Hash: String, rootRecovery: String, planeRecovery: String): ByteArray {
         val lines = listOf("plane" to plane, "version" to version1Hash, "root_recovery" to rootRecovery, "plane_recovery" to planeRecovery)
         return (KIT_PROOF_SIGNED + lines.joinToString("") { (name, value) -> "$name ${value.encodeToByteArray().size}:$value\n" })
             .encodeToByteArray()
@@ -541,12 +543,16 @@ object PlaneRoot {
         val v1 = versions.firstOrNull()?.takeIf { it.draft.version == 1L } ?: problem("the plane's root has no version 1")
         val p = proof?.takeIf { it !is JsonNull }
             ?: problem("this plane was set up by its owner's app, and it serves no kit proof for its root: the root may not be the owner's")
-        fun field(name: String): String = ((p as? JsonObject)?.get(name) as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val o = p as? JsonObject ?: problem("the root's kit proof doesn't check out: it isn't an object")
+        o.keys.firstOrNull { it !in KIT_PROOF_FIELDS }?.let { problem("the root's kit proof doesn't check out: it has a field it shouldn't ($it)") }
+        fun field(name: String): String = (o[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
             ?: problem("the root's kit proof doesn't check out: it has no $name")
         val rootRecovery = field("root_recovery")
         val planeRecovery = field("plane_recovery")
-        fun key(b64: String, whose: String): ByteArray = unbase64url(b64)?.takeIf { it.size == 32 }
-            ?: problem("the root's kit proof doesn't check out: the $whose recovery key isn't 32 bytes")
+        // As ed25519-dalek's verify_strict: no small-order or non-canonical key.
+        fun key(b64: String, whose: String): ByteArray = unbase64url(b64)
+            ?.takeIf { it.size == 32 && !ed25519SmallOrder(it) && ed25519Canonical(it) && crypto.ed25519OnCurve(it) }
+            ?: problem("the root's kit proof doesn't check out: the $whose recovery key isn't an Ed25519 key")
         val rr = key(rootRecovery, "root's")
         val pr = key(planeRecovery, "plane's")
         if (recoveryHash(rr) != v1.draft.recovery) {

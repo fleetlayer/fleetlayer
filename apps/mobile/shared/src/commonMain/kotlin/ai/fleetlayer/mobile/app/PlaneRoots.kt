@@ -115,10 +115,13 @@ class PlaneRoots(
      * The plane's ID from its card (the same one this fleet's address showed before), its root's chain checked from
      * version 1 and against the pin; the pin moves on, and a version sent whose answer wasn't certain is settled.
      */
-    suspend fun standing(): RootStanding = card()?.let { standingOf(it) } ?: RootStanding.Waiting
+    suspend fun standing(): RootStanding = card()?.let { c -> standingOf(c).also { remember(c) } } ?: RootStanding.Waiting
 
     private suspend fun standingOf(card: PlaneRoot.Card): RootStanding {
         val plane = card.id
+        // A plane this phone set up from its kit (the kept seed's key is the one the card was made around) must stay a
+        // kit card on every read, before anything is pinned or the seed, the only evidence of that setup, goes.
+        if (keptSeedMatches(card)) requireKitCard(card)
         val kept = kept(plane)
         val (versions, proof) = chain() ?: run {
             if (kept?.pin != null) {
@@ -225,6 +228,7 @@ class PlaneRoots(
             throw PlaneRootProblem("Plane $plane wasn't set up with this phone's recovery key: someone else set it up first. Don't use it.")
         }
         requireKitCard(card)
+        remember(card)
         return standingOf(card)
     }
 
@@ -270,10 +274,11 @@ class PlaneRoots(
         // version 1 carries the kit's proof (the plane refuses it without). A kept seed that doesn't match is another
         // setup's: a fresh kit would be refused, so nothing is made.
         val kept = keptSeed()
-        if (kept != null && !card.recoveryHash.contentEquals(sha256(crypto.ed25519Public(PlaneRoot.signerRecoverySeed(kept))))) {
+        if (kept != null && !keptSeedMatches(card)) {
             throw PlaneRootProblem("This phone doesn't hold the kit plane $plane was set up with: nothing was made.")
         }
         if (kept != null) requireKitCard(card)
+        remember(card)
         val seed = kept ?: crypto.random32()
         val name = keyName(plane, 1)
         val held = newKey(name)
@@ -366,7 +371,16 @@ class PlaneRoots(
             }
         }
 
-    /** The plane's card; null while it waits for its owner to set it up (503 `{"state": "waiting"}`). */
+    /** Whether the kit seed kept from setting a plane up here is the one this card's recovery key came from. */
+    private fun keptSeedMatches(card: PlaneRoot.Card): Boolean =
+        keptSeed()?.let { card.recoveryHash.contentEquals(sha256(crypto.ed25519Public(PlaneRoot.signerRecoverySeed(it)))) } == true
+
+    /**
+     * The plane's card; null while it waits for its owner to set it up (503 `{"state": "waiting"}`). Refused when the
+     * address shows another plane than the one it showed first; each caller [remember]s a new one only once the card
+     * has passed its own checks, so a card refused (a host's `fp_` card after a kit setup) is never taken as the
+     * address's plane.
+     */
     private suspend fun card(): PlaneRoot.Card? {
         val answer = try {
             client.transport.send(APIRequest(path = ".well-known/fleetlayer-plane"))
@@ -393,8 +407,12 @@ class PlaneRoots(
                     "may have been taken over. Don't act on it; check with your plane's other admins.",
             )
         }
-        if (seen == null) preferences.set(fleetKey, id)
         return card
+    }
+
+    /** Remembers the plane this fleet's address shows, the first time ([card] refuses another one after that). */
+    private fun remember(card: PlaneRoot.Card) {
+        if (preferences.string(fleetKey) == null) preferences.set(fleetKey, card.id)
     }
 
     private val fleetKey get() = "planeRoot.fleet.$address"

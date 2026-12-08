@@ -56,6 +56,38 @@ class PlaneRootTests {
         assertEquals(PlaneRoot.base64url(crypto.ed25519Public(PlaneRoot.signerRecoverySeed(kit))), field("plane_recovery"))
     }
 
+    /** sc-10930: the Rust-pinned proof above checks out against its card, and anything else fails closed. */
+    @Test
+    fun aKitPlanesServedRootIsCheckedAgainstItsProof() {
+        val kit = ByteArray(32) { it.toByte() }
+        val v1 = PlaneRoot.first(plane, ed(1), crypto.ed25519Public(kit), now)
+        val versions = listOf(PlaneRootVersion(v1, "s"))
+        val proof = kotlinx.serialization.json.Json.parseToJsonElement(PlaneRoot.unbase64url(PlaneRoot.kitProof(plane, v1, kit, crypto))!!.decodeToString())
+            as kotlinx.serialization.json.JsonObject
+        val planeRecovery = crypto.ed25519Public(PlaneRoot.signerRecoverySeed(kit))
+        val card = PlaneRoot.Card("fk_" + "a".repeat(26), sha256(planeRecovery), kit = true)
+        PlaneRoot.checkKitServed(card, versions, proof, crypto)
+        // A plane set up by hand has nothing to check.
+        PlaneRoot.checkKitServed(PlaneRoot.Card(plane, sha256(planeRecovery)), versions, null, crypto)
+
+        fun refused(p: kotlinx.serialization.json.JsonElement?, why: String) {
+            val e = assertFailsWith<PlaneRootProblem> { PlaneRoot.checkKitServed(card, versions, p, crypto) }
+            assertTrue(why in e.message!!, "${e.message} (expected: $why)")
+        }
+        fun with(name: String, value: kotlinx.serialization.json.JsonElement) = kotlinx.serialization.json.JsonObject(proof + (name to value))
+        refused(null, "serves no kit proof")
+        refused(kotlinx.serialization.json.JsonNull, "serves no kit proof")
+        refused(kotlinx.serialization.json.JsonPrimitive("proof"), "isn't an object")
+        refused(kotlinx.serialization.json.JsonObject(proof - "plane_sig"), "has no plane_sig")
+        refused(with("extra", kotlinx.serialization.json.JsonPrimitive("x")), "a field it shouldn't")
+        refused(with("root_recovery", kotlinx.serialization.json.JsonPrimitive(PlaneRoot.base64url(ByteArray(31)))), "isn't an Ed25519 key")
+        // A small-order key (the identity point) can "verify" forged signatures: refused as Rust's verify_strict does.
+        val identity = ByteArray(32).also { it[0] = 1 }
+        refused(with("plane_recovery", kotlinx.serialization.json.JsonPrimitive(PlaneRoot.base64url(identity))), "isn't an Ed25519 key")
+        refused(with("root_sig", kotlinx.serialization.json.JsonPrimitive(PlaneRoot.base64url(ByteArray(64)))), "doesn't verify")
+        assertFailsWith<PlaneRootProblem> { PlaneRoot.checkKitServed(card, emptyList(), proof, crypto) }
+    }
+
     @Test
     fun theSharedVectorHolds() {
         val (chain, s) = started()

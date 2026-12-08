@@ -6,6 +6,8 @@ import ai.fleetlayer.mobile.core.BrowserKeys
 import ai.fleetlayer.mobile.core.BrowserPerson
 import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.PlaneRoot
+import ai.fleetlayer.mobile.core.PlaneRootAlg
+import ai.fleetlayer.mobile.core.PlaneRootAdmin
 import ai.fleetlayer.mobile.core.PlaneRootProblem
 import ai.fleetlayer.mobile.core.PlaneRootState
 import ai.fleetlayer.mobile.core.PlaneRootVersion
@@ -197,7 +199,7 @@ class PlaneRootsTests {
                 "plane" to v.draft.plane, "version" to PlaneRoot.hash(v.draft.bytes),
                 "root_recovery" to PlaneRoot.base64url(root), "plane_recovery" to PlaneRoot.base64url(plane),
             )
-            val signed = ("fleetlayer plane root kit v1\n" + lines.joinToString("") { (n, x) -> "$n ${x.length}:$x\n" }).encodeToByteArray()
+            val signed = ("fleetlayer plane root kit v1\n" + lines.joinToString("") { (n, x) -> "$n ${x.encodeToByteArray().size}:$x\n" }).encodeToByteArray()
             return crypto.ed25519Verify(root, signed, bytes("root_sig")) && crypto.ed25519Verify(plane, signed, bytes("plane_sig"))
         }
 
@@ -443,11 +445,24 @@ class PlaneRootsTests {
     fun aHostThatSetsUpAnOrdinaryPlaneAroundTheKitsKeyIsRefused() = runTest {
         // sc-10930: an fp_ card around the owner's own recovery hash would let every other device skip the kit proof.
         val server = FakePlane().apply { waiting = true; kitCard = false }
-        val roots = roots(server, SoftHardware())
+        val prefs = MemoryPreferences()
+        val roots = roots(server, SoftHardware(), prefs)
         assertTrue("didn't set itself up from your recovery kit" in problem { roots.setUp("frs_good") })
+        // Not remembered as the address's plane, and every later look still refuses it while the kit's seed is kept.
+        assertNull(prefs.string("planeRoot.fleet.https://fleet.example"))
+        assertTrue("didn't set itself up from your recovery kit" in problem { roots.standing() })
         // And a kit seed kept from that setup doesn't go on to make a root there.
         assertTrue("didn't set itself up from your recovery kit" in problem { roots.make(server.id, "frs_good") })
         assertNull(server.state)
+        // A root the host makes there itself (around a recovery key of its own) isn't pinned either, and the seed stays.
+        val hostKey = ByteArray(32) { 4 }
+        val draft = PlaneRoot.first(server.id, PlaneRootAdmin.of(PlaneRootAlg.EdDSA, crypto.ed25519Public(hostKey)), crypto.ed25519Public(ByteArray(32) { 6 }), now)
+        val v = draft.signed(crypto.ed25519Sign(hostKey, draft.bytes))
+        server.versions += v
+        server.state = PlaneRoot.check(null, v, now, crypto)
+        assertTrue("didn't set itself up from your recovery kit" in problem { roots.standing() })
+        assertNull(prefs.string("planeRoot.${server.id}"))
+        assertNull(prefs.string("planeRoot.fleet.https://fleet.example"))
     }
 
     @Test
