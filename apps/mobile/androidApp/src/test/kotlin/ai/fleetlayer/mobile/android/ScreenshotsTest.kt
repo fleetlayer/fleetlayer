@@ -1,9 +1,14 @@
 package ai.fleetlayer.mobile.android
 
 import ai.fleetlayer.mobile.App
+import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import java.io.File
@@ -36,7 +41,14 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
 
     /** Each screen's launch arguments, and words on it that say it has loaded. */
     /** `picture`: the caption of a picture on the screen, waited for until it's drawn (not its loading spinner). */
-    private class Screen(val arguments: List<String>, val shows: String, val picture: String? = null, val fontScale: Float = 1f)
+    /** `then`: what's done on the screen before its picture, for a state no launch opens in. */
+    private class Screen(
+        val arguments: List<String>,
+        val shows: String,
+        val picture: String? = null,
+        val fontScale: Float = 1f,
+        val then: (ComposeContentTestRule.() -> Unit)? = null,
+    )
 
     companion object {
         private val SCREENS = linkedMapOf(
@@ -53,6 +65,12 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "usage" to Screen(listOf("-place.tab", "4"), "Usage"),
             "settings" to Screen(listOf("-place.tab", "3"), "Settings"),
             // The question before the system's own about notifications (sc-11101).
+            // A lone step's "Can't do it yet" opened and a note typed (sc-11467): the box takes the keyboard as it opens.
+            "step-note" to Screen(listOf("-demoExtras", "-demoForm", "step", "-place.sessions", "docs-1@server"), "Can't do it yet") {
+                onNodeWithText("Can't do it yet").performClick()
+                waitForIdle()
+                onNode(isFocused()).performTextInput("The hosting console is down for maintenance until noon.")
+            },
             "notifications" to Screen(listOf("-demoPage", "notifications"), "Should the release ship as 2.0.0?"),
             "newsession" to Screen(listOf("-demoPage", "new"), "Usage tier"),
             "prompt-form" to Screen(listOf("-demoExtras", "-demoPrompt", "form", "-place.sessions", "onboarding-1@server"), "Inline annotations"),
@@ -115,6 +133,7 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
                 compose.onAllNodesWithContentDescription(caption).fetchSemanticsNodes().isNotEmpty()
             }
         }
+        s.then?.invoke(compose)
         // A beat for scrolling and transitions to settle.
         compose.mainClock.advanceTimeBy(1_500)
         compose.waitForIdle()
