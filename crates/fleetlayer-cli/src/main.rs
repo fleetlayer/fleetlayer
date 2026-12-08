@@ -105,6 +105,9 @@ enum Command {
         /// update pairs by code). The token is shown once.
         #[arg(long)]
         token: bool,
+        /// The control plane's port, if `up` was given --control-port.
+        #[arg(long)]
+        control_port: Option<u16>,
     },
     /// Move one piece (control, node, gateway, hub, pages, sign-in, any plugin) to another machine over SSH, keeping
     /// its identity, keys and data: stop it here, copy it sealed and checked, start it there, point everything at it,
@@ -2361,7 +2364,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Down => return up::down(),
         Command::Admin { args } => return admin::run(args),
         Command::Help { all, command } => return help::help(*all, command),
-        Command::Phone { token } => return phone::phone(*token),
+        Command::Phone { token, control_port } => return phone::phone(*token, *control_port),
         Command::Contracts => return contracts(cli.json),
         Command::Plane { .. } => {
             let Command::Plane { command } = cli.command else { unreachable!() };
