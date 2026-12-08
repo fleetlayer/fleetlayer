@@ -73,7 +73,7 @@ slept, the connection dropped), a new move of the same piece waits, and:
 
 | Piece | What moves | Afterwards |
 |---|---|---|
-| `control` | `control.yaml` and its folder (the database, the admin token, the audit key) | Nodes switch to the new address by themselves (below) |
+| `control` | `control.yaml` and its folder (the database, the admin token, the audit key, and `tls/`: its TLS keys and its key for [the relay](../relay.md)) | Nodes switch to the new address by themselves (below); a relay address stays the same |
 | `node` | `node.yaml`, the node's keys (age, post-quantum and sign key) and token, its audit receipts, and the files its plugins use | Same name and key, so the control plane accepts it and secrets encrypted to it still open |
 | `gateway` | `gateway.yaml` and its folder | This machine's node checks it at its new address |
 | `hub` | The hub's folder (sign-ins, setup tokens) and its login key | The gateway here routes `ai-auth-hub` to it |

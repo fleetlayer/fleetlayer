@@ -17,6 +17,27 @@ none: no Tailscale, no domain, behind NAT. The relay, `fleetlayer-relay`, gives 
 
 Fleetlayer runs the public relay at fleetlayer.link. Run your own to use a domain of your own.
 
+## From a control plane
+
+`fleetlayer up` sets this up by itself on a computer without Tailscale. By hand:
+
+1. `fleetlayer-control relay claim` makes the control plane's key (`relay-key` in its TLS keys' directory) and prints
+   its address, `https://k7m2qx9fpa.fleetlayer.link`. Run it again any time: it prints the same address. Pass `--url`
+   for another relay.
+2. Add the name and the relay to `tls:` in `control.yaml`, and restart the control plane:
+
+   ```yaml
+   tls:
+     names: [k7m2qx9fpa.fleetlayer.link]
+     listen: 127.0.0.1:7443          # only the tunnel reaches it
+     relay: https://fleetlayer.link
+   ```
+
+The control plane opens its tunnel, gets its certificate through it within a minute or two, and serves the address.
+Its `/healthz` shows the tunnel under `relay` (`connected`, since when, the last error). It warns after a minute
+without the tunnel and reports itself degraded after ten, since phones can't reach it then. The key moves with the TLS
+keys' directory ([Moving](guides/moving.md)): a control plane that lost it claims a new name.
+
 ## Running it
 
 `fleetlayer-relay --config relay.yaml` reads one settings file:
