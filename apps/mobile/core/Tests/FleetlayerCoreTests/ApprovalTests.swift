@@ -188,6 +188,12 @@ private func counted(_ data: Data) -> Data { Data([UInt8(data.count), data.first
         #expect(RevealDetail(plain.request.detail) == nil && !plain.reason().contains("\n"))
         plain.request.holdMs = 0
         #expect(plain.request.holds == "This once")
+        // Who asks, in the control plane's words where it sends them (sc-11074): the prompt and the screen use them.
+        let named = try JSONDecoder().decode(ApprovalAnswer.self, from: Data(json.replacingOccurrences(of: #""line":"#, with: #""askedBy": "The machine build", "line":"#).utf8))
+        #expect(named.askedBy == "The machine build" && named.reason().hasPrefix("The machine build wants: "))
+        #expect(answer.askedBy == nil, "a control plane that doesn't send it: the policy's name, as before")
+        let row = try JSONDecoder().decode(ListedApproval.self, from: Data(#"{"id": "ap_3", "line": "x", "from": "-@b", "askedBy": "The machine b", "verb": "close", "to": "s@c"}"#.utf8))
+        #expect(row.askedBy == "The machine b")
     }
 
     @Test func aKeysFingerprintIsThirtyTwoDigitsInFours() {

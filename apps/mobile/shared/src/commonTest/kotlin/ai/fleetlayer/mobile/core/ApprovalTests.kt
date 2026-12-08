@@ -270,6 +270,13 @@ class ApprovingTest {
         assertTrue(RevealDetail.parse(plain.request.detail) == null && !plain.reason().contains("\n"))
         plain = plain.copy(request = plain.request.copy(holdMs = 0))
         assertEquals("This once", plain.request.holds)
+        // Who asks, in the control plane's words where it sends them (sc-11074): the prompt and the screen use them.
+        val named = readJson(json.replace(""""line":""", """"askedBy": "The machine build", "line":""")) { ApprovalAnswer.fromJson(it) }
+        assertEquals("The machine build", named.askedBy)
+        assertTrue(named.reason().startsWith("The machine build wants: "), named.reason())
+        assertNull(answer.askedBy, "a control plane that doesn't send it: the policy's name, as before")
+        val row = readJson("""{"id": "ap_3", "line": "x", "from": "-@b", "askedBy": "The machine b", "verb": "close", "to": "s@c"}""") { ListedApproval.fromJson(it) }
+        assertEquals("The machine b", row.askedBy)
     }
 
     @Test

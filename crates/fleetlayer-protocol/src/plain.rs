@@ -92,6 +92,16 @@ pub fn principal(p: &str) -> String {
     quoted(p)
 }
 
+/// Who asks, for an "Asked by" beside a request (sc-11074): [`principal`]'s words, except that `-@laptop`, a call the
+/// node made as its own user (the node itself, or a session with no tab to act under), is "The machine laptop", not a
+/// bare node name that reads like a session's.
+pub fn asker(who: &str) -> String {
+    match who.strip_prefix("-@") {
+        Some(node) => format!("The machine {}", name(node)),
+        None => capitalised(&principal(who)),
+    }
+}
+
 /// One line for a request to do `verb` to `to`, as `who`: "The cookies-from-browser plugin on laptop wants to send
 /// its “x” set to server", "The session “planning” on server wants to use the browser tool on laptop".
 pub fn ask_line(who: &str, verb: &str, to: &str) -> String {
@@ -207,6 +217,15 @@ mod tests {
         );
         assert_eq!(ask_line("-@x", "activate", "window:admin"), "x wants to open the admin window");
         assert_eq!(ask_line("-@x", "frobnicate", "-@y"), "x wants to frobnicate y");
+    }
+
+    #[test]
+    fn askers_read_as_words() {
+        assert_eq!(asker("-@casey-laptop"), "The machine casey-laptop");
+        assert_eq!(asker("planning@server"), "The session \u{201C}planning\u{201D} on server");
+        assert_eq!(asker("plugin:cookies@laptop"), "The cookies plugin on laptop");
+        assert_eq!(asker("person:ada"), "ada");
+        assert_eq!(asker("-@bad node"), "The machine \u{201C}bad node\u{201D}", "a node name that isn't one is quoted");
     }
 
     /// An agent names its tab to read as access control's words: it stays a quoted name, on one line.

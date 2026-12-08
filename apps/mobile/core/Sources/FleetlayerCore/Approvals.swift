@@ -98,6 +98,9 @@ public struct ApproverFleet: Codable, Equatable, Sendable {
 public struct ApprovalAnswer: Decodable, Equatable, Sendable {
     public var request: Approval
     public var line: String
+    /// Who asks, in words ("The machine laptop"), from `from` alone (sc-11074); nil from a control plane that doesn't
+    /// say.
+    public var askedBy: String?
     /// The fleet the control plane says the request is in. Only compared with the device's own saved fleet, never
     /// signed from.
     public var fleet: ApproverFleet?
@@ -107,8 +110,10 @@ public struct ApprovalAnswer: Decodable, Equatable, Sendable {
     /// Whether to offer Approve and Refuse (a control plane that doesn't say: yes, as before).
     public var decides: Bool { mayDecide ?? true }
 
-    public init(request: Approval, line: String, fleet: ApproverFleet? = nil, mayDecide: Bool? = nil) {
-        (self.request, self.line, self.fleet, self.mayDecide) = (request, line, fleet, mayDecide)
+    public init(
+        request: Approval, line: String, askedBy: String? = nil, fleet: ApproverFleet? = nil, mayDecide: Bool? = nil
+    ) {
+        (self.request, self.line, self.askedBy, self.fleet, self.mayDecide) = (request, line, askedBy, fleet, mayDecide)
     }
 }
 
@@ -119,6 +124,8 @@ public struct ListedApproval: Decodable, Equatable, Sendable, Identifiable {
     public var from: String
     public var verb: String
     public var to: String
+    /// Who asks, in words (see `ApprovalAnswer.askedBy`).
+    public var askedBy: String?
     public var createdAt: Int64?
     public var expiresAt: Int64?
     public var once: Bool?
@@ -251,7 +258,7 @@ extension ApprovalAnswer {
     /// reveal how many secrets, for which command and why. Cut to `most` characters (iOS shows about two lines).
     public func reason(most: Int = 140) -> String {
         let first = line.split(whereSeparator: \.isNewline).first.map(String.init) ?? line
-        var text = "\(request.from) wants: \(first)"
+        var text = "\(askedBy ?? request.from) wants: \(first)"
         if let reveal = RevealDetail(request.detail) {
             let count = reveal.refs.count
             text += ". \(count) secret\(count == 1 ? "" : "s")"

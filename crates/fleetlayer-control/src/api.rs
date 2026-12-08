@@ -1638,8 +1638,9 @@ pub async fn get_approval(
     }
     // The plain-words line is built from the signed fields alone, so it can't say more than they do.
     let line = fleetlayer_protocol::plain::ask_line(&r.from, &r.verb, &r.to);
+    let asked_by = fleetlayer_protocol::plain::asker(&r.from);
     let fleet = approver_fleet(&app).await;
-    Ok(Json(json!({"request": r, "line": line, "mayDecide": may_decide, "fleet": fleet})))
+    Ok(Json(json!({"request": r, "line": line, "askedBy": asked_by, "mayDecide": may_decide, "fleet": fleet})))
 }
 
 /// What a request reads of approvals, role windows and approver keys (sc-8671).
