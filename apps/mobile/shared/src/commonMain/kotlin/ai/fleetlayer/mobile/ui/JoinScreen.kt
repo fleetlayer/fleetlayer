@@ -67,7 +67,12 @@ fun JoinSteps(form: JoinForm) {
                     Type.headline,
                     align = TextAlign.Center,
                 )
-                Txt("As the fleet names it. Your other device confirms it next.", Type.footnote, colours.secondary, align = TextAlign.Center)
+                Txt(
+                    if (named != null) "$named is the name the fleet gives. Your other device confirms it next." else "Your other device confirms it next.",
+                    Type.footnote,
+                    colours.secondary,
+                    align = TextAlign.Center,
+                )
             }
             if (named == null) FormSection(gap = 0.dp) { row { ValueRow(it, "Person", stage.person, mono = true) } }
             Spacer(Modifier.height(SECTION_GAP + 1.dp))
