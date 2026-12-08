@@ -139,6 +139,8 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
 
 /// Flags of a front-page command left out of its `-h`, being rarely used (`--help` still lists them).
 const RARE_FLAGS: &[(&str, &[&str])] = &[
+    // Joining with these follows a guide that names them.
+    ("up", &["root", "plane"]),
     ("ask", &["form", "replaces", "header", "title", "no_other"]),
     ("subscribe", &["remote", "target", "start", "cwd", "harness", "actions", "skip_authors", "subject"]),
     (
