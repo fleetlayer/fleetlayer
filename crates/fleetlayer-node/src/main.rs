@@ -13,6 +13,7 @@ mod browser_redact;
 mod browser_view;
 mod browser_view_live;
 mod capabilities;
+mod chain_invite;
 mod child_last;
 mod ci_check;
 mod pr_check;
@@ -558,6 +559,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
             tokio::spawn(heartbeat::report_status(node.clone()));
             tokio::spawn(audit::run(node.clone()));
             tokio::spawn(audit::flusher(node.clone()));
+            tokio::spawn(chain_invite::run(node.clone()));
         }
         None => tracing::info!("no control: section in node.yaml, so this node works on its own"),
     }

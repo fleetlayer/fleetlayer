@@ -23,11 +23,11 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use fleetlayer_plane::chain::{self, By, Link, Op, Owner};
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
 use fleetlayer_plane::root;
+use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::Sha256;
 use sqlx::Row;
 
 use crate::App;
@@ -53,19 +53,19 @@ pub fn on() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
-fn internal(e: impl std::fmt::Display) -> Refusal {
+pub(crate) fn internal(e: impl std::fmt::Display) -> Refusal {
     (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
 }
 
-fn refuse(code: StatusCode, why: impl Into<String>) -> Refusal {
+pub(crate) fn refuse(code: StatusCode, why: impl Into<String>) -> Refusal {
     (code, why.into())
 }
 
-fn off() -> Result<(), Refusal> {
+pub(crate) fn off() -> Result<(), Refusal> {
     if on() { Ok(()) } else { Err(refuse(StatusCode::NOT_FOUND, "device chains are off on this plane")) }
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
@@ -148,7 +148,7 @@ pub async fn post(State(app): State<Arc<App>>, body: axum::body::Bytes) -> Resul
     Ok(Json(summary(&s)))
 }
 
-fn summary(s: &chain::State) -> Value {
+pub(crate) fn summary(s: &chain::State) -> Value {
     json!({"chain": s.chain, "owner": s.owner, "seq": s.seq, "hash": s.hash, "devices": s.devices, "nodes": s.nodes})
 }
 
@@ -161,7 +161,10 @@ pub async fn take(app: &App, p: &PostLink, at: i64) -> Result<chain::State, Refu
     let roots = roots(&mut *tx).await?;
     let plane = roots.last().expect("roots() refuses an empty root").plane.clone();
     if l.link.plane != plane {
-        return Err(refuse(StatusCode::BAD_REQUEST, format!("that link is for plane {}, and this is {plane}", l.link.plane)));
+        return Err(refuse(
+            StatusCode::BAD_REQUEST,
+            format!("that link is for plane {}, and this is {plane}", l.link.plane),
+        ));
     }
     if let By::Admin { root_version, .. } = &l.link.by
         && usize::try_from(*root_version).ok() != Some(roots.len())
@@ -182,7 +185,9 @@ pub async fn take(app: &App, p: &PostLink, at: i64) -> Result<chain::State, Refu
     let before = match &l.link.chain {
         None => None,
         Some(id) => Some(
-            state(&mut *tx, id).await?.ok_or_else(|| refuse(StatusCode::NOT_FOUND, format!("there's no chain {id} here")))?,
+            state(&mut *tx, id)
+                .await?
+                .ok_or_else(|| refuse(StatusCode::NOT_FOUND, format!("there's no chain {id} here")))?,
         ),
     };
     let s = chain::check(before.as_ref(), l, &roots, at).map_err(bad)?;
@@ -200,14 +205,13 @@ pub async fn take(app: &App, p: &PostLink, at: i64) -> Result<chain::State, Refu
             ));
         }
         if let Owner::Person { id } = &s.owner {
-            let member: Option<i64> = sqlx::query_scalar(
-                "SELECT 1 FROM members WHERE tenant = ? AND person = ? AND removed_at IS NULL",
-            )
-            .bind(DEFAULT_TENANT)
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(internal)?;
+            let member: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM members WHERE tenant = ? AND person = ? AND removed_at IS NULL")
+                    .bind(DEFAULT_TENANT)
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(internal)?;
             if member.is_none() {
                 let Some(np) = &p.new_person else {
                     return Err(refuse(
@@ -327,16 +331,25 @@ async fn write_keys(tx: &mut sqlx::SqliteConnection, s: &chain::State) -> Result
 /// Make the person a chain's first link names, with the ID the link signed.
 async fn add_person(tx: &mut sqlx::SqliteConnection, id: &str, np: &NewPerson, role: &str) -> Result<(), Refusal> {
     if !crate::people::valid_slug(&np.handle) || np.handle.starts_with("p_") {
-        return Err(refuse(StatusCode::BAD_REQUEST, "a handle is lowercase letters, digits, . _ and -, not starting p_"));
+        return Err(refuse(
+            StatusCode::BAD_REQUEST,
+            "a handle is lowercase letters, digits, . _ and -, not starting p_",
+        ));
     }
     let name = np.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&np.handle);
     if name.chars().count() > 100 || !chain::shown_safely(name) {
         return Err(refuse(StatusCode::BAD_REQUEST, "a display name is 1 to 100 characters, nothing hidden"));
     }
-    let known: Option<i64> =
-        sqlx::query_scalar("SELECT 1 FROM people WHERE id = ?").bind(id).fetch_optional(&mut *tx).await.map_err(internal)?;
+    let known: Option<i64> = sqlx::query_scalar("SELECT 1 FROM people WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(internal)?;
     if known.is_some() {
-        return Err(refuse(StatusCode::CONFLICT, format!("{id} was a person here before: a chain can't take their ID")));
+        return Err(refuse(
+            StatusCode::CONFLICT,
+            format!("{id} was a person here before: a chain can't take their ID"),
+        ));
     }
     sqlx::query("INSERT INTO people (id, display_name, created_at, sign_in) VALUES (?, ?, ?, 1)")
         .bind(id)
@@ -354,9 +367,14 @@ async fn add_person(tx: &mut sqlx::SqliteConnection, id: &str, np: &NewPerson, r
         .execute(&mut *tx)
         .await
         .map_err(|e| refuse(StatusCode::CONFLICT, format!("the handle {} is taken: {e}", np.handle)))?;
-    crate::people::log(&mut *tx, DEFAULT_TENANT, "device-chain", "person.add", &format!("person:{}", np.handle), &format!(
-        "made by a root admin's first link of their device chain, as {role}"
-    ))
+    crate::people::log(
+        &mut *tx,
+        DEFAULT_TENANT,
+        "device-chain",
+        "person.add",
+        &format!("person:{}", np.handle),
+        &format!("made by a root admin's first link of their device chain, as {role}"),
+    )
     .await
     .map_err(internal)?;
     Ok(())
@@ -404,12 +422,18 @@ pub async fn get_by_owner(
         (None, Some("plane")) => "plane".into(),
         _ => return Err(refuse(StatusCode::BAD_REQUEST, "ask for ?person=<ID> or ?owner=plane")),
     };
-    let id = chain_of(&app.db, &owner).await?.ok_or_else(|| refuse(StatusCode::NOT_FOUND, format!("{owner} has no chain")))?;
+    let id = chain_of(&app.db, &owner)
+        .await?
+        .ok_or_else(|| refuse(StatusCode::NOT_FOUND, format!("{owner} has no chain")))?;
     served(&app.db, &id, &owner).await
 }
 
 /// `GET /v1/chains/<id>`: `{chain, owner, links}`.
-pub async fn get(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>) -> Result<Json<Value>, Refusal> {
+pub async fn get(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Refusal> {
     off()?;
     reader(&app, &headers).await?;
     let owner: Option<String> = sqlx::query_scalar("SELECT owner FROM chain_owners WHERE chain = ?")
@@ -453,7 +477,10 @@ async fn may_sign_in(db: &Db, chain: &str, kid: &str) -> Result<String, Refusal>
 
 /// `POST /v1/chains/challenge` `{chain, kid}`: `{challenge, plane, root, expiresAt}`, single use, for that key only,
 /// good for a minute. No token: the challenge is worth nothing without the key, and asking for one stores nothing.
-pub async fn post_challenge(State(app): State<Arc<App>>, Json(r): Json<ChallengeRequest>) -> Result<Json<Value>, Refusal> {
+pub async fn post_challenge(
+    State(app): State<Arc<App>>,
+    Json(r): Json<ChallengeRequest>,
+) -> Result<Json<Value>, Refusal> {
     off()?;
     challenge_for(&app.db, &r.chain, &r.kid).await
 }

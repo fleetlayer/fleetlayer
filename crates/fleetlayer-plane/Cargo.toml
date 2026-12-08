@@ -19,6 +19,8 @@ bip39 = { version = "3.0.0", default-features = false }
 # The peer link's encryption: X25519 (BSD-3-Clause), HKDF and ChaCha20-Poly1305 (MIT or Apache-2.0).
 x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 hkdf = "0.13"
+# A node's card tag under its chain invite's key, and SAS MACs (MIT or Apache-2.0, already in the tree).
+hmac = "0.13"
 chacha20poly1305 = "0.11"
 zeroize = "1"
 # The link's post-quantum half: ML-KEM-768 (FIPS 203), MIT or Apache-2.0, already in the tree through age.
@@ -31,6 +33,8 @@ ring = "0.17"
 age = { version = "=0.13.0", default-features = false, features = ["armor"] }
 
 [dev-dependencies]
+# Only to check `sas` bit for bit against the Matrix project's own implementation; never in a build.
+vodozemac = "0.11.2"
 # The points of small order, to check the apps' list of weak keys is complete (the same version ed25519-dalek uses).
 curve25519-dalek = "5.1.0"
 

@@ -648,9 +648,10 @@ terminal, and keep the kit where no agent can read it. You may run `fleetlayer p
 admins; if it says the root changed, was rolled back, or that the address now shows another plane, stop and tell the
 person. Never run it with `--repin`: re-pinning is the person's call, made at their terminal. `fleetlayer plane root seal-key` asks
 for the device's passphrase too: it's the person's to run, like `init`, and so is `fleetlayer plane root sign-policy`,
-which signs the access policy. The same goes for `fleetlayer plane chain` (`start`, `show`, `revoke`: a person's
+which signs the access policy. The same goes for `fleetlayer plane chain` (`start`, `show`, `revoke`, `add-node`: a person's
 [device chain](https://fleetlayer.ai/docs/device-chains/)), which opens that key with its passphrase: suggest the
-command, and let the person run it. Once a tenant's policy is signed, `acl apply` is refused for it, and while names are
+command, and let the person run it. `invite-node` needs no passphrase, and its output is a join token: put it
+only in the node's token file. Once a tenant's policy is signed, `acl apply` is refused for it, and while names are
 sealed a policy with rules for single sessions has to be signed: a change is the person signing the new file on their
 device. Give them the command it names; if
 `sign-policy` says the plane's history was rolled back or forked, or asks for `--on <hash>`, don't pick a hash for

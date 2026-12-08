@@ -267,6 +267,13 @@ pub mod method {
     /// Control plane → node: keep this new node token (`TokenRotate`) in place of the one it links with, written whole
     /// to its token file, then answer `{}`. A refusal says it couldn't, and it keeps the old one (sc-8724).
     pub const TOKEN_ROTATE: &str = "link/token_rotate";
+    /// Node → control plane, while the node holds a chain invite (`fleetlayer_plane::chain_invite`): its card (name and
+    /// public keys) with the invite's ID and its tag under the invite's key (`ChainCard`) → `{}`. The control plane keeps
+    /// it for the person's device to find by the invite's ID.
+    pub const CHAIN_CARD: &str = "link/chain_card";
+    /// Control plane → node: prove a link that adds this node to the chain it was invited to (`ChainNodeProof`) →
+    /// `{proof}`. The node checks it against its invite, never against what the plane says, and proves once.
+    pub const CHAIN_NODE_PROOF: &str = "link/chain_node_proof";
     /// Node → control plane, from a provisioner (the machines plugin, grant `node.provision`, sc-9206): reserve a node
     /// for a machine, or a join token for one it reserved. Decided by the policy's `provisioners:`. `NodeProvision` →
     /// `NodeProvisioned`.
@@ -549,6 +556,23 @@ pub struct AuditCheckpointReply {
 pub struct Moved {
     pub url: String,
     pub proof: String,
+}
+
+/// A node's card under a chain invite (`method::CHAIN_CARD`). `card` is a `fleetlayer_plane::chain::Node`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChainCard {
+    pub invite: String,
+    pub card: serde_json::Value,
+    pub tag: String,
+}
+
+/// A link for the node to prove (`method::CHAIN_NODE_PROOF`): the root's versions, the chain's links and the link,
+/// each as `fleetlayer_plane` writes it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChainNodeProof {
+    pub versions: serde_json::Value,
+    pub links: serde_json::Value,
+    pub link: serde_json::Value,
 }
 
 /// A new node token for the node to keep (`method::TOKEN_ROTATE`). Never logged.

@@ -117,6 +117,7 @@ A device that made the plane's root (`fleetlayer plane root init`) holds a root 
   plane's own. Each lists its devices and nodes and marks the ones an admin added.
 - `fleetlayer plane chain revoke --url <plane> <key ID>` removes a device from your chain. Its sign-ins end at once,
   and the command checks the chain shows it gone. Revoking this device's own key needs `--self`.
+- `fleetlayer plane chain invite-node` and `add-node` put a node on your chain ([below](#a-node-joins-your-chain)).
 
 Reading a chain needs a token, so the command signs in with this device's chain key each time and keeps the token
 only while it runs. Every chain it reads is checked from its first link against the root pinned on this device, then
@@ -124,6 +125,47 @@ pinned itself in `device-chains.json` beside the root's pins. A plane that serve
 else's chain, is refused: your own chain and person are the ones this device recorded at `start`, never what the plane
 says. The commands ask for the device's passphrase. `FLEETLAYER_DEVICE_PASSPHRASE` is for scripts and tests only, as
 for `fleetlayer plane root`: every program the shell starts can read it.
+
+## A node joins your chain
+
+A node goes on a person's chain by invite, so the plane, which may be someone else's, can't slip another machine's keys
+onto it. Everything the person's device and the node rely on travels outside the plane:
+
+1. **The invite.** Make a join token for the node as usual (`fleetlayer-control node add --join-token`), then turn
+   it into an invite to your own chain: `fleetlayer plane chain invite-node --url <plane> < token.txt` (or `--token-file`). It prints
+   `flj_<secret>.<chain>.<root>.<expiry>.<key>` once: the join token, your chain and root, an expiry a day away, and a
+   fresh 32-byte key only this device and the node will know. This device keeps the key in `device-chains.json` under
+   the invite's ID. No passphrase is needed for this step.
+2. **The node.** Put the invite in the node's token file in place of the join token. Before it joins, the node keeps
+   everything after the join token in `chain-invite.json` beside its token (mode 0600) and sends the plane only the
+   join token. While it holds the invite, it sends the plane its card (name, sign key, both age keys) with the
+   invite's ID and an HMAC-SHA256 tag over the card under the invite's key (`link/chain_card`), every five minutes
+   until the invite is used or expires, and its log names its sign key once. The plane keeps a card only when its keys
+   are that node's own (the age keys it joined with, and the sign key its hello proved), under an ID no other node has
+   sent, and one card per node.
+3. **Your device.** `fleetlayer plane chain add-node --url <plane> [--invite <ID>]` waits up to two minutes for the
+   card (`GET /v1/chains/cards/<ID>`, no token), checks the tag with the invite's key, and refuses a card it doesn't
+   check: a plane that changed one key in it can't tag it again. It shows the node's name and sign key and asks before
+   it signs (`--yes` skips the question, for scripts). Compare them with the node's log: the invite is a bearer
+   credential, so anyone who read it before the node did could have joined with it and sent their own card. On a yes
+   it signs the node link with this device's key and sends it with no proof to `POST /v1/chains/pending`
+   `{invite, link}`.
+4. **The proof.** The plane asks the node that sent that card under that invite to prove the link
+   (`link/chain_node_proof`, only to a node that agreed `chain-invite`, only for a link at the chain's head, and at most
+   five times per card, since each makes the node replay the chain). The node checks the link against its invite, never against what the plane says:
+   the invite hasn't expired; the root versions, replayed from the invite's root (a node proves once, so it keeps no
+   count of versions: a plane withholding one is the root's own rollback risk, bounded by the invite's day); the link names the invite's chain and
+   root, follows that chain's head as the node replays it, adds exactly the node's own card, and is dated within five
+   minutes of its clock; the chain is a person's; and the link, with its proof, passes every rule above, so a link
+   signed by a revoked device gets nothing. Only then does it sign, with its node sign key and only over the device
+   chain's own bytes. It drops the invite before the proof leaves, so it proves once: if the answer is lost, or another
+   link reaches the chain's head first, make a new invite. A refusal goes in the node's audit journal and, under a plane its node.yaml marks untrusted, in its health
+   for a day.
+5. The plane takes the proved link as `POST /v1/chains` would, and `add-node` checks the chain now shows the node.
+
+The node joins only the chain its invite names, and the device signs only a card the invited node tagged. What the
+plane can still do is refuse or delay: withhold the card, or never ask for the proof. A node added this way isn't
+marked, since the person's own device signed its link.
 
 ## Why this format and not COSE
 

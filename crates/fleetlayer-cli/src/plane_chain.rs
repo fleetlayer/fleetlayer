@@ -10,6 +10,7 @@ use std::path::Path;
 use anyhow::{Context, anyhow, bail};
 use clap::Subcommand;
 use fleetlayer_plane::chain::{self, By, Device, Draft, Kind, Link, Op, Owner};
+use fleetlayer_plane::chain_invite as ci;
 use fleetlayer_plane::root::{self, Admin, Alg, Version};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -63,6 +64,29 @@ pub enum ChainCommand {
         #[arg(long = "self")]
         own: bool,
     },
+    /// Turn a node's join token (from `fleetlayer-control node add --join-token`, read from standard input) into an invite to your own
+    /// chain. Put the invite in the node's token file in place of the join token: the node joins the plane with it,
+    /// and joins your chain when you run `add-node`. Shown once; it lasts a day.
+    InviteNode {
+        #[arg(long)]
+        url: String,
+        /// Read the join token from this file instead of standard input.
+        #[arg(long)]
+        token_file: Option<std::path::PathBuf>,
+    },
+    /// Add a node you invited to your own chain: waits up to two minutes for its card, checks the node you invited
+    /// tagged it, signs the link with this device's key, and the node proves it.
+    AddNode {
+        #[arg(long)]
+        url: String,
+        /// The invite's ID, as `invite-node` printed it (without it, every invite this device holds).
+        #[arg(long)]
+        invite: Option<String>,
+        /// Sign without asking. Only where the node's name and sign key were checked some other way: anyone who read
+        /// the invite first could have sent their own card under it.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 /// What this device keeps about device chains, per plane: its own chain, and the latest link it has seen of each chain.
@@ -77,6 +101,16 @@ pub struct ChainPins {
     pub person: Option<String>,
     #[serde(default)]
     pub seen: BTreeMap<String, Seen>,
+    /// Invites this device made for nodes to join its chain, by their ID (`fleetlayer_plane::chain_invite`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub invites: BTreeMap<String, HeldInvite>,
+}
+
+/// An invite's shared key (base64url) and when it ends, kept until its node is added.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeldInvite {
+    pub key: String,
+    pub expires: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -102,6 +136,80 @@ fn write_chain_pins(dir: &Path, pins: &BTreeMap<String, ChainPins>) -> anyhow::R
     create_private(&tmp, serde_json::to_string_pretty(pins)?.as_bytes())?;
     std::fs::rename(&tmp, pins_path(dir))?;
     Ok(())
+}
+
+/// How long `add-node` waits for the node's card.
+const CARD_WITHIN: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// A chain invite for `join` (a node's join token) to `chain` under `root`, with a fresh key: the invite, and what this
+/// device keeps of it.
+pub fn invite_for(join: &str, chain: &str, root: &str, at: i64) -> anyhow::Result<(ci::Invite, HeldInvite)> {
+    let invite = ci::Invite::new(join, chain, root, at).map_err(|e| anyhow!(e))?;
+    let held = HeldInvite { key: b64(&invite.key), expires: invite.expires };
+    Ok((invite, held))
+}
+
+/// The node link for `card` at `before`, signed by this device, with no proof: the node adds that.
+pub fn node_link(before: &chain::State, keys: &DeviceKeys, card: &chain::Node, at: i64) -> anyhow::Result<Link> {
+    let me = admin_of(keys)?.kid;
+    if before.device(&me).is_none() {
+        bail!("this device ({me}) isn't on that chain");
+    }
+    let d = Draft {
+        plane: before.plane.clone(),
+        root: before.root.clone(),
+        owner: before.owner.clone(),
+        chain: Some(before.chain.clone()),
+        seq: before.seq + 1,
+        prev: Some(before.hash.clone()),
+        at,
+        op: Op::Node { node: card.clone() },
+        by: By::Device { kid: me },
+    };
+    let sig = keys.sign.sign_raw(&d.bytes());
+    Ok(d.signed(&sig, None))
+}
+
+/// The card a node sent under one of `invites`, checked against that invite's key: its ID and the card. Waits up to
+/// `within` for one.
+async fn card_for(
+    client: &reqwest::Client,
+    base: &str,
+    invites: &BTreeMap<String, HeldInvite>,
+    within: std::time::Duration,
+) -> anyhow::Result<(String, chain::Node)> {
+    let until = std::time::Instant::now() + within;
+    loop {
+        for (id, held) in invites {
+            let url = format!("{base}/v1/chains/cards/{id}");
+            let r = client.get(&url).send().await.with_context(|| url.clone())?;
+            if r.status() == reqwest::StatusCode::NOT_FOUND {
+                continue;
+            }
+            let status = r.status();
+            let v: Value = r.json().await.with_context(|| url.clone())?;
+            if !status.is_success() {
+                bail!("{url}: {} {v}", status.as_u16());
+            }
+            let card: chain::Node = serde_json::from_value(v["card"].clone()).context("the node's card")?;
+            let key: [u8; 32] =
+                unb64(&held.key).and_then(|k| k.try_into().ok()).ok_or_else(|| anyhow!("invite {id}'s key"))?;
+            ci::check_tag(&key, &card, v["tag"].as_str().unwrap_or_default()).map_err(|e| anyhow!(e))?;
+            return Ok((id.clone(), card));
+        }
+        if std::time::Instant::now() >= until {
+            bail!(
+                "no node sent its card within {}s: check the node runs with the invite in its token file and is linked",
+                within.as_secs()
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
+}
+
+fn unb64(s: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(s).ok()
 }
 
 /// The person ID a root admin new on the plane takes: its key's ID, so it's the same however often the command runs.
@@ -160,7 +268,8 @@ pub fn checked(
     pins: &mut ChainPins,
     at: i64,
 ) -> anyhow::Result<chain::State> {
-    let s = chain::replay_for(links, roots, owner, None, at).map_err(|e| anyhow!("that chain doesn't check out: {e}"))?;
+    let s =
+        chain::replay_for(links, roots, owner, None, at).map_err(|e| anyhow!("that chain doesn't check out: {e}"))?;
     if let Some(seen) = pins.seen.get(&s.chain) {
         chain::check_pin((&s.chain, seen.seq, &seen.hash), links, &s)
             .map_err(|e| anyhow!("the plane changed a chain this device saw before: {e}. Don't act on it"))?;
@@ -244,7 +353,12 @@ pub async fn run(command: ChainCommand, json_out: bool) -> anyhow::Result<()> {
     run_in(&config_dir(), command, json_out, passphrase.as_deref()).await
 }
 
-pub(crate) async fn run_in(dir: &Path, command: ChainCommand, json_out: bool, passphrase: Option<&str>) -> anyhow::Result<()> {
+pub(crate) async fn run_in(
+    dir: &Path,
+    command: ChainCommand,
+    json_out: bool,
+    passphrase: Option<&str>,
+) -> anyhow::Result<()> {
     let client = client()?;
     let mut all = read_chain_pins(dir)?;
     match command {
@@ -335,6 +449,94 @@ pub(crate) async fn run_in(dir: &Path, command: ChainCommand, json_out: bool, pa
                 }
             }
             println!("Revoked {kid} from chain {mine}: its sign-ins have ended.");
+        }
+        ChainCommand::InviteNode { url, token_file } => {
+            let base = crate::plane_root::base_url(&url)?;
+            let root_pins = read_pins(dir)?;
+            let (plane, versions, root, _) = fetch_for(&client, &base, &root_pins, None, false, None).await?;
+            crate::plane_root::check_pin(root_pins.get(&plane), &versions, &root)?;
+            let pins = all.entry(plane.clone()).or_default();
+            let (mine, _) = own_chain(pins, &plane)?;
+            let join = match &token_file {
+                Some(f) => std::fs::read_to_string(f).with_context(|| f.display().to_string())?,
+                None => {
+                    let mut join = String::new();
+                    std::io::stdin()
+                        .read_line(&mut join)
+                        .context("reading the node's join token from standard input")?;
+                    join
+                }
+            };
+            let (invite, held) = invite_for(&join, &mine, &root.root, now())?;
+            let at = now();
+            pins.invites.retain(|_, h| h.expires > at);
+            pins.invites.insert(invite.id(), held);
+            write_chain_pins(dir, &all)?;
+            if json_out {
+                println!("{}", json!({"invite": invite.encode(), "id": invite.id(), "expires": invite.expires}));
+            } else {
+                println!("{}", invite.encode());
+                eprintln!(
+                    "Put that in the node's token file in place of its join token (it's shown once and lasts a day), then \
+                     run `fleetlayer plane chain add-node --url {url} --invite {}`.",
+                    invite.id()
+                );
+            }
+        }
+        ChainCommand::AddNode { url, invite, yes } => {
+            let c = context(dir, &client, &url, passphrase).await?;
+            let roots = c.roots()?;
+            let at = now();
+            let pins = all.entry(c.plane.clone()).or_default();
+            pins.invites.retain(|_, h| h.expires > at);
+            let (mine, me) = own_chain(pins, &c.plane)?;
+            let mut waiting = pins.invites.clone();
+            if let Some(id) = &invite {
+                waiting.retain(|k, _| k == id);
+            }
+            if waiting.is_empty() {
+                bail!(
+                    "this device holds no live invite{}: `fleetlayer plane chain invite-node` makes one",
+                    invite.map(|i| format!(" {i}")).unwrap_or_default()
+                );
+            }
+            let (id, card) = card_for(&client, &c.base, &waiting, CARD_WITHIN).await?;
+            eprintln!(
+                "Node {} sent its card under invite {id}, with sign key {}. The node's log names the same when it's the \
+                 node you invited: anyone who read the invite first could have sent their own.",
+                card.name, card.sign.kid
+            );
+            if !yes && !ask("Add it to your chain? [y/N] ", false)?.trim().eq_ignore_ascii_case("y") {
+                bail!("not added: nothing was signed, and the invite stays until it expires");
+            }
+            let owner = Owner::Person { id: me };
+            let (token, _) = sign_in(&client, &c, &mine, "command line").await?;
+            let links = fetch_links(&client, &c.base, &token, &format!("/{mine}")).await?;
+            let before = checked(&links, &roots, &owner, pins, now())?;
+            if before.chain != mine {
+                bail!("the plane served chain {}, not this device's own chain {mine}: don't act on it", before.chain);
+            }
+            let link = node_link(&before, &c.keys, &card, now())?;
+            let body = json!({"invite": id, "link": link}).to_string();
+            match post(&client, &format!("{}/v1/chains/pending", c.base), None, None, body).await {
+                Sent::Taken(_) => {}
+                Sent::Refused(e) | Sent::Unknown(e) => return Err(e),
+            }
+            pins.invites.remove(&id);
+            write_chain_pins(dir, &all)?;
+            // Believe it once the chain shows it, with the node's proof checked here.
+            let links = fetch_links(&client, &c.base, &token, &format!("/{mine}")).await?;
+            let pins = all.entry(c.plane.clone()).or_default();
+            let after = checked(&links, &roots, &owner, pins, now())?;
+            write_chain_pins(dir, &all)?;
+            if !after.nodes.iter().any(|n| n.node == card) {
+                bail!("the plane answered as if it took the node, but {} isn't on chain {mine}", card.name);
+            }
+            if json_out {
+                println!("{}", json!({"chain": mine, "node": card.name, "kid": card.sign.kid}));
+            } else {
+                println!("Added node {} ({}) to chain {mine}.", card.name, card.sign.kid);
+            }
         }
     }
     Ok(())

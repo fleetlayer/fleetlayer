@@ -548,6 +548,8 @@ async fn confirmed(node: &Node, url: &str) {
 }
 
 async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<()> {
+    // A chain invite in the token file: kept aside, leaving its join token (`chain_invite.rs`).
+    crate::chain_invite::split_token_file(&node.home, &cfg.token_file)?;
     // A join token in the token file: traded for the node's own token first (a fresh or recreated machine).
     crate::join::exchange_if_joining(&cfg.token_file, &cfg.url, &node.public_key, &node.identity).await?;
     let token = std::fs::read_to_string(&cfg.token_file)
@@ -816,6 +818,7 @@ impl Handler for FromControl {
                 crate::join::rotate(file, &params(p)?).map_err(RpcError::refused)?;
                 Ok(json!({}))
             }
+            l::method::CHAIN_NODE_PROOF => crate::chain_invite::prove(&self.node, params(p)?).await,
             l::method::PARSE => crate::parsers::serve(&self.node, params(p)?).await,
             l::method::TOOL_SERVE => crate::tools::serve(self.node.clone(), params(p)?).await,
             l::method::BROWSER_VIEW_SERVE => crate::browser_view::serve(self.node.clone(), params(p)?).await,

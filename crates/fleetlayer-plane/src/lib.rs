@@ -13,6 +13,8 @@
 //! integers only): the same bytes on every side.
 
 pub mod chain;
+pub mod chain_invite;
+pub mod sas;
 pub mod envelope;
 pub mod guest;
 pub mod join;

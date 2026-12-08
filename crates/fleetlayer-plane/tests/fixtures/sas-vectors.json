@@ -1,0 +1,36 @@
+{
+  "alice": {
+    "secret": "0101010101010101010101010101010101010101010101010101010101010101",
+    "public": "pOCSkrZRwni5dyxWn1+puxPZBrRqtoyd+dwrRAn4ogk"
+  },
+  "bob": {
+    "secret": "0202020202020202020202020202020202020202020202020202020202020202",
+    "public": "zo060cy2M+x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk"
+  },
+  "start": "{\"from_device\":\"ALICEPHONE\",\"hashes\":[\"sha256\"],\"key_agreement_protocols\":[\"curve25519-hkdf-sha256\"],\"message_authentication_codes\":[\"hkdf-hmac-sha256.v2\"],\"method\":\"m.sas.v1\",\"short_authentication_string\":[\"decimal\",\"emoji\"],\"transaction_id\":\"txn-1\"}",
+  "commitment": "qemEPpf86BfA7GbRx2dqSEuOYThxvi4mQdMmpnfakgo",
+  "sasInfo": "MATRIX_KEY_VERIFICATION_SAS|p_alice|ALICEPHONE|pOCSkrZRwni5dyxWn1+puxPZBrRqtoyd+dwrRAn4ogk|p_alice|ALICEMAC|zo060cy2M+x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk|txn-1",
+  "bytes": "1585faf82abf",
+  "decimals": [
+    1688,
+    7123,
+    8189
+  ],
+  "emoji": [
+    5,
+    24,
+    23,
+    58,
+    62,
+    2,
+    42
+  ],
+  "mac": {
+    "keyInfo": "MATRIX_KEY_VERIFICATION_MACp_aliceALICEMACp_aliceALICEPHONEtxn-1ed25519:ALICEMAC",
+    "key": "YS1kZXZpY2Uta2V5LW9mLXRoaXJ0eS10d28tYnl0ZXM",
+    "keyMac": "3eZurPa0wqusgEQO0J+1YSxGZ6n3w3YMrvABwIeRVe0",
+    "idsInfo": "MATRIX_KEY_VERIFICATION_MACp_aliceALICEMACp_aliceALICEPHONEtxn-1KEY_IDS",
+    "ids": "ed25519:ALICEMAC",
+    "idsMac": "CIvGLjrfVF/RZmKWqjPWk0a3gioq6bEVRkyCh+Un8FY"
+  }
+}
