@@ -2,7 +2,7 @@
 
 A phone can reach a control plane only at an https address. A control plane on a laptop or a home machine often has
 none: no Tailscale, no domain, behind NAT. The relay, `fleetlayer-relay`, gives it one, such as
-`k7m2qx9fpa.fleetlayer.link`, and passes each connection through to it without opening it:
+`k7m2qx4fpa.fleetlayer.link`, and passes each connection through to it without opening it:
 
 - **The relay doesn't open the traffic.** It reads only the name a connection asks for (the ClientHello's SNI) and
   copies every byte on to the control plane. The control plane ends TLS with a certificate of its own, which it gets
@@ -31,13 +31,13 @@ has arrived and prints the QR code for the phone with the new address. It writes
 leaves the relay out from the start. Delete `relay-choice` to have `up` offer it again. By hand:
 
 1. `fleetlayer admin relay claim` makes the control plane's key (`relay-key` in its TLS keys' directory) and prints
-   its address, `https://k7m2qx9fpa.fleetlayer.link`. Run it again any time: it prints the same address. Pass `--url`
+   its address, `https://k7m2qx4fpa.fleetlayer.link`. Run it again any time: it prints the same address. Pass `--url`
    for another relay.
 2. Add the name and the relay to `tls:` in `control.yaml`, and restart the control plane:
 
    ```yaml
    tls:
-     names: [k7m2qx9fpa.fleetlayer.link]
+     names: [k7m2qx4fpa.fleetlayer.link]
      listen: 127.0.0.1:7443          # only the tunnel reaches it
      relay: https://fleetlayer.link
    ```

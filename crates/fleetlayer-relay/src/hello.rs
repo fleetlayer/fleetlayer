@@ -65,7 +65,7 @@ pub(crate) mod tests {
         let input = [hello.as_slice(), b"after"].concat();
         let mut buf = Vec::new();
         let name = read_sni(&mut input.as_slice(), &mut buf).await.unwrap();
-        assert_eq!(name.as_deref(), Some("k7m2qx9fpa.fleetlayer.link"));
+        assert_eq!(name.as_deref(), Some("k7m2qx4fpa.fleetlayer.link"));
         assert!(input.starts_with(&buf), "kept bytes are the stream's own, in order");
         assert!(buf.len() >= hello.len());
     }

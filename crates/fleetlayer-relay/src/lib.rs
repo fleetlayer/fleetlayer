@@ -1,7 +1,7 @@
 //! The relay: a public https name for a control plane that has none (no Tailscale, no domain, behind NAT), with no
 //! way to read its traffic (docs/relay.md).
 //!
-//! - **A name belongs to a key.** A control plane claims a name (`k7m2qx9fpa.fleetlayer.link`) with an Ed25519 key it
+//! - **A name belongs to a key.** A control plane claims a name (`k7m2qx4fpa.fleetlayer.link`) with an Ed25519 key it
 //!   keeps, and only a tunnel signed by that key carries the name's connections. No accounts.
 //! - **Connections pass through by name.** The relay reads only a connection's ClientHello, for the name it asks
 //!   for, and copies every byte on to the control plane, which ends TLS with its own certificate. Let's Encrypt's

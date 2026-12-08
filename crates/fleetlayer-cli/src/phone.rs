@@ -289,8 +289,8 @@ mod tests {
     #[test]
     fn the_relay_block_round_trips_and_existing_tls_is_left_alone() {
         let base = "db: x\nlisten: 127.0.0.1:7600\n";
-        let with = format!("{base}{}", relay_block("k7m2qx9fpa.fleetlayer.link", 7602));
-        assert_eq!(relay_address(&with).as_deref(), Some("https://k7m2qx9fpa.fleetlayer.link"));
+        let with = format!("{base}{}", relay_block("k7m2qx4fpa.fleetlayer.link", 7602));
+        assert_eq!(relay_address(&with).as_deref(), Some("https://k7m2qx4fpa.fleetlayer.link"));
         assert!(has_tls(&with));
         assert_eq!(relay_address(base), None);
         assert!(!has_tls(base));
@@ -301,14 +301,14 @@ mod tests {
 
     #[test]
     fn only_a_name_the_relay_hands_out_goes_into_control_yaml() {
-        assert_eq!(claimed_host("https://k7m2qx9fpa.fleetlayer.link\n").as_deref(), Some("k7m2qx9fpa.fleetlayer.link"));
+        assert_eq!(claimed_host("https://k7m2qx4fpa.fleetlayer.link\n").as_deref(), Some("k7m2qx4fpa.fleetlayer.link"));
         for bad in [
-            "https://k7m2qx9fpa.fleetlayer.link]\n  relay: https://evil",
+            "https://k7m2qx4fpa.fleetlayer.link]\n  relay: https://evil",
             "https://k7m2qx9fp1.fleetlayer.link",
-            "https://k7m2qx9fpaa.fleetlayer.link",
-            "https://a.k7m2qx9fpa.fleetlayer.link",
-            "https://k7m2qx9fpa.evilfleetlayer.link",
-            "http://k7m2qx9fpa.fleetlayer.link",
+            "https://k7m2qx4fpaa.fleetlayer.link",
+            "https://a.k7m2qx4fpa.fleetlayer.link",
+            "https://k7m2qx4fpa.evilfleetlayer.link",
+            "http://k7m2qx4fpa.fleetlayer.link",
             "https://K7M2QX9FPA.fleetlayer.link",
         ] {
             assert_eq!(claimed_host(bad), None, "{bad}");
@@ -321,7 +321,7 @@ mod tests {
     #[ignore = "prints output for review"]
     fn show_the_end() {
         let code = "flp_abcdefghijklmnopqrstuvwxyz234567";
-        print("studio", &Reach::Relay("https://k7m2qx9fpa.fleetlayer.link".into()), Some(code)).unwrap();
+        print("studio", &Reach::Relay("https://k7m2qx4fpa.fleetlayer.link".into()), Some(code)).unwrap();
         println!("----");
         print("studio", &Reach::Tailnet("https://studio.tail1234.ts.net".into(), false), Some(code)).unwrap();
     }

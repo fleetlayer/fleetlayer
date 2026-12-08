@@ -108,8 +108,8 @@ mod tests {
 
     #[test]
     fn the_label_is_the_one_name_under_the_relay() {
-        let names = vec!["fleet.example.com".to_owned(), "k7m2qx9fpa.fleetlayer.link".to_owned()];
-        assert_eq!(label_for("https://fleetlayer.link", &names).unwrap(), "k7m2qx9fpa");
+        let names = vec!["fleet.example.com".to_owned(), "k7m2qx4fpa.fleetlayer.link".to_owned()];
+        assert_eq!(label_for("https://fleetlayer.link", &names).unwrap(), "k7m2qx4fpa");
         assert!(label_for("https://fleetlayer.link", &names[..1]).is_err());
         let two = vec!["aaaaaaaaaa.fleetlayer.link".to_owned(), "bbbbbbbbbb.fleetlayer.link".to_owned()];
         assert!(label_for("https://fleetlayer.link", &two).is_err());

@@ -11,7 +11,7 @@ pub struct Config {
     #[serde(default = "default_listen")]
     pub listen: String,
     /// The relay's own name (`fleetlayer.link`): it answers its API there, with a certificate of its own. Every
-    /// control plane's name is one label under it (`k7m2qx9fpa.fleetlayer.link`).
+    /// control plane's name is one label under it (`k7m2qx4fpa.fleetlayer.link`).
     pub name: String,
     /// The relay's only state: the names' database and its own TLS key and ACME account (`tls/`, private to it).
     pub dir: PathBuf,
