@@ -1,0 +1,1 @@
+- **The phone's long screens have a scroll bar to grab.** A thin bar shows at the right edge while a list, a conversation or a form scrolls. Hold it and drag to move through the whole page at once, as the iPhone's own lists allow.

@@ -93,10 +93,13 @@ import kotlinx.coroutines.launch
 fun FormScroll(modifier: Modifier = Modifier, top: Dp = 0.dp, content: @Composable ColumnScope.() -> Unit) {
     val scroll = rememberScrollState()
     ScrollsToTop(scroll)
-    Column(
-        modifier.fillMaxSize().headerFade { scroll.value.toFloat() }.verticalScroll(scroll).padding(top = top, bottom = LocalBottomClearance.current + 24.dp),
-        content = content,
-    )
+    Box(modifier.fillMaxSize()) {
+        Column(
+            Modifier.fillMaxSize().headerFade { scroll.value.toFloat() }.verticalScroll(scroll).padding(top = top, bottom = LocalBottomClearance.current + 24.dp),
+            content = content,
+        )
+        ScrollBar(scroll, top = top, bottom = LocalBottomClearance.current)
+    }
 }
 
 /**

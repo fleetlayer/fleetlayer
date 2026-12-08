@@ -186,6 +186,7 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
                 ChatList(entries, state, top, lit, Modifier.fillMaxSize()) { entry ->
                     EntryView(entry, session, agent, user, conversation) { looking = it }
                 }
+                ScrollBar(state, top = top, bottom = 10.dp, reversed = true)
                 // Older history as the reader nears the top, or straight away when what's held doesn't fill the screen.
                 LaunchedEffect(state, session.id, agent) {
                     snapshotFlow {

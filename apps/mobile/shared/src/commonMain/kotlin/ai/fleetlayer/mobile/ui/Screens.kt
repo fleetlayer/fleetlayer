@@ -94,6 +94,7 @@ fun MachinesScreen() {
                     items(nodes, key = { node -> "node:${node.name}" }) { node -> MachineCard(node, now) }
                 }
             }
+            ScrollBar(list, bottom = LocalBottomClearance.current)
             if (mine.isEmpty()) Empty("Your computers show up here", "Run the installer on a computer to add it.")
         }
     }
