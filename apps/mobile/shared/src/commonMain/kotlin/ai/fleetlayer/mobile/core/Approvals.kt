@@ -4,6 +4,7 @@ import kotlin.io.encoding.Base64
 import kotlin.time.Instant
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 
 // Approving what an agent asks for (a secret revealed, an action allowed) from a device that holds an approver key:
 // two keys that never leave the device, one that signs decisions to approve (behind Face ID or a fingerprint) and one
@@ -156,6 +157,33 @@ data class ApproverFleet(val id: String, val name: String, val issuer: String?) 
 }
 
 /**
+ * A piece of a sentence for people, as the control plane splits it (`fleetlayer_protocol::plain::Part`), so every app
+ * shows it the same way: a name in the text's font, a computer in the secondary colour, code in mono, the rest as
+ * text. Its words are already safe to show (an agent's name quoted where it must be, hidden characters written out).
+ */
+data class LinePart(val kind: Kind, val text: String) {
+    enum class Kind { TEXT, NAME, MACHINE, CODE }
+
+    companion object {
+        fun fromJson(json: JsonElement): LinePart {
+            val o = json.asObject()
+            // A kind this app doesn't know yet shows as plain text.
+            val kind = when (lenient { o.optional("t") { it.asString() } }) {
+                "name" -> Kind.NAME
+                "machine" -> Kind.MACHINE
+                "code" -> Kind.CODE
+                else -> Kind.TEXT
+            }
+            return LinePart(kind, o.required("s") { it.asString() })
+        }
+
+        /** A line's parts, or null when the control plane sent none or sent them in a shape this app can't read. */
+        internal fun list(o: JsonObject): List<LinePart>? =
+            lenient { o.optional("parts") { list -> list.asArray().map { fromJson(it) } } }
+    }
+}
+
+/**
  * `GET /v1/approvals/<id>`: the request and the control plane's plain line about it (made from `from`, `verb` and
  * `to` alone).
  */
@@ -164,6 +192,8 @@ data class ApprovalAnswer(
     val line: String,
     /** Who asks, in words ("The machine laptop"), from `from` alone (sc-11074); null from a control plane that doesn't say. */
     val askedBy: String? = null,
+    /** The same line in pieces, for showing names, computers and code apart; null from an older control plane. */
+    val parts: List<LinePart>? = null,
     /** The fleet the control plane says the request is in. Only compared with the device's own saved fleet, never signed from. */
     val fleet: ApproverFleet? = null,
     /** Whether this person may decide it: only the fleet's admins do. Anyone else sees their own requests, read-only. */
@@ -173,12 +203,12 @@ data class ApprovalAnswer(
     val decides: Boolean get() = mayDecide ?: true
 
     /**
-     * The line beside the Face ID prompt, from the fetched request alone: who wants what, and for a reveal how many
-     * secrets, for which command and why. Cut to `most` characters (iOS shows about two lines).
+     * The line beside the Face ID prompt, from the fetched request alone: who wants what (the control plane's line,
+     * which names the asker), and for a reveal how many secrets, for which command and why. Cut to `most` characters
+     * (iOS shows about two lines).
      */
     fun reason(most: Int = 140): String {
-        val first = splitOnLineEnds(line).firstOrNull() ?: line
-        var text = "${askedBy ?: request.from} wants: $first"
+        var text = splitOnLineEnds(line).firstOrNull() ?: line
         val reveal = RevealDetail.parse(request.detail)
         if (reveal != null) {
             val count = reveal.refs.size
@@ -198,6 +228,7 @@ data class ApprovalAnswer(
                 request = o.required("request") { Approval.fromJson(it) },
                 line = o.required("line") { it.asString() },
                 askedBy = lenient { o.optional("askedBy") { it.asString() } },
+                parts = LinePart.list(o),
                 fleet = o.optional("fleet") { ApproverFleet.fromJson(it) },
                 mayDecide = o.optional("mayDecide") { it.asBoolean() },
             )
@@ -223,6 +254,8 @@ private fun splitOnLineEnds(text: String): List<String> {
 data class ListedApproval(
     val id: String,
     val line: String,
+    /** The same line in pieces (see [LinePart]); null from an older control plane. */
+    val parts: List<LinePart>? = null,
     val from: String,
     val verb: String,
     val to: String,
@@ -246,6 +279,7 @@ data class ListedApproval(
             return ListedApproval(
                 id = o.required("id") { it.asString() },
                 line = o.required("line") { it.asString() },
+                parts = LinePart.list(o),
                 from = o.required("from") { it.asString() },
                 verb = o.required("verb") { it.asString() },
                 to = o.required("to") { it.asString() },

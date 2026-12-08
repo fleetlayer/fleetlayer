@@ -357,14 +357,14 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                 if (!enrolled) return@withLock 403 to obj("error" to "key not active")
                 val list = mutableListOf<JsonElement>()
                 if (approving) {
-                    list += obj("id" to "ap_1", "line" to APPROVAL_LINE, "from" to "release@studio", "verb" to "call", "to" to "tool:1password/reveal/deploy@secrets", "status" to "pending", "strong" to true)
+                    list += obj("id" to "ap_1", "line" to APPROVAL_LINE, "parts" to APPROVAL_PARTS, "from" to "release@studio", "verb" to "call", "to" to "tool:1password/reveal/deploy@secrets", "status" to "pending", "strong" to true)
                 }
                 if (proposing) {
-                    list += obj("id" to "ap_2", "line" to PROPOSAL_LINE, "from" to "docs@server", "verb" to "update", "to" to "instructions:everyone", "status" to "pending", "strong" to true, "detailBy" to "fleetlayer")
+                    list += obj("id" to "ap_2", "line" to PROPOSAL_LINE, "parts" to PROPOSAL_PARTS, "from" to "docs@server", "verb" to "update", "to" to "instructions:everyone", "status" to "pending", "strong" to true, "detailBy" to "fleetlayer")
                 }
                 if (sensitive) {
                     list += obj(
-                        "id" to "ap_3", "line" to SENSITIVE_LINE, "from" to "ci@studio", "verb" to "use_tool", "to" to "tool:browser@laptop", "status" to "pending",
+                        "id" to "ap_3", "line" to SENSITIVE_LINE, "parts" to SENSITIVE_PARTS, "from" to "ci@studio", "verb" to "use_tool", "to" to "tool:browser@laptop", "status" to "pending",
                         "strong" to true, "detail" to SENSITIVE, "detailBy" to "fleetlayer", "agentDetail" to SENSITIVE_WHY,
                     )
                 }
@@ -377,7 +377,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                         "id" to "ap_3", "from" to "ci@studio", "verb" to "use_tool", "to" to "tool:browser@laptop", "detail" to SENSITIVE,
                         "detailBy" to "fleetlayer", "agentDetail" to SENSITIVE_WHY, "holdMs" to 1_800_000, "createdAt" to 1_796_146_500_000, "status" to "pending",
                     ),
-                    "line" to SENSITIVE_LINE, "fleet" to APPROVER_FLEET,
+                    "line" to SENSITIVE_LINE, "parts" to SENSITIVE_PARTS, "fleet" to APPROVER_FLEET,
                 )
             }
             "POST" to "/v1/approvals/ap_3" -> {
@@ -392,7 +392,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                         "id" to "ap_2", "from" to "docs@server", "verb" to "update", "to" to "instructions:everyone", "detail" to PROPOSAL,
                         "detailBy" to "fleetlayer", "holdMs" to 0, "createdAt" to 1_796_000_000_000, "status" to "pending",
                     ),
-                    "line" to PROPOSAL_LINE, "fleet" to APPROVER_FLEET,
+                    "line" to PROPOSAL_LINE, "parts" to PROPOSAL_PARTS, "fleet" to APPROVER_FLEET,
                 )
             }
             "POST" to "/v1/approvals/ap_2" -> {
@@ -408,7 +408,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                         "id" to "ap_1", "from" to "release@studio", "verb" to "call", "to" to "tool:1password/reveal/deploy@secrets", "detail" to detail,
                         "holdMs" to 600_000, "createdAt" to 1_796_000_000_000, "status" to "pending",
                     ),
-                    "line" to APPROVAL_LINE, "fleet" to APPROVER_FLEET,
+                    "line" to APPROVAL_LINE, "parts" to APPROVAL_PARTS, "fleet" to APPROVER_FLEET,
                 )
             }
             "POST" to "/v1/approvals/ap_1" -> {
@@ -1043,6 +1043,19 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         private const val APPROVAL_LINE = "release on studio wants to call “reveal/deploy”, a tool of the 1password plugin on secrets"
         private const val PROPOSAL_LINE = "docs on server proposes new fleet instructions for everyone"
         private const val SENSITIVE_LINE = "ci on studio wants to use laptop's browser"
+        // The same lines in pieces, as the control plane sends them with each request.
+        private val APPROVAL_PARTS = parts(
+            "name" to "release", "text" to " on ", "machine" to "studio", "text" to " wants to call ", "code" to "“reveal/deploy”",
+            "text" to ", a tool of the ", "name" to "1password", "text" to " plugin on ", "machine" to "secrets",
+        )
+        private val PROPOSAL_PARTS =
+            parts("name" to "docs", "text" to " on ", "machine" to "server", "text" to " proposes new fleet instructions for everyone")
+        private val SENSITIVE_PARTS = parts(
+            "name" to "ci", "text" to " on ", "machine" to "studio", "text" to " wants to use ", "machine" to "laptop", "text" to "'s ",
+            "name" to "browser",
+        )
+
+        private fun parts(vararg p: Pair<String, String>) = p.map { obj("t" to it.first, "s" to it.second) }
 
         /** A sensitive tool's request, as the control plane writes its detail: in Fleetlayer's words only. */
         private const val SENSITIVE = "FROM FLEETLAYER: ci@studio asks to use_tool tool:browser@laptop, a sensitive tool, and isn't its owner's agent.\n\n" +

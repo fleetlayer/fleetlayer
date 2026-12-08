@@ -26,6 +26,7 @@ object Copy {
         fun write(what: String): String = "wants to write to ${what}"
         object Subject {
             fun command(name: String, machine: String): String = "the ${name} command on ${machine}"
+            fun machine(machine: String): String = "the machine ${machine}"
             fun plugin(name: String, machine: String): String = "the ${name} plugin on ${machine}"
             fun tool(machine: String, name: String): String = "${machine}'s ${name}"
             fun toolCall(what: String, tool: String, machine: String): String = "${what}, a tool of the ${tool} plugin on ${machine}"

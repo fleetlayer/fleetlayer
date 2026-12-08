@@ -238,13 +238,16 @@ fn ask(verb: &str, to: &str) -> Vec<Part> {
 /// Who's asking, as an approval's subject. A sync request is decided in the sending node's name, with the bundle
 /// named after the plugin that publishes it (`sync:<plugin>/<set>@<node>`).
 fn subject(who: &str, verb: &str, to: &str) -> Vec<Part> {
-    let from = principal_parts(who);
+    use crate::copy::approval::subject;
     if verb == "sync"
         && let Some((plugin, _)) = to.strip_prefix("sync:").unwrap_or(to).rsplit_once('@').and_then(|(w, _)| w.split_once('/'))
     {
-        return fill(crate::copy::approval::subject::PLUGIN, &[("name", nm(plugin)), ("machine", from)]);
+        return fill(subject::PLUGIN, &[("name", nm(plugin)), ("machine", principal_parts(who))]);
     }
-    from
+    match who.strip_prefix("-@") {
+        Some(node) => fill(subject::MACHINE, &[("machine", machine(node))]),
+        None => principal_parts(who),
+    }
 }
 
 /// The parts of a request to do `verb` to `to`, as `who` (see [`ask_line`]).
@@ -267,10 +270,10 @@ pub fn ask_predicate_parts(verb: &str, to: &str) -> Vec<Part> {
 /// node made as its own user (the node itself, or a session with no tab to act under), is "The machine laptop", not a
 /// bare node name that reads like a session's.
 pub fn asker(who: &str) -> String {
-    match who.strip_prefix("-@") {
-        Some(node) => format!("The machine {}", name(node)),
-        None => plain_text(&capitalised(principal_parts(who))),
-    }
+    plain_text(&capitalised(match who.strip_prefix("-@") {
+        Some(node) => fill(crate::copy::approval::subject::MACHINE, &[("machine", machine(node))]),
+        None => principal_parts(who),
+    }))
 }
 
 /// One line for a request to do `verb` to `to`, as `who`: "The cookies-from-browser plugin on laptop wants to send
@@ -341,19 +344,19 @@ mod tests {
         );
         assert_eq!(
             ask_line("-@laptop", "sync", "sync:claude-tokens@server"),
-            "laptop wants to send claude-tokens to server"
+            "The machine laptop wants to send claude-tokens to server"
         );
         assert_eq!(
             ask_line("planning@server", "use_tool", "tool:browser@laptop"),
             "planning on server wants to use laptop's browser"
         );
-        assert_eq!(ask_line("-@x", "start", "-@laptop"), "x wants to start a session on laptop");
+        assert_eq!(ask_line("-@x", "start", "-@laptop"), "The machine x wants to start a session on laptop");
         assert_eq!(
             ask_line("-@x", "start", "review@laptop"),
-            "x wants to start a session \u{201C}review\u{201D} on laptop"
+            "The machine x wants to start a session \u{201C}review\u{201D} on laptop"
         );
-        assert_eq!(ask_line("-@x", "activate", "window:admin"), "x wants to open the admin window");
-        assert_eq!(ask_line("-@x", "frobnicate", "-@y"), "x wants to frobnicate y");
+        assert_eq!(ask_line("-@x", "activate", "window:admin"), "The machine x wants to open the admin window");
+        assert_eq!(ask_line("-@x", "frobnicate", "-@y"), "The machine x wants to frobnicate y");
     }
 
     #[test]
@@ -432,7 +435,8 @@ mod tests {
             "Proposes new fleet instructions for everyone"
         );
         let json = serde_json::to_value(ask_parts("-@x", "activate", "window:admin")).expect("json");
-        assert_eq!(json[0], serde_json::json!({"t": "machine", "s": "x"}));
+        assert_eq!(json[0], serde_json::json!({"t": "text", "s": "The machine "}));
+        assert_eq!(json[1], serde_json::json!({"t": "machine", "s": "x"}));
         assert_eq!(
             ask_parts("plugin:cookies@laptop", "read", "-@y")[0],
             Part::Text("The ".into()),

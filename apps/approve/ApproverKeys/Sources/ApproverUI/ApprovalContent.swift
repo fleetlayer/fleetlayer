@@ -13,7 +13,7 @@ public struct ApprovalContent: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(answer.line).font(.headline).fixedSize(horizontal: false, vertical: true)
+            lineText(answer.parts, answer.line).font(.headline).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("approval.line")
             VStack(alignment: .leading, spacing: 6) {
                 fact("Asked by", answer.askedBy ?? answer.request.from)

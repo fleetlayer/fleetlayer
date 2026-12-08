@@ -63,6 +63,8 @@ other = "wants to {verb} {what}"
 
 # What a principal is, inside an approval's sentence.
 [approval.subject]
+# A node acting as itself (`-@laptop`: the node, or a session with no tab to act under), so it can't read as a session.
+machine = "the machine {machine}"
 plugin = "the {name} plugin on {machine}"
 tool = "{machine}'s {name}"
 command = "the {name} command on {machine}"
