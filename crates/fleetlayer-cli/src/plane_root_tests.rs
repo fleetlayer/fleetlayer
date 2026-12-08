@@ -1009,3 +1009,155 @@ async fn another_plane_at_a_pinned_address_is_refused_until_re_pinned() {
     run_in(&cfg, show_at(&copy, Some(&third_root), true), true, inputs("", Some(&third))).await.unwrap();
     assert_eq!(read_pins(&cfg).unwrap()[&third].url, copy);
 }
+
+/// A plane with a root, made by `plane root init` in `<dir>/owner`: a hosted one (`kit`: set up around the owner's
+/// kit, `fk_`) or one set up by hand (`fp_`). Its address, the fake and the folder.
+async fn rooted(kit: bool) -> (String, std::sync::Arc<std::sync::Mutex<Fake>>, tempfile::TempDir) {
+    let (hand_id, fake) = fake_plane();
+    if kit {
+        fake.lock().unwrap().waiting = Some(Key::from_seed(&[1; 32]));
+    }
+    let url = serve(fake.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = || Inputs {
+        passphrase: Some(PASS.into()),
+        setup_code: Some("frs_good".into()),
+        repin: None,
+        account_wait: None,
+    };
+    let init = |plane: Option<String>| RootCommand::Init {
+        url: url.clone(),
+        plane,
+        kit_out: dir.path().join("kit.txt"),
+        repin: false,
+        account_url: NO_ACCOUNT.into(),
+        self_hosted: false,
+    };
+    let owner = dir.path().join("owner");
+    let id = if kit {
+        // Set up with its answer lost, which shows the plane's ID before the root (as the init test does)
+        fake.lock().unwrap().lose_init_answer = true;
+        assert!(run_in(&owner, init(None), false, inputs()).await.is_err());
+        fake.lock().unwrap().card["payload"]["id"].as_str().unwrap().to_string()
+    } else {
+        hand_id
+    };
+    run_in(&owner, init(Some(id)), false, inputs()).await.unwrap();
+    (url, fake, dir)
+}
+
+/// The link a node joins `url`'s plane with.
+fn link_of(url: &str) -> String {
+    format!("{}/v1/link", url.replacen("http://", "ws://", 1))
+}
+
+/// sc-11112, sc-11392: a hosted plane's root is pinned on its kit proof once the person names the plane (`--plane`),
+/// without asking, and a fresh kit plane at the same address, whose card and proof agree only with each other, isn't.
+#[tokio::test]
+async fn joining_a_hosted_plane_pins_its_root_only_for_the_plane_named() {
+    use crate::join_pin::{Given, Joined, pin_on_join};
+    let (url, fake, dir) = rooted(true).await;
+    let link = link_of(&url);
+    let id = fake.lock().unwrap().card["payload"]["id"].as_str().unwrap().to_string();
+    let at = |name: &str| dir.path().join(name);
+    let named = Given { plane: Some(&id), root: None };
+    // "" stands in for a prompt that must not be needed
+    let joined = pin_on_join(&at("laptop"), &link, named, Some("")).await.unwrap();
+    let Joined::Pinned { plane, root, version } = joined else { panic!("{joined:?}") };
+    assert_eq!((plane.as_str(), root.as_str(), version), (id.as_str(), id_root(&fake).as_str(), 1));
+    assert_eq!(read_pins(&at("laptop")).unwrap()[&plane].url, base_url(&url).unwrap());
+
+    // Nothing named, no terminal: nothing pinned. Typing the plane's ID vouches as --plane does.
+    let none = pin_on_join(&at("a"), &link, Given::default(), None).await.unwrap();
+    assert_eq!(none, Joined::NotConfirmed { plane: id.clone() });
+    assert!(matches!(pin_on_join(&at("a"), &link, Given::default(), Some(&id)).await.unwrap(), Joined::Pinned { .. }));
+
+    // A fresh kit plane minted at the same address (a host taken over): another ID, refused, even when typed at the prompt
+    let (other, other_fake, _d) = rooted(true).await;
+    let minted = other_fake.lock().unwrap().card["payload"]["id"].as_str().unwrap().to_string();
+    let e = pin_on_join(&at("b"), &link_of(&other), named, None).await.unwrap_err().to_string();
+    assert!(e.contains(&format!("not the {id} you gave")), "{e}");
+    let typed = pin_on_join(&at("b"), &link_of(&other), Given::default(), Some(&id)).await.unwrap_err();
+    assert!(typed.to_string().contains("than the one you typed"), "{typed}");
+    assert!(read_pins(&at("b")).unwrap().is_empty() && minted != id, "nothing pinned");
+
+    // Without its kit proof, the root isn't taken
+    fake.lock().unwrap().proof = None;
+    let e = pin_on_join(&at("c"), &link, named, None).await.unwrap_err().to_string();
+    assert!(e.contains("serves no kit proof"), "{e}");
+    assert!(read_pins(&at("c")).unwrap().is_empty());
+}
+
+/// sc-11112: a plane set up by hand is pinned only on its root ID as the person has it: `--root`, or typed at the
+/// prompt (`--plane` alone isn't enough: nothing ties its root to its card). Once pinned, joining again checks the
+/// chain against the pin without asking.
+#[tokio::test]
+async fn joining_a_hand_set_up_plane_pins_its_root_only_on_the_root_id() {
+    use crate::join_pin::{Given, Joined, pin_on_join};
+    let (url, fake, dir) = rooted(false).await;
+    let link = link_of(&url);
+    let (root, id) = (id_root(&fake), fake.lock().unwrap().card["payload"]["id"].as_str().unwrap().to_string());
+    let at = |name: &str| dir.path().join(name);
+
+    let plane_only = Given { plane: Some(&id), root: None };
+    assert_eq!(pin_on_join(&at("a"), &link, plane_only, None).await.unwrap(), Joined::NotConfirmed { plane: id.clone() });
+    let typed_id = pin_on_join(&at("a"), &link, plane_only, Some(&id)).await.unwrap_err().to_string();
+    assert!(typed_id.contains("not joined") && typed_id.contains("--root fr_"), "{typed_id}");
+    let wrong = Given { plane: None, root: Some("fr_aaaaaaaaaaaaaaaaaaaaaaaaaa") };
+    let wrong = pin_on_join(&at("a"), &link, wrong, None).await.unwrap_err();
+    assert!(wrong.to_string().contains("not the fr_aaaaaaaaaaaaaaaaaaaaaaaaaa you gave"), "{wrong}");
+    assert!(read_pins(&at("a")).unwrap().is_empty(), "nothing pinned");
+
+    let typed = pin_on_join(&at("a"), &link, Given::default(), Some(&format!(" {root}\n"))).await.unwrap();
+    assert!(matches!(typed, Joined::Pinned { .. }), "{typed:?}");
+    let given = Given { plane: Some(&id), root: Some(&root) };
+    assert!(matches!(pin_on_join(&at("b"), &link, given, None).await.unwrap(), Joined::Pinned { .. }));
+    // Pinned already: no question
+    let again = pin_on_join(&at("a"), &link, Given::default(), None).await.unwrap();
+    assert!(matches!(again, Joined::Pinned { version: 1, .. }), "{again:?}");
+
+    // The pinned plane then stops serving its root, or answering: not joined
+    fake.lock().unwrap().versions.clear();
+    let gone = pin_on_join(&at("a"), &link, Given::default(), None).await.unwrap_err().to_string();
+    assert!(gone.contains(&format!("is pinned as plane {id}, and it serves no root")), "{gone}");
+}
+
+/// A server that answers every request with a 503.
+async fn always_503() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut s, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf).await;
+            let _ = s.write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+        }
+    });
+    url
+}
+
+/// sc-11112: a plane with no root yet, or one that doesn't answer, is joined without a pin, and `up` says how to pin it
+/// later, with the root ID; one that answers with an error stops `up`. The plane's address is the link's, path kept.
+#[tokio::test]
+async fn joining_a_plane_with_no_root_or_no_answer_pins_nothing() {
+    use crate::join_pin::{Given, Joined, note, pin_on_join, plane_base};
+    let (_, fake) = fake_plane();
+    let link = link_of(&serve(fake).await);
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(pin_on_join(dir.path(), &link, Given::default(), None).await.unwrap(), Joined::NoRoot);
+    assert!(note(&link, &Joined::NoRoot).contains(&format!("show --url {} --root fr_", plane_base(&link).unwrap())));
+    let gone = pin_on_join(dir.path(), "ws://127.0.0.1:9/v1/link", Given::default(), None).await.unwrap();
+    assert!(matches!(gone, Joined::Unreachable(_)), "{gone:?}");
+    let e = pin_on_join(dir.path(), &link_of(&always_503().await), Given::default(), None).await.unwrap_err();
+    assert!(e.to_string().contains("503"), "{e}");
+    let lan = pin_on_join(dir.path(), "ws://10.0.0.5:7600/v1/link", Given::default(), None).await.unwrap();
+    assert!(matches!(lan, Joined::Unchecked(_)), "{lan:?}");
+    assert!(read_pins(dir.path()).unwrap().is_empty());
+
+    assert_eq!(plane_base("wss://Acme.fleetlayer.cloud/v1/link").unwrap(), "https://acme.fleetlayer.cloud");
+    assert_eq!(plane_base("wss://plane.example/fleet/v1/link/").unwrap(), "https://plane.example/fleet");
+    assert_eq!(plane_base("ws://127.0.0.1:7600/v1/link").unwrap(), "http://127.0.0.1:7600");
+    assert!(plane_base("ws://plane.example/v1/link").is_err(), "plain ws only on this machine");
+    assert!(plane_base("ftp://plane.example").is_err());
+}

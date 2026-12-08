@@ -19,6 +19,7 @@ mod chat;
 mod drain;
 mod help;
 mod identity;
+mod join_pin;
 mod lease;
 mod machines;
 mod mcp_bridge;

@@ -130,6 +130,28 @@ somewhere else. `init --repin` does the same when you're making the new plane's 
 The command line doesn't follow redirects, and takes only an `https://` address (plain `http://` only for this
 machine) with a host, a port and a path: no user name, query or fragment.
 
+### When a node joins
+
+`fleetlayer up --join <link>` pins the plane's root on the way, before it writes node.yaml. It pins only on something
+you bring, never on what the plane serves alone: a host that's been taken over could set up a fresh plane, with a root
+of its own, at the same address, and a wrong pin is worse than none, since this machine then seals what it sends to
+that root's devices.
+
+- `--plane fk_…`, a hosted plane's ID as its owner gave it: if the address serves another plane, `up` stops. If it
+  matches, the kit proof served with version 1 shows that version was made around the owner's own recovery kit, and
+  the root is pinned without a question.
+- `--root fr_…`, the root ID as its owner gave it, on any plane. A plane set up by hand (`fp_…`) needs this: its
+  plane ID alone says nothing about its root.
+- Neither: `up` asks you to type the root ID (or a hosted plane's ID) without showing the one served, as a re-pin
+  does. Something else stops before anything is written; with no terminal to ask at, the node joins unpinned and `up`
+  says how to pin it later.
+- A plane this machine pinned already is checked against its pin, as `show` does, and if the address it was pinned
+  at stops serving a root or answering, `up` stops.
+- A plane with no root yet, or one that doesn't answer, is joined without a pin: run `show` with `--root` once its
+  owner has made the root. So is a plain `ws://` link to another machine, where nothing can be checked.
+
+A root that fails any of `show`'s checks stops `up`.
+
 ## Sign the access policy
 
 Signing the whole policy, version by version, means the plane can't change it ([signed
