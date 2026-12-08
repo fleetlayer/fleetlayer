@@ -1501,7 +1501,7 @@ pub(super) mod start {
         let e = act_session(&app, "default", "laptop", act("planning", answer_two())).await.unwrap_err();
         assert!(e.message.to_lowercase().contains("approv"), "{}", e.message);
         let e =
-            act_session(&app, "default", "laptop", act("planning", l::SessionAction::Close { discard_draft: false }))
+            act_session(&app, "default", "laptop", act("planning", l::SessionAction::Close { discard_draft: false, force: false }))
                 .await
                 .unwrap_err();
         assert!(e.message.to_lowercase().contains("approv"), "{}", e.message);
@@ -1517,7 +1517,7 @@ pub(super) mod start {
         assert_eq!((served[0]["action"].as_str(), served[0]["prompt"].as_str()), (Some("answer"), Some("toolu_1")));
         assert_eq!(served[0]["caller"], "plugin:runner@laptop");
         let closed =
-            act_session(&app, "default", "laptop", act("triage", l::SessionAction::Close { discard_draft: false }))
+            act_session(&app, "default", "laptop", act("triage", l::SessionAction::Close { discard_draft: false, force: false }))
                 .await
                 .unwrap();
         assert_eq!(closed.done, "closed");

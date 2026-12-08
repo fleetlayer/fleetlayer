@@ -554,13 +554,18 @@ A form with several questions or a multiple choice ends on a review the node sub
 keys each takes, read off Claude Code 2.1.337, are fixtures in `plugins/claude-code/fixtures/prompts/` that the
 plugin's, the node's and the app's tests all read.
 
-**Closing.** `fleetlayer session close <session>` (`node/session_close` `{to, discardDraft?}`; a plugin:
-`_fleetlayer.dev/session/close` `{to, discardDraft?, why?}`, grant `session.close`; across nodes `link/session_close`
-with `{action: "close", discardDraft?}`, verb `close`, asked by default; a service: `POST /v1/sessions/act`) asks its
+**Closing.** `fleetlayer session close <session>` (`node/session_close` `{to, discardDraft?, force?}`; a plugin:
+`_fleetlayer.dev/session/close` `{to, discardDraft?, force?, why?}`, grant `session.close`; across nodes `link/session_close`
+with `{action: "close", discardDraft?, force?}`, verb `close`, asked by default; a service: `POST /v1/sessions/act`) asks its
 session manager for `session/close`. Before that, the node reads the session's input line fresh, with its styles: over
 a draft (text someone typed and hasn't sent, `meta.input: draft`) the close is refused, naming the text, with `data:
 {reason: "draft"}`, unless `discardDraft: true` (`--discard-draft`). Claude Code's grey suggestion isn't a draft. With
 a dialog drawn over the box, the node's last reading decides. A role window's end closes its sessions over drafts.
+The node also reads the session's transcript: when its last message, with no word from the person since, asks them
+something, asks them to look or decide, or hands them a page or link, the close is refused with `data: {reason:
+"waiting"}`, quoting it, unless `force: true` (`--force`). A session with open questions (`meta.forms`) isn't
+refused, and nor is one whose transcript can't be read within 10 seconds. The node's own closes (a restart, an account
+switch, a role window's or an interview's end) skip this check.
 
 **Slash commands.** `fleetlayer session command <session> /compact` (`node/session_command` `{to, command, why?}`; a
 plugin: `_fleetlayer.dev/session/command`, grant `session.command`; across nodes `link/session_command`, verb `command`,
@@ -2029,7 +2034,7 @@ Numbers, never secrets, flow with readings: account usage and reset times, healt
 | `_fleetlayer.dev/plugin/status` `{problem, detail}` | A notification: whether this plugin does its job (below) |
 | `_fleetlayer.dev/session/answer` `{to, prompt, answers, why?}` | Answer a session's blocked prompt, here or on another node (grant `session.answer`; [Blocked prompts](#blocked-prompts-what-a-session-waits-for-and-answering-it)) |
 | `_fleetlayer.dev/session/forms` `{sessionId, forms, tab?}` | Put this plugin's questions for a person on one of this node's sessions, replacing its earlier ones (grant `session.forms`; [Questions for a person](#questions-for-a-person-forms-on-a-session)). The node then asks the plugin `_fleetlayer.dev/form/answer` with each answer a person gives |
-| `_fleetlayer.dev/session/close` `{to, discardDraft?, why?}` | Close a session, here or on another node (grant `session.close`) |
+| `_fleetlayer.dev/session/close` `{to, discardDraft?, force?, why?}` | Close a session, here or on another node (grant `session.close`) |
 | `_fleetlayer.dev/session/start` `{on?, tab?, cwd?, harness?, prompt?, resume?, model?, effort?, preset?, manager?, notify?, why?}` | Start or resume a session, always decided by the control plane as the plugin, with the policy's start limits (grant `session.start`; [Starting sessions](#starting-sessions)). The plugin is its parent: it gets a `session.child_done` event when it's done unless `notify` is `off` ([Parents](#parents-who-started-a-session)) |
 | `_fleetlayer.dev/session/command` `{to, command, why?}` | Type an allowlisted slash command into an idle session, here or on another node (grant `session.command`) |
 
