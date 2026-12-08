@@ -276,7 +276,7 @@ pub fn configured() -> Option<String> {
 }
 
 /// The fleet's trouble fallback, if one is set: control.yaml's for the default tenant, otherwise the `*` row that
-/// `fleetlayer-control fallback --trouble` sets.
+/// `fleetlayer admin fallback --trouble` sets.
 pub async fn trouble_fallback(db: &Db, tenant: &str) -> anyhow::Result<Option<String>> {
     pick(tenant, configured(), db::fallback(db, tenant, TROUBLE_FALLBACK).await?)
 }
@@ -310,11 +310,13 @@ pub async fn set_subject_fallback(
 
 /// The fallbacks for subjects on `channel`, as `(pattern, target)`, by pattern.
 pub async fn subject_fallbacks(db: &Db, tenant: &str, channel: &str) -> anyhow::Result<Vec<(String, String)>> {
-    Ok(sqlx::query_as("SELECT pattern, target FROM subject_fallbacks WHERE tenant = ? AND channel = ? ORDER BY pattern")
-        .bind(tenant)
-        .bind(channel)
-        .fetch_all(db)
-        .await?)
+    Ok(sqlx::query_as(
+        "SELECT pattern, target FROM subject_fallbacks WHERE tenant = ? AND channel = ? ORDER BY pattern",
+    )
+    .bind(tenant)
+    .bind(channel)
+    .fetch_all(db)
+    .await?)
 }
 
 /// The fallback for `subject` on `channel`, as `(pattern, target)`: the pattern that names it most closely (the

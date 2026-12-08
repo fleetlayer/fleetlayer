@@ -329,7 +329,7 @@ impl Engine {
                     );
                     let approve = id
                         .as_deref()
-                        .map(|i| format!(" (`fleetlayer-control approvals approve {i}`)"))
+                        .map(|i| format!(" (`fleetlayer admin approvals approve {i}`)"))
                         .unwrap_or_default();
                     AskResult {
                         status: "waiting",

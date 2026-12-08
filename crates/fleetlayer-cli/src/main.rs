@@ -915,7 +915,9 @@ impl NotifyArgs {
 
 #[derive(clap::Args)]
 struct SubscribeArgs {
+    /// The channel (`ci`, `alerts`, a chat room's), as `fleetlayer events` names them.
     channel: String,
+    /// Only events about this subject (`<owner/repo>@<branch>`, `<owner/repo>#<number>`).
     #[arg(long)]
     subject: Option<String>,
     /// A commit of the git repository here (default HEAD): its CI results, matched by commit, so a push to a branch
@@ -932,29 +934,29 @@ struct SubscribeArgs {
     /// `<owner/repo>#<number>`. Ends by itself when the pull request is merged or closed.
     #[arg(long, value_name = "NUMBER", conflicts_with_all = ["subject", "commit", "branch"])]
     pr: Option<u64>,
-    /// With --commit, --branch or --pr: the git remote whose GitHub repository it's about (a fork you push to).
+    /// The git remote whose GitHub repository it's about (a fork you push to), with --commit, --branch or --pr.
     /// Default: the remote you push to (the branch's pushRemote, remote.pushDefault, the branch's upstream), else
     /// origin.
     #[arg(long, value_name = "NAME", conflicts_with = "subject")]
     remote: Option<String>,
-    /// With --commit: how long to wait for its results, from the last time one of its runs started: 20m, 1h (default
-    /// 45m, at most 1d). Past it, you're told no result came (it may have been lost) and the subscription ends.
+    /// How long to wait for a commit's results (default 45m), from the last time one of its runs started: 20m, 1h, at
+    /// most 1d. Past it, you're told no result came (it may have been lost) and the subscription ends.
     #[arg(long, requires = "commit", value_name = "DURATION")]
     within: Option<String>,
-    /// With --commit: every result as a message of its own when it comes, successes too, in place of one summary.
+    /// Every result of a commit as a message of its own, successes too, in place of one summary.
     #[arg(long, requires = "commit")]
     each: bool,
-    /// `<tab>@<node>`. Default: the session this runs in.
+    /// The session to subscribe, `<tab>@<node>`. Default: the session this runs in.
     #[arg(long)]
     target: Option<String>,
     /// Start the session when an event comes and it isn't running (closed, or its machine restarted): resume its
     /// newest session, or start one in --cwd, with the event as its first prompt. At most once in ten minutes.
     #[arg(long, conflicts_with = "commit")]
     start: bool,
-    /// With --start: the folder to start it in, and the only folder a resumed session may have worked in.
+    /// The folder to start it in with --start, and the only folder a resumed session may have worked in.
     #[arg(long, requires = "start")]
     cwd: Option<PathBuf>,
-    /// With --start: claude (the default) or codex, for a fresh start.
+    /// Which agent a fresh start with --start runs: claude by default, or codex.
     #[arg(long, requires = "start")]
     harness: Option<String>,
     /// Only events of these kinds (repeat it, or separate with commas): github.issues, github.issue_comment,
@@ -962,8 +964,8 @@ struct SubscribeArgs {
     /// again to the same channel and subject replaces the filters.
     #[arg(long = "kind", value_delimiter = ',')]
     kinds: Vec<String>,
-    /// CI results (GitHub workflow runs and checks, commit statuses, CircleCI) only when they failed, timed out or
-    /// didn't start; other kinds of event as they come.
+    /// Only failed CI results (failed, timed out or didn't start), from GitHub workflow runs and checks, commit
+    /// statuses and CircleCI; other kinds of event as they come.
     #[arg(long)]
     failures: bool,
     /// Only events with these GitHub actions (repeat it, or separate with commas): opened, closed, reopened, created,

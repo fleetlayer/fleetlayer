@@ -1,6 +1,6 @@
 //! What the sign-in service asks of the control plane (`docs/sso.md`, step 1c). The sign-in service holds every
 //! credential (passkeys, upstream links, sessions, the token-signing key); the control plane holds who belongs where.
-//! It reaches these routes with a sign-in token (`fleetlayer-control signin token`), separate from node and API
+//! It reaches these routes with a sign-in token (`fleetlayer admin signin token`), separate from node and API
 //! tokens, which may read memberships, redeem invites, ask checks and record sign-ins, for every tenant, and nothing
 //! else. No other token reaches them.
 //!
@@ -380,7 +380,7 @@ pub async fn post_device(State(app): State<Arc<App>>, headers: HeaderMap, Json(r
     if sid.is_some_and(|s| !crate::people::valid_sid(s)) {
         return Err(bad("sid is the sign-in session's ID: 32 hex characters"));
     }
-    // Someone who never signs in gets device tokens only from an admin (`fleetlayer-control device add`).
+    // Someone who never signs in gets device tokens only from an admin (`fleetlayer admin device add`).
     if !crate::people::signs_in(&app.db, &r.person).await.map_err(internal)? {
         return Err((StatusCode::FORBIDDEN, format!("{} never signs in", r.person)));
     }
@@ -802,7 +802,9 @@ mod tests {
             for call in text.split(".event").skip(1).filter(|c| c.starts_with('(') || c.starts_with("_from(")) {
                 // The kind is the third argument; one passed in a variable isn't checked here.
                 let args = call.split(".await").next().unwrap_or_default();
-                if let Some(kind) = args.split(',').nth(2).map(str::trim).and_then(|k| k.strip_prefix('"')?.strip_suffix('"')) {
+                if let Some(kind) =
+                    args.split(',').nth(2).map(str::trim).and_then(|k| k.strip_prefix('"')?.strip_suffix('"'))
+                {
                     sent.insert(kind.to_string());
                 }
             }
@@ -865,14 +867,10 @@ mod tests {
         let invite = |handle: &'static str| {
             let (db, acme) = (db.clone(), acme.clone());
             async move {
-                let code = people::invite(
-                    &db,
-                    &acme,
-                    NewInvite { handle, role: "member", teams: &[], person: None },
-                    "admin",
-                )
-                .await
-                .unwrap();
+                let code =
+                    people::invite(&db, &acme, NewInvite { handle, role: "member", teams: &[], person: None }, "admin")
+                        .await
+                        .unwrap();
                 people::invite_redeem(&db, &code, Redeemer::New { display_name: handle }).await.unwrap().person
             }
         };

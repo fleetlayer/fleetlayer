@@ -351,7 +351,7 @@ fn sixty() -> u64 {
 pub struct ControlConfig {
     /// The control plane's link URL: `wss://…/v1/link` (or `ws://` on a private network).
     pub url: String,
-    /// A file holding this node's token (from `fleetlayer-control node add`), mode 0600.
+    /// A file holding this node's token (from `fleetlayer admin node add`), mode 0600.
     pub token_file: PathBuf,
     /// Whether this node trusts the control plane to decide for it (sc-10787). `true` for a plane someone else runs (a
     /// hosted cell): the node then refuses what such a plane could abuse (`crate::hosted`). Only this file sets it,
@@ -458,7 +458,7 @@ impl NodeConfig {
                         p.starts_with("p_")
                             && p.len() <= 64
                             && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
-                        "{}: identity.put_secrets_from lists {p:?}, which isn't a person's ID (p_…, as `fleetlayer-control \
+                        "{}: identity.put_secrets_from lists {p:?}, which isn't a person's ID (p_…, as `fleetlayer admin \
                          people list` shows it)",
                         path.display()
                     );

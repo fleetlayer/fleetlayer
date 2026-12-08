@@ -1,6 +1,6 @@
 //! A node's token after `node add` (sc-8724, `docs/guides/recreated-machines.md`):
 //!
-//! - **Join tokens.** `fleetlayer-control node join-token <name>` makes a one-time `flj_` token that lasts an hour (at
+//! - **Join tokens.** `fleetlayer admin node join-token <name>` makes a one-time `flj_` token that lasts an hour (at
 //!   most a day). A fresh box trades it once, at `POST /v1/nodes/join`, for its own node token and pins its key in the
 //!   same call, so nothing long-lived goes in its cloud-init or image. Every refusal looks the same.
 //! - **Rotation.** `node rotate-token <name>` asks for a new token. The control plane sends it to the node over its
@@ -37,7 +37,7 @@ const JOINS_PER_MINUTE: usize = 120;
 
 /// The one answer to a join that doesn't work, whatever the reason.
 pub const REFUSED: &str = "that join token doesn't work: it's unknown, used, expired, or for a node that's gone. Ask \
-                           the operator for a new one (fleetlayer-control node join-token <name>)";
+                           the operator for a new one (fleetlayer admin node join-token <name>)";
 
 /// The digest a node's enrolment was derived from before it had its own (`nodes.enrolment` NULL).
 pub fn enrolment_digest(token_hash: &str) -> String {
@@ -96,7 +96,7 @@ pub async fn join_token_for(
         .fetch_optional(db)
         .await?
         .is_some();
-    anyhow::ensure!(exists, "no node called {node}: add it first (fleetlayer-control node add {node} --join-token)");
+    anyhow::ensure!(exists, "no node called {node}: add it first (fleetlayer admin node add {node} --join-token)");
     let token = format!("{JOIN_PREFIX}{}", new_secret());
     let now = now_ms();
     let mut tx = db.begin().await?;

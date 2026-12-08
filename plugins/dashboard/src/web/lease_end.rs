@@ -31,7 +31,7 @@ fn can_end(app: &App, v: &Viewer) -> Result<(), &'static str> {
             Err("Ending a lease needs a person: sign in with your passkey rather than the login key.")
         }
         (Source::Control(_), None) => Err(
-            "Ending a lease needs the dashboard's token to act as you: give it a delegate token (fleetlayer-control token add dashboard --scope delegate).",
+            "Ending a lease needs the dashboard's token to act as you: give it a delegate token (fleetlayer admin token add dashboard --scope delegate).",
         ),
     }
 }

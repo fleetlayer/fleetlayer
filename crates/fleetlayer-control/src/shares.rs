@@ -176,7 +176,7 @@ pub async fn to_person(app: &App, tenant: &str, person: &str) -> anyhow::Result<
     Ok(rows.iter().map(row).collect())
 }
 
-/// Every live share in a tenant (`ended`: the ended ones too), newest first (`fleetlayer-control shares list`).
+/// Every live share in a tenant (`ended`: the ended ones too), newest first (`fleetlayer admin shares list`).
 pub async fn all(db: &crate::db::Db, tenant: &str, ended: bool) -> anyhow::Result<Vec<(Share, Option<i64>)>> {
     let rows = if ended {
         sqlx::query("SELECT * FROM shares WHERE tenant = ? ORDER BY created_at DESC").bind(tenant).fetch_all(db).await?
@@ -238,9 +238,7 @@ pub async fn opens(
         }
         // Changing it: only beside a live read share from the same sharer (sc-10890), and only while the sharer may
         // change it themselves, so nobody gives what they don't have.
-        if reading(&app.db, &scope.tenant.id, &s).await?
-            && still_writes(app, &scope.tenant.id, &sharer, target).await
-        {
+        if reading(&app.db, &scope.tenant.id, &s).await? && still_writes(app, &scope.tenant.id, &sharer, target).await {
             return Ok(Some(format!("shared with them to change by {sharer} (share {})", s.id)));
         }
     }
@@ -1345,7 +1343,7 @@ pub async fn end(app: &App, tenant: &str, actor: Ender<'_>, id: &str) -> Result<
     Ok(s)
 }
 
-/// An admin ends a share from the command line (`fleetlayer-control shares remove`), recorded through the audit outbox.
+/// An admin ends a share from the command line (`fleetlayer admin shares remove`), recorded through the audit outbox.
 /// A page's `read` share takes its `chat` and `write` shares with it, as [`end`] does (sc-10890).
 pub async fn remove(db: &crate::db::Db, tenant: &str, id: &str, actor: &str) -> anyhow::Result<bool> {
     let Some(s) = sqlx::query("SELECT * FROM shares WHERE tenant = ? AND id = ? AND ended_at IS NULL")
@@ -2063,7 +2061,7 @@ mod tests {
         v
     }
 
-    /// An admin removing a read share from the command line (`fleetlayer-control shares remove`) ends the edit and
+    /// An admin removing a read share from the command line (`fleetlayer admin shares remove`) ends the edit and
     /// chat shares beside it, as ending it any other way does (sc-10890): before, David could still change the page.
     #[tokio::test]
     async fn removing_a_read_share_as_an_admin_ends_its_edit_and_chat_shares() {
@@ -2082,8 +2080,15 @@ mod tests {
     async fn an_edit_or_chat_share_without_its_read_share_opens_nothing() {
         let (app, nathan, _) = example().await;
         let s = shared_to_edit_and_ask(&app, &nathan).await;
-        done(create(&app, "default", &nathan, "david", "page:nathan/2026-12-02-other", None, None, None).await.unwrap());
-        sqlx::query("UPDATE shares SET ended_at = ? WHERE id = ?").bind(now_ms()).bind(&s.id).execute(&app.db).await.unwrap();
+        done(
+            create(&app, "default", &nathan, "david", "page:nathan/2026-12-02-other", None, None, None).await.unwrap(),
+        );
+        sqlx::query("UPDATE shares SET ended_at = ? WHERE id = ?")
+            .bind(now_ms())
+            .bind(&s.id)
+            .execute(&app.db)
+            .await
+            .unwrap();
         assert!(crate::authz::check(&app, "default", "person:david", "write", PAGE).await.is_err());
         assert!(!asks(&app).await);
         assert_eq!(live_verbs(&app).await, ["chat", "read", "write"], "the rows are still there");

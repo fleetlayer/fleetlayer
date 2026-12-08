@@ -64,7 +64,7 @@ pub enum ChainCommand {
         #[arg(long = "self")]
         own: bool,
     },
-    /// Turn a node's join token (from `fleetlayer-control node add --join-token`, read from standard input) into an invite to your own
+    /// Turn a node's join token (from `fleetlayer admin node add --join-token`, read from standard input) into an invite to your own
     /// chain. Put the invite in the node's token file in place of the join token: the node joins the plane with it,
     /// and joins your chain when you run `add-node`. Shown once; it lasts a day.
     InviteNode {

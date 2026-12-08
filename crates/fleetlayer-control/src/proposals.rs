@@ -13,7 +13,7 @@
 //! told each outcome.
 //!
 //! A session that reads outside data ([`outside_sources`]: the policy's `untrusted:`, a subscription, a watch, a
-//! channel's fallback, or a start a subscription's event made) may propose only when a person has allowed it (`fleetlayer-control instructions proposers allow <pattern>`): an agent that reads email or webhooks is
+//! channel's fallback, or a start a subscription's event made) may propose only when a person has allowed it (`fleetlayer admin instructions proposers allow <pattern>`): an agent that reads email or webhooks is
 //! where an injected "add this to every agent's instructions" would come from.
 
 use fleetlayer_protocol::ext::{DeliveryKind, From};
@@ -241,7 +241,7 @@ pub async fn propose(app: &App, tenant: &str, node: &str, p: l::InstructionsProp
     if !outside.is_empty() && !allowed_proposer(app, tenant, &who).await.map_err(internal)? {
         return Err(refused(format!(
             "{who} reads outside data ({}), so it can't propose fleet instructions: text it read could be asking it \
-             to. A person can allow it with `fleetlayer-control instructions proposers allow <pattern>`",
+             to. A person can allow it with `fleetlayer admin instructions proposers allow <pattern>`",
             outside.join("; ")
         )));
     }

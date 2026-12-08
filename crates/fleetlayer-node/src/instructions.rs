@@ -31,7 +31,7 @@ pub const END: &str = "<!-- fleetlayer instructions: end -->";
 fn header(version: i64) -> String {
     format!(
         "<!-- Fleet instructions, version {version}, written by Fleetlayer from the control plane. Don't edit this \
-         copy, which is replaced: an admin changes it with `fleetlayer-control instructions set`. -->\n\n"
+         copy, which is replaced: an admin changes it with `fleetlayer admin instructions set`. -->\n\n"
     )
 }
 

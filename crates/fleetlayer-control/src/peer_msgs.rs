@@ -2,11 +2,11 @@
 //!
 //! **Who may write to whom.** Each side keeps its own record and neither relies on the other's word:
 //!
-//! - **Pairs** (`fleetlayer-control peer pair add <peer> --local <tab>@<node> --remote <tab>@<node>`): one local agent
+//! - **Pairs** (`fleetlayer admin peer pair add <peer> --local <tab>@<node> --remote <tab>@<node>`): one local agent
 //!   and one named agent of one peer, kept by the peer's plane ID. `send`: `start` (may write first), `reply` (only
 //!   within 24 hours of the remote agent's last delivered message), `none`. `receive`: whether the remote agent may
 //!   write to it.
-//! - **Opened agents** (`fleetlayer-control peer open <tab>@<node> --to collaborators`): any agent of a peer at that
+//! - **Opened agents** (`fleetlayer admin peer open <tab>@<node> --to collaborators`): any agent of a peer at that
 //!   trust level may write to it, and it may reply within 24 hours.
 //!
 //! **Containment, by node.** The node is the trust boundary: every caller on a node that hosts a paired or opened agent
@@ -340,7 +340,7 @@ pub async fn contained_local(db: &Db, tenant: &str, from: &str, to: &str) -> Res
     if paired == 0 {
         return Err(RpcError::refused(format!(
             "node {node} hosts an agent that talks to other fleets, so its sessions may write only to the sessions an \
-             admin paired it with (`fleetlayer-control peer pair add '' --local <its agent> --remote {to}`)"
+             admin paired it with (`fleetlayer admin peer pair add '' --local <its agent> --remote {to}`)"
         )));
     }
     Ok(true)

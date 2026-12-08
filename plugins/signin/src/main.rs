@@ -204,7 +204,7 @@ struct Config {
     #[serde(default)]
     fleet: Option<String>,
     control_plane: String,
-    /// The sign-in token (`fleetlayer-control signin token`).
+    /// The sign-in token (`fleetlayer admin signin token`).
     token_file: PathBuf,
     listen: SocketAddr,
     #[serde(default)]
@@ -543,8 +543,10 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
                     anyhow::ensure!(
                         s.len() <= 64
                             && s.starts_with(|c: char| c.is_ascii_lowercase())
-                            && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '-' | '.'))
-                            && !["http", "https", "javascript", "data", "file", "blob", "about", "vbscript"].contains(&s.as_str()),
+                            && s.chars()
+                                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '-' | '.'))
+                            && !["http", "https", "javascript", "data", "file", "blob", "about", "vbscript"]
+                                .contains(&s.as_str()),
                         "workload.device_callbacks: {s:?} isn't an app's own scheme"
                     );
                 }

@@ -204,7 +204,7 @@ class Lock(private val lock: DeviceLock) {
 
 /**
  * The first screen's form: the fleet's address, then signing in at its sign-in service, or a device token from
- * `fleetlayer-control device add` for a fleet that doesn't sign devices in yet.
+ * `fleetlayer admin device add` for a fleet that doesn't sign devices in yet.
  */
 @Stable
 class ConnectForm(private val model: AppModel) {

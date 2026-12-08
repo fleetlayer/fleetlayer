@@ -261,7 +261,7 @@ pub struct Settings {
     /// person's chain (`crate::chains`).
     pub device_chains: bool,
     /// `trouble_fallback`: the session (`<tab>@<node>`) that gets trouble nobody subscribes to, on channels without a
-    /// fallback of their own (`crate::unheard`). It wins over `fleetlayer-control fallback --trouble`.
+    /// fallback of their own (`crate::unheard`). It wins over `fleetlayer admin fallback --trouble`.
     pub trouble_fallback: Option<String>,
     /// `join_at_start`: `(node, file holding the SHA-256 of its join token)`. At start, each node that doesn't exist
     /// yet is added with that one-time join token (`crate::node_tokens::join_at_start`), so a node started beside a

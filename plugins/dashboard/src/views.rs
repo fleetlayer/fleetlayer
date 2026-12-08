@@ -822,7 +822,7 @@ pub fn machines_with(s: &Snapshot, c: &Ctx, put: Option<&str>) -> String {
         let n = s.ownerless.len();
         let _ = write!(
             o,
-            r#"<p class="hint" role="note">{} no owner ({}), so nobody signed in sees {}: people read what they own. Give each one: <code>fleetlayer-control node owner &lt;name&gt; &lt;person&gt;</code>.</p>"#,
+            r#"<p class="hint" role="note">{} no owner ({}), so nobody signed in sees {}: people read what they own. Give each one: <code>fleetlayer admin node owner &lt;name&gt; &lt;person&gt;</code>.</p>"#,
             if n == 1 { "1 node has".to_string() } else { format!("{n} nodes have") },
             esc(&s.ownerless.join(", ")),
             if n == 1 { "it" } else { "them" }

@@ -1035,7 +1035,7 @@ async fn decide_in(
             allowed: false,
             because: vec![because.clone()],
             refusal: Some(RpcError::refused(format!(
-                "{who} may not {verb} {target}: {because}. A tenant's admin admits agents with `fleetlayer-control \
+                "{who} may not {verb} {target}: {because}. A tenant's admin admits agents with `fleetlayer admin \
                  agent admit`"
             ))),
             pending: None,

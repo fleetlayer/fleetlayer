@@ -34,7 +34,7 @@ pub async fn left_behind(
         "{node} changes hands with nothing else: {whose} transcripts, sign-ins (Claude, Codex, GitHub), secrets and \
          files stay in its home, its token stays the same, and its {sessions} recorded sessions now count as {to}'s. \
          Before {to} uses it, clean up that home (or give them a Unix user of their own) and rotate its token: \
-         fleetlayer-control node rotate-token {node}"
+         fleetlayer admin node rotate-token {node}"
     )))
 }
 

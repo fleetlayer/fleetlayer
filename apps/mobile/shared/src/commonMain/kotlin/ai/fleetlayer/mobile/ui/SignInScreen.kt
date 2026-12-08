@@ -34,7 +34,7 @@ import kotlinx.coroutines.launch
 
 /**
  * The first screen, and the sheet that adds one more fleet (`adding`): the fleet's address, then signing in at its
- * sign-in service, or a device token from `fleetlayer-control device add` for a fleet that doesn't sign devices in yet.
+ * sign-in service, or a device token from `fleetlayer admin device add` for a fleet that doesn't sign devices in yet.
  */
 @Composable
 fun ConnectScreen(adding: Boolean = false) {

@@ -1,7 +1,7 @@
 //! Connected fleets (federation stage 2, `docs/connected-fleets.md`): inviting another plane, joining one, the codes
 //! each admin types, and the peers this plane keeps.
 //!
-//! A join is one WebSocket exchange at `/v1/peer`, dialled by the joiner (`fleetlayer-control peer join`, through the
+//! A join is one WebSocket exchange at `/v1/peer`, dialled by the joiner (`fleetlayer admin peer join`, through the
 //! running server, which can reach the signer):
 //!
 //! 1. joiner → `peer/join_commit {protocol, secret, commit}`: the invite's secret (over TLS; the inviter kept only
@@ -922,7 +922,7 @@ pub async fn peer_link_versions(address: &str, allow_private: bool) -> Option<[u
 
 // ---------------------------------------------------------------- the server's side
 
-/// `POST /v1/peers/join` (admin token): `{invite, name, tenant?}` → `{name, plane, code}`. `fleetlayer-control peer
+/// `POST /v1/peers/join` (admin token): `{invite, name, tenant?}` → `{name, plane, code}`. `fleetlayer admin peer
 /// join` calls it, since only the running server can reach the plane's signer.
 pub async fn post_join(
     State(app): State<Arc<App>>,
@@ -963,7 +963,7 @@ pub async fn post_join(
     Ok(axum::Json(json!({"name": b.name, "plane": plane})))
 }
 
-/// `fleetlayer-control peer join`: ask the running server (on its `listen` address, with the admin token) to join,
+/// `fleetlayer admin peer join`: ask the running server (on its `listen` address, with the admin token) to join,
 /// since only it can reach the signer.
 pub async fn cli_join(
     settings: &crate::settings::Settings,
@@ -1064,7 +1064,7 @@ fn changes(before: &Snapshot, after: &Snapshot) -> Vec<(String, String, String, 
 }
 
 /// Every ten seconds: pending peers past their hour are removed, and each change to a peer (made here or by
-/// `fleetlayer-control peer …`) goes out as `peer.changed` on `access`.
+/// `fleetlayer admin peer …`) goes out as `peer.changed` on `access`.
 pub async fn run(app: Arc<App>) {
     let mut before = match snapshot(&app.db).await {
         Ok(s) => s,
