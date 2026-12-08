@@ -17,6 +17,7 @@ mod browser_upload;
 mod chat;
 mod drain;
 mod identity;
+mod join_pin;
 mod lease;
 mod machines;
 mod mcp_bridge;

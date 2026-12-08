@@ -154,7 +154,7 @@ fn write_pin(dir: &Path, plane: &str, pin: Pin) -> anyhow::Result<()> {
 }
 
 /// Write every pin at once, so a re-pin moves an address in one step.
-fn write_pins(dir: &Path, pins: &std::collections::BTreeMap<String, Pin>) -> anyhow::Result<()> {
+pub(crate) fn write_pins(dir: &Path, pins: &std::collections::BTreeMap<String, Pin>) -> anyhow::Result<()> {
     let tmp = dir.join(format!(".plane-roots.json.{}.{}", std::process::id(), now()));
     create_private(&tmp, serde_json::to_string_pretty(pins)?.as_bytes())?;
     std::fs::rename(&tmp, pins_path(dir))?;
@@ -222,7 +222,7 @@ fn check_address(
 /// `pins` with `pin` for plane `id`. A pin keeps the address it was made at, so a plane shown at another address (a
 /// copy of its public card and chain) can't take that address off it; a re-pin moves it to `base`, taking `base` off
 /// every other plane's pin (each keeps its root, for wherever that plane turns up).
-fn place(
+pub(crate) fn place(
     mut pins: std::collections::BTreeMap<String, Pin>,
     base: &str,
     id: &str,
@@ -247,7 +247,7 @@ fn place(
 }
 
 /// A pin for where a chain stands now.
-fn pin_for(s: &root::State, url: &str, device: Option<String>) -> Pin {
+pub(crate) fn pin_for(s: &root::State, url: &str, device: Option<String>) -> Pin {
     Pin { root: s.root.clone(), version: s.version, hash: s.hash.clone(), url: url.to_string(), device }
 }
 
@@ -577,7 +577,7 @@ async fn plane_card(client: &reqwest::Client, base: &str) -> anyhow::Result<flee
 }
 
 /// The served chain, checked from version 1, and the kit proof served with it; none before a root is made.
-async fn fetch_chain(client: &reqwest::Client, base: &str) -> anyhow::Result<Option<Served>> {
+pub(crate) async fn fetch_chain(client: &reqwest::Client, base: &str) -> anyhow::Result<Option<Served>> {
     let (status, v) = get(client, &format!("{base}/.well-known/fleetlayer-plane-root")).await?;
     if status == 404 {
         return Ok(None);

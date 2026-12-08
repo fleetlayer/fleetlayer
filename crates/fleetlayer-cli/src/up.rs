@@ -31,6 +31,10 @@ pub struct UpArgs {
     /// decide for it. Writes `untrusted: true` in node.yaml's control block (docs/access-control.md).
     #[arg(long, requires = "join")]
     pub untrusted: bool,
+    /// With --join: the plane's root ID (`fr_…`) as its owner gave it, to pin a plane set up by hand without being
+    /// asked. A hosted plane's root is checked by its kit proof instead (sc-11112).
+    #[arg(long, requires = "join")]
+    pub root: Option<String>,
     /// Don't run the AI auth hub here.
     #[arg(long)]
     pub no_hub: bool,
@@ -737,6 +741,12 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
     private_dir(&l.state)?;
     let gateway_url = format!("http://127.0.0.1:{}", a.port);
     let mut notes: Vec<String> = vec![];
+    // The plane's root, pinned before node.yaml is written: one that fails a check stops here (sc-11112).
+    if let Some(link) = &a.join {
+        let base = crate::join_pin::plane_base(link)?;
+        let joined = crate::join_pin::pin_on_join(&l.config, &base, a.root.as_deref(), None).await?;
+        notes.push(crate::join_pin::note(&base, &joined));
+    }
 
     // The node's file first: its name decides the control plane's enrolment.
     let node_yaml = l.node_yaml();
