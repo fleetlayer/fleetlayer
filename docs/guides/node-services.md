@@ -26,7 +26,7 @@ The examples use `server` for the new node and `control.example.com` for the con
 As the user the node will run as, on the new machine:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/fleetlayer/fleetlayer/main/install.sh | sh
+curl -fsSL https://fleetlayer.ai/install | sh
 ```
 
 It puts the latest release in `~/.local/lib/fleetlayer/`, checked against the release's checksums, and links each

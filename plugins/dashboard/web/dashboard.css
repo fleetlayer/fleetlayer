@@ -231,10 +231,21 @@ section + .strip { margin-top: 2.5rem; }
 
 /* Empty: the hub's, an icon in a soft square, a line, and what puts something here. */
 .empty { display: grid; justify-items: center; gap: var(--space-3xs); padding: var(--space-lg) var(--space-md); text-align: center; }
-.empty-icon { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; margin-bottom: var(--space-2xs); border-radius: var(--radius-lg); background: var(--color-surface-2); border: 1px solid var(--color-rule); color: var(--color-ink-2); }
-.empty-icon svg.i { width: 1.15rem; height: 1.15rem; }
 .empty h3 { font-size: var(--text-md); }
 .empty p { color: var(--color-ink-2); font-size: var(--text-sm); max-width: 26rem; }
+/* A first run's empty page (first_run.rs): what shows up here, one line, one action. Centred in the top third of the
+   content area, about 420px wide, with no icon: the product is the picture, or nothing. */
+.first { display: grid; justify-items: center; gap: var(--space-2xs); max-width: 26.25rem; margin: var(--space-xl) auto var(--space-lg); text-align: center; }
+.first h2 { font-size: 1.0625rem; font-weight: 600; letter-spacing: -0.01em; }
+.first p { color: var(--color-ink-2); font-size: var(--text-sm); }
+.first > .btn, .first > .cmd { margin-top: var(--space-2xs); }
+.first-learn { font-size: var(--text-sm); color: var(--color-ink-2); }
+.cmd { display: flex; align-items: center; gap: var(--space-2xs); width: 100%; min-width: 0; padding: var(--space-3xs) var(--space-3xs) var(--space-3xs) var(--space-xs); border: 1px solid var(--color-rule); border-radius: var(--radius-md); background: var(--color-surface); text-align: left; }
+.cmd code { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.5; }
+.first-intro { margin: 0 0 var(--space-sm); color: var(--color-ink-2); }
+.cmd .btn { flex: none; }
+/* A list with nothing in it, said in one quiet line in place of an empty card (Approvals, Questions). */
+.quiet-empty { margin: var(--space-md) 0; color: var(--color-ink-2); font-size: var(--text-sm); }
 
 /* ---------------------------------------------------------------- machines */
 
@@ -246,6 +257,8 @@ section + .strip { margin-top: 2.5rem; }
 .mgroup.is-off .mstate { color: var(--color-bad); }
 .mgroup.is-paused .mstate { color: var(--color-ink-3); }
 .mhead .dot { margin-inline: 0.125rem 0.0625rem; }
+/* A computer before its first session: Start a session on it (first_run.rs). */
+.mstart { padding: var(--space-2xs) var(--space-md) var(--space-sm); }
 .noderow {
   display: grid; align-items: start; gap: var(--space-3xs) var(--space-md);
   grid-template-columns: minmax(0, 9rem) minmax(0, 12rem) minmax(0, 1fr) 3.5rem;

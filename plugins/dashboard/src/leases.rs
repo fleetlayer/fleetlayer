@@ -27,7 +27,6 @@ pub fn page(s: &Snapshot, c: &Ctx, kind: Option<&str>, claims: Option<&Claims>) 
     let kinds = newest(s, "lease.kind");
     if kinds.is_empty() {
         o.push_str(&empty(
-            "clock",
             "No leases",
             "The leases plugin isn't set up on a machine you can see, or it hasn't reported yet. Its guide is in the \
              docs: plugins/leases.",
@@ -123,11 +122,7 @@ fn kind_section(s: &Snapshot, c: &Ctx, r: &Reading, claims: Option<&Claims>) -> 
         || rows.iter().any(|l| l["appliedAt"].is_string())
         || ended.iter().any(|l| l["why"] == "not_applied");
     if rows.is_empty() {
-        o.push_str(&empty(
-            "clock",
-            "Nobody holds or waits",
-            "Leases of this kind show here while they're held or waiting.",
-        ));
+        o.push_str(&empty("Nobody holds or waits", "Leases of this kind show here while they're held or waiting."));
     } else {
         o.push_str(&table(s, c, &at, &rows, &columns, applied, false));
     }

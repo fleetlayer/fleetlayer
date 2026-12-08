@@ -175,7 +175,6 @@ pub fn page(s: &Snapshot, _c: &Ctx) -> String {
             o,
             r#"<div class="list">{}</div>"#,
             empty(
-                "terminal-2",
                 "No session managers yet",
                 "Turn on a session manager plugin (herdr, Rex or tmux) in a node's <code>node.yaml</code>."
             )

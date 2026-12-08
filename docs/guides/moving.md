@@ -17,7 +17,7 @@ fleetlayer move pages server
 - **Fleetlayer on the other machine**, the same version or newer. There:
 
   ```sh
-  curl -fsSL https://raw.githubusercontent.com/fleetlayer/fleetlayer/main/install.sh | sh
+  curl -fsSL https://fleetlayer.ai/install | sh
   ```
 
 - **SSH without a password prompt**: `ssh server true` should just work (a key, or your SSH agent). The move runs

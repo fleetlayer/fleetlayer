@@ -194,7 +194,6 @@ fn claude_section(s: &Snapshot, accounts: &[Account], c: &Ctx) -> String {
             o,
             r#"<div class="list">{}</div>"#,
             empty(
-                "gauge",
                 "No account usage yet",
                 "The AI auth hub and the sessions on each machine report every account's use here."
             )

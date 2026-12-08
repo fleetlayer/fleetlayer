@@ -23,10 +23,11 @@ what you install, what each piece can read, and where the boundaries are.
 
 The installer is a short shell script. It needs no root and writes only to `~/.local/lib/fleetlayer/` and
 `~/.local/bin`. It downloads the release for your platform, checks it against the release's `SHA256SUMS`, and puts
-the binaries in place. Read it before you run it:
+the binaries in place. `fleetlayer.ai/install` redirects to `install.sh` on the repository's main branch on GitHub.
+Read it before you run it:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/fleetlayer/fleetlayer/main/install.sh -o install.sh
+curl -fsSL https://fleetlayer.ai/install -o install.sh
 less install.sh
 sh install.sh                                  # FLEETLAYER_VERSION=v0.4.1 sh install.sh pins a release
 ```

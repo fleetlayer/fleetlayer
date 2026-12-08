@@ -145,7 +145,7 @@ fn status_word(s: &str) -> &str {
     }
 }
 
-fn os_word(os: Option<&str>) -> &'static str {
+pub(crate) fn os_word(os: Option<&str>) -> &'static str {
     match os {
         Some("macos") => "macOS",
         Some("linux") => "Linux",
@@ -212,14 +212,9 @@ pub fn tile(name: &str, tone: &str) -> String {
     )
 }
 
-/// A list with nothing in it: an icon, a line, and what puts something there.
-pub fn empty(icon_name: &str, title: &str, body: &str) -> String {
-    format!(
-        r#"<div class="empty"><span class="empty-icon">{}</span><h3>{}</h3><p>{}</p></div>"#,
-        icon(icon_name),
-        esc(title),
-        body
-    )
+/// A list with nothing in it: a line, and what puts something there (no icon, as every empty state).
+pub fn empty(title: &str, body: &str) -> String {
+    format!(r#"<div class="empty"><h3>{}</h3><p>{}</p></div>"#, esc(title), body)
 }
 
 /// A dot that means something: a session's state or a machine's health.
@@ -336,9 +331,22 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
     let windows = s.open_windows();
 
     let mut o = errors(s);
+    // No computer yet: the one thing to do, and nothing else.
+    if machines.is_empty() && s.shared_sessions().is_empty() {
+        o.push_str(&page_head("Overview", ""));
+        o.push_str(&crate::first_run::add_computer(
+            crate::first_run::overview::TITLE,
+            crate::first_run::overview::BODY,
+        ));
+        return o;
+    }
     // The same count as the "Needs you" list below: what's waiting, the open windows and the problems.
     let need = waiting + windows.len() + problems;
-    let summary = if need == 0 {
+    // A computer and no session yet: nothing to report, so no status line above the next step.
+    let first = live.is_empty() && s.shared_sessions().is_empty();
+    let summary = if need == 0 && first {
+        String::new()
+    } else if need == 0 {
         format!(r#"{}Everything's running. Nothing needs you."#, dot("ok", "Healthy"))
     } else {
         let mut parts = vec![];
@@ -359,7 +367,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
             esc(&parts.join(", "))
         )
     };
-    o.push_str(&page_head("Fleet", &summary));
+    o.push_str(&page_head("Overview", &summary));
 
     // What needs the person, most urgent first, above everything else on the page.
     if waiting + problems + windows.len() > 0 {
@@ -419,6 +427,22 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
             );
         }
         o.push_str("</div></section>");
+    }
+
+    // A computer and no session yet: one line on what to do next, then the computer with its one button, without
+    // the numbers and lists that would all read zero.
+    if first {
+        if let Some((machine, _)) = machines.iter().find(|(_, ns)| ns.iter().any(|n| n.online)) {
+            let _ =
+                write!(o, r#"<p class="first-intro">{}</p>"#, crate::first_run::overview::first_session_body(machine));
+        }
+        o.push_str(r#"<section aria-labelledby="machines-h">"#);
+        // A count over a single card says nothing.
+        let count = (machines.len() > 1).then_some(machines.len());
+        o.push_str(&sec_head("machines-h", "Machines", count, Some(("/machines", "Details"))));
+        o.push_str(&crate::first_run::machines_card(&machines));
+        o.push_str("</section>");
+        return o;
     }
 
     // The four numbers, as one strip.
@@ -498,7 +522,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
         o.push_str(&event_row(e, now, true));
     }
     if s.events.is_empty() {
-        o.push_str(&empty("webhook", "No events yet", "Webhooks, CI results and schedules show here as they arrive."));
+        o.push_str(&empty("No events yet", "Webhooks, CI results and schedules show here as they arrive."));
     }
     o.push_str("</div></section>");
 
@@ -517,7 +541,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
         );
     }
     if active.is_empty() {
-        o.push_str(&empty("terminal-2", "Nothing working right now", "Sessions show here while their agent is busy."));
+        o.push_str(&empty("Nothing working right now", "Sessions show here while their agent is busy."));
     }
     o.push_str("</div></section></aside></div>");
     o
@@ -528,15 +552,10 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
 fn machine_list(s: &Snapshot, machines: &[(String, Vec<&Node>)], now: i64, page: Option<&Ctx>) -> String {
     let detail = page.is_some();
     if machines.is_empty() {
-        return format!(
-            r#"<div class="list">{}</div>"#,
-            empty(
-                "server",
-                "No machines yet",
-                "Add one with <code>fleetlayer up --join</code>: <a href=\"https://fleetlayer.ai/docs/guides/node-services/\">Add a machine</a>."
-            )
-        );
+        return crate::first_run::add_computer(crate::first_run::machines::TITLE, crate::first_run::machines::BODY);
     }
+    // Before the first session, each computer that's online offers to start one on it.
+    let first = s.live_sessions().next().is_none();
     let mut o = String::from(r#"<div class="list">"#);
     for (machine, nodes) in machines {
         let online = nodes.iter().any(|n| n.online);
@@ -557,7 +576,9 @@ fn machine_list(s: &Snapshot, machines: &[(String, Vec<&Node>)], now: i64, page:
         if !os_word(os).is_empty() {
             meta.push(os_word(os).to_string());
         }
-        meta.push(plural(nodes.len(), "node", "nodes"));
+        if nodes.len() > 1 {
+            meta.push(plural(nodes.len(), "node", "nodes"));
+        }
         if let Some(swap) = machine_swap(s, machine, nodes, now) {
             meta.push(swap);
         }
@@ -580,6 +601,14 @@ fn machine_list(s: &Snapshot, machines: &[(String, Vec<&Node>)], now: i64, page:
             if let Some(c) = page {
                 o.push_str(&crate::web::node_restart::row(s, n, c.csrf));
             }
+        }
+        if let Some(n) = nodes.iter().find(|n| n.online).filter(|_| first) {
+            let _ = write!(
+                o,
+                r#"<div class="mstart"><a class="btn btn-primary" href="/sessions/new?node={}">{}</a></div>"#,
+                esc(&enc(&n.name)),
+                esc(crate::first_run::sessions::ACTION)
+            );
         }
         o.push_str("</div>");
     }
@@ -785,14 +814,19 @@ fn event_row(e: &Event, now: i64, compact: bool) -> String {
 pub fn machines_with(s: &Snapshot, c: &Ctx, put: Option<&str>) -> String {
     let mut o = errors(s);
     let ms = s.machines();
-    o.push_str(&page_head(
-        "Machines",
-        &esc(&format!(
+    // Nodes come up only once a machine has more than one (a second Unix user): a newcomer's machine is just that.
+    let summary = if ms.is_empty() {
+        String::new()
+    } else if s.nodes.len() > ms.len() {
+        format!(
             "{} with {}. A node is one Unix user's Fleetlayer on a machine.",
             plural(ms.len(), "machine", "machines"),
             plural(s.nodes.len(), "node", "nodes")
-        )),
-    ));
+        )
+    } else {
+        format!("{}.", plural(ms.len(), "machine", "machines"))
+    };
+    o.push_str(&page_head("Machines", &esc(&summary)));
     if !s.ownerless.is_empty() {
         let n = s.ownerless.len();
         let _ = write!(
@@ -1024,6 +1058,12 @@ pub fn sessions(s: &Snapshot, c: &Ctx, f: SessionsFilter) -> String {
         Some(m) => format!(" in {}", manager_word(m)),
         None => String::new(),
     };
+    // Nothing anywhere yet, and no filter to blame: what shows up here, and how to start one.
+    if node.is_none() && manager.is_none() && s.live_sessions().next().is_none() {
+        o.push_str(&page_head("Sessions", ""));
+        o.push_str(&crate::first_run::no_sessions(s.nodes.iter().any(|n| n.online)));
+        return o;
+    }
     o.push_str(&page_head(
         "Sessions",
         &esc(&format!("{} running{in_}{where_}.", plural(live.len(), "session", "sessions"))),
@@ -1125,15 +1165,7 @@ pub fn sessions(s: &Snapshot, c: &Ctx, f: SessionsFilter) -> String {
         o.push_str("</div></section>");
     }
     if live.is_empty() {
-        let _ = write!(
-            o,
-            r#"<div class="list">{}</div>"#,
-            empty(
-                "terminal-2",
-                "No sessions running",
-                "Start one in your session manager, or with <code>fleetlayer session start</code>."
-            )
-        );
+        o.push_str(&crate::first_run::quiet(crate::first_run::sessions::FILTERED));
     }
     o
 }
@@ -1152,7 +1184,6 @@ pub fn events(s: &Snapshot, c: &Ctx) -> String {
     }
     if s.events.is_empty() {
         o.push_str(&empty(
-            "webhook",
             "No events yet",
             "Point a webhook at the control plane, or subscribe a session to CI results.",
         ));
@@ -1209,37 +1240,38 @@ pub fn approvals(s: &Snapshot, c: &Ctx) -> String {
     let mut o = errors(s);
     o.push_str(&page_head(
         "Approvals",
-        "Requests waiting for a person's answer, and the devices that approve with Touch ID or Face ID.",
+        if s.approver_keys.is_empty() {
+            "Requests waiting for a person's answer."
+        } else {
+            "Requests waiting for a person's answer, and the devices that approve with Touch ID or Face ID."
+        },
     ));
     let pending = s.pending_approvals();
-    o.push_str(r#"<section aria-labelledby="req-h">"#);
-    o.push_str(&sec_head("req-h", "Requests", Some(pending.len()), None));
-    o.push_str(r#"<div class="list">"#);
-    for a in &pending {
-        let _ = write!(
-            o,
-            r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><div class="row-sub">{}{}{}</div></div><div class="row-end"><span class="row-meta">{}</span>{}</div></div>"#,
-            tile("key", "warn"),
-            ask_title(a),
-            short_or_block(a.detail.as_deref().unwrap_or(""), |d| esc(&sentence(d))),
-            a.expires_at.map(|e| format!(" Expires {}.", esc(&until(e, now)))).unwrap_or_default(),
-            agent_words(a),
-            esc(&ago(a.created_at, now)),
-            approval_buttons(&a.id, &a.verb, a.strong, a.may_decide, c),
-        );
-    }
     if pending.is_empty() {
-        o.push_str(&empty(
-            "circle-check",
-            "Nothing waiting",
-            "Agents ask here, and on your phone, when the policy says a person decides.",
-        ));
+        o.push_str(&crate::first_run::quiet(crate::first_run::approvals::TITLE));
+    } else {
+        o.push_str(r#"<section aria-labelledby="req-h">"#);
+        o.push_str(&sec_head("req-h", "Requests", Some(pending.len()), None));
+        o.push_str(r#"<div class="list">"#);
+        for a in &pending {
+            let _ = write!(
+                o,
+                r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><div class="row-sub">{}{}{}</div></div><div class="row-end"><span class="row-meta">{}</span>{}</div></div>"#,
+                tile("key", "warn"),
+                ask_title(a),
+                short_or_block(a.detail.as_deref().unwrap_or(""), |d| esc(&sentence(d))),
+                a.expires_at.map(|e| format!(" Expires {}.", esc(&until(e, now)))).unwrap_or_default(),
+                agent_words(a),
+                esc(&ago(a.created_at, now)),
+                approval_buttons(&a.id, &a.verb, a.strong, a.may_decide, c),
+            );
+        }
+        o.push_str("</div>");
+        if !c.can_act {
+            o.push_str(r#"<p class="hint">You can see these but not decide them here: that needs <code>admin</code> on the dashboard in the access policy, and the dashboard's delegate token (“The dashboard” in the docs).</p>"#);
+        }
+        o.push_str("</section>");
     }
-    o.push_str("</div>");
-    if !c.can_act && !pending.is_empty() {
-        o.push_str(r#"<p class="hint">You can see these but not decide them here: that needs <code>admin</code> on the dashboard in the access policy, and the dashboard's delegate token (“The dashboard” in the docs).</p>"#);
-    }
-    o.push_str("</section>");
 
     // The devices that approve with Touch ID or Face ID: a new one is listed here at once, and one nobody meant to add
     // can be removed while its first ten minutes run.
@@ -1300,9 +1332,7 @@ pub fn access(s: &Snapshot, c: &Ctx) -> String {
     o.push_str(&sec_head("win-h", "Admin windows", None, None));
     o.push_str(r#"<div class="list">"#);
     if s.windows.is_empty() {
-        o.push_str(&empty(
-            "lock-open",
-            "No windowed roles",
+        o.push_str(&empty("No windowed roles",
             "A role can stay switched off until you <a href=\"https://fleetlayer.ai/docs/guides/admin-window/\">open a timed window for it</a>.",
         ));
     }
@@ -1399,7 +1429,7 @@ pub fn readings(s: &Snapshot, c: &Ctx) -> String {
         let _ = write!(
             o,
             r#"<div class="list">{}</div>"#,
-            empty("gauge", "No readings yet", "Nodes publish them as their plugins report.")
+            empty("No readings yet", "Nodes publish them as their plugins report.")
         );
     }
     o
@@ -1804,7 +1834,10 @@ mod tests {
         let s = crate::demo::Demo::new().snapshot();
         let c = ctx();
         let o = overview(&s, &c);
-        assert!(o.contains("<h1>Fleet</h1>") && o.contains("Needs you") && o.contains("billing-bugfix@workers"), "{o}");
+        assert!(
+            o.contains("<h1>Overview</h1>") && o.contains("Needs you") && o.contains("billing-bugfix@workers"),
+            "{o}"
+        );
         assert!(o.contains(r#"action="/_/approvals/ap_7d21""#));
         assert!(o.contains("old-mini") && o.contains("is offline"));
         for page in [
@@ -1933,8 +1966,13 @@ mod tests {
     fn an_empty_fleet_says_what_to_do() {
         let s = Snapshot::default();
         let c = ctx();
-        assert!(overview(&s, &c).contains("No machines yet"));
-        assert!(sessions(&s, &c, Default::default()).contains("No sessions running"));
+        let first = overview(&s, &c);
+        assert!(first.contains("Add your first computer") && first.contains("data-copy="), "{first}");
+        assert!(!first.contains("Machines online"), "no strip of zeros: {first}");
+        let none = sessions(&s, &c, Default::default());
+        assert!(none.contains("Your sessions show up here") && none.contains(r#"href="/machines""#), "{none}");
+        assert!(!none.contains("sessions-tools"), "no search over nothing: {none}");
+        assert!(machines_with(&s, &c, None).contains("Your computers show up here"));
         assert!(events(&s, &c).contains("No events yet"));
     }
 

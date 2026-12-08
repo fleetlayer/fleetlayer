@@ -180,7 +180,6 @@ fn machines_section(s: &Snapshot, hosts: &[&Reading], c: &Ctx) -> String {
             o,
             r#"<div class="list">{}</div>"#,
             empty(
-                "server",
                 "No machine is measured yet",
                 "Add the capacity plugin to one node on each machine: <code>fleetlayer-capacity</code> with the <code>reading.publish</code> grant."
             )

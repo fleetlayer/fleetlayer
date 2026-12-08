@@ -1,6 +1,6 @@
 #!/bin/sh
 # Install Fleetlayer's binaries for this user from the latest GitHub release:
-#   curl -fsSL https://raw.githubusercontent.com/fleetlayer/fleetlayer/main/install.sh | sh
+#   curl -fsSL https://fleetlayer.ai/install | sh
 # They go into ~/.local/lib/fleetlayer/, with symlinks in ~/.local/bin, and each release is kept as it was unpacked
 # in ~/.local/lib/fleetlayer/versions/<version>/ (the newest two). The binaries keep the same paths from one release
 # to the next, which is what lets macOS keep the permissions you gave them (docs/releasing.md). A node installed this
