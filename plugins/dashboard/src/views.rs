@@ -333,7 +333,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
     let mut o = errors(s);
     // No computer yet: the one thing to do, and nothing else.
     if machines.is_empty() && s.shared_sessions().is_empty() {
-        o.push_str(&page_head("Fleet", ""));
+        o.push_str(&page_head("Overview", ""));
         o.push_str(&crate::first_run::add_computer(
             crate::first_run::overview::TITLE,
             crate::first_run::overview::BODY,
@@ -367,7 +367,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
             esc(&parts.join(", "))
         )
     };
-    o.push_str(&page_head("Fleet", &summary));
+    o.push_str(&page_head("Overview", &summary));
 
     // What needs the person, most urgent first, above everything else on the page.
     if waiting + problems + windows.len() > 0 {
@@ -433,14 +433,13 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
     // the numbers and lists that would all read zero.
     if first {
         if let Some((machine, _)) = machines.iter().find(|(_, ns)| ns.iter().any(|n| n.online)) {
-            let _ = write!(
-                o,
-                r#"<p class="first-intro">{}</p>"#,
-                esc(&crate::first_run::overview::first_session_body(machine))
-            );
+            let _ =
+                write!(o, r#"<p class="first-intro">{}</p>"#, crate::first_run::overview::first_session_body(machine));
         }
         o.push_str(r#"<section aria-labelledby="machines-h">"#);
-        o.push_str(&sec_head("machines-h", "Machines", Some(machines.len()), Some(("/machines", "Details"))));
+        // A count over a single card says nothing.
+        let count = (machines.len() > 1).then_some(machines.len());
+        o.push_str(&sec_head("machines-h", "Machines", count, Some(("/machines", "Details"))));
         o.push_str(&crate::first_run::machines_card(&machines));
         o.push_str("</section>");
         return o;
@@ -1835,7 +1834,10 @@ mod tests {
         let s = crate::demo::Demo::new().snapshot();
         let c = ctx();
         let o = overview(&s, &c);
-        assert!(o.contains("<h1>Fleet</h1>") && o.contains("Needs you") && o.contains("billing-bugfix@workers"), "{o}");
+        assert!(
+            o.contains("<h1>Overview</h1>") && o.contains("Needs you") && o.contains("billing-bugfix@workers"),
+            "{o}"
+        );
         assert!(o.contains(r#"action="/_/approvals/ap_7d21""#));
         assert!(o.contains("old-mini") && o.contains("is offline"));
         for page in [

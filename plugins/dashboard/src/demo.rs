@@ -1216,7 +1216,11 @@ mod tests {
         assert!(s.nodes[0].online && s.nodes[0].status.is_some(), "laptop, online, with its plugins");
         assert!(s.sessions.is_empty() && s.events.is_empty() && s.approvals.is_empty() && s.tools.is_empty());
         let o = overview(&s, &c);
-        assert!(o.contains("laptop is connected.") && o.contains(r#"href="/sessions/new?node=laptop""#), "{o}");
+        assert!(
+            o.contains("Your computer <strong>laptop</strong> is connected.")
+                && o.contains(r#"href="/sessions/new?node=laptop""#),
+            "{o}"
+        );
         assert_eq!(o.matches("btn-primary").count(), 1, "one action: {o}");
         assert!(o.contains("No sessions yet") && o.contains("macOS"), "{o}");
         assert!(

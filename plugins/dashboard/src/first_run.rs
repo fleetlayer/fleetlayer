@@ -19,8 +19,12 @@ pub mod overview {
     pub const TITLE: &str = "Add your first computer";
     pub const BODY: &str = "Run this on the computer your agents work on. It shows up here within a minute.";
     pub const LEARN: &str = "How adding a computer works";
+    /// HTML: the computer's name in bold, so the sentence doesn't start with a lower-case word.
     pub fn first_session_body(machine: &str) -> String {
-        format!("{machine} is connected. Start a session here, or in your terminal as you always do.")
+        format!(
+            "Your computer <strong>{}</strong> is connected. Start a session here, or in your terminal as you always do.",
+            crate::views::esc(machine)
+        )
     }
 }
 
