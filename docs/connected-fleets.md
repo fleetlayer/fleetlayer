@@ -88,7 +88,7 @@ for that control plane.
 
 A peer belongs to the tenant it joined (`--tenant`), and a control plane can be a peer of only one tenant here. Every change
 goes into the audit log, and the control plane publishes `peer.changed` on the `access` channel for each one,
-including those made with `fleetlayer-control`.
+including those made with `fleetlayer admin`.
 
 ## What a peer record holds
 

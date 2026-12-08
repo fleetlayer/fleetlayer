@@ -34,7 +34,9 @@ stop it if you let them.
        to: "*@team-server"
    ```
 
-3. Start the session there as usual (`fleetlayer session start` on that node, or from the dashboard).
+3. Start the session there as usual (`fleetlayer session start` on that node, or from the dashboard). New Session on
+   the dashboard and the phone never picks a team's machine for you: you choose it, and the form marks it shared and
+   names who else can read and message sessions there.
 
 **The agent knows who is speaking.** On a machine that isn't the speaker's own, every message a person sends through
 Fleetlayer starts with a line naming them: `From David (the Fleetlayer app): can you rerun the flaky spec?`. Nobody

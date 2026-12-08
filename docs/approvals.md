@@ -10,9 +10,9 @@ Each request reaches you wherever you are, with everything you need to decide:
 
 You answer in whichever place you see it first:
 
-- **On your phone:** the Fleetlayer app's Approvals tab. Approve with Face ID, or refuse.
+- **On your phone:** the Fleetlayer app's Approvals tab. Approve with Face ID, or Deny.
 - **On your Mac:** a window opens with the request, ready for your fingerprint. Touch to approve ("Touch ID to
-  approve"), or press Refuse.
+  approve"), or press Deny.
 - **In the dashboard:** the Approvals page, from any browser you're signed in on.
 
 The first answer wins, and the others close. Every request and every answer goes into the audit log.
@@ -38,7 +38,7 @@ acts checks its signature itself: a change to your own instruction file, and pro
 ## What a request shows
 
 ```
-infra@mac-agents wants to call reveal on 1password@secrets
+infra on mac-agents wants to call “reveal”, a tool of the 1password plugin on secrets
   op://internal-infra/db/password
   op://terraform/aws-deploy/secret-key
 to run: ansible-playbook site.yml
@@ -46,8 +46,9 @@ why: apply the database firewall change
 once
 ```
 
-The first line is access control's own wording, built from names it checked. Below it is the agent's text, labelled
-as the agent's. A long request that can't be shown whole (about 8,000 characters) isn't put to you at all: it's
+The first line is the request in plain words, built from the names access control checked (the same sentence on
+every screen, from Fleetlayer's copy deck). Below it is the agent's text, marked as the agent's (on the dashboard, an
+orange bar beside it). A long request that can't be shown whole (about 8,000 characters) isn't put to you at all: it's
 refused, and the agent is told to ask for less.
 
 `once` means the approval covers exactly that request, one time. A policy can let an approval hold for a while
@@ -141,7 +142,7 @@ fingerprints, and tap **They match: confirm with passkey**.
 Until then, the Approvals tab says "Waiting for your passkey", and "Confirm with your passkey" opens the page again.
 The same screen lists your other approving devices, each with when it was last used; swipe one to remove it.
 "Remove from this phone" removes the key later. In the tab, Approve is a button behind Face ID, so a glance at the
-phone never approves anything. Refuse needs no Face ID.
+phone never approves anything. Deny needs no Face ID.
 
 **Why it's done this way.** A key that approves as you mustn't be addable by anything running as you, so:
 - each device enrols its own key, over HTTPS with its own device sign-in, never through a Fleetlayer node or the

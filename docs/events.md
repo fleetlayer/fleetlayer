@@ -193,7 +193,7 @@ fleetlayer endpoints                              # the endpoints you may read, 
   (`--filter workflow.status=failed`) to hear less, or `endpoint add --all-actions` to hear every job.
 - Changing them takes an agent on the endpoint's **owner node** (`fleetlayer admin endpoint add --owner <node>`, or
   `endpoint owner <endpoint> <node>` later) and `write` on `endpoint:<label>` in the [access policy](access-control.md);
-  seeing them takes `read`. An endpoint with no owner is changed only by the person, with `fleetlayer-control
+  seeing them takes `read`. An endpoint with no owner is changed only by the person, with `fleetlayer admin
   endpoint config`, which takes the same flags. Fleetlayer's default approvals ask the person before an agent's
   first `write` (held 30 days); a fleet with `ask: []` never asks.
 - Settings that would refuse every delivery are refused when they're set: an endpoint with a signing secret can't be

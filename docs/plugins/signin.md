@@ -25,6 +25,10 @@ SAML providers aren't supported yet.
    request ([below](#confirming-a-request-with-a-passkey)), adds someone an upstream provider vouches for as a member
    (`join`) and sets teams from a provider's groups. `fleetlayer admin signin revoke signin` stops it at once.
 
+   A plane whose approvals come only from people's device chains (`chain_approvals: true`, as on hosted planes) takes
+   no sign-in service: `signin token` refuses to make one, and a token made before is refused
+   ([Device chains](../device-chains.md#planes-whose-approvals-come-only-from-chains)).
+
 2. **Add the plugin** to a node of its own, under its own Unix user (or in a container), on an always-on machine,
    behind your HTTPS proxy. No agent may be able to read its folder or its token. Its signing keys are worth a
    sign-in as anyone, and the control plane takes its token's word for a passkey confirmation by any admin of any

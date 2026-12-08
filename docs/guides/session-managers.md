@@ -1,8 +1,8 @@
 # Try a new session manager without switching
 
 A session manager is the app your agents' terminals live in: [herdr](https://herdr.dev), [Rex](../rex.md),
-[tmux](../plugins/tmux.md), or none at all. Moving to a new one usually means moving everything at once, and finding
-out a week later what you miss. With Fleetlayer you don't have to. Each session manager has a plugin, the fleet sees
+[tmux](../plugins/tmux.md), [Orca](../plugins/orca.md), or none at all. Moving to a new one usually means moving
+everything at once, and finding out a week later what you miss. With Fleetlayer you don't have to. Each session manager has a plugin, the fleet sees
 sessions the same way whichever app holds them, and a session can move from one to another without losing its name,
 its messages or who started it.
 
@@ -32,7 +32,8 @@ plugins:
     command: fleetlayer-claude-code
 ```
 
-[The Rex plugin's page](../plugins/rex.md) and [the tmux plugin's page](../plugins/tmux.md) give their settings.
+[The Rex plugin's page](../plugins/rex.md), [the tmux plugin's](../plugins/tmux.md) and [Orca's](../plugins/orca.md)
+give their settings.
 `fleetlayer up` adds each one it finds on a fresh setup. After editing `node.yaml`, run `fleetlayer-node install`
 again, which checks the file and reloads the node's service with it. Then check that both plugins are running:
 

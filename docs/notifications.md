@@ -1,6 +1,6 @@
 # Notifications and session icons
 
-Each person's notification settings live on the control plane, so their phone, the web chat and the desktop app all
+Each person's notification settings live on the control plane, so their phone, the dashboard and any other app of theirs
 follow one set: which events notify them, on which of their devices, and which sessions they muted. Sessions' icons
 are on the control plane too, set by rule, so a project's sessions look the same everywhere. Agents can set both within the
 rules below: an agent setting up a project for a family or a team does the whole setup itself instead of asking each

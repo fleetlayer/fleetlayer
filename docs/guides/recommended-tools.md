@@ -41,8 +41,8 @@ things:
 
 But all agents share its relay, and any of them can list and drive every agent's tab. Its extension talks to the relay
 over its own authenticated link, so nothing like the bridge can sit in between to keep agents off pages they mustn't
-use. It also updates itself hourly by default. Use it for one person and one agent; for a fleet, Fleetlayer is
-borrowing its handoff instead.
+use. It also updates itself hourly by default. Use it for one person and one agent, and Fleetlayer's browser
+tool for a fleet.
 
 **Claude in Chrome**, Anthropic's extension, is the simplest for one Claude account on one machine, and shows what it's
 doing in Chrome's side panel. It only works for Claude, signed in on that machine, so it doesn't reach agents on

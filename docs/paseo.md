@@ -7,7 +7,7 @@ phone" ([Why Paseo](https://paseo.sh/docs/why)). It's open source under Apache 2
 also offers Hub, a service that starts agents from GitHub, Slack, Discord and other events, hosted or self-hosted
 ([Hub](https://paseo.sh/docs/hub)).
 
-Fleetlayer connects the agent sessions you already run, in herdr, Rex or tmux, on your laptop, a home server or a VPS,
+Fleetlayer connects the agent sessions you already run, in herdr, Rex, tmux or Orca, on your laptop, a home server or a VPS,
 into one fleet. Any session can message any other by name, events reach the agent that owns the work, and each agent
 works under access rules you set, with approvals and an audit log ([How Fleetlayer fits together](concepts.md)). It's
 open source under the Apache License 2.0, and you run every piece yourself.
@@ -42,7 +42,7 @@ Everything this page says about Paseo comes from its public documentation, linke
 - **Your agents run on several machines and you want them to work as one fleet.** One control plane knows every
   session by a name that stays put (`api@laptop`), and any session can message any other on any machine
   ([Watch, steer and message](guides/day-to-day.md)).
-- **You want to keep your session manager.** Fleetlayer works with herdr, Rex or tmux, so the
+- **You want to keep your session manager.** Fleetlayer works with herdr, Rex, tmux or Orca, so the
   agent runs in its usual terminal and your own terminals and apps keep working beside it
   ([Requirements](requirements.md)).
 - **You want rules over what agents may do.** One access policy across every machine decides whom each agent may
@@ -86,7 +86,7 @@ To hear when any other session finishes, use `fleetlayer watch`.
 | | Paseo | Fleetlayer |
 |---|---|---|
 | What it is | An app for coding with agents: daemon per machine, desktop, web, mobile and CLI clients ([Docs](https://paseo.sh/docs)) | A node per machine or Unix user, one control plane for the fleet, plugins as separate programs ([How it fits together](concepts.md)) |
-| Running the agent | The daemon runs the agent itself, through each provider's own interface or ACP ([Providers](https://paseo.sh/docs/providers)) | The agent runs in your session manager (herdr, Rex, tmux) and Fleetlayer attaches to it ([Harnesses](harnesses.md)), or the node runs an ACP agent with no terminal ([ACP agents](plugins/acp.md)) |
+| Running the agent | The daemon runs the agent itself, through each provider's own interface or ACP ([Providers](https://paseo.sh/docs/providers)) | The agent runs in your session manager (herdr, Rex, tmux, Orca) and Fleetlayer attaches to it ([Harnesses](harnesses.md)), or the node runs an ACP agent with no terminal ([ACP agents](plugins/acp.md)) |
 | Agents | Ten native providers, plus agents that speak ACP ([Supported providers](https://paseo.sh/docs/supported-providers)) | Claude Code, Codex, pi, OpenCode, Gemini CLI, Cursor's CLI and oh-my-pi, at different depths ([Harnesses](harnesses.md)) |
 | Several machines | Each client keeps a list of hosts; a daemon can route agent calls to a connected host, one hop ([Connected hosts](https://github.com/getpaseo/paseo/blob/main/docs/connected-hosts.md)) | Every session in one fleet under a stable `tab@node` name, each node keeping one outbound connection ([Add a machine](guides/node-services.md)) |
 | Agent-to-agent messages | By agent ID, on the same or a connected host, with finish notifications to the parent ([MCP](https://paseo.sh/docs/mcp)) | Any session by name on any machine, checked by the policy, audited, outside data marked; a session that starts another is its parent and hears once when it's done ([Watch, steer and message](guides/day-to-day.md)) |
@@ -110,6 +110,6 @@ To hear when any other session finishes, use `fleetlayer watch`.
 Any agent that can run a shell command can use Fleetlayer's command line, so an agent Paseo runs on a machine with a
 Fleetlayer node can send a message to a session in your fleet, or use a shared tool, under that machine's rules
 ([Requirements](requirements.md)). Fleetlayer doesn't see Paseo's own agents as sessions: it lists, messages and starts
-sessions in herdr, Rex and tmux, so a Paseo agent can't be messaged by name from the fleet.
+sessions in herdr, Rex, tmux and Orca, so a Paseo agent can't be messaged by name from the fleet.
 
 To start with Fleetlayer, see [Start here](getting-started.md).

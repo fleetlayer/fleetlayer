@@ -147,7 +147,8 @@ the details: what each piece carries, addresses, the control plane's nodes follo
 - **Joining a fleet that already has a control plane:** on the server, `fleetlayer admin node add <laptop name>`
   prints a token; on the laptop, save it to a file and run
   `fleetlayer up --join wss://control.example/v1/link --token-file <file>`. No control plane starts on the laptop.
-  When someone else runs that control plane (a hosted one), add `--untrusted`: the node then refuses what such a control plane
+  Where the control plane has a fleet key, `up` pins it before it writes anything: a hosted one's without asking, one set
+  up by hand on your yes or with `--root fr_…` ([When a node joins](../plane-root.md#when-a-node-joins)). When someone else runs that control plane (a hosted one), add `--untrusted`: the node then refuses what such a control plane
   mustn't make it do, such as writing your agents' instructions (the default for addresses under `fleetlayer.cloud`;
   [Access control](../access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)).
 

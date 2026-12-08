@@ -322,6 +322,23 @@ address is invalid), so a page offering it keeps the "type this address" text an
 leaves `ASWebAuthenticationSession`'s callbacks on the same scheme working) and hears it with `onOpenURL`; Android's
 existing intent filter catches it, and `Foreground.android.kt` tells it apart from the sign-in sheet's answers.
 
+### Pairing from a QR code
+
+The second form is a universal link on fleetlayer.ai, for the QR code `fleetlayer up` prints (an admin can also make a
+code with `fleetlayer admin device pair [<handle>]`):
+`https://fleetlayer.ai/connect#fleet=<host[:port]>&pair=<code>`. Everything rides in the fragment, which never reaches
+fleetlayer.ai's server; the address is a bare host with https implied, and one carrying a path, a user, a query or a
+fragment is refused, as is a link naming `fleet` or `pair` twice. On a phone with the app the link opens it
+(`applinks:fleetlayer.ai` in the app's entitlements, matched by the site's apple-app-site-association file); on one
+without, the page leads to the App Store and then "Open in Fleetlayer", which rebuilds the app's own link from the
+fragment. The scheme form takes an optional `pair=` too.
+
+A link with a pairing code always stops at "Connect to <host>?", the host shown exactly as it will be used, with one
+Connect button and Cancel. Connect trades the code (`flp_`, ten minutes, works once) at `POST /v1/devices/pair` for an
+ordinary device token, kept as a signed-in device's would be: no sign-in sheet and no passkeys. A 403 or 409 is final
+and the code is dropped; no answer keeps it to try again. The code lives only in the form, never in logs, crash
+reports or saved state.
+
 ## Sharing a screenshot straight to a session
 
 The share sheet's "Fleetlayer" is an iOS share extension: a second program in its own sandbox, which can't read the
