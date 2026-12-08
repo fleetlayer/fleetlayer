@@ -52,8 +52,15 @@ fn program(unit: &str) -> anyhow::Result<Vec<String>> {
 }
 
 fn pid_of(unit: &str) -> Option<i32> {
-    let pid: i32 = std::fs::read_to_string(run_dir().join(format!("{unit}.pid"))).ok()?.trim().parse().ok()?;
+    let pid = pid_file(unit)?;
     alive(pid).then_some(pid)
+}
+
+/// The pid a unit's pid file names. Never 0, 1 or below: kill and waitpid read those as "every process" or "any
+/// child", so a damaged file mustn't reach them.
+fn pid_file(unit: &str) -> Option<i32> {
+    let pid: i32 = std::fs::read_to_string(run_dir().join(format!("{unit}.pid"))).ok()?.trim().parse().ok()?;
+    (pid > 1).then_some(pid)
 }
 
 fn alive(pid: i32) -> bool {
@@ -102,7 +109,7 @@ pub fn exited(kind: &Kind) -> Option<String> {
     if !process_mode() {
         return None;
     }
-    let pid: i32 = std::fs::read_to_string(run_dir().join(format!("{unit}.pid"))).ok()?.trim().parse().ok()?;
+    let pid = pid_file(unit)?;
     // Reap it if it's this process's child (started here again after a move was undone): until then it stays a
     // zombie, which counts as alive.
     let _ = nix::sys::wait::waitpid(nix::unistd::Pid::from_raw(pid), Some(nix::sys::wait::WaitPidFlag::WNOHANG));

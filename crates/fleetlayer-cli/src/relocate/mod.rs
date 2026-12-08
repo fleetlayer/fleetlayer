@@ -517,7 +517,12 @@ fn restart_here(kind: &Kind, here: &Here, j: &Journal) -> anyhow::Result<()> {
 /// Once it's started here again: wait until it's healthy here (sc-11579: a control plane that couldn't listen again
 /// was reported as running), then have this machine's node link to it at once. An error says why it isn't healthy.
 async fn back_here(kind: &Kind, j: &Journal) -> anyhow::Result<()> {
-    let healthy = receive::wait_healthy(kind, &j.here_health, "here").await;
+    // A journal from before the check names no timeout: undo it as it was undone then, unchecked.
+    let healthy = if j.here_health.timeout_secs == 0 {
+        Ok(())
+    } else {
+        receive::wait_healthy(kind, &j.here_health, "here").await
+    };
     relink_here().await;
     healthy
 }
@@ -525,8 +530,9 @@ async fn back_here(kind: &Kind, j: &Journal) -> anyhow::Result<()> {
 /// The error when a move failed and it didn't come back healthy here either: both, and where to look.
 fn not_back(e: &anyhow::Error, back: &anyhow::Error) -> anyhow::Error {
     anyhow::anyhow!(
-        "not moved: {e}. It was started here again, but it isn't healthy here: {back}. Nothing of it is left there: \
-         fix what stops it here, then start it again"
+        "not moved: {e}. It was started here again, but it isn't healthy here: {back}. Nothing of it is left there. \
+         Its log says why (`journalctl --user -u fleetlayer-<name>` on Linux, ~/Library/Logs/fleetlayer-<name>.log on a \
+         Mac); its service keeps restarting it, so once that's fixed it comes back by itself"
     )
 }
 
@@ -1062,14 +1068,16 @@ pub async fn run(a: MoveArgs) -> anyhow::Result<()> {
     // Stop it here.
     if let Err(e) = stop_here(&kind, &here, &i, link_url.as_deref(), &mut j) {
         let back = match restart_here(&kind, &here, &j) {
-            Ok(()) => back_here(&kind, &j).await,
-            Err(b) => Err(b),
+            Ok(()) => back_here(&kind, &j)
+                .await
+                .map_err(|b| anyhow::anyhow!("{e}; started here again, it isn't healthy: {b}")),
+            Err(b) => {
+                relink_here().await;
+                Err(anyhow::anyhow!("{e}; and it couldn't be started here again: {b}"))
+            }
         };
         j.remove();
-        return Err(abort(match back {
-            Ok(()) => e,
-            Err(b) => anyhow::anyhow!("{e}; started here again, it isn't healthy: {b}"),
-        }));
+        return Err(abort(back.err().unwrap_or(e)));
     }
     println!("Stopped it here.");
 

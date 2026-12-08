@@ -60,7 +60,8 @@ If anything fails before step 4 says healthy, the move undoes itself on the othe
 again, as it was. It starts it here again only once the other machine has confirmed it's stopped there, so two
 copies never run: if that can't be confirmed (the connection dropped), it says so and leaves it stopped. Started here
 again, the piece must come back healthy (for at least half a minute it waits): if it can't (its port was taken while
-it was stopped, say), the move says so with the end of its log, so fix that and start it again.
+it was stopped, say), the move says so and where its log is. Its service keeps restarting it, so it comes back by
+itself once what stopped it is fixed.
 
 ### A move that stopped part-way
 

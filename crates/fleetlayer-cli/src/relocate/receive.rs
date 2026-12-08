@@ -383,7 +383,9 @@ async fn unhealthy(kind: &Kind, req: &HealthRequest) -> Option<String> {
     match kind {
         Kind::Control | Kind::Gateway => {
             let listen = req.listen.as_deref()?;
-            let host = if *kind == Kind::Gateway { "fleetlayer.localhost" } else { "localhost" };
+            // The gateway answers its own routes for a loopback Host whatever its `domain:` (fleetlayer.localhost is
+            // a foreign host to one with a domain of its own, answered 421).
+            let host = if *kind == Kind::Gateway { "127.0.0.1" } else { "localhost" };
             match tokio::task::block_in_place(|| http_get(listen, host, "/healthz")) {
                 Some((c, _)) if (200..300).contains(&c) => None,
                 Some((c, body)) => Some(format!("/healthz on {listen} answered {c}: {}", body.trim())),
@@ -460,7 +462,9 @@ pub async fn wait_healthy(kind: &Kind, req: &HealthRequest, place: &str) -> anyh
             Some(why) if let Some(log) = services::exited(kind) => {
                 anyhow::bail!("it stopped {place} ({why}); the end of its log:\n{log}")
             }
-            Some(why) if Instant::now() >= until => anyhow::bail!("not healthy after {}s: {why}", req.timeout_secs),
+            Some(why) if Instant::now() >= until => {
+                anyhow::bail!("not healthy after {}s: {why}", req.timeout_secs.max(1))
+            }
             Some(_) => tokio::time::sleep(Duration::from_millis(500)).await,
         }
     }
