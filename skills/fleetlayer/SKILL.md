@@ -662,7 +662,9 @@ only in the node's token file. Once a tenant's policy is signed, `acl apply` is 
 sealed a policy with rules for single sessions has to be signed: a change is the person signing the new file on their
 device. Give them the command it names; if
 `sign-policy` says the plane's history was rolled back or forked, or asks for `--on <hash>`, don't pick a hash for
-them: tell them, since they check that version with the admin who signed it.
+them: tell them, since they check that version with the admin who signed it. If it warns that a version was signed by
+someone who isn't an admin any more, never add `--accept-removed-signers` for them: that's for their own scripts, once
+they've checked those versions with the other admins.
 
 ## Readings
 

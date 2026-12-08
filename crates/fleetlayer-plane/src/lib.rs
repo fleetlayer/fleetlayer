@@ -24,6 +24,7 @@ pub mod join;
 pub mod kit;
 pub mod link;
 pub mod policy;
+pub mod policy_read;
 pub mod root;
 pub mod storage;
 pub mod support;

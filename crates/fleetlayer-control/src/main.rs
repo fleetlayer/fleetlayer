@@ -2972,6 +2972,7 @@ async fn serve(
         .route("/v1/guests/{name}/promote", axum::routing::post(api::post_guest_promote))
         .route("/v1/policy", get(api::get_policy).post(signed_policy::post))
         .route("/v1/policy/head", get(signed_policy::get_head))
+        .route("/v1/policy/versions", get(signed_policy::get_versions))
         .route("/v1/access", get(api::get_access))
         .route("/v1/links", get(api::get_links).post(api::post_link))
         .route("/v1/nodes/ownerless", get(api::get_ownerless))

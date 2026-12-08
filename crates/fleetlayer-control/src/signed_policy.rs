@@ -17,6 +17,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use fleetlayer_plane::policy::{Head, MAX_POLICY, SignedPolicy};
+use fleetlayer_plane::policy_read::ReadProof;
 use serde_json::{Value, json};
 
 use crate::App;
@@ -195,6 +196,46 @@ pub async fn get_head(
         None => json!({"tenant": q.tenant, "version": 0}),
         Some(p) => json!({"tenant": q.tenant, "version": p.version, "hash": p.hash(), "at": p.at}),
     }))
+}
+
+/// Versions served per page by `GET /v1/policy/versions`: up to 256 KiB each, so a page stays under ten megabytes.
+pub const VERSIONS_PAGE: usize = 32;
+
+#[derive(serde::Deserialize)]
+pub struct VersionsQuery {
+    #[serde(default = "default_tenant")]
+    tenant: String,
+    #[serde(default)]
+    after: u64,
+}
+
+/// `GET /v1/policy/versions?tenant=<id>&after=<n>`: `tenant`'s signed versions after `after`, oldest first, at most
+/// [`VERSIONS_PAGE`] (`more` when there are others after them), so an admin device can replay the history before it
+/// signs on top of a version it didn't sign (`fleetlayer plane root sign-policy`).
+///
+/// **Admins only**, by a [`ReadProof`] from an admin device of the root now in the `fleetlayer-admin-proof` header.
+/// Only admins sign, so only they need the history; it can be widened later without breaking anyone, whereas narrowing
+/// it later would.
+pub async fn get_versions(
+    State(app): State<Arc<App>>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<VersionsQuery>,
+) -> Result<Json<Value>, Refusal> {
+    let unauthorized = |why: String| (StatusCode::UNAUTHORIZED, why);
+    let header = headers
+        .get(fleetlayer_plane::policy_read::HTTP_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| unauthorized("an admin device's proof is needed (fleetlayer plane root sign-policy sends one)".into()))?;
+    let proof = ReadProof::from_header(header).map_err(unauthorized)?;
+    let s = crate::plane_root::state(&app.db)
+        .await
+        .map_err(internal)?
+        .ok_or((StatusCode::CONFLICT, "this plane has no root yet".to_string()))?;
+    proof.check(&q.tenant, &s, jiff::Timestamp::now().as_second()).map_err(|e| (StatusCode::FORBIDDEN, e))?;
+    let mut versions = between(&app.db, &q.tenant, q.after, u64::MAX >> 1, VERSIONS_PAGE + 1).await.map_err(internal)?;
+    let more = versions.len() > VERSIONS_PAGE;
+    versions.truncate(VERSIONS_PAGE);
+    Ok(Json(json!({"tenant": q.tenant, "versions": versions, "more": more})))
 }
 
 /// Who signed `tenant`'s policy in force, for `GET /v1/policy` and the dashboard: null when it isn't signed.

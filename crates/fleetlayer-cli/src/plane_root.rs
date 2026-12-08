@@ -100,6 +100,10 @@ pub enum RootCommand {
         /// a file kept in git (`--policy-file`): commit it there, and the plane checks and takes it.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Sign without asking when a version since the one this device checked was signed by someone who isn't an
+        /// admin now. For scripts only: check those versions with the other admins first.
+        #[arg(long)]
+        accept_removed_signers: bool,
     },
     /// Every admin device lost, or one stolen: use the recovery kit to make this device the only admin. Writes a new
     /// kit to `--kit-out`; the old one stops working.
@@ -517,10 +521,10 @@ pub(crate) async fn post(
         Err(e) => return Sent::Unknown(anyhow!("{url}: {e}")),
     };
     if status.is_client_error() {
-        return Sent::Refused(anyhow!("{url}: {} {}", status.as_u16(), text.trim()));
+        return Sent::Refused(anyhow!("{url}: {} {}", status.as_u16(), crate::plane_policy::shown(&text)));
     }
     if !status.is_success() {
-        return Sent::Unknown(anyhow!("{url}: {} {}", status.as_u16(), text.trim()));
+        return Sent::Unknown(anyhow!("{url}: {} {}", status.as_u16(), crate::plane_policy::shown(&text)));
     }
     Sent::Taken(serde_json::from_str(&text).unwrap_or(Value::Null))
 }
@@ -583,7 +587,7 @@ pub(crate) async fn fetch_chain(client: &reqwest::Client, base: &str) -> anyhow:
         return Ok(None);
     }
     if status != 200 {
-        bail!("{base}: {status} {v}");
+        bail!("{base}: {status} {}", crate::plane_policy::shown(&v.to_string()));
     }
     let versions: Vec<Version> = serde_json::from_value(v["versions"].clone()).context("the plane's root")?;
     let state = root::replay(&versions, None, now()).map_err(|e| anyhow!("the plane's root doesn't check out: {e}"))?;
@@ -880,12 +884,19 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 Sent::Refused(e) | Sent::Unknown(e) => return Err(e),
             }
         }
-        RootCommand::SignPolicy { url, policy, tenant, on, out } => {
+        RootCommand::SignPolicy { url, policy, tenant, on, out, accept_removed_signers } => {
             use crate::plane_policy::{Kept, Pending, PlaneHead, base, keep, kept};
             let base_url = base_url(&url)?;
             let pins = read_pins(&dir)?;
             let (id, versions, s, _) = fetch_for(&client, &base_url, &pins, None, false, None).await?;
             check_pin(pins.get(&id), &versions, &s)?;
+            // The pin moves on with the root, so a plane can't later show this device an older root (one in which an
+            // admin since removed was still one) to vouch for a version that admin signed.
+            let pin = pin_for(&s, &base_url, pins.get(&id).and_then(|p| p.device.clone()));
+            write_pins(&dir, &place(pins.clone(), &base_url, &id, pin, false))?;
+            if !json_out {
+                eprintln!("Checked against version {} of plane root {}.", s.version, s.root);
+            }
             let text = std::fs::read_to_string(&policy).with_context(|| policy.display().to_string())?;
             rules_in(&policy)?;
             let mut head_url = reqwest::Url::parse(&format!("{base_url}/v1/policy/head"))?;
@@ -893,20 +904,19 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             let head_url = head_url.to_string();
             let (status, head) = get(&client, &head_url).await?;
             if status != 200 {
-                bail!("{head_url}: {status} {head}");
+                bail!("{head_url}: {status} {}", crate::plane_policy::shown(&head.to_string()));
             }
             let plane = PlaneHead {
-                version: head["version"].as_u64().ok_or_else(|| anyhow!("{head_url}: no version in {head}"))?,
+                version: head["version"].as_u64().ok_or_else(|| anyhow!("{head_url}: no version in its answer"))?,
                 hash: head["hash"].as_str().map(str::to_string),
             };
-            let plane_at = head["at"].as_i64().unwrap_or(0);
+            let mut plane_at = head["at"].as_i64().unwrap_or(0);
             if plane_at > now() + fleetlayer_plane::policy::SKEW_S {
                 bail!(
                     "the plane says its newest version was signed in the future ({plane_at}): not signing on top of it"
                 );
             }
             let mine = kept(&dir, &s.root, &tenant)?;
-            let (version, prev) = base(&tenant, mine.as_ref(), &plane, on.as_deref())?;
             let sealed = std::fs::read(device_path(&dir, &id))
                 .with_context(|| format!("this device has no key for plane {id}"))?;
             let passphrase = match &inputs.passphrase {
@@ -919,6 +929,40 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 bail!("this device ({}) isn't one of the root's admins any more", admin.kid);
             }
             let signer = Borrowed { key: &keys.sign, admin };
+            // A head this device didn't sign: replay every version since the one it checked and show who signed each,
+            // before anything is asked of the person (`--on`, or signing on top of a removed admin's version).
+            let at_plane = |v: u64, h: &str| v == plane.version && Some(h) == plane.hash.as_deref();
+            let checked = mine.as_ref().is_some_and(|k| {
+                at_plane(k.version, &k.hash) || k.pending.as_ref().is_some_and(|p| at_plane(p.version, &p.hash))
+            });
+            let mut removed = false;
+            if plane.version > 0 && !checked {
+                let after = mine.as_ref().map_or(0, |k| k.version.saturating_sub(1));
+                let proof = || {
+                    fleetlayer_plane::policy_read::ReadProof::make(&s.root, &tenant, &signer, now()).map_err(|e| anyhow!(e))
+                };
+                let fetched = crate::plane_policy::fetch(&client, &base_url, &tenant, after, proof).await?;
+                let roots = fleetlayer_plane::chain::root_states(&versions, Some(&s.root), now()).map_err(|e| anyhow!(e))?;
+                let rows = crate::plane_policy::review(&tenant, mine.as_ref(), &plane, &fetched, &roots, now())?;
+                let (shown, any_removed) = crate::plane_policy::describe(&tenant, &rows, &signer.admin.kid);
+                eprint!("{shown}");
+                removed = any_removed;
+                // The newest version's own time, as signed, rather than the one the plane's head names.
+                if let Some(last) = fetched.last() {
+                    plane_at = last.at;
+                }
+            }
+            let (version, prev) = base(&tenant, mine.as_ref(), &plane, on.as_deref())?;
+            if removed && !accept_removed_signers {
+                let answer = ask("Sign on top of these versions? [y/N] ", false)?;
+                if !answer.trim().eq_ignore_ascii_case("y") {
+                    bail!("not signed: check those versions with the other admins first");
+                }
+            }
+            if plane.version > 0 && !checked {
+                let hash = plane.hash.clone().unwrap_or_default();
+                keep(&dir, Kept { root: s.root.clone(), tenant: tenant.clone(), version: plane.version, hash, pending: None })?;
+            }
             let at = now().max(plane_at);
             let draft = fleetlayer_plane::policy::Draft {
                 root: &s.root,

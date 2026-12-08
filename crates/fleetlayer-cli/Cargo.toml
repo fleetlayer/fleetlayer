@@ -19,6 +19,7 @@ fleetlayer-secrets.workspace = true
 fleetlayer-plane = { path = "../fleetlayer-plane" }
 serde.workspace = true
 serde_json.workspace = true
+similar = { version = "3.2.1", default-features = false, features = ["text"] }
 jiff.workspace = true
 tokio.workspace = true
 anyhow.workspace = true

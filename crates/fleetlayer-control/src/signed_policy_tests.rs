@@ -2,7 +2,7 @@ use axum::http::StatusCode;
 use fleetlayer_plane::envelope::EdSigner;
 use fleetlayer_plane::policy::{Draft, SignedPolicy};
 
-use super::{accept, newest, required, signer_of};
+use super::{VERSIONS_PAGE, VersionsQuery, accept, get_versions, newest, required, signer_of};
 use crate::authz::{effective, remove, store};
 use crate::browser_keys::tests::{ed, now, planted};
 
@@ -198,4 +198,48 @@ async fn a_node_that_asks_for_the_versions_between_gets_them_with_the_message() 
     assert_eq!(again.tenants[0].between, vec![serde_json::to_value(&v2).unwrap()]);
     let other = RpcError::refused("no gap");
     assert!(crate::session_rules::with_between(&app, &other, Some(&carried)).await.is_none());
+}
+
+#[tokio::test]
+async fn only_an_admin_device_reads_a_tenants_versions_a_page_at_a_time() {
+    use axum::extract::{Query, State};
+    use axum::http::{HeaderMap, HeaderValue};
+    use fleetlayer_plane::policy_read::{HTTP_HEADER, ReadProof};
+    let (app, root) = planted().await;
+    let admin = EdSigner::new(ed(1).0);
+    let mut prev: Option<String> = None;
+    let n = VERSIONS_PAGE as u64 + 2;
+    for v in 1..=n {
+        let text = if v % 2 == 0 { A } else { B };
+        let p = sign(&root, &admin, v, prev.as_deref(), text, now() - 100 + i64::try_from(v).unwrap());
+        accept(&app.db, &p, now()).await.unwrap();
+        prev = Some(p.hash());
+    }
+    let ask = |proof: Option<ReadProof>, after: u64| {
+        let app = app.clone();
+        async move {
+            let mut h = HeaderMap::new();
+            if let Some(p) = proof {
+                h.insert(HTTP_HEADER, HeaderValue::from_str(&p.to_header()).unwrap());
+            }
+            get_versions(State(app), h, Query(VersionsQuery { tenant: "default".into(), after })).await
+        }
+    };
+    assert_eq!(ask(None, 0).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
+    let stranger = ReadProof::make(&root, "default", &EdSigner::new(ed(2).0), now()).unwrap();
+    assert_eq!(ask(Some(stranger), 0).await.unwrap_err().0, StatusCode::FORBIDDEN);
+    let stale = ReadProof::make(&root, "default", &admin, now() - 3600).unwrap();
+    assert_eq!(ask(Some(stale), 0).await.unwrap_err().0, StatusCode::FORBIDDEN);
+    let other = ReadProof::make(&root, "another", &admin, now()).unwrap();
+    assert_eq!(ask(Some(other), 0).await.unwrap_err().0, StatusCode::FORBIDDEN, "a proof for another tenant");
+
+    let proof = ReadProof::make(&root, "default", &admin, now()).unwrap();
+    let first = ask(Some(proof.clone()), 0).await.unwrap().0;
+    let got: Vec<SignedPolicy> = serde_json::from_value(first["versions"].clone()).unwrap();
+    assert_eq!(got.len(), VERSIONS_PAGE);
+    assert_eq!((got[0].version, first["more"].as_bool()), (1, Some(true)));
+    let rest = ask(Some(proof), VERSIONS_PAGE as u64).await.unwrap().0;
+    let got: Vec<SignedPolicy> = serde_json::from_value(rest["versions"].clone()).unwrap();
+    assert_eq!(got.iter().map(|p| p.version).collect::<Vec<_>>(), vec![n - 1, n]);
+    assert_eq!(rest["more"].as_bool(), Some(false));
 }
