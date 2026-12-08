@@ -72,7 +72,9 @@ pub(crate) async fn guard(app: &App, headers: &HeaderMap) -> Result<String, (Sta
     if crate::chain_approvals::on(&app.db).await.map_err(internal)? {
         return Err((
             StatusCode::FORBIDDEN,
-            "this plane's approvals come from people's device chains, so it takes no sign-in service".to_string(),
+            "this control plane's approvals come from people's device chains, so it takes no sign-in \
+                service"
+                .to_string(),
         ));
     }
     let token = headers

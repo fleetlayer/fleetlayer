@@ -179,7 +179,7 @@ pub async fn active_peer(db: &Db, plane_id: &str) -> Option<Peer> {
 fn check_peer_card(peer: &Peer, signed: &Signed, at: i64) -> Result<plane::Card, String> {
     let card = plane::check_card(signed, at)?;
     if card.id != peer.plane {
-        return Err(format!("the card is plane {}'s, not {}'s", card.id, peer.plane));
+        return Err(format!("the card is control plane {}'s, not {}'s", card.id, peer.plane));
     }
     if !plane::extends(&peer.history, &card.history) {
         return Err(format!("{}'s card doesn't extend the key history pinned for it", peer.name));
@@ -445,7 +445,7 @@ impl Registry {
                 let since = closed.get(&p.plane).copied().unwrap_or(*STARTED);
                 if at - since >= DOWN_PROBLEM {
                     out.push(format!(
-                        "connected fleet {}: it hasn't linked for {} minutes (it dials this plane)",
+                        "connected fleet {}: it hasn't linked for {} minutes (it dials this control plane)",
                         p.name,
                         (at - since) / 60
                     ));
@@ -511,14 +511,14 @@ impl Wire {
         loop {
             match self {
                 Wire::Server(s) => match s.recv().await {
-                    None | Some(Ok(Message::Close(_))) => return Err("the other plane closed the link".into()),
+                    None | Some(Ok(Message::Close(_))) => return Err("the other control plane closed the link".into()),
                     Some(Err(e)) => return Err(e.to_string()),
                     Some(Ok(Message::Text(t))) => return Ok(Frame::Text(t.to_string())),
                     Some(Ok(Message::Binary(b))) => return Ok(Frame::Bin(b.to_vec())),
                     Some(Ok(_)) => continue,
                 },
                 Wire::Client(c) => match c.next().await {
-                    None | Some(Ok(M::Close(_))) => return Err("the other plane closed the link".into()),
+                    None | Some(Ok(M::Close(_))) => return Err("the other control plane closed the link".into()),
                     Some(Err(e)) => return Err(e.to_string()),
                     Some(Ok(M::Text(t))) => return Ok(Frame::Text(t.to_string())),
                     Some(Ok(M::Binary(b))) => return Ok(Frame::Bin(b.to_vec())),
@@ -544,7 +544,7 @@ impl Wire {
         self.send_text(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string()).await?;
         let Frame::Text(t) = tokio::time::timeout(STEP, self.recv())
             .await
-            .map_err(|_| "the other plane took too long".to_string())??
+            .map_err(|_| "the other control plane took too long".to_string())??
         else {
             return Err("a binary frame during the handshake".into());
         };
@@ -553,7 +553,7 @@ impl Wire {
             return Err("an answer to another request".into());
         }
         if let Some(m) = v["error"]["message"].as_str() {
-            return Err(format!("the other plane refused: {m}"));
+            return Err(format!("the other control plane refused: {m}"));
         }
         Ok(v["result"].clone())
     }
@@ -752,7 +752,7 @@ async fn dial_once(app: &Arc<App>, keys: &Arc<dyn PlaneKeys>, peer: &Peer) -> Re
         contract: offer.clone(),
     };
     let a = wire.ask(1, "peer/hello", serde_json::to_value(&hello).map_err(|e| e.to_string())?).await?;
-    let a: HelloAnswer = serde_json::from_value(a).map_err(|e| format!("the other plane's answer: {e}"))?;
+    let a: HelloAnswer = serde_json::from_value(a).map_err(|e| format!("the other control plane's answer: {e}"))?;
     let theirs = check_peer_card(peer, &a.card, at)?;
     let (nonce_a, eph_a, ct) = (unb64_32(&a.nonce, "nonce")?, unb64_32(&a.eph, "eph")?, unb64(&a.ct, "ct")?);
     let t = pl::transcript(
@@ -775,8 +775,10 @@ async fn dial_once(app: &Arc<App>, keys: &Arc<dyn PlaneKeys>, peer: &Peer) -> Re
                 .map_err(|m| m.message("control plane", "peer's control plane"))?;
             (pl::bind_contract(&t, &json!(o), &json!(answer)), Some(agreed))
         }
-        (Some(_), None) => return Err("the other plane answered the contract handshake without a contract".into()),
-        (None, Some(_)) => return Err("the other plane answered with a contract it wasn't offered".into()),
+        (Some(_), None) => {
+            return Err("the other control plane answered the contract handshake without a contract".into());
+        }
+        (None, Some(_)) => return Err("the other control plane answered with a contract it wasn't offered".into()),
     };
     let keep = match check_pin(pinned.as_ref(), agreed.as_ref(), &peer.name, at) {
         Ok(keep) => keep,
@@ -795,7 +797,8 @@ async fn dial_once(app: &Arc<App>, keys: &Arc<dyn PlaneKeys>, peer: &Peer) -> Re
         Failed(e, kind)
     };
     let b = wire.ask(2, "peer/prove", json!({"card": own_signed, "proof": proof})).await.map_err(after)?;
-    let b: ProveAnswer = serde_json::from_value(b).map_err(|e| after(format!("the other plane's proof: {e}")))?;
+    let b: ProveAnswer =
+        serde_json::from_value(b).map_err(|e| after(format!("the other control plane's proof: {e}")))?;
     let kid = pl::check_proof(&theirs, &b.proof, &own.id, Role::Acceptor, &t, now()).map_err(after)?;
     keep_card(&app.db, peer, &a.card, &theirs, now()).await.map_err(after)?;
     pin_contract(&app.db, &peer.plane, keep.as_ref()).await.map_err(after)?;
@@ -862,9 +865,9 @@ async fn handshake_accept(
         // Before anything is signed or sent: an active peer that joined this plane, not held off.
         let peer = active_peer(&app.db, &h.plane)
             .await
-            .ok_or_else(|| tell(format!("{} isn't an active peer of this plane", h.plane), None))?;
+            .ok_or_else(|| tell(format!("{} isn't an active peer of this control plane", h.plane), None))?;
         if peer.dials() {
-            return Err(tell(format!("this plane joined {}, so it dials the link", peer.name), None));
+            return Err(tell(format!("this control plane joined {}, so it dials the link", peer.name), None));
         }
         if app.links.peers.held(&peer.plane).await {
             return Err(tell(format!("{} is held off after too many links", peer.name), None));
@@ -1288,7 +1291,7 @@ mod tests {
         }
         assert!(!r.dial_due("b").await, "backing off");
         // Refused by the other plane (or suspended there): an hour, then two.
-        r.dialled("b", Some(Failed::from(format!("the other plane refused: {REFUSED}")))).await;
+        r.dialled("b", Some(Failed::from(format!("the other control plane refused: {REFUSED}")))).await;
         assert!(r.dial.lock().await["b"].next.unwrap() >= Instant::now() + REFUSED_MIN - Duration::from_secs(1));
         r.dialled("b", Some(Failed("x".into(), Kind::Refused))).await;
         assert!(r.dial.lock().await["b"].next.unwrap() >= Instant::now() + REFUSED_MIN * 2 - Duration::from_secs(1));

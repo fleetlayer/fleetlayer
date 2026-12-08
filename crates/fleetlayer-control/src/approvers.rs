@@ -222,9 +222,11 @@ pub async fn enroll(
 ) -> Result<Enrolled, String> {
     let handle = handle.strip_prefix("person:").unwrap_or(handle);
     if crate::chain_approvals::on(&app.db).await.map_err(|e| e.to_string())? {
-        return Err("this plane's approvals come from people's device chains: a device decides once it's on its \
+        return Err(
+            "this control plane's approvals come from people's device chains: a device decides once it's on its \
                     person's chain (fleetlayer plane chain add-device, or the Fleetlayer app), with no approver key"
-            .into());
+                .into(),
+        );
     }
     if !valid_name(name) {
         return Err("a key's name is one line of 1 to 60 characters".into());

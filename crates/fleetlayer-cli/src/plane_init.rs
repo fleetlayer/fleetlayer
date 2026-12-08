@@ -16,14 +16,14 @@ use fleetlayer_plane::root;
 use serde_json::{Value, json};
 use sha2::Digest;
 
-/// What a plane's address shows: its checked card, or that it waits for its owner to set it up.
+/// What a control plane's address shows: its checked card, or that it waits for its owner to set it up.
 pub enum Card {
     Ready(fleetlayer_plane::Card),
     Waiting,
 }
 
-/// The plane's card at `base`, checked; or [`Card::Waiting`] for the 503 `{"state": "waiting"}` of a plane whose signer
-/// waits for its owner.
+/// The control plane's card at `base`, checked; or [`Card::Waiting`] for the 503 `{"state": "waiting"}` of a control
+/// plane whose signer waits for its owner.
 pub async fn card(client: &reqwest::Client, base: &str) -> anyhow::Result<Card> {
     let url = format!("{base}/.well-known/fleetlayer-plane");
     let r = client.get(&url).send().await.with_context(|| url.clone())?;
@@ -33,10 +33,12 @@ pub async fn card(client: &reqwest::Client, base: &str) -> anyhow::Result<Card> 
         return Ok(Card::Waiting);
     }
     if status != 200 {
-        bail!("{base} has no plane card ({status}): its plane signer isn't set up yet");
+        bail!("{base} has no control plane card ({status}): its control plane signer isn't set up yet");
     }
-    let signed: fleetlayer_plane::Signed = serde_json::from_value(v["card"].clone()).context("the plane's card")?;
-    let card = fleetlayer_plane::check_card(&signed, crate_now()).map_err(|e| anyhow!("the plane's card: {e}"))?;
+    let signed: fleetlayer_plane::Signed =
+        serde_json::from_value(v["card"].clone()).context("the control plane's card")?;
+    let card =
+        fleetlayer_plane::check_card(&signed, crate_now()).map_err(|e| anyhow!("the control plane's card: {e}"))?;
     Ok(Card::Ready(card))
 }
 
@@ -44,7 +46,7 @@ fn crate_now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
-/// Where the kit seed for a set-up at `base` is kept until the root is made.
+/// Where the kit seed for a set-up at `base` is kept until the fleet key is made.
 pub fn kept_seed_path(dir: &Path, base: &str) -> PathBuf {
     let h = sha2::Sha256::digest(crate::plane_root::address_key(base).as_bytes());
     let name: String = h[..12].iter().map(|b| format!("{b:02x}")).collect();
@@ -73,8 +75,8 @@ pub fn kept_seed(dir: &Path, base: &str) -> anyhow::Result<Option<[u8; 32]>> {
     Ok(Some(seed))
 }
 
-/// The kit kept for `base` whose plane signer key is the one `card` names: a set-up from an earlier run that stopped
-/// before the root was made.
+/// The kit kept for `base` whose control plane signer key is the one `card` names: a set-up from an earlier run that
+/// stopped before the fleet key was made.
 pub fn kept_kit_for(dir: &Path, base: &str, card: &fleetlayer_plane::Card) -> anyhow::Result<Option<Key>> {
     let Some(seed) = kept_seed(dir, base)?.filter(|seed| signer_hash(seed) == card.recovery_hash) else {
         return Ok(None);
@@ -83,41 +85,42 @@ pub fn kept_kit_for(dir: &Path, base: &str, card: &fleetlayer_plane::Card) -> an
     Ok(Some(Key::from_seed(&seed)))
 }
 
-/// A plane set up around this device's kit must say so, in its card and its ID (`fk_`, sc-10929): a card for the same
-/// recovery key that says it was set up by hand would let every other device skip the kit proof.
+/// A control plane set up around this device's kit must say so, in its card and its ID (`fk_`, sc-10929): a card for
+/// the same recovery key that says it was set up by hand would let every other device skip the kit proof.
 fn require_kit(card: &fleetlayer_plane::Card) -> anyhow::Result<()> {
     if card.recovery.as_deref() != Some(fleetlayer_plane::RECOVERY_KIT) || !fleetlayer_plane::is_kit_plane_id(&card.id)
     {
         bail!(
-            "plane {} didn't set itself up from your recovery kit (its card doesn't say kit, and its ID isn't an fk_ \
-             one): don't use it",
+            "control plane {} didn't set itself up from your recovery kit (its card doesn't say kit, and its ID isn't \
+             an fk_ one): don't use it",
             card.id
         );
     }
     Ok(())
 }
 
-/// The card's recovery hash for a plane set up around `seed`'s signer key.
+/// The card's recovery hash for a control plane set up around `seed`'s signer key.
 fn signer_hash(seed: &[u8; 32]) -> String {
     fleetlayer_plane::recovery_hash_b64(&root::signer_recovery_key(seed).public())
 }
 
-/// Forget the kept seed (the root is made: the kit file has it). A copy that can't be deleted is named, never left
-/// behind silently: it recovers the plane as the kit does.
+/// Forget the kept seed (the fleet key is made: the kit file has it). A copy that can't be deleted is named, never left
+/// behind silently: it recovers the control plane as the kit does.
 pub fn forget_seed(dir: &Path, base: &str) {
     let path = kept_seed_path(dir, base);
     match std::fs::remove_file(&path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => eprintln!(
-            "fleetlayer: couldn't delete {} ({e}): it holds this plane's recovery kit seed, so delete it yourself",
+            "fleetlayer: couldn't delete {} ({e}): it holds this control plane's recovery kit seed, so delete it \
+                yourself",
             path.display()
         ),
     }
 }
 
-/// Set the waiting plane at `base` up with `code`: answers its ID and the kit (the root's recovery key, whose seed the
-/// signer's was derived from). Asking again with the same kept seed answers the same plane.
+/// Set the waiting control plane at `base` up with `code`: answers its ID and the kit (the fleet key's recovery key,
+/// whose seed the signer's was derived from). Asking again with the same kept seed answers the same control plane.
 pub async fn set_up(client: &reqwest::Client, base: &str, dir: &Path, code: &str) -> anyhow::Result<(String, Key)> {
     let seed = match kept_seed(dir, base)? {
         Some(s) => s,
@@ -142,25 +145,27 @@ pub async fn set_up(client: &reqwest::Client, base: &str, dir: &Path, code: &str
         200..=299 => v["plane_id"]
             .as_str()
             .filter(|p| fleetlayer_plane::is_plane_id(p))
-            .ok_or_else(|| anyhow!("the plane's answer couldn't be read; {again}"))?
+            .ok_or_else(|| anyhow!("the control plane's answer couldn't be read; {again}"))?
             .to_string(),
         401 => bail!("that setup code is wrong, used or expired{why}"),
         409 => bail!(
-            "the plane refused this device's recovery key: someone else may have set it up first. Don't use it{why}"
+            "the control plane refused this device's recovery key: someone else may have set it up first. Don't use \
+                it{why}"
         ),
-        500..=599 => bail!("the plane isn't ready{why}; {again}"),
-        _ => bail!("the plane refused the set-up ({status}){why}"),
+        500..=599 => bail!("the control plane isn't ready{why}; {again}"),
+        _ => bail!("the control plane refused the set-up ({status}){why}"),
     };
     let card = match card(client, base).await? {
         Card::Ready(c) => c,
-        Card::Waiting => bail!("the plane says it's set up as {plane}, and doesn't show its card yet; {again}"),
+        Card::Waiting => bail!("the control plane says it's set up as {plane}, and doesn't show its card yet; {again}"),
     };
     if card.id != plane {
-        bail!("the plane said it's {plane}, and its card says {}: don't use it", card.id);
+        bail!("the control plane said it's {plane}, and its card says {}: don't use it", card.id);
     }
     if card.recovery_hash != signer_hash(&seed) {
         bail!(
-            "plane {plane} wasn't set up with this device's recovery key: someone else set it up first. Don't use it"
+            "control plane {plane} wasn't set up with this device's recovery key: someone else set it up first. Don't \
+                use it"
         );
     }
     require_kit(&card)?;

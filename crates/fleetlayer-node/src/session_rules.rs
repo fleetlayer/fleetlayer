@@ -208,7 +208,9 @@ where
                  it: {why}"
             ))
         })?;
-        let state = roots.last().ok_or_else(|| RpcError::refused("this node has no plane root to check the policies against"))?;
+        let state = roots
+            .last()
+            .ok_or_else(|| RpcError::refused("this node has no fleet key to check the policies against"))?;
         if c.tenants.len() > rules::MAX_TENANTS {
             return Err(RpcError::refused(format!(
                 "a message that carries more than {} tenants' policies isn't taken",
@@ -431,17 +433,29 @@ mod tests {
         };
         let signed = SignedPolicy::make(&d, &admin).unwrap();
         let carried = |reply: bool| Carried {
-            tenants: vec![TenantRules { rules: serde_json::to_value(&signed).unwrap(), needs_allow: false, between: vec![] }],
+            tenants: vec![TenantRules {
+                rules: serde_json::to_value(&signed).unwrap(),
+                needs_allow: false,
+                between: vec![],
+            }],
             reply,
         };
-        let worker = From { label: "w".into(), name: Some("worker".into()), node: Some("build".into()), session_id: Some("1".into()) };
+        let worker = From {
+            label: "w".into(),
+            name: Some("worker".into()),
+            node: Some("build".into()),
+            session_id: Some("1".into()),
+        };
         let secret = ["secret@n".to_string(), "9@n".to_string()];
         let go = |c: Carried, reply_here: Option<bool>| {
             let node = &node;
             let worker = &worker;
             let secret = &secret;
             let st = st.clone();
-            async move { decide_with(node, (worker, None), Some(&c), secret, (false, reply_here), || async { Ok(vec![st]) }).await }
+            async move {
+                decide_with(node, (worker, None), Some(&c), secret, (false, reply_here), || async { Ok(vec![st]) })
+                    .await
+            }
         };
         // Vouched, and this node's record says secret never messaged worker: the plane's "reply" changes nothing.
         assert!(go(carried(true), Some(false)).await.is_err());
@@ -473,25 +487,51 @@ mod tests {
             policy: deny,
         };
         let signed = SignedPolicy::make(&d, &admin).unwrap();
-        let carried =
-            Some(Carried { tenants: vec![TenantRules { rules: serde_json::to_value(&signed).unwrap(), needs_allow: false, between: vec![] }], reply: false });
-        let worker = From { label: "w".into(), name: Some("worker".into()), node: Some("build".into()), session_id: Some("1".into()) };
+        let carried = Some(Carried {
+            tenants: vec![TenantRules {
+                rules: serde_json::to_value(&signed).unwrap(),
+                needs_allow: false,
+                between: vec![],
+            }],
+            reply: false,
+        });
+        let worker = From {
+            label: "w".into(),
+            name: Some("worker".into()),
+            node: Some("build".into()),
+            session_id: Some("1".into()),
+        };
         let secret = ["secret@n".to_string(), "9@n".to_string()];
         let review = ["review@n".to_string(), "8@n".to_string()];
         // Held from a message that came with them.
         run(&node, &worker, carried, &review, &st).await.unwrap();
         // The plane writing as a person, or as nobody: as from anyone where it doesn't trust its plane.
         let plane = From { label: "Nathan".into(), name: Some("person:nathan".into()), ..Default::default() };
-        let e = decide_with(&node, (&plane, None), None, &secret, (true, None), || async { Ok(vec![st.clone()]) }).await.unwrap_err();
+        let e = decide_with(&node, (&plane, None), None, &secret, (true, None), || async { Ok(vec![st.clone()]) })
+            .await
+            .unwrap_err();
         assert_eq!(e.data.unwrap()["sessionRule"], "deny[0]");
-        decide_with(&node, (&plane, None), None, &review, (true, None), || async { Ok(vec![st.clone()]) }).await.unwrap();
+        decide_with(&node, (&plane, None), None, &review, (true, None), || async { Ok(vec![st.clone()]) })
+            .await
+            .unwrap();
         // Trusted: not checked, as before.
-        decide_with(&node, (&plane, None), None, &secret, (false, None), || async { Ok(vec![st.clone()]) }).await.unwrap();
+        decide_with(&node, (&plane, None), None, &secret, (false, None), || async { Ok(vec![st.clone()]) })
+            .await
+            .unwrap();
         // A session's name the plane wrote with no sealed address behind it (sc-10854): as from anyone, so the deny for
         // worker@build refuses it too, where read as other@build it would pass.
-        let forged = From { label: "o".into(), name: Some("other".into()), node: Some("build".into()), session_id: Some("2".into()) };
-        decide_with(&node, (&forged, None), None, &secret, (false, None), || async { Ok(vec![st.clone()]) }).await.unwrap();
-        let e = decide_with(&node, (&forged, None), None, &secret, (true, None), || async { Ok(vec![st.clone()]) }).await.unwrap_err();
+        let forged = From {
+            label: "o".into(),
+            name: Some("other".into()),
+            node: Some("build".into()),
+            session_id: Some("2".into()),
+        };
+        decide_with(&node, (&forged, None), None, &secret, (false, None), || async { Ok(vec![st.clone()]) })
+            .await
+            .unwrap();
+        let e = decide_with(&node, (&forged, None), None, &secret, (true, None), || async { Ok(vec![st.clone()]) })
+            .await
+            .unwrap_err();
         assert_eq!(e.data.unwrap()["sessionRule"], "deny[0]");
     }
 }

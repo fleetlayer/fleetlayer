@@ -118,7 +118,7 @@ pub async fn chain<'e, E: sqlx::SqliteExecutor<'e>>(db: E) -> Result<Vec<Version
         .await
         .map_err(|e| e.to_string())?;
     rows.iter()
-        .map(|r| serde_json::from_str(&r.get::<String, _>(0)).map_err(|e| format!("a stored root version: {e}")))
+        .map(|r| serde_json::from_str(&r.get::<String, _>(0)).map_err(|e| format!("a stored fleet key version: {e}")))
         .collect()
 }
 
@@ -136,7 +136,7 @@ pub async fn new_setup_code(db: &Db, at: i64) -> Result<(String, i64), Refusal> 
     if state(db).await.map_err(internal)?.is_some() {
         return Err((
             StatusCode::CONFLICT,
-            "this plane has a root already: its admins change it from their devices".into(),
+            "this control plane has a fleet key already: its admins change it from their devices".into(),
         ));
     }
     let bytes: [u8; 20] = rand::random();
@@ -177,11 +177,12 @@ async fn kept_recovery_hash(tx: &mut sqlx::SqliteConnection, plane: &str) -> Res
             .fetch_optional(&mut *tx)
             .await
             .map_err(internal)?;
-    let not_yet = || (StatusCode::CONFLICT, "this plane's card isn't kept yet: try again in a moment".to_string());
+    let not_yet =
+        || (StatusCode::CONFLICT, "this control plane's card isn't kept yet: try again in a moment".to_string());
     let (id, card) = row.ok_or_else(not_yet)?;
     let card = card.ok_or_else(not_yet)?;
     if id != plane {
-        return Err((StatusCode::CONFLICT, format!("this plane's kept card is for {id}")));
+        return Err((StatusCode::CONFLICT, format!("this control plane's kept card is for {id}")));
     }
     let signed: fleetlayer_plane::Signed = serde_json::from_str(&card).map_err(internal)?;
     let hash =
@@ -204,12 +205,13 @@ pub async fn accept_proved(
 ) -> Result<root::State, Refusal> {
     let plane = plane.ok_or((
         StatusCode::CONFLICT,
-        "this plane has no identity yet: set up its plane signer first (docs/plane-identity.md)".to_string(),
+        "this control plane has no identity yet: set up its control plane signer first (docs/plane-identity.md)"
+            .to_string(),
     ))?;
     if v.draft.plane != plane {
         return Err((
             StatusCode::BAD_REQUEST,
-            format!("that version is for plane {}, and this is {plane}", v.draft.plane),
+            format!("that version is for control plane {}, and this is {plane}", v.draft.plane),
         ));
     }
     let mut tx = db.begin().await.map_err(internal)?;
@@ -228,7 +230,7 @@ pub async fn accept_proved(
     // The proof checked here, kept with version 1 and served with the chain, for clients to check against the card.
     let mut checked = None;
     if before.is_none() {
-        let code = code.ok_or((StatusCode::UNAUTHORIZED, "making a plane's root takes its setup code".to_string()))?;
+        let code = code.ok_or((StatusCode::UNAUTHORIZED, "making the fleet key takes its setup code".to_string()))?;
         // A plane its owner's app initialised (`POST /v1/plane/init`): only the code that init used, and that one even
         // if it was replaced since (whoever initialised the plane holds it; a replacement made in between mustn't
         // lock its owner out).
@@ -241,8 +243,8 @@ pub async fn accept_proved(
         if bound.is_some() && !bound_matches {
             return Err((
                 StatusCode::FORBIDDEN,
-                "this plane was set up with another setup code: its root is made with that one (if you didn't set it \
-                 up, someone else did first: don't use this plane)"
+                "this control plane was set up with another setup code: its fleet key is made with that one (if you \
+                 didn't set it up, someone else did first: don't use this control plane)"
                     .into(),
             ));
         }
@@ -259,15 +261,15 @@ pub async fn accept_proved(
         if bound.is_some() {
             let proof = proof.ok_or((
                 StatusCode::FORBIDDEN,
-                "this plane was set up with a recovery kit this device doesn't hold: its root can only be made \
-                 from that kit (no kit proof was sent)"
+                "this control plane was set up with a recovery kit this device doesn't hold: its fleet key can only be \
+                 made from that kit (no kit proof was sent)"
                     .to_string(),
             ))?;
             let hash = kept_recovery_hash(&mut tx, plane).await?;
             fleetlayer_plane::kit::check(proof, v, &hash).map_err(|e| {
                 (
                     StatusCode::FORBIDDEN,
-                    format!("this plane was set up with a recovery kit this device doesn't hold ({e})"),
+                    format!("this control plane was set up with a recovery kit this device doesn't hold ({e})"),
                 )
             })?;
             checked = Some(serde_json::to_string(proof).map_err(internal)?);
@@ -300,7 +302,7 @@ pub async fn accept_proved(
     if inserted.rows_affected() != 1 {
         return Err((
             StatusCode::CONFLICT,
-            format!("version {} was taken meanwhile: fetch the root again", v.draft.version),
+            format!("version {} was taken meanwhile: fetch the fleet key again", v.draft.version),
         ));
     }
     // In the key transparency log, with the version: a root version nobody can see logged isn't taken.
@@ -326,7 +328,7 @@ fn summary(s: &root::State, versions: &[Version]) -> Value {
 pub async fn well_known(State(app): State<Arc<App>>) -> Result<Json<Value>, Refusal> {
     let versions = chain(&app.db).await.map_err(internal)?;
     if versions.is_empty() {
-        return Err((StatusCode::NOT_FOUND, "this plane has no root yet".into()));
+        return Err((StatusCode::NOT_FOUND, "this control plane has no fleet key yet".into()));
     }
     let s = root::replay(&versions, None, STORED).map_err(internal)?;
     let mut out = summary(&s, &versions);
@@ -355,7 +357,8 @@ pub async fn post_setup(State(app): State<Arc<App>>, headers: HeaderMap) -> Resu
         None => return Err((StatusCode::UNAUTHORIZED, "an admin token is needed".into())),
     }
     let (code, expires) = new_setup_code(&app.db, now()).await?;
-    record(&app, "admin", "plane.root.setup", "plane-root:setup", "a setup code for the root was made".into()).await?;
+    record(&app, "admin", "plane.root.setup", "plane-root:setup", "a setup code for the fleet key was made".into())
+        .await?;
     Ok(Json(json!({"code": code, "expiresAt": expires})))
 }
 
@@ -368,10 +371,10 @@ pub async fn post_version(
     body: axum::body::Bytes,
 ) -> Result<Json<Value>, Refusal> {
     if body.len() > MAX_BODY {
-        return Err((StatusCode::PAYLOAD_TOO_LARGE, "a root version is a few kilobytes at most".into()));
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "a fleet key version is a few kilobytes at most".into()));
     }
-    let v: Version =
-        serde_json::from_slice(&body).map_err(|e| (StatusCode::BAD_REQUEST, format!("not a root version: {e}")))?;
+    let v: Version = serde_json::from_slice(&body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("not a fleet key version: {e}")))?;
     let code = headers
         .get("authorization")
         .and_then(|h| h.to_str().ok())
@@ -391,7 +394,7 @@ pub async fn post_version(
     let admins: Vec<&str> = s.admins.iter().map(|a| a.kid.as_str()).collect();
     let target = format!("plane-root:v{}", s.version);
     if let Err(e) = record(&app, &by, "plane.root", &target, format!("admins: {}", admins.join(", "))).await {
-        tracing::warn!("plane root: version {} stored, but the audit entry wasn't written: {}", s.version, e.1);
+        tracing::warn!("fleet key: version {} stored, but the audit entry wasn't written: {}", s.version, e.1);
     }
     Ok(Json(json!({"root": s.root, "plane": s.plane, "version": s.version, "admins": s.admins,
                    "recovered": s.recovered})))
@@ -417,10 +420,12 @@ pub async fn seal_keys(db: &Db) -> Result<Vec<Binding>, String> {
 
 /// Take a sealing key's binding: signed by one of the root's current admins, and newer than the one kept for it.
 pub async fn accept_seal_key(db: &Db, b: &Binding, at: i64) -> Result<(), Refusal> {
-    let s =
-        state(db).await.map_err(internal)?.ok_or((StatusCode::CONFLICT, "this plane has no root yet".to_string()))?;
+    let s = state(db)
+        .await
+        .map_err(internal)?
+        .ok_or((StatusCode::CONFLICT, "this control plane has no fleet key yet".to_string()))?;
     if !s.admins.contains(&b.signer) {
-        return Err((StatusCode::FORBIDDEN, format!("{} isn't one of the root's admins", b.signer.kid)));
+        return Err((StatusCode::FORBIDDEN, format!("{} isn't one of the fleet key's admins", b.signer.kid)));
     }
     b.check(&s.root, &b.signer).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     if b.at > at + root::SKEW_SECS {
@@ -534,10 +539,10 @@ mod tests {
         assert!(setup_code_ok(&db, code, NOW + 899).await.unwrap());
         assert!(!setup_code_ok(&db, code, NOW + 900).await.unwrap(), "expired");
         let late = accept(&db, Some(PLANE), Some(code), &first(), NOW + 900).await;
-        assert!(matches!(late, Err((StatusCode::FORBIDDEN, _))), "an expired code makes no root");
+        assert!(matches!(late, Err((StatusCode::FORBIDDEN, _))), "an expired code makes no fleet key");
         std::fs::write(&file, crate::db::hash(code)).unwrap();
         accept(&db, Some(PLANE), Some(code), &first(), NOW).await.unwrap();
-        assert!(!setup_code_ok(&db, code, NOW).await.unwrap(), "done once the root exists");
+        assert!(!setup_code_ok(&db, code, NOW).await.unwrap(), "done once the fleet key exists");
     }
 
     #[test]

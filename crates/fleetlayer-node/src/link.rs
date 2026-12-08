@@ -799,9 +799,10 @@ fn signer_node_allows(method: &str) -> bool {
 impl Handler for FromControl {
     async fn request(&self, _peer: &Peer, method: &str, p: Value) -> Result<Value, RpcError> {
         if self.node.signs_for_plane() && !signer_node_allows(method) {
-            tracing::warn!(method, "refused a control plane request: this node holds the plane signer");
+            tracing::warn!(method, "refused a control plane request: this node holds the control plane signer");
             return Err(RpcError::refused(
-                "this node holds the plane signer: it serves only the signer's requests (docs/plane-identity.md)",
+                "this node holds the control plane signer: it serves only the signer's requests \
+                    (docs/plane-identity.md)",
             ));
         }
         if let Some((target, detail)) = remote_action(method, &p) {
@@ -914,7 +915,8 @@ impl Handler for FromControl {
                 // address came with whatever kind the plane calls it, since only a session messaging another seals one
                 // (sc-10962: a plane can't relabel a message as an event to skip them).
                 if r.kind == ext::DeliveryKind::Message || vouched {
-                    crate::session_rules::check(&self.node, &r, wire_name.as_deref(), &session, (vouched, sealed)).await?;
+                    crate::session_rules::check(&self.node, &r, wire_name.as_deref(), &session, (vouched, sealed))
+                        .await?;
                 }
                 // From a plane it doesn't trust, an event or a message no other node's session vouched for is the
                 // plane's own word: framed as outside data with this node's own token (a token the plane chose could
@@ -980,7 +982,9 @@ impl Handler for FromControl {
         // hand (docs/plane-identity.md).
         if self.node.signs_for_plane() {
             if method == l::method::MOVED {
-                tracing::warn!("ignored link/moved: this node holds the plane signer, so its admin moves it by hand");
+                tracing::warn!(
+                    "ignored link/moved: this node holds the control plane signer, so its admin moves it by hand"
+                );
             }
             return;
         }
@@ -1264,7 +1268,10 @@ mod tests {
         let person = serde_json::json!({"label": "Nathan", "name": "person:nathan"});
         assert!(plane_words(&node, &delivery("message", person), true));
         let own = serde_json::json!({"label": "w", "name": "worker", "node": "n", "sessionId": "1"});
-        assert!(plane_words(&node, &delivery("message", own), true), "this node's own sessions don't come through the plane");
+        assert!(
+            plane_words(&node, &delivery("message", own), true),
+            "this node's own sessions don't come through the control plane"
+        );
     }
 
     /// A node holding the plane signer serves the control plane only the signer's requests (and a ping and its token's
@@ -1441,7 +1448,7 @@ mod tests {
         let end = read_frames(&mut stream, &tx, Duration::from_millis(400)).await;
         assert_eq!(end, ReadEnd::Silent);
         let took = started.elapsed();
-        assert!(took >= Duration::from_millis(1500), "pongs kept it alive while the plane read: {took:?}");
+        assert!(took >= Duration::from_millis(1500), "pongs kept it alive while the control plane read: {took:?}");
         assert!(took < Duration::from_secs(5), "{took:?}");
         pinging.abort();
         stopping.abort();

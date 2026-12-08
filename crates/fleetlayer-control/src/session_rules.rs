@@ -238,7 +238,8 @@ pub async fn for_message(app: &App, home: &str, who: &str, target: &str) -> Resu
                 let why = match signed {
                     None => "its policy isn't signed by an admin",
                     Some(_) => {
-                        "the target's node doesn't check rules for single sessions (an older node, or no plane root pinned there)"
+                        "the target's node doesn't check rules for single sessions (an older node, or no fleet key \
+                            pinned there)"
                     }
                 };
                 let e = format!(
@@ -299,9 +300,9 @@ pub async fn problems(app: &App) -> Vec<String> {
             && !s.admins.contains(&p.signer)
         {
             out.push(format!(
-                "tenant {}: the policy in force (version {}) is signed by {}, no longer an admin of the plane root, so \
+                "tenant {}: the policy in force (version {}) is signed by {}, no longer an admin of the fleet key, so \
                  nodes refuse the messages it comes with until an admin signs it again: fleetlayer plane root \
-                 sign-policy --url <this plane> --policy <the policy file>",
+                 sign-policy --url <this control plane> --policy <the policy file>",
                 t.id, p.version, p.signer.kid
             ));
         }
@@ -315,7 +316,7 @@ pub async fn problems(app: &App) -> Vec<String> {
         {
             out.push(format!(
                 "tenant {}: its policy's rules for single sessions ({}) grant nothing and refuse whatever they might \
-                 until an admin signs the policy: fleetlayer plane root sign-policy --url <this plane> --policy <the \
+                 until an admin signs the policy: fleetlayer plane root sign-policy --url <this control plane> --policy <the \
                  policy file>",
                 t.id,
                 p.sessions.places().collect::<Vec<_>>().join(", ")

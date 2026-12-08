@@ -254,7 +254,16 @@ mod tests {
         let ne = Ephemeral::generate().unwrap();
         let nn = [9u8; 32];
         let (ct, node_mlkem) = encapsulate(&kem_key).unwrap();
-        let t = transcript(&view(), ("kid1", &nk), (&device, "apk_1"), (&pn, &nn), (&pe.public(), &ne.public()), &kem_key, &ct).unwrap();
+        let t = transcript(
+            &view(),
+            ("kid1", &nk),
+            (&device, "apk_1"),
+            (&pn, &nn),
+            (&pe.public(), &ne.public()),
+            &kem_key,
+            &ct,
+        )
+        .unwrap();
         let node_proof = node_key.sign(&proof_message(Role::Node, &t)).to_bytes();
         // The phone checks it, then proves.
         check_node_proof(node_key.verifying_key().as_bytes(), &node_proof, &t).unwrap();
@@ -265,20 +274,76 @@ mod tests {
         // Another view, node key ID or device gives another transcript.
         let mut other = view();
         other.stream_id = "s2".into();
-        let t2 = transcript(&other, ("kid1", &nk), (&device, "apk_1"), (&pn, &nn), (&pe.public(), &ne.public()), &kem_key, &ct).unwrap();
+        let t2 = transcript(
+            &other,
+            ("kid1", &nk),
+            (&device, "apk_1"),
+            (&pn, &nn),
+            (&pe.public(), &ne.public()),
+            &kem_key,
+            &ct,
+        )
+        .unwrap();
         assert!(check_node_proof(node_key.verifying_key().as_bytes(), &node_proof, &t2).is_err());
-        let t3 = transcript(&view(), ("kid2", &nk), (&device, "apk_1"), (&pn, &nn), (&pe.public(), &ne.public()), &kem_key, &ct).unwrap();
+        let t3 = transcript(
+            &view(),
+            ("kid2", &nk),
+            (&device, "apk_1"),
+            (&pn, &nn),
+            (&pe.public(), &ne.public()),
+            &kem_key,
+            &ct,
+        )
+        .unwrap();
         assert_ne!(t, t3);
         let swapped = Admin::new(crate::root::Alg::EdDSA, key(4).verifying_key().as_bytes()).unwrap();
-        let t4 = transcript(&view(), ("kid1", &nk), (&swapped, "apk_1"), (&pn, &nn), (&pe.public(), &ne.public()), &kem_key, &ct).unwrap();
+        let t4 = transcript(
+            &view(),
+            ("kid1", &nk),
+            (&swapped, "apk_1"),
+            (&pn, &nn),
+            (&pe.public(), &ne.public()),
+            &kem_key,
+            &ct,
+        )
+        .unwrap();
         assert_ne!(t, t4);
-        let t5 = transcript(&view(), ("kid1", &nk), (&device, "apk_2"), (&pn, &nn), (&pe.public(), &ne.public()), &kem_key, &ct).unwrap();
+        let t5 = transcript(
+            &view(),
+            ("kid1", &nk),
+            (&device, "apk_2"),
+            (&pn, &nn),
+            (&pe.public(), &ne.public()),
+            &kem_key,
+            &ct,
+        )
+        .unwrap();
         assert_ne!(t, t5, "another approver key ID");
         let mut someone_else = view();
         someone_else.person_id = "p_dana".into();
-        let t6 = transcript(&someone_else, ("kid1", &nk), (&device, "apk_1"), (&pn, &nn), (&pe.public(), &ne.public()), &kem_key, &ct).unwrap();
+        let t6 = transcript(
+            &someone_else,
+            ("kid1", &nk),
+            (&device, "apk_1"),
+            (&pn, &nn),
+            (&pe.public(), &ne.public()),
+            &kem_key,
+            &ct,
+        )
+        .unwrap();
         assert_ne!(t, t6, "another person");
-        assert!(transcript(&view(), ("kid1", &nk), (&device, "apk_1"), (&pn, &nn), (&pe.public(), &ne.public()), &kem_key[1..], &ct).is_err());
+        assert!(
+            transcript(
+                &view(),
+                ("kid1", &nk),
+                (&device, "apk_1"),
+                (&pn, &nn),
+                (&pe.public(), &ne.public()),
+                &kem_key[1..],
+                &ct
+            )
+            .is_err()
+        );
         // Both ends' keys.
         let phone_x = pe.agree(&ne.public()).unwrap();
         let phone_m = pk.decapsulate(&ct).unwrap();
@@ -288,7 +353,7 @@ mod tests {
         assert_eq!((*p2n, *n2p), (*p2n_node, *n2p_node));
         assert_ne!(*p2n, *n2p, "one key a direction");
         let (link_d2a, _) = crate::link::session_keys(&phone_x, &phone_m, &t);
-        assert_ne!(*link_d2a, *p2n, "never a plane link's keys");
+        assert_ne!(*link_d2a, *p2n, "never a control plane link's keys");
         let (mut seal, mut open) = (Sealer::new(&p2n), Opener::new(&p2n_node));
         let (a, b) = (seal.seal(b"tap 10 20").unwrap(), seal.seal(b"text hi").unwrap());
         assert!(open.open(&b).is_err(), "out of order");

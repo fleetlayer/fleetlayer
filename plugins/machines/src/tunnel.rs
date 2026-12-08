@@ -581,7 +581,7 @@ mod tests {
             let a = ask(port, req.as_bytes()).await;
             assert!(a.starts_with("HTTP/1.1 400"), "{what}: {a}");
         }
-        assert!(seen.try_recv().is_err(), "the plane saw none of them");
+        assert!(seen.try_recv().is_err(), "the control plane saw none of them");
 
         // A body's extra bytes are dropped, never sent on as a second request.
         let a = ask(
@@ -599,6 +599,6 @@ mod tests {
         assert!(a.starts_with("HTTP/1.1 400") && a.ends_with("no!"), "{a}");
         assert!(seen.recv().await.unwrap().starts_with("GET /v1/link?refuse"));
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(seen.try_recv().is_err(), "nothing more reached the plane");
+        assert!(seen.try_recv().is_err(), "nothing more reached the control plane");
     }
 }

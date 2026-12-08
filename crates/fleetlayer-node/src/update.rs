@@ -197,7 +197,7 @@ fn plane_missing_since(home: &Path, now: i64) -> i64 {
             let _ = std::fs::create_dir_all(dir);
         }
         if let Err(e) = std::fs::write(&path, now.to_string()) {
-            tracing::warn!("keeping since when the plane hasn't named its build: {e}");
+            tracing::warn!("keeping since when the control plane hasn't named its build: {e}");
         }
         now
     });
@@ -755,7 +755,10 @@ async fn check_main(
                         crate::hosted::refuse_notice(
                             node,
                             "a hold on the node's updates past three days",
-                            &format!("{} has been out three days and it isn't on it, so the node takes it anyway", b.tag),
+                            &format!(
+                                "{} has been out three days and it isn't on it, so the node takes it anyway",
+                                b.tag
+                            ),
                         );
                     } else {
                         if let Some(at) = at.map(|t| t.as_second())
@@ -802,14 +805,14 @@ fn hold_problem(missing_since: Option<i64>, behind: Option<(&str, i64)>, now: i6
     if let Some(since) = missing_since.filter(|s| now - s >= HOLD_AFTER_SECS) {
         return Some(format!(
             "the control plane hasn't named its build for {:.1} days, and the main channel updates nodes only after \
-             their plane: update the plane",
+             their control plane: update the control plane",
             days(since)
         ));
     }
     let (tag, at) = behind.filter(|(_, at)| now - at >= HOLD_AFTER_SECS)?;
     Some(format!(
         "{tag} has been out {:.1} days and the control plane isn't on it yet, and the main channel updates nodes only \
-         after their plane: update the plane",
+         after their control plane: update the control plane",
         days(at)
     ))
 }
@@ -1318,7 +1321,7 @@ mod tests {
         let day = 24 * 3600;
         assert!(!overrules(true, 0, 3 * day - 1));
         assert!(overrules(true, 0, 3 * day));
-        assert!(!overrules(false, 0, 30 * day), "a plane the node trusts decides when, however long");
+        assert!(!overrules(false, 0, 30 * day), "a control plane the node trusts decides when, however long");
     }
 
     #[test]
@@ -1332,7 +1335,7 @@ mod tests {
         // A plane that hasn't named its build for a day.
         let p = hold_problem(Some(now - 2 * day), None, now).unwrap();
         assert!(p.contains("hasn't named its build for 2.0 days"), "{p}");
-        assert!(p.contains("update the plane"), "{p}");
+        assert!(p.contains("update the control plane"), "{p}");
         // A plane behind a build that's been out a day and a half.
         let p = hold_problem(None, Some(("main-0123456789ab", now - day - day / 2)), now).unwrap();
         assert!(p.starts_with("main-0123456789ab has been out 1.5 days"), "{p}");

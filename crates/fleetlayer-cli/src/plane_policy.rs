@@ -17,9 +17,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 
-/// The head a device last checked for a tenant on one plane root: one it signed and the plane took, or one confirmed
-/// with `--on` (version 0 and no hash: none yet), and the version it last wrote to a file (`--out`), until the plane
-/// shows it took it.
+/// The head a device last checked for a tenant on one fleet key: one it signed and the control plane took, or one
+/// confirmed with `--on` (version 0 and no hash: none yet), and the version it last wrote to a file (`--out`), until
+/// the control plane shows it took it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Kept {
@@ -31,7 +31,7 @@ pub struct Kept {
     pub pending: Option<Pending>,
 }
 
-/// A version signed into a file, not yet seen at the plane.
+/// A version signed into a file, not yet seen at the control plane.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pending {
     pub version: u64,
@@ -71,7 +71,7 @@ pub fn keep(dir: &Path, k: Kept) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The newest version a plane says a tenant has: its number (0 for none) and hash.
+/// The newest version a control plane says a tenant has: its number (0 for none) and hash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaneHead {
     pub version: u64,
@@ -79,12 +79,17 @@ pub struct PlaneHead {
 }
 
 /// What the next version builds on: its number and the hash it names as `prev` (none for version 1), given the head
-/// this device kept, the plane's, and the hash the person confirmed with `--on`.
+/// this device kept, the control plane's, and the hash the person confirmed with `--on`.
 ///
-/// A version this device signed into a file counts once the plane shows it as its head; until then the head checked
-/// before it does, so a file that was never applied, or another admin's version that landed first, doesn't leave the
-/// device stuck.
-pub fn base(tenant: &str, kept: Option<&Kept>, plane: &PlaneHead, on: Option<&str>) -> anyhow::Result<(u64, Option<String>)> {
+/// A version this device signed into a file counts once the control plane shows it as its head; until then the head
+/// checked before it does, so a file that was never applied, or another admin's version that landed first, doesn't
+/// leave the device stuck.
+pub fn base(
+    tenant: &str,
+    kept: Option<&Kept>,
+    plane: &PlaneHead,
+    on: Option<&str>,
+) -> anyhow::Result<(u64, Option<String>)> {
     if let (Some(p), Some(h)) = (kept.and_then(|k| k.pending.as_ref()), plane.hash.as_deref())
         && plane.version == p.version
         && h == p.hash
@@ -95,7 +100,7 @@ pub fn base(tenant: &str, kept: Option<&Kept>, plane: &PlaneHead, on: Option<&st
     let Some(hash) = plane.hash.as_deref().filter(|_| plane.version > 0) else {
         if let Some(k) = kept {
             bail!(
-                "the plane says tenant {tenant} has no signed policy, but this device signed version {} there: \
+                "the control plane says tenant {tenant} has no signed policy, but this device signed version {} there: \
                  it has lost or is hiding the policy's history. Don't sign on top of it; tell the other admins",
                 k.version
             );
@@ -116,8 +121,8 @@ pub fn base(tenant: &str, kept: Option<&Kept>, plane: &PlaneHead, on: Option<&st
     match kept {
         Some(k) if plane.version == k.version && hash == k.hash => Ok((plane.version + 1, Some(hash.to_string()))),
         Some(k) if plane.version <= k.version => bail!(
-            "the plane shows tenant {tenant}'s policy at version {} ({hash}), but this device signed version {} ({}) \
-             there: its history has been rolled back or forked. Don't sign on top of it; tell the other admins",
+            "the control plane shows tenant {tenant}'s policy at version {} ({hash}), but this device signed version \
+             {} ({}) there: its history has been rolled back or forked. Don't sign on top of it; tell the other admins",
             plane.version,
             k.version,
             k.hash
@@ -145,10 +150,10 @@ pub struct Row {
     pub signer_removed: Option<(u64, i64)>,
 }
 
-/// Replay `versions` (fetched from the plane, oldest first) from the head this device kept, `kept`, against the
+/// Replay `versions` (fetched from the control plane, oldest first) from the head this device kept, `kept`, against the
 /// root's history `roots` (oldest first, the last the root now), and describe each version after it. They must end at
-/// the head the plane named, `plane`. `kept`, when given, is the first of `versions`: the version this device checked,
-/// sent again so the next one's changes can be shown.
+/// the head the control plane named, `plane`. `kept`, when given, is the first of `versions`: the version this device
+/// checked, sent again so the next one's changes can be shown.
 pub fn review(
     tenant: &str,
     kept: Option<&Kept>,
@@ -161,21 +166,21 @@ pub fn review(
         Some(k) => match versions.first() {
             Some(f) if f.version == k.version && f.hash() == k.hash => (Some(f), &versions[1..]),
             Some(f) => bail!(
-                "the plane's version {} of tenant {tenant}'s policy ({}) isn't the one this device checked ({}): its \
-                 history has been rewritten. Don't sign on top of it; tell the other admins",
+                "the control plane's version {} of tenant {tenant}'s policy ({}) isn't the one this device checked \
+                 ({}): its history has been rewritten. Don't sign on top of it; tell the other admins",
                 f.version,
                 f.hash(),
                 k.hash
             ),
-            None => bail!("the plane served none of tenant {tenant}'s policy versions"),
+            None => bail!("the control plane served none of tenant {tenant}'s policy versions"),
         },
         None => (None, versions),
     };
     let last = after.last().map(|v| (v.version, v.hash()));
     if last.as_ref().map(|(v, h)| (*v, Some(h.as_str()))) != Some((plane.version, plane.hash.as_deref())) {
         bail!(
-            "the plane named version {} as tenant {tenant}'s newest, but its history ends at {}: try again, and if it \
-             keeps happening tell the other admins",
+            "the control plane named version {} as tenant {tenant}'s newest, but its history ends at {}: try again, \
+             and if it keeps happening tell the other admins",
             plane.version,
             last.map_or_else(|| "nothing".to_string(), |(v, h)| format!("version {v} ({h})"))
         );
@@ -220,13 +225,13 @@ const MAX_REPLAY: usize = 10_000;
 /// The largest page of versions read: 32 policies of 256 KiB, as JSON, with room to spare.
 const MAX_PAGE: usize = 16 << 20;
 
-/// Text a plane sent, as it's shown in a message: control characters escaped, at most 300 characters.
+/// Text a control plane sent, as it's shown in a message: control characters escaped, at most 300 characters.
 pub fn shown(text: &str) -> String {
     text.trim().chars().take(300).flat_map(char::escape_debug).collect()
 }
 
-/// `tenant`'s signed versions after `after` from the plane at `base`, oldest first, every page, reading as an admin
-/// device with `proof` (`GET /v1/policy/versions`).
+/// `tenant`'s signed versions after `after` from the control plane at `base`, oldest first, every page, reading as an
+/// admin device with `proof` (`GET /v1/policy/versions`).
 pub async fn fetch(
     client: &reqwest::Client,
     base: &str,
@@ -266,7 +271,7 @@ pub async fn fetch(
         let page: Page = serde_json::from_str(&text).with_context(|| format!("{url}: not a page of versions"))?;
         let Some(last) = page.versions.last().map(|v| v.version) else { break };
         if last <= after {
-            bail!("{url}: the plane went backwards");
+            bail!("{url}: the control plane went backwards");
         }
         after = last;
         out.extend(page.versions);
@@ -302,15 +307,15 @@ pub fn describe(tenant: &str, rows: &[Row], me: &str) -> (String, bool) {
     for r in rows {
         let who = if r.signer == me { format!("{} (this device)", r.signer) } else { r.signer.clone() };
         out.push_str(&format!(
-            "  version {}: signed by {who} in root version {}, +{} -{} lines\n",
+            "  version {}: signed by {who} in fleet key version {}, +{} -{} lines\n",
             r.version, r.root_version, r.added, r.removed
         ));
         if let Some((rv, at)) = r.signer_removed {
             removed_any = true;
             let when = jiff::Timestamp::from_second(at).map_or_else(|_| at.to_string(), |t| t.to_string());
             out.push_str(&format!(
-                "    WARNING: {} stopped being an admin in root version {rv} ({when}). A removed admin's key can still \
-                 sign a version dated back: check this one with the other admins before signing on top of it.\n",
+                "    WARNING: {} stopped being an admin in fleet key version {rv} ({when}). A removed admin's key can \
+                 still sign a version dated back: check this one with the other admins before signing on top of it.\n",
                 r.signer
             ));
         }
@@ -445,20 +450,26 @@ mod tests {
         fn a_device_sees_every_version_since_its_own_and_who_signed_it() {
             let (a, b) = (signer(1), signer(2));
             // b was an admin in root version 1 and removed in version 2.
-            let roots = vec![
-                root(1, 10, vec![a.admin().clone(), b.admin().clone()]),
-                root(2, 20, vec![a.admin().clone()]),
-            ];
+            let roots =
+                vec![root(1, 10, vec![a.admin().clone(), b.admin().clone()]), root(2, 20, vec![a.admin().clone()])];
             let versions = chain(&[(&a, 1), (&b, 1), (&a, 2)]);
-            let kept = Kept { root: "fr_x".into(), tenant: "t".into(), version: 1, hash: versions[0].hash(), pending: None };
+            let kept =
+                Kept { root: "fr_x".into(), tenant: "t".into(), version: 1, hash: versions[0].hash(), pending: None };
             let rows = review("t", Some(&kept), &head_of(&versions[2]), &versions, &roots, 200).unwrap();
             assert_eq!(rows.iter().map(|r| r.version).collect::<Vec<_>>(), vec![2, 3]);
-            assert_eq!(rows[0].signer_removed, Some((2, 20)), "b, removed in root version 2");
+            assert_eq!(rows[0].signer_removed, Some((2, 20)), "b, removed in fleet key version 2");
             assert_eq!(rows[1].signer_removed, None);
             assert_eq!((rows[0].added, rows[0].removed), (1, 1));
             let (text, warn) = describe("t", &rows, &a.admin().kid);
             assert!(warn);
-            assert!(text.contains(&format!("{} stopped being an admin in root version 2", b.admin().kid)), "{text}");
+            assert!(
+                text.contains(&format!(
+                    "{} stopped being an admin in fleet key version \
+                2",
+                    b.admin().kid
+                )),
+                "{text}"
+            );
             assert!(text.contains("(this device)"), "{text}");
             // From nothing: every version, the first all added.
             let rows = review("t", None, &head_of(&versions[2]), &versions, &roots, 200).unwrap();
@@ -471,7 +482,8 @@ mod tests {
             let a = signer(1);
             let roots = vec![root(1, 10, vec![a.admin().clone()])];
             let versions = chain(&[(&a, 1), (&a, 1)]);
-            let kept = Kept { root: "fr_x".into(), tenant: "t".into(), version: 1, hash: "e".repeat(64), pending: None };
+            let kept =
+                Kept { root: "fr_x".into(), tenant: "t".into(), version: 1, hash: "e".repeat(64), pending: None };
             let e = review("t", Some(&kept), &head_of(&versions[1]), &versions, &roots, 200).unwrap_err();
             assert!(e.to_string().contains("rewritten"), "{e}");
             let short = PlaneHead { version: 3, hash: Some("f".repeat(64)) };

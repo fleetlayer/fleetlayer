@@ -1668,7 +1668,9 @@ pub async fn get_approval(
     let asked_by = fleetlayer_protocol::plain::asker(&r.from);
     let parts = fleetlayer_protocol::plain::ask_parts(&r.from, &r.verb, &r.to);
     let fleet = approver_fleet(&app).await;
-    Ok(Json(json!({"request": r, "line": line, "parts": parts, "askedBy": asked_by, "mayDecide": may_decide, "fleet": fleet})))
+    Ok(Json(
+        json!({"request": r, "line": line, "parts": parts, "askedBy": asked_by, "mayDecide": may_decide, "fleet": fleet}),
+    ))
 }
 
 /// What a request reads of approvals, role windows and approver keys (sc-8671).
@@ -1930,7 +1932,7 @@ pub(crate) async fn owner_reads(app: &App, headers: &HeaderMap) -> Result<(), (S
     match approvals_view(app, headers, "*").await? {
         ApprovalsView::All { .. } => Ok(()),
         ApprovalsView::Own { .. } => {
-            Err((StatusCode::FORBIDDEN, "only the plane's owners see its support windows".into()))
+            Err((StatusCode::FORBIDDEN, "only the control plane's owners see its support windows".into()))
         }
     }
 }

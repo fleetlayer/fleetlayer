@@ -1916,7 +1916,7 @@ impl Compiled {
         }
         if because.is_empty() && !allowed && !person && verb == "subscribe" && target_owner.is_empty() {
             because.push(format!(
-                "{target} has no owner, and on a plane with several people only admins' agents (and those on \
+                "{target} has no owner, and on a control plane with several people only admins' agents (and those on \
                  machines nobody owns) hear such a channel: give it an owner (owners:) or allow it with a rule"
             ));
         }
@@ -2855,7 +2855,7 @@ owners:
             ok("-@bare", "subscribe", "channel:ci"),
             "a channel nobody owns, from a machine nobody owns (sc-10305)"
         );
-        assert!(!ok("-@bare", "read", "web@nmac"), "an ownerless node on a plane with two people");
+        assert!(!ok("-@bare", "read", "web@nmac"), "an ownerless node on a control plane with two people");
         // Messages to people always pass (mentions, notices).
         assert!(ok("api@dmac", "message", "person:nathan"));
         // `acl explain` names the rule that refused it.

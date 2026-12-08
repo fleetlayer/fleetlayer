@@ -195,7 +195,7 @@ impl Draft {
     /// The fields' own checks, before any signature: the plane's ID, the hashes, the admins.
     fn well_formed(&self) -> Result<(), String> {
         if !is_plane_id(&self.plane) {
-            return Err(format!("{:?} isn't a plane ID", self.plane));
+            return Err(format!("{:?} isn't a control plane ID", self.plane));
         }
         if !is_hash(&self.recovery) {
             return Err("the recovery key's hash is 64 hex digits".into());
@@ -206,10 +206,10 @@ impl Draft {
             return Err("the version before's hash is 64 hex digits".into());
         }
         if self.admins.is_empty() {
-            return Err("a root needs at least one admin".into());
+            return Err("a fleet key needs at least one admin".into());
         }
         if self.admins.len() > MAX_ADMINS {
-            return Err(format!("a root has at most {MAX_ADMINS} admins"));
+            return Err(format!("a fleet key has at most {MAX_ADMINS} admins"));
         }
         let mut seen = std::collections::HashSet::new();
         for a in &self.admins {
@@ -274,7 +274,7 @@ pub fn check(before: Option<&State>, v: &Version, now: i64) -> Result<State, Str
     match before {
         None => {
             if d.version != 1 || d.prev.is_some() {
-                return Err("a root starts at version 1, with no version before".into());
+                return Err("a fleet key starts at version 1, with no version before".into());
             }
             let By::Admin { kid } = &d.by else {
                 return Err("version 1 is signed by its first device, not a recovery key".into());
@@ -285,7 +285,10 @@ pub fn check(before: Option<&State>, v: &Version, now: i64) -> Result<State, Str
         }
         Some(s) => {
             if d.plane != s.plane {
-                return Err(format!("version {} is for plane {}, and this root is {}'s", d.version, d.plane, s.plane));
+                return Err(format!(
+                    "version {} is for control plane {}, and this fleet key is {}'s",
+                    d.version, d.plane, s.plane
+                ));
             }
             if d.version != s.version + 1 {
                 return Err(format!("version {} doesn't follow version {}", d.version, s.version));
@@ -312,7 +315,7 @@ pub fn check(before: Option<&State>, v: &Version, now: i64) -> Result<State, Str
                     let public = public_from_b64(key)?;
                     if recovery_hash(&public) != s.recovery {
                         return Err(format!(
-                            "version {} is signed by a recovery key this root doesn't have",
+                            "version {} is signed by a recovery key this fleet key doesn't have",
                             d.version
                         ));
                     }
@@ -346,7 +349,7 @@ pub fn replay(versions: &[Version], pinned: Option<&str>, now: i64) -> Result<St
     for v in versions {
         state = Some(check(state.as_ref(), v, now)?);
     }
-    let state = state.ok_or("there's no root yet")?;
+    let state = state.ok_or("there's no fleet key yet")?;
     if let Some(p) = pinned
         && p != state.root
     {
@@ -361,22 +364,23 @@ pub fn replay(versions: &[Version], pinned: Option<&str>, now: i64) -> Result<St
 pub fn check_pin((root, version, hash): (&str, u64, &str), versions: &[Version], s: &State) -> Result<(), String> {
     if root != s.root {
         return Err(format!(
-            "this plane now serves root {}, and this device pinned {root}: the control plane may have been taken over. \
-             Don't act on it; check with your plane's other admins",
+            "this control plane now serves root {}, and this device pinned {root}: the control plane may have been \
+             taken over. Don't act on it; check with your control plane's other admins",
             s.root
         ));
     }
     if s.version < version {
         return Err(format!(
-            "this plane serves version {} of its root, and this device has seen version {version}: a rolled-back chain",
+            "this control plane serves version {} of its fleet key, and this device has seen version {version}: a \
+                rolled-back chain",
             s.version
         ));
     }
     let seen = usize::try_from(version).ok().and_then(|n| n.checked_sub(1)).and_then(|i| versions.get(i));
     if seen.map(hash_of) != Some(hash.to_string()) {
         return Err(format!(
-            "this plane's version {version} of its root isn't the one this device saw: a forked chain, which a removed \
-             admin key could sign. Don't act on it; check with your plane's other admins"
+            "this control plane's version {version} of its fleet key isn't the one this device saw: a forked chain, \
+             which a removed admin key could sign. Don't act on it; check with your control plane's other admins"
         ));
     }
     Ok(())
@@ -504,19 +508,23 @@ pub fn kit_text(plane: &str, root: &str, address: &str, key: &Key, made: &str) -
     format!(
         "Fleetlayer recovery kit\n\
          \n\
-         Plane:   {plane}\n\
-         Address: {address}\n\
-         Root:    {root}\n\
-         Made:    {made}\n\
+         Control plane: {plane}\n\
+         Address:       {address}\n\
+         Fleet key:     {root}\n\
+         Made:          {made}\n\
          \n\
          Recovery code: {code}\n\
          \n\
-         This code replaces every admin device of the plane above, when they're all lost or one was stolen:\n\
+         This code replaces every admin device of the fleet above, when they're all lost or one was stolen: in the \
+         Fleetlayer app (Settings, then Recovery kit), or on a computer with:\n\
+         \n\
          fleetlayer plane root recover --url {address}\n\
+         \n\
          Using it makes a new kit, and this one stops working.\n\
          \n\
-         Keep it where only you can reach it: printed, or in your own password manager. Not anywhere an agent can\n\
-         read. Nobody can recover the plane without it or one of its admin devices, not even whoever runs the plane.\n",
+         Keep it where only you can reach it: printed, or in your own password manager. Not anywhere an agent can \
+         read. Nobody can recover the fleet without it or one of its admin devices, not even whoever runs its control \
+         plane.\n",
         code = recovery_code(key),
     )
 }
@@ -653,7 +661,7 @@ mod tests {
         assert!(check(Some(&s), &d.sign(&key(1)), NOW).unwrap_err().contains("future"));
         let mut d = next_by_admin(&s, &key(1).kid(), vec![ed(&key(1))], NOW);
         d.plane = "fp_bbbbbbbbbbbbbbbbbbbbbbbbbb".into();
-        assert!(check(Some(&s), &d.sign(&key(1)), NOW).unwrap_err().contains("for plane"));
+        assert!(check(Some(&s), &d.sign(&key(1)), NOW).unwrap_err().contains("for control plane"));
     }
 
     #[test]

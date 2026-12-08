@@ -371,7 +371,11 @@ fn a_node_moves_with_its_name_and_key() {
     assert!(!f.a.path(".config/fleetlayer/node-key").exists());
     assert!(!f.a.path(".config/fleetlayer/node-pq-key").exists());
     assert_eq!(f.b.read(".config/fleetlayer/node-pq-key"), pq_before, "the post-quantum key moved too");
-    assert_eq!(f.b.read(".config/fleetlayer/node-sign-key"), sign_before, "and its sign key, which the plane pins");
+    assert_eq!(
+        f.b.read(".config/fleetlayer/node-sign-key"),
+        sign_before,
+        "and its sign key, which the control plane pins"
+    );
     // Its plugins' files came along, and node.yaml names them in the new home.
     assert_eq!(f.b.read(".local/state/fleetlayer/ai-auth-hub-login"), "l".repeat(48));
     assert!(

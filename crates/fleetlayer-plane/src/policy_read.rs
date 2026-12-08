@@ -81,7 +81,7 @@ impl ReadProof {
             ));
         }
         if !s.admins.contains(&self.signer) {
-            return Err(format!("{} isn't one of the root's admins now", self.signer.kid));
+            return Err(format!("{} isn't one of the fleet key's admins now", self.signer.kid));
         }
         self.signer.verifies(&bytes(&self.root, &self.tenant, &self.signer, self.at), &unb64(&self.sig)?)
     }

@@ -48,22 +48,22 @@ const ANSWERS_PER_HOUR: usize = 2;
 const LINKS_PER_PEER_HOUR: usize = 12;
 const LINKS_PER_HOUR: usize = 60;
 /// Guest joins this signer finishes (as the inviter) or begins (as the joiner) in an hour, apart from coded joins.
-/// Counted when the guest's proof checks out, so planes that answer and never prove can't spend it.
+/// Counted when the guest's proof checks out, so control planes that answer and never prove can't spend it.
 const GUEST_JOINS_PER_HOUR: usize = 5;
 /// Guest joins this signer answers in an hour (each holds a nonce until it's finished or five minutes pass).
 const GUEST_ANSWERS_PER_HOUR: usize = 60;
-/// Link proofs for guests and planes joined as a guest: in all (enough for every guest's own allowance, so one
-/// flapping guest can't starve the rest), and for one plane, an hour.
+/// Link proofs for guests and control planes joined as a guest: in all (enough for every guest's own allowance, so one
+/// flapping guest can't starve the rest), and for one control plane, an hour.
 const GUEST_LINKS_PER_HOUR: usize = 100;
 const GUEST_LINKS_PER_PEER_HOUR: usize = 4;
-/// How long a guest, or a plane joined as one, lasts on this signer's own clock unless promoted.
+/// How long a guest, or a control plane joined as one, lasts on this signer's own clock unless promoted.
 const GUEST_SECS: i64 = 48 * 3600;
 /// The most collaborators at once (promoted guests).
 const MAX_COLLABORATORS: usize = 5;
 /// Link proofs for collaborators: in all, and for one, an hour.
 const COLLABORATOR_LINKS_PER_HOUR: usize = 40;
 const COLLABORATOR_LINKS_PER_PEER_HOUR: usize = 12;
-/// How long a joined plane waits for its code to be typed here.
+/// How long a joined control plane waits for its code to be typed here.
 const PENDING_SECS: i64 = 3600;
 
 #[derive(Parser, Debug)]
@@ -82,12 +82,12 @@ struct Args {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Make the plane's keys, once. The recovery key goes only into --recovery-out.
+    /// Make the control plane's keys, once. The recovery key goes only into --recovery-out.
     Init {
         #[arg(long)]
         recovery_out: PathBuf,
     },
-    /// The plane's ID and its keys.
+    /// The control plane's ID and its keys.
     Show,
     /// Make a new key, signed by the current one.
     Rotate {
@@ -95,15 +95,15 @@ enum Command {
         #[arg(long)]
         compromised: bool,
     },
-    /// The planes this signer joined, with each pending one's code.
+    /// The control planes this signer joined, with each pending one's code.
     Peers,
-    /// Type the code the other plane's admin reads out, confirming that plane.
+    /// Type the code the other control plane's admin reads out, confirming that control plane.
     Confirm {
         peer: String,
         #[arg(required = true, num_args = 1..)]
         code: Vec<String>,
     },
-    /// Drop a plane from this signer's list: it signs nothing more for it.
+    /// Drop a control plane from this signer's list: it signs nothing more for it.
     Forget { peer: String },
     /// Make a guest here a collaborator: it stops expiring and links with the collaborators' limits.
     Promote { peer: String },
@@ -185,11 +185,14 @@ fn set_door(dir: &Path, door: &str, open: bool, by: &str, at: i64) -> anyhow::Re
 /// The door a guest join's door address names (`<address>#<door>`), if it's open here.
 fn door_open(dir: &Path, address: &str) -> anyhow::Result<()> {
     let door = address.rsplit_once('#').map_or("", |(_, d)| d);
-    anyhow::ensure!(load_doors(dir)?.doors.contains_key(door), "the door {door:?} isn't open on this plane's signer");
+    anyhow::ensure!(
+        load_doors(dir)?.doors.contains_key(door),
+        "the door {door:?} isn't open on this control plane's signer"
+    );
     Ok(())
 }
 
-/// What the signer keeps: its keys' seeds and the plane's history. Never leaves this machine.
+/// What the signer keeps: its keys' seeds and the control plane's history. Never leaves this machine.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Keys {
@@ -324,9 +327,7 @@ fn init(dir: &Path, recovery_out: &Path) -> anyhow::Result<String> {
     let mut recovery_b64 = b64(&recovery_seed);
     let recovery_doc = json!({
         "plane": id,
-        "what": "The recovery key of this Fleetlayer plane, and a revocation of its first key made at setup. Keep both \
-                 in a password manager; the signer doesn't keep them. The recovery key replaces every key of the \
-                 plane if they're lost or stolen; the revocation ends the first key if it's stolen.",
+        "what": "The recovery key of this Fleetlayer control plane, and a revocation of its first key made at setup. Keep both in a password manager; the signer doesn't keep them. The recovery key replaces every key of the control plane if they're lost or stolen; the revocation ends the first key if it's stolen.",
         "recovery_seed": recovery_b64.clone(),
         "recovery_public": plane::public_b64(&recovery.public()),
         "self_revocation": revocation,
@@ -356,11 +357,11 @@ fn init(dir: &Path, recovery_out: &Path) -> anyhow::Result<String> {
     Ok(id)
 }
 
-/// A signer waiting for its owner (`await_init`: a hosted cell, set up with nobody at its machine) makes the plane's
-/// keys when asked, around the recovery key's public half the owner's app sent: the owner keeps the private half, so
-/// nobody hosting the signer ever holds it. There's no self-revocation here (the recovery key replaces a stolen key
-/// anyway). Asking again with the same key answers the same plane, so an app that died midway can ask again; another
-/// key is refused (`Ok(Err(why))`).
+/// A signer waiting for its owner (`await_init`: a hosted cell, set up with nobody at its machine) makes the control
+/// control plane's keys when asked, around the recovery key's public half the owner's app sent: the owner keeps the
+/// private half, so nobody hosting the signer ever holds it. There's no self-revocation here (the recovery key replaces
+/// a stolen key anyway). Asking again with the same key answers the same control plane, so an app that died midway can
+/// ask again; another key is refused (`Ok(Err(why))`).
 fn init_for_owner(dir: &Path, recovery_public: &[u8; 32]) -> anyhow::Result<Result<String, String>> {
     private_dir(dir)?;
     let _lock = lock(dir)?;
@@ -369,7 +370,7 @@ fn init_for_owner(dir: &Path, recovery_public: &[u8; 32]) -> anyhow::Result<Resu
         return Ok(if k.recovery_hash == plane::recovery_hash_b64(recovery_public) {
             Ok(k.id)
         } else {
-            Err("this plane's keys were made already, around another recovery key".to_string())
+            Err("this control plane's keys were made already, around another recovery key".to_string())
         });
     }
     let genesis = plane::Key::generate().map_err(|e| anyhow::anyhow!(e))?;
@@ -405,7 +406,7 @@ fn signing_key(k: &Keys, at: i64) -> anyhow::Result<plane::Key> {
             return Ok(key);
         }
     }
-    anyhow::bail!("no key this signer holds is live: the plane needs its recovery key (docs/plane-identity.md)")
+    anyhow::bail!("no key this signer holds is live: the control plane needs its recovery key (docs/plane-identity.md)")
 }
 
 fn rotate(dir: &Path, compromised: bool) -> anyhow::Result<String> {
@@ -459,10 +460,10 @@ fn card(k: &Keys, at: i64) -> anyhow::Result<plane::Signed> {
     Ok(signing_key(k, at)?.sign(plane::DOMAIN_CARD, &serde_json::to_value(c)?))
 }
 
-/// The planes this signer has signed a join proof for: its own list, which a control plane can't edit. An entry starts
-/// pending, holding the join's transcript and this side's role; it's confirmed only by `confirm` run here, as this
-/// Unix user, with the code the other admin reads out. Link proofs are signed only for confirmed planes, so a control
-/// plane taken over can't connect to a plane no person confirmed.
+/// The control planes this signer has signed a join proof for: its own list, which a control plane can't edit. An entry
+/// starts pending, holding the join's transcript and this side's role; it's confirmed only by `confirm` run here, as
+/// this Unix user, with the code the other admin reads out. Link proofs are signed only for confirmed control planes,
+/// so a control control plane taken over can't connect to a control plane no person confirmed.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Peers {
@@ -474,20 +475,20 @@ struct Peers {
 enum PeerState {
     Pending,
     Confirmed,
-    /// A plane that joined this one through a public door, with no codes (sc-9183): links accepted only, its own link
-    /// limits, gone after 48 hours unless promoted.
+    /// A control plane that joined this one through a public door, with no codes (sc-9183): links accepted only, its
+    /// own link limits, gone after 48 hours unless promoted.
     Guest,
-    /// A plane this one joined through its public door, as a guest: links dialled only, gone after 48 hours.
+    /// A control plane this one joined through its public door, as a guest: links dialled only, gone after 48 hours.
     Joined,
     /// A guest promoted here with `promote`, run as this user: links accepted only, no expiry, the collaborators' link
-    /// limits. Never confirmed: nothing that checks for a confirmed plane takes it.
+    /// limits. Never confirmed: nothing that checks for a confirmed control plane takes it.
     Collaborator,
     /// A join that ended (a wrong code, or nobody confirmed it within the hour): kept for a day, or until `forget`, so
-    /// the plane can't be joined again at once.
+    /// the control plane can't be joined again at once.
     Ended,
 }
 
-/// How long an ended join keeps its plane from joining again.
+/// How long an ended join keeps its control plane from joining again.
 const ENDED_SECS: i64 = 24 * 3600;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -504,7 +505,7 @@ struct PeerEntry {
     /// When it was promoted, while it's a collaborator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     collaborator_since: Option<i64>,
-    /// Wrong codes typed for this plane, counted across its joins while the entry lasts.
+    /// Wrong codes typed for this control plane, counted across its joins while the entry lasts.
     #[serde(default)]
     wrong_codes: u32,
     /// For a guest join: the door's address it came through and the name it asked for, both bound in its transcript.
@@ -571,7 +572,7 @@ fn codes(us: &str, peer: &str, e: &PeerEntry) -> anyhow::Result<(String, String)
     Ok((plane::join::code(e.role, inviter, joiner, &t), plane::join::code(e.role.other(), inviter, joiner, &t)))
 }
 
-/// A guest join's read-back code, for an entry that came from one (a guest here, or a plane joined as one).
+/// A guest join's read-back code, for an entry that came from one (a guest here, or a control plane joined as one).
 fn guest_code(us: &str, peer: &str, e: &PeerEntry) -> Option<String> {
     let (inviter, joiner) = match e.state {
         PeerState::Guest | PeerState::Collaborator => (us, peer),
@@ -581,11 +582,11 @@ fn guest_code(us: &str, peer: &str, e: &PeerEntry) -> Option<String> {
     Some(plane::guest::code(inviter, joiner, &transcript_of(&e.transcript).ok()?))
 }
 
-/// Whether a join may start with `peer`: a plane ID, not this plane, and not on the list at all (pending, confirmed,
-/// or ended in the last day: `forget` it first).
+/// Whether a join may start with `peer`: a control plane ID, not this control plane, and not on the list at all
+/// (pending, confirmed, or ended in the last day: `forget` it first).
 fn may_join(dir: &Path, us: &str, peer: &str, at: i64) -> anyhow::Result<()> {
-    anyhow::ensure!(plane_id_ok(peer), "the peer isn't a plane ID");
-    anyhow::ensure!(peer != us, "a plane doesn't join itself");
+    anyhow::ensure!(plane_id_ok(peer), "the peer isn't a control plane ID");
+    anyhow::ensure!(peer != us, "a control plane doesn't join itself");
     let peers = {
         let _lock = lock(dir)?;
         load_peers(dir, at)?
@@ -603,8 +604,8 @@ fn may_join(dir: &Path, us: &str, peer: &str, at: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Record a finished join step's join on the list, pending, before its proof goes out: refused if the plane is on the
-/// list already or another entry holds the same transcript.
+/// Record a finished join step's join on the list, pending, before its proof goes out: refused if the control plane is
+/// on the list already or another entry holds the same transcript.
 fn record_pending(
     dir: &Path,
     us: &str,
@@ -616,8 +617,8 @@ fn record_pending(
     record(dir, us, peer, role, t, PeerState::Pending, None, at)
 }
 
-/// Record a plane on the list in `state`, with a guest join's door and name: refused if it's on the list already or
-/// another entry holds the transcript.
+/// Record a control plane on the list in `state`, with a guest join's door and name: refused if it's on the list
+/// already or another entry holds the transcript.
 fn record(
     dir: &Path,
     us: &str,
@@ -630,7 +631,7 @@ fn record(
 ) -> anyhow::Result<()> {
     let _lock = lock(dir)?;
     let mut peers = load_peers(dir, at)?;
-    anyhow::ensure!(plane_id_ok(peer) && peer != us, "the peer isn't another plane's ID");
+    anyhow::ensure!(plane_id_ok(peer) && peer != us, "the peer isn't another control plane's ID");
     anyhow::ensure!(!peers.peers.contains_key(peer), "{peer} is on this signer's list already: `forget` it first");
     let transcript = b64(t);
     anyhow::ensure!(!peers.peers.values().any(|e| e.transcript == transcript), "another join holds that transcript");
@@ -653,8 +654,9 @@ fn record(
     save_peers(dir, &peers)
 }
 
-/// `confirm`: the code the other admin read out must be the other side's code for the pending join (from both plane
-/// IDs and the transcript). This side's own code is refused without changing anything; any other ends the join here.
+/// `confirm`: the code the other admin read out must be the other side's code for the pending join (from both control
+/// control plane IDs and the transcript). This side's own code is refused without changing anything; any other ends the
+/// join here.
 fn confirm(dir: &Path, us: &str, peer: &str, typed: &str, at: i64) -> anyhow::Result<()> {
     let _lock = lock(dir)?;
     let mut peers = load_peers(dir, at)?;
@@ -663,7 +665,7 @@ fn confirm(dir: &Path, us: &str, peer: &str, typed: &str, at: i64) -> anyhow::Re
     let (own, theirs) = codes(us, peer, e)?;
     let typed = plane::join::normalise_code(typed);
     if typed == own {
-        anyhow::bail!("that's this side's own code: type the one the other plane's admin reads out");
+        anyhow::bail!("that's this side's own code: type the one the other control plane's admin reads out");
     }
     if typed != theirs {
         let e = peers.peers.get_mut(peer).expect("checked above");
@@ -685,7 +687,7 @@ fn confirm(dir: &Path, us: &str, peer: &str, typed: &str, at: i64) -> anyhow::Re
     Ok(())
 }
 
-/// `forget`: drop a plane from the list.
+/// `forget`: drop a control plane from the list.
 fn forget(dir: &Path, peer: &str, at: i64) -> anyhow::Result<()> {
     let _lock = lock(dir)?;
     let mut peers = load_peers(dir, at)?;
@@ -695,9 +697,9 @@ fn forget(dir: &Path, peer: &str, at: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `promote`: a guest here (a plane that joined through a door) becomes a collaborator, past no other entry and not
-/// past [`MAX_COLLABORATORS`]. Only this command does it, run as this user, or an approval from a device key pinned in
-/// this node's config, which [`promote::approved`] checks itself first (`by` names it).
+/// `promote`: a guest here (a control plane that joined through a door) becomes a collaborator, past no other entry and
+/// not past [`MAX_COLLABORATORS`]. Only this command does it, run as this user, or an approval from a device key pinned
+/// in this node's config, which [`promote::approved`] checks itself first (`by` names it).
 fn promote(dir: &Path, peer: &str, at: i64, by: Option<&str>) -> anyhow::Result<()> {
     let _lock = lock(dir)?;
     let mut peers = load_peers(dir, at)?;
@@ -705,7 +707,8 @@ fn promote(dir: &Path, peer: &str, at: i64, by: Option<&str>) -> anyhow::Result<
     let e = peers.peers.get_mut(peer).ok_or_else(|| anyhow::anyhow!("{peer} isn't on this signer's list"))?;
     anyhow::ensure!(
         e.state == PeerState::Guest,
-        "{peer} isn't a guest here ({:?}): only a plane that joined through one of this plane's doors is promoted",
+        "{peer} isn't a guest here ({:?}): only a control plane that joined through one of this control plane's doors \
+            is promoted",
         e.state
     );
     anyhow::ensure!(
@@ -736,10 +739,10 @@ fn demote(dir: &Path, peer: &str, by: &str, at: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The control plane forgets a guest, or a plane joined as one (a decline, a removal, silence): the entry ends here and
-/// its tombstone keeps the plane out for a day. With `keep_out` false (the control plane couldn't keep a guest it had
-/// just joined, its own failure), an entry recorded in the last five minutes goes with no tombstone. Never a confirmed
-/// or pending entry: a person forgets those.
+/// The control plane forgets a guest, or a control plane joined as one (a decline, a removal, silence): the entry ends
+/// here and its tombstone keeps the control plane out for a day. With `keep_out` false (the control plane couldn't keep
+/// a guest it had just joined, its own failure), an entry recorded in the last five minutes goes with no tombstone.
+/// Never a confirmed or pending entry: a person forgets those.
 fn forget_guest(dir: &Path, peer: &str, keep_out: bool, at: i64) -> anyhow::Result<()> {
     let _lock = lock(dir)?;
     let mut peers = load_peers(dir, at)?;
@@ -768,13 +771,13 @@ struct LinkAsk {
     transcript: String,
 }
 
-/// Sign a link proof, only for a plane confirmed here or a guest entry, counted against its kind's limits only once
-/// the entry checks out: `confirmed` as its join side says; a `guest` accepted only; a plane `joined` as a guest dialled
-/// only, the last two under the guests' own limits.
+/// Sign a link proof, only for a control plane confirmed here or a guest entry, counted against its kind's limits only
+/// once the entry checks out: `confirmed` as its join side says; a `guest` accepted only; a control plane `joined` as a
+/// guest dialled only, the last two under the guests' own limits.
 fn link_proof(dir: &Path, k: &Keys, ask: &LinkAsk, at: i64) -> Result<plane::Signed, RpcError> {
     let refused = |e: String| RpcError::refused(e);
     if !plane_id_ok(&ask.peer) {
-        return Err(refused("the peer isn't a plane ID".into()));
+        return Err(refused("the peer isn't a control plane ID".into()));
     }
     let t = transcript_of(&ask.transcript).map_err(|e| refused(e.to_string()))?;
     let peers = {
@@ -786,7 +789,8 @@ fn link_proof(dir: &Path, k: &Keys, ask: &LinkAsk, at: i64) -> Result<plane::Sig
     });
     let Some(entry) = entry else {
         return Err(refused(format!(
-            "{} isn't a plane confirmed on this signer: a person confirms a join with `fleetlayer-plane-signer confirm`",
+            "{} isn't a control plane confirmed on this signer: a person confirms a join with `fleetlayer-plane-signer \
+                confirm`",
             ask.peer
         )));
     };
@@ -798,7 +802,7 @@ fn link_proof(dir: &Path, k: &Keys, ask: &LinkAsk, at: i64) -> Result<plane::Sig
     );
     if !side_ok {
         return Err(refused(format!(
-            "this plane {} {}: it can't be the link's {}",
+            "this control plane {} {}: it can't be the link's {}",
             if ask.role == plane::link::Role::Dialler { "invited" } else { "joined" },
             ask.peer,
             ask.role.as_str()
@@ -824,8 +828,8 @@ fn link_proof(dir: &Path, k: &Keys, ask: &LinkAsk, at: i64) -> Result<plane::Sig
 }
 
 /// One step of a guest join (`plane::guest::Step`). Its first step on either side counts toward the guest joins' own
-/// limit, after the plane is checked against the list (a plane on it in any state is refused). `finish` records a
-/// guest and `done` a plane joined as one, before the answer goes out.
+/// limit, after the control plane is checked against the list (a control plane on it in any state is refused). `finish`
+/// records a guest and `done` a control plane joined as one, before the answer goes out.
 async fn guest_step(
     dir: &Path,
     k: &Keys,
@@ -883,8 +887,8 @@ async fn guest_step(
 }
 
 /// One step of a join (`plane::join::Step`). A join's first step on either side (`begin`, `answer`) counts toward the
-/// limit of 5 an hour; `begin` and `reveal` refuse a plane already on the list. A step that ends with a proof records the
-/// join on the list, pending, before the proof goes out.
+/// limit of 5 an hour; `begin` and `reveal` refuse a control plane already on the list. A step that ends with a proof
+/// records the join on the list, pending, before the proof goes out.
 async fn join_step(
     dir: &Path,
     k: &Keys,
@@ -923,7 +927,7 @@ async fn join_step(
     if let Some((peer, role, t)) = &done.record {
         record_pending(dir, &k.id, peer, *role, t, at).map_err(|e| refused(e.to_string(), peer))?;
         log(dir, json!({"event": "signed", "kind": "join", "peer": peer, "role": role}));
-        tracing::warn!(peer = %peer, "a join with a new plane: pending until a person confirms it here");
+        tracing::warn!(peer = %peer, "a join with a new control plane: pending until a person confirms it here");
     }
     Ok(done.answer)
 }
@@ -969,9 +973,9 @@ struct Limits {
     times: std::collections::BTreeMap<String, Vec<i64>>,
 }
 
-/// Whether one more signature of each of `kinds` is allowed at `at` under its limit an hour, counting them if so.
-/// A kind is `card`, `join`, `link` or `link:<plane ID>` (callers check the plane ID first); one starting `day:` is
-/// limited per day instead. A limits file that can't be read refuses everything until someone looks at it.
+/// Whether one more signature of each of `kinds` is allowed at `at` under its limit an hour, counting them if so. A
+/// kind is `card`, `join`, `link` or `link:<plane ID>` (callers check the control plane ID first); one starting `day:`
+/// is limited per day instead. A limits file that can't be read refuses everything until someone looks at it.
 fn allow(dir: &Path, kinds: &[(&str, usize)], at: i64) -> anyhow::Result<bool> {
     let _lock = lock(dir)?;
     let path = dir.join("limits.json");
@@ -1074,7 +1078,7 @@ impl Handler for SignerHandler {
                     },
                     agent_info: Some(Implementation {
                         name: "fleetlayer-plane-signer".into(),
-                        title: Some("Plane signer".into()),
+                        title: Some("Control plane signer".into()),
                         version: env!("CARGO_PKG_VERSION").into(),
                     }),
                     auth_methods: vec![],
@@ -1125,7 +1129,7 @@ impl Handler for SignerHandler {
                     return Err(RpcError::refused("the signer isn't set up"));
                 };
                 if !keys_path(&dir).exists() {
-                    return Err(RpcError::refused("waiting for its owner: the plane has no keys yet"));
+                    return Err(RpcError::refused("waiting for its owner: the control plane has no keys yet"));
                 }
                 let at = now();
                 let _held = self.0.dir.lock().await;
@@ -1212,7 +1216,7 @@ impl Handler for SignerHandler {
                 };
                 let ask: LinkAsk = params(p)?;
                 if !plane_id_ok(&ask.peer) {
-                    return Err(RpcError::invalid_params("the peer isn't a plane ID"));
+                    return Err(RpcError::invalid_params("the peer isn't a control plane ID"));
                 }
                 let at = now();
                 let _held = self.0.dir.lock().await;
@@ -1287,7 +1291,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Some(Command::Init { recovery_out }) => {
             let id = init(&dir, &recovery_out)?;
-            println!("Plane {id}: keys made in {}.", dir.display());
+            println!("Control plane {id}: keys made in {}.", dir.display());
             println!(
                 "Its recovery key and a revocation of its first key are in {} (readable only by this user). Move \
                  them into your password manager, then shred the file (shred -u): this signer won't show them again.",
@@ -1297,7 +1301,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Some(Command::Show) => {
             let k = load(&dir)?;
-            println!("Plane {}", k.id);
+            println!("Control plane {}", k.id);
             for s in current_keys(&k)? {
                 let state = match s.until {
                     Some(u) if u <= now() => "retired".to_string(),
@@ -1315,7 +1319,7 @@ async fn main() -> anyhow::Result<()> {
             let us = load(&dir)?.id;
             let peers = load_peers(&dir, at)?;
             if peers.peers.is_empty() {
-                println!("No planes joined.");
+                println!("No control planes joined.");
             }
             let unfinished = unfinished_total(&dir);
             if unfinished > 0 {
@@ -1369,7 +1373,8 @@ async fn main() -> anyhow::Result<()> {
             let us = load(&dir)?.id;
             confirm(&dir, &us, &peer, &code.join(" "), now())?;
             println!(
-                "{peer} is confirmed on this signer. The link starts once the other plane's admin has typed your code."
+                "{peer} is confirmed on this signer. The link starts once the other control plane's admin has typed \
+                    your code."
             );
             Ok(())
         }
@@ -1526,7 +1531,7 @@ mod tests {
         assert!(log.contains("\"rotate\"") && !log.contains("seed"), "{log}");
     }
 
-    /// Another plane's keys and card, for the other side of a join.
+    /// Another control plane's keys and card, for the other side of a join.
     struct Other {
         g: plane::Key,
         r: plane::Key,
@@ -1624,7 +1629,7 @@ mod tests {
 
     /// A join leaves its peer pending on the signer's own list; link proofs are refused until a person types the
     /// other side's code here (`confirm`), which the plugin offers no method for. This side's own code changes
-    /// nothing; a wrong code ends the join and keeps the plane out for a day unless it's forgotten.
+    /// nothing; a wrong code ends the join and keeps the control plane out for a day unless it's forgotten.
     #[tokio::test]
     async fn a_joined_plane_gets_link_proofs_only_once_confirmed_here() {
         use std::os::unix::fs::PermissionsExt;
@@ -1639,7 +1644,7 @@ mod tests {
         let t = join_with(&dir, &k, &joins, &p, &mut Default::default(), plane::join::Role::Joiner, at).await.unwrap();
         assert_eq!(std::fs::metadata(peers_path(&dir)).unwrap().permissions().mode() & 0o777, 0o600);
         let link = LinkAsk { peer: peer.clone(), role: plane::link::Role::Dialler, transcript: b64(&[6u8; 32]) };
-        assert!(link_proof(&dir, &k, &link, at).unwrap_err().to_string().contains("isn't a plane confirmed"));
+        assert!(link_proof(&dir, &k, &link, at).unwrap_err().to_string().contains("isn't a control plane confirmed"));
         // A second join with the same plane, while one is pending, is refused before anything is made.
         let again = join_with(&dir, &k, &joins, &p, &mut Default::default(), plane::join::Role::Joiner, at).await;
         assert!(again.unwrap_err().contains("pending join"));
@@ -1677,9 +1682,9 @@ mod tests {
         assert_eq!(load_peers(&dir, at + PENDING_SECS).unwrap().peers[&r.id()].state, PeerState::Ended);
     }
 
-    /// The control plane can't steer a join: the signer makes its own nonces, so it refuses a reveal it didn't begin,
-    /// a finish for a commitment it never answered or with an opening that doesn't match, and a card for another plane
-    /// than the one named. Each answer's nonce is fresh.
+    /// The control plane can't steer a join: the signer makes its own nonces, so it refuses a reveal it didn't begin, a
+    /// finish for a commitment it never answered or with an opening that doesn't match, and a card for another control
+    /// control plane than the one named. Each answer's nonce is fresh.
     #[tokio::test]
     async fn the_control_plane_cant_steer_a_join() {
         use plane::join::Step;
@@ -1712,7 +1717,7 @@ mod tests {
         assert!(step(finish(p.id(), p.card(at))).await.unwrap_err().contains("committed"), "a broken opening");
         let a2 = step(Step::Answer { commit: commit.clone(), secret_hash: sh.clone() }).await.unwrap();
         assert_ne!(a1["nonce"], a2["nonce"], "fresh nonces");
-        assert!(step(finish(c.id(), c.card(at))).await.is_err(), "another plane's card");
+        assert!(step(finish(c.id(), c.card(at))).await.is_err(), "another control plane's card");
         assert!(load_peers(&dir, at).unwrap().peers.is_empty(), "nothing recorded");
     }
 
@@ -1741,7 +1746,7 @@ mod tests {
             peer_nonce: b64(&[9u8; 32]),
         };
         let e = guest_step(&dir, &k, &guests, ask(&Other::new()), at).await.unwrap_err();
-        assert!(e.message.contains("isn't open on this plane's signer"), "{e:?}");
+        assert!(e.message.contains("isn't open on this control plane's signer"), "{e:?}");
         assert!(set_door(&dir, "cigen", true, "test", at).unwrap());
         assert!(!set_door(&dir, "cigen", true, "test", at).unwrap(), "open already");
         assert!(set_door(&dir, "Cigen", true, "test", at).is_err());
@@ -1803,7 +1808,7 @@ mod tests {
         // A plane nobody knows is refused without using up anyone's limits.
         let stranger =
             LinkAsk { peer: Other::new().id(), role: plane::link::Role::Acceptor, transcript: b64(&[6u8; 32]) };
-        assert!(link_proof(&dir, &k, &stranger, at).unwrap_err().message.contains("isn't a plane confirmed"));
+        assert!(link_proof(&dir, &k, &stranger, at).unwrap_err().message.contains("isn't a control plane confirmed"));
 
         // A guest can't start a coded join (or another guest join) while it's on the list.
         let joins = Mutex::new(plane::join::Joins::default());

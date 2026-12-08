@@ -1052,7 +1052,7 @@ mod tests {
         let s = statement(1, "d");
         let b = key.sign_statement(&s);
         let mut e = entry_for(&s, &b);
-        e.reason = "words of the plane's own".into();
+        e.reason = "words of the control plane's own".into();
         let r = Log::new(9).append(&e, 0);
         let fresh = State::default();
         assert!(a.check_receipt(&fresh, &s, &b, &r).is_err());
@@ -1279,7 +1279,7 @@ mod tests {
         assert_eq!(kept.lines().count(), 2);
         assert!(audit(home.path()).sign_key().is_some());
         // Evidence stays; a notice clears.
-        a.set_notice(Some("older plane".into()));
+        a.set_notice(Some("older control plane".into()));
         a.set_evidence("the log shrank");
         a.set_notice(None);
         assert_eq!(a.problems(), vec![format!("the log shrank. {RECOVER}")]);

@@ -17,8 +17,8 @@ mod authz;
 mod browser_keys;
 mod browser_login;
 mod browser_view;
-mod chain_cards;
 mod chain_approvals;
+mod chain_cards;
 mod chain_enrolments;
 mod chains;
 mod commit_summary;
@@ -292,7 +292,7 @@ enum Command {
         #[command(subcommand)]
         command: InstructionsCommand,
     },
-    /// Connected fleets: invite another plane, join one, type its code, list, suspend, resume, remove
+    /// Connected fleets: invite another control plane, join one, type its code, list, suspend, resume, remove
     /// (`docs/connected-fleets.md`).
     Peer {
         #[command(subcommand)]
@@ -319,14 +319,14 @@ enum Command {
 
 #[derive(Subcommand)]
 enum GuestsCommand {
-    /// Open a door (or change its message): any plane with its link can join as a guest.
+    /// Open a door (or change its message): any control plane with its link can join as a guest.
     Open {
         door: String,
         /// One line anyone who asks at the door sees.
         #[arg(long)]
         message: Option<String>,
-        /// Ask each guest join for a small proof of work, in leading zero bits: 18 by default (a moment for one
-        /// joining plane, much more for a stream of throwaway ones), 24 at most, 0 for none (a door on a private
+        /// Ask each guest join for a small proof of work, in leading zero bits: 18 by default (a moment for one joining
+        /// control plane, much more for a stream of throwaway ones), 24 at most, 0 for none (a door on a private
         /// network).
         #[arg(long)]
         pow: Option<u32>,
@@ -376,31 +376,32 @@ enum GuestsCommand {
 
 #[derive(Subcommand)]
 enum PeerCommand {
-    /// An invite for another plane to join this one as <name>: pass it to that plane's admin, who runs `peer join`.
+    /// An invite for another control plane to join this one as <name>: pass it to that control plane's admin, who runs
+    /// `peer join`.
     Invite {
         name: String,
         /// How long it's good for, in hours (1 by default, 168 at most).
         #[arg(long, default_value_t = 1)]
         hours: i64,
     },
-    /// Join the plane an invite names, calling it <name> here. The codes are confirmed on each plane's signer
-    /// (`fleetlayer-plane-signer peers` and `confirm`), never here.
+    /// Join the control plane an invite names, calling it <name> here. The codes are confirmed on each control plane's
+    /// signer (`fleetlayer-plane-signer peers` and `confirm`), never here.
     Join {
         invite: String,
         name: String,
     },
-    /// Join the plane behind a public door as its guest, from the link its admin gave
+    /// Join the control plane behind a public door as its guest, from the link its admin gave
     /// (`https://<host>/join/<door>#<plane ID>`): no codes, gone after 48 hours unless they promote you.
     Connect {
         link: String,
-        /// What to call that plane here (the door's name by default).
+        /// What to call that control plane here (the door's name by default).
         #[arg(long)]
         name: Option<String>,
-        /// The name to ask that plane to call this one (it shows as guest-<name>).
+        /// The name to ask that control plane to call this one (it shows as guest-<name>).
         #[arg(long)]
         guest_name: Option<String>,
     },
-    /// This plane's public doors, which other planes join through as guests with no codes.
+    /// This control plane's public doors, which other control planes join through as guests with no codes.
     Guests {
         #[command(subcommand)]
         command: GuestsCommand,
@@ -420,12 +421,12 @@ enum PeerCommand {
         #[arg(long, requires = "guests")]
         json: bool,
     },
-    /// Promote a guest to collaborator. Only the plane signer promotes, run as its Unix user: this says whether it has,
-    /// or prints the signer's command to run.
+    /// Promote a guest to collaborator. Only the control plane signer promotes, run as its Unix user: this says whether
+    /// it has, or prints the signer's command to run.
     Promote {
         name: String,
     },
-    /// Make a collaborator a guest again, here at once and on the plane signer within a few seconds.
+    /// Make a collaborator a guest again, here at once and on the control plane signer within a few seconds.
     Demote {
         name: String,
     },
@@ -459,7 +460,7 @@ enum PeerCommand {
         #[arg(long)]
         to: String,
         /// Allow an agent the policy lets reach tools, commands or other sessions, or on a node that shares tools or
-        /// commands, receives secrets or holds the plane signer.
+        /// commands, receives secrets or holds the control plane signer.
         #[arg(long, requires = "why")]
         allow_privileged: bool,
         /// Allow an agent on a node that runs other sessions: they all count as the agent and are held in with it.
@@ -495,7 +496,7 @@ enum PairCommand {
         #[arg(long, default_value = "yes", value_parser = ["yes", "no"])]
         receive: String,
         /// Allow a local agent the policy lets reach tools, commands or other sessions, or on a node that shares tools
-        /// or commands, receives secrets or holds the plane signer.
+        /// or commands, receives secrets or holds the control plane signer.
         #[arg(long, requires = "why")]
         allow_privileged: bool,
         /// Allow a local agent on a node that runs other sessions: they all count as the agent and are held in with it.
@@ -1143,8 +1144,14 @@ async fn main() -> anyhow::Result<()> {
     };
     // Once on, kept in the database: the file can't turn it off again (sc-10981).
     let serving = matches!(cli.command, Command::Serve { .. });
-    chain_approvals::settle(&db, settings.chain_approvals, settings.device_chains, !read_only && db_path.is_some(), serving)
-        .await?;
+    chain_approvals::settle(
+        &db,
+        settings.chain_approvals,
+        settings.device_chains,
+        !read_only && db_path.is_some(),
+        serving,
+    )
+    .await?;
     let t = DEFAULT_TENANT;
     match cli.command {
         Command::Serve { listen, hooks_listen, admin_token_file, audit_key_file, audit_anchor_dir, policy_files } => {
@@ -1852,7 +1859,9 @@ async fn main() -> anyhow::Result<()> {
                                 }
                                 (false, _) => "",
                             };
-                            let who = a["from"].as_str().map_or_else(|| "the agent".to_string(), fleetlayer_protocol::plain::asker_in_sentence);
+                            let who = a["from"]
+                                .as_str()
+                                .map_or_else(|| "the agent".to_string(), fleetlayer_protocol::plain::asker_in_sentence);
                             println!(
                                 "    {} (outside data, not access control's words){scope}:",
                                 fleetlayer_protocol::copy::approval::written_by(&who)
@@ -1875,14 +1884,26 @@ async fn main() -> anyhow::Result<()> {
                     let d = approvals::decide(&db, &pt, &id, true, hold, &cli.actor)
                         .await?
                         .ok_or_else(|| anyhow::anyhow!("no pending request {id}"))?;
-                    println!("{}", fleetlayer_protocol::copy::approval::approved(&fleetlayer_protocol::plain::ask_line(&d.subject, &d.verb, &d.target), &id));
+                    println!(
+                        "{}",
+                        fleetlayer_protocol::copy::approval::approved(
+                            &fleetlayer_protocol::plain::ask_line(&d.subject, &d.verb, &d.target),
+                            &id
+                        )
+                    );
                     Ok(())
                 }
                 ApprovalsCommand::Deny { id } => {
                     let d = approvals::decide(&db, &pt, &id, false, None, &cli.actor)
                         .await?
                         .ok_or_else(|| anyhow::anyhow!("no pending request {id}"))?;
-                    println!("{}", fleetlayer_protocol::copy::approval::denied(&fleetlayer_protocol::plain::ask_line(&d.subject, &d.verb, &d.target), &id));
+                    println!(
+                        "{}",
+                        fleetlayer_protocol::copy::approval::denied(
+                            &fleetlayer_protocol::plain::ask_line(&d.subject, &d.verb, &d.target),
+                            &id
+                        )
+                    );
                     Ok(())
                 }
             }
@@ -1978,8 +1999,8 @@ async fn main() -> anyhow::Result<()> {
             SigninCommand::Token { name } => {
                 if chain_approvals::on(&db).await? {
                     anyhow::bail!(
-                        "this plane's approvals come from people's device chains (chain_approvals), so it takes no \
-                         sign-in tokens: a sign-in service can't sign anyone in or enrol a device here"
+                        "this control plane's approvals come from people's device chains (chain_approvals), so it \
+                         takes no sign-in tokens: a sign-in service can't sign anyone in or enrol a device here"
                     );
                 }
                 println!("{}", signin::token_add(&db, &name).await?);
@@ -2349,18 +2370,22 @@ async fn main() -> anyhow::Result<()> {
             match command {
                 PeerCommand::Invite { name, hours } => {
                     let (_, _, id) = settings.plane_signer.clone().ok_or_else(|| {
-                        anyhow::anyhow!("this plane has no plane signer: set plane_signer in control.yaml first (docs/plane-identity.md)")
+                        anyhow::anyhow!(
+                            "this control plane has no control plane signer: set plane_signer in control.yaml first \
+                            (docs/plane-identity.md)"
+                        )
                     })?;
                     let address = settings.peer_address.clone().ok_or_else(|| {
                         anyhow::anyhow!(
-                            "set peer_address in control.yaml: where other planes dial this one (wss://<host>/v1/peer)"
+                            "set peer_address in control.yaml: where other control planes dial this one \
+                                (wss://<host>/v1/peer)"
                         )
                     })?;
                     let text = peers::invite(&db, &t, &id, &address, &name, hours * 3600, &cli.actor).await?;
                     println!("{text}");
                     eprintln!(
-                        "Give this to the other plane's admin, who runs `fleetlayer admin peer join <invite> <name>`. It's good \
-                         once, for {hours} hour{}.",
+                        "Give this to the other control plane's admin, who runs `fleetlayer admin peer join <invite> \
+                         <name>`. It's good once, for {hours} hour{}.",
                         if hours == 1 { "" } else { "s" }
                     );
                 }
@@ -2368,9 +2393,9 @@ async fn main() -> anyhow::Result<()> {
                     let v = peers::cli_join(&settings, cli.tenant.as_deref(), &invite, &name, &cli.actor).await?;
                     let plane = v["plane"].as_str().unwrap_or("?");
                     println!(
-                        "Joined {name} ({plane}), pending. Within the hour, on this plane's signer, as its own user:\n  \
-                         fleetlayer-plane-signer peers                      shows your code: read it to the other admin\n  \
-                         fleetlayer-plane-signer confirm {plane} <their code>"
+                        "Joined {name} ({plane}), pending. Within the hour, on this control plane's signer, as its own \
+                         user:\n  fleetlayer-plane-signer peers                      shows your code: read it to the \
+                         other admin\n  fleetlayer-plane-signer confirm {plane} <their code>"
                     );
                 }
                 PeerCommand::Connect { link, name, guest_name } => {
@@ -2445,8 +2470,9 @@ async fn main() -> anyhow::Result<()> {
                             println!("The door {door} takes guests. {link}");
                         } else {
                             println!(
-                                "The door {door}'s settings are saved. It takes guests once it's open on the plane \
-                                 signer: run `fleetlayer-plane-signer door open {door}` as the signer's Unix user. {link}"
+                                "The door {door}'s settings are saved. It takes guests once it's open on the control \
+                                 control plane signer: run `fleetlayer-plane-signer door open {door}` as the signer's \
+                                 Unix user. {link}"
                             );
                         }
                     }
@@ -2521,7 +2547,7 @@ async fn main() -> anyhow::Result<()> {
                     for p in peers::list(&db, &t, all, own).await? {
                         let extra = match (p.state.as_str(), p.trust.as_str()) {
                             ("pending", _) => {
-                                "  (confirm on the plane signer: fleetlayer-plane-signer peers)".to_string()
+                                "  (confirm on the control plane signer: fleetlayer-plane-signer peers)".to_string()
                             }
                             ("suspended", _) => format!("  ({})", p.suspended.unwrap_or_default()),
                             ("active", "guest") => format!("  (guest, door {})", p.door.clone().unwrap_or_default()),
@@ -2550,12 +2576,13 @@ async fn main() -> anyhow::Result<()> {
                         ("active", "guest") => {
                             let asked = name.strip_prefix("guest-").unwrap_or(&name);
                             println!(
-                                "Only the plane signer promotes. On its machine, as its Unix user, run:\n\n  \
-                                 fleetlayer-plane-signer promote {plane}\n\nThat's the guest {name}, by its plane's \
-                                 fingerprint. \"{}\" is the name it asked for: its own words, not checked. Or press \
-                                 Promote on the dashboard's Guests page and approve it on your approver device, if the \
-                                 signer has your device's key in its promote_approvers. Within a few seconds of the \
-                                 promotion this plane makes it a collaborator and ends its interview.",
+                                "Only the control plane signer promotes. On its machine, as its Unix user, run:\n\n  \
+                                 fleetlayer-plane-signer promote {plane}\n\nThat's the guest {name}, by its control \
+                                 control plane's fingerprint. \"{}\" is the name it asked for: its own words, not \
+                                 checked. Or press Promote on the dashboard's Guests page and approve it on your \
+                                 approver device, if the signer has your device's key in its promote_approvers. Within \
+                                 a few seconds of the promotion this control plane makes it a collaborator and ends \
+                                 its interview.",
                                 guests::clean(asked, 64)
                             );
                         }
@@ -2568,7 +2595,7 @@ async fn main() -> anyhow::Result<()> {
                     }
                     println!(
                         "{name} is a guest again: it reaches only its interview, which has ended, so it's declined once it's \
-                         been quiet for an hour (or decline it now: peer guests decline {name}). The plane signer is told \
+                         been quiet for an hour (or decline it now: peer guests decline {name}). The control plane signer is told \
                          within a few seconds."
                     );
                 }
@@ -2580,8 +2607,8 @@ async fn main() -> anyhow::Result<()> {
                 PeerCommand::Remove { name } => {
                     peers::set_state(&db, &t, &name, "removed", None, &cli.actor).await?;
                     println!(
-                        "Removed {name}. On this plane's signer, as its own user, run `fleetlayer-plane-signer forget <plane>` so \
-                         its link proofs stop too."
+                        "Removed {name}. On this control plane's signer, as its own user, run `fleetlayer-plane-signer \
+                         forget <plane>` so its link proofs stop too."
                     );
                 }
                 PeerCommand::Pair { command } => {
@@ -2904,7 +2931,12 @@ async fn serve(
         .route("/v1/chains/enrolments", axum::routing::post(chain_enrolments::create))
         .route("/v1/chains/enrolments/join", axum::routing::post(chain_enrolments::join))
         .route("/v1/chains/enrolments/{id}", axum::routing::delete(chain_enrolments::delete))
-        .route("/v1/chains/enrolments/{id}/messages", get(chain_enrolments::get).post(chain_enrolments::post).layer(axum::extract::DefaultBodyLimit::max(chain_enrolments::MAX_MESSAGE)))
+        .route(
+            "/v1/chains/enrolments/{id}/messages",
+            get(chain_enrolments::get)
+                .post(chain_enrolments::post)
+                .layer(axum::extract::DefaultBodyLimit::max(chain_enrolments::MAX_MESSAGE)),
+        )
         .route(
             "/v1/chains/pending",
             axum::routing::post(chain_cards::post).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)),
@@ -3288,7 +3320,7 @@ async fn contracts() -> axum::Json<serde_json::Value> {
 mod home_tests {
     use axum::http::{HeaderMap, StatusCode};
 
-    /// An app or a peer can read which versions of each contract this plane speaks before it connects.
+    /// An app or a peer can read which versions of each contract this control plane speaks before it connects.
     #[tokio::test]
     async fn the_plane_answers_with_the_contracts_it_speaks() {
         let axum::Json(v) = super::contracts().await;

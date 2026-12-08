@@ -76,7 +76,7 @@ pub async fn ask(app: &App, keys: &dyn PlaneKeys, tenant: &str, name: &str, by: 
         answer["target"].as_str().unwrap_or_default().to_string(),
     );
     if challenge.is_empty() || text.is_empty() || target != format!("plane-signer:promote/{plane}#{challenge}") {
-        return Err("the plane signer's challenge isn't one".into());
+        return Err("the control plane signer's challenge isn't one".into());
     }
     let (id, approval) = (format!("gp_{}", new_id()), format!("ap_{}", new_id()));
     let at = now_ms();
@@ -157,7 +157,7 @@ pub async fn tick(app: &App, keys: &dyn PlaneKeys) {
         let (state, outcome) = match status.as_str() {
             "pending" if lapsed => {
                 let _ = crate::approvals::decide(db, &tenant, &approval, false, None, "fleetlayer (lapsed)").await;
-                ("lapsed", "nobody approved it within the plane signer's ten minutes: ask again".to_string())
+                ("lapsed", "nobody approved it within the control plane signer's ten minutes: ask again".to_string())
             }
             "pending" => continue,
             "approved" => {
@@ -173,13 +173,16 @@ pub async fn tick(app: &App, keys: &dyn PlaneKeys) {
                     match keys.promote_approved(&plane, &challenge, view).await {
                         Ok(v) => (
                             "promoted",
-                            format!("promoted on the plane signer by {}", v["by"].as_str().unwrap_or("the device")),
+                            format!(
+                                "promoted on the control plane signer by {}",
+                                v["by"].as_str().unwrap_or("the device")
+                            ),
                         ),
                         Err(why) if passing(&why) && !lapsed => {
-                            tracing::info!(promotion = %id, "handing a promotion to the plane signer: {why}");
+                            tracing::info!(promotion = %id, "handing a promotion to the control plane signer: {why}");
                             continue;
                         }
-                        Err(why) => ("refused", format!("the plane signer refused it: {why}")),
+                        Err(why) => ("refused", format!("the control plane signer refused it: {why}")),
                     }
                 }
             }
@@ -255,7 +258,7 @@ mod tests {
                 return Err(why.clone());
             }
             Ok(json!({"challenge": "c1", "target": format!("plane-signer:promote/{peer}#c1"),
-                "text": format!("Promote guest plane {peer} (\"amber\") …"), "expires": 0}))
+                "text": format!("Promote guest control plane {peer} (\"amber\") …"), "expires": 0}))
         }
         async fn promote_approved(&self, peer: &str, challenge: &str, approval: Value) -> Result<Value, String> {
             self.handed.lock().unwrap().push(json!({"peer": peer, "challenge": challenge, "approval": approval}));
@@ -327,7 +330,11 @@ mod tests {
         };
         let v = crate::stepup::view(&app.db, "default", &approval).await.unwrap().unwrap();
         assert_eq!((v["verb"].as_str(), v["to"].as_str()), (Some("promote"), Some("plane-signer:promote/fp_a#c1")));
-        assert_eq!(v["detail"].as_str(), Some("Promote guest plane fp_a (\"amber\") …"), "only the signer's text");
+        assert_eq!(
+            v["detail"].as_str(),
+            Some("Promote guest control plane fp_a (\"amber\") …"),
+            "only the signer's text"
+        );
         assert_eq!((v["strong"].as_bool(), v["holdMs"].as_i64()), (Some(true), Some(0)));
         assert_eq!(
             ask(&app, &keys, "default", "guest-amber", "person:sam").await.unwrap(),
@@ -375,7 +382,7 @@ mod tests {
         // The signer's node unlinked: tried again, then refused once the challenge has lapsed.
         let a = file().await;
         approve(&app, &a, "person:sam (approver key Mac, apk_1)", Some("apk_1")).await;
-        *keys.answer.lock().unwrap() = Some(Err("the plane signer's node signer isn't linked".into()));
+        *keys.answer.lock().unwrap() = Some(Err("the control plane signer's node signer isn't linked".into()));
         tick(&app, &keys).await;
         assert_eq!(status(&app).await.0, "pending");
         sqlx::query("UPDATE guest_promotions SET at = at - ?").bind(LAPSE_MS + 1).execute(&app.db).await.unwrap();

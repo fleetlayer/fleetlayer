@@ -82,8 +82,9 @@ pub fn guests(v: &Value, f: &Forms, now: i64, open: Option<&str>) -> String {
     let mut o = page_head(
         "Guests",
         &esc(&format!(
-            "Control planes that came in by one of your doors in the last week. {} being interviewed now. An interviewer \
-             talks to each and writes notes about it; declining one tells it and ends its interview.",
+            "Control planes that joined through one of your public join links in the last week. {} being interviewed \
+             now. An interviewer talks to each and writes notes about it; declining one tells it and ends its \
+             interview.",
             match now_in {
                 0 => "None is".to_string(),
                 1 => "One is".to_string(),
@@ -94,7 +95,7 @@ pub fn guests(v: &Value, f: &Forms, now: i64, open: Option<&str>) -> String {
     if list.is_empty() {
         let _ = write!(
             o,
-            r#"<div class="list"><div class="empty"><h3>No guests yet</h3><p>A control plane that joins by one of your doors shows here while its interview runs, and for a week after.</p></div></div>"#
+            r#"<div class="list"><div class="empty"><h3>No guests yet</h3><p>A control plane that joins through one of your public join links shows here while its interview runs, and for a week after.</p></div></div>"#
         );
         o.push_str(&joined(v, now));
         return o;
@@ -105,7 +106,7 @@ pub fn guests(v: &Value, f: &Forms, now: i64, open: Option<&str>) -> String {
     for g in &list {
         let (name, door, state) = (s(g, "name"), s(g, "door"), s(g, "state"));
         let ms = |k: &str| g[k].as_i64().map(|t| t * 1000);
-        let mut sub = format!(r#"door <span class="addr">{}</span>"#, esc(door));
+        let mut sub = format!(r#"join link <span class="addr">{}</span>"#, esc(door));
         if let Some(j) = ms("joined") {
             let _ = write!(sub, " · joined {}", esc(&crate::views::ago(j, now)));
         }
@@ -159,7 +160,7 @@ pub fn guests(v: &Value, f: &Forms, now: i64, open: Option<&str>) -> String {
                 None => String::new(),
             };
             format!(
-                r#"<details class="guest-notes"><summary>Promote</summary>{code}{asked}<form class="row-actions" method="post" action="/_/guests/{}/promote"><input type="hidden" name="csrf" value="{}"><button class="btn btn-sm">{}Approve on my device</button></form><p class="row-sub">The control plane signer shows your device what it knows about this guest, with a read-back code to check with its operator. Or, on the signer's machine as its Unix user:</p><pre class="policy-text"><code>fleetlayer-plane-signer promote {}</code></pre></details>"#,
+                r#"<details class="guest-notes"><summary>Promote</summary>{code}{asked}<form class="row-actions" method="post" action="/_/guests/{}/promote"><input type="hidden" name="csrf" value="{}"><button class="btn btn-sm">{}Approve on my device</button></form><p class="row-sub">Your device shows what the control plane knows about this guest, with a read-back code to check with its operator. Or, on the machine that signs for the control plane, as the signer's Unix user:</p><pre class="policy-text"><code>fleetlayer-plane-signer promote {}</code></pre></details>"#,
                 esc(&form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>()),
                 esc(f.csrf),
                 icon("shield-check"),

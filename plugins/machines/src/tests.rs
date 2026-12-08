@@ -314,7 +314,7 @@ async fn a_machine_is_made_paused_resumed_and_destroyed() {
     assert_eq!(
         read(servers[0].join("home/.config/fleetlayer/node-sign-key")),
         "c2lnbi1rZXktdGVzdA==",
-        "its sign key back, so the plane's pin still holds (sc-10329)"
+        "its sign key back, so the control plane's pin still holds (sc-10329)"
     );
     assert!(t.images().is_empty(), "the snapshot it came from is deleted once it's ready");
     assert_eq!(t.node.drains.lock().unwrap().last().cloned(), Some(("build-1".to_string(), true)), "undrained");

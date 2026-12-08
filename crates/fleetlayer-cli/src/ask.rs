@@ -68,7 +68,7 @@ enum AskCommand {
     /// for the sessions this node may see (sc-10596). --json gives `{questions: [{sessionId, node, tab, address, mine, form}]}`.
     Pending {
         /// Keep going: print the list again each time it changes (a JSON line each with --json), woken by the control
-        /// plane, never by polling.
+        /// control plane, never by polling.
         #[arg(long)]
         follow: bool,
     },

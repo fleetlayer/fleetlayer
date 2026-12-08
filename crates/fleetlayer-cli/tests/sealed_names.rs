@@ -133,7 +133,10 @@ fn with_names_sealed_the_plane_holds_no_session_names() {
     // By its full path: the node's PATH is only this machine's own folders and the system's.
     let tmux_program = std::env::var("FLEETLAYER_TMUX").unwrap_or_else(|_| {
         let found = Command::new("sh").args(["-c", "command -v tmux"]).output().ok();
-        found.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|p| !p.is_empty()).unwrap_or("tmux".into())
+        found
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|p| !p.is_empty())
+            .unwrap_or("tmux".into())
     });
     let tmux_found = Command::new(&tmux_program).arg("-V").output().is_ok_and(|o| o.status.success());
     if !tmux_found {
@@ -235,7 +238,7 @@ fn with_names_sealed_the_plane_holds_no_session_names() {
     std::fs::create_dir_all(&folder_two).unwrap();
     let rx_one = alpha.claude_session(one, "zebratitle-one", &folder_one);
     let rx_two = beta.claude_session(two, "zebratitle-two", &folder_two);
-    wait_until("the plane to list both sessions", 60, || {
+    wait_until("the control plane to list both sessions", 60, || {
         let f = alpha.fleet();
         let ids: Vec<&str> =
             f["sessions"].as_array().into_iter().flatten().filter_map(|s| s["sessionId"].as_str()).collect();
@@ -271,7 +274,17 @@ fn with_names_sealed_the_plane_holds_no_session_names() {
         std::fs::create_dir_all(&folder_start).unwrap();
         let out = alpha.as_session(
             one,
-            &["--json", "session", "start", "--on", "beta", "--tab", "zebratab-two", "--cwd", folder_start.to_str().unwrap()],
+            &[
+                "--json",
+                "session",
+                "start",
+                "--on",
+                "beta",
+                "--tab",
+                "zebratab-two",
+                "--cwd",
+                folder_start.to_str().unwrap(),
+            ],
         );
         assert!(out.status.success(), "{}", text(&out));
         let started: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -287,8 +300,18 @@ fn with_names_sealed_the_plane_holds_no_session_names() {
         // One's work handed to a new tab on beta.
         let out = alpha.as_session(
             one,
-            &["session", "handoff", "--to", "beta", "--tab", "zebratab-three", "--cwd", folder_start.to_str().unwrap(),
-              "--note", "the tests pass; deploy next"],
+            &[
+                "session",
+                "handoff",
+                "--to",
+                "beta",
+                "--tab",
+                "zebratab-three",
+                "--cwd",
+                folder_start.to_str().unwrap(),
+                "--note",
+                "the tests pass; deploy next",
+            ],
         );
         assert!(out.status.success(), "{}", text(&out));
         tabs.push("zebratab-three");
@@ -305,8 +328,17 @@ fn with_names_sealed_the_plane_holds_no_session_names() {
             });
             let out = alpha.as_session(
                 one,
-                &["session", "resume", &started_id, "--on", "beta", "--tab", "zebratab-four", "--cwd",
-                  folder_start.to_str().unwrap()],
+                &[
+                    "session",
+                    "resume",
+                    &started_id,
+                    "--on",
+                    "beta",
+                    "--tab",
+                    "zebratab-four",
+                    "--cwd",
+                    folder_start.to_str().unwrap(),
+                ],
             );
             assert!(out.status.success(), "{}", text(&out));
             tabs.push("zebratab-four");
@@ -323,17 +355,17 @@ fn with_names_sealed_the_plane_holds_no_session_names() {
     for f in ["control/control.db", "control/control.db-wal", "control/control.db-shm", "run/control.log"] {
         plane.extend(std::fs::read(state.join(f)).unwrap_or_default());
     }
-    assert!(plane.len() > 10_000, "the plane's files are where this test looks");
+    assert!(plane.len() > 10_000, "the control plane's files are where this test looks");
     let haystack = String::from_utf8_lossy(&plane);
     // The session IDs are there (the plane works with them), so a miss below isn't a search in the wrong place.
-    assert!(haystack.contains(two), "the plane's files hold session IDs");
+    assert!(haystack.contains(two), "the control plane's files hold session IDs");
     let mut names = vec!["zebratitle-one", "zebratitle-two", "work-quokka-one", "work-quokka-two"];
     names.extend(tabs);
     // Left out on purpose: `work-start`, the folder a start runs in, which a start still sends in the clear
     // (docs/envelopes.md, sc-10058).
-    eprintln!("searched the plane's {} bytes for {names:?}", plane.len());
+    eprintln!("searched the control plane's {} bytes for {names:?}", plane.len());
     for name in names {
-        assert!(!haystack.contains(name), "the plane's files hold {name:?}");
+        assert!(!haystack.contains(name), "the control plane's files hold {name:?}");
     }
     drop(stop);
 }

@@ -87,7 +87,7 @@ impl SignedRules {
             return Err(format!("the rules are signed for root {}, not {}", self.root, s.root));
         }
         let Some(admin) = s.admins.iter().find(|a| **a == self.signer) else {
-            return Err(format!("the rules are signed by {}, who isn't one of the root's admins", self.signer.kid));
+            return Err(format!("the rules are signed by {}, who isn't one of the fleet key's admins", self.signer.kid));
         };
         if self.rules.len() > MAX_RULES {
             return Err(format!("the rules are over {} KiB", MAX_RULES / 1024));
@@ -129,7 +129,7 @@ mod tests {
         let r = SignedRules::make("fr_x", "default", r#"{"deny":[]}"#, &a, 100).unwrap();
         assert_eq!(r.check(&s, 100), Ok(()));
         assert!(SignedRules::make("fr_x", "default", "{}", &b, 100).unwrap().check(&s, 100).is_err(), "not an admin");
-        assert!(SignedRules::make("fr_y", "default", "{}", &a, 100).unwrap().check(&s, 100).is_err(), "another root");
+        assert!(SignedRules::make("fr_y", "default", "{}", &a, 100).unwrap().check(&s, 100).is_err(), "another fleet key");
         assert!(r.check(&s, 100 - SKEW_S - 1).is_err(), "dated ahead");
         for changed in [
             SignedRules { tenant: "other".into(), ..r.clone() },

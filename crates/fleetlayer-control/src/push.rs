@@ -103,7 +103,7 @@ pub async fn run_key(app: Arc<App>) {
     let key = loop {
         match fetch_key(&app, &node, &plugin).await {
             Ok(k) => break k,
-            Err(e) => tracing::warn!("push handles stay as stored until the plane signer gives their key: {e}"),
+            Err(e) => tracing::warn!("push handles stay as stored until the control plane signer gives their key: {e}"),
         }
         tokio::select! {
             _ = tokio::time::sleep(wait) => {}
@@ -126,7 +126,7 @@ async fn fetch_key(app: &App, node: &str, plugin: &str) -> Result<[u8; 32], Stri
         .links
         .peer(DEFAULT_TENANT, node)
         .await
-        .ok_or_else(|| format!("the plane signer's node {node} isn't linked"))?;
+        .ok_or_else(|| format!("the control plane signer's node {node} isn't linked"))?;
     // The key comes sealed to a key made for this request only, so recording the link doesn't give it.
     let mine = fleetlayer_plane::link::Ephemeral::generate()?;
     let ask = fleetlayer_protocol::link::PlaneStorageKey {
@@ -137,13 +137,13 @@ async fn fetch_key(app: &App, node: &str, plugin: &str) -> Result<[u8; 32], Stri
     let v: Value = peer
         .request_within(fleetlayer_protocol::link::method::PLANE_STORAGE_KEY, &ask, Duration::from_secs(15))
         .await
-        .map_err(|e| format!("the plane signer on {node}: {}", e.message))?;
+        .map_err(|e| format!("the control plane signer on {node}: {}", e.message))?;
     fleetlayer_plane::storage::unwrap(
         &mine,
         v["from"].as_str().unwrap_or_default(),
         v["key"].as_str().unwrap_or_default(),
     )
-    .ok_or_else(|| "the plane signer's answer doesn't open".to_string())
+    .ok_or_else(|| "the control plane signer's answer doesn't open".to_string())
 }
 
 /// What a handle is bound to when sealed: its row.
@@ -200,7 +200,7 @@ async fn seal_stored(app: &App, key: &[u8; 32]) -> anyhow::Result<(usize, usize,
     if wrong_key {
         tracing::error!(
             sealed_rows,
-            "the plane signer's storage key opens none of the push handles sealed here: kept as they are, and \
+            "the control plane signer's storage key opens none of the push handles sealed here: kept as they are, and \
              those phones get no pushes until the signer's storage.key is restored or they turn push on again"
         );
     }
@@ -236,8 +236,8 @@ async fn seal_stored(app: &App, key: &[u8; 32]) -> anyhow::Result<(usize, usize,
 pub fn problems() -> Vec<String> {
     if WRONG_KEY.load(std::sync::atomic::Ordering::Relaxed) {
         vec![
-            "the plane signer's storage key opens none of the push handles sealed here (its storage.key was lost or \
-              replaced): those phones get no pushes until it's restored or they turn push on again"
+            "the control plane signer's storage key opens none of the push handles sealed here (its storage.key was \
+              lost or replaced): those phones get no pushes until it's restored or they turn push on again"
                 .into(),
         ]
     } else {
@@ -535,7 +535,7 @@ enum Sent {
 
 async fn post(relay: &str, handle: &str, sealed: String, collapse: Option<&str>) -> Sent {
     if !relays().iter().any(|r| r == relay) {
-        return Sent::No(format!("{relay} isn't one of this plane's push_relays"));
+        return Sent::No(format!("{relay} isn't one of this control plane's push_relays"));
     }
     let mut body = json!({"handle": handle, "sealed": sealed, "urgent": true});
     if let Some(c) = collapse {
@@ -574,12 +574,14 @@ async fn notify(app: &App, tenant: &str, e: &Event) {
         let handle = match from_store(KEY.get(), tenant, &device, &stored) {
             Stored::Handle(h) => h,
             Stored::NoKeyYet => {
-                tracing::warn!(%device, "a push wasn't sent: this phone's handle is sealed and the plane signer hasn't given its key yet");
+                tracing::warn!(%device, "a push wasn't sent: this phone's handle is sealed and the control plane \
+                    signer hasn't given its key yet");
                 continue;
             }
             // Left as it is: the start-up pass decides what to forget, and only when the key opens others.
             Stored::Lost => {
-                tracing::warn!(%device, "a push wasn't sent: this phone's handle doesn't open with the plane signer's key");
+                tracing::warn!(%device, "a push wasn't sent: this phone's handle doesn't open with the control plane \
+                    signer's key");
                 continue;
             }
         };

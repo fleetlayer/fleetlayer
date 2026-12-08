@@ -32,11 +32,11 @@ pub struct UpArgs {
     /// `untrusted: true` in node.yaml's control block (docs/access-control.md).
     #[arg(long, requires = "join")]
     pub untrusted: bool,
-    /// With --join: the plane's root ID (`fr_…`) as its owner gave it, pinned without asking (sc-11112).
+    /// With --join: the fleet key ID (`fr_…`) as its owner gave it, pinned without asking (sc-11112).
     #[arg(long, requires = "join")]
     pub root: Option<String>,
-    /// With --join: the plane's ID (`fk_…` or `fp_…`) as its owner gave it. Up stops if the address serves another
-    /// plane; a hosted plane (`fk_…`) is then pinned on its kit proof without asking.
+    /// With --join: the control plane's ID (`fk_…` or `fp_…`) as its owner gave it. Up stops if the address serves
+    /// another control plane; a hosted control plane (`fk_…`) is then pinned on its kit proof without asking.
     #[arg(long, requires = "join")]
     pub plane: Option<String>,
     /// Don't run the AI auth hub here.
@@ -1198,7 +1198,10 @@ mod tests {
         );
         assert_eq!(v["plugins"][4]["name"], "tmux");
         assert_eq!(v["plugins"][4]["config"]["program"], "/usr/bin/tmux");
-        assert_eq!((v["plugins"][5]["name"].as_str(), v["plugins"][5]["command"].as_str()), (Some("orca"), Some("fleetlayer-orca")));
+        assert_eq!(
+            (v["plugins"][5]["name"].as_str(), v["plugins"][5]["command"].as_str()),
+            (Some("orca"), Some("fleetlayer-orca"))
+        );
         assert_eq!(v["plugins"][6]["command"], "fleetlayer-claude-code");
         assert_eq!((v["plugins"][7]["name"].as_str(), v["plugins"][7]["args"][0].as_str()), (Some("pi"), Some("pi")));
         assert_eq!(v["plugins"][7]["grants"][0], "reading.publish", "pi publishes its accounts' token counts");

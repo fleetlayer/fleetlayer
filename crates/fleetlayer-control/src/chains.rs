@@ -62,7 +62,7 @@ pub(crate) fn refuse(code: StatusCode, why: impl Into<String>) -> Refusal {
 }
 
 pub(crate) fn off() -> Result<(), Refusal> {
-    if on() { Ok(()) } else { Err(refuse(StatusCode::NOT_FOUND, "device chains are off on this plane")) }
+    if on() { Ok(()) } else { Err(refuse(StatusCode::NOT_FOUND, "device chains are off on this control plane")) }
 }
 
 pub(crate) fn now() -> i64 {
@@ -80,7 +80,10 @@ fn owner_key(o: &Owner) -> String {
 pub async fn roots<'e, E: sqlx::SqliteExecutor<'e>>(db: E) -> Result<Vec<root::State>, Refusal> {
     let versions = crate::plane_root::chain(db).await.map_err(internal)?;
     if versions.is_empty() {
-        return Err(refuse(StatusCode::CONFLICT, "this plane has no root yet: device chains start from it"));
+        return Err(refuse(
+            StatusCode::CONFLICT,
+            "this control plane has no fleet key yet: device chains start from it",
+        ));
     }
     chain::root_states(&versions, None, STORED).map_err(internal)
 }
@@ -163,7 +166,7 @@ pub async fn take(app: &App, p: &PostLink, at: i64) -> Result<chain::State, Refu
     if l.link.plane != plane {
         return Err(refuse(
             StatusCode::BAD_REQUEST,
-            format!("that link is for plane {}, and this is {plane}", l.link.plane),
+            format!("that link is for control plane {}, and this is {plane}", l.link.plane),
         ));
     }
     if let By::Admin { root_version, .. } = &l.link.by
@@ -171,7 +174,7 @@ pub async fn take(app: &App, p: &PostLink, at: i64) -> Result<chain::State, Refu
     {
         return Err(refuse(
             StatusCode::BAD_REQUEST,
-            format!("an admin's link names the root's latest version here, {}", roots.len()),
+            format!("an admin's link names the fleet key's latest version here, {}", roots.len()),
         ));
     }
     let bad = |e: chain::ChainError| {
@@ -201,7 +204,7 @@ pub async fn take(app: &App, p: &PostLink, at: i64) -> Result<chain::State, Refu
         if taken.is_some() {
             return Err(refuse(
                 StatusCode::CONFLICT,
-                format!("{owner} has a chain already: add to it (a root admin may sign the next link)"),
+                format!("{owner} has a chain already: add to it (a fleet admin may sign the next link)"),
             ));
         }
         if let Owner::Person { id } = &s.owner {
@@ -375,7 +378,7 @@ async fn add_person(tx: &mut sqlx::SqliteConnection, id: &str, np: &NewPerson, r
         "device-chain",
         "person.add",
         &format!("person:{}", np.handle),
-        &format!("made by a root admin's first link of their device chain, as {role}"),
+        &format!("made by a fleet admin's first link of their device chain, as {role}"),
     )
     .await
     .map_err(internal)?;
@@ -422,7 +425,7 @@ pub async fn get_by_owner(
     let owner = match (q.person, q.owner.as_deref()) {
         (Some(p), None) => format!("person:{p}"),
         (None, Some("plane")) => "plane".into(),
-        _ => return Err(refuse(StatusCode::BAD_REQUEST, "ask for ?person=<ID> or ?owner=plane")),
+        _ => return Err(refuse(StatusCode::BAD_REQUEST, "ask for ?person=<ID> or ?owner=control plane")),
     };
     let id = chain_of(&app.db, &owner)
         .await?

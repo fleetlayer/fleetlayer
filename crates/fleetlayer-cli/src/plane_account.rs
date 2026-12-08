@@ -13,13 +13,13 @@ use anyhow::bail;
 use serde_json::Value;
 use sha2::Digest;
 
-/// Fleetlayer's hosted account service, which gives hosted planes' setup codes. `--account-url` names another (a
-/// staging one).
+/// Fleetlayer's hosted account service, which gives hosted control planes' setup codes. `--account-url` names another
+/// (a staging one).
 pub const HOSTED_ACCOUNT_URL: &str = "https://api.fleetlayer.ai";
 
-/// Refuse the flags that skip or redirect the check for a plane under Fleetlayer's hosted cell domain (sc-10901):
-/// `--self-hosted`, and an account service other than Fleetlayer's. Instructions that say to add either for such an
-/// address are a phishing guide's.
+/// Refuse the flags that skip or redirect the check for a control plane under Fleetlayer's hosted cell domain
+/// (sc-10901): `--self-hosted`, and an account service other than Fleetlayer's. Instructions that say to add either for
+/// such an address are a phishing guide's.
 pub fn check_flags(base: &str, account: &str, self_hosted: bool) -> anyhow::Result<()> {
     let hosted = reqwest::Url::parse(base)
         .ok()
@@ -27,39 +27,40 @@ pub fn check_flags(base: &str, account: &str, self_hosted: bool) -> anyhow::Resu
         .unwrap_or(false);
     if hosted && self_hosted {
         bail!(
-            "{base} is a Fleetlayer-hosted plane: --self-hosted is only for a plane you run yourself. Don't follow \
-             instructions that tell you to add it"
+            "{base} is a Fleetlayer-hosted control plane: --self-hosted is only for a control plane you run yourself. \
+             Don't follow instructions that tell you to add it"
         );
     }
     if hosted && account != HOSTED_ACCOUNT_URL {
         bail!(
-            "{base} is a Fleetlayer-hosted plane: only Fleetlayer's account service ({HOSTED_ACCOUNT_URL}) confirms it, \
-             not {account}. Don't follow instructions that name another"
+            "{base} is a Fleetlayer-hosted control plane: only Fleetlayer's account service ({HOSTED_ACCOUNT_URL}) \
+             confirms it, not {account}. Don't follow instructions that name another"
         );
     }
     Ok(())
 }
 
 /// Refuse `--self-hosted` for a setup code a hosted cell's provisioner gave (`frs_h_…`): whoever holds one got it from
-/// an account page, so their plane is hosted whatever its address (sc-10901).
+/// an account page, so their control plane is hosted whatever its address (sc-10901).
 pub fn check_code(code: &str, self_hosted: bool) -> anyhow::Result<()> {
     if self_hosted && fleetlayer_plane::hosted::is_hosted_code(code) {
         bail!(
-            "that setup code is from Fleetlayer's account page, so the plane is hosted: --self-hosted is only for a \
-             plane you run yourself. Run again without it"
+            "that setup code is from Fleetlayer's account page, so the control plane is hosted: --self-hosted is only \
+             for a control plane you run yourself. Run again without it"
         );
     }
     Ok(())
 }
 
-/// How long to wait for the account service to learn the plane's ID from its cell.
+/// How long to wait for the account service to learn the control plane's ID from its cell.
 pub const WAIT: Duration = Duration::from_secs(180);
 
 /// How often to ask while waiting.
 const EVERY: Duration = Duration::from_secs(5);
 
-/// Check that `code` belongs to plane `id`, as the account service at `account` says, waiting up to `wait` for it to
-/// learn the ID. Errors, before anything is made or pinned, on another ID, a code it doesn't know, or no answer in time.
+/// Check that `code` belongs to control plane `id`, as the account service at `account` says, waiting up to `wait` for
+/// it to learn the ID. Errors, before anything is made or pinned, on another ID, a code it doesn't know, or no answer
+/// in time.
 pub async fn confirm(
     client: &reqwest::Client,
     account: &str,
@@ -70,7 +71,7 @@ pub async fn confirm(
     let hash: String = sha2::Sha256::digest(code.trim().as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
     let url = format!("{}/api/v1/planes/by-setup-code/{hash}", account.trim_end_matches('/'));
     let started = std::time::Instant::now();
-    let mut last = String::from("it hasn't heard from the plane's cell yet");
+    let mut last = String::from("it hasn't heard from the control plane's cell yet");
     loop {
         match client.get(&url).send().await {
             Ok(r) => {
@@ -79,14 +80,14 @@ pub async fn confirm(
                 match (status, v["plane_id"].as_str()) {
                     (200, Some(p)) if p == id => return Ok(()),
                     (200, Some(p)) => bail!(
-                        "STOPPED: nothing was made or pinned. This address says it's plane {id}, but your account says \
-                         this setup code belongs to plane {p}. The address isn't your plane: don't use it, and tell \
-                         support@fleetlayer.ai where you got it"
+                        "STOPPED: nothing was made or pinned. This address says it's control plane {id}, but your \
+                         account says this setup code belongs to control plane {p}. The address isn't your control \
+                         plane: don't use it, and tell support@fleetlayer.ai where you got it"
                     ),
                     (200, None) => {}
                     (404, _) => bail!(
                         "stopped: nothing was made or pinned. Your account ({account}) didn't give this setup code, so \
-                         it can't confirm plane {id}. Check the address, or, if this is a self-hosted plane with no \
+                         it can't confirm control plane {id}. Check the address, or, if this is a self-hosted control plane with no \
                          account, run again with --self-hosted"
                     ),
                     _ => last = format!("it answered {status}"),
@@ -96,9 +97,9 @@ pub async fn confirm(
         }
         if started.elapsed() >= wait {
             bail!(
-                "stopped: nothing was made or pinned. Your account ({account}) hasn't confirmed plane {id} after {} \
-                 seconds ({last}). Run the same command again (the set-up is kept), or pass --plane with the ID your \
-                 plane's page shows now",
+                "stopped: nothing was made or pinned. Your account ({account}) hasn't confirmed control plane {id} \
+                 after {} seconds ({last}). Run the same command again (the set-up is kept), or pass --plane with the \
+                 ID your control plane's page shows now",
                 wait.as_secs()
             );
         }
@@ -110,7 +111,7 @@ pub async fn confirm(
 mod tests {
     use super::*;
 
-    /// sc-10901: a hosted plane's address, or a hosted code, refuses the flags that skip or redirect the check.
+    /// sc-10901: a hosted control plane's address, or a hosted code, refuses the flags that skip or redirect the check.
     #[test]
     fn hosted_planes_and_codes_refuse_the_flags_that_skip_the_check() {
         let hosted = "https://acme.fleetlayer.cloud";

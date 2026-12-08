@@ -84,7 +84,7 @@ impl Invite {
             return Err(format!("an invite of version {}, and this side reads version 1", inv.v));
         }
         if !crate::is_plane_id(&inv.plane) {
-            return Err("the invite's plane ID isn't one".into());
+            return Err("the invite's control plane ID isn't one".into());
         }
         inv.secret()?;
         if !address_ok(&inv.address) {
@@ -268,7 +268,7 @@ impl Joins {
         match step {
             Step::Begin { peer, secret_hash } => {
                 if peer == us {
-                    return Err("a plane doesn't join itself".into());
+                    return Err("a control plane doesn't join itself".into());
                 }
                 if self.begun.len() >= MAX_OPEN {
                     return Err("too many joins in progress".into());
@@ -293,10 +293,13 @@ impl Joins {
                 Ok(Done { answer: json!({"nonce": b64(&nonce), "card": own_card}), record: None })
             }
             Step::Reveal { peer, peer_card, peer_nonce } => {
-                let b = self.begun.remove(&peer).ok_or("no join begun with that plane here (or it took too long)")?;
+                let b = self
+                    .begun
+                    .remove(&peer)
+                    .ok_or("no join begun with that control plane here (or it took too long)")?;
                 let theirs = crate::check_card(&peer_card, now).map_err(|e| format!("the inviter's card: {e}"))?;
                 if theirs.id != peer {
-                    return Err("the inviter's card isn't the plane this join began with".into());
+                    return Err("the inviter's card isn't the control plane this join began with".into());
                 }
                 let t = transcript_from_hash(
                     &b.secret_hash,
@@ -355,7 +358,7 @@ impl Joins {
         }
         let theirs = crate::check_card(joiner_card, now).map_err(|e| format!("the joiner's card: {e}"))?;
         if theirs.id != peer || peer == us {
-            return Err("the joiner's card isn't the plane asked for".into());
+            return Err("the joiner's card isn't the control plane asked for".into());
         }
         let t = transcript_from_hash(&a.secret_hash, &a.card, joiner_card, &commitment, &a.nonce, &nonce_j);
         check_join_proof(&theirs, joiner_proof, us, Role::Joiner, &t, now)?;
@@ -399,7 +402,7 @@ pub fn live_key(card: &Card, kid: &str, now: i64) -> Result<[u8; 32], String> {
         .keys
         .iter()
         .find(|k| k.kid == kid && k.since <= now + SKEW_SECS && k.until.is_none_or(|u| u > now))
-        .ok_or_else(|| "signed by a key that isn't one of the plane's current keys".to_string())?;
+        .ok_or_else(|| "signed by a key that isn't one of the control plane's current keys".to_string())?;
     public_from_b64(&k.ed25519)
 }
 

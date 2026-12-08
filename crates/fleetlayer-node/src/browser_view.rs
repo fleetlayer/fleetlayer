@@ -617,7 +617,7 @@ mod tests {
         assert!(refused(&p.hello(), &p.pin("t_other")).unwrap().contains("isn't the one the sign-in service pins"));
         assert!(
             refused(&p.hello(), &other.pin("t_home")).unwrap().contains("isn't the one"),
-            "a key the plane swapped in"
+            "a key the control plane swapped in"
         );
         let mut dana = p.pin("t_home");
         dana.person = "p_dana".into();

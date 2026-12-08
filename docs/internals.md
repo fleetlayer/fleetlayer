@@ -25,7 +25,7 @@ Which part each section covers:
 flowchart LR
     device["Device"] -- "Folder sync" --- server["Sync server"]
     holder["Lock holder"] -- "Leases" --- authority["Lease authority"]
-    plane["Control plane"] -- "Key history" --- peer["Another fleet's plane"]
+    plane["Control plane"] -- "Key history" --- peer["Another fleet's control plane"]
     plane -- "Messages to it" --- peer
     sender["Sending session"] -- "Messages" --- node["Target's node"]
     node -- "Held messages" --- session["Paused session"]
@@ -251,7 +251,7 @@ pinned since.
 ```mermaid
 sequenceDiagram
     participant P as The peer, or a holder of its old key
-    participant L as This plane's link
+    participant L as This control plane's link
     participant R as The peer's row
     L ->> R: link 1 reads the pinned history [A]
     P ->> L: card [A, B] on link 1: extends [A], checks out

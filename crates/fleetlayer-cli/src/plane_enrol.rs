@@ -13,17 +13,17 @@ use fleetlayer_plane::enrol::{self as en, Ended, Existing, Message, New, Target}
 use super::*;
 use crate::plane_root::{DeviceKeys, base_url, check_pin, new_passphrase, pin_for, place, private_dir, write_pins};
 
-/// How long one wait for the other device's message may take: the plane answers within 30 s.
+/// How long one wait for the other device's message may take: the control plane answers within 30 s.
 const WAIT: Duration = Duration::from_secs(45);
 /// How often, and how far apart, the new device looks for its link on the chain after proving it.
 const JOIN_TRIES: u32 = 5;
 const JOIN_EVERY: Duration = Duration::from_secs(3);
 
-/// What a second device using the code means, as the plane's relay says it.
+/// What a second device using the code means, as the control plane's relay says it.
 const RACED: &str = "someone else used this code: start again from add-device on the device that's already on the \
                      chain, and type the new code only on the device you're adding";
 
-/// Text from the plane or the other device, if it's safe to show and short; else nothing.
+/// Text from the control plane or the other device, if it's safe to show and short; else nothing.
 fn shown(text: &str, most: usize) -> Option<&str> {
     (text.chars().count() <= most && chain::shown_safely(text) && !text.chars().any(char::is_control)).then_some(text)
 }
@@ -46,7 +46,7 @@ pub fn ending(code: &str, reason: &str) -> String {
     }
 }
 
-/// One enrolment at the plane, as one side: its ID, this side's token, and the last message read.
+/// One enrolment at the control plane, as one side: its ID, this side's token, and the last message read.
 struct Relay<'a> {
     client: &'a reqwest::Client,
     base: String,
@@ -84,7 +84,14 @@ impl Relay<'_> {
     async fn next_or_end(&mut self) -> anyhow::Result<Result<Message, (String, String)>> {
         loop {
             let url = format!("{}/messages?after={}", self.url(), self.after);
-            let r = self.client.get(&url).bearer_auth(&self.token).timeout(WAIT).send().await.with_context(|| url.clone())?;
+            let r = self
+                .client
+                .get(&url)
+                .bearer_auth(&self.token)
+                .timeout(WAIT)
+                .send()
+                .await
+                .with_context(|| url.clone())?;
             let status = r.status();
             let v: Value = r.json().await.with_context(|| url.clone())?;
             if !status.is_success() {
@@ -107,7 +114,7 @@ impl Relay<'_> {
         anyhow!("{}", e.reason)
     }
 
-    /// End it at the plane; its messages go.
+    /// End it at the control plane; its messages go.
     async fn end(&self) {
         let _ = self.client.delete(self.url()).bearer_auth(&self.token).send().await;
     }
@@ -249,23 +256,24 @@ impl E<'_> {
             Ok(l) => l,
             Err(err) => return Err(relay.fail(err, &txn).await),
         };
-        match post(relay.client, &format!("{}/v1/chains", c.base), None, None, json!({"link": link}).to_string()).await {
+        match post(relay.client, &format!("{}/v1/chains", c.base), None, None, json!({"link": link}).to_string()).await
+        {
             Sent::Taken(_) => {}
             Sent::Refused(err) | Sent::Unknown(err) => {
-                return Err(err.context("the plane didn't take the link: start again"));
+                return Err(err.context("the control plane didn't take the link: start again"));
             }
         }
         // Believe it once the chain shows it.
         let pins = all.entry(c.plane.clone()).or_default();
         let after = own_head(relay.client, c, self.token, self.mine, self.roots, self.owner, pins).await?;
         if after.device(&d.key.kid).is_none() {
-            bail!("the plane answered as if it took the link, but {} isn't on chain {}", d.key.kid, self.mine);
+            bail!("the control plane answered as if it took the link, but {} isn't on chain {}", d.key.kid, self.mine);
         }
         Ok(d)
     }
 }
 
-/// Your own chain as the plane serves it now, checked.
+/// Your own chain as the control plane serves it now, checked.
 async fn own_head(
     client: &reqwest::Client,
     c: &Plane,
@@ -278,7 +286,7 @@ async fn own_head(
     let links = fetch_links(client, &c.base, token, &format!("/{mine}")).await?;
     let s = checked(&links, roots, owner, pins, now())?;
     if s.chain != mine {
-        bail!("the plane served chain {}, not this device's own chain {mine}: don't act on it", s.chain);
+        bail!("the control plane served chain {}, not this device's own chain {mine}: don't act on it", s.chain);
     }
     Ok(s)
 }
@@ -306,7 +314,11 @@ pub(super) async fn join(
     check_pin(root_pins.get(&plane), &versions, &root)?;
     let key_path = device_path(dir, &plane);
     if key_path.exists() {
-        bail!("this device has a key for plane {plane} already ({}): it joins one chain there", key_path.display());
+        bail!(
+            "this device has a key for control plane {plane} already ({}): it joins one chain \
+            there",
+            key_path.display()
+        );
     }
     let roots = chain::root_states(&versions, Some(&root.root), now()).map_err(|e| anyhow!(e))?;
     // Everything that can stop here is asked and checked before the code is used: it works once.
@@ -330,7 +342,7 @@ pub(super) async fn join(
     let handle = v["handle"].as_str().filter(|h| shown(h, 64).is_some() && !h.contains(char::is_whitespace));
     if !chain::is_person(&person) || (v["handle"].is_string() && handle.is_none()) {
         relay.end().await;
-        bail!("the plane named a person or handle that can't be shown: not joined, and nothing was sent");
+        bail!("the control plane named a person or handle that can't be shown: not joined, and nothing was sent");
     }
     let who = handle.map_or_else(|| person.clone(), |h| format!("{h} ({person})"));
     let n = N { base: &base, plane: &plane, versions: &versions, root: &root, roots: &roots, label: &j.label };
@@ -346,7 +358,10 @@ pub(super) async fn join(
     write_chain_pins(dir, all)?;
     write_pins(dir, &place(root_pins, &base, &plane, pin_for(&root, &base, None), false))?;
     if json_out {
-        println!("{}", json!({"chain": joined.state.chain, "person": person, "kid": admin.kid, "addedBy": joined.added_by}));
+        println!(
+            "{}",
+            json!({"chain": joined.state.chain, "person": person, "kid": admin.kid, "addedBy": joined.added_by})
+        );
     } else {
         let by = shown(&joined.added_by, 64).unwrap_or("a device on the chain");
         println!(
@@ -357,7 +372,7 @@ pub(super) async fn join(
     Ok(())
 }
 
-/// N's side: the plane it pinned, once it holds the enrolment.
+/// N's side: the control plane it pinned, once it holds the enrolment.
 struct N<'a> {
     base: &'a str,
     plane: &'a str,
@@ -380,15 +395,15 @@ struct Joining<'a> {
 /// Whether the new device is on the chain, as far as it can tell.
 enum OnChain {
     Yes(Box<en::Joined>),
-    /// The chain was read and lacks the link, or the plane refused this device's key.
+    /// The chain was read and lacks the link, or the control plane refused this device's key.
     No(String),
-    /// It couldn't tell: the plane didn't answer.
+    /// It couldn't tell: the control plane didn't answer.
     Unsure(anyhow::Error),
 }
 
 impl N<'_> {
     async fn run(&self, relay: &mut Relay<'_>, j: Joining<'_>) -> anyhow::Result<en::Joined> {
-        if !yes(&ask(&format!("Join {}'s device chain on plane {}? [y/N] ", j.who, self.plane), false)?) {
+        if !yes(&ask(&format!("Join {}'s device chain on control plane {}? [y/N] ", j.who, self.plane), false)?) {
             bail!("not joined: nothing was sent");
         }
         let (mut n, start) = New::start(j.target, j.device).map_err(|e| anyhow!("{}", e.reason))?;
@@ -456,7 +471,7 @@ impl N<'_> {
         };
         if let Sent::Refused(e) = relay.post(&proof).await {
             let _ = std::fs::remove_file(j.key_path);
-            return Err(e.context("the plane didn't pass on the proof: nothing was added"));
+            return Err(e.context("the control plane didn't pass on the proof: nothing was added"));
         }
         // What the relay says next doesn't decide it: the chain does. Wait for E to finish, then look.
         let _ = relay.next_or_end().await;
@@ -506,7 +521,7 @@ impl N<'_> {
         match asked.map(|r| r.status().as_u16()) {
             Ok(s) if (200..300).contains(&s) => {}
             Ok(400 | 401 | 403 | 404) => {
-                return OnChain::No("the plane says this device's key isn't on that chain".into());
+                return OnChain::No("the control plane says this device's key isn't on that chain".into());
             }
             Ok(s) => return OnChain::Unsure(anyhow!("{url}: {s}")),
             Err(e) => return OnChain::Unsure(anyhow!("{url}: {e}")),

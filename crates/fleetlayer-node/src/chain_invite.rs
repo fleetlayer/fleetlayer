@@ -174,13 +174,13 @@ pub async fn prove(node: &Node, req: l::ChainNodeProof) -> Result<Value, RpcErro
     };
     let invite = held.invite().ok_or_else(|| refuse("its chain invite is unreadable"))?;
     let versions: Vec<root::Version> =
-        serde_json::from_value(req.versions).map_err(|e| refuse(&format!("the root's versions: {e}")))?;
+        serde_json::from_value(req.versions).map_err(|e| refuse(&format!("the fleet key's versions: {e}")))?;
     let links: Vec<Link> = serde_json::from_value(req.links).map_err(|e| refuse(&format!("the chain's links: {e}")))?;
     let link: Link = serde_json::from_value(req.link).map_err(|e| refuse(&format!("the link: {e}")))?;
     let card = own_card(node).ok_or_else(|| refuse("it has no sign key"))?;
     let sign = |b: &[u8]| node.audit.sign_chain_link(b);
-    let proof = ci::proof_for(&invite, &card, &sign, &versions, &links, &link, now())
-        .map_err(|e| refuse(&e.message))?;
+    let proof =
+        ci::proof_for(&invite, &card, &sign, &versions, &links, &link, now()).map_err(|e| refuse(&e.message))?;
     // Gone before the proof leaves: if the answer is lost, the person asks for a new invite.
     std::fs::remove_file(path(&node.home)).map_err(|e| refuse(&format!("couldn't drop its used invite: {e}")))?;
     node.audit.note("chain-joined", &invite.chain, &format!("proved link {} for the person's device", link.link.seq));

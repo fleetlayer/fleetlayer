@@ -25,7 +25,7 @@ async fn a_signed_policy_is_taken_only_from_an_admin_as_the_next_version_and_the
     let stranger = sign(&root, &EdSigner::new(ed(2).0), 1, None, B, now());
     assert_eq!(accept(db, &stranger, now()).await.unwrap_err().0, StatusCode::FORBIDDEN);
     let elsewhere = sign("fr_other", &admin, 1, None, B, now());
-    assert_eq!(accept(db, &elsewhere, now()).await.unwrap_err().0, StatusCode::BAD_REQUEST, "another root");
+    assert_eq!(accept(db, &elsewhere, now()).await.unwrap_err().0, StatusCode::BAD_REQUEST, "another fleet key");
     let nobody = SignedPolicy::make(
         &Draft { root: &root, tenant: "nobody", version: 1, prev: None, at: now(), root_version: 1, policy: B },
         &admin,
