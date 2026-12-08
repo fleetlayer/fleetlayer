@@ -198,6 +198,22 @@ An approval, held or not, covers exactly the call you saw: the same session, ref
 A call that differs in any of them is a request of its own, even while the first one waits. A hold (`for: 10m`) only
 saves you approving the identical run twice, such as a script that retries.
 
+### A whole run's 1Password access
+
+Some tools need a 1Password account, not a few values: `op inject`, `op item create`, or the 1Password Terraform
+provider writing items. For those, grant one item under `ask:`: a service-account token whose account has the vaults
+the run needs. Pass it as `OP_SERVICE_ACCOUNT_TOKEN`:
+
+```sh
+OP_SERVICE_ACCOUNT_TOKEN=op://infra/terraform-provider/credential \
+  fleetlayer secrets run --why "plan the monitoring component, no apply" -- ./scripts/terraform.sh monitoring plan
+```
+
+You approve the run once, and every `op` call in it uses that account. The source's own token needs to read only the
+vault holding this token. Scripts that sign in first (`op whoami || op signin`) must skip that step when
+`OP_SERVICE_ACCOUNT_TOKEN` is set. They must also unset `OP_ACCOUNT` for the Terraform provider, which refuses an
+account and a token together.
+
 ## Fill a sign-in form
 
 An agent working in your [shared browser](../guides/browser.md) can have a password typed into a sign-in page for it,

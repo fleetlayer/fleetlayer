@@ -1,0 +1,1 @@
+- **Docs: asking each time for a whole run's 1Password access.** The 1Password page and skill show how to grant a service-account token "ask each time" for tools that need an account, not a few values (`op inject`, `op item create`, the Terraform provider writing items), with the two gotchas in the scripts.

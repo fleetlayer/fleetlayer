@@ -58,6 +58,10 @@ fleetlayer secrets run --why "apply the database firewall change (ticket sc-123)
 - If it's refused, or times out, don't retry in a loop. Ask the person, or change the plan.
 - Put every reference the run needs in one command. Several runs mean several approvals.
 - `fleetlayer secrets grants` shows which items are `ask` (the access column) for which roles.
+- A run whose tools need a whole account (`op inject`, `op item create`, the Terraform provider writing items) asks
+  for a service-account token granted as `ask`, passed as `OP_SERVICE_ACCOUNT_TOKEN=op://…`. Scripts must skip
+  `op signin` when it's set, and keep `OP_ACCOUNT` away from the Terraform provider (the doc's "A whole run's
+  1Password access").
 
 Some roles also get files (an env file, a token file) for tools that read one; `fleetlayer readings
 onepassword.receive` shows their paths (`files`) and what's missing (`missing`) for your node.
