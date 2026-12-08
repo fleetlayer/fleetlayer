@@ -24,7 +24,7 @@ export type Form = {
 export type Question = {
   header?: string
   question: string
-  /** `done`: a step for the person, one Done box to tick, then send. */
+  /** `done`: a step for the person: Done (`d`), or a note (`n`). */
   kind: 'one' | 'many' | 'yesNo' | 'text' | 'done'
   options?: { label: string; description?: string }[]
   /** The option recommended, by index from 0. */
@@ -37,7 +37,8 @@ export type Question = {
 export type Answer = { chosen?: number[]; text?: string }
 
 /** What the person has picked so far on the form shown, by form ID and version. */
-export type Draft = { key: string; step: number; answers: Answer[] }
+/** `noting`: a step's "Can't do it yet" was pressed, so its box for a note shows. */
+export type Draft = { key: string; step: number; answers: Answer[]; noting?: boolean }
 
 declare module 'claude-code' {
   interface PluginState {

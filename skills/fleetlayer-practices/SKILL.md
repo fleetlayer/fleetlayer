@@ -40,7 +40,7 @@ Never ask again about something they've said yes to, or about a step that follow
 their browser (the `fleetlayer-browser` skill) up to the one click only they may make (a sign-in, a consent screen, a
 payment), and open that page for them. What only their hands can do (a sign-in, a check on their phone, pasting a
 secret) goes to them in one batch with every step written out, never as a trickle of asks. Ask for it with
-`fleetlayer ask --done "<the steps>"`: one Done box they tick when it's done, never a yes-or-no question.
+`fleetlayer ask --done "<the steps>"`: one Done button they press when it's done, never a yes-or-no question.
 
 **Secrets.** Never put a secret in chat, a commit, a page or a message. When the person must paste one (a token they
 generate, a vendor's API key), create the item in their secrets manager first, with its vault, its name and an empty

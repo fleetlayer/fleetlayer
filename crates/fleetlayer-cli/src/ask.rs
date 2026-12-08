@@ -26,8 +26,8 @@ pub struct AskArgs {
     /// Asks for their own words, with no options.
     #[arg(long, conflicts_with_all = ["options", "many"])]
     text: bool,
-    /// A step for them to do (create a token, sign in somewhere): one "Done" checkbox they tick when it's done, with
-    /// their own words beside it. Use it for "do this and tell me", never a yes-or-no question.
+    /// A step for them to do (create a token, sign in somewhere): one "Done" button they press when it's done, or a
+    /// note saying what's in the way. Use it for "do this and tell me", never a yes-or-no question.
     #[arg(long, conflicts_with_all = ["options", "many", "text", "recommend"])]
     done: bool,
     /// The option you recommend, by its number from 1.

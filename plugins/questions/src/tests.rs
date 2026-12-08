@@ -198,7 +198,7 @@ fn a_session_the_node_doesnt_know_yet_keeps_its_questions_for_a_while() {
 
 #[test]
 fn a_step_reads_as_done_their_words_or_both() {
-    // sc-10984: a step for the person is one Done checkbox, never Yes and No; words alone say it wasn't ticked.
+    // sc-10984: a step for the person is one Done checkbox, never Yes and No; words alone say it isn't done yet.
     let step = || Ask {
         questions: vec![FormQuestion {
             header: String::new(),
@@ -216,7 +216,7 @@ fn a_step_reads_as_done_their_words_or_both() {
         (
             vec![],
             Some("the console is down"),
-            "Create the deploy key → not ticked Done; in their own words: the console is down",
+            "Create the deploy key → not done yet; in their own words: the console is down",
         ),
     ];
     for (session, (chosen, text, line)) in cases.into_iter().enumerate() {

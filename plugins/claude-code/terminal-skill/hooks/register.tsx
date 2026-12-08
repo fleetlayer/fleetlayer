@@ -22,18 +22,12 @@ const sent = atom({ plugin: 'fleetlayer-terminal', key: 'sent' } as const, null 
 export const keyOf = (p: Pending) => `${p.sessionId} ${p.form.id}`
 const draftKey = (p: Pending) => `${keyOf(p)} v${p.form.version}`
 
-/** Options a question offers: Yes and No for a yes-or-no one, Done for a step to do, none for words only. */
+/** Options a question offers: Yes and No for a yes-or-no one, none for words only or a step (its Done is a key). */
 export const optionsOf = (q: Question): string[] =>
-  q.kind === 'yesNo'
-    ? ['Yes', 'No']
-    : q.kind === 'done'
-      ? ['Done']
-      : q.kind === 'text'
-        ? []
-        : (q.options ?? []).map(o => o.label)
+  q.kind === 'yesNo' ? ['Yes', 'No'] : q.kind === 'text' || q.kind === 'done' ? [] : (q.options ?? []).map(o => o.label)
 
-/** Whether its options are boxes to tick, then send: a pick-any, and a step's one Done (sc-10984). */
-export const ticks = (q: Question): boolean => q.kind === 'many' || q.kind === 'done'
+/** Whether its options are boxes to tick, then send: a pick-any. */
+export const ticks = (q: Question): boolean => q.kind === 'many'
 
 /** How long ago, in a few characters. */
 export const ago = (at: string | undefined, now: number): string => {
@@ -204,21 +198,39 @@ export const register: Register = on => {
           </Button>,
         )
       })
-      // A step goes once Done is ticked (or with words, below); a pick-any as it stands.
-      if (q.kind === 'many' || (q.kind === 'done' && chosen.length > 0)) {
+      // A step (sc-10984, Nathan's q_37): `d` answers Done at once; `n` opens a box for what's in the way.
+      if (q.kind === 'done') {
+        if (!d.noting) {
+          rows.push(
+            <Button key="done" plain hotkey="d" onPress={() => answer({ chosen: [0] })}>
+              Done
+            </Button>,
+          )
+        }
+        if (q.other !== false && !d.noting) {
+          rows.push(
+            <Button key="note" plain dimColor hotkey="n" onPress={() => update($, draft, () => ({ ...d, step, noting: true }))}>
+              Can’t do it yet
+            </Button>,
+          )
+        }
+      }
+      if (q.kind === 'many') {
         rows.push(
           <Button key="next" plain hotkey="s" onPress={() => answer({ chosen })}>
             {step + 1 < total ? 'Next' : 'Send'}
           </Button>,
         )
       }
-      if (q.kind === 'text' || q.other !== false) {
+      if (q.kind === 'text' || (q.kind === 'done' ? d.noting === true : q.other !== false)) {
         rows.push(
           <Input
             key={`words-${key}-${step}`}
-            label={q.kind === 'text' ? 'Answer' : q.kind === 'done' ? 'A note, or what’s in the way' : 'Or in your own words'}
+            label={q.kind === 'text' ? 'Answer' : q.kind === 'done' ? 'What’s in the way' : 'Or in your own words'}
             submitLabel={step + 1 < total ? 'next' : 'send'}
-            onSubmit={text => (text.trim() === '' ? undefined : answer(chosen.length > 0 ? { chosen, text } : { text }))}
+            onSubmit={text =>
+              text.trim() === '' ? undefined : answer(chosen.length > 0 && q.kind !== 'done' ? { chosen, text } : { text })
+            }
           />,
         )
       }

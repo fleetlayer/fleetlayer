@@ -144,15 +144,31 @@ fn an_answered_rows_session_reads_like_the_waiting_cards() {
 }
 
 #[test]
-fn a_step_is_one_done_checkbox_sent_ticked_with_words_or_both() {
-    // sc-10984: never a Yes/No radio for a step the person does.
+fn a_lone_step_is_one_click_done_or_a_note_and_in_a_form_a_box_to_tick() {
+    // sc-10984, Nathan's q_37: a lone step is answered with one click on Done, or "Can't do it yet" and a note.
     let step = form(json!({"id": "q_3", "version": 1, "askedAt": "2026-12-07T10:00:00Z", "questions": [
         {"question": "Create the deploy key", "kind": "done", "options": [{"label": "Done"}]}]}));
     let x = Session { session_id: "s1".into(), node: "laptop".into(), ..Default::default() };
     let card = form_card(&x, &step, "tok", Ok(()), 0);
-    assert!(card.contains(r#"<input type="checkbox" name="q0" value="0">"#), "not ticked to start with: {card}");
-    assert!(!card.contains(r#"type="radio""#), "{card}");
-    assert!(card.contains("Add a note, or say what"), "{card}");
+    assert!(card.contains(r#"data-one-click"#), "{card}");
+    assert!(
+        card.contains(r#"<button type="submit" name="q0" value="0" class="btn btn-sm btn-primary">Done</button>"#),
+        "{card}"
+    );
+    assert!(card.contains("Can't do it yet"), "{card}");
+    assert!(
+        card.contains(r#"hidden><label class="prompt-other">"#) && card.contains("data-step-send>Send note"),
+        "{card}"
+    );
+    assert!(!card.contains(r#"type="checkbox""#) && !card.contains(r#"type="radio""#), "{card}");
+    // In a form of several questions, Done is a box to tick, sent with the rest.
+    let mut two = step.clone();
+    two.questions.push(serde_json::from_value(json!({"question": "Anything else?", "kind": "text"})).unwrap());
+    let card = form_card(&x, &two, "tok", Ok(()), 0);
+    assert!(
+        card.contains(r#"<input type="checkbox" name="q0" value="0">"#) && !card.contains("data-one-click"),
+        "{card}"
+    );
     let both = answers(&step, &fields(&[("q0", "0"), ("t0", "it's in the vault")])).unwrap();
     assert_eq!(
         both,

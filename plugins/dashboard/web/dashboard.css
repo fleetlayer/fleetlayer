@@ -756,6 +756,8 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 .prompt-other textarea { margin-top: 0; }
 .prompt-words textarea:focus, .prompt-other input:focus, .prompt-other textarea:focus { outline: none; border-color: var(--color-accent); box-shadow: 0 0 0 3px var(--color-accent-soft); }
 .prompt-send { display: flex; justify-content: flex-end; margin-top: var(--space-2xs); }
+.q-step { gap: var(--space-2xs); align-items: center; }
+.q-step-note { display: grid; gap: var(--space-2xs); }
 .prompt-note { min-height: 0; margin: 0; font-size: var(--text-xs); color: var(--color-ink-2); }
 .prompt-note:empty { display: none; }
 .prompt-note.is-bad { color: var(--color-bad); }

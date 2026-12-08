@@ -98,7 +98,7 @@ class PromptFormTests {
         assertEquals(listOf("[ a ]", null), p.questions[0].options.map { it.preview })
     }
 
-    /** A step to do (sc-10984): one Done box, sent once ticked or with words, and both together when both are given. */
+    /** A step in a form of several (sc-10984): one Done box, sent once ticked or with words, and both together. A lone step is one tap ([SessionForm.oneClick]). */
     @Test
     fun aStepIsOneDoneBoxSentTickedWithWordsOrBoth() {
         val step = SessionForm("q_7", 1, questions = listOf(SessionForm.Question(question = "Create the deploy key", kind = SessionForm.Kind.DONE)))

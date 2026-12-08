@@ -64,8 +64,9 @@ pub enum FormKind {
     YesNo,
     /// The person's own words.
     Text,
-    /// A step the person does (create a token, sign in somewhere): one `Done` checkbox, the only option, which they
-    /// tick when it's done, with their own words beside it or instead (sc-10984). Any app that doesn't know the kind
+    /// A step the person does (create a token, sign in somewhere): one option, `Done`, which they choose (one click,
+    /// for a lone step; a box to tick in a form of several), or their own words instead or beside it (sc-10984). Any
+    /// app that doesn't know the kind
     /// shows it as a single choice of `Done`, which gives an answer this kind takes.
     Done,
 }

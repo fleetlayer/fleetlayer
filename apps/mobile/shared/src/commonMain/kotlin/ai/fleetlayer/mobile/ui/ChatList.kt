@@ -6,6 +6,7 @@ import ai.fleetlayer.mobile.app.Conversation
 import ai.fleetlayer.mobile.app.PromptForm
 import ai.fleetlayer.mobile.core.BlockedPrompt
 import ai.fleetlayer.mobile.core.DisplayClock
+import ai.fleetlayer.mobile.core.FormAnswer
 import ai.fleetlayer.mobile.core.MessagePart
 import ai.fleetlayer.mobile.core.Node
 import ai.fleetlayer.mobile.core.OutboxFile
@@ -685,6 +686,19 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
         }
         form.title?.let { Txt(it, Type.headline) }
         val several = form.questions.size > 1
+        val go: (List<FormAnswer>) -> Unit = { given ->
+            sending = true
+            scope.launch {
+                problem = chats.answerForm(session, form, given)
+                sent = problem == null
+                sending = false
+            }
+        }
+        if (form.oneClick) {
+            StepView(form, open, queued, sent && later == null, go)
+            (problem ?: later)?.let { Txt(it, Type.caption, colours.red) }
+            return@Column
+        }
         form.questions.forEachIndexed { q, question ->
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (several && question.header != null) Txt(question.header.uppercase(), Type.caption.weight(FontWeight.SemiBold), colours.secondary)
@@ -713,16 +727,45 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
         } else {
             SendButton("Send", answers.complete && open) {
                 val given = answers.answers() ?: return@SendButton
-                sending = true
-                scope.launch {
-                    problem = chats.answerForm(session, form, form.answers(given))
-                    sent = problem == null
-                    sending = false
-                }
+                go(form.answers(given))
             }
         }
         (problem ?: later)?.let { Txt(it, Type.caption, colours.red) }
     }
+}
+
+/**
+ * A step for the person (Nathan, 8 Dec, q_37): one tap on Done answers it; "Can't do it yet" opens a box for a note,
+ * sent on its own.
+ */
+@Composable
+private fun StepView(form: SessionForm, open: Boolean, queued: Boolean, sent: Boolean, go: (List<FormAnswer>) -> Unit) {
+    var noting by remember(form.id, form.version) { mutableStateOf(false) }
+    var note by remember(form.id, form.version) { mutableStateOf("") }
+    QuestionText(form.questions[0].question)
+    when {
+        queued -> Txt("Waiting to send", Type.caption, colours.secondary)
+        sent -> Txt("Sent", Type.caption, colours.secondary)
+        noting -> {
+            WordsField("What's in the way?", note, true, open, lines = WORDS_LINES) { note = it }
+            SendButton("Send note", open && note.isNotBlank()) { go(form.stepAnswers(note)) }
+            StepLink("Never mind") { noting = false }
+        }
+        else -> {
+            SendButton("Done", open) { go(form.stepAnswers()) }
+            StepLink("Can't do it yet") { noting = true }
+        }
+    }
+}
+
+@Composable
+private fun StepLink(title: String, tap: () -> Unit) {
+    Txt(
+        title,
+        Type.subheadline,
+        colours.accent,
+        Modifier.fillMaxWidth().clickable(remember { MutableInteractionSource() }, indication = null, onClick = tap).padding(vertical = 6.dp),
+    )
 }
 
 /** One option of a prompt, a card of its own so a few lines of description stay left-aligned; its preview below. */
