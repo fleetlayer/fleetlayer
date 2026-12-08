@@ -223,7 +223,7 @@ fn invite_page(
             ));
         }
         o.push_str(&format!(
-            r#"<form class="invite-form" method="post" action="/_/panel/invited"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="url" value="{url}"><input type="hidden" name="title" value="{title}"><input type="hidden" name="tab" value="{tab}"><label class="field"><span class="label">Agent</span><select class="input" name="to" required>{options}</select></label><p class="hint">It can use this tab, and gets a message from you with the tab's address and title.</p><button type="submit" class="btn btn-primary btn-block">Invite</button></form>"#,
+            r#"<form class="invite-form" method="post" action="/_/panel/invited"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="url" value="{url}"><input type="hidden" name="title" value="{title}"><input type="hidden" name="tab" value="{tab}"><label class="field"><span class="label">Agent</span><select class="input" name="to" required data-search="Find a session">{options}</select></label><p class="hint">It can use this tab, and gets a message from you with the tab's address and title.</p><button type="submit" class="btn btn-primary btn-block">Invite</button></form>"#,
             csrf = esc(&v.csrf),
             url = esc(url),
             title = esc(title),
@@ -543,7 +543,7 @@ mod tests {
         assert!(framing(&h).1.is_none(), "the panel may frame it");
         assert!(page.contains("Invite an agent to this tab") && page.contains("Payment method"), "{page}");
         assert!(page.contains(r#"Payment method<span class="invite-tab-host"> · shop.example</span>"#), "{page}");
-        assert!(page.contains(r#"<select class="input" name="to" required>"#), "Fleetlayer's select: {page}");
+        assert!(page.contains(r#"<select class="input" name="to" required data-search="Find a session">"#), "Fleetlayer's select: {page}");
         assert!(page.contains(r#"<option value="a7c2@workers">docs-site on workers</option>"#), "{page}");
         assert!(page.contains(r#"action="/_/panel/invited""#) && page.contains(r#"name="tab" value="7""#));
         let (status, _, _) = get(&app, "/_/panel/invite?url=https%3A%2F%2Fshop.example%2F", true).await;

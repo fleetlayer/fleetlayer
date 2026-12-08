@@ -39,8 +39,8 @@ The panel follows the tab you're on.
 ## Give an agent one of your tabs
 
 On a tab of your own (a page you've signed in to, a form half filled, a bug you're looking at), click the Fleetlayer
-button: the panel shows **Invite an agent to this tab**. Pick the agent (type its first letters to jump to it) and
-click **Invite**. The tab joins that agent's tab group, the agent gets a message from you with the tab's address and
+button: the panel shows **Invite an agent to this tab**. Pick the agent (open the list and type any part of its name or
+computer to narrow it) and click **Invite**. The tab joins that agent's tab group, the agent gets a message from you with the tab's address and
 title, and the panel switches to its chat so you can say what you want done there.
 
 An agent that isn't using the browser right now gets the tab in a grey group under its name, and takes it with its

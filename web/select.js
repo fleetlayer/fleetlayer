@@ -10,6 +10,11 @@
 // the list on the chosen option, and typing jumps to the first option starting with what was typed. Open, the arrow
 // keys, Page Up, Page Down, Home and End move, Enter or Space picks, and Escape, Tab, a click outside or leaving the
 // field closes it without a change (Escape in a dialog closes only the list).
+//
+// A select with `data-search` (its value the field's placeholder, "Search" when empty) has a search field at the top of
+// its list, for a long list (an agent among sixty sessions): opening the list puts the focus there, and typing keeps
+// only the options holding every word typed, anywhere in their text. The arrow keys, Enter and Escape work from it as
+// from the field; Escape or a pick brings the focus back to the field, and closing clears the search.
 (() => {
   "use strict";
   if (window.fleetlayerSelect) return;
@@ -43,11 +48,35 @@
     box.append(value);
     trigger.append(box);
 
+    // The popover. Usually it's the listbox itself; a searchable select's holds its search field above the listbox.
+    const searchable = sel.hasAttribute("data-search");
     const list = document.createElement("div");
     list.className = "select-list";
-    list.id = `${id}-list`;
-    list.setAttribute("role", "listbox");
-    list.tabIndex = -1;
+    const opts = searchable ? document.createElement("div") : list;
+    opts.id = `${id}-list`;
+    opts.setAttribute("role", "listbox");
+    opts.tabIndex = -1;
+    let search = null;
+    let none = null;
+    if (searchable) {
+      list.classList.add("is-searchable");
+      opts.className = "select-options";
+      search = document.createElement("input");
+      search.type = "search";
+      search.className = "select-search";
+      search.placeholder = sel.dataset.search || "Search";
+      search.autocomplete = "off";
+      search.spellcheck = false;
+      search.setAttribute("role", "combobox");
+      search.setAttribute("aria-autocomplete", "list");
+      search.setAttribute("aria-expanded", "true");
+      search.setAttribute("aria-controls", opts.id);
+      none = document.createElement("div");
+      none.className = "select-none";
+      none.textContent = "Nothing matches.";
+      none.hidden = true;
+      list.append(search, opts, none);
+    }
     if (POPOVER) list.popover = "manual";
     else list.hidden = true;
 
@@ -60,15 +89,12 @@
       if (!part.id) part.id = `${id}-label${names.length}`;
       names.push(part.id);
     }
+    const named = [trigger, opts, ...(search ? [search] : [])];
     if (names.length) {
-      trigger.setAttribute("aria-labelledby", names.join(" "));
-      list.setAttribute("aria-labelledby", names.join(" "));
+      for (const el of named) el.setAttribute("aria-labelledby", names.join(" "));
     } else {
       const name = sel.getAttribute("aria-label") || sel.title;
-      if (name) {
-        trigger.setAttribute("aria-label", name);
-        list.setAttribute("aria-label", name);
-      }
+      if (name) for (const el of named) el.setAttribute("aria-label", name);
     }
     if (sel.hasAttribute("aria-describedby")) trigger.setAttribute("aria-describedby", sel.getAttribute("aria-describedby"));
 
@@ -84,7 +110,7 @@
     let typedAt = 0;
 
     const build = () => {
-      list.replaceChildren();
+      opts.replaceChildren();
       box.replaceChildren(value);
       items = [];
       active = -1;
@@ -103,7 +129,7 @@
         sizer.textContent = el.textContent;
         box.append(sizer);
         items.push({ el, opt });
-        list.append(el);
+        opts.append(el);
       };
       for (const child of sel.children) {
         if (child.tagName === "OPTGROUP") {
@@ -111,12 +137,31 @@
           g.className = "select-group";
           g.setAttribute("role", "presentation");
           g.textContent = child.label;
-          list.append(g);
+          opts.append(g);
           for (const o of child.children) if (o.tagName === "OPTION") add(o);
         } else if (child.tagName === "OPTION") add(child);
       }
       sync();
-      if (open) setActive(chosen() >= 0 ? chosen() : first());
+      if (search) filter();
+      if (open) setActive(enabled(chosen()) ? chosen() : first());
+    };
+
+    // A searchable select's list keeps only the options holding every word of the search, and a group only while one
+    // of its options is kept.
+    const filter = () => {
+      const words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      let kept = 0;
+      for (const it of items) {
+        it.el.hidden = !words.every((w) => it.el.textContent.toLowerCase().includes(w));
+        if (!it.el.hidden) kept += 1;
+      }
+      for (const g of opts.querySelectorAll(".select-group")) {
+        let n = g.nextElementSibling;
+        let any = false;
+        for (; n && !n.classList.contains("select-group"); n = n.nextElementSibling) if (!n.hidden) any = true;
+        g.hidden = !any;
+      }
+      none.hidden = kept > 0;
     };
 
     const chosen = () => items.findIndex((it) => it.opt.selected);
@@ -140,15 +185,17 @@
       active = i;
       if (i < 0 || !items[i]) {
         trigger.removeAttribute("aria-activedescendant");
+        search?.removeAttribute("aria-activedescendant");
         return;
       }
       items[i].el.classList.add("is-active");
       trigger.setAttribute("aria-activedescendant", items[i].el.id);
+      search?.setAttribute("aria-activedescendant", items[i].el.id);
       if (scroll) items[i].el.scrollIntoView({ block: "nearest" });
     };
 
     // The option `step` away from `from` (clamped to the list), or the nearest one that can be picked; -1 for none.
-    const enabled = (n) => n >= 0 && n < items.length && !items[n].el.hasAttribute("aria-disabled");
+    const enabled = (n) => n >= 0 && n < items.length && !items[n].el.hasAttribute("aria-disabled") && !items[n].el.hidden;
     const move = (from, step) => {
       const dir = step > 0 ? 1 : -1;
       const t = Math.max(0, Math.min(items.length - 1, from + step));
@@ -199,16 +246,22 @@
       place();
       const i = chosen();
       setActive(at ?? (enabled(i) ? i : first()));
+      search?.focus();
       document.addEventListener("pointerdown", outside, true);
       addEventListener("scroll", reflow, true);
       addEventListener("resize", reflow);
     };
 
-    function close() {
+    function close(refocus = false) {
       if (!open) return;
       open = false;
       trigger.setAttribute("aria-expanded", "false");
       setActive(-1);
+      if (search) {
+        if (refocus && document.activeElement === search) trigger.focus();
+        search.value = "";
+        filter();
+      }
       if (POPOVER) {
         if (list.matches(":popover-open")) list.hidePopover();
       } else list.hidden = true;
@@ -224,7 +277,7 @@
       INDEX.set.call(sel, it.opt.index);
       if (sel.getAttribute("aria-invalid") !== "true") trigger.removeAttribute("aria-invalid");
       sync();
-      close();
+      close(true);
       if (changed) {
         sel.dispatchEvent(new Event("input", { bubbles: true }));
         sel.dispatchEvent(new Event("change", { bubbles: true }));
@@ -250,19 +303,29 @@
       return -1;
     };
 
-    trigger.addEventListener("keydown", (e) => {
+    const keydown = (e) => {
       if (sel.disabled) return;
       const k = e.key;
+      const printable = k.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
       if (!open) {
         if (["ArrowDown", "ArrowUp", "Enter", " ", "Home", "End"].includes(k)) {
           e.preventDefault();
           show(k === "Home" ? first() : k === "End" ? last() : undefined);
-        } else if (k.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        } else if (printable && search) {
+          // The first letter typed on the field opens the list and starts the search.
+          e.preventDefault();
+          show();
+          search.value = k;
+          filter();
+          setActive(first());
+        } else if (printable) {
           const i = typeahead(k);
           show(i >= 0 ? i : undefined);
         }
         return;
       }
+      // In the search field, what's typed (a space, Home, End) edits the search.
+      if (e.target === search && (printable || k === "Home" || k === "End" || k === "Backspace" || k === "Delete")) return;
       const page = Math.max(1, Math.floor(list.clientHeight / 36) - 1);
       switch (k) {
         case "ArrowDown":
@@ -305,18 +368,31 @@
           // Only the list closes, not a dialog around it.
           e.preventDefault();
           e.stopPropagation();
-          close();
+          close(true);
           break;
         case "Tab":
           close();
           break;
         default:
-          if (k.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          if (printable) {
             const i = typeahead(k);
             if (i >= 0) setActive(i);
           }
       }
-    });
+    };
+    trigger.addEventListener("keydown", keydown);
+    if (search) {
+      search.addEventListener("keydown", keydown);
+      search.addEventListener("input", () => {
+        filter();
+        setActive(first());
+        place();
+      });
+      // Leaving the search for anywhere but the field closes the list, as leaving the field does.
+      search.addEventListener("blur", (e) => {
+        if (e.relatedTarget !== trigger) close();
+      });
+    }
 
     trigger.addEventListener("click", () => {
       if (sel.disabled) return;
@@ -324,9 +400,14 @@
       if (open) close();
       else show();
     });
-    trigger.addEventListener("blur", () => close());
-    // A press in the list keeps the focus on the field, so the list doesn't close before the pick.
-    list.addEventListener("mousedown", (e) => e.preventDefault());
+    trigger.addEventListener("blur", (e) => {
+      if (!search || e.relatedTarget !== search) close();
+    });
+    // A press in the list keeps the focus where it is (the field, or the search), so the list doesn't close before the
+    // pick.
+    list.addEventListener("mousedown", (e) => {
+      if (e.target !== search) e.preventDefault();
+    });
     list.addEventListener("click", (e) => {
       const el = e.target.closest(".select-option");
       if (el) pick(Number(el.dataset.i));

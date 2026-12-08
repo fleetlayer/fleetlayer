@@ -1,6 +1,7 @@
 //! Fleetlayer's select (web/select.js) in a real Chrome: the field it draws, its name, the keyboard, type-ahead, a
-//! pick's events, a page's script setting the value, Escape in a dialog, a required select left empty and a select
-//! added later. Skipped where there's no Chrome, except in CI (as browser_bridge's test of its script).
+//! pick's events, a page's script setting the value, Escape in a dialog, a required select left empty, a select
+//! added later and a searchable one. Skipped where there's no Chrome, except in CI (as browser_bridge's test of its
+//! script).
 
 use std::process::Command;
 
@@ -12,6 +13,8 @@ const PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8"><style>__
 <label for="who">Who</label><select class="input" id="who" name="who" required>
 <option value="">Choose someone</option><option value="sam">Sam</option></select>
 </form>
+<select class="input" id="sess" aria-label="Session" data-search="Find a session">
+<option value="a">docs-site on workers</option><option value="b">api on workers</option><option value="c">docs-review on mac</option></select>
 <dialog id="d"><select class="input" aria-label="Until"><option value="">No end</option><option value="7">A week</option></select></dialog>
 <script>__JS__</script>
 <script>
@@ -61,6 +64,26 @@ setTimeout(() => {
   const esc = !key(dt, "Escape");
   out.push("dialog " + d.open + " " + dt.getAttribute("aria-expanded") + " " + esc + " " + dt.getAttribute("aria-label"));
   d.close();
+  const sess = document.getElementById("sess");
+  const st = sess.nextElementSibling;
+  const sl = st.nextElementSibling;
+  const sq = sl.querySelector(".select-search");
+  const shown = () => [...sl.querySelectorAll(".select-option")].filter((o) => !o.hidden).length;
+  const sActive = () => { const id = sq.getAttribute("aria-activedescendant"); return id ? document.getElementById(id).textContent : "-"; };
+  st.focus();
+  key(st, "d");
+  out.push("search " + st.getAttribute("aria-expanded") + " " + (document.activeElement === sq) + " " + sq.value + " " + shown() + " " + sq.placeholder);
+  sq.value = "mac docs";
+  sq.dispatchEvent(new Event("input", { bubbles: true }));
+  out.push("filtered " + shown() + " " + sActive());
+  key(sq, "Enter");
+  out.push("searchpick " + sess.value + " " + st.getAttribute("aria-expanded") + " " + (document.activeElement === st) + " (" + sq.value + ") " + shown());
+  key(st, "ArrowDown");
+  sq.value = "nothing";
+  sq.dispatchEvent(new Event("input", { bubbles: true }));
+  out.push("none " + shown() + " " + !sl.querySelector(".select-none").hidden + " " + sActive());
+  key(sq, "Escape");
+  out.push("searchescape " + st.getAttribute("aria-expanded") + " " + (document.activeElement === st) + " " + sess.value);
   const late = document.createElement("div");
   late.innerHTML = '<select class="input" aria-label="Later"><option>One</option></select>';
   document.body.append(late);
@@ -118,6 +141,13 @@ fn the_select_works_in_a_real_browser() {
             "invalid true",
             // Escape closes the list and is kept from the dialog, which stays open.
             "dialog true false true Until",
+            // A searchable select: a letter opens the list with the focus in its search; every word must match,
+            // anywhere; a pick brings the focus back and clears the search; nothing matching says so.
+            "search true true d 2 Find a session",
+            "filtered 1 docs-review on mac",
+            "searchpick c false true () 3",
+            "none 0 true -",
+            "searchescape false true c",
             "late true",
         ],
         "{dom}"
