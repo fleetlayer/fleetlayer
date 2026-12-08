@@ -7,7 +7,7 @@
 2710 crates/fleetlayer-control/src/devices.rs
 2600 crates/fleetlayer-control/src/guests.rs
 2900 crates/fleetlayer-control/src/hooks.rs
-3245 crates/fleetlayer-control/src/main.rs
+3270 crates/fleetlayer-control/src/main.rs
 2100 crates/fleetlayer-control/src/people.rs
 3300 crates/fleetlayer-control/src/policy.rs
 3400 crates/fleetlayer-control/src/route/tests.rs
