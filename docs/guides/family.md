@@ -165,7 +165,7 @@ and anything public, and how each of you likes to be asked. Put it in the projec
 ## 6. When something says no
 
 Sam may tap something the policy doesn't allow. The app tells them in plain words: "You can't chat in assistant on
-your-machine. If you need it, ask one of this place's admins". You see why, with the rule, in the audit log or with:
+your-machine. If you need it, ask one of your fleet's admins." You see why, with the rule, in the audit log or with:
 
 ```sh
 fleetlayer admin --tenant home acl explain --from person:sam --can attach --to assistant@your-machine

@@ -560,58 +560,53 @@ async fn deny_under_names(
 }
 
 /// A refusal as its caller reads it. An agent gets the policy's words (who, verb, target, the rule) and is told to
-/// report it to its person. A person (the phone app, the dashboard) gets a plain sentence and where to ask; why the
-/// policy said no is in the audit log and `acl explain`, for the admins (sc-10139).
+/// report it to its person. A person (the phone app, the dashboard) gets a plain sentence from the copy deck and where
+/// to ask; why the policy said no is in the audit log and `acl explain`, for the admins (sc-10139).
 fn refusal(who: &str, verb: &str, target: &str, because: &str) -> String {
+    use fleetlayer_protocol::copy::refusal;
     if who.starts_with("person:") {
-        format!("You can't {} {}.{}", plain_verb(verb), plain_target(target), refusal_tail(who))
+        format!("{} {}", refusal::you_cant(plain_verb(verb), &plain_target(target)), refusal::ASK_ADMINS)
     } else {
-        format!("{who} may not {verb} {target} (access control: {because}).{}", refusal_tail(who))
+        format!(
+            "{who} may not {verb} {target} (access control: {because}). If this stops you doing your job, report it to \
+             your person"
+        )
     }
 }
 
-/// What a policy verb means to a person, as "You can't …" goes on.
-fn plain_verb(verb: &str) -> &str {
+/// What a policy verb means to a person, as "You can't …" goes on (the copy deck's `[refusal.verb]`).
+pub(crate) fn plain_verb(verb: &str) -> &str {
+    use fleetlayer_protocol::copy::refusal::verb as v;
     match verb {
-        "read" => "see",
-        "attach" => "chat in",
-        "start" => "start a session on",
-        "answer" => "answer the prompts of",
-        "interrupt" => "interrupt",
-        "close" => "close",
-        "command" => "send commands to",
-        "message" => "message",
-        "sign_in" => "use",
-        "admin" => "manage",
-        "write" => "change",
-        "put_secret" => "put secrets on",
-        "share" => "share",
-        "use_tool" | "call" => "use",
-        "run" => "run",
-        "connect" => "connect to",
-        "subscribe" => "follow",
-        "publish" => "post to",
+        "read" => v::READ,
+        "attach" => v::ATTACH,
+        "start" => v::START,
+        "answer" => v::ANSWER,
+        "interrupt" => v::INTERRUPT,
+        "close" => v::CLOSE,
+        "command" => v::COMMAND,
+        "message" => v::MESSAGE,
+        "sign_in" => v::SIGN_IN,
+        "admin" => v::ADMIN,
+        "write" => v::WRITE,
+        "put_secret" => v::PUT_SECRET,
+        "share" => v::SHARE,
+        "use_tool" => v::USE_TOOL,
+        "call" => v::CALL,
+        "run" => v::RUN,
+        "connect" => v::CONNECT,
+        "subscribe" => v::SUBSCRIBE,
+        "publish" => v::PUBLISH,
         other => other,
     }
 }
 
-/// A policy target in a person's words: `app@laptop` is "app on laptop", `-@laptop` "the machine laptop".
-fn plain_target(target: &str) -> String {
-    match target.split_once('@') {
-        Some(("-", node)) => format!("the machine {node}"),
-        Some(("*", node)) => format!("the sessions on {node}"),
-        Some((session, node)) if !target.contains(':') => format!("{session} on {node}"),
-        _ => target.split_once(':').map_or(target, |(_, name)| name).to_string(),
-    }
-}
-
-/// What a refusal ends with: an agent is told to report it to its person; a person (the phone app, the dashboard)
-/// reads where to ask instead.
-fn refusal_tail(who: &str) -> &'static str {
-    if who.starts_with("person:") {
-        " If you need it, ask one of this place's admins"
-    } else {
-        " If this stops you doing your job, report it to your person"
+/// A policy target in a person's words: `app@laptop` is "app on laptop", `-@laptop` "laptop", `service:pages`
+/// "pages" (fleetlayer_protocol::plain for anything with a computer).
+pub(crate) fn plain_target(target: &str) -> String {
+    match target.split_once(':') {
+        Some((_, name)) if !target.contains('@') => fleetlayer_protocol::plain::one_line(name),
+        _ => fleetlayer_protocol::plain::principal(target),
     }
 }
 
@@ -2074,9 +2069,9 @@ mod tests {
     #[test]
     fn a_person_is_refused_in_plain_words_and_an_agent_in_policy_terms() {
         let p = super::refusal("person:masha", "attach", "fitness@app-builds", "no rule allows it");
-        assert_eq!(p, "You can't chat in fitness on app-builds. If you need it, ask one of this place's admins");
+        assert_eq!(p, "You can't chat in fitness on app-builds. If you need it, ask one of your fleet's admins.");
         let m = super::refusal("person:masha", "start", "-@home", "no rule allows it");
-        assert!(m.starts_with("You can't start a session on the machine home."), "{m}");
+        assert!(m.starts_with("You can't start a session on home."), "{m}");
         assert!(super::refusal("person:masha", "sign_in", "service:pages", "x").starts_with("You can't use pages."));
         let a = super::refusal("work@laptop", "attach", "fitness@app-builds", "no rule allows it");
         assert!(a.starts_with("work@laptop may not attach fitness@app-builds (access control: no rule allows it)."));

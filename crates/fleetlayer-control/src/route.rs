@@ -1865,6 +1865,23 @@ pub async fn send_as_service(
     crate::session_rules::deliver(app, tenant, &from, to, d, rules).await
 }
 
+/// A refusal's event line in a person's words (the copy deck's `refusal.event`): "Refused: notes on laptop can't use
+/// gpu on build". `what` is the policy verb, with why in brackets after it when a limit refused it ("message (rate
+/// limit)").
+fn refused_summary(from: &str, to: &str, what: &str) -> String {
+    let (verb, why) = match what.split_once(" (") {
+        Some((verb, why)) => (verb, format!(" ({why}")),
+        None => (what, String::new()),
+    };
+    let who = fleetlayer_protocol::plain::principal(from);
+    let line = fleetlayer_protocol::copy::refusal::event(
+        &who,
+        crate::authz::plain_verb(verb),
+        &crate::authz::plain_target(to),
+    );
+    format!("{line}{why}")
+}
+
 /// Record a refusal as an `access.denied` event on the `access` channel: kept with the other events (`GET
 /// /v1/events`), and delivered to whoever subscribes to the channel or is its fallback.
 pub async fn denied(app: &App, tenant: &str, from: &str, to: &str, what: &str) {
@@ -1874,7 +1891,7 @@ pub async fn denied(app: &App, tenant: &str, from: &str, to: &str, what: &str) {
         subject: Some(format!("{from} -> {to}")),
         at: jiff::Timestamp::now(),
         dedupe_key: None,
-        summary: format!("access control refused {from} a {what} to {to}"),
+        summary: refused_summary(from, to, what),
         body: serde_json::json!({"from": from, "to": to, "what": what}),
     };
     tracing::info!(from, to, what, "access denied");
@@ -1895,3 +1912,16 @@ pub use person_reads::*;
 mod model_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod refused_summary_tests {
+    #[test]
+    fn a_refusal_reads_in_words() {
+        assert_eq!(super::refused_summary("notes@laptop", "gpu@build", "use_tool"), "Refused: notes on laptop can't use gpu on build");
+        assert_eq!(
+            super::refused_summary("api@laptop", "web@spare", "message (rate limit)"),
+            "Refused: api on laptop can't message web on spare (rate limit)"
+        );
+        assert_eq!(super::refused_summary("-@x", "-@y", "start"), "Refused: x can't start a session on y");
+    }
+}
