@@ -31,10 +31,13 @@ pub struct UpArgs {
     /// decide for it. Writes `untrusted: true` in node.yaml's control block (docs/access-control.md).
     #[arg(long, requires = "join")]
     pub untrusted: bool,
-    /// With --join: the plane's root ID (`fr_…`) as its owner gave it, to pin a plane set up by hand without being
-    /// asked. A hosted plane's root is checked by its kit proof instead (sc-11112).
+    /// With --join: the plane's root ID (`fr_…`) as its owner gave it, pinned without asking (sc-11112).
     #[arg(long, requires = "join")]
     pub root: Option<String>,
+    /// With --join: the plane's ID (`fk_…` or `fp_…`) as its owner gave it. Up stops if the address serves another
+    /// plane; a hosted plane (`fk_…`) is then pinned on its kit proof without asking.
+    #[arg(long, requires = "join")]
+    pub plane: Option<String>,
     /// Don't run the AI auth hub here.
     #[arg(long)]
     pub no_hub: bool,
@@ -743,9 +746,9 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
     let mut notes: Vec<String> = vec![];
     // The plane's root, pinned before node.yaml is written: one that fails a check stops here (sc-11112).
     if let Some(link) = &a.join {
-        let base = crate::join_pin::plane_base(link)?;
-        let joined = crate::join_pin::pin_on_join(&l.config, &base, a.root.as_deref(), None).await?;
-        notes.push(crate::join_pin::note(&base, &joined));
+        let given = crate::join_pin::Given { plane: a.plane.as_deref(), root: a.root.as_deref() };
+        let joined = crate::join_pin::pin_on_join(&l.config, link, given, None).await?;
+        notes.push(crate::join_pin::note(link, &joined));
     }
 
     // The node's file first: its name decides the control plane's enrolment.
