@@ -256,6 +256,21 @@ class PlaneRootsTests {
     }
 
     @Test
+    fun aJoiningPhoneTakesAKitPlanesRootOnlyWithItsKitProof() = runTest {
+        val server = FakePlane().apply { waiting = true }
+        val owner = roots(server, SoftHardware())
+        val set = assertIs<RootStanding.None>(owner.setUp("frs_good"))
+        owner.make(set.plane, "frs_good")
+        val prefs = MemoryPreferences()
+        val joining = roots(server, SoftHardware(), prefs)
+        assertEquals(set.plane, joining.served().plane)
+        // A host that drops the proof could have swapped in a root of its own: the join stops before any key is made.
+        server.proof = { null }
+        assertContains(problem { joining.served() }, "serves no kit proof")
+        assertNull(prefs.string("planeRoot.fleet.https://fleet.example"), "nothing is remembered from a refused root")
+    }
+
+    @Test
     fun aServedRootIsCheckedAgainstWhatThisPhoneSawBefore() = runTest {
         val server = FakePlane()
         roots(server, SoftHardware()).make(plane, "frs_good")
@@ -265,7 +280,7 @@ class PlaneRootsTests {
         val other = MemoryPreferences()
         other.set(PlaneRoots.prefKey(plane), KeptRoot(PlaneRootPin("fr_bbbbbbbbbbbbbbbbbbbbbbbbbb", 1, "x"), null).toJson().toString())
         problem { roots(server, SoftHardware(), other).served() }
-        assertContains(problem { roots(FakePlane(), SoftHardware()).served() }, "no root yet")
+        assertContains(problem { roots(FakePlane(), SoftHardware()).served() }, "no recovery kit yet")
     }
 
     @Test
