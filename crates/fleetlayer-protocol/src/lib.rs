@@ -14,6 +14,7 @@
 pub mod acp;
 pub mod build;
 pub mod contract;
+pub mod copy;
 pub mod ext;
 pub mod forms;
 pub mod link;

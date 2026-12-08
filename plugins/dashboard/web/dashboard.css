@@ -191,6 +191,13 @@ section + .strip { margin-top: 2.5rem; }
 .addr { font-family: var(--font-mono); font-size: 0.86em; font-weight: 500; letter-spacing: -0.02em; color: var(--color-ink); }
 .row-sub .addr, .sub .addr, .row-meta .addr, td .addr { font-weight: 400; color: var(--color-ink-2); }
 
+/* A name in words (copy.toml's voice): sessions, people and tools in the text's sans, the computer they're on in grey,
+   mono only for code. In a row's title the name keeps the title's weight and the computer doesn't. */
+.who { font: inherit; }
+.who .mach { color: var(--color-ink-2); }
+.who code { font-family: var(--font-mono); font-size: 0.86em; letter-spacing: -0.02em; }
+.row-title .who .mach { font-weight: 400; }
+
 /* Icon tiles: a quiet square holding a line icon. The tone colours the icon, not the square. */
 .tile {
   display: inline-grid; place-items: center; flex: none;

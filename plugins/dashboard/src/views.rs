@@ -136,12 +136,13 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 fn status_word(s: &str) -> &str {
+    use fleetlayer_protocol::copy::status;
     match s {
-        "blocked" => "Waiting on you",
-        "working" => "Working",
-        "idle" => "Idle",
-        "done" => "Done",
-        _ => "Unknown",
+        "blocked" => status::NEEDS_YOU,
+        "working" => status::WORKING,
+        "idle" => status::IDLE,
+        "done" => status::FINISHED,
+        _ => status::OTHER,
     }
 }
 
@@ -233,20 +234,50 @@ fn session_dot(s: &Session) -> String {
     dot(kind, status_word(st))
 }
 
-/// A principal in plain words (`-@laptop` as "laptop", `plugin:x@laptop` as "the x plugin on laptop"), the raw form
-/// kept as its tooltip.
+/// Parts of a sentence (fleetlayer_protocol::plain) as HTML, styled the same on every surface: a name in sans, a
+/// computer in grey, code in mono.
+pub fn parts_html(parts: &[fleetlayer_protocol::plain::Part]) -> String {
+    use fleetlayer_protocol::plain::Part;
+    parts
+        .iter()
+        .map(|p| match p {
+            Part::Text(t) => esc(t),
+            Part::Name(n) => format!(r#"<span class="nm">{}</span>"#, esc(n)),
+            Part::Machine(m) => format!(r#"<span class="mach">{}</span>"#, esc(m)),
+            Part::Code(c) => format!("<code>{}</code>", esc(c)),
+        })
+        .collect()
+}
+
+/// A principal in plain words (`-@laptop` as "laptop", `plugin:x@laptop` as "the x plugin on laptop", `a@b` as "a on
+/// b"), the raw form kept as its tooltip.
 pub fn addr(a: &str) -> String {
-    let words = fleetlayer_protocol::plain::principal(a);
-    if words == a {
-        format!(r#"<span class="addr">{}</span>"#, esc(a))
+    let parts = fleetlayer_protocol::plain::principal_parts(a);
+    if fleetlayer_protocol::plain::plain_text(&parts) == a {
+        format!(r#"<span class="who">{}</span>"#, parts_html(&parts))
     } else {
-        format!(r#"<span class="addr" title="{}">{}</span>"#, esc(a), esc(&words))
+        format!(r#"<span class="who" title="{}">{}</span>"#, esc(a), parts_html(&parts))
     }
+}
+
+/// A session standing alone (a row's title): its name, and the computer it's on in grey (copy.toml's voice), its
+/// address as the tooltip.
+pub fn session_title(x: &Session) -> String {
+    format!(
+        r#"<span class="who" title="{}"><span class="nm">{}</span> <span class="mach">{}</span></span>"#,
+        esc(&x.address()),
+        esc(&fleetlayer_protocol::plain::one_line(&x.name())),
+        esc(&x.node),
+    )
 }
 
 /// An approval request's title: access control's plain-words line, with its terms on hover.
 fn ask_title(a: &crate::model::Approval) -> String {
-    format!(r#"<span title="{}">{}</span>"#, esc(&format!("{} {} {}", a.from, a.verb, a.to)), esc(&a.line))
+    format!(
+        r#"<span title="{}">{}</span>"#,
+        esc(&format!("{} {} {}", a.from, a.verb, a.to)),
+        parts_html(&fleetlayer_protocol::plain::ask_parts(&a.from, &a.verb, &a.to))
+    )
 }
 
 fn approval_buttons(id: &str, verb: &str, strong: bool, may_decide: bool, c: &Ctx) -> String {
@@ -377,11 +408,11 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
         for b in &blocked {
             let _ = write!(
                 o,
-                r#"<div class="row">{}<div class="row-body"><p class="row-title">{} {}</p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
+                r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
                 tile("message-question", "warn"),
-                addr(&b.address()),
-                esc(&b.prompt_line().unwrap_or_default()),
-                esc(&b.sentence().unwrap_or_default()),
+                session_title(b),
+                // What it waits for, then what it's doing: the name stands alone as the title.
+                esc(&[b.prompt_line(), b.sentence()].into_iter().flatten().collect::<Vec<_>>().join(" · ")),
                 esc(&ago_iso(b.meta.status_changed_at.as_deref(), now)),
             );
         }
@@ -422,7 +453,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
                 r#"<div class="row">{}<div class="row-body"><p class="row-title">{} is failing on {}</p><p class="row-sub">{}</p></div></div>"#,
                 tile("plug-x", "bad"),
                 addr(plugin),
-                addr(node),
+                addr(&format!("-@{node}")),
                 esc(why),
             );
         }
@@ -461,7 +492,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
         cell("/sessions", "Sessions", live.len(), format!("{working} working"), ""),
         cell(
             "/approvals",
-            "Waiting on you",
+            fleetlayer_protocol::copy::status::NEEDS_YOU,
             waiting,
             format!(
                 "{}, {}",
@@ -504,7 +535,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
                 session_dot(x),
                 esc(&enc(&x.node)),
                 esc(&enc(&x.session_id)),
-                addr(&x.address()),
+                session_title(x),
                 esc(&[x.share_line(), x.sentence()].into_iter().flatten().collect::<Vec<_>>().join(" · ")),
                 esc(&ago_iso(x.meta.status_changed_at.as_deref().or(x.updated_at.as_deref()), now)),
             );
@@ -536,7 +567,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
             o,
             r#"<div class="row row-tight">{}<div class="row-body"><p class="row-title">{}</p><p class="row-sub clamp">{}</p></div></div>"#,
             session_dot(x),
-            addr(&x.address()),
+            session_title(x),
             esc(&x.sentence().unwrap_or_default()),
         );
     }
@@ -1031,7 +1062,7 @@ fn session_row(x: &Session, now: i64) -> String {
         session_dot(x),
         esc(&enc(&x.node)),
         esc(&enc(&x.session_id)),
-        addr(&x.address()),
+        session_title(x),
         esc(x.harness()),
         x.prompt_line().map(|p| format!(r#" <span class="tag is-warn">{}</span>"#, esc(&p))).unwrap_or_default()
             + &questions_tag(x)
@@ -1047,7 +1078,13 @@ fn session_row(x: &Session, now: i64) -> String {
 }
 
 const STATES: [(&str, &str); 5] =
-    [("blocked", "Waiting on you"), ("working", "Working"), ("idle", "Idle"), ("done", "Done"), ("unknown", "Other")];
+    [
+        ("blocked", fleetlayer_protocol::copy::status::NEEDS_YOU),
+        ("working", fleetlayer_protocol::copy::status::WORKING),
+        ("idle", fleetlayer_protocol::copy::status::IDLE),
+        ("done", fleetlayer_protocol::copy::status::FINISHED),
+        ("unknown", fleetlayer_protocol::copy::status::OTHER),
+    ];
 
 pub fn sessions(s: &Snapshot, c: &Ctx, f: SessionsFilter) -> String {
     let (node, manager) = (f.node, f.manager);
@@ -1885,7 +1922,7 @@ mod tests {
         assert!(o.contains(r#"<a href="/sessions?by=status">By state</a>"#), "{o}");
         // By state, as before, and the node filter keeps it.
         let by_state = sessions(&s, &c, SessionsFilter { by: Some("status"), ..Default::default() });
-        assert!(by_state.contains(">Waiting on you <span") && !by_state.contains(">Launch <span"));
+        assert!(by_state.contains(">Needs you <span") && !by_state.contains(">Launch <span"));
         assert!(by_state.contains(r#"href="/sessions?node=build&amp;by=status""#), "{by_state}");
     }
 
@@ -1900,9 +1937,9 @@ mod tests {
         assert_eq!(o.matches(r#"class="pill pill-rented""#).count(), 2, "rented-1 and rented-2: {o}");
         assert!(o.contains(r#"title="Rented by the machines plugin: build · cx42 · fsn1">rented</span>"#), "{o}");
         assert!(o.contains(r#"<div class="mgroup is-paused">"#) && o.contains("Paused to a snapshot"), "{o}");
-        assert!(!o.contains("rented-2\u{201D}</span> is offline"), "a paused box isn't a problem: {o}");
-        assert!(o.contains("old-mini\u{201D}</span> is offline"), "a machine that's really offline still is: {o}");
-        assert!(o.contains(r#"<a href="/approvals">Waiting on you</a>"#), "{o}");
+        assert!(!o.contains("rented-2</span></span> is offline"), "a paused box isn't a problem: {o}");
+        assert!(o.contains("old-mini</span></span> is offline"), "a machine that's really offline still is: {o}");
+        assert!(o.contains(r#"<a href="/approvals">Needs you</a>"#), "{o}");
     }
 
     /// Approvals has the requests and the approving devices; Access keeps the windows and nothing to decide.

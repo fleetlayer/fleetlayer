@@ -11,6 +11,8 @@
 #       at target/llvm-cov/coverage.json
 #   scripts/on-dev format   (or fmt) run cargo fmt there and copy the formatted sources back. Rarely needed: the git
 #       hook formats each commit's Rust files (lefthook.yml), and nothing checks formatting.
+#   scripts/on-dev copy     after changing the copy deck (crates/fleetlayer-protocol/copy.toml): write its Swift and
+#       Kotlin files (Copy.swift, Copy.kt) there and copy them back
 #   scripts/on-dev lock -p <crate>   after changing that crate's dependencies: only its lock entries change, copied back
 #   scripts/on-dev lock     a full `cargo update` of every lockfile (on purpose only: it bumps every dependency)
 #   plugins/matrix is a workspace of its own: pass --manifest-path plugins/matrix/Cargo.toml to check, clippy, test
@@ -294,6 +296,10 @@ case $cmd in
       exit $s' coverage "$@" ;;
   # Never .git: a worktree's .git is a file, and a .git folder on the host (empty or not) would be copied over it.
   format | fmt) sync; run cargo fmt --all; run cargo fmt --all --manifest-path plugins/matrix/Cargo.toml; rsync -a --no-owner --no-group --exclude=target --exclude=.git --include='*/' --include='*.rs' --exclude='*' "$host:$remote/" "$dir/" ;;
+  copy) sync; run env UPDATE_COPY=1 cargo test -q --locked -p fleetlayer-protocol copy::
+    for f in apps/mobile/core/Sources/FleetlayerCore/Copy.swift apps/mobile/shared/src/commonMain/kotlin/ai/fleetlayer/mobile/core/Copy.kt; do
+      rsync -a --no-owner --no-group "$host:$remote/$f" "$dir/$f"
+    done ;;
   lock) sync; run cargo update -q "$@"; rsync -a "$host:$remote/Cargo.lock" "$dir/Cargo.lock"
     # The workspaces of their own (plugins/matrix): their lockfiles too.
     # shellcheck disable=SC2043 # one such workspace today; the next joins this list

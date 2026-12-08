@@ -327,7 +327,7 @@ final class ChatTests: XCTestCase {
         let tab = app.tabBars.buttons["Approvals"]
         XCTAssertTrue(tab.waitForExistence(timeout: 5))
         tab.tap()
-        let row = text("release@studio may call")
+        let row = text("release on studio wants to call")
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         row.tap()
         XCTAssertTrue(text("For 10 minutes").waitForExistence(timeout: 5))
@@ -359,7 +359,7 @@ final class ChatTests: XCTestCase {
         let tab = app.tabBars.buttons["Approvals"]
         XCTAssertTrue(tab.waitForExistence(timeout: 5), "no Approvals tab once the phone can approve")
         tab.tap()
-        let row = text("release@studio may call")
+        let row = text("release on studio wants to call")
         XCTAssertTrue(row.waitForExistence(timeout: 8), "the waiting request isn't listed")
         row.tap()
         // The whole request, as the fleet holds it: the target, how long it holds, and the agent's own words.
@@ -370,7 +370,7 @@ final class ChatTests: XCTestCase {
         // and only the agent's one line is its own words.
         let proposal = text("docs@server proposes")
         XCTAssertTrue(proposal.waitForExistence(timeout: 8), "the proposal isn't listed")
-        XCTAssertFalse(text("release@studio may call").exists, "the request stayed after it was approved")
+        XCTAssertFalse(text("release on studio wants to call").exists, "the request stayed after it was approved")
         proposal.tap()
         XCTAssertTrue(text("FROM FLEETLAYER").waitForExistence(timeout: 5), "a detail Fleetlayer wrote isn't shown as Fleetlayer's")
         XCTAssertFalse(text("IN ITS OWN WORDS").exists && !app.descendants(matching: .any)["approval.reason"].exists)

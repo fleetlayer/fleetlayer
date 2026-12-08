@@ -1,0 +1,56 @@
+// Generated from crates/fleetlayer-protocol/copy.toml, Fleetlayer's copy deck. Don't edit: change the deck, then run scripts/on-dev copy.
+
+package ai.fleetlayer.mobile.core
+
+object Copy {
+    object Approval {
+        const val approve: String = "Approve"
+        fun call(what: String): String = "wants to call ${what}"
+        fun connect(host: String): String = "wants to connect to ${host}"
+        const val deny: String = "Deny"
+        const val everyone: String = "everyone"
+        fun message(whom: String): String = "wants to message ${whom}"
+        fun openWindow(name: String): String = "wants to open the ${name} window"
+        fun other(verb: String, what: String): String = "wants to ${verb} ${what}"
+        fun proposeInstructions(whom: String): String = "proposes new fleet instructions for ${whom}"
+        fun read(what: String): String = "wants to read ${what}"
+        fun run(what: String): String = "wants to run ${what}"
+        fun send(what: String, machine: String): String = "wants to send ${what} to ${machine}"
+        fun sendSet(set: String, machine: String): String = "wants to send its ${set} set to ${machine}"
+        fun sentence(who: String, ask: String): String = "${who} ${ask}"
+        const val someoneElseDecides: String = "Someone else decides"
+        fun startNamed(name: String, machine: String): String = "wants to start a session ${name} on ${machine}"
+        fun startOn(machine: String): String = "wants to start a session on ${machine}"
+        fun typeInto(what: String): String = "wants to type into ${what}"
+        fun useTool(what: String): String = "wants to use ${what}"
+        fun write(what: String): String = "wants to write to ${what}"
+        object Subject {
+            fun command(name: String, machine: String): String = "the ${name} command on ${machine}"
+            fun plugin(name: String, machine: String): String = "the ${name} plugin on ${machine}"
+            fun tool(machine: String, name: String): String = "${machine}'s ${name}"
+            fun toolCall(what: String, machine: String, tool: String): String = "${what} on ${machine}'s ${tool}"
+        }
+    }
+    object Common {
+        const val copied: String = "Copied"
+        const val copy: String = "Copy"
+    }
+    object Prompt {
+        const val hasPlan: String = "Has a plan to approve"
+        const val hasQuestion: String = "Has a question"
+        fun wantsToRun(tool: String): String = "Wants to run ${tool}"
+    }
+    object Session {
+        fun everyOnMachine(machine: String): String = "every session on ${machine}"
+        fun onMachine(name: String, machine: String): String = "${name} on ${machine}"
+    }
+    object Status {
+        const val finished: String = "Finished"
+        const val idle: String = "Idle"
+        const val justFinished: String = "Just finished"
+        const val needsYou: String = "Needs you"
+        const val other: String = "Other"
+        const val unread: String = "Unread"
+        const val working: String = "Working"
+    }
+}
