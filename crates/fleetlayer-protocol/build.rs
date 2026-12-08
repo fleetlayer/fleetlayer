@@ -3,7 +3,12 @@
 // into COMMIT (export-subst in .gitattributes: a build from an archive, whoever made it), else `unknown`. Not read from
 // git on its own: a commit that changed every build would recompile every crate after each commit on a build server.
 //
-// And the contract registry: contracts.toml, checked and turned into `fleetlayer_protocol::contract::CONTRACTS`.
+// And the contract registry: contracts.toml, checked and turned into `fleetlayer_protocol::contract::CONTRACTS`; and
+// the copy deck: copy.toml, turned into `fleetlayer_protocol::copy`.
+#[path = "src/copy_gen.rs"]
+#[allow(dead_code, reason = "build.rs uses only the Rust half; the copy tests use the Swift and Kotlin halves")]
+mod copy_gen;
+
 fn main() {
     println!("cargo:rerun-if-env-changed=FLEETLAYER_COMMIT");
     println!("cargo:rerun-if-changed=COMMIT");
@@ -22,6 +27,16 @@ fn main() {
     };
     let path = std::path::Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("contracts.rs");
     std::fs::write(path, out).expect("writing contracts.rs");
+
+    println!("cargo:rerun-if-changed=copy.toml");
+    println!("cargo:rerun-if-changed=src/copy_gen.rs");
+    let deck = std::fs::read_to_string("copy.toml").expect("copy.toml");
+    let code = match copy_gen::parse(&deck) {
+        Ok(t) => copy_gen::rust(&t),
+        Err(e) => panic!("copy.toml: {e}"),
+    };
+    let path = std::path::Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("copy.rs");
+    std::fs::write(path, code).expect("writing copy.rs");
 }
 
 fn kebab(s: &str) -> bool {

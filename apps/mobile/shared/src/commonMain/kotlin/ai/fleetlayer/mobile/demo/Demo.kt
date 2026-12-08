@@ -1040,9 +1040,9 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
          * a v2 decision is bound to it, so without it the phone signs nothing.
          */
         private val APPROVER_FLEET = obj("id" to "t1", "name" to "Sam's fleet")
-        private const val APPROVAL_LINE = "release@studio may call tool:1password/reveal/deploy@secrets"
-        private const val PROPOSAL_LINE = "docs@server proposes new fleet instructions for everyone"
-        private const val SENSITIVE_LINE = "The session “ci” on studio wants to use the browser tool on laptop"
+        private const val APPROVAL_LINE = "release on studio wants to call “reveal/deploy”, a tool of the 1password plugin on secrets"
+        private const val PROPOSAL_LINE = "docs on server proposes new fleet instructions for everyone"
+        private const val SENSITIVE_LINE = "ci on studio wants to use laptop's browser"
 
         /** A sensitive tool's request, as the control plane writes its detail: in Fleetlayer's words only. */
         private const val SENSITIVE = "FROM FLEETLAYER: ci@studio asks to use_tool tool:browser@laptop, a sensitive tool, and isn't its owner's agent.\n\n" +

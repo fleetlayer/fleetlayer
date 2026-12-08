@@ -18,6 +18,8 @@ jiff.workspace = true
 toml = "1.2.2"
 
 [dev-dependencies]
+# The copy tests write the deck as Swift and Kotlin (src/copy_gen.rs, which build.rs also uses).
+toml = "1.2.2"
 yaml_serde = "0.10.7"
 
 [lints]

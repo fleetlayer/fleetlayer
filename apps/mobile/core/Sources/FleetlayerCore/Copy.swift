@@ -1,0 +1,55 @@
+// Generated from crates/fleetlayer-protocol/copy.toml, Fleetlayer's copy deck. Don't edit: change the deck, then run scripts/on-dev copy.
+
+// swiftlint:disable all
+public enum Copy {
+    public enum Approval {
+        public static let approve = "Approve"
+        public static func call(what: String) -> String { "wants to call \(what)" }
+        public static func connect(host: String) -> String { "wants to connect to \(host)" }
+        public static let deny = "Deny"
+        public static let everyone = "everyone"
+        public static func message(whom: String) -> String { "wants to message \(whom)" }
+        public static func openWindow(name: String) -> String { "wants to open the \(name) window" }
+        public static func other(verb: String, what: String) -> String { "wants to \(verb) \(what)" }
+        public static func proposeInstructions(whom: String) -> String { "proposes new fleet instructions for \(whom)" }
+        public static func read(what: String) -> String { "wants to read \(what)" }
+        public static func run(what: String) -> String { "wants to run \(what)" }
+        public static func send(what: String, machine: String) -> String { "wants to send \(what) to \(machine)" }
+        public static func sendSet(set: String, machine: String) -> String { "wants to send its \(set) set to \(machine)" }
+        public static func sentence(who: String, ask: String) -> String { "\(who) \(ask)" }
+        public static let someoneElseDecides = "Someone else decides"
+        public static func startNamed(name: String, machine: String) -> String { "wants to start a session \(name) on \(machine)" }
+        public static func startOn(machine: String) -> String { "wants to start a session on \(machine)" }
+        public static func typeInto(what: String) -> String { "wants to type into \(what)" }
+        public static func useTool(what: String) -> String { "wants to use \(what)" }
+        public static func write(what: String) -> String { "wants to write to \(what)" }
+        public enum Subject {
+            public static func command(name: String, machine: String) -> String { "the \(name) command on \(machine)" }
+            public static func plugin(name: String, machine: String) -> String { "the \(name) plugin on \(machine)" }
+            public static func tool(machine: String, name: String) -> String { "\(machine)'s \(name)" }
+            public static func toolCall(what: String, tool: String, machine: String) -> String { "\(what), a tool of the \(tool) plugin on \(machine)" }
+        }
+    }
+    public enum Common {
+        public static let copied = "Copied"
+        public static let copy = "Copy"
+    }
+    public enum Prompt {
+        public static let hasPlan = "Has a plan to approve"
+        public static let hasQuestion = "Has a question"
+        public static func wantsToRun(tool: String) -> String { "Wants to run \(tool)" }
+    }
+    public enum Session {
+        public static func everyOnMachine(machine: String) -> String { "every session on \(machine)" }
+        public static func onMachine(name: String, machine: String) -> String { "\(name) on \(machine)" }
+    }
+    public enum Status {
+        public static let finished = "Finished"
+        public static let idle = "Idle"
+        public static let justFinished = "Just finished"
+        public static let needsYou = "Needs you"
+        public static let other = "Other"
+        public static let unread = "Unread"
+        public static let working = "Working"
+    }
+}

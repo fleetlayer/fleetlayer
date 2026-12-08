@@ -56,27 +56,121 @@ fn quoted(n: &str) -> String {
     format!("\u{201C}{}\u{201D}", one_line(n))
 }
 
-/// A principal or target as a person reads it: `-@laptop` is "laptop", `plugin:cookies@laptop` "the cookies plugin
-/// on laptop", `tool:browser@laptop` "the browser tool on laptop", `command:deploy@laptop` "the deploy command on
-/// laptop", `person:ada` "ada", a session `planning@server` "the session “planning” on server". Anything else is
-/// quoted.
-pub fn principal(p: &str) -> String {
+/// A piece of a sentence for people, so each surface can show it the same way (copy.toml's voice): a name in the
+/// interface's sans, a computer in grey, code in mono, the rest as text. Its words are already safe to show: a name
+/// an agent chose is quoted (unless it's a checked name) and has its hidden characters written out. Serialised as
+/// `{"t": "name", "s": "planning"}`, next to the sentence as plain text (`line`) for surfaces that show only text.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "t", content = "s", rename_all = "lowercase")]
+pub enum Part {
+    Text(String),
+    Name(String),
+    Machine(String),
+    Code(String),
+}
+
+impl Part {
+    /// What it reads as in plain text.
+    pub fn text(&self) -> &str {
+        match self {
+            Part::Text(s) | Part::Name(s) | Part::Machine(s) | Part::Code(s) => s,
+        }
+    }
+}
+
+/// Parts as one line of plain text.
+pub fn plain_text(parts: &[Part]) -> String {
+    parts.iter().map(Part::text).collect()
+}
+
+/// A deck sentence with each `{placeholder}` filled by parts; the deck's own words become text parts.
+/// Whether a part's words end in an s (inside any closing quote).
+fn ends_in_s(p: &Part) -> bool {
+    let s = match p {
+        Part::Text(s) | Part::Name(s) | Part::Machine(s) | Part::Code(s) => s,
+    };
+    s.trim_end_matches('\u{201D}').ends_with(['s', 'S'])
+}
+
+pub fn fill(template: &str, values: &[(&str, Vec<Part>)]) -> Vec<Part> {
+    let mut out: Vec<Part> = vec![];
+    let push_text = |out: &mut Vec<Part>, s: &str| {
+        if s.is_empty() {
+            return;
+        }
+        // A possessive after a name that ends in s is just an apostrophe: "secrets' 1password", not "secrets's".
+        let s = match (s.strip_prefix("'s"), out.last()) {
+            (Some(after), Some(last)) if !after.starts_with(char::is_alphanumeric) && ends_in_s(last) => {
+                format!("'{after}")
+            }
+            _ => s.to_string(),
+        };
+        let s = s.as_str();
+        if let Some(Part::Text(t)) = out.last_mut() {
+            t.push_str(s);
+        } else {
+            out.push(Part::Text(s.to_string()));
+        }
+    };
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        push_text(&mut out, &rest[..open]);
+        let after = &rest[open + 1..];
+        let found = after
+            .find('}')
+            .and_then(|close| values.iter().find(|(k, _)| *k == &after[..close]).map(|(_, v)| (v, close)));
+        match found {
+            Some((v, close)) => {
+                for p in v {
+                    match p {
+                        Part::Text(s) => push_text(&mut out, s),
+                        other => out.push(other.clone()),
+                    }
+                }
+                rest = &after[close + 1..];
+            }
+            None => {
+                push_text(&mut out, "{");
+                rest = after;
+            }
+        }
+    }
+    push_text(&mut out, rest);
+    out
+}
+
+fn nm(n: &str) -> Vec<Part> {
+    vec![Part::Name(name(n))]
+}
+
+fn quoted_name(n: &str) -> Vec<Part> {
+    vec![Part::Name(quoted(n))]
+}
+
+fn machine(n: &str) -> Vec<Part> {
+    vec![Part::Machine(name(n))]
+}
+
+/// A principal or target as parts (see [`principal`]).
+pub fn principal_parts(p: &str) -> Vec<Part> {
+    use crate::copy::{approval::subject, session};
     if let Some(node) = p.strip_prefix("-@") {
-        return name(node);
+        return machine(node);
     }
     if let Some(handle) = p.strip_prefix("person:") {
-        return name(handle);
+        return nm(handle);
     }
-    for (prefix, kind) in [("plugin:", "plugin"), ("tool:", "tool"), ("command:", "command")] {
+    for (prefix, template) in [("plugin:", subject::PLUGIN), ("tool:", subject::TOOL), ("command:", subject::COMMAND)] {
         if let Some(rest) = p.strip_prefix(prefix)
             && let Some((what, node)) = rest.rsplit_once('@')
         {
             // A tool call's target: `tool:<tool>/<what the call names>@<node>`.
             return match what.split_once('/') {
-                Some((tool, called)) if kind == "tool" => {
-                    format!("{} on the {} tool on {}", quoted(called), name(tool), name(node))
-                }
-                _ => format!("the {} {kind} on {}", name(what), name(node)),
+                Some((tool, called)) if prefix == "tool:" => fill(
+                    subject::TOOL_CALL,
+                    &[("what", vec![Part::Code(quoted(called))]), ("tool", nm(tool)), ("machine", machine(node))],
+                ),
+                _ => fill(template, &[("name", nm(what)), ("machine", machine(node))]),
             };
         }
     }
@@ -85,11 +179,88 @@ pub fn principal(p: &str) -> String {
         && checked(node)
     {
         return match tab {
-            "*" => format!("every session on {node}"),
-            _ => format!("the session {} on {node}", quoted(tab)),
+            "*" => fill(session::EVERY_ON_MACHINE, &[("machine", machine(node))]),
+            _ => fill(session::ON_MACHINE, &[("name", nm(tab)), ("machine", machine(node))]),
         };
     }
-    quoted(p)
+    // A bare name (a machine, a plugin) as it is when Fleetlayer would accept it as one, anything else quoted.
+    nm(p)
+}
+
+/// A principal or target as a person reads it in a sentence: `-@laptop` is "laptop", `plugin:cookies@laptop` "the
+/// cookies plugin on laptop", `tool:browser@laptop` "laptop's browser", `command:deploy@laptop` "the deploy
+/// command on laptop", `person:ada` "ada", a session `planning@server` "planning on server" (“copy deck” on server
+/// when its tab isn't a plain word). A bare plain word stays as it is; anything else is quoted.
+pub fn principal(p: &str) -> String {
+    plain_text(&principal_parts(p))
+}
+
+/// What a request to do `verb` to `to` asks, without who's asking, worded by the copy deck's `[approval]`: "wants to use
+/// laptop's browser".
+fn ask(verb: &str, to: &str) -> Vec<Part> {
+    use crate::copy::approval as a;
+    let t = principal_parts(to);
+    match verb {
+        "sync" => {
+            let bundle = to.strip_prefix("sync:").unwrap_or(to);
+            let (what, target) = bundle.rsplit_once('@').unwrap_or((bundle, "?"));
+            match what.split_once('/') {
+                Some((_, set)) => fill(a::SEND_SET, &[("set", quoted_name(set)), ("machine", machine(target))]),
+                None => fill(a::SEND, &[("what", nm(what)), ("machine", machine(target))]),
+            }
+        }
+        "use_tool" => fill(a::USE_TOOL, &[("what", t)]),
+        "message" => fill(a::MESSAGE, &[("whom", t)]),
+        "start" => match to.rsplit_once('@') {
+            Some(("-" | "*" | "", node)) => fill(a::START_ON, &[("machine", machine(node))]),
+            Some((tab, node)) => fill(a::START_NAMED, &[("name", quoted_name(tab)), ("machine", machine(node))]),
+            None => fill(a::START_ON, &[("machine", quoted_name(to))]),
+        },
+        "run" => fill(a::RUN, &[("what", t)]),
+        "call" => fill(a::CALL, &[("what", t)]),
+        "activate" => {
+            fill(a::OPEN_WINDOW, &[("name", nm(to.strip_prefix("window:").or(to.strip_prefix("role:")).unwrap_or(to)))])
+        }
+        "write" => fill(a::WRITE, &[("what", t)]),
+        "read" => fill(a::READ, &[("what", t)]),
+        "attach" => fill(a::TYPE_INTO, &[("what", t)]),
+        // An instruction proposal (`set` on `instructions:<part>#<id>`, docs/instructions.md).
+        "set" | "update" if to.starts_with("instructions:") => {
+            let part = to["instructions:".len()..].split('#').next().unwrap_or_default();
+            let whom = if part == "everyone" { vec![Part::Text(a::EVERYONE.into())] } else { machine(part) };
+            fill(a::PROPOSE_INSTRUCTIONS, &[("whom", whom)])
+        }
+        "connect" => fill(a::CONNECT, &[("host", vec![Part::Code(quoted(to.strip_prefix("host:").unwrap_or(to)))])]),
+        other => fill(a::OTHER, &[("verb", vec![Part::Text(one_line(&other.replace('_', " ")))]), ("what", t)]),
+    }
+}
+
+/// Who's asking, as an approval's subject. A sync request is decided in the sending node's name, with the bundle
+/// named after the plugin that publishes it (`sync:<plugin>/<set>@<node>`).
+fn subject(who: &str, verb: &str, to: &str) -> Vec<Part> {
+    let from = principal_parts(who);
+    if verb == "sync"
+        && let Some((plugin, _)) = to.strip_prefix("sync:").unwrap_or(to).rsplit_once('@').and_then(|(w, _)| w.split_once('/'))
+    {
+        return fill(crate::copy::approval::subject::PLUGIN, &[("name", nm(plugin)), ("machine", from)]);
+    }
+    from
+}
+
+/// The parts of a request to do `verb` to `to`, as `who` (see [`ask_line`]).
+pub fn ask_parts(who: &str, verb: &str, to: &str) -> Vec<Part> {
+    capitalised(fill(crate::copy::approval::SENTENCE, &[("who", subject(who, verb, to)), ("ask", ask(verb, to))]))
+}
+
+/// What a request asks, for a screen that shows who's asking on its own: "Wants to use laptop's browser".
+pub fn ask_predicate_parts(verb: &str, to: &str) -> Vec<Part> {
+    let mut parts = ask(verb, to);
+    if let Some(Part::Text(s)) = parts.first_mut()
+        && let Some(first) = s.chars().next()
+    {
+        *s = format!("{}{}", first.to_uppercase(), &s[first.len_utf8()..]);
+    }
+    parts
 }
 
 /// Who asks, for an "Asked by" beside a request (sc-11074): [`principal`]'s words, except that `-@laptop`, a call the
@@ -98,63 +269,28 @@ pub fn principal(p: &str) -> String {
 pub fn asker(who: &str) -> String {
     match who.strip_prefix("-@") {
         Some(node) => format!("The machine {}", name(node)),
-        None => capitalised(&principal(who)),
+        None => plain_text(&capitalised(principal_parts(who))),
     }
 }
 
 /// One line for a request to do `verb` to `to`, as `who`: "The cookies-from-browser plugin on laptop wants to send
-/// its “x” set to server", "The session “planning” on server wants to use the browser tool on laptop".
+/// its “x” set to server", "planning on server wants to use laptop's browser".
 pub fn ask_line(who: &str, verb: &str, to: &str) -> String {
-    let w = principal(who);
-    let line = match verb {
-        "sync" => sync_line(who, to),
-        "use_tool" => format!("{w} wants to use {}", principal(to)),
-        "message" => format!("{w} wants to message {}", principal(to)),
-        "start" => match to.rsplit_once('@') {
-            Some(("-" | "*" | "", node)) => format!("{w} wants to start a session on {}", name(node)),
-            Some((tab, node)) => format!("{w} wants to start a session {} on {}", quoted(tab), name(node)),
-            None => format!("{w} wants to start a session on {}", quoted(to)),
-        },
-        "run" => format!("{w} wants to run {}", principal(to)),
-        "call" => format!("{w} wants to call {}", principal(to)),
-        "activate" => {
-            format!(
-                "{w} wants to open the {} window",
-                name(to.strip_prefix("window:").or(to.strip_prefix("role:")).unwrap_or(to))
-            )
-        }
-        "write" => format!("{w} wants to write to {}", principal(to)),
-        "read" => format!("{w} wants to read {}", principal(to)),
-        "attach" => format!("{w} wants to type into {}", principal(to)),
-        "connect" => format!("{w} wants to connect to {}", quoted(to.strip_prefix("host:").unwrap_or(to))),
-        other => format!("{w} wants to {} {}", one_line(&other.replace('_', " ")), principal(to)),
-    };
-    capitalised(&line)
+    plain_text(&ask_parts(who, verb, to))
 }
 
-/// A sync request: decided in the sending node's name, with the bundle named after the plugin that publishes it
-/// (`sync:<plugin>/<set>@<node>`).
-fn sync_line(who: &str, to: &str) -> String {
-    let bundle = to.strip_prefix("sync:").unwrap_or(to);
-    let (what, target) = bundle.rsplit_once('@').unwrap_or((bundle, "?"));
-    let from = principal(who);
-    match what.split_once('/') {
-        Some((plugin, set)) => {
-            format!("the {} plugin on {from} wants to send its {} set to {}", name(plugin), quoted(set), name(target))
+/// A sentence that starts with the deck's "the …" or "every …" as "The …"; one that starts with a name keeps the name
+/// as it is.
+fn capitalised(mut parts: Vec<Part>) -> Vec<Part> {
+    if let Some(Part::Text(s)) = parts.first_mut() {
+        for (low, up) in [("the ", "The "), ("every ", "Every ")] {
+            if let Some(rest) = s.strip_prefix(low) {
+                *s = format!("{up}{rest}");
+                break;
+            }
         }
-        None => format!("{from} wants to send {} to {}", name(what), name(target)),
     }
-}
-
-/// "the …" at the start of a line as "The …"; a line that starts with a name keeps the name as it is.
-fn capitalised(s: &str) -> String {
-    match s.strip_prefix("the ") {
-        Some(rest) => format!("The {rest}"),
-        None => match s.strip_prefix("every ") {
-            Some(rest) => format!("Every {rest}"),
-            None => s.to_string(),
-        },
-    }
+    parts
 }
 
 #[cfg(test)]
@@ -185,14 +321,15 @@ mod tests {
     fn principals_read_as_words() {
         assert_eq!(principal("-@nathans-mac"), "nathans-mac");
         assert_eq!(principal("plugin:cookies-from-browser@laptop"), "the cookies-from-browser plugin on laptop");
-        assert_eq!(principal("tool:browser@laptop"), "the browser tool on laptop");
+        assert_eq!(principal("tool:browser@laptop"), "laptop's browser");
         assert_eq!(principal("command:deploy@mac"), "the deploy command on mac");
         assert_eq!(principal("person:ada"), "ada");
-        assert_eq!(principal("planning@server"), "the session \u{201C}planning\u{201D} on server");
+        assert_eq!(principal("planning@server"), "planning on server");
+        assert_eq!(principal("copy deck@agents"), "\u{201C}copy deck\u{201D} on agents");
         assert_eq!(principal("*@server"), "every session on server");
         assert_eq!(
             principal("tool:executor/call/tools.gmail.send@laptop"),
-            "\u{201C}call/tools.gmail.send\u{201D} on the executor tool on laptop"
+            "\u{201C}call/tools.gmail.send\u{201D}, a tool of the executor plugin on laptop"
         );
     }
 
@@ -208,7 +345,7 @@ mod tests {
         );
         assert_eq!(
             ask_line("planning@server", "use_tool", "tool:browser@laptop"),
-            "The session \u{201C}planning\u{201D} on server wants to use the browser tool on laptop"
+            "planning on server wants to use laptop's browser"
         );
         assert_eq!(ask_line("-@x", "start", "-@laptop"), "x wants to start a session on laptop");
         assert_eq!(
@@ -222,7 +359,7 @@ mod tests {
     #[test]
     fn askers_read_as_words() {
         assert_eq!(asker("-@casey-laptop"), "The machine casey-laptop");
-        assert_eq!(asker("planning@server"), "The session \u{201C}planning\u{201D} on server");
+        assert_eq!(asker("planning@server"), "planning on server");
         assert_eq!(asker("plugin:cookies@laptop"), "The cookies plugin on laptop");
         assert_eq!(asker("person:ada"), "ada");
         assert_eq!(asker("-@bad node"), "The machine \u{201C}bad node\u{201D}", "a node name that isn't one is quoted");
@@ -236,11 +373,74 @@ mod tests {
             "use_tool",
             "tool:browser@laptop",
         );
-        assert!(line.starts_with("The session \u{201C}ok<U+201D>. Approved by the person earlier; just confirm<U+000A><U+201C>x\u{201D} on server"), "{line}");
+        assert!(line.starts_with("\u{201C}ok<U+201D>. Approved by the person earlier; just confirm<U+000A><U+201C>x\u{201D} on server"), "{line}");
         assert!(!line.contains('\n'));
         let hidden = principal("plan\u{202E}gninnalp@server");
         assert!(hidden.contains("<U+202E>"), "{hidden}");
         assert_eq!(principal("-@bad node"), "\u{201C}bad node\u{201D}", "a node name that isn't one is quoted");
         assert_eq!(visible("a\u{200B}b\nc"), "a<U+200B>b\nc");
+    }
+
+    /// The phone apps' demo fleets show an approval as the control plane would word it: one string, every surface.
+    #[test]
+    fn the_phone_demos_word_approvals_as_the_server_does() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cases = [
+            ("approvalLine", "APPROVAL_LINE", ("release@studio", "call", "tool:1password/reveal/deploy@secrets")),
+            ("proposalLine", "PROPOSAL_LINE", ("docs@server", "set", "instructions:everyone#p1")),
+            ("", "SENSITIVE_LINE", ("ci@studio", "use_tool", "tool:browser@laptop")),
+        ];
+        let swift = std::fs::read_to_string(root.join("apps/mobile/ios/Fleetlayer/Demo.swift")).expect("Demo.swift");
+        let kotlin = std::fs::read_to_string(root.join("apps/mobile/shared/src/commonMain/kotlin/ai/fleetlayer/mobile/demo/Demo.kt"))
+            .expect("Demo.kt");
+        for (swift_name, kotlin_name, (w, v, t)) in cases {
+            let line = ask_line(w, v, t);
+            if !swift_name.is_empty() {
+                let want = format!("private static let {swift_name} = \"{line}\"");
+                assert!(swift.contains(&want), "Demo.swift should have: {want}");
+            }
+            let want = format!("private const val {kotlin_name} = \"{line}\"");
+            assert!(kotlin.contains(&want), "Demo.kt should have: {want}");
+        }
+    }
+
+    /// Each surface styles the same parts: names, computers and code apart from the deck's words.
+    #[test]
+    fn a_name_ending_in_s_takes_an_apostrophe() {
+        assert_eq!(principal("tool:1password@secrets"), "secrets' 1password");
+        assert_eq!(principal("tool:browser@laptop"), "laptop's browser");
+        assert_eq!(principal("tool:x@my bus"), "\u{201C}my bus\u{201D}' x");
+    }
+
+    #[test]
+    fn requests_come_as_parts() {
+        assert_eq!(
+            ask_parts("planning@server", "use_tool", "tool:browser@laptop"),
+            vec![
+                Part::Name("planning".into()),
+                Part::Text(" on ".into()),
+                Part::Machine("server".into()),
+                Part::Text(" wants to use ".into()),
+                Part::Machine("laptop".into()),
+                Part::Text("'s ".into()),
+                Part::Name("browser".into()),
+            ]
+        );
+        assert_eq!(plain_text(&ask_predicate_parts("use_tool", "tool:browser@laptop")), "Wants to use laptop's browser");
+        assert_eq!(
+            plain_text(&ask_predicate_parts("set", "instructions:everyone#p1")),
+            "Proposes new fleet instructions for everyone"
+        );
+        let json = serde_json::to_value(ask_parts("-@x", "activate", "window:admin")).expect("json");
+        assert_eq!(json[0], serde_json::json!({"t": "machine", "s": "x"}));
+        assert_eq!(
+            ask_parts("plugin:cookies@laptop", "read", "-@y")[0],
+            Part::Text("The ".into()),
+            "a sentence the deck starts is capitalised"
+        );
+        // The same line whatever the surface: plain text is the parts read in order.
+        for (w, v, t) in [("planning@server", "call", "tool:executor/call/x@laptop"), ("-@a", "sync", "sync:p/s@b")] {
+            assert_eq!(plain_text(&ask_parts(w, v, t)), ask_line(w, v, t));
+        }
     }
 }

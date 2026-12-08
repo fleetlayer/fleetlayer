@@ -90,7 +90,7 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
     /// The fleet an approver key decides for (sc-8761), as the control plane gives it with enrolment and every request:
     /// a v2 decision is bound to it, so without it the phone signs nothing.
     private static let approverFleet: [String: String] = ["id": "t1", "name": "Sam's fleet"]
-    private static let approvalLine = "release@studio may call tool:1password/reveal/deploy@secrets"
+    private static let approvalLine = "release on studio wants to call “reveal/deploy”, a tool of the 1password plugin on secrets"
     private static let step: UInt64 = 1000
     private var stopped = false
 
@@ -379,7 +379,7 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
     /// A search of the demo's conversations, as a fleet answers one: the newest lines holding every word, three a
     /// session, and the machine that's offline named.
     nonisolated(unsafe) private static var proposing = true
-    private static let proposalLine = "docs@server proposes new fleet instructions for everyone"
+    private static let proposalLine = "docs on server proposes new fleet instructions for everyone"
     /// A proposed change to the fleet's instructions, as the control plane writes its detail.
     private static let proposal = """
         FROM FLEETLAYER: docs@server proposes new fleet instructions for `everyone`, read by every agent on every node in every session. Based on version 4 of that part.

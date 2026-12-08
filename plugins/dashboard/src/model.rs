@@ -245,10 +245,11 @@ impl Session {
     /// What it's blocked on, in a few words.
     pub fn prompt_line(&self) -> Option<String> {
         let p = self.meta.prompt.as_ref().filter(|p| !p.is_null())?;
+        use fleetlayer_protocol::copy::prompt;
         Some(match p["kind"].as_str() {
-            Some("permission") => format!("asks to run {}", p["tool"]["name"].as_str().unwrap_or("a tool")),
-            Some("plan") => "has a plan to approve".into(),
-            _ => p["questions"][0]["question"].as_str().map(str::to_string).unwrap_or_else(|| "has a question".into()),
+            Some("permission") => prompt::wants_to_run(p["tool"]["name"].as_str().unwrap_or("a tool")),
+            Some("plan") => prompt::HAS_PLAN.into(),
+            _ => p["questions"][0]["question"].as_str().map(str::to_string).unwrap_or_else(|| prompt::HAS_QUESTION.into()),
         })
     }
 }
@@ -1005,7 +1006,7 @@ mod tests {
         assert_eq!(s.plugin_problems().len(), 2);
         assert_eq!(s.live_sessions().count(), 2);
         assert_eq!(s.sessions[2].status(), "blocked");
-        assert_eq!(s.sessions[2].prompt_line().as_deref(), Some("asks to run Bash"));
+        assert_eq!(s.sessions[2].prompt_line().as_deref(), Some("Wants to run Bash"));
         assert_eq!(s.pending_approvals().len(), 1);
         assert_eq!(s.open_windows().len(), 1);
     }

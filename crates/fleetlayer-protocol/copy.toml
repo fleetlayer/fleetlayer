@@ -1,0 +1,75 @@
+# Fleetlayer's copy deck: the words the system shows people, written once and used by the dashboard, both phone apps
+# and the CLI (DESIGN.md, sc-11012). Rust reads it as `fleetlayer_protocol::copy::<table>::<KEY>` (build.rs);
+# `copy_files_are_current` writes the same strings into Copy.swift (apps/mobile/core) and Copy.kt (apps/mobile/shared)
+# and fails when they're stale: `scripts/on-dev copy` rewrites them.
+#
+# Tables nest to give the path; keys are snake_case; every value is one string. A `{name}` placeholder becomes a
+# parameter on every surface (Swift `body(machine:)`, Kotlin `body(machine)`, Rust `body(machine)`).
+#
+# The voice:
+# - The reader's words. No plane, node, plugin, tenant, lease or policy on a screen a new person sees; "computer" in
+#   sentences, "Machines" as the screen's name.
+# - Labels are sentence case with no full stop; sentences end with one.
+# - A name standing alone (a session in a list, a title) is written bare. Inside a sentence, a name an agent chose is
+#   quoted unless it's a plain word (letters, digits, - _ .), so it can't read as part of the sentence
+#   (fleetlayer_protocol::plain). Never "the session “x”": the name is enough.
+# - Names are in the interface's sans, the computer they're on in grey, mono only for code, paths and commands.
+
+# Words every surface uses the same way.
+[common]
+copy = "Copy"
+copied = "Copied"
+
+# A session's state, wherever it's shown: a dot's label, a filter, a count, a setting.
+[status]
+needs_you = "Needs you"
+working = "Working"
+idle = "Idle"
+finished = "Finished"
+just_finished = "Just finished"
+unread = "Unread"
+other = "Other"
+
+# A session named in a sentence (an approval, a message's sender). Standing alone it's its name, with the computer
+# beside it in grey.
+[session]
+on_machine = "{name} on {machine}"
+every_on_machine = "every session on {machine}"
+
+# Approval requests: the sentence a person reads first, built only from access control's own names, and the buttons.
+# A sentence is its subject and its ask; a screen that shows who's asking on its own shows the ask alone, capitalised
+# ("Wants to use laptop's browser").
+[approval]
+approve = "Approve"
+deny = "Deny"
+someone_else_decides = "Someone else decides"
+sentence = "{who} {ask}"
+use_tool = "wants to use {what}"
+message = "wants to message {whom}"
+start_on = "wants to start a session on {machine}"
+start_named = "wants to start a session {name} on {machine}"
+run = "wants to run {what}"
+call = "wants to call {what}"
+open_window = "wants to open the {name} window"
+write = "wants to write to {what}"
+read = "wants to read {what}"
+type_into = "wants to type into {what}"
+connect = "wants to connect to {host}"
+send_set = "wants to send its {set} set to {machine}"
+send = "wants to send {what} to {machine}"
+propose_instructions = "proposes new fleet instructions for {whom}"
+everyone = "everyone"
+other = "wants to {verb} {what}"
+
+# What a principal is, inside an approval's sentence.
+[approval.subject]
+plugin = "the {name} plugin on {machine}"
+tool = "{machine}'s {name}"
+command = "the {name} command on {machine}"
+tool_call = "{what}, a tool of the {tool} plugin on {machine}"
+
+# What a session waiting on its person is waiting for, after its name.
+[prompt]
+wants_to_run = "Wants to run {tool}"
+has_plan = "Has a plan to approve"
+has_question = "Has a question"
