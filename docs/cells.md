@@ -48,7 +48,7 @@ control plane never does. The two meet without anyone enrolling a node by hand:
   versions a fleet admin signs ([Signed policy](access-control.md#signed-policy)), each person's devices are on their
   own [device chain](device-chains.md), and a request is approved only by a device on its person's chain, never by a
   token, the dashboard or the operator's command line ([Planes whose approvals come only from
-  chains](device-chains.md#planes-whose-approvals-come-only-from-chains)).
+  chains](device-chains.md#control-planes-whose-approvals-come-only-from-chains)).
 
 The signer starts with no keys. The control plane's **setup code** is shown once, and only its hash is kept, in a Secret of its
 own (`cell-setup`). `create` makes one with the cell, which works until the control plane is set up. The provisioner makes

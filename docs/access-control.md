@@ -531,7 +531,7 @@ Whoever it goes to sees it (`GET /v1/approvals`, the app, their phone's push) an
 token or passkey; nobody else does. A person also sees their own agents' requests, without deciding the ones that go to
 someone else. The admin token and the operator's command line still decide anything, and the audit log then says whose
 it was, except on a control plane whose approvals come only from people's devices
-([`chain_approvals`](device-chains.md#planes-whose-approvals-come-only-from-chains)), where they only refuse. The request's `goesTo` names who it went to (none for the admins).
+([`chain_approvals`](device-chains.md#control-planes-whose-approvals-come-only-from-chains)), where they only refuse. The request's `goesTo` names who it went to (none for the admins).
 
 An `ask:` rule can send its requests somewhere else with `approvers:`: `admins`, `team:<name>` or `person:<handle>`
 (`owner`, the default, is the rules above). Admins are trusted to set these: the default only keeps each person's
@@ -803,7 +803,7 @@ Whatever shows the person approvals (a deck, an inbox, a phone app) can decide t
 each request, a card for each open window with its end time, and a Close button.
 
 **Its token.** Give it an `approve` token, never the admin token (on a control plane with
-[`chain_approvals`](device-chains.md#planes-whose-approvals-come-only-from-chains), approve tokens only refuse):
+[`chain_approvals`](device-chains.md#control-planes-whose-approvals-come-only-from-chains), approve tokens only refuse):
 
 ```sh
 fleetlayer admin token add deck --scope approve --owner sam
@@ -1277,7 +1277,7 @@ The bounds that aren't measured are the code's own (the intervals above), each c
 | `role deactivate <role>` | Close it now |
 
 On a tenant whose policy is [signed](#signed-policy), `acl apply` and `acl unapply` are refused: an admin signs the next version with `fleetlayer plane root sign-policy` instead. On a
-control plane whose approvals come only from people's devices ([`chain_approvals`](device-chains.md#planes-whose-approvals-come-only-from-chains)),
+control plane whose approvals come only from people's devices ([`chain_approvals`](device-chains.md#control-planes-whose-approvals-come-only-from-chains)),
 `role activate` is refused too: a window opens only through an approved request.
 
 On a server, let the control plane apply the policy itself instead of running `acl apply`: `fleetlayer-control serve
