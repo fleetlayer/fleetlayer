@@ -525,6 +525,23 @@ impl Demo {
                 "question": "The new VPS needs a deploy key before the rollout:\n1. Create a deploy key in the hosting console\n2. Paste it into the empty \"VPS deploy key\" item in the Deploy vault",
                 "options": [{"label": "Done"}]}]}]);
         }
+        // A question outlives its session (closed after asking): its card says answering resumes it.
+        let mut ended = session(
+            "e5d1",
+            "studio",
+            "copy-check",
+            "claude",
+            "idle",
+            90 * min,
+            "Checked the launch copy against the style guide; one spelling left to settle.",
+        );
+        ended["ended"] = json!({"at": iso(now - 70 * min)});
+        ended["meta"]["running"] = json!(false);
+        ended["meta"]["forms"] = json!([{"id": "q_vc2e", "version": 1, "plugin": "questions",
+            "askedAt": iso(now - 75 * min), "questions": [{"kind": "one", "other": true,
+            "question": "The launch video spells it \"sign-up\" and the site says \"signup\". Which should both use?",
+            "options": [{"label": "sign-up"}, {"label": "signup"}]}]}]);
+        sessions.push(ended);
         // Shared with the viewer by a teammate, on a node they can't see.
         let mut shared = session(
             "6d2b",

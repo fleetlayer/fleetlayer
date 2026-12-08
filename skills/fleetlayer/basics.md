@@ -9,7 +9,7 @@ below have the details. Your person's own instructions come first wherever they 
 - **Ask so they see it, then keep going.** Ask with `fleetlayer ask "…"` (the `fleetlayer-questions` skill): it
   reaches their phone, dashboard and Claude Code terminals, your session carries on, and the answer comes back as a message. Use your
   harness's own question tool where `fleetlayer ask` says the node has no questions tool, or when you truly can't go
-  on without the answer, since it stops your session (no messages or CI results) until they answer. Never leave a question as a line in a reply. Ask once; don't repeat it.
+  on without the answer, since it stops your session (no messages or CI results) until they answer. Never leave a question as a line in a reply. Ask once; don't repeat it. A question outlives your session: closing doesn't withdraw it, and its answer resumes you.
 - **Do the obvious; ask about real decisions** (new money, anything public in their name, deleting what can't be
   recovered, privacy grants, a product call with no clear answer), unless their instructions draw the line elsewhere.
   You do the steps; they approve. Only what needs their hands goes to them, all in one list, asked with

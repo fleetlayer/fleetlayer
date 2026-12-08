@@ -62,6 +62,23 @@ private class HeldAnswers(private val inner: Transport) : Transport {
     }
 }
 
+/**
+ * The made-up fleet, keeping the body of every answer to a question that got there, and answering with [reply] in
+ * place of the fleet when it's set. Answers don't get there while [cut].
+ */
+private class FormAnswers(private val inner: Transport) : Transport {
+    var cut = false
+    var reply: String? = null
+    val sent = mutableListOf<String>()
+
+    override suspend fun send(request: APIRequest): TransportResponse {
+        if (!request.path.endsWith("sessions/form-answer")) return inner.send(request)
+        if (cut) throw IllegalStateException("no connection")
+        sent += request.body?.decodeToString().orEmpty()
+        return reply?.let { TransportResponse(200, it.encodeToByteArray()) } ?: inner.send(request)
+    }
+}
+
 /** The made-up fleet, except that nothing said to a session gets there. */
 private class NoSaying(private val inner: Transport) : Transport {
     override suspend fun send(request: APIRequest): TransportResponse {
@@ -448,6 +465,7 @@ class ChatsTests {
         assertEquals("That question is gone.", formRefusal("gone"))
         assertEquals("this question is for someone else", formRefusal("this question is for someone else"))
         assertEquals("That answer wasn't taken.", formRefusal(null))
+        assertEquals("That question was dismissed.", formRefusal("dismissed"))
     }
 
     @Test
@@ -533,6 +551,65 @@ class ChatsTests {
         assertTrue(chats.queuedFormAnswers.isEmpty())
         assertNull(store.read("form-answers"))
         assertEquals(emptyList(), chats.forms(docs), "taken: now it leaves")
+    }
+
+    @Test
+    fun aDismissalIsSentOnceWithNoAnswers() = runTest {
+        var answers: FormAnswers? = null
+        val model = model(options = options.copy(extras = true)) { inner -> FormAnswers(inner).also { answers = it } }
+        val chats = model.chats()
+        val docs = model.tab("docs")
+        val form = chats.forms(docs).single()
+        assertNull(chats.dismissForm(docs, form))
+        assertEquals(listOf("""{"answers":[],"dismiss":true,"formId":"f-1","to":"${docs.address}","version":${form.version}}"""), answers!!.sent)
+        assertEquals(Chats.FormState.Open, chats.formState(docs, form))
+        assertEquals(emptyList(), chats.forms(docs), "dismissed: it leaves the lists")
+        // It's over: an answer after it is told so.
+        assertEquals("Answered by dana from Dana's iPhone.", chats.answerForm(docs, form, listOf(FormAnswer(chosen = listOf(0)))))
+    }
+
+    @Test
+    fun aDismissalWithNoConnectionIsKeptAndSentOnceTheConnectionIsBack() = runTest {
+        val store = MemoryStore()
+        var answers: FormAnswers? = null
+        val model = model(store, options.copy(extras = true)) { inner -> FormAnswers(inner).also { answers = it; it.cut = true } }
+        val chats = model.chats()
+        val docs = model.tab("docs")
+        val form = chats.forms(docs).single()
+        assertEquals(ANSWER_UNREACHED, chats.dismissForm(docs, form))
+        assertEquals(Chats.FormState.Unreached, chats.formState(docs, form))
+        assertEquals(listOf(true), chats.queuedFormAnswers.map { it.dismiss })
+        assertTrue(store.read("form-answers")!!.contains("\"dismiss\":true"))
+        answers!!.cut = false
+        advanceTimeBy(3.seconds)
+        runCurrent()
+        assertEquals(Chats.FormState.Open, chats.formState(docs, form))
+        assertEquals(emptyList(), chats.forms(docs))
+        assertEquals(1, answers!!.sent.size, "sent once")
+        assertTrue(answers!!.sent.single().contains("\"dismiss\":true"))
+        advanceTimeBy(2.minutes)
+        assertEquals(1, answers!!.sent.size, "and not again")
+    }
+
+    @Test
+    fun anEndedSessionsQuestionIsListedAndWhatTheFleetSaysOfTheAnswerIsShown() = runTest {
+        var answers: FormAnswers? = null
+        val model = model { inner -> FormAnswers(inner).also { answers = it } }
+        val chats = model.chats()
+        val docs = model.tab("docs").copy(running = false, ended = true, forms = listOf(SessionForm("f-7", 2)))
+        // Its questions outlive it: still in the chat and on the Questions screen.
+        assertEquals(listOf("f-7"), chats.waitingForms(listOf(docs)).map { it.second.id })
+        assertTrue(chats.entries(docs).any { (it.kind as? ChatEntry.Kind.Form)?.form?.id == "f-7" })
+        assertNotNull(ai.fleetlayer.mobile.core.formSessionMark(docs))
+
+        val note = "Its session had ended: answering resumed it (docs@server)."
+        answers!!.reply = """{"done":"taken","form":{"taken":true,"note":"$note"}}"""
+        assertNull(chats.answerForm(docs, docs.forms!!.single(), listOf(FormAnswer(text = "Yes"))))
+        assertEquals(note, chats.formNote(docs))
+        assertEquals(listOf(docs.address to note), chats.formNotes(listOf(docs)).map { it.first.address to it.second })
+        val noted = docs.copy(forms = null)
+        assertTrue(chats.entries(noted).any { (it.kind as? ChatEntry.Kind.FormNote)?.text == note }, "the note in the chat, after the card has gone")
+        assertNull(chats.formNote(model.tab("deploy")))
     }
 
     @Test

@@ -155,11 +155,14 @@ pub(crate) async fn here(
     // The control plane waits 35 s for an answer: past this, whoever asked has been told it failed, so nothing more is
     // pressed for them.
     let deadline = std::time::Instant::now() + ACT_DEADLINE;
-    let session = crate::deliver::resolve(node, name).await?;
-    // A form's answer goes to the plugin that put the form there, never into the terminal.
-    if let SessionAction::FormAnswer { form_id, version, answers, by } = action {
-        return crate::forms::answer(node, &session, form_id, version, answers, by, caller).await;
+    // A form's answer goes to the plugin that put the form there, never into the terminal, and is taken for a session
+    // that has ended too: its question outlives it, and the plugin resumes it with the answer.
+    if let SessionAction::FormAnswer { form_id, version, answers, by, dismiss } = action {
+        let session = crate::forms::session_of(node, name, &form_id).await?;
+        let a = crate::forms::Given { form_id, version, answers, by, dismiss };
+        return crate::forms::answer(node, &session, a, caller).await;
     }
+    let session = crate::deliver::resolve(node, name).await?;
     // Whatever presses keys holds the session's lock, and then reads the session again: another act may have changed
     // it (an interrupt that stopped it) while this one waited.
     let _keys = match action {

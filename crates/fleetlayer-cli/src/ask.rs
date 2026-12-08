@@ -73,19 +73,24 @@ enum AskCommand {
         follow: bool,
     },
     /// Answer a question waiting on a session, from this session's terminal (what Claude Code's Fleetlayer plugin
-    /// sends when the person answers above the prompt). It's taken as a message from this session would be, and the
-    /// asking session is told it was answered from this terminal.
+    /// sends when the person answers above the prompt), or dismiss it with --dismiss. It's taken as a message from
+    /// this session would be, and the asking session is told it was answered (or dismissed) from this terminal. A
+    /// question whose session has ended stays open: answering it resumes that session with the answer.
     Answer {
         /// The asking session: `<tab or session ID>@<node>`, as `ask pending` names it.
         to: String,
         /// The question's ID (`q_3`).
         id: String,
-        /// The question's version, as `ask pending` showed it.
-        #[arg(long)]
-        version: u32,
+        /// The question's version, as `ask pending` showed it (not needed with --dismiss)
+        #[arg(long, required_unless_present = "dismiss")]
+        version: Option<u32>,
         /// One answer per question, as JSON: `[{"chosen": [0]}, {"text": "eu first"}]` (options by index from 0).
+        #[arg(long, required_unless_present = "dismiss", conflicts_with = "dismiss")]
+        answers: Option<String>,
+        /// Dismiss the question instead of answering it: it leaves every screen, and its asker is told who
+        /// dismissed it.
         #[arg(long)]
-        answers: String,
+        dismiss: bool,
     },
     /// Claude Code's `PreToolUse` hook on `AskUserQuestion` (installed by the claude-code plugin's `ask: true`): reads
     /// the hook's JSON on stdin and, where this node's questions plugin serves the session, refuses the question with
@@ -135,8 +140,12 @@ pub async fn run(socket: &Path, args: AskArgs, as_json: bool) -> anyhow::Result<
     if let Some(AskCommand::Pending { follow }) = args.command {
         return crate::ask_pending::run(socket, follow, as_json).await;
     }
-    if let Some(AskCommand::Answer { to, id, version, answers }) = args.command {
-        return crate::ask_pending::answer(socket, &to, &id, version, &answers, as_json).await;
+    if let Some(AskCommand::Answer { to, id, version, answers, dismiss }) = args.command {
+        let reply = match answers {
+            Some(a) if !dismiss => crate::ask_pending::Reply::Answers(a),
+            _ => crate::ask_pending::Reply::Dismiss,
+        };
+        return crate::ask_pending::answer(socket, &to, &id, version, reply, as_json).await;
     }
     let target = own_tool(socket).await?;
     let call = |name: &'static str, a: Value| {

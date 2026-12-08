@@ -767,7 +767,18 @@ impl Registry {
                 _ => {}
             }
             let recently_ended = s.ended.as_ref().is_some_and(|e| now.duration_since(e.at) < KEEP_ENDED);
-            s.manager.is_some() || s.harness_plugin.is_some() || recently_ended
+            if s.manager.is_some() || s.harness_plugin.is_some() || recently_ended {
+                return true;
+            }
+            // A question outlives its session: kept, ended, while a plugin's form waits on it.
+            if s.meta.forms.is_some() {
+                if s.ended.is_none() {
+                    s.ended = Some(Ended { at: now, how: How::TabClosed });
+                    s.meta.running = Some(false);
+                }
+                return true;
+            }
+            false
         });
         self.prune_aliases(&sessions);
         sessions.values_mut().for_each(settle_refused);
@@ -979,14 +990,27 @@ impl Registry {
 
     /// Session `session_id`'s forms from plugin `plugin`, replacing what it put there before (`crate::forms`). False
     /// when there's no such session.
+    /// Plugin `plugin`'s forms on session `session_id`. A session this node doesn't list (it ended before the node
+    /// restarted) is listed again, ended, under `tab`, when there are forms to show and the session managers have
+    /// listed their sessions since the node started (before that, it may be one they're about to list): a question
+    /// outlives its session.
     pub async fn set_forms(
         &self,
         session_id: &str,
         plugin: &str,
         forms: Vec<fleetlayer_protocol::forms::Form>,
+        tab: Option<&str>,
     ) -> Result<(), String> {
         let session_id = &self.named(session_id);
         let mut sessions = self.sessions.write().await;
+        if !sessions.contains_key(session_id)
+            && !forms.is_empty()
+            && let Some(tab) = tab
+            && self.has_listed(None)
+        {
+            sessions.insert(session_id.clone(), crate::forms::ended_for_questions(session_id, tab));
+            tracing::info!(session = %session_id, %tab, %plugin, "listed again, ended, for its questions");
+        }
         let Some(s) = sessions.get_mut(session_id) else { return Err(format!("no session {session_id} here")) };
         // A form's ID is its own plugin's: another plugin's form of the same ID would take its answers.
         if let Some(f) =

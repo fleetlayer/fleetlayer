@@ -1037,8 +1037,11 @@ document.addEventListener("submit", (e) => {
 
 // Questions (sc-10503): a card agents' questions are answered on, on the Questions page and a session's page, and the
 // prompt cards on the Questions page. Send waits until every question has an answer; words written for a single
-// choice replace the option ticked, and ticking an option clears them, so what's sent is what's shown. The answer's
-// words, or why it wasn't taken, show on the card; the live view then moves it to "Answered recently".
+// choice replace the option ticked, and ticking an option clears them, so what's sent is what's shown. Dismiss (a
+// submit button of its own, `dismiss=1`) ends a question unanswered and is never held back. Why an answer wasn't
+// taken shows on the card; a taken one goes at once, unless the control plane said something of it (its session had
+// ended and was resumed with the answer), which stays on the card in its place until the live view moves it to
+// "Answered recently".
 (() => {
   const ready = (f) => {
     if (f.classList.contains("is-sending")) return;
@@ -1054,7 +1057,7 @@ document.addEventListener("submit", (e) => {
       f.querySelector("[data-step-done]")?.classList.toggle("btn-primary", !words);
       return;
     }
-    const send = f.querySelector(".prompt-send button");
+    const send = f.querySelector(".prompt-send button:not(.q-dismiss)");
     if (!send) return;
     send.disabled = ![...f.querySelectorAll("fieldset[data-q]")].every(
       (q) => q.querySelector("input:checked") || [...q.querySelectorAll("textarea")].some((t) => t.value.trim()),
@@ -1087,7 +1090,7 @@ document.addEventListener("submit", (e) => {
     const f = e.target.closest?.("form.q-answer, .todo-pane .chat-prompt form");
     if (!f) return;
     e.preventDefault();
-    const send = f.querySelector('[data-step-send]:not([disabled])') || f.querySelector('button[type="submit"]:not([disabled])');
+    const send = f.querySelector('[data-step-send]:not([disabled])') || f.querySelector('button[type="submit"]:not([name="dismiss"]):not([disabled])');
     if (send) f.requestSubmit(send);
   });
   // "Can't do it yet" opens the step's note, and goes.
@@ -1124,6 +1127,7 @@ document.addEventListener("submit", (e) => {
     show(true, "");
     let ok = false;
     let out = false;
+    let note = "";
     try {
       const res = await fetch(f.getAttribute("action"), { method: "POST", body, credentials: "same-origin", headers: { Accept: "application/json" } });
       if (signin.out(res)) {
@@ -1134,6 +1138,7 @@ document.addEventListener("submit", (e) => {
       } else {
         const data = await res.json().catch(() => ({ ok: false, words: "That didn't go through: reload the page and try again." }));
         ok = Boolean(data.ok);
+        note = ok && typeof data.note === "string" ? data.note : "";
         // Gone is the answer that it went (Nathan, 7 Dec: no "Sent." first); only a refusal is said.
         if (!ok) show(false, data.words || "That didn't go through: try again.");
       }
@@ -1146,8 +1151,13 @@ document.addEventListener("submit", (e) => {
         // Answered: it goes at once (Nathan, 7 Dec: it used to sit there until the next live update), and the counts
         // that named it go down; the live view then puts it under "Answered recently".
         if (keep) delete keep.dataset.dirty;
-        const gone = card;
-        gone.remove();
+        // What the control plane said of it (its session had ended and was resumed with it) stays in its place.
+        if (note) {
+          f.remove();
+          show(true, note);
+        } else {
+          card.remove();
+        }
         document.querySelectorAll("#q-waiting .count").forEach((c) => {
           const n = Number(c.textContent) - 1;
           if (n > 0) c.textContent = String(n);
@@ -1155,7 +1165,7 @@ document.addEventListener("submit", (e) => {
         });
         setCounts.answered();
         // On Needs you the next one opens in its place.
-        if (location.pathname === "/needs-you") location.assign("/needs-you");
+        if (location.pathname === "/needs-you" && !note) location.assign("/needs-you");
       } else {
         controls.forEach((el) => { el.disabled = false; });
         if (!out && pressed && pressed.textContent.trim() === "Send") pressed.textContent = "Send again";

@@ -7,6 +7,8 @@ export type Pending = {
   address: string
   /** Asked by this session. */
   mine: boolean
+  /** When the asking session ended, if it has: its question stays open, and answering it resumes the session. */
+  ended?: string
   form: Form
 }
 
@@ -51,6 +53,8 @@ declare module 'claude-code' {
       draft: Draft | null
       /** What happened to the last answer sent from here. */
       sent: { key: string; text: string; isError: boolean } | null
+      /** The form whose Dismiss was pressed once: a second press dismisses it. */
+      dismissing: string | null
     }
   }
 }

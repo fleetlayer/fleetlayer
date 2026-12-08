@@ -19,6 +19,12 @@ dashboard. If you spend your day in Claude Code's terminal, it shows there too: 
   into an empty prompt picks one), and a box for your own words, unless the agent asked for options only. A form of
   several questions goes one at a time ("1 of 2"); "any of these" questions tick options and send with `s`. A step to do is one key: `d` for
   Done, or `n` ("Can't do it yet") and a note.
+- **`x` dismisses the question** shown in the card, for everyone: it leaves every screen and the asking session is
+  told who dismissed it. The first press asks ("Dismiss it for everyone? Press x again"), the second sends.
+- **A question outlives its session.** When the asking session has ended (closed, or its machine restarted), its
+  question stays, and the card says "This session has ended: answering resumes it." Answering resumes that session
+  with your answer as its first message, and the band says so under the card ("Its session had ended: answering
+  resumed it …"). Only the agent withdrawing it, or a person dismissing it, takes a question away unanswered.
 - **Every other session's questions** are one line under it. With the band focused (ctrl+x tab, or a click), `o`
   opens the list by session: pick one and it takes the card, answered the same way; `b` goes back to this session's.
   A session with no question of its own shows only that line.
@@ -74,11 +80,15 @@ its tools is running. So Codex sessions' questions show on the phone, the dashbo
 
 - `fleetlayer ask pending [--follow] [--json]`: every question waiting on the sessions this node may see, this
   session's first, then high priority, then the oldest. With `--json`, one line `{questions: [{sessionId, node, tab,
-  address, mine, form}]}`, again on each change with `--follow`, and `{error}` while the node or the control plane
-  can't be reached.
+  address, mine, ended?, form}]}`, again on each change with `--follow`, and `{error}` while the node or the control
+  plane can't be reached. `ended` is when the asking session ended, on a question whose session has (the plain list
+  marks it "(session ended: answering resumes it)").
 - `fleetlayer ask answer <session> <question ID> --version <n> --answers '<json>'`: answer from this session's
   terminal, one answer per question (`[{"chosen": [0]}, {"text": "eu first"}]`, options counted from 0). It prints
-  whether the answer was taken, or why not (answered already, changed, withdrawn); `--json` adds `said`, that line.
+  whether the answer was taken, or why not (answered already, changed, withdrawn, dismissed), and what you should know
+  about a taken one (its session had ended and was resumed with your answer); `--json` adds `said`, that line.
+- `fleetlayer ask answer <session> <question ID> --dismiss`: dismiss the question instead (no `--answers`;
+  `--version` optional). It prints "Dismissed.", and the asking session is told who dismissed it.
 
 [Questions for a person](../protocol.md#questions-for-a-person-forms-on-a-session) in the protocol has the methods
 behind them.

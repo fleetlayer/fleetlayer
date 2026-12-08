@@ -143,6 +143,11 @@ data class Session(
     val status: Status = Status.UNKNOWN,
     val statusChangedAt: String? = null,
     val running: Boolean = true,
+    /**
+     * The session has ended (the plane set `ended`): it's still listed while it has questions waiting, which outlive it.
+     * Answering one resumes it.
+     */
+    val ended: Boolean = false,
     /** What it is waiting for the person to answer, when it's blocked on a prompt. */
     val prompt: BlockedPrompt? = null,
     /** The latest summary line, when the fleet makes them. */
@@ -312,7 +317,7 @@ data class Session(
             val reconnecting = lenient { c.optional("reconnecting") { it.asBoolean() } }
             val m = c["meta"] as? JsonObject
                 ?: return Session(
-                    node = node, sessionId = sessionId, title = title, cwd = cwd, running = !ended, summary = summary,
+                    node = node, sessionId = sessionId, title = title, cwd = cwd, running = !ended, ended = ended, summary = summary,
                     sealedSummary = sealedSummary, sealedDirectory = sealedDirectory, mark = mark, usageTier = usageTier, pausedForUsage = pausedForUsage, sharedBy = sharedBy, reconnecting = reconnecting,
                 )
             return Session(
@@ -326,6 +331,7 @@ data class Session(
                 status = m.optional("status") { Status.fromJson(it) } ?: Status.UNKNOWN,
                 statusChangedAt = m.optional("statusChangedAt") { it.asString() },
                 running = (m.optional("running") { it.asBoolean() } ?: true) && !ended,
+                ended = ended,
                 prompt = lenient { m.optional("prompt") { BlockedPrompt.fromJson(it) } },
                 summary = summary,
                 sealedSummary = sealedSummary,

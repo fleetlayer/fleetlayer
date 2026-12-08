@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { ago, current, lines } from '../hooks/register'
+import { ago, current, lines, outcome } from '../hooks/register'
 import type { Pending } from '../types'
 
 const form = (id: string, questions: Pending['form']['questions'], title?: string) => ({
@@ -56,10 +56,14 @@ const BAND = {
 } as const
 
 /** The questions the follow command would have listed; every other value as the kit keeps it. */
-const seed = (on: Parameters<TestBody>[1], list: Pending[]) => {
+const seed = (on: Parameters<TestBody>[1], list: Pending[], sent?: { key: string; text: string; isError: boolean }) => {
   on('clock.now', () => ({ value: Date.parse('2026-12-07T01:12:00Z') }))
   on('state.get', (_, e, next) =>
-    e.plugin === 'fleetlayer-terminal' && e.key === 'pending' ? { value: { value: list, version: 1 } } : next(e),
+    e.plugin === 'fleetlayer-terminal' && e.key === 'pending'
+      ? { value: { value: list, version: 1 } }
+      : sent && e.plugin === 'fleetlayer-terminal' && e.key === 'sent'
+        ? { value: { value: sent, version: 1 } }
+        : next(e),
   )
 }
 
@@ -193,4 +197,72 @@ test('a step is one key: d for Done, or n and a note (sc-10984, q_37)', async ($
   await again.input({ key: 'words-s-me q_7 v1-0', text: 'the console is down' })
   expect(ran[0]?.at(-1)).toBe('[{"text":"the console is down"}]')
   await again.unmount()
+})
+
+const reply = (stdout: object, exitCode = 0) => ({
+  value: { exitCode, stdout: JSON.stringify(stdout), stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+})
+
+test('a question whose session has ended says answering resumes it, and shows the note', async ($, on) => {
+  const note = 'Its session had ended: answering resumed it (cc plugin), with your answer as its first message.'
+  seed(on, [{ ...mine, ended: '2026-12-07T01:05:00Z' }])
+  const ran: (readonly string[])[] = []
+  on('process.hookEnv', () => ({ value: {} }))
+  on('process.run', (_, e) => {
+    ran.push(e.argv)
+    return reply({ said: `Answered q_9. ${note}`, form: { taken: true, note } })
+  })
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /has ended/ }))?.text).toBe('This session has ended: answering resumes it.')
+  await ui.press({ key: 'option-0' })
+  expect(ran[0]?.at(-1)).toBe('[{"chosen":[0]}]')
+  expect((await ui.find({ type: 'Text', text: /^Answered q_9/ }))?.text).toBe(`Answered q_9. ${note}`)
+  await ui.unmount()
+})
+
+test('a live session’s question has no ended line', async ($, on) => {
+  seed(on, [mine])
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /has ended/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('x dismisses the question, on the second press', async ($, on) => {
+  seed(on, [mine])
+  const ran: (readonly string[])[] = []
+  on('process.hookEnv', () => ({ value: {} }))
+  on('process.run', (_, e) => {
+    ran.push(e.argv)
+    return reply({ said: 'Dismissed.', form: { taken: true } })
+  })
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ key: 'dismiss' }))?.props.hotkey).toBe('x')
+  await ui.press({ key: 'dismiss' })
+  expect(ran).toHaveLength(0)
+  expect((await ui.find({ key: 'dismiss' }))?.text).toContain('Press x again')
+  await ui.press({ key: 'dismiss' })
+  expect(ran).toEqual([['fleetlayer', '--json', 'ask', 'answer', 's-me@agents', 'q_9', '--version', '1', '--dismiss']])
+  expect((await ui.find({ type: 'Text', text: /^Dismissed/ }))?.props.color).toBe('success')
+  await ui.unmount()
+})
+
+test('what happened stays in the band after its question has gone', async ($, on) => {
+  seed(on, [], { key: 's-me q_9 v1', text: 'Answered q_9. It resumed.', isError: false })
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /It resumed/ }))?.text).toBe('Answered q_9. It resumed.')
+  await ui.unmount()
+})
+
+test('an answer’s outcome carries its note', async () => {
+  expect(outcome('{"said":"Answered q_1. Resumed.","form":{"taken":true,"note":"Resumed."}}')).toEqual({
+    text: 'Answered q_1. Resumed.',
+    taken: true,
+  })
+  expect(outcome('{"form":{"taken":true,"note":"Resumed."}}')).toEqual({ text: 'Sent. Resumed.', taken: true })
+  expect(outcome('{"said":"Answered q_1.","form":{"taken":true,"note":"Resumed."}}')?.text).toBe('Answered q_1. Resumed.')
+  expect(outcome('{"said":"Not taken: dismissed.","form":{"taken":false}}')).toEqual({
+    text: 'Not taken: dismissed.',
+    taken: false,
+  })
+  expect(outcome('nope')).toBeNull()
 })

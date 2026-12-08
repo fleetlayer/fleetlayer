@@ -89,6 +89,13 @@ admin (People, Teams, Rules, Access, Guests).
   ones leave the list and the next one opens. A session's page shows its questions at the end of its conversation
   too, and Sessions marks a session that has one. `/questions` and `/approvals` lead here.
 
+  A question outlives its session: when the session ends, closes or its machine restarts, the question stays on the
+  list, its card marked "This session has ended: answering resumes it." Answering it resumes that session with your
+  answer as its first message, and what happened (resumed, or kept until the session comes back because it couldn't
+  be) shows where the card was. Dismiss, beside Send on every card, ends a question without
+  answering it: it leaves every screen and its agent is told who dismissed it. Only an answer, a dismissal or the
+  agent taking the question back ends one; a harness prompt goes with its session.
+
   Every page's tab shows how many things you can answer from the dashboard: these, and the requests waiting for your
   approval. The number is in the title ("(3) Overview · Fleetlayer") and on the tab's icon, as Gmail shows unread mail,
   and goes when nothing waits. It stays current while the tab is in the background (the live updates keep coming),

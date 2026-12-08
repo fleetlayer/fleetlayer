@@ -74,14 +74,15 @@ where
     }
 }
 
-/// `GET /v1/fleet?forms=true`: only the live sessions with something waiting on a person, a question (`meta.forms`)
-/// or a harness prompt (`meta.prompt`), each as [`questions_only`] with its prompt, and no nodes. Its etag moves only
-/// when one of those does.
+/// `GET /v1/fleet?forms=true`: only the sessions with something waiting on a person, a question (`meta.forms`, on a
+/// session that has ended too: a question outlives its session, and answering resumes it) or a live session's harness
+/// prompt (`meta.prompt`), each as [`questions_only`] with its prompt, and no nodes. Its etag moves only when one of
+/// those does.
 pub fn forms_only(mut fleet: Value) -> Value {
     let waiting = |s: &Value| {
         let live = s["ended"].is_null() && s["meta"]["running"] != json!(false);
         let forms = s["meta"]["forms"].as_array().is_some_and(|f| !f.is_empty());
-        live && (forms || s["meta"]["prompt"].is_object())
+        forms || (live && s["meta"]["prompt"].is_object())
     };
     if let Some(list) = fleet["sessions"].as_array_mut() {
         let all = std::mem::take(list);
@@ -159,7 +160,8 @@ async fn view(app: &App, tenant: &str, node: &str, summaries: bool, forms: bool)
 }
 
 /// A session as the questions' view shows it: who it is and its questions, nothing that changes with its work (its
-/// status, last activity, usage), so the view's etag changes only when a question does.
+/// status, last activity, usage), so the view's etag changes only when a question does. A session that has ended keeps
+/// its `ended`, so a screen can say answering resumes it.
 fn questions_only(s: Value) -> Value {
     let meta = &s["meta"];
     let mut m = serde_json::Map::new();
@@ -169,6 +171,9 @@ fn questions_only(s: Value) -> Value {
         }
     }
     let mut q = json!({"sessionId": s["sessionId"], "node": s["node"], "meta": m});
+    if !s["ended"].is_null() {
+        q["ended"] = s["ended"].clone();
+    }
     // Its names sealed to the reading nodes (sc-9581), which the node opens (`sealed_directory`).
     if let Some(d) = s.get("directory") {
         q["directory"] = d.clone();
@@ -192,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    fn the_http_questions_view_keeps_live_sessions_with_a_question_or_a_prompt() {
+    fn the_http_questions_view_keeps_sessions_with_a_question_and_live_ones_with_a_prompt() {
         let fleet = json!({"nodes": [{"name": "laptop"}], "sessions": [
             {"sessionId": "a", "node": "laptop", "status": "working", "meta": {"tab": "api", "forms": [{"id": "q_1"}]}},
             {"sessionId": "b", "node": "laptop", "meta": {"tab": "web", "prompt": {"id": "p1", "kind": "permission"}}},
@@ -205,6 +210,8 @@ mod tests {
         let want = json!([
             {"sessionId": "a", "node": "laptop", "meta": {"tab": "api", "forms": [{"id": "q_1"}]}},
             {"sessionId": "b", "node": "laptop", "meta": {"tab": "web", "prompt": {"id": "p1", "kind": "permission"}}},
+            // A question outlives its session, marked ended: answering resumes it.
+            {"sessionId": "d", "node": "laptop", "ended": "2026-12-07T00:00:00Z", "meta": {"forms": [{"id": "q_2"}]}},
         ]);
         assert_eq!(v["sessions"], want);
     }

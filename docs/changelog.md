@@ -12,6 +12,10 @@ Most releases need only the installer or a node's own update. These need more, o
   from a signed policy. Until an admin signs it with `fleetlayer plane root sign-policy`, they grant nothing and refuse
   whatever they might, and `/healthz` reports the tenant as degraded. Nodes start a new `policy.json` and forget their
   `session-rules.json`. A plane whose policy has no such rules needn't do anything.
+- **Unreleased, with the questions plugin:** add `session.start` to its `grants:` in node.yaml so an answer to a
+  question whose session ended can resume that session, and, if the policy doesn't allow by default, a rule letting
+  `plugin:questions@<node>` start, close and read that node's own sessions. Without them, such an answer is kept and
+  the person is told the session couldn't be resumed.
 - **Unreleased, on a plane with several people:** a member's agents stop hearing channels nobody owns (`ci`,
   Matrix rooms) at their next event. Give each channel an owner with `owners:` (a team for shared
   repositories) or a rule, before upgrading if members' agents rely on one.

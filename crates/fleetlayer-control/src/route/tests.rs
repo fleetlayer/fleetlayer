@@ -1819,7 +1819,13 @@ pub(super) mod start {
             from: "phone".into(),
             at: jiff::Timestamp::now(),
         };
-        let form = |by| l::SessionAction::FormAnswer { form_id: "q_1".into(), version: 1, answers: vec![], by };
+        let form = |by| l::SessionAction::FormAnswer {
+            form_id: "q_1".into(),
+            version: 1,
+            answers: vec![],
+            by,
+            dismiss: false,
+        };
         let e = act_as_service(&app, "default", "quietdeck", "review@home", form(Some(by.clone())), None).await;
         assert!(e.unwrap_err().message.contains("only a signed-in person can answer"));
         let i = crate::people::NewInvite { handle: "nathan", role: "member", teams: &[], person: None };
@@ -1845,6 +1851,7 @@ pub(super) mod start {
             form_id: "q_1".into(),
             version: 1,
             answers: vec![fleetlayer_protocol::forms::QuestionAnswer { chosen: vec![0], text: None }],
+            dismiss: false,
         };
         let allow = "version: 2\ndefault: allow\nask: []\n";
         let deny = format!("{allow}deny:\n  - {{ who: web@laptop, can: message, to: review@home }}\n");

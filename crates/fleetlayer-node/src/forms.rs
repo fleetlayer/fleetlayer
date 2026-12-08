@@ -3,8 +3,12 @@
 //! plugin that owns each form.
 //!
 //! The node keeps no forms of its own: a plugin sends all of its forms for a session each time they change, and again
-//! when it starts. A form's answer comes only from the control plane, for a signed-in person (`act::here`); nothing on
-//! a node can give one.
+//! when it starts. A question outlives its session: a session with forms stays listed after it ends, and one that ended
+//! before the node restarted is listed again, ended, when its plugin sends its forms with its tab
+//! (`Registry::set_forms`). Answers reach an ended session's forms too ([`session_of`]).
+//!
+//! A form's answer comes only from the control plane, for a signed-in person (`act::here`); nothing on a node can give
+//! one.
 
 use std::time::Duration;
 
@@ -31,7 +35,28 @@ pub async fn put(node: &Node, plugin: &str, p: SessionForms) -> Result<(), RpcEr
         }
         f.plugin = plugin.to_string();
     }
-    node.registry.set_forms(&p.session_id, plugin, forms).await.map_err(RpcError::refused)
+    if let Some(tab) = p.tab.as_deref().filter(|t| ext::reserved_tab(t) || t.is_empty() || t.len() > 128) {
+        return Err(RpcError::invalid_params(format!("tab {tab:?} can't name a session")));
+    }
+    node.registry.set_forms(&p.session_id, plugin, forms, p.tab.as_deref()).await.map_err(RpcError::refused)
+}
+
+/// A session the node no longer lists, listed again, ended, under its old tab, to show its questions.
+pub fn ended_for_questions(session_id: &str, tab: &str) -> Session {
+    use fleetlayer_protocol::ext::{How, SessionMeta};
+    Session {
+        session_id: session_id.into(),
+        manager: None,
+        harness_plugin: None,
+        manager_id: None,
+        cwd: None,
+        title: None,
+        updated_at: None,
+        meta: SessionMeta { tab: Some(tab.into()), running: Some(false), ..SessionMeta::default() },
+        ended: Some(crate::sessions::Ended { at: jiff::Timestamp::now(), how: How::TabClosed }),
+        merged: false,
+        declared: None,
+    }
 }
 
 /// Session `session`'s forms with `plugin`'s replaced by `forms` (sorted by when each was asked).
@@ -42,16 +67,40 @@ pub fn merged(current: Option<Vec<Form>>, plugin: &str, forms: Vec<Form>) -> Opt
     (!all.is_empty()).then_some(all)
 }
 
-/// A person's answer to form `form_id` on `session`, from the control plane: the form's plugin decides.
-pub async fn answer(
-    node: &Node,
-    session: &Session,
-    form_id: String,
-    version: u32,
-    answers: Vec<QuestionAnswer>,
-    by: Option<AnsweredBy>,
-    caller: &str,
-) -> Result<SessionActed, RpcError> {
+/// What a person gave for a form: an answer, or a dismissal.
+pub struct Given {
+    pub form_id: String,
+    pub version: u32,
+    pub answers: Vec<QuestionAnswer>,
+    pub by: Option<AnsweredBy>,
+    pub dismiss: bool,
+}
+
+/// The session `name` names for an answer to `form_id`: any session of that ID, running or ended (a question outlives
+/// its session), or the one session with that tab holding the form; otherwise why there's none, as for a message.
+pub async fn session_of(node: &Node, name: &str, form_id: &str) -> Result<Session, RpcError> {
+    let mut found = node.registry.find(name).await;
+    if found.len() == 1 {
+        return Ok(found.remove(0));
+    }
+    if found.is_empty() {
+        let mut holding: Vec<Session> = node
+            .registry
+            .all()
+            .await
+            .into_iter()
+            .filter(|s| s.tab() == Some(name) && s.meta.forms.iter().flatten().any(|f| f.id == form_id))
+            .collect();
+        if holding.len() == 1 {
+            return Ok(holding.remove(0));
+        }
+    }
+    crate::deliver::resolve(node, name).await
+}
+
+/// A person's answer to a form on `session` (or its dismissal), from the control plane: the form's plugin decides.
+pub async fn answer(node: &Node, session: &Session, a: Given, caller: &str) -> Result<SessionActed, RpcError> {
+    let Given { form_id, version, answers, by, dismiss } = a;
     let Some(by) = by else {
         return Err(RpcError::refused("a form's answer names the person who gave it"));
     };
@@ -63,26 +112,31 @@ pub async fn answer(
     if let Some(to) = form.to.as_deref().filter(|to| *to != by.person) {
         return Err(RpcError::refused(format!("this question is for {to}: only they can answer it")));
     }
-    if let Some(problem) = form.answer_problem(&answers) {
+    if dismiss {
+        if !answers.is_empty() {
+            return Err(RpcError::invalid_params("a dismissal carries no answers"));
+        }
+    } else if let Some(problem) = form.answer_problem(&answers) {
         return Err(RpcError::invalid_params(problem));
     }
     let plugin = node
         .plugin(&form.plugin)
         .ok_or_else(|| RpcError::refused(format!("plugin {} isn't configured", form.plugin)))?;
     let peer = plugin.peer().await.ok_or_else(|| RpcError::refused(format!("plugin {} isn't running", form.plugin)))?;
-    let request = FormAnswer { session_id: session.session_id.clone(), form_id, version, answers, by };
+    let request = FormAnswer { session_id: session.session_id.clone(), form_id, version, answers, by, dismiss };
     let asked = std::time::Instant::now();
     let answered: FormAnswered =
         peer.request_within(ext::method::FORM_ANSWER, &request, Duration::from_secs(20)).await?;
     tracing::info!(
-        session = %session.session_id, form = %request.form_id, version, %caller, taken = answered.taken,
-        reason = ?answered.reason, plugin_ms = asked.elapsed().as_millis() as u64, "a person answered a form"
+        session = %session.session_id, form = %request.form_id, version, %caller, taken = answered.taken, dismiss,
+        reason = ?answered.reason, ended = session.ended.is_some(), plugin_ms = asked.elapsed().as_millis() as u64,
+        "a person answered a form"
     );
     Ok(decided(node, session, answered))
 }
 
 fn not_taken(reason: &str, answered_by: Option<AnsweredBy>) -> FormAnswered {
-    FormAnswered { taken: false, reason: Some(reason.into()), answered_by }
+    FormAnswered { taken: false, reason: Some(reason.into()), answered_by, note: None }
 }
 
 fn decided(node: &Node, session: &Session, form: FormAnswered) -> SessionActed {
@@ -97,7 +151,7 @@ fn decided(node: &Node, session: &Session, form: FormAnswered) -> SessionActed {
         unknown: vec![],
         with: vec![],
         sent_first: vec![],
-        note: None,
+        note: form.note.clone(),
         form: Some(form),
         model: None,
     }
@@ -153,11 +207,58 @@ mod tests {
         let meta = serde_json::json!({"harness": "claude", "tab": "review", "status": "idle", "running": true});
         let info = serde_json::json!({"sessionId": "s1", "title": "review", "_meta": {"fleetlayer.dev/session": meta}});
         r.replace("herdr", Role::Manager, vec![serde_json::from_value(info).unwrap()]).await;
-        r.set_forms("s1", "questions", vec![form("q_1", "questions", 1)]).await.unwrap();
-        let e = r.set_forms("s1", "other", vec![form("q_1", "other", 0)]).await.unwrap_err();
+        r.set_forms("s1", "questions", vec![form("q_1", "questions", 1)], None).await.unwrap();
+        let e = r.set_forms("s1", "other", vec![form("q_1", "other", 0)], None).await.unwrap_err();
         assert!(e.contains("plugin questions's"), "{e}");
-        assert!(r.set_forms("nope", "questions", vec![]).await.is_err());
+        assert!(r.set_forms("nope", "questions", vec![], None).await.is_err());
         r.plugin_gone("questions").await;
         assert_eq!(r.get("s1").await.unwrap().meta.forms, None);
+    }
+
+    /// A question outlives its session (Nathan, 8 Dec 2026): a session with forms stays listed, ended, however long
+    /// ago it ended and whatever its manager lists; one the node doesn't know (it ended before the node restarted) is
+    /// listed again, ended, once the session managers have listed theirs; and it comes back running when resumed.
+    #[tokio::test]
+    async fn a_session_with_questions_stays_listed_after_it_ends_and_after_a_restart() {
+        use crate::sessions::{Registry, Role};
+        use fleetlayer_protocol::ext::{How, SessionEnded};
+        crate::test_watchdog::watch();
+        let r = Registry::default();
+        let info = |id: &str| {
+            let meta = serde_json::json!({"harness": "claude", "tab": "review", "status": "idle", "running": true});
+            serde_json::from_value(serde_json::json!({"sessionId": id, "_meta": {"fleetlayer.dev/session": meta}}))
+                .unwrap()
+        };
+        r.replace("herdr", Role::Manager, vec![info("s1")]).await;
+        r.set_forms("s1", "questions", vec![form("q_1", "questions", 1)], None).await.unwrap();
+        // s1 ended two hours ago.
+        let long_ago = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(2);
+        r.ended(&SessionEnded { session_id: "s1".into(), at: long_ago, how: How::TabClosed }).await;
+        r.replace("herdr", Role::Manager, vec![]).await;
+        let s1 = r.get("s1").await.expect("kept while it has a question");
+        assert!(!s1.running() && s1.meta.forms.is_some());
+        // A tab closed without an ended notice: the manager stops listing it, and it's kept as ended.
+        r.replace("herdr", Role::Manager, vec![info("s3")]).await;
+        r.set_forms("s3", "questions", vec![form("q_2", "questions", 2)], None).await.unwrap();
+        r.replace("herdr", Role::Manager, vec![]).await;
+        assert!(r.get("s3").await.is_some_and(|s| s.ended.is_some()), "ended, still listed");
+
+        // A restarted node: nothing listed yet, so a form for a session it doesn't know waits.
+        let r = Registry::default();
+        let q = || vec![form("q_1", "questions", 1)];
+        assert!(r.set_forms("s1", "questions", q(), Some("review")).await.is_err(), "not listed yet");
+        r.replace("herdr", Role::Manager, vec![]).await;
+        assert!(r.set_forms("s1", "questions", q(), None).await.is_err(), "no tab, nothing to list it as");
+        r.set_forms("s1", "questions", q(), Some("review")).await.unwrap();
+        let s1 = r.get("s1").await.expect("listed again");
+        assert_eq!((s1.tab(), s1.running()), (Some("review"), false));
+        r.replace("herdr", Role::Manager, vec![]).await;
+        assert!(r.get("s1").await.is_some(), "a manager's list doesn't drop it");
+        // Resumed: its manager lists it, running, its questions still on it.
+        r.replace("herdr", Role::Manager, vec![info("s1")]).await;
+        let s1 = r.get("s1").await.unwrap();
+        assert!(s1.running() && s1.meta.forms.is_some());
+        // Its questions answered: dropped once its ended time is past.
+        r.set_forms("s1", "questions", vec![], None).await.unwrap();
     }
 }

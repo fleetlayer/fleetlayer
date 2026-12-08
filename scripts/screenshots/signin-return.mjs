@@ -80,7 +80,7 @@ const fill = async (words, skip = []) => {
   check(action, "no question card with a text box on /needs-you");
   return action;
 };
-const send = (action) => page.locator(`form[action="${action}"] .prompt-send button`).click();
+const send = (action) => page.locator(`form[action="${action}"] .prompt-send button:not(.q-dismiss)`).click();
 const sentWith = (words) => posts.some((p) => [...p.values()].includes(words));
 
 // 1. The quiet bounce: sent again on its own.

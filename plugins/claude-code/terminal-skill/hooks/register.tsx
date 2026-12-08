@@ -1,6 +1,8 @@
 // Fleetlayer in Claude Code's terminal (sc-10596): the questions waiting for a person, shown in the band above the
 // prompt. This session's own question is a card there, with its options on number keys and a box for the person's own
-// words; one line under it says how many wait in other sessions, and opens them to answer in place.
+// words; one line under it says how many wait in other sessions, and opens them to answer in place. A question
+// outlives its session: on one whose session has ended, the card says answering resumes it, and `x` dismisses a
+// question nobody needs any more (twice, so one stray key doesn't).
 //
 // The list comes from `fleetlayer ask pending --follow --json`, which the control plane wakes on every change: nothing
 // here polls. An answer goes through `fleetlayer ask answer`, as from this session's terminal: a question isn't a
@@ -17,6 +19,10 @@ const shown = atom({ plugin: 'fleetlayer-terminal', key: 'shown' } as const, nul
 const expanded = atom({ plugin: 'fleetlayer-terminal', key: 'expanded' } as const, false)
 const draft = atom({ plugin: 'fleetlayer-terminal', key: 'draft' } as const, null as Draft | null)
 const sent = atom({ plugin: 'fleetlayer-terminal', key: 'sent' } as const, null as { key: string; text: string; isError: boolean } | null)
+const dismissing = atom({ plugin: 'fleetlayer-terminal', key: 'dismissing' } as const, null as string | null)
+
+/** How long what happened to an answer stays in the band once its question has gone. */
+const SAID_MS = 30000
 
 /** A form's place in the card: its session and ID. A new version is a new draft. */
 export const keyOf = (p: Pending) => `${p.sessionId} ${p.form.id}`
@@ -97,26 +103,39 @@ async function follow($: EngineInterface) {
   }
 }
 
-/** Sends the answer, as from this session's terminal. */
-async function send($: EngineInterface, p: Pending, answers: Answer[]) {
+/** What `fleetlayer ask answer --json` said happened: its `said` line, which carries the plane's note for the person
+ * (the asking session had ended and answering resumed it), or the note alone from an older fleetlayer. */
+export const outcome = (stdout: string): { text: string; taken: boolean } | null => {
+  try {
+    const v = JSON.parse(stdout) as { said?: string; form?: { taken?: boolean; note?: string } }
+    const note = v.form?.note
+    const text = v.said ?? (note ? `Sent. ${note}` : 'Sent.')
+    return { text: note && !text.includes(note) ? `${text} ${note}` : text, taken: v.form?.taken === true }
+  } catch {
+    return null
+  }
+}
+
+/** Sends the answer, or the dismissal (`answers` null), as from this session's terminal. */
+async function send($: EngineInterface, p: Pending, answers: Answer[] | null) {
   const key = draftKey(p)
-  await update($, sent, () => ({ key, text: 'Sending…', isError: false }))
+  await update($, sent, () => ({ key, text: answers ? 'Sending…' : 'Dismissing…', isError: false }))
   const argv = [
     'fleetlayer', '--json', 'ask', 'answer', `${p.sessionId}@${p.node}`, p.form.id,
-    '--version', String(p.form.version), '--answers', JSON.stringify(answers),
+    '--version', String(p.form.version),
+    ...(answers ? ['--answers', JSON.stringify(answers)] : ['--dismiss']),
   ]
   const r = await $.process.run(argv, { env: await $.process.hookEnv(), timeoutMs: 60000 })
-  let text: string
-  let isError = r.exitCode !== 0
-  try {
-    const v = JSON.parse(r.stdout) as { said?: string; form?: { taken?: boolean } }
-    text = v.said ?? 'Sent.'
-    isError ||= v.form?.taken !== true
-  } catch {
-    text = (r.stderr.trim().split('\n').pop() ?? '') || 'fleetlayer ask answer failed'
-    isError = true
-  }
+  const o = outcome(r.stdout)
+  const text = o?.text ?? ((r.stderr.trim().split('\n').pop() ?? '') || 'fleetlayer ask answer failed')
+  const isError = r.exitCode !== 0 || o?.taken !== true
   await update($, sent, () => ({ key, text, isError }))
+  // Its question leaves the list once taken (or answered elsewhere); the line stays a while after it so the person
+  // reads what happened, then goes.
+  void $.clock
+    .sleep(SAID_MS)
+    .then(() => update($, sent, s => (s?.key === key ? null : s)))
+    .catch(() => undefined)
 }
 
 export const register: Register = on => {
@@ -128,7 +147,10 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const list = await read($, pending)
-    if (e.props.hasSurvey || list.length === 0) return next(e)
+    const status = await read($, sent)
+    // What happened to an answer whose question has gone from the list (taken, and so not waiting any more).
+    const said = status !== null && !list.some(p => draftKey(p) === status.key) ? status : null
+    if (e.props.hasSurvey || (list.length === 0 && said === null)) return next(e)
     const { Box, Button, Input, Text } = $.ui.resolve(e)
     const card = current(list, await read($, shown))
     const others = list.filter(p => !p.mine)
@@ -146,7 +168,6 @@ export const register: Register = on => {
       const q = card.form.questions[step] ?? { question: '', kind: 'text' }
       const options = optionsOf(q)
       const total = card.form.questions.length
-      const status = await read($, sent)
       const chosen = d.answers[step]?.chosen ?? []
       const boxes = ticks(q)
 
@@ -174,6 +195,7 @@ export const register: Register = on => {
         </Box>,
       )
       if (card.form.to) rows.push(<Text key="to" dimColor>For {card.form.to} only</Text>)
+      if (card.ended) rows.push(<Text key="ended" dimColor>This session has ended: answering resumes it.</Text>)
       rows.push(<Text key="q">{q.question}</Text>)
       options.forEach((label, i) => {
         const hotkey = i < 9 ? String(i + 1) : undefined
@@ -241,6 +263,23 @@ export const register: Register = on => {
           </Text>,
         )
       }
+      // Dismiss: the question ends for everyone and its asker is told. The first press asks, the second sends.
+      const isDismissing = (await read($, dismissing)) === key
+      rows.push(
+        <Button
+          key="dismiss"
+          plain
+          dimColor={!isDismissing}
+          hotkey="x"
+          onPress={async () => {
+            if (!isDismissing) return update($, dismissing, () => key)
+            await update($, dismissing, () => null)
+            await send($, card, null)
+          }}
+        >
+          {isDismissing ? 'Dismiss it for everyone? Press x again' : 'Dismiss'}
+        </Button>,
+      )
       if (!card.mine) {
         rows.push(
           <Button key="back" plain dimColor hotkey="b" onPress={() => update($, shown, () => null)}>
@@ -280,6 +319,13 @@ export const register: Register = on => {
           )
         }
       }
+    }
+    if (said !== null) {
+      rows.push(
+        <Text key="said" color={said.isError ? 'error' : 'success'} wrap="wrap">
+          {said.text}
+        </Text>,
+      )
     }
     if (problem !== null) rows.push(<Text key="trouble" dimColor wrap="truncate-end">Fleetlayer: {problem}</Text>)
     return (

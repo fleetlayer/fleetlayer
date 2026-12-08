@@ -52,17 +52,24 @@ fn an_answer_is_read_off_the_card_as_shown() {
 
 #[test]
 fn what_became_of_an_answer_reads_as_on_the_phone() {
-    assert_eq!(outcome(&json!({"done": "taken", "form": {"taken": true}}), Some("sam")), Ok(()));
+    assert_eq!(outcome(&json!({"done": "taken", "form": {"taken": true}}), Some("sam")), Ok(None));
+    let resumed = "Its session had ended: answering resumed it (api review), with your answer as its first message.";
+    assert_eq!(
+        outcome(&json!({"done": "taken", "form": {"taken": true, "note": resumed}}), Some("sam")),
+        Ok(Some(resumed.to_string())),
+        "the control plane's note is said to the person"
+    );
     let by = |who: &str| {
         json!({"done": "refused", "form": {"taken": false, "reason": "answered",
         "answeredBy": {"person": who, "from": "Kim's phone"}}})
     };
     assert_eq!(outcome(&by("kim"), Some("sam")).unwrap_err(), "Answered by kim from Kim's phone.");
-    assert_eq!(outcome(&by("sam"), Some("sam")), Ok(()), "its own answer, sent again");
+    assert_eq!(outcome(&by("sam"), Some("sam")), Ok(None), "its own answer, sent again");
     let why = |r: &str| outcome(&json!({"done": "refused", "form": {"taken": false, "reason": r}}), None).unwrap_err();
     assert_eq!(why("changed"), "The question changed. Look again and answer.");
     assert_eq!(why("withdrawn"), "The agent took that question back.");
     assert_eq!(why("gone"), "That question is gone.");
+    assert_eq!(why("dismissed"), "Someone dismissed that question.");
 }
 
 #[test]
@@ -75,6 +82,43 @@ fn the_card_chooses_the_recommended_option_and_escapes_what_the_agent_wrote() {
     assert!(card.contains(r#"data-keep="laptop/s1/q_1/3""#));
     let off = form_card(&x, &one(), "tok", Err("Sign in with your passkey."), 0);
     assert!(!off.contains("<form") && off.contains("Sign in with your passkey."), "{off}");
+    assert!(!off.contains("Dismiss"), "nothing to press without the right to answer: {off}");
+}
+
+/// Dismiss sits beside Send as a button of its own, after it in the form so Enter in a field never dismisses.
+#[test]
+fn the_card_has_a_dismiss_button_after_send() {
+    let x = Session { session_id: "s1".into(), node: "laptop".into(), ..Default::default() };
+    let card = form_card(&x, &one(), "tok", Ok(()), 0);
+    let send = card.find(">Send</button>").expect("Send");
+    let dismiss = card.find(r#"name="dismiss" value="1""#).expect("Dismiss");
+    assert!(send < dismiss, "{card}");
+    assert!(card.contains(r#"<button type="submit" class="btn btn-sm q-dismiss""#), "{card}");
+    assert!(!card.contains("This session has ended"), "a live session: {card}");
+}
+
+/// A question outlives its session: an ended session's questions stay on the list, marked, and its prompt doesn't.
+#[test]
+fn an_ended_sessions_question_is_listed_and_marked() {
+    let sessions: Vec<Session> = serde_json::from_value(json!([
+        {"sessionId": "e", "node": "n", "ended": {"at": "2026-12-07T11:00:00Z"}, "meta": {"tab": "gone", "running": false,
+            "prompt": {"id": "p9", "kind": "permission", "at": "2026-12-07T10:50:00Z", "tool": {"name": "Bash"}},
+            "forms": [{"id": "q_e", "version": 1, "askedAt": "2026-12-07T10:00:00Z", "questions": [{"question": "still?", "kind": "text"}]}]}},
+        {"sessionId": "r", "node": "n", "meta": {"tab": "stopped", "running": false,
+            "forms": [{"id": "q_r", "version": 1, "askedAt": "2026-12-07T10:10:00Z", "questions": [{"question": "too?", "kind": "text"}]}]}}]))
+    .unwrap();
+    let s = Snapshot { sessions, ..Default::default() };
+    let w = waiting(&s, Some("sam"), &[], 0);
+    assert_eq!(w.iter().map(Waiting::key).collect::<Vec<_>>(), ["n/e/q_e/1", "n/r/q_r/1"], "no prompt of an ended one");
+    let html: String = w
+        .iter()
+        .filter_map(|w| match &w.item {
+            Item::Form(f) => Some(form_card(w.session, f, "tok", Ok(()), 0)),
+            Item::Prompt(_) => None,
+        })
+        .collect();
+    assert_eq!(html.matches("This session has ended: answering resumes it.").count(), 2, "{html}");
+    assert!(html.contains(r#"action="/_/questions/n/e/q_e""#) && html.contains("Dismiss"), "{html}");
 }
 
 #[test]
@@ -95,20 +139,14 @@ fn the_list_puts_high_priority_and_stopped_sessions_first_then_the_oldest() {
         waiting(&s, Some("sam"), answered, 0).iter().map(Waiting::key).collect()
     };
     assert_eq!(keys(&[]), ["n/b/q_hi/1", "n/c/prompt/p1", "n/a/q_old/1", "n/a/q_new/1"]);
-    let done = Answered {
-        key: "n/a/q_old/1".into(),
-        at: 0,
-    };
+    let done = Answered { key: "n/a/q_old/1".into(), at: 0 };
     assert_eq!(keys(&[done]), ["n/b/q_hi/1", "n/c/prompt/p1", "n/a/q_new/1"], "answered here a moment ago");
 }
 
 #[tokio::test]
 async fn answered_recently_keeps_the_last_ten_for_a_day() {
     let r = Recent::default();
-    let a = |n: i64| Answered {
-        key: format!("k{}", n / 1000),
-        at: n,
-    };
+    let a = |n: i64| Answered { key: format!("k{}", n / 1000), at: n };
     for n in 0..12 {
         r.add("p_sam", a(n * 1000)).await;
     }
