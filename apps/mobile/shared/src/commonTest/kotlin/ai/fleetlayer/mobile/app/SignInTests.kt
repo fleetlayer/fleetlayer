@@ -312,4 +312,10 @@ class SignInTests {
         assertEquals("x".repeat(60), deviceLabel("x".repeat(60) + emoji))
         assertEquals("ab", deviceLabel("a\uD83Db"), "a lone surrogate is dropped")
     }
+
+    @Test
+    fun aHostWrapsOnlyAfterItsDots() {
+        assertEquals("laptop.\u200Btail1234.\u200Bts.\u200Bnet:8443", breakAtDots("laptop.tail1234.ts.net:8443"))
+        assertEquals("localhost", breakAtDots("localhost"))
+    }
 }

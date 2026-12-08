@@ -270,6 +270,9 @@ class ConnectForm(private val model: AppModel) {
     /** The host the pairing link names, exactly as it will be used (its port too). */
     val pairingHost: String? get() = pairing?.fleet?.removePrefix("https://")
 
+    /** [pairingHost] with a line break allowed after each dot and nowhere else it can help, so a long host wraps between labels. */
+    val pairingHostWrapped: String? get() = pairingHost?.let(::breakAtDots)
+
     /** Whether the phone is signed in to the fleet it offers already: then pairing adds it again, as a new device. */
     val pairingAgain: Boolean get() = pairing?.let { model.hasFleet(it.fleet) } ?: false
 
@@ -311,3 +314,6 @@ class ConnectForm(private val model: AppModel) {
 
 /** The phone's name, as the person named it where the platform tells: what the control plane lists the device as. */
 internal expect fun deviceName(): String
+
+/** The host with a zero-width break opportunity after each ".", so it wraps between its labels, never inside one that fits. */
+fun breakAtDots(host: String): String = host.replace(".", ".\u200B")
