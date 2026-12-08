@@ -340,16 +340,28 @@ pub(super) async fn session_model(
 const MOVE_MAX: usize = 60;
 const MOVE_AT_ONCE: usize = 6;
 
-/// The Usage page's Models section: move the ticked sessions, or all of them on a model, to another (sc-10676). One
-/// `POST /v1/sessions/model` per session as the person, a few at a time; the control plane and each node decide
-/// whether each may go, and the page says what happened to them all.
-pub(super) async fn models_move(State(app): St, headers: HeaderMap, Form(f): Form<Vec<(String, String)>>) -> Response {
+/// The Sessions page's Change settings panel: the ticked sessions' settings, each setting not left at Keep. Today the
+/// model only: one `POST /v1/sessions/model` per session as the person, a few at a time (sc-10676); the control
+/// plane and each node decide whether each may change, and the page says what happened to them all.
+pub(super) async fn sessions_settings(
+    State(app): St,
+    headers: HeaderMap,
+    Form(f): Form<Vec<(String, String)>>,
+) -> Response {
     use futures_util::StreamExt as _;
     let field = |k: &str| f.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str()).unwrap_or_default();
+    let ticked: Vec<(String, String)> = f
+        .iter()
+        .filter(|(k, _)| k == "s")
+        .filter_map(|(_, v)| v.split_once('/'))
+        .map(|(node, id)| (node.to_string(), id.to_string()))
+        .collect();
+    // A refusal keeps the panel open, so the ticks can be put right; a change that went through closes it.
     let back = |kind: &str, words: &str| -> Response {
-        Redirect::to(&format!("/usage?{}#models", flash_qs(&headers, kind, words))).into_response()
+        let open = if kind == "err" { "settings=1&" } else { "" };
+        Redirect::to(&format!("/sessions?{open}{}", flash_qs(&headers, kind, words))).into_response()
     };
-    let v = match viewer(&app, &headers, "/usage").await {
+    let v = match viewer(&app, &headers, "/sessions").await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -364,22 +376,21 @@ pub(super) async fn models_move(State(app): St, headers: HeaderMap, Form(f): For
         return back("err", why);
     }
     let to = field("model").to_string();
-    let ticked: Vec<(String, String)> = f
-        .iter()
-        .filter(|(k, _)| k == "s")
-        .filter_map(|(_, v)| v.split_once('/'))
-        .map(|(node, id)| (node.to_string(), id.to_string()))
-        .collect();
-    let all_of = f.iter().any(|(k, _)| k == "all").then(|| field("from"));
+    if ticked.is_empty() {
+        return back("err", "Nothing changed: tick the sessions to change first.");
+    }
+    if to.is_empty() {
+        return back("err", "Nothing changed: every setting was left at Keep.");
+    }
     let snap = app.snapshot_for_action(&v, |_| true).await;
-    let chosen = crate::usage::models::chosen(&snap, &ticked, all_of, &to);
+    let chosen = crate::settings::chosen(&snap, &ticked, &to);
     if chosen.is_empty() {
-        return back("err", "Nothing moved: tick the sessions to move first.");
+        return back("err", "Nothing changed: none of the ticked sessions can move to that model.");
     }
     if chosen.len() > MOVE_MAX {
         return back(
             "err",
-            &format!("Nothing moved: that's {} sessions, and one move takes at most {MOVE_MAX}.", chosen.len()),
+            &format!("Nothing changed: that's {} sessions, and one change takes at most {MOVE_MAX}.", chosen.len()),
         );
     }
     let person = app.acting_as(&v);
@@ -415,12 +426,12 @@ pub(super) async fn models_move(State(app): St, headers: HeaderMap, Form(f): For
     failed.sort();
     // The model as the agents name it (`Fable 5.2`), else as the form's menu did.
     let name = name.unwrap_or_else(|| {
-        let offered = chosen.iter().flat_map(|x| crate::usage::models::offered(x));
+        let offered = chosen.iter().flat_map(|x| crate::settings::offered(x));
         offered.into_iter().find(|(v, _)| *v == to).map(|(_, n)| n.to_string()).unwrap_or(to.clone())
     });
-    tracing::info!(who = %v.label(), model = %to, moved, already, failed = failed.len(), "moved sessions to another model from the dashboard");
+    tracing::info!(who = %v.label(), model = %to, moved, already, failed = failed.len(), "changed sessions' model from the dashboard's Change settings");
     app.cache.forget().await;
-    let (kind, words) = crate::usage::models::outcome(&name, moved, already, &failed);
+    let (kind, words) = crate::settings::outcome(&name, moved, already, &failed);
     back(kind, &words)
 }
 

@@ -1137,3 +1137,81 @@ document.addEventListener("click", async (e) => {
 
 // Every handler is in place by now: put back what was typed before a trip through sign-in, and send again what may go.
 signin.restore();
+
+// Sessions' Change settings panel (Nathan, 8 Dec 2026): the filter narrows the list as you type and never drops a tick;
+// the count says how many ticked sessions it hides; Select shown, Only selected and Clear act on what's listed; and the
+// line by Apply says what will change before it's pressed. The live view keeps the panel once it's touched
+// (data-keep, marked dirty here too, since the three buttons fire no input event).
+(() => {
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  const sync = (panel) => {
+    const input = panel.querySelector("[data-pick-filter]");
+    const words = (input ? input.value : "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const only = panel.dataset.only === "1";
+    let ticked = 0;
+    let hidden = 0;
+    const items = [...panel.querySelectorAll(".pick-item")];
+    for (const it of items) {
+      const box = it.querySelector('input[type="checkbox"]');
+      const shown = words.every((w) => (it.dataset.text || "").includes(w)) && (!only || box.checked);
+      it.hidden = !shown;
+      if (box.checked) {
+        ticked += 1;
+        if (!shown) hidden += 1;
+      }
+    }
+    const count = panel.querySelector("[data-pick-count]");
+    if (count) count.innerHTML = `<b>${ticked}</b> of ${items.length} selected`;
+    const note = panel.querySelector("[data-pick-hidden]");
+    if (note) {
+      note.textContent = hidden ? `${hidden} selected not shown` : "";
+      note.hidden = !hidden;
+    }
+    const onlyBtn = panel.querySelector('[data-pick="only"]');
+    if (onlyBtn) onlyBtn.setAttribute("aria-pressed", String(only));
+    // Each setting not left at Keep, as its segment names it.
+    const changes = [...panel.querySelectorAll('.settings-set input[type="radio"]:checked')]
+      .filter((r) => r.value !== "")
+      .map((r) => r.dataset.label);
+    const say = panel.querySelector("[data-pick-say]");
+    if (say) {
+      say.textContent = !ticked
+        ? "Tick sessions and pick a setting."
+        : !changes.length
+          ? `${n(ticked, "session", "sessions")} ticked: pick a setting to change.`
+          : `${n(ticked, "session", "sessions")}: ${changes.join(" and ")} now.`;
+    }
+    const apply = panel.querySelector("[data-pick-apply]");
+    if (apply) {
+      apply.textContent = ticked ? `Apply to ${n(ticked, "session", "sessions")}` : "Apply";
+      // Nothing to apply until a session is ticked and a setting differs from Keep.
+      apply.disabled = !ticked || !changes.length;
+    }
+  };
+  const all = () => document.querySelectorAll("section.settings").forEach(sync);
+  all();
+  new MutationObserver(all).observe(document.body, { childList: true, subtree: true });
+  document.addEventListener("input", (e) => {
+    const panel = e.target.closest?.("section.settings");
+    if (panel) sync(panel);
+  });
+  document.addEventListener("change", (e) => {
+    const panel = e.target.closest?.("section.settings");
+    if (panel) sync(panel);
+  });
+  // Enter in the filter filters; it doesn't send the form.
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.matches?.("[data-pick-filter]")) e.preventDefault();
+  });
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest?.("section.settings [data-pick]");
+    if (!b) return;
+    const panel = b.closest("section.settings");
+    panel.dataset.dirty = "1";
+    const shown = [...panel.querySelectorAll(".pick-item")].filter((it) => !it.hidden);
+    if (b.dataset.pick === "shown") shown.forEach((it) => { it.querySelector("input").checked = true; });
+    if (b.dataset.pick === "none") panel.querySelectorAll(".pick-item input").forEach((x) => { x.checked = false; });
+    if (b.dataset.pick === "only") panel.dataset.only = panel.dataset.only === "1" ? "" : "1";
+    sync(panel);
+  });
+})();

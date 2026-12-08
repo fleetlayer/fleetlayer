@@ -23,6 +23,9 @@ const firstRun = mode.startsWith("fleet-");
 const fleetPages = [
   ["overview", "/"],
   ["sessions", "/sessions"],
+  // Sessions' Models tab, and Change settings open with the sessions on Opus ticked (Nathan's round 1 choice, 8 Dec).
+  ["sessions-models", "/sessions?tab=models"],
+  ["sessions-settings", "/sessions?settings=1&model=opus"],
   // New session (sc-9591): the machine with the most room chosen, and a full one with its warning.
   ["session-new", "/sessions/new"],
   ["session-new-full", "/sessions/new?node=laptop"],

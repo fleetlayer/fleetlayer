@@ -42,6 +42,7 @@ mod prompt;
 mod questions;
 mod services;
 mod session_store;
+mod settings;
 mod share;
 mod sync;
 mod through_node;
