@@ -1,7 +1,7 @@
 //! The relay: a public https name for a control plane that has none (no Tailscale, no domain, behind NAT), with no
 //! way to read its traffic (docs/relay.md).
 //!
-//! - **A name belongs to a key.** A control plane claims a name (`k7m2qx9fpa.fleetlayer.link`) with an Ed25519 key it
+//! - **A name belongs to a key.** A control plane claims a name (`k7m2qx4fpa.fleetlayer.link`) with an Ed25519 key it
 //!   keeps, and only a tunnel signed by that key carries the name's connections. No accounts.
 //! - **Connections pass through by name.** The relay reads only a connection's ClientHello, for the name it asks
 //!   for, and copies every byte on to the control plane, which ends TLS with its own certificate. Let's Encrypt's
@@ -52,6 +52,13 @@ pub enum Frame {
     Open { id: String },
 }
 
+/// What the relay sends first on each connection's socket (`/v1/accept/<id>`), before the client's bytes: who the
+/// client is, since every relayed connection reaches the control plane's listener from loopback.
+#[derive(Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct Opened {
+    pub client: IpAddr,
+}
+
 /// Handshakes (PROXY header and ClientHello) read at once; a connection arriving when all are taken is closed.
 const HANDSHAKES: usize = 4096;
 /// How long a client has to send its ClientHello.
@@ -69,6 +76,10 @@ pub struct Relay {
     /// this gives back the client's address for it.
     loopback: Mutex<HashMap<u16, IpAddr>>,
     handshakes: Arc<Semaphore>,
+    /// Handshakes in progress per client ([`names::client_key`]).
+    handshaking: Mutex<HashMap<IpAddr, u32>>,
+    /// Clients blocked for abuse, read from the database at start and every minute.
+    blocked_clients: std::sync::RwLock<Vec<names::Blocked>>,
     generation: AtomicU64,
     started: Instant,
 }
@@ -82,21 +93,117 @@ pub(crate) struct Tunnel {
     /// Bytes since the last flush to the database.
     bytes: AtomicU64,
     over_cap: AtomicBool,
+    /// Each client's share of the name's limits, by [`names::client_key`].
+    shares: Mutex<HashMap<IpAddr, Share>>,
+}
+
+/// Clients a name keeps shares for at once.
+const MAX_SHARES: usize = 50_000;
+
+/// One client's use of one name: its open connections, its rate and its bytes this month (in memory: a relay that
+/// restarts starts every share again, which costs an attacker nothing they couldn't get from a second address).
+struct Share {
+    streams: Arc<Semaphore>,
+    bucket: (f64, Instant),
+    bytes: Arc<AtomicU64>,
+    month: String,
+    last: Instant,
+}
+
+/// Takes one token from a bucket that fills at `rate` a second, up to a burst of as many.
+fn take(bucket: &mut (f64, Instant), rate: u32) -> bool {
+    let now = Instant::now();
+    let rate = f64::from(rate.max(1));
+    bucket.0 = (bucket.0 + now.duration_since(bucket.1).as_secs_f64() * rate).min(rate);
+    bucket.1 = now;
+    if bucket.0 >= 1.0 {
+        bucket.0 -= 1.0;
+        true
+    } else {
+        false
+    }
+}
+
+/// What a connection the relay let through holds: its slot among the name's connections and its client's, and where
+/// its client's bytes are counted.
+pub(crate) struct Admitted {
+    _name: tokio::sync::OwnedSemaphorePermit,
+    _client: tokio::sync::OwnedSemaphorePermit,
+    pub(crate) client_bytes: Arc<AtomicU64>,
 }
 
 impl Tunnel {
-    /// Takes one token for a new connection: `rate` a second, a burst of as many.
-    fn admit(&self, rate: u32) -> bool {
-        let mut b = self.bucket.lock().expect("bucket");
-        let now = Instant::now();
-        let rate = f64::from(rate.max(1));
-        b.0 = (b.0 + now.duration_since(b.1).as_secs_f64() * rate).min(rate);
-        b.1 = now;
-        if b.0 >= 1.0 {
-            b.0 -= 1.0;
-            true
-        } else {
-            false
+    /// Lets one more connection from `client` through, or says which limit it's past. The client's own share is
+    /// checked first, so a client past theirs never takes from the name's.
+    fn admit(&self, client: IpAddr, limits: &Limits, month: &str) -> Result<Admitted, &'static str> {
+        let (client_slot, client_bytes) = {
+            let mut shares = self.shares.lock().expect("shares");
+            let key = names::client_key(client);
+            if !shares.contains_key(&key) && shares.len() >= MAX_SHARES {
+                // Many clients at once (rotating addresses): forget the ones holding nothing first.
+                shares.retain(|_, s| {
+                    s.last.elapsed() < Duration::from_secs(60)
+                        || s.streams.available_permits() < limits.client_streams_per_name
+                });
+                if shares.len() >= MAX_SHARES {
+                    return Err("the name has too many clients at once");
+                }
+            }
+            let share = shares.entry(key).or_insert_with(|| Share {
+                streams: Arc::new(Semaphore::new(limits.client_streams_per_name)),
+                bucket: (f64::from(limits.client_connections_per_second), Instant::now()),
+                bytes: Arc::new(AtomicU64::new(0)),
+                month: month.to_owned(),
+                last: Instant::now(),
+            });
+            share.last = Instant::now();
+            if share.month != month {
+                share.month = month.to_owned();
+                share.bytes.store(0, Ordering::Relaxed);
+            }
+            if share.bytes.load(Ordering::Relaxed) >= limits.client_bytes_per_month {
+                return Err("the client is past its monthly bytes for the name");
+            }
+            let Ok(slot) = share.streams.clone().try_acquire_owned() else {
+                return Err("the client has its most connections open to the name");
+            };
+            if !take(&mut share.bucket, limits.client_connections_per_second) {
+                return Err("the client is over its connections a second to the name");
+            }
+            (slot, share.bytes.clone())
+        };
+        let Ok(name_slot) = self.streams.clone().try_acquire_owned() else {
+            return Err("the name has its most connections open");
+        };
+        if !take(&mut self.bucket.lock().expect("bucket"), limits.connections_per_second) {
+            return Err("the name is over its connections a second");
+        }
+        Ok(Admitted { _name: name_slot, _client: client_slot, client_bytes })
+    }
+
+    /// Forgets shares nobody has used for an hour and that hold no connection.
+    fn prune(&self, limits: &Limits) {
+        self.shares.lock().expect("shares").retain(|_, s| {
+            s.last.elapsed() < Duration::from_secs(3600)
+                || s.streams.available_permits() < limits.client_streams_per_name
+        });
+    }
+}
+
+/// A handshake slot one client holds; given back when dropped.
+pub(crate) struct Handshaking<'a> {
+    relay: &'a Relay,
+    key: IpAddr,
+}
+
+impl Drop for Handshaking<'_> {
+    fn drop(&mut self) {
+        let mut map = self.relay.handshaking.lock().expect("handshaking");
+        if let Some(n) = map.get_mut(&self.key) {
+            *n -= 1;
+            if *n == 0 {
+                map.remove(&self.key);
+            }
         }
     }
 }
@@ -112,6 +219,7 @@ pub struct Running {
 /// loopback), the API, the public listener and the housekeeping.
 pub async fn start(cfg: Config, own_tls: bool) -> anyhow::Result<Running> {
     let db = names::open(&cfg.dir).await?;
+    let blocked_clients = names::blocked_clients(&db).await?;
     let salt = names::salt(&cfg.dir)?;
     let api_tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let api_addr = api_tcp.local_addr()?;
@@ -141,6 +249,8 @@ pub async fn start(cfg: Config, own_tls: bool) -> anyhow::Result<Running> {
         pending: Mutex::default(),
         loopback: Mutex::default(),
         handshakes: Arc::new(Semaphore::new(HANDSHAKES)),
+        handshaking: Mutex::default(),
+        blocked_clients: std::sync::RwLock::new(blocked_clients),
         generation: AtomicU64::new(0),
         started: Instant::now(),
         cfg,
@@ -202,6 +312,23 @@ impl Relay {
         peer.ip()
     }
 
+    /// Whether `client` is blocked for abuse.
+    pub(crate) fn client_blocked(&self, client: IpAddr) -> bool {
+        self.blocked_clients.read().expect("blocked clients").iter().any(|b| b.contains(client))
+    }
+
+    /// A handshake slot for `client`, unless they already hold their share of them.
+    pub(crate) fn handshake(&self, client: IpAddr) -> Option<Handshaking<'_>> {
+        let key = names::client_key(client);
+        let mut map = self.handshaking.lock().expect("handshaking");
+        let n = map.entry(key).or_insert(0);
+        if *n >= self.cfg.limits.handshakes_per_client {
+            return None;
+        }
+        *n += 1;
+        Some(Handshaking { relay: self, key })
+    }
+
     fn tunnel(&self, label: &str) -> Option<Arc<Tunnel>> {
         self.tunnels.lock().expect("tunnels").get(label).cloned()
     }
@@ -217,6 +344,7 @@ impl Relay {
             bucket: Mutex::new((f64::from(self.cfg.limits.connections_per_second), Instant::now())),
             bytes: AtomicU64::new(0),
             over_cap: AtomicBool::new(over),
+            shares: Mutex::default(),
         });
         if let Some(old) = self.tunnels.lock().expect("tunnels").insert(label.to_owned(), t.clone()) {
             old.kick.notify_one();
@@ -236,20 +364,23 @@ impl Relay {
     }
 
     async fn flush(&self, label: &str, t: &Tunnel) {
+        // A connected tunnel counts as seen even when nothing passes, so a quiet name is never released (and can
+        // still be blocked or capped).
+        let _ = names::touch(&self.db, label, Self::now()).await;
         let n = t.bytes.swap(0, Ordering::Relaxed);
         if n == 0 {
             return;
         }
         match names::add_bytes(&self.db, label, &Self::month(), n).await {
             Ok(total) => {
+                // An alert, never a stop: many clients together could otherwise cut the owner off for the month.
                 let over = total >= self.cfg.limits.bytes_per_month;
                 if over && !t.over_cap.swap(true, Ordering::Relaxed) {
-                    tracing::warn!(label, total, "a name reached its monthly bytes: new connections refused");
+                    tracing::warn!(label, total, "a name passed its monthly bytes: look at who uses it, and block if it's abuse");
                 }
             }
             Err(e) => tracing::warn!(label, error = %e, "couldn't count a name's bytes"),
         }
-        let _ = names::touch(&self.db, label, Self::now()).await;
     }
 
     /// What `/healthz` says.
@@ -271,6 +402,14 @@ impl Relay {
             "problems": problems,
             "tls": tls,
             "tunnels": self.tunnels.lock().expect("tunnels").len(),
+            "namesPastMonthlyBytes": self
+                .tunnels
+                .lock()
+                .expect("tunnels")
+                .iter()
+                .filter(|(_, t)| t.over_cap.load(Ordering::Relaxed))
+                .map(|(l, _)| l.clone())
+                .collect::<Vec<_>>(),
             "uptimeSeconds": self.started.elapsed().as_secs(),
         })
     }
@@ -286,6 +425,7 @@ async fn housekeeping(relay: Arc<Relay>) {
             relay.tunnels.lock().expect("tunnels").iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         for (label, t) in &all {
             relay.flush(label, t).await;
+            t.prune(&relay.cfg.limits);
         }
         match names::blocked(&relay.db).await {
             Ok(blocked) => {
@@ -297,6 +437,10 @@ async fn housekeeping(relay: Arc<Relay>) {
                 }
             }
             Err(e) => tracing::warn!(error = %e, "couldn't read blocked names"),
+        }
+        match names::blocked_clients(&relay.db).await {
+            Ok(list) => *relay.blocked_clients.write().expect("blocked clients") = list,
+            Err(e) => tracing::warn!(error = %e, "couldn't read blocked clients"),
         }
         if last_sweep.is_none_or(|t| t.elapsed() > Duration::from_secs(86_400)) {
             last_sweep = Some(Instant::now());

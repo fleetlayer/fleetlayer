@@ -1,9 +1,10 @@
 //! The control plane's side: its key, claiming a name, and the tunnel that carries the name's connections to the
 //! control plane's own TLS listener.
 
-use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
@@ -13,10 +14,10 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::Frame;
+use crate::{Frame, Opened};
 
 /// The control plane's key for the relay: Ed25519, kept as PKCS#8 in a file only its user reads.
 pub struct Key(Ed25519KeyPair);
@@ -25,7 +26,20 @@ impl Key {
     /// Reads the key at `path`, or makes one there (mode 600) the first time.
     pub fn load_or_create(path: &Path) -> anyhow::Result<Self> {
         let pkcs8 = match std::fs::read(path) {
-            Ok(b) => b,
+            Ok(b) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mode = std::fs::metadata(path)?.permissions().mode();
+                    anyhow::ensure!(
+                        mode & 0o077 == 0,
+                        "{} can be read by others (mode {:o}): chmod 600 it",
+                        path.display(),
+                        mode & 0o777
+                    );
+                }
+                b
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let rng = ring::rand::SystemRandom::new();
                 let doc = Ed25519KeyPair::generate_pkcs8(&rng).map_err(|_| anyhow::anyhow!("couldn't make a key"))?;
@@ -90,6 +104,28 @@ pub async fn claim(relay: &str, key: &Key) -> anyhow::Result<Claimed> {
     }
     Ok(res.json().await?)
 }
+
+/// Connections the relay carries at once: past this, a new one isn't opened (the relay drops it after its
+/// timeout), so a relay can't flood the control plane with connections.
+const CARRIED: usize = 512;
+
+/// Relayed connections to the control plane's listener, by the address they come from (this process's own end of
+/// each): the client the relay named for each (see [`relayed_client`]).
+static RELAYED: LazyLock<Mutex<HashMap<SocketAddr, IpAddr>>> = LazyLock::new(Default::default);
+
+fn canonical(a: SocketAddr) -> SocketAddr {
+    SocketAddr::new(a.ip().to_canonical(), a.port())
+}
+
+/// The client behind a connection to the control plane's listener from `peer`, when that's a connection this
+/// process opened for the relay (whatever address the listener is on). Anything else (another program on the
+/// machine) gets `None`.
+pub fn relayed_client(peer: SocketAddr) -> Option<IpAddr> {
+    RELAYED.lock().expect("relayed").get(&canonical(peer)).copied()
+}
+
+/// How long the relay has to name a connection's client once its socket is open.
+const OPENED_WAIT: Duration = Duration::from_secs(10);
 
 /// Where the tunnel stands, for the control plane's `/healthz`. Times in Unix seconds.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -176,11 +212,17 @@ async fn session(
         other => return Err(Failure::Broken(format!("expected ready, got {other:?}"))),
     }
     status.send_replace(Status { connected: true, since: jiff::Timestamp::now().as_second(), last_error: None });
+    let carried = Arc::new(Semaphore::new(CARRIED));
     loop {
         match next_frame(&mut ws).await? {
             Frame::Open { id } => {
+                let Ok(slot) = carried.clone().try_acquire_owned() else {
+                    tracing::warn!("relay: {CARRIED} connections open already; a new one isn't carried");
+                    continue;
+                };
                 let url = ws_url(relay, &format!("/v1/accept/{id}"));
                 tokio::spawn(async move {
+                    let _slot = slot;
                     if let Err(e) = carry(&url, target).await {
                         tracing::debug!(error = %e, "relay: a connection ended");
                     }
@@ -216,9 +258,39 @@ async fn next_frame(ws: &mut Ws) -> Result<Frame, Failure> {
 
 /// Opens this side of one connection and copies bytes between it and `target`.
 async fn carry(url: &str, target: SocketAddr) -> anyhow::Result<()> {
-    let (ws, _) = tokio_tungstenite::connect_async(url).await?;
-    let tcp = TcpStream::connect(target).await?;
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await?;
+    // The relay names the client first; the plane's limits and audit log count that address, not loopback. A relay
+    // from before that sends the client's bytes straight away: those go on, with no client named.
+    let (client, first) = tokio::time::timeout(OPENED_WAIT, async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Text(t))) => break Ok((Some(serde_json::from_str::<Opened>(&t)?.client), None)),
+                Some(Ok(Message::Binary(b))) => break Ok((None, Some(b))),
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                Some(Ok(other)) => anyhow::bail!("the relay sent {other:?} before the client's bytes"),
+                Some(Err(e)) => return Err(e.into()),
+                None => anyhow::bail!("the relay closed the connection before the client's bytes"),
+            }
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("the relay didn't name the client in time"))??;
+    let mut tcp = TcpStream::connect(target).await?;
     let _ = tcp.set_nodelay(true);
+    let local = canonical(tcp.local_addr()?);
+    struct Forget(SocketAddr);
+    impl Drop for Forget {
+        fn drop(&mut self) {
+            RELAYED.lock().expect("relayed").remove(&self.0);
+        }
+    }
+    let _forget = client.map(|c| {
+        RELAYED.lock().expect("relayed").insert(local, c);
+        Forget(local)
+    });
+    if let Some(first) = first {
+        tcp.write_all(&first).await?;
+    }
     let (mut sink, mut stream) = ws.split();
     let (mut rd, mut wr) = tcp.into_split();
     let up = async {

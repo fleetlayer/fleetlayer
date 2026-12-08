@@ -2,7 +2,7 @@
 
 A phone can reach a control plane only at an https address. A control plane on a laptop or a home machine often has
 none: no Tailscale, no domain, behind NAT. The relay, `fleetlayer-relay`, gives it one, such as
-`k7m2qx9fpa.fleetlayer.link`, and passes each connection through to it without opening it:
+`k7m2qx4fpa.fleetlayer.link`, and passes each connection through to it without opening it:
 
 - **The relay can't read the traffic.** It reads only the name a connection asks for (the ClientHello's SNI) and
   copies every byte on to the control plane. The control plane ends TLS with a certificate of its own, which it gets
@@ -17,6 +17,27 @@ none: no Tailscale, no domain, behind NAT. The relay, `fleetlayer-relay`, gives 
 
 Fleetlayer runs the public relay at fleetlayer.link. Run your own to use a domain of your own.
 
+## From a control plane
+
+`fleetlayer up` sets this up by itself on a computer without Tailscale. By hand:
+
+1. `fleetlayer admin relay claim` makes the control plane's key (`relay-key` in its TLS keys' directory) and prints
+   its address, `https://k7m2qx4fpa.fleetlayer.link`. Run it again any time: it prints the same address. Pass `--url`
+   for another relay.
+2. Add the name and the relay to `tls:` in `control.yaml`, and restart the control plane:
+
+   ```yaml
+   tls:
+     names: [k7m2qx4fpa.fleetlayer.link]
+     listen: 127.0.0.1:7443          # only the tunnel reaches it
+     relay: https://fleetlayer.link
+   ```
+
+The control plane opens its tunnel, gets its certificate through it within a minute or two, and serves the address.
+Its `/healthz` shows the tunnel under `relay` (`connected`, since when, the last error). It warns after a minute
+without the tunnel and reports itself degraded after ten, since phones can't reach it then. The key moves with the TLS
+keys' directory ([Moving](guides/moving.md)): a control plane that lost it claims a new name.
+
 ## Running it
 
 `fleetlayer-relay --config relay.yaml` reads one settings file:
@@ -30,11 +51,25 @@ acme_directory: https://acme-v02.api.letsencrypt.org/directory   # optional
 limits:                         # optional; these are the defaults
   names_per_address_per_day: 5
   idle_days: 90                 # a name nobody connected for this long is released
-  streams_per_name: 256         # connections open at once through one name
-  connections_per_second: 20    # new connections a second through one name
-  bytes_per_month: 107374182400 # 100 GiB a calendar month, both ways
+  streams_per_name: 1024        # connections open at once through one name
+  connections_per_second: 100   # new connections a second through one name
+  bytes_per_month: 107374182400 # 100 GiB a calendar month: past it the name is listed in /healthz, not refused
   open_timeout_secs: 10         # how long a control plane has to open its side of a new connection
+  client_streams_per_name: 32   # one client's share of a name (an IPv4 address or an IPv6 /56)...
+  client_connections_per_second: 5
+  client_bytes_per_month: 10737418240   # ...10 GiB a month
+  handshakes_per_client: 16     # connections one client may have mid-handshake at once
+  api_idle_secs: 300            # a connection to the relay's own API that passes nothing this long is closed
 ```
+
+A name's address is public once its certificate is in the certificate transparency logs, so anyone can open
+connections to it. Each client (an IPv4 address, or an IPv6 /56, since a home or a server gets that much of its own)
+has its own share of a name's limits, checked before the name's own: a stranger who floods a name runs out of their
+share, and its owner's phone still gets through. The name's own limits are many shares wide, and its monthly bytes
+only raise a flag (`namesPastMonthlyBytes` in `/healthz`, and a warning in the log), so it takes many addresses to
+reach them, and even then they never cut the owner off for the month. For those, `block-client` (below). The
+handshakes shared by every name (4,096 at once) are limited per client too. All of this needs the clients' real
+addresses: behind a load balancer that rewrites them (SNAT) without `proxy_protocol`, every client counts as one.
 
 - **DNS:** the relay's own name and a wildcard under it (`*.relay.example.com`) both point at the relay (or the
   load balancer in front of it). Nothing in front of it may end TLS: a proxied Cloudflare record or an HTTP ingress
@@ -42,8 +77,14 @@ limits:                         # optional; these are the defaults
 - **Its own certificate** covers only its own name, from Let's Encrypt with TLS-ALPN-01, kept in `dir/tls`
   (private to the relay's user) and `dir/certificates`. Until it arrives, the API doesn't answer.
 - **PROXY protocol:** turn `proxy_protocol` on only when nothing but the load balancer reaches `listen`: the header
-  carries the client's address, which the daily limit on new names counts by. The address is kept only as a salted
-  hash.
+  carries the client's address, which every limit counts by. The daily limit on new names counts an IPv6 /48 (a
+  tunnel broker hands out whole /48s; an IPv4-mapped address counts as its IPv4 one) as one address, and keeps it only as a salted hash. The relay tells the control
+  plane each connection's client, so the plane's own limits per address (joins and the like) and its audit log see
+  the real client rather than the tunnel.
+- **Certificates and cookies share one domain.** Every control plane's name is under the relay's, so Let's Encrypt
+  counts them all against one limit (50 new certificates a week for a registered domain) and browsers treat them all
+  as one site, until the relay's domain is on the [Public Suffix List](https://publicsuffix.org). Before you open a
+  relay to the public, list the domain there, or ask Let's Encrypt for a higher limit.
 - The image is `ghcr.io/fleetlayer/fleetlayer-relay` (deploy/Dockerfile.relay), built and signed by the Relay image
   workflow. It runs with a read-only root filesystem and writes only to `dir`.
 
@@ -55,13 +96,17 @@ On the relay's own name:
 |---|---|
 | `POST /v1/names` with `{"key": "<Ed25519 public key, base64>"}` | 201 `{"label", "address"}` for a new name, 200 with the same for a key that has one already, 429 past the address's names for the day, 403 when the key's name is blocked. |
 | `GET /v1/tunnel` (WebSocket) | The relay sends `{"type":"hello","nonce"}`. The control plane answers `{"type":"auth","name":"<label>","sig"}`, its Ed25519 signature over `fleetlayer-relay tunnel v1\n<label>\n<nonce>`, in base64. Then `{"type":"ready","address"}`, and `{"type":"open","id"}` for each connection. A refusal closes with code 4003 and the reason ("unknown name", "bad signature", "this name is blocked"). A newer tunnel for the same name replaces the older one. |
-| `GET /v1/accept/<id>` (WebSocket) | Carries the connection announced as `id`: the client's bytes arrive as binary messages, the ClientHello first, and the control plane's go back the same way. An id works once and only for 10 seconds. |
+| `GET /v1/accept/<id>` (WebSocket) | Carries the connection announced as `id`: the client's bytes arrive as binary messages, the ClientHello first, and the control plane's go back the same way. The relay's first message is text, `{"client":"<address>"}`: who the connection is from. An id works once, for `open_timeout_secs`. |
 | `GET /healthz` | 200 when healthy, otherwise 503 with the `problems` (see below). |
 
 ## Abuse
 
 `fleetlayer-relay block <name> --why "..."` ends the name's tunnel within a minute and refuses it until
-`fleetlayer-relay unblock <name>`. Its key can't claim another name while it's blocked, and a blocked name is never
+`fleetlayer-relay unblock <name>`. Connections already open through the old tunnel run until they end.
+
+`fleetlayer-relay block-client <address or prefix> --why "..."` (`198.51.100.7`, `2001:db8:5::/48`) refuses new
+connections from those clients to every name, and their claims, within a minute; `unblock-client` lets them in
+again. Use it for clients flooding someone's name, so its owner isn't the one blocked. Its key can't claim another name while it's blocked, and a blocked name is never
 released for being idle. The relay's page names the address abuse reports go to.
 
 ## Knowing it works

@@ -36,6 +36,10 @@ HTTPS listener stopped, and warns when a renewal failed or the first certificate
 the first certificate becomes degraded only after three days, well past any rollout, so a new plane whose DNS is slow
 doesn't fail its rollout but one that never gets a certificate still alerts.
 
+That's the full answer on the plain listener (`listen`). On the HTTPS listener, which faces the internet, `/healthz`
+answers only `{"ok": true}` or `false`, with the same status code (`?strict` still turns degraded into 503), so an
+uptime check works there without telling strangers your nodes' names or the build you run.
+
 ## Set it up
 
 Point your names' DNS at the machine (or at the ingress in front of it), make sure port 443 of each name reaches
@@ -49,6 +53,7 @@ tls:
   hooks_listen: 0.0.0.0:7444
   dir: ~/.local/state/fleetlayer/control/tls   # optional: the keys' directory (default: tls/ beside the database)
   acme_directory: https://acme-v02.api.letsencrypt.org/directory   # optional
+  relay: https://fleetlayer.link           # optional: a name under it reaches this plane through the relay
 ```
 
 - One certificate covers `names` and `hooks_names`. The ingress sends each name to its listener.
@@ -61,6 +66,9 @@ tls:
 - The plain listeners (`listen`, `hooks_listen` at the top level) keep working beside the TLS ones. Keep them for the
   machine or the cluster's own traffic (health checks, a plane signer in the same cell), and don't route outside
   traffic to them.
+- `relay` makes the name under the relay's (`k7m2qx4fpa.fleetlayer.link`, from `fleetlayer admin relay claim`)
+  reach the control plane through [the relay](relay.md), for a control plane with no public address: `listen` can
+  then stay on `127.0.0.1`.
 - To try it without using up Let's Encrypt's limits, set `acme_directory` to its staging directory,
   `https://acme-staging-v02.api.letsencrypt.org/directory`. Browsers don't trust its certificates.
 

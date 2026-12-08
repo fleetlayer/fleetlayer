@@ -11,7 +11,7 @@ pub struct Config {
     #[serde(default = "default_listen")]
     pub listen: String,
     /// The relay's own name (`fleetlayer.link`): it answers its API there, with a certificate of its own. Every
-    /// control plane's name is one label under it (`k7m2qx9fpa.fleetlayer.link`).
+    /// control plane's name is one label under it (`k7m2qx4fpa.fleetlayer.link`).
     pub name: String,
     /// The relay's only state: the names' database and its own TLS key and ACME account (`tls/`, private to it).
     pub dir: PathBuf,
@@ -36,14 +36,25 @@ pub struct Limits {
     pub names_per_address_per_day: u32,
     /// A name nobody has connected for this many days is released.
     pub idle_days: u32,
-    /// Connections open at once through one name.
+    /// Connections open at once through one name: well above one client's share, so it takes many clients to reach.
     pub streams_per_name: usize,
     /// New connections a second through one name (a burst of as many is allowed).
     pub connections_per_second: u32,
-    /// Bytes a calendar month through one name, both ways. Past it, new connections are refused until the month ends.
+    /// Bytes a calendar month through one name, both ways. Past it the relay warns and `/healthz` lists the name; it
+    /// refuses nothing, since many clients together would otherwise cut its owner off for the month.
     pub bytes_per_month: u64,
     /// Seconds a control plane has to answer a new connection (open its side) before the client is dropped.
     pub open_timeout_secs: u64,
+    /// One client's share of a name (an IPv4 address or an IPv6 /56): connections open at once, new connections a
+    /// second and bytes a month. A stranger who knows a name uses up only their own share, never its owner's.
+    pub client_streams_per_name: usize,
+    pub client_connections_per_second: u32,
+    pub client_bytes_per_month: u64,
+    /// Connections one client may have in their handshake (PROXY header and ClientHello) at once.
+    pub handshakes_per_client: u32,
+    /// Seconds a connection to the relay's own API may pass no bytes either way before it's closed. The tunnel's
+    /// pings (every 30 seconds) keep it open.
+    pub api_idle_secs: u64,
 }
 
 impl Default for Limits {
@@ -51,10 +62,15 @@ impl Default for Limits {
         Self {
             names_per_address_per_day: 5,
             idle_days: 90,
-            streams_per_name: 256,
-            connections_per_second: 20,
+            streams_per_name: 1024,
+            connections_per_second: 100,
             bytes_per_month: 100 << 30,
             open_timeout_secs: 10,
+            client_streams_per_name: 32,
+            client_connections_per_second: 5,
+            client_bytes_per_month: 10 << 30,
+            handshakes_per_client: 16,
+            api_idle_secs: 300,
         }
     }
 }

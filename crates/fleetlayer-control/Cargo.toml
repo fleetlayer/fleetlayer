@@ -10,6 +10,7 @@ rust-version.workspace = true
 [dependencies]
 fleetlayer-web = { path = "../../crates/fleetlayer-web" }
 fleetlayer-tls = { path = "../fleetlayer-tls" }
+fleetlayer-relay = { path = "../fleetlayer-relay" }
 regex = "1.13.2"
 fleetlayer-protocol.workspace = true
 fleetlayer-plugin.workspace = true

@@ -44,7 +44,7 @@ async fn home() -> Response {
         "Fleetlayer relay",
         "<p>This relay gives computers running <a href=\"https://fleetlayer.ai\">Fleetlayer</a> an https address, so \
          their owners' phones can reach them. It passes each connection through to that computer without opening \
-         it: it can't read what goes through.</p><p>Report abuse of an address here to \
+         it: the computer holds the certificate for its address.</p><p>Report abuse of an address here to \
          <a href=\"mailto:abuse@fleetlayer.ai\">abuse@fleetlayer.ai</a>.</p>",
     )
 }
@@ -71,7 +71,11 @@ async fn claim(
         Ok(k) if k.len() == 32 => k,
         _ => return (StatusCode::BAD_REQUEST, "key: an Ed25519 public key, 32 bytes in base64").into_response(),
     };
-    let by = names::address_hash(&relay.salt, relay.client_ip(peer));
+    let client = relay.client_ip(peer);
+    if relay.client_blocked(client) {
+        return (StatusCode::FORBIDDEN, "this address is blocked").into_response();
+    }
+    let by = names::address_hash(&relay.salt, client);
     let limit = relay.cfg.limits.names_per_address_per_day;
     match names::claim(&relay.db, &key, &by, Relay::now(), limit).await {
         Ok(Claim::Name { label, new }) => {

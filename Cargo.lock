@@ -2127,6 +2127,7 @@ dependencies = [
  "fleetlayer-plane",
  "fleetlayer-plugin",
  "fleetlayer-protocol",
+ "fleetlayer-relay",
  "fleetlayer-secrets",
  "fleetlayer-tlog",
  "fleetlayer-tls",
