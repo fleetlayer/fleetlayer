@@ -15,6 +15,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.ParameterizedRobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -35,7 +36,7 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
 
     /** Each screen's launch arguments, and words on it that say it has loaded. */
     /** `picture`: the caption of a picture on the screen, waited for until it's drawn (not its loading spinner). */
-    private class Screen(val arguments: List<String>, val shows: String, val picture: String? = null)
+    private class Screen(val arguments: List<String>, val shows: String, val picture: String? = null, val fontScale: Float = 1f)
 
     companion object {
         private val SCREENS = linkedMapOf(
@@ -57,6 +58,9 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "prompt-permission" to Screen(listOf("-demoExtras", "-demoPrompt", "permission", "-place.sessions", "onboarding-1@server"), "No, and tell Claude what to do differently"),
             "approval" to Screen(listOf("-demoApprover", "-demoPage", "ap_1"), "For 10 minutes"),
             "proposal" to Screen(listOf("-demoApprover", "-demoPage", "ap_2"), "Three sessions this week wrote dates"),
+            // Both again at a large text size: the agent's words beside the orange bar, which alone marks them (sc-11403).
+            "approval-large" to Screen(listOf("-demoApprover", "-demoPage", "ap_1"), "For 10 minutes", fontScale = 1.6f),
+            "proposal-large" to Screen(listOf("-demoApprover", "-demoPage", "ap_2"), "Three sessions this week wrote dates", fontScale = 1.6f),
             // The plane's paired browsers, and pairing one (sc-9994): the code pasted, as a phone with no camera does.
             "browsers" to Screen(listOf("-demoPage", "browsers"), "Chrome on MacBook"),
             "pair" to Screen(listOf("-demoPage", "pair"), "Paste it from Copy code on the dashboard."),
@@ -88,6 +92,7 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
         assumeTrue("no folder for pictures (SHOTS)", folder != null)
         val s = SCREENS.getValue(screen)
         val arguments = listOf("-demo", "-plain", "-frozen", "-demoTheme", theme) + s.arguments
+        RuntimeEnvironment.setFontScale(s.fontScale)
         compose.setContent { App(arguments, null) }
         compose.waitUntil(timeoutMillis = 20_000) {
             compose.onAllNodesWithText(s.shows, substring = true).fetchSemanticsNodes().isNotEmpty()
