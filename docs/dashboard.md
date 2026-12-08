@@ -196,6 +196,8 @@ live view, opens it for the counts alone.
 - Coming back to the page (showing its tab, focusing the window, going back to it, the network returning) fetches
   its view at once, even with the cursor in an answer box, and after 30 seconds away opens the stream afresh: a
   laptop's sleep can leave a stream that looks open but carries nothing.
+- While the dashboard can't read the fleet from the control plane (a restart or a deploy), a refresh keeps what's on
+  screen and the page shows Reconnecting: the Questions page never says "Nothing waiting" because a read failed.
 - A heartbeat comment every 15 seconds keeps proxies from closing a quiet stream, and the answer carries
   `X-Accel-Buffering: no` and `Cache-Control: no-cache`. A proxy in front must not buffer or compress
   `text/event-stream` (Caddy and Traefik don't by default; nginx needs `proxy_buffering off` unless it honours that
