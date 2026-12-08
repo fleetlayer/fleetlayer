@@ -329,15 +329,20 @@ pub fn ask_form(a: &AskFlags) -> Result<serde_json::Value, String> {
         (_, _, false, true) => "many",
         (_, _, false, false) => "one",
     };
-    let options: Vec<serde_json::Value> =
-        if a.done { vec![json!({"label": DONE})] } else { a.options.iter().map(|o| json!({"label": o})).collect() };
+    // A yes-or-no question's options are written out here, so `--recommend 1` can mark Yes.
+    let options: Vec<serde_json::Value> = match kind {
+        "done" => vec![json!({"label": DONE})],
+        "yesNo" => vec![json!({"label": "Yes"}), json!({"label": "No"})],
+        _ => a.options.iter().map(|o| json!({"label": o})).collect(),
+    };
+    let count = options.len();
     let mut q = json!({"question": question, "kind": kind, "options": options, "other": !a.no_other});
     if let Some(h) = &a.header {
         q["header"] = json!(h);
     }
     if let Some(r) = a.recommend {
-        if r < 1 || r as usize > a.options.len() {
-            return Err(format!("recommend takes an option's number, 1 to {}", a.options.len()));
+        if r < 1 || r as usize > count {
+            return Err(format!("recommend takes an option's number, 1 to {count}"));
         }
         q["options"][(r - 1) as usize]["recommended"] = json!(true);
     }
@@ -359,7 +364,7 @@ pub fn ask_input(mut v: serde_json::Value) -> Result<serde_json::Value, String> 
     let Some(questions) = v.get_mut("questions").and_then(|q| q.as_array_mut()) else { return Ok(v) };
     for (i, q) in questions.iter_mut().enumerate() {
         let n = i + 1;
-        if q.get("recommended").is_some() {
+        if q.get("recommended").is_some_and(|r| !r.is_null()) {
             return Err(format!(
                 "question {n}: mark the option you recommend instead of numbering it: \
                  \"options\": [{{\"label\": \"…\", \"recommended\": true}}, …]"
@@ -509,6 +514,18 @@ mod tests {
         let v = ask_input(ask_form(&flags).unwrap()).unwrap();
         assert_eq!(v["questions"][0]["recommended"], 0, "--recommend 1 is the first option");
         assert!(ask_form(&AskFlags { recommend: Some(3), ..flags }).unwrap_err().contains("1 to 2"));
+    }
+
+    #[test]
+    fn a_yes_or_no_question_can_recommend_yes() {
+        let flags = AskFlags { question: Some("Ship it today?".into()), recommend: Some(1), ..Default::default() };
+        let v = ask_input(ask_form(&flags).unwrap()).unwrap();
+        assert_eq!(v["questions"][0]["kind"], "yesNo");
+        assert_eq!(v["questions"][0]["recommended"], 0);
+        assert_eq!(v["questions"][0]["options"][0]["label"], "Yes");
+        assert!(ask_form(&AskFlags { recommend: Some(3), ..flags }).unwrap_err().contains("1 to 2"));
+        let null = serde_json::json!({"questions": [{"question": "Ship?", "kind": "yesNo", "recommended": null}]});
+        assert!(ask_input(null).is_ok());
     }
 
     #[test]
