@@ -88,7 +88,7 @@ One of each. A new variant needs a reason in its commit, and an entry here.
 |---|---|---|
 | Primary button (`.btn-primary`) | The screen's one main action | One per screen or panel. A verb plus its object ("Start session", "Apply to 6 sessions") |
 | Button (`.btn`) | Other actions | Secondary actions beside the primary |
-| Text link (or `.btn-ghost`) | Cancel, Learn how, secondary paths | Never two links that look like buttons |
+| Text link (or `.btn-ghost`) | Cancel, Learn how, secondary paths | Never two links that look like buttons. Cancel and Dismiss are never red |
 | Danger button (`.btn-danger`) | Deleting or stopping something | Asks to confirm only when undo isn't possible; otherwise does it and offers Undo |
 | Segmented control (`.segmented`, new) | Pick one of up to about 6 options, including filters | Replaces radio rows and chip rows. A "Keep" or "All" choice is a segment, selected by default |
 | Select (designed, sc-11008) | Pick one of more than 6 | The designed select, never a native `<select>` |
@@ -121,6 +121,36 @@ One of each. A new variant needs a reason in its commit, and an entry here.
 - **Nothing waiting is one quiet line** ("Nothing waiting for you"), not an empty card.
 - **Every state is in the VisualCI suites** next to the full demo, at 1440 and 390, light and dark.
 
+## Feedback, honesty and trust
+
+- **Feedback matches the wait.** Under about 100 ms, show nothing but the result. Up to a second, disable the control
+  so it can't be pressed twice. Longer than that, add a spinner on the control itself and say what it's doing
+  ("Starting…"). Past about ten seconds, show progress or what it's waiting for, and a way to stop.
+- **Never claim more than happened.** "Sent" means the other side has it; until then it's "Sending…", and a failure is
+  "Not sent", with the reason and Retry. A toast never says "Done" for something that was only queued.
+- **Missing data shows how to get it.** A blank or "—" alone is a dead end: name the one action or command that fills
+  it ("No readings yet: they arrive once a session has run").
+- **One place for what needs you.** Questions and approvals collect in one list per surface (the dashboard's
+  Questions and Approvals, the phone's list, the band in a terminal). No second feed, inbox or bell that holds the
+  same things differently.
+- **One status language in every list.** Working, waiting on you, done and failed look the same in the dashboard, the
+  phone and the session manager's tabs: the same state colour, the same glyph, the same word.
+- **What someone typed survives.** A draft outlives a restart, a sign-in that lapsed and a lost connection, and comes
+  back where it was written.
+- **Trust prompts have one look that only Fleetlayer draws.** Approvals, pairing ("Connect to laptop?") and grants
+  show exactly what's being allowed (the command, the machine, the key fingerprint), in Fleetlayer's own words. Text
+  from the requester appears inside them only as marked outside data, never as the prompt's title or buttons.
+- **Ask for a permission after showing why.** Before the system's notification prompt, show what a notification
+  will look like and what it's for, so the answer is informed.
+
+Credit: the first four rules and the pairing preview adapt Orca's UX rules (stablyai/orca, `docs/STYLEGUIDE.md` and
+`docs/styleguide/ux-rules.md`, MIT), in our words. Taken from them on purpose, and left out:
+- **The in-app star prompt** that stars the repo with the person's own GitHub sign-in, and repeats after dismissal.
+  A star Fleetlayer asks for is one modest line after a real success, shown once, opening GitHub (sc-11090).
+- **Bypass mode and telemetry on by default.** Approvals stay on and nothing goes to a vendor (AGENTS.md).
+- **Separate styles per plugin tier.** Fleetlayer's add-ons are processes with no UI of their own, so there's
+  nothing to restyle; the trust-prompt rule above covers the part that matters.
+
 ## Marketing pages: crafted, not decorated
 
 fleetlayer.ai sells, and has one owner (below). It can carry more craft than product screens: a designed background,
@@ -152,7 +182,8 @@ Run it before calling a screen done, and say in the commit that you did:
 
 1. One idea: the screen's purpose fits in one sentence, and that sentence is its headline.
 2. One primary action, and it's obvious.
-3. The first-run states (empty, one item, loading, error) are designed and in VisualCI.
+3. The first-run states (empty, one item, loading, error) are designed and in VisualCI, and feedback matches the
+   wait without claiming more than happened.
 4. The words are the reader's: nothing from the "Not" column on a screen a new person sees.
 5. One string on every surface.
 6. Counted: steps, fields, waits and new words are in the commit, and none grew.
