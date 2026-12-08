@@ -1029,6 +1029,13 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     } else {
         (snap, None)
     };
+    // The fleet couldn't be read (the control plane restarting, say): a live refresh keeps what's on screen rather
+    // than swapping in empty lists, such as "Nothing waiting" under a sidebar that still counts questions (Nathan,
+    // 8 Dec 2026). The live view shows "Reconnecting" and tries again.
+    let fleet_down = snap.errors.contains_key("fleet");
+    if fleet_down && q.fragment.is_some() && app.public.is_none() {
+        return (StatusCode::SERVICE_UNAVAILABLE, "").into_response();
+    }
     let snap = if which == Page::Usage { app.with_trend(&v, snap).await } else { snap };
     let snap = if which == Page::Architecture {
         let access = crate::arch::layout(q.layout.as_deref()) == "access";
@@ -1082,6 +1089,13 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     let hidden = hidden.filter(|h| which != Page::Usage || !h.contains("machine"));
     if let Some(h) = hidden {
         main.insert_str(0, &format!(r#"<p class="hint cap-hidden" role="note">{}</p>"#, esc(&h)));
+    }
+    if fleet_down && which == Page::Questions {
+        // Not "Nothing waiting": the questions couldn't be read.
+        main = format!(
+            r#"<div class="notice is-warn" role="status">{}<p class="notice-text">Can't reach the control plane right now, so your questions can't be shown. This page tries again by itself.</p></div>"#,
+            crate::icons::icon("alert-triangle")
+        );
     }
     if let Some(m) = q.msg.as_deref().filter(|m| q.fragment.is_none() && notice_ok(&headers, m, q.t.as_deref())) {
         main.insert_str(
@@ -4130,6 +4144,18 @@ mod tests {
         h.insert(header::COOKIE, cookie.parse().unwrap());
         let csrf = app.auth.viewer(&h).await.unwrap().csrf;
         (app, cookie, csrf, seen)
+    }
+
+    /// A control plane that can't be reached (restarting for a deploy) never shows "Nothing waiting": the live view's
+    /// refresh answers 503, so the questions on screen stay, and a fresh load says the questions can't be read.
+    #[tokio::test]
+    async fn questions_never_read_as_none_while_the_fleet_cannot_be_read() {
+        let (app, cookie, _, _) = keyed_control("admin", Some("http://127.0.0.1:1".into())).await;
+        let (status, _, _) = get(&app, "/questions?fragment=1", Some(&cookie)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let (status, _, page) = get(&app, "/questions", Some(&cookie)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(page.contains("Can't reach the control plane") && !page.contains("Nothing waiting"), "{page}");
     }
 
     #[tokio::test]
