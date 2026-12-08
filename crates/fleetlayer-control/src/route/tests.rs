@@ -982,8 +982,16 @@ pub(super) mod start {
         let mut r = req("x", "lee-private");
         r.spec.resume = Some("id-lee".into());
         r.spec.prompt = None;
-        start_session(&app, "default", "laptop", r).await.unwrap();
-        assert_eq!(home.served.lock().await.len(), 1);
+        start_session(&app, "default", "laptop", r.clone()).await.unwrap();
+        // No tab: it goes under its own, never one the node picks.
+        r.spec.tab = None;
+        start_session(&app, "default", "laptop", r.clone()).await.unwrap();
+        let served = home.served.lock().await.clone();
+        assert_eq!((served.len(), served[1]["tab"].as_str()), (2, Some("lee-private")), "{served:?}");
+        // A session the plane knows no tab for, with no tab: whatever the node names it is a new name.
+        r.spec.resume = Some("id-unknown".into());
+        let e = start_session(&app, "default", "laptop", r).await.unwrap_err();
+        assert!(e.message.contains("takes it over"), "{}", e.message);
         // And it still may not read it afterwards.
         assert!(!crate::authz::may_read(&app, "default", "x@laptop", "lee-private@home").await);
     }

@@ -538,6 +538,20 @@ async fn start_checked(
             )));
         }
     }
+    // A resume with no tab goes under the session's own, as the plane knows it, never one the node picks (its own record
+    // of the tab, or `resumed <id>`): a name nobody checked (sc-11233). The node refuses a tab that's taken, never
+    // opening it under another. Not for a person or the session's own node's shell, who may rename it anyway (a
+    // subscription's resume goes under the tab its node knows).
+    let mut t = t;
+    if let Some(id) = t.spec.resume.clone()
+        && t.spec.tab.is_none()
+        && !caller.starts_with("person:")
+        && caller != format!("-@{}", t.node)
+        && t.address.is_none()
+        && let Some(own) = own_tab(app, tenant, &id, &t.node).await
+    {
+        t.spec.tab = Some(own);
+    }
     // A resume may not name its tab: the policy sees the session ID in its place.
     let name = t.spec.tab.clone().or(t.spec.resume.clone()).unwrap_or_default();
     let target = format!("{name}@{}", t.node);
@@ -597,6 +611,13 @@ async fn start_checked(
         tracing::warn!(child = %format!("{}@{child_node}", s.tab), "recording a session's parent: {e}");
     }
     started
+}
+
+/// The tab the session `id` on `node` has now, as its node last reported: none when the plane knows no tab for it.
+async fn own_tab(app: &App, tenant: &str, id: &str, node: &str) -> Option<String> {
+    let names = crate::authz::session_names(app, tenant, &format!("{id}@{node}")).await;
+    let (tab, _) = names.first()?.rsplit_once('@')?;
+    (tab != id && !tab.is_empty()).then(|| tab.to_string())
 }
 
 /// The name a started session goes by for the control plane: its tab, or its session ID when it was started by sealed
@@ -747,10 +768,15 @@ async fn check_start(
         // Under another tab than its own, the session would go by a name whose allow rules are someone else's (allow
         // rules are decided under the tab a session has now): taking it there takes it over, so that still needs
         // `close` and `read` of it, as a resume always did before sc-11233. A session the plane hasn't seen with a
-        // tab counts as renamed by any tab. Not asked of a person, nor of the session's own node's shell.
-        let renamed = t.spec.tab.as_ref().is_some_and(|tab| {
-            resumed_names.first().map(String::as_str) != Some(format!("{tab}@{}", t.node).as_str())
-        });
+        // tab counts as renamed by any tab, and so does a sealed tab. Not asked of a person, nor of the session's own
+        // node's shell.
+        // A sealed tab can't be compared, and with no tab the session takes whatever the node gives it (its own tab is
+        // filled in already when the plane knows one).
+        let renamed = t.address.is_some()
+            || match &t.spec.tab {
+                Some(tab) => resumed_names.first().map(String::as_str) != Some(format!("{tab}@{}", t.node).as_str()),
+                None => true,
+            };
         if renamed && !own_shell && !caller.starts_with("person:") {
             let once = || crate::authz::CallContext { once: true, ..call() };
             for verb in ["close", "read"] {
