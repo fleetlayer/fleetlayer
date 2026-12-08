@@ -244,7 +244,8 @@ private fun demo(options: DemoOptions, scope: CoroutineScope, handoff: Folder? =
         // Only the made-up fleets answer: nothing leaves the phone.
         transport = { endpoint ->
             when {
-                endpoint.address == DemoOptions.ADDRESS && options.root -> DemoPlane(DemoTransport(server, endpoint.address), options.launched.epochSeconds)
+                endpoint.address == DemoOptions.ADDRESS && options.root ->
+                    DemoPlane(DemoTransport(server, endpoint.address), options.launched.epochSeconds, rootless = options.page == "planeroot.new")
                 endpoint.address in DEMO_ADDRESSES -> DemoTransport(server, endpoint.address)
                 else -> NoNetwork
             }
@@ -260,11 +261,12 @@ private fun demo(options: DemoOptions, scope: CoroutineScope, handoff: Folder? =
         sharedSent = handoff?.folder(SHARED_SENT),
         keepHandoff = { change -> handoff?.let { Handoff.keep(it, Handoff.read(it).change()) } },
         planeRootsFor = { client, account ->
-            if (options.root && account.address == DemoOptions.ADDRESS) DemoPlane.roots(client, account.address) { options.launched.epochSeconds } else null
+            if (options.root && account.address == DemoOptions.ADDRESS) DemoPlane.roots(client, account.address, rootless = options.page == "planeroot.new") { options.launched.epochSeconds } else null
         },
         secretSenderFor = { _, _ -> DemoSecretSender() },
     )
     if (options.approver) scope.launch { model.approvals?.setUp() }
+    if (options.page == "planeroot.kit") model.rootKit = DemoPlane.kit(DemoOptions.ADDRESS)
     // The pictures of the Custom grouping and its Groups page, with one group in it.
     if (options.page == "view.custom" || options.page == "groups") model.settings = model.settings.copy(grouping = Grouping.CUSTOM)
     if (options.page == "groups") {

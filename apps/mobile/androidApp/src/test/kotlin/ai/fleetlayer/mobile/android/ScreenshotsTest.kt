@@ -63,9 +63,13 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             // Both again at a large text size: the agent's words beside the orange bar, which alone marks them (sc-11403).
             "approval-large" to Screen(listOf("-demoApprover", "-demoPage", "ap_1"), "For 10 minutes", fontScale = 1.6f),
             "proposal-large" to Screen(listOf("-demoApprover", "-demoPage", "ap_2"), "Three sessions this week wrote dates", fontScale = 1.6f),
-            // The plane's paired browsers, and pairing one (sc-9994): the code pasted, as a phone with no camera does.
+                        // The fleet's paired browsers, and pairing one (sc-9994): the code pasted, as a phone with no camera does.
             "browsers" to Screen(listOf("-demoPage", "browsers"), "Chrome on MacBook"),
             "pair" to Screen(listOf("-demoPage", "pair"), "Paste it from Copy code on the dashboard."),
+            // The fleet's recovery kit (sc-11335): before it's made, the kit just made, and the screen once it is.
+            "recovery-kit-new" to Screen(listOf("-demoPage", "planeroot.new"), "Make the recovery kit"),
+            "recovery-kit-made" to Screen(listOf("-demoPage", "planeroot.kit"), "Save the kit"),
+            "recovery-kit" to Screen(listOf("-demoPage", "planeroot"), "Fleet key"),
             // A QR code from `fleetlayer up` just scanned (sc-11018): the one question before the phone connects.
             "connect" to Screen(listOf("-fresh", "-demoPage", "signin.pair"), "Connect to laptop.\u200Btail1234.\u200Bts.\u200Bnet?"),
             "connect-long" to Screen(listOf("-fresh", "-demoPage", "signin.pair.long"), "Connect to studio-workstation-2.\u200Btailnet-abc123.\u200Bts.\u200Bnet:8443?"),

@@ -72,7 +72,7 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
                 }
                 RootStanding.Waiting -> {
                     val unavailable = roots?.unavailable()
-                    FormSection(footer = unavailable ?: "From your account page. This phone makes your fleet's recovery kit and keeps its admin key, with $presenceCheck.") {
+                    FormSection(footer = unavailable ?: "Find the code on your account page. This phone then makes your fleet's recovery kit and keeps its admin key, unlocked with $presenceCheck.") {
                         row { FieldRow(it, "Setup code", setupCode, { setupCode = it }, FieldKind.SECRET) }
                     }
                     // The code stays filled in: the next step takes the same one.
@@ -85,7 +85,7 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
                         row { ValueRow(it, "Control plane", s.plane, mono = true) }
                     }
                     val unavailable = roots?.unavailable()
-                    FormSection(footer = unavailable ?: "From whoever runs your control plane. This phone keeps your fleet's admin key, with $presenceCheck.") {
+                    FormSection(footer = unavailable ?: "Ask whoever runs your fleet's control plane for the code. This phone then keeps your fleet's admin key, unlocked with $presenceCheck.") {
                         row { FieldRow(it, "Setup code", setupCode, { setupCode = it }, FieldKind.SECRET) }
                     }
                     ActionButton("Make the recovery kit", busy, enabled = unavailable == null && setupCode.isNotBlank()) {
@@ -186,7 +186,7 @@ private fun KitSheet(kit: RecoveryKit, dismiss: () -> Unit) {
                             Txt(
                                 (kit.why?.let { "The control plane refused it ($it), and may still have kept it." }
                                     ?: "The control plane's answer was lost, so it may not have been taken.") +
-                                    " Keep this kit until Recovery kit in Settings shows otherwise: it works if it was taken.",
+                                    " Keep this kit anyway: if it was taken, it's the one that recovers your fleet. Settings › Recovery kit shows which once it's sure.",
                                 Type.body, colours.orange,
                             )
                         }

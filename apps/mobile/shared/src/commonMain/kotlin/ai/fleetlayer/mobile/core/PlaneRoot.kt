@@ -424,25 +424,28 @@ object PlaneRoot {
         return seed
     }
 
-    /** The recovery kit as a page to print or save: the code, what it's for, and what it can't do. */
+    /**
+     * The recovery kit as a page to print or save: the code, what it's for, and what it can't do. Each paragraph is one
+     * line, so it wraps to whatever shows it (the phone's sheet, a password manager's note).
+     */
     fun kitText(plane: String, root: String, address: String, seed: ByteArray, made: String): String =
         """
         |Fleetlayer recovery kit
         |
-        |Plane:   $plane
-        |Address: $address
-        |Root:    $root
-        |Made:    $made
+        |Control plane: $plane
+        |Address:       $address
+        |Fleet key:     $root
+        |Made:          $made
         |
         |Recovery code: ${recoveryCode(seed)}
         |
-        |This code replaces every admin device of the plane above, when they're all lost or one was stolen: in the
-        |Fleetlayer app (Settings, then the plane's root), or with
+        |This code replaces every admin device of the fleet above, when they're all lost or one was stolen: in the Fleetlayer app (Settings, then Recovery kit), or on a computer with:
+        |
         |fleetlayer plane root recover --url $address
+        |
         |Using it makes a new kit, and this one stops working.
         |
-        |Keep it where only you can reach it: printed, or in your own password manager. Not anywhere an agent can
-        |read. Nobody can recover the plane without it or one of its admin devices, not even whoever runs the plane.
+        |Keep it where only you can reach it: printed, or in your own password manager. Not anywhere an agent can read. Nobody can recover the fleet without it or one of its admin devices, not even whoever runs its control plane.
         |
         """.trimMargin()
 

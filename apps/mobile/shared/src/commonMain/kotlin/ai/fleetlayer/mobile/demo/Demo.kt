@@ -101,7 +101,8 @@ data class DemoOptions(
     val share: Boolean = false,
     /**
      * The made-up fleet's plane has a root, and this phone is its admin (`-demoRoot`), for the pictures and the simulator's
-     * checks of pairing a browser ([DemoPlane]). The `planeroot`, `browsers` and `pair` pages turn it on too.
+     * checks of pairing a browser ([DemoPlane]). The `planeroot`, `browsers` and `pair` pages turn it on too;
+     * `planeroot.new` shows the plane before its root is made, and `planeroot.kit` the kit just made.
      */
     val root: Boolean = false,
     /**
@@ -140,7 +141,7 @@ data class DemoOptions(
                 page = after("-demoPage"),
                 prompt = after("-demoPrompt"),
                 share = "-demoShare" in arguments,
-                root = "-demoRoot" in arguments || after("-demoPage") in setOf("planeroot", "browsers", "pair"),
+                root = "-demoRoot" in arguments || after("-demoPage") in setOf("planeroot", "planeroot.new", "planeroot.kit", "browsers", "pair"),
                 blip = after("-demoBlip")?.let { raw -> Blip.entries.firstOrNull { it.name.lowercase() == raw } },
                 one = after("-demoFleet") == "one",
             )
