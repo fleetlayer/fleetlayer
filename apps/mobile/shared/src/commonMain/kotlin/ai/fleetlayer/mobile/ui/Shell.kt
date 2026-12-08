@@ -271,10 +271,11 @@ private fun LocksInBackground(lock: Lock, enabled: Boolean) {
 @Composable
 private fun Tabs(model: AppModel, start: Start) {
     BringsUpToDateOnReturn(model)
-    // Only once this phone answers for the fleet: nobody needs an empty tab.
-    val tabs = Tab.entries.filter { it != Tab.APPROVALS || model.approvalsShown }
+    // Only once this phone answers for the fleet, and Usage only once there's a second account to compare: nobody needs
+    // an empty tab (sc-11020).
+    val tabs = Tab.entries.filter { (it != Tab.APPROVALS || model.approvalsShown) && (it != Tab.USAGE || model.usageShown) }
     val first = start.pageTab ?: start.tab
-    var chosen by rememberSaveable { mutableIntStateOf(first?.takeIf { n -> tabs.any { it.number == n } || n == Tab.APPROVALS.number } ?: Tab.SESSIONS.number) }
+    var chosen by rememberSaveable { mutableIntStateOf(first?.takeIf { n -> tabs.any { it.number == n } || n == Tab.APPROVALS.number || n == Tab.USAGE.number } ?: Tab.SESSIONS.number) }
     val tab = tabs.firstOrNull { it.number == chosen } ?: Tab.SESSIONS
     val sessions = rememberNavigator<Route>()
     val settings = rememberNavigator<Route>()

@@ -30,6 +30,9 @@ account with token totals and no limits (an API key) shows its spend alone.
   session's model](harnesses.md#changing-a-running-sessions-model)).
   `fleetlayer-dashboard demo` shows a made-up week, as does [demo.fleetlayer.ai](https://demo.fleetlayer.ai/).
 - **The phone app's Usage tab** shows the same for your accounts together.
+
+The dashboard's Usage page and the phones' Usage tab show up once a second account is seen: with one there's nothing
+to compare yet. The dashboard's page is at `/usage` before that too.
 - **`GET /v1/usage/trend`** on the control plane (below) has it all for anything else, and the `usage` channel's
   events warn you.
 

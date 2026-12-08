@@ -331,6 +331,8 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
                 ]
             )
         case ("GET", "/v1/readings"):
+            // A newcomer's fleet has read no account yet, so its pictures have no Usage tab.
+            if Demo.one { return (200, ["readings": [] as [Any]]) }
             let week = Self.time(DisplayClock.now.addingTimeInterval(4 * 86400))
             return (
                 200,

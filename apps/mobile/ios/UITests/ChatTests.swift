@@ -317,6 +317,8 @@ final class ChatTests: XCTestCase {
         app.buttons["Cancel"].tap()
         app.tabBars.buttons["Machines"].tap()
         try shot("machines")
+        // The Usage tab comes once the fleet's accounts are read (two in the made-up fleet).
+        XCTAssertTrue(app.tabBars.buttons["Usage"].waitForExistence(timeout: 5))
         app.tabBars.buttons["Usage"].tap()
         try shot("usage")
         app.tabBars.buttons["Settings"].tap()
@@ -434,6 +436,7 @@ final class ChatTests: XCTestCase {
 
     func testClaudeUsageShowsEachAccountsAllowances() {
         app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.tabBars.buttons["Usage"].waitForExistence(timeout: 5))
         app.tabBars.buttons["Usage"].tap()
         XCTAssertTrue(text("sam@example.com").waitForExistence(timeout: 4))
         XCTAssertTrue(text("sam.work@example.com").exists)

@@ -30,10 +30,14 @@ struct FleetlayerApp: App {
                 if model.connection == nil {
                     ConnectView()
                 } else {
-                    TabView(selection: Binding(get: { tab == 0 ? 1 : tab }, set: { tab = $0 })) {
+                    // A saved place on a tab that isn't shown (Usage before a second account) opens Sessions.
+                    TabView(selection: Binding(get: { tab == 0 || (tab == 4 && !model.usageShown) ? 1 : tab }, set: { tab = $0 })) {
                         SessionsView().tabItem { Label("Sessions", systemImage: "bubble.left.and.text.bubble.right") }.tag(1)
                         MachinesView().tabItem { Label("Machines", systemImage: "desktopcomputer") }.tag(2)
-                        NavigationStack { UsageView() }.tabItem { Label("Usage", systemImage: "gauge.with.needle") }.tag(4)
+                        // Only once there's a second account to compare (sc-11020).
+                        if model.usageShown {
+                            NavigationStack { UsageView() }.tabItem { Label("Usage", systemImage: "gauge.with.needle") }.tag(4)
+                        }
                         // Only once this phone answers for the fleet: nobody needs an empty tab.
                         if let approvals = model.approvals, approvals.enrolment != nil {
                             ApprovalsView().tabItem { Label("Approvals", systemImage: "checkmark.seal") }
