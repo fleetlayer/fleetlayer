@@ -119,6 +119,8 @@ if (out) {
     check(wide <= 0, `the page scrolls sideways by ${wide}px at ${width} with the notice up`);
     for (const theme of ["light", "dark"]) {
       await shot.emulateMedia({ colorScheme: theme });
+      // Past the buttons' colour transitions, or dark mode is caught half way.
+      await shot.waitForTimeout(600);
       await shot.screenshot({ path: `${out}/signed-out-${theme}-${width}.png` });
     }
     await shot.close();
