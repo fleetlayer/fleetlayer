@@ -1198,7 +1198,10 @@ mod tests {
         );
         assert_eq!(v["plugins"][4]["name"], "tmux");
         assert_eq!(v["plugins"][4]["config"]["program"], "/usr/bin/tmux");
-        assert_eq!((v["plugins"][5]["name"].as_str(), v["plugins"][5]["command"].as_str()), (Some("orca"), Some("fleetlayer-orca")));
+        assert_eq!(
+            (v["plugins"][5]["name"].as_str(), v["plugins"][5]["command"].as_str()),
+            (Some("orca"), Some("fleetlayer-orca"))
+        );
         assert_eq!(v["plugins"][6]["command"], "fleetlayer-claude-code");
         assert_eq!((v["plugins"][7]["name"].as_str(), v["plugins"][7]["args"][0].as_str()), (Some("pi"), Some("pi")));
         assert_eq!(v["plugins"][7]["grants"][0], "reading.publish", "pi publishes its accounts' token counts");

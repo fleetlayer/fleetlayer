@@ -17,7 +17,7 @@ use crate::plane_root::ask;
 /// The most lines of detail shown, all of which are signed.
 const MAX_LINES: usize = 200;
 
-/// The request as the plane serves it, field by field.
+/// The request as the control plane serves it, field by field.
 struct Shown {
     id: String,
     from: String,
@@ -32,7 +32,7 @@ struct Shown {
 }
 
 fn field(v: &Value, k: &str) -> anyhow::Result<String> {
-    v[k].as_str().map(str::to_string).ok_or_else(|| anyhow!("the plane's request has no {k}"))
+    v[k].as_str().map(str::to_string).ok_or_else(|| anyhow!("the control plane's request has no {k}"))
 }
 
 fn shown(v: &Value) -> anyhow::Result<Shown> {
@@ -44,8 +44,8 @@ fn shown(v: &Value) -> anyhow::Result<Shown> {
         to: field(r, "to")?,
         detail: r["detail"].as_str().map(str::to_string),
         detail_by: r["detailBy"].as_str().map(str::to_string),
-        hold_ms: r["holdMs"].as_i64().ok_or_else(|| anyhow!("the plane's request has no holdMs"))?,
-        created_at: r["createdAt"].as_i64().ok_or_else(|| anyhow!("the plane's request has no createdAt"))?,
+        hold_ms: r["holdMs"].as_i64().ok_or_else(|| anyhow!("the control plane's request has no holdMs"))?,
+        created_at: r["createdAt"].as_i64().ok_or_else(|| anyhow!("the control plane's request has no createdAt"))?,
         status: field(r, "status")?,
         tenant: field(&v["fleet"], "id")?,
     })
@@ -90,7 +90,9 @@ fn describe(r: &Shown) -> anyhow::Result<String> {
         out.push_str(&format!("  {by}\n"));
         // Every line is signed, so every line is shown; one too long to read here is decided elsewhere.
         if d.lines().count() > MAX_LINES {
-            bail!("the request's detail is longer than {MAX_LINES} lines, too long to read here: decide it on another device");
+            bail!(
+                "the request's detail is longer than {MAX_LINES} lines, too long to read here: decide it on another device"
+            );
         }
         for line in d.lines() {
             out.push_str(&format!("    {line}\n"));
@@ -111,7 +113,7 @@ pub(super) async fn decide(
     json_out: bool,
 ) -> anyhow::Result<()> {
     if !id.starts_with("ap_") || id.len() > 64 || !id[3..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-        bail!("a request's ID starts ap_, as the agent's message or the plane's list names it");
+        bail!("a request's ID starts ap_, as the agent's message or the control plane's list names it");
     }
     let c = context(dir, client, url, if approve { None } else { env_passphrase }).await?;
     let roots = c.roots()?;
@@ -135,7 +137,7 @@ pub(super) async fn decide(
     let v: Value = serde_json::from_str(&text)?;
     let r = shown(&v)?;
     if r.id != id {
-        bail!("the plane answered with request {}, not {id}: don't decide it", r.id);
+        bail!("the control plane answered with request {}, not {id}: don't decide it", r.id);
     }
     if r.status != "pending" {
         bail!("request {id} is {} already", r.status);

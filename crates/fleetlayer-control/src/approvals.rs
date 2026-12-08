@@ -642,10 +642,13 @@ mod tests {
     #[test]
     fn a_waiting_request_on_a_chain_plane_names_chain_devices() {
         assert!(where_on_chain(true, "ap_1").contains("fleetlayer plane chain approve ap_1"));
-        assert!(!where_on_chain(true, "ap_1").contains("the app"), "the apps don't approve on such a plane yet");
+        assert!(
+            !where_on_chain(true, "ap_1").contains("the app"),
+            "the apps don't approve on such a control plane yet"
+        );
         let none = where_on_chain(false, "ap_1");
         assert!(none.contains("nobody who decides it has a device on their chain yet") && none.contains("waits"));
-        assert!(!none.contains("passkey"), "a chain plane has no passkey page");
+        assert!(!none.contains("passkey"), "a chain control plane has no passkey page");
     }
 
     #[test]

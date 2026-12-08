@@ -94,8 +94,8 @@ pub enum ChainCommand {
         #[arg(long)]
         url: String,
     },
-    /// Approve a request with this device's key on your own chain: shows the request as the plane stored it, asks you
-    /// to confirm, and signs exactly that. Asks for this device's passphrase at the terminal every time.
+    /// Approve a request with this device's key on your own chain: shows the request as the control plane stored it,
+    /// asks you to confirm, and signs exactly that. Asks for this device's passphrase at the terminal every time.
     Approve {
         /// The control plane's address (https://…).
         #[arg(long)]
@@ -117,7 +117,7 @@ pub enum ChainCommand {
     Join {
         #[arg(long)]
         url: String,
-        /// The plane root's ID (`fr_…`), as `add-device` printed it: this device trusts only that root.
+        /// The fleet key's ID (`fr_…`), as `add-device` printed it: this device trusts only that fleet key.
         #[arg(long)]
         root: String,
         /// The code from `add-device`. Without it you're asked for it, which keeps it out of your shell's history.
@@ -598,7 +598,9 @@ pub(crate) async fn run_in(
         ChainCommand::Deny { url, id } => {
             approve::decide(dir, &client, &url, &id, false, passphrase, &mut all, json_out).await?;
         }
-        ChainCommand::AddDevice { url } => enrol::add_device(dir, &client, &url, passphrase, &mut all, json_out).await?,
+        ChainCommand::AddDevice { url } => {
+            enrol::add_device(dir, &client, &url, passphrase, &mut all, json_out).await?
+        }
         ChainCommand::Join { url, root, code, label } => {
             enrol::join(dir, &client, enrol::Join { url, root, code, label }, passphrase, &mut all, json_out).await?;
         }

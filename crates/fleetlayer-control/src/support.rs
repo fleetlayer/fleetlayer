@@ -492,11 +492,7 @@ pub(crate) async fn decides(db: &Db, tenant: &str) -> String {
         "SELECT COUNT(*) FROM approver_keys k JOIN members m ON m.tenant = k.tenant AND m.handle = k.handle
          WHERE k.tenant = ? AND k.status = 'active' AND m.role = 'admin' AND m.removed_at IS NULL"
     };
-    let devices: i64 = sqlx::query_scalar(sql)
-    .bind(tenant)
-    .fetch_one(db)
-    .await
-    .unwrap_or(0);
+    let devices: i64 = sqlx::query_scalar(sql).bind(tenant).fetch_one(db).await.unwrap_or(0);
     if devices > 0 { DECIDES } else { NOBODY_DECIDES }.to_string()
 }
 

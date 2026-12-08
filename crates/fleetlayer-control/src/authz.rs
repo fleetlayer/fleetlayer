@@ -186,7 +186,10 @@ pub async fn stored(db: &Db, tenant: &str) -> anyhow::Result<Option<String>> {
     let row = sqlx::query("SELECT text FROM policy_files WHERE tenant = ?").bind(tenant).fetch_optional(db).await?;
     let text: Option<String> = row.map(|r| r.get(0));
     if text.is_some() && (crate::signed_policy::required_everywhere() || crate::chain_approvals::on(db).await?) {
-        tracing::error!(tenant, "an unsigned access policy is stored, and this control plane decides only with signed ones");
+        tracing::error!(
+            tenant,
+            "an unsigned access policy is stored, and this control plane decides only with signed ones"
+        );
         return Ok(None);
     }
     Ok(text)

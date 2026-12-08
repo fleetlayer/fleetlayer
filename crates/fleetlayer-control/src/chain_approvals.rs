@@ -98,8 +98,9 @@ pub async fn settle(db: &Db, configured: bool, chains: bool, writable: bool, ser
     }
     if was && !configured && serving {
         anyhow::bail!(
-            "this plane approves only with devices on people's chains (chain_approvals), for good since it was turned \
-             on: put chain_approvals: true back in control.yaml. It can't be turned off; a plane without it is a new plane"
+            "this control plane approves only with devices on people's chains (chain_approvals), for good since it was \
+             turned on: put chain_approvals: true back in control.yaml. It can't be turned off; a control plane \
+             without it is a new control plane"
         );
     }
     Ok(())
@@ -160,13 +161,14 @@ pub async fn check(
 ) -> Result<Signed, String> {
     let h = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty());
     let kid = h(KEY_HEADER).ok_or("a chain-signed decision names its device's key in Fleetlayer-Chain-Key")?;
-    let sig_b64 = h(SIGNATURE_HEADER).ok_or("a chain-signed decision carries its signature in Fleetlayer-Chain-Signature")?;
+    let sig_b64 =
+        h(SIGNATURE_HEADER).ok_or("a chain-signed decision carries its signature in Fleetlayer-Chain-Signature")?;
     let sig = crate::browser_keys::unb64(sig_b64).map_err(|_| "the signature is base64url".to_string())?;
     if sig.len() > approval::MAX_SIGNATURE {
         return Err("a decision's signature is at most 72 bytes".into());
     }
     if !crate::chains::on() {
-        return Err("this plane keeps no device chains, so it takes no chain-signed decisions".into());
+        return Err("this control plane keeps no device chains, so it takes no chain-signed decisions".into());
     }
     let rows = sqlx::query(
         "SELECT k.chain, substr(o.owner, 8) FROM chain_keys k JOIN chain_owners o ON o.chain = k.chain
@@ -256,7 +258,10 @@ pub async fn decision(
         .filter(|r| r.status == "pending")
         .ok_or_else(|| (StatusCode::NOT_FOUND, format!("no pending request {id}")))?;
     if hold {
-        return Err((StatusCode::BAD_REQUEST, "a signed decision holds for what the request asked: leave out `for`".into()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "a signed decision holds for what the request asked: leave out `for`".into(),
+        ));
     }
     match check(app, DEFAULT_TENANT, headers, &r, approve).await {
         Ok(c) => Ok(Some(c)),
@@ -302,10 +307,7 @@ pub async fn decide(
 pub fn refusal(id: &str) -> String {
     format!(
         "request {id} is approved only from a device on the deciding person's own chain, with `fleetlayer plane \
-         chain approve {id} --url <this plane>` on it: this plane's approvals come from people's chains, \
-         so tokens, approver keys and the plane's command line only refuse. To let an agent go ahead without asking, \
-         change the policy instead: allow it (for example `allow: - {{ who: \"deploy@*\", can: call, to: \
-         \"tool:deploy@*\" }}`), or remove the `ask:` rule for that role"
+         chain approve {id} --url <this plane>` on it: this control plane's approvals come from people's chains, so tokens, approver keys and the control plane's command line only refuse. To let an agent go ahead without asking, change the policy instead: allow it (for example `allow: - {{ who: \"deploy@*\", can: call, to: \"tool:deploy@*\" }}`), or remove the `ask:` rule for that role"
     )
 }
 

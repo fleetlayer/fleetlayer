@@ -609,9 +609,9 @@ type Served = (Vec<Version>, root::State, Option<fleetlayer_plane::kit::Proof>);
 
 /// The served chain, checked from version 1 and against the control plane's card: the fleet key must name the control
 /// control plane whose card this address serves, so a fleet key naming another control plane can't dodge that control
-/// plane's pin, and the card must show the control plane this device pinned at the address (or one the person re-pins:
-/// `check_address`). On a control plane its owner's app set up (the card says `recovery: "kit"`), version 1 must come
-/// with a kit proof that checks against the card (sc-10810).
+/// control plane's pin, and the card must show the control plane this device pinned at the address (or one the person
+/// re-pins: `check_address`). On a control plane its owner's app set up (the card says `recovery: "kit"`), version 1
+/// must come with a kit proof that checks against the card (sc-10810).
 pub(crate) async fn fetch_for(
     client: &reqwest::Client,
     base: &str,

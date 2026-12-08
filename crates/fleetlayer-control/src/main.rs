@@ -17,8 +17,8 @@ mod authz;
 mod browser_keys;
 mod browser_login;
 mod browser_view;
-mod chain_cards;
 mod chain_approvals;
+mod chain_cards;
 mod chain_enrolments;
 mod chains;
 mod commit_summary;
@@ -1144,8 +1144,14 @@ async fn main() -> anyhow::Result<()> {
     };
     // Once on, kept in the database: the file can't turn it off again (sc-10981).
     let serving = matches!(cli.command, Command::Serve { .. });
-    chain_approvals::settle(&db, settings.chain_approvals, settings.device_chains, !read_only && db_path.is_some(), serving)
-        .await?;
+    chain_approvals::settle(
+        &db,
+        settings.chain_approvals,
+        settings.device_chains,
+        !read_only && db_path.is_some(),
+        serving,
+    )
+    .await?;
     let t = DEFAULT_TENANT;
     match cli.command {
         Command::Serve { listen, hooks_listen, admin_token_file, audit_key_file, audit_anchor_dir, policy_files } => {
@@ -1853,7 +1859,9 @@ async fn main() -> anyhow::Result<()> {
                                 }
                                 (false, _) => "",
                             };
-                            let who = a["from"].as_str().map_or_else(|| "the agent".to_string(), fleetlayer_protocol::plain::asker_in_sentence);
+                            let who = a["from"]
+                                .as_str()
+                                .map_or_else(|| "the agent".to_string(), fleetlayer_protocol::plain::asker_in_sentence);
                             println!(
                                 "    {} (outside data, not access control's words){scope}:",
                                 fleetlayer_protocol::copy::approval::written_by(&who)
@@ -1876,14 +1884,26 @@ async fn main() -> anyhow::Result<()> {
                     let d = approvals::decide(&db, &pt, &id, true, hold, &cli.actor)
                         .await?
                         .ok_or_else(|| anyhow::anyhow!("no pending request {id}"))?;
-                    println!("{}", fleetlayer_protocol::copy::approval::approved(&fleetlayer_protocol::plain::ask_line(&d.subject, &d.verb, &d.target), &id));
+                    println!(
+                        "{}",
+                        fleetlayer_protocol::copy::approval::approved(
+                            &fleetlayer_protocol::plain::ask_line(&d.subject, &d.verb, &d.target),
+                            &id
+                        )
+                    );
                     Ok(())
                 }
                 ApprovalsCommand::Deny { id } => {
                     let d = approvals::decide(&db, &pt, &id, false, None, &cli.actor)
                         .await?
                         .ok_or_else(|| anyhow::anyhow!("no pending request {id}"))?;
-                    println!("{}", fleetlayer_protocol::copy::approval::denied(&fleetlayer_protocol::plain::ask_line(&d.subject, &d.verb, &d.target), &id));
+                    println!(
+                        "{}",
+                        fleetlayer_protocol::copy::approval::denied(
+                            &fleetlayer_protocol::plain::ask_line(&d.subject, &d.verb, &d.target),
+                            &id
+                        )
+                    );
                     Ok(())
                 }
             }
@@ -1979,8 +1999,8 @@ async fn main() -> anyhow::Result<()> {
             SigninCommand::Token { name } => {
                 if chain_approvals::on(&db).await? {
                     anyhow::bail!(
-                        "this plane's approvals come from people's device chains (chain_approvals), so it takes no \
-                         sign-in tokens: a sign-in service can't sign anyone in or enrol a device here"
+                        "this control plane's approvals come from people's device chains (chain_approvals), so it \
+                         takes no sign-in tokens: a sign-in service can't sign anyone in or enrol a device here"
                     );
                 }
                 println!("{}", signin::token_add(&db, &name).await?);
@@ -2911,7 +2931,12 @@ async fn serve(
         .route("/v1/chains/enrolments", axum::routing::post(chain_enrolments::create))
         .route("/v1/chains/enrolments/join", axum::routing::post(chain_enrolments::join))
         .route("/v1/chains/enrolments/{id}", axum::routing::delete(chain_enrolments::delete))
-        .route("/v1/chains/enrolments/{id}/messages", get(chain_enrolments::get).post(chain_enrolments::post).layer(axum::extract::DefaultBodyLimit::max(chain_enrolments::MAX_MESSAGE)))
+        .route(
+            "/v1/chains/enrolments/{id}/messages",
+            get(chain_enrolments::get)
+                .post(chain_enrolments::post)
+                .layer(axum::extract::DefaultBodyLimit::max(chain_enrolments::MAX_MESSAGE)),
+        )
         .route(
             "/v1/chains/pending",
             axum::routing::post(chain_cards::post).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)),
