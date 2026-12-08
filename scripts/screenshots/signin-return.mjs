@@ -53,16 +53,16 @@ const open = async (skip = []) => {
   const rows = await page.evaluate(() => [...document.querySelectorAll("a.todo-row")].map((a) => a.getAttribute("href")));
   for (const href of rows) {
     await page.goto(`${base}${href}`);
-    const ok = await page.evaluate((skip) => [...document.querySelectorAll("form.q-answer")].some((x) => x.querySelector("textarea") && !skip.includes(x.getAttribute("action"))), skip);
+    const ok = await page.evaluate((skip) => [...document.querySelectorAll("form.q-answer")].some((x) => x.querySelector("textarea") && !x.querySelector("[data-step-done]") && !skip.includes(x.getAttribute("action"))), skip);
     if (ok) return href;
   }
   fail("no question card with a text box on /todo");
 };
 
-// Answers every question of the card with a text box, the text box with `words`; returns the card's action.
+// Answers every question of the card with a text box (not a lone step: its note box is behind "Can't do it yet"), the text box with `words`; returns the card's action.
 const fill = async (words, skip = []) => {
   const action = await page.evaluate(({ words, skip }) => {
-    const f = [...document.querySelectorAll("form.q-answer")].find((x) => x.querySelector("textarea") && !skip.includes(x.getAttribute("action")));
+    const f = [...document.querySelectorAll("form.q-answer")].find((x) => x.querySelector("textarea") && !x.querySelector("[data-step-done]") && !skip.includes(x.getAttribute("action")));
     if (!f) return null;
     f.querySelectorAll("fieldset[data-q]").forEach((q) => {
       const t = q.querySelector("textarea");
