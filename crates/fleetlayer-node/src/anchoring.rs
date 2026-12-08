@@ -31,6 +31,16 @@ static LAST_PASS: AtomicI64 = AtomicI64::new(0);
 static STARTED: AtomicI64 = AtomicI64::new(0);
 /// Why each listed node the last pass looked at isn't anchored, by name: for `fleetlayer identity status`.
 static WHY: std::sync::Mutex<Option<HashMap<String, String>>> = std::sync::Mutex::new(None);
+/// Since when (Unix seconds) the sign-in service hasn't answered for each node that keeps failing, by name. One node
+/// failing is named on its own: it doesn't make the whole check read as stale (8 Dec 2026, one node's lookup failing
+/// every pass on every node turned each heartbeat red as "hasn't checked the fleet's nodes").
+static FAILING: std::sync::Mutex<Option<HashMap<String, i64>>> = std::sync::Mutex::new(None);
+/// Whether the last pass's lookups were refused because this node's own key isn't confirmed at the sign-in service:
+/// then no lookup can work, and the heartbeat says what to do instead of naming the nodes it looked up.
+static OWN_UNCONFIRMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The sign-in service's words when it refuses a node whose key no admin has confirmed (plugins/signin/src/workload.rs;
+/// a test below keeps the two in step).
+const NOT_CONFIRMED: &str = "this node's key isn't confirmed here";
 
 fn now_s() -> i64 {
     jiff::Timestamp::now().as_second()
@@ -57,8 +67,8 @@ pub async fn run(node: Arc<Node>) {
 /// One pass: each listed node that isn't anchored or refused yet, checked at the sign-in service (eight at a time,
 /// five seconds each), then the rule applied to the pins as they are then, under the sync lock, so a seal that pinned
 /// a node meanwhile is anchored by its own keys, never replaced. How many were anchored; an error when the fleet
-/// couldn't be listed or any check didn't answer (the pass is then incomplete, and the heartbeat counts on complete
-/// ones).
+/// couldn't be listed (the heartbeat then counts the pass as not done) or a check didn't answer (the pass still
+/// counts, and the nodes that keep failing are named by the heartbeat on their own).
 async fn pass(node: &Node) -> Result<usize, String> {
     use futures::StreamExt;
     let issuer = node.workload_identity.as_ref().ok_or("no identity issuer")?.issuer.trim_end_matches('/').to_string();
@@ -87,6 +97,7 @@ async fn pass(node: &Node) -> Result<usize, String> {
     let mut why = HashMap::new();
     let mut failed = vec![];
     let mut anchored = 0;
+    let mut own_unconfirmed = false;
     {
         let _guard = node.sync.lock.lock().await;
         let mut pins = crate::sync::read_map(&pins_path);
@@ -95,6 +106,7 @@ async fn pass(node: &Node) -> Result<usize, String> {
             let binding = match got {
                 Ok(b) => b,
                 Err(e) => {
+                    own_unconfirmed |= e.contains(NOT_CONFIRMED);
                     why.insert(t.clone(), format!("the sign-in service didn't answer: {e}"));
                     failed.push(t.clone());
                     continue;
@@ -118,11 +130,57 @@ async fn pass(node: &Node) -> Result<usize, String> {
         crate::sync::write_map(&pins_path, &pins).map_err(|e| e.to_string())?;
     }
     *WHY.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
+    let now = now_s();
+    note_failures(&failed, now);
+    OWN_UNCONFIRMED.store(own_unconfirmed, Ordering::Relaxed);
+    // Every lookup failing means the sign-in service itself isn't answering (unless it's refusing this node's own
+    // key): the pass doesn't count, so the heartbeat asks whether the service is reachable instead of naming every node.
+    if pass_counts(todo.len(), failed.len(), own_unconfirmed) {
+        LAST_PASS.store(now, Ordering::Relaxed);
+    }
     if !failed.is_empty() {
         return Err(format!("the sign-in service didn't answer for {}", failed.join(", ")));
     }
-    LAST_PASS.store(now_s(), Ordering::Relaxed);
     Ok(anchored)
+}
+
+/// Keeps [`FAILING`]: a node that failed this pass keeps the time it first failed; one that answered, or wasn't looked
+/// up (anchored, refused, gone from the fleet), is forgotten.
+fn note_failures(failed: &[String], now: i64) {
+    let mut guard = FAILING.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    map.retain(|t, _| failed.contains(t));
+    for t in failed {
+        map.entry(t.clone()).or_insert(now);
+    }
+}
+
+/// Whether a pass that looked up `looked` nodes, of which `failed` didn't answer, counts as done for the heartbeat.
+fn pass_counts(looked: usize, failed: usize, own_unconfirmed: bool) -> bool {
+    own_unconfirmed || failed < looked || looked == 0
+}
+
+/// Names for a message: the first five, then how many more.
+fn some_names(names: &[String]) -> String {
+    match names.len() {
+        0..=5 => names.join(", "),
+        n => format!("{} and {} more", names[..5].join(", "), n - 5),
+    }
+}
+
+/// The nodes the sign-in service hasn't answered for since longer than [`STALE_AFTER`], with the longest wait in
+/// minutes, or None.
+fn failing_long(now: i64) -> Option<(Vec<String>, i64)> {
+    let guard = FAILING.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.as_ref()?;
+    let mut names: Vec<String> =
+        map.iter().filter(|(_, since)| now - **since > STALE_AFTER).map(|(t, _)| t.clone()).collect();
+    if names.is_empty() {
+        return None;
+    }
+    names.sort();
+    let longest = names.iter().filter_map(|t| map.get(t)).map(|since| now - since).max().unwrap_or(0);
+    Some((names, longest / 60))
 }
 
 /// The heartbeat's problem when no pass has completed for two hours (the sign-in service or the plane unreachable,
@@ -132,8 +190,25 @@ pub fn problem() -> Option<String> {
     if started == 0 {
         return None;
     }
+    let now = now_s();
     let since = LAST_PASS.load(Ordering::Relaxed).max(started);
-    let late = now_s() - since;
+    let late = now - since;
+    if late <= STALE_AFTER {
+        return failing_long(now).map(|(names, minutes)| {
+            if OWN_UNCONFIRMED.load(Ordering::Relaxed) {
+                return format!(
+                    "this node's own key isn't confirmed at the sign-in service, so it can't check other nodes there \
+                     ({minutes} minutes): run `fleetlayer identity enrol` and have an admin confirm it"
+                );
+            }
+            format!(
+                "the sign-in service hasn't answered for {} for {minutes} minutes, so {} anchored here (the other \
+                 nodes are checked; `fleetlayer identity status` says why)",
+                some_names(&names),
+                if names.len() == 1 { "it isn't" } else { "they aren't" }
+            )
+        });
+    }
     (late > STALE_AFTER).then(|| {
         format!(
             "this node hasn't checked the fleet's nodes at the sign-in service for {} minutes, so new nodes aren't \
@@ -244,6 +319,36 @@ async fn current(node: &Node) -> (Vec<(String, State)>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_node_that_keeps_failing_is_named_after_two_hours_and_forgotten_once_it_answers() {
+        note_failures(&["b".to_string()], 1_000);
+        assert_eq!(failing_long(1_000 + STALE_AFTER), None);
+        note_failures(&["b".to_string()], 1_000 + STALE_AFTER);
+        assert_eq!(failing_long(1_001 + STALE_AFTER), Some((vec!["b".to_string()], (STALE_AFTER + 1) / 60)));
+        note_failures(&[], 1_002 + STALE_AFTER);
+        assert_eq!(failing_long(1_003 + STALE_AFTER), None);
+    }
+
+    #[test]
+    fn a_pass_where_every_lookup_failed_doesnt_count_unless_this_nodes_key_is_unconfirmed() {
+        assert!(pass_counts(0, 0, false));
+        assert!(pass_counts(3, 1, false));
+        assert!(!pass_counts(3, 3, false), "the sign-in service isn't answering at all");
+        assert!(pass_counts(1, 1, true));
+    }
+
+    #[test]
+    fn a_long_list_of_names_is_cut_to_five() {
+        let names: Vec<String> = (1..=8).map(|i| format!("n{i}")).collect();
+        assert_eq!(some_names(&names[..2]), "n1, n2");
+        assert_eq!(some_names(&names), "n1, n2, n3, n4, n5 and 3 more");
+    }
+
+    #[test]
+    fn the_sign_in_service_still_refuses_an_unconfirmed_node_in_these_words() {
+        assert!(include_str!("../../../plugins/signin/src/workload.rs").contains(NOT_CONFIRMED));
+    }
     use crate::pq::{Anchor, Refused};
 
     fn pin(anchored: bool, refused: bool) -> Value {
