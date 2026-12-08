@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+// Modified by Fleetlayer (2026): Fleetlayer's name.
 
 import React from 'react';
 import * as icons from './icons';
@@ -33,7 +34,7 @@ export const PageHeader: React.FC<{ children?: React.ReactNode }> = ({ children 
   return (
     <header className='page-header'>
       <img className='page-logo' src='icons/icon-48.png' alt='' />
-      <h1 className='page-title'>Playwright Extension</h1>
+      <h1 className='page-title'>Fleetlayer</h1>
       {children}
     </header>
   );

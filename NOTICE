@@ -5,6 +5,18 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 Parts were first written for Quietdeck by the same author.
 crates/fleetlayer-tab-badge/ (the count on a tab's icon) was first written for Quietdeck (web/src/components/TabBadge.tsx).
 
+apps/chrome/ (Fleetlayer for Chrome) is a fork of the Playwright Extension (packages/extension in
+https://github.com/microsoft/playwright, commit 5c5b53596461a77ffcd50de8bd50e61eb3202afe), under the Apache License
+2.0, changed for Fleetlayer; each changed file says so at its top. Its notice, with the packages it bundles (React,
+MIT) and its build's (Vite and its dependencies, with Lightning CSS under the Mozilla Public License 2.0, used
+unmodified and never shipped), is apps/chrome/NOTICE. Playwright's own notice:
+
+Playwright
+Copyright (c) Microsoft Corporation
+
+This software contains code derived from the Puppeteer project (https://github.com/puppeteer/puppeteer),
+available under the Apache 2.0 license (https://github.com/puppeteer/puppeteer/blob/master/LICENSE).
+
 The Claude account coordinator in plugins/ai-auth/src/coordinator/ is a port of the coordinator in
 claude-account-rotator (https://github.com/ndbroadbent/claude-account-rotator), by way of Quietdeck, changed for
 Fleetlayer (borrow mode, readings across nodes). claude-account-rotator is under the MIT License:

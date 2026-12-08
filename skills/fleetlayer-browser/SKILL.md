@@ -145,6 +145,7 @@ or passkey)", and an earlier ordinary approval doesn't count.
 - **No browser tools at all:** your session started before the browser was added to this machine's MCP settings
   (`claude mcp list` shows it now). MCP servers load only when a session starts: ask your person to restart it.
 - **"Playwright Extension not found" or an extension error:** the laptop's setup needs fixing (the person's job,
-  covered in Fleetlayer's browser guide).
+  covered in Fleetlayer's browser guide). The extension there is Fleetlayer for Chrome, which takes the Playwright
+  Extension's place under the same ID; Playwright MCP's messages still call it the Playwright Extension.
 - **Refused by access control** ("may not use_tool tool:browser@…"): this session isn't allowed the browser. Tell
   your person; don't borrow another session's.

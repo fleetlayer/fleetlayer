@@ -13,9 +13,8 @@
   See the License for the specific language governing permissions and
   limitations under the License.
 */
+// Modified by Fleetlayer (2026): without the GitHub colours; its styles moved into common.css.
 
-import './icons.css';
-import './colors.css';
 
 export const cross = () => {
   return <svg className='octicon color-text-danger' viewBox='0 0 16 16' version='1.1' width='16' height='16' aria-hidden='true'>

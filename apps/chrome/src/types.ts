@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+// Modified by Fleetlayer (2026): a session's name in its status.
 
 
 export type GroupColor = `${chrome.tabGroups.Color}`;
@@ -45,6 +46,8 @@ export type Candidates = {
 export type SessionStatus = {
   id: number;
   clientName: string;
+  // Fleetlayer: the session's name, its tab group's title.
+  sessionName?: string;
   tabIds: number[];
 };
 

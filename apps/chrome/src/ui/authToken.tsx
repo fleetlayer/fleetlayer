@@ -13,13 +13,13 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+// Modified by Fleetlayer (2026): Fleetlayer's wording; its styles moved into common.css.
 
 import React, { useCallback, useState } from 'react';
 import { CopyToClipboard } from './copyToClipboard';
 import { Button } from './tabItem';
-import './authToken.css';
 
-export const AuthTokenSection: React.FC<{}> = ({}) => {
+export const AuthTokenSection: React.FC = () => {
   const [authToken, setAuthToken] = useState<string>(getOrCreateAuthToken);
 
   const onRegenerateToken = useCallback(() => {
@@ -34,14 +34,14 @@ export const AuthTokenSection: React.FC<{}> = ({}) => {
         <h2 className='card-title'>Token</h2>
       </div>
       <div className='card-body'>
-        <div className='muted'>A client that has this token connects without the connection dialog. Set this environment variable for the client:</div>
+        <div className='muted'>An agent's browser tool with this token connects without asking you each time. Fleetlayer's guide keeps it in a file on this computer:</div>
         <div className='auth-token-container'>
           <code className='auth-token-code'>{authTokenCode(authToken)}</code>
           <CopyToClipboard value={authTokenCode(authToken)} />
         </div>
       </div>
       <div className='card-footer'>
-        <div className='muted'>A new token makes this one invalid. Connected clients stay connected until you disconnect them.</div>
+        <div className='muted'>A new token makes this one invalid. Agents already connected stay connected until you disconnect them.</div>
         <Button variant='default' onClick={onRegenerateToken}>Rotate token</Button>
       </div>
     </div>

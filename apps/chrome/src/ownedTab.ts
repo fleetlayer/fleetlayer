@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+// Modified by Fleetlayer (2026): Fleetlayer's badge colour and wording.
 
 
 import type { ClientSession } from './clientSession';
@@ -128,8 +129,8 @@ export async function detachDebuggersOfPreviousServiceWorker(): Promise<void> {
 function showBadge(tabId: number, attached: boolean): void {
   const updates = attached ? [
     chrome.action.setBadgeText({ tabId, text: '✓' }),
-    chrome.action.setBadgeBackgroundColor({ tabId, color: '#4CAF50' }),
-    chrome.action.setTitle({ tabId, title: 'Connected to Playwright client' }),
+    chrome.action.setBadgeBackgroundColor({ tabId, color: '#2f5fe0' }),
+    chrome.action.setTitle({ tabId, title: 'An agent is using this tab' }),
   ] : [
     chrome.action.setBadgeText({ tabId, text: '' }),
     chrome.action.setTitle({ tabId, title: '' }),

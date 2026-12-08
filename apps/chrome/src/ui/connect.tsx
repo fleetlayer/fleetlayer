@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+// Modified by Fleetlayer (2026): Fleetlayer's wording, the agent named by its session.
 
 
 import React, { useCallback, useEffect, useState } from 'react';
@@ -31,6 +32,8 @@ type Status =
 const SUPPORTED_PROTOCOL_VERSIONS = [2, 3];
 const params = new URLSearchParams(window.location.search);
 const options = sessionOptions();
+// Fleetlayer: the agent by its session's name (its tab group's title), else by its MCP client's name.
+const agentName = options.tabGroup?.title ?? options.clientName;
 
 function sessionOptions(): SessionOptions {
   let clientName = 'unknown';
@@ -57,7 +60,7 @@ function relayUrlError(relayUrl: string | null): string | undefined {
   try {
     const host = new URL(relayUrl).hostname;
     if (host !== '127.0.0.1' && host !== '[::1]')
-      return `Playwright extension only allows loopback connections (127.0.0.1 or [::1]). Received host: ${host}`;
+      return `Fleetlayer only allows connections from this computer (127.0.0.1 or [::1]). Received host: ${host}`;
   } catch (e) {
     return `Invalid mcpRelayUrl parameter in URL: ${relayUrl}. ${e}`;
   }
@@ -72,7 +75,7 @@ function protocolVersionError(): Status | undefined {
   if (options.protocolVersion > Math.max(...SUPPORTED_PROTOCOL_VERSIONS))
     return { type: 'error', versionMismatch: { extensionVersion: chrome.runtime.getManifest().version } };
   if (options.protocolVersion < Math.min(...SUPPORTED_PROTOCOL_VERSIONS))
-    return { type: 'error', message: 'The client uses an unsupported protocol version. Update Playwright MCP or CLI to the latest version.' };
+    return { type: 'error', message: 'The browser tool on this computer is too old for this extension. Update Playwright MCP to the latest version.' };
 }
 
 const ConnectApp: React.FC = () => {
@@ -84,9 +87,9 @@ const ConnectApp: React.FC = () => {
     setCandidates(null);
     const response = await chrome.runtime.sendMessage<PageMessage>({ type: 'connect', options, selection }).catch(e => ({ error: String(e) }));
     if (response?.success)
-      setStatus({ type: 'connected', message: `"${options.clientName}" connected.` });
+      setStatus({ type: 'connected', message: `${agentName} can use this browser now.` });
     else
-      setStatus({ type: 'error', message: response?.error || `"${options.clientName}" failed to connect.` });
+      setStatus({ type: 'error', message: response?.error || `${agentName} couldn't connect. Ask it to try again.` });
   }, []);
 
   useEffect(() => {
@@ -102,7 +105,7 @@ const ConnectApp: React.FC = () => {
         setStatus(versionError);
         return;
       }
-      setStatus({ type: 'connecting', message: `"${options.clientName}" is trying to connect to the Playwright Extension.` });
+      setStatus({ type: 'connecting', message: `${agentName} wants to use this browser.` });
       await chrome.runtime.sendMessage<PageMessage>({ type: 'connectionRequested', mcpRelayUrl: relayUrl! });
 
       const token = params.get('token');
@@ -143,7 +146,7 @@ const ConnectApp: React.FC = () => {
   return (
     <div className='page'>
       <PageHeader>
-        <a className='page-header-link' href='manage.html' target='_blank' rel='noreferrer'>Manage clients</a>
+        <a className='page-header-link' href='manage.html' target='_blank' rel='noreferrer'>Agents using this browser</a>
       </PageHeader>
       <div className='card'>
         {status && <StatusBanner status={status} />}
@@ -153,17 +156,17 @@ const ConnectApp: React.FC = () => {
             <div className='warning-banner'>
               {icons.alert()}
               <div>
-                Allowing this connection exposes the entire browser to the client,
-                including any signed-in sessions, cookies, and content in other tabs and windows.
-                Once approved, the client may also be able to reconnect later without showing this dialog again,
-                unless you rotate the token on the <a href='manage.html' target='_blank' rel='noreferrer'>Manage clients</a> page and then restart the browser.
+                Allowing it lets the agent read your whole browser, including your sign-ins, cookies, and
+                what's in other tabs and windows. It may also reconnect later without asking, unless you
+                rotate the token on the <a href='manage.html' target='_blank' rel='noreferrer'>Agents using this browser</a> page
+                and restart Chrome.
               </div>
             </div>
 
             {candidates && <>
               <div className='muted'>
-                Select one tab group or some tabs for the client.
-                {options.tabGroup && <> You can drag more tabs into the tab group of the client later.</>}
+                Pick one tab group or some tabs for the agent.
+                {options.tabGroup && <> You can drag more tabs into its tab group later.</>}
               </div>
               {candidates.groups.length > 0 && (
                 <div>
@@ -212,11 +215,11 @@ const ConnectApp: React.FC = () => {
 
 function selectionSummary(selection: Selection): string {
   if (selection.groupId !== undefined)
-    return '1 tab group selected.';
+    return '1 tab group picked.';
   const count = selection.tabIds?.length ?? 0;
   if (count)
-    return count === 1 ? '1 tab selected.' : `${count} tabs selected.`;
-  return 'Nothing selected. The client gets a new blank tab.';
+    return count === 1 ? '1 tab picked.' : `${count} tabs picked.`;
+  return 'Nothing picked: the agent gets a new blank tab.';
 }
 
 // The colors that Chrome uses for tab groups.
@@ -245,13 +248,11 @@ const GroupItem: React.FC<{ group: CandidateGroup, checked: boolean, onClick: ()
 };
 
 const VersionMismatchError: React.FC<{ extensionVersion: string }> = ({ extensionVersion }) => {
-  const readmeUrl = 'https://github.com/microsoft/playwright/blob/main/packages/extension/README.md';
-  const chromeWebStoreUrl = 'https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm';
+  const guideUrl = 'https://fleetlayer.ai/docs/chrome/';
   return (
     <div>
-      Playwright client trying to connect requires newer extension version (current version: {extensionVersion}).{' '}
-      Update <a href={chromeWebStoreUrl} target='_blank' rel='noopener noreferrer'>Playwright Extension</a> from the Chrome Web Store to the latest version.{' '}
-      See <a href={readmeUrl} target='_blank' rel='noopener noreferrer'>installation instructions</a> for more details.
+      The browser tool needs a newer Fleetlayer extension than this one ({extensionVersion}).{' '}
+      <a href={guideUrl} target='_blank' rel='noopener noreferrer'>Update the extension</a>.
     </div>
   );
 };

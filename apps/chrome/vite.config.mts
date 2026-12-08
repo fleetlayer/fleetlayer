@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+// Modified by Fleetlayer (2026): Fleetlayer's fonts.
 
 import { resolve } from 'path';
 import { defineConfig } from 'vite';
@@ -30,6 +31,15 @@ export default defineConfig({
         },
         {
           src: '../../manifest.json',
+          dest: '.'
+        },
+        // Fleetlayer's fonts and their licence.
+        {
+          src: ['../../../../web/fonts/*.woff2', '../../../../web/fonts/OFL.txt'],
+          dest: 'fonts'
+        },
+        {
+          src: ['../../../../LICENSE', '../../NOTICE'],
           dest: '.'
         }
       ]

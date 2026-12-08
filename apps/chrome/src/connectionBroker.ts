@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+// Modified by Fleetlayer (2026): the status names each session's tab group title.
 
 
 import { Channel } from './channel';
@@ -122,6 +123,7 @@ export class ConnectionBroker {
     return [...this._sessions].map(([id, session]) => ({
       id,
       clientName: session.options.clientName,
+      sessionName: session.options.tabGroup?.title,
       tabIds: this._registry.tabIdsOf(session),
     }));
   }

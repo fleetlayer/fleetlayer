@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+// Modified by Fleetlayer (2026): Fleetlayer's wording, each agent named by its session.
 
 import React, { useState, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -24,6 +25,7 @@ import type { PageMessage, SessionStatus } from '../types';
 type Connection = {
   id: number;
   clientName: string;
+  sessionName?: string;
   tabs: chrome.tabs.Tab[];
 };
 
@@ -33,9 +35,9 @@ const ManageApp: React.FC = () => {
   const loadStatus = async () => {
     const response = await chrome.runtime.sendMessage<PageMessage>({ type: 'getStatus' });
     const sessions = response.sessions as SessionStatus[];
-    const loaded = await Promise.all(sessions.map(async ({ id, clientName, tabIds }) => {
+    const loaded = await Promise.all(sessions.map(async ({ id, clientName, sessionName, tabIds }) => {
       const tabs = await Promise.all(tabIds.map(tabId => chrome.tabs.get(tabId).catch(() => undefined)));
-      return { id, clientName, tabs: tabs.filter(tab => !!tab) };
+      return { id, clientName, sessionName, tabs: tabs.filter(tab => !!tab) };
     }));
     setConnections(loaded);
   };
@@ -66,12 +68,12 @@ const ManageApp: React.FC = () => {
   return (
     <div className='page'>
       <PageHeader />
-      <h2 className='section-title'>Connected clients</h2>
+      <h2 className='section-title'>Agents using this browser</h2>
       {connections.map(connection => (
         <div className='card connection' key={connection.id}>
           <div className='card-header'>
             <div>
-              <h2 className='card-title'>{connection.clientName}</h2>
+              <h2 className='card-title'>{connection.sessionName ?? connection.clientName}</h2>
               <div className='muted'>{connection.tabs.length === 1 ? '1 tab' : `${connection.tabs.length} tabs`}</div>
             </div>
             <Button variant='default' onClick={() => disconnect(connection.id)}>Disconnect</Button>
@@ -86,7 +88,7 @@ const ManageApp: React.FC = () => {
       {!connections.length && (
         <div className='card'>
           <div className='status-banner empty'>
-            No clients are connected. To connect a client, start the Playwright CLI or the Playwright MCP server with the --extension flag.
+            No agents are using this browser. An agent shows up here once it opens a tab with your Fleetlayer browser tool.
           </div>
         </div>
       )}

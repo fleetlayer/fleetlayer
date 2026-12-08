@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+// Modified by Fleetlayer (2026): Fleetlayer's wording.
 
 
 import type { ChromeListeners } from './chromeListeners';
@@ -92,7 +93,7 @@ export class TabGroupManager {
     const color = (options.color ?? this._firstFreeColor()) as GroupColor;
     if (!CLIENT_COLORS.includes(color))
       throw new Error(`Unsupported tab group color "${color}". Use one of: ${CLIENT_COLORS.join(', ')}.`);
-    this._groups.set(session, new ClientTabGroup(options.title, `Playwright · ${session.options.clientName}`, color));
+    this._groups.set(session, new ClientTabGroup(options.title, `Agent · ${session.options.clientName}`, color));
   }
 
   async adopt(groupId: number, session: ClientSession): Promise<void> {
