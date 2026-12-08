@@ -632,6 +632,8 @@ main.wrap:has(> .session-top) {
 .composer-text::placeholder { color: var(--color-ink-3); }
 .composer-actions { display: flex; gap: var(--space-2xs); flex: none; }
 .composer-actions .btn[hidden] { display: none; }
+/* On a phone Stop is its icon alone (its name stays for screen readers), so the box keeps room for the placeholder. */
+@media (max-width: 40rem) { .composer-stop { position: relative; } .composer-stop .composer-stop-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
 .composer-note { min-height: 1.2em; margin: var(--space-3xs) var(--space-2xs) 0; font-size: var(--text-xs); color: var(--color-ink-3); }
 .composer-note .is-ok { color: var(--color-ink-2); }
 .composer-note .is-bad { color: var(--color-bad); }
@@ -709,7 +711,9 @@ main.wrap:has(> .session-top) {
 .prompt-question + .prompt-question { padding-top: var(--space-xs); border-top: 1px solid var(--color-rule); }
 /* Floated, so the legend is an ordinary row of the grid rather than drawn into the fieldset's top border. */
 .prompt-question legend { float: left; width: 100%; display: grid; gap: 2px; padding: 0; }
-.prompt-q-head { font-size: var(--text-xs); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--color-ink-3); }
+/* A question's header and a form's topic: small muted labels in sentence case, never shouted (DESIGN.md). */
+.prompt-q-head { font-size: var(--text-xs); font-weight: 550; color: var(--color-ink-3); }
+.prompt-q-head::first-letter, .q-topic::first-letter { text-transform: uppercase; }
 .prompt-q { font-weight: 600; color: var(--color-ink); overflow-wrap: anywhere; }
 .prompt-q-step { font-weight: 400; }
 .prompt-steps { margin: 0 0 var(--space-2xs); padding-left: 1.4em; display: grid; gap: 2px; color: var(--color-ink); overflow-wrap: anywhere; }
@@ -755,9 +759,11 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 .chat-forms:empty { display: none; }
 .chat-forms { display: grid; gap: var(--space-sm); margin-top: var(--space-md); }
 .chat-forms .chat-prompt { margin: 0; }
-.q-form { background: color-mix(in oklch, var(--color-warn-soft) 55%, var(--color-surface)); }
+/* Mixed in oklab, not oklch: the warning's amber hue and the dark surface's blue are more than half a turn apart, so an
+   oklch mix took the short way round through red and the dark card read as an error. */
+.q-form { background: color-mix(in oklab, var(--color-warn-soft) 55%, var(--color-surface)); }
 .q-marks { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs); }
-.q-topic { font-size: var(--text-xs); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--color-warn-ink); }
+.q-topic { font-size: var(--text-xs); font-weight: 550; color: var(--color-warn-ink); }
 .q-rec { font-size: var(--text-xs); font-weight: 600; color: var(--color-accent); }
 .prompt-send button:disabled { cursor: not-allowed; opacity: 0.55; }
 .q-list { display: grid; gap: var(--space-lg); }
