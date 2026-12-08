@@ -394,6 +394,29 @@ pub async fn serve_stdio<H: Handler>(handler: Arc<H>) {
     let _ = task.await;
 }
 
+
+/// Tell the node a session's details changed (`session/update` with a session-info update): what session-manager
+/// plugins send when an agent's status, or its title, changes.
+pub fn session_updated(
+    peer: &Peer,
+    session_id: &str,
+    meta: &fleetlayer_protocol::ext::SessionMeta,
+    title: Option<String>,
+) {
+    use fleetlayer_protocol::acp::{self, SessionInfoTag, SessionInfoUpdate, SessionNotification, SessionUpdate};
+    use fleetlayer_protocol::ext::{self, meta_key};
+    let n = SessionNotification {
+        session_id: session_id.into(),
+        update: SessionUpdate::Info(SessionInfoUpdate {
+            session_update: SessionInfoTag::SessionInfoUpdate,
+            title,
+            updated_at: Some(jiff::Timestamp::now()),
+            meta: Some(ext::meta_with(meta_key::SESSION, meta)),
+        }),
+    };
+    peer.notify(acp::method::SESSION_UPDATE, &n);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

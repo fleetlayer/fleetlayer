@@ -18,6 +18,38 @@ pub fn shown_session<'a>(own: &'a str, parked: Option<&str>, known: impl IntoIte
     if found.any(|other| other != job) { own } else { job }
 }
 
+/// One entry of Claude Code's session registry: the process and the session it runs.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Registration {
+    pub pid: u32,
+    pub session_id: String,
+    /// The background job this session parked its conversation as (the first characters of the job's session ID).
+    #[serde(default)]
+    pub parked_job_id: Option<String>,
+}
+
+/// Every registration in `dir` (`<claude dir>/sessions`); files that aren't one are skipped.
+pub async fn registrations(dir: &std::path::Path) -> Vec<Registration> {
+    read_registrations(dir).await
+}
+
+/// Every registration in `dir`, read as `T` (a plugin that reads more of each entry than [`Registration`] does).
+pub async fn read_registrations<T: serde::de::DeserializeOwned>(dir: &std::path::Path) -> Vec<T> {
+    let mut out = vec![];
+    let Ok(mut rd) = tokio::fs::read_dir(dir).await else { return out };
+    while let Ok(Some(entry)) = rd.next_entry().await {
+        let p = entry.path();
+        if p.extension().is_some_and(|e| e == "json")
+            && let Ok(bytes) = tokio::fs::read(&p).await
+            && let Ok(r) = serde_json::from_slice::<T>(&bytes)
+        {
+            out.push(r);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::shown_session;

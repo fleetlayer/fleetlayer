@@ -7,14 +7,14 @@ SSH hosts and remote Orca servers, has an iOS and Android app, and adds bots you
 ([README](https://github.com/stablyai/orca#readme)). It's open source under the MIT licence; sign-in, the phone relay
 and the bots' connectors are Orca's hosted service, Orca Cloud.
 
-Fleetlayer connects the agent sessions you already run, in herdr, Rex or tmux, on your laptop, a home server or a VPS,
+Fleetlayer connects the agent sessions you already run, in Orca, herdr, Rex or tmux, on your laptop, a home server or a VPS,
 into one fleet. Any session can message any other by name, events reach the agent that owns the work, and each agent
 works under access rules you set, with approvals and an audit log ([How Fleetlayer fits together](concepts.md)). It's
 open source under the Apache License 2.0, and you run every piece yourself.
 
 The short version: Orca is where you drive your coding agents. Fleetlayer runs all your agents (coding, email,
 infrastructure, your team's, your family's) as one fleet across machines and accounts, with rules you can trust, and
-it sits beside Orca instead of replacing it.
+it works with Orca instead of replacing it.
 
 Everything this page says about Orca comes from its public documentation and its source on GitHub, linked beside each
 claim, as of 8 December 2026. Fleetlayer's side is checked against its own docs.
@@ -48,9 +48,9 @@ claim, as of 8 December 2026. Fleetlayer's side is checked against its own docs.
 - **Your agents do more than code.** An agent that reads your email, one that runs your servers, one that keeps your
   books: each is a session in your session manager, on whichever machine suits it, and they can all reach each other
   by name ([Watch, steer and message](guides/day-to-day.md)).
-- **You want to keep your session manager.** Fleetlayer works with herdr, Rex or tmux, so the agent runs in its usual
-  terminal and your own terminals and apps keep working beside it ([Requirements](requirements.md)). Orca runs its own
-  terminals and worktrees.
+- **You want to keep your session manager.** Fleetlayer works with herdr, Rex, tmux and Orca itself, so the agent runs
+  in its usual terminal and your own terminals and apps keep working beside it ([Requirements](requirements.md)). Orca
+  runs its own terminals and worktrees.
 - **You want agents to ask before they act.** Fleetlayer leaves your agents in their harness's normal modes, so
   Claude Code asks before it runs a command, and you answer from your phone, the dashboard or any terminal
   ([Approvals](approvals.md)). Orca starts every agent with its permission-bypass flag
@@ -98,7 +98,7 @@ once when it's done, and CI results, webhooks and chat rooms reach the session t
 | | Orca | Fleetlayer |
 |---|---|---|
 | What it is | A desktop app (Electron), a headless runtime for servers (`orca serve`), a CLI and a phone app ([Ways to run](https://orca.dev/docs/ways-to-run)) | A node per machine or Unix user, one control plane for the fleet, plugins as separate programs ([How it fits together](concepts.md)) |
-| Running the agent | Orca runs each agent in its own terminal or chat view ([Agents and sessions](https://orca.dev/docs/model/agents-sessions)) | The agent runs in your session manager (herdr, Rex, tmux) and Fleetlayer attaches to it ([Harnesses](harnesses.md)) |
+| Running the agent | Orca runs each agent in its own terminal or chat view ([Agents and sessions](https://orca.dev/docs/model/agents-sessions)) | The agent runs in your session manager (herdr, Rex, tmux, or Orca) and Fleetlayer attaches to it ([Harnesses](harnesses.md)) |
 | Agents | More than forty coding CLIs ([Supported agents](https://orca.dev/docs/agents/supported)) | Claude Code, Codex, pi, OpenCode, Gemini CLI, Cursor's CLI and oh-my-pi, at different depths ([Harnesses](harnesses.md)) |
 | Several machines | SSH hosts, paired Orca servers, or a cloud VM per worktree ([Ways to run](https://orca.dev/docs/ways-to-run)) | Every session in one fleet under a stable `tab@node` name, each node keeping one outbound connection ([Add a machine](guides/node-services.md)) |
 | Worktrees, diffs, pull requests | Built in ([Worktrees](https://orca.dev/docs/model/worktrees), [Review AI output](https://orca.dev/docs/review/annotate-ai-diff)) | Not Fleetlayer's job: your agents and tools handle them |
@@ -119,9 +119,16 @@ once when it's done, and CI results, webhooks and chat rooms reach the session t
 
 ## Using them together
 
-Any agent that can run a shell command can use Fleetlayer's command line, so an agent Orca runs on a computer with a
-Fleetlayer node can message a session in your fleet, or use a shared tool, under that computer's rules
-([Requirements](requirements.md)). Fleetlayer doesn't list Orca's own agents as sessions: it lists, messages and starts
-sessions in herdr, Rex and tmux, so an Orca agent can't be messaged by name from the fleet.
+Keep working in Orca, and add Fleetlayer on the same computer with its Orca add-on ([fleetlayer-orca](plugins/orca.md)).
+Each agent in an Orca terminal becomes a session in your fleet, named after its worktree (`fix-login@laptop`), with its
+status from Orca. Any session on any machine can then message it by name, and you can see it, interrupt it or close it
+from the dashboard, your phone or the command line. Starting and resuming Orca sessions from the fleet is coming next.
+
+Agents in Orca can use Fleetlayer's command line too: message a session elsewhere in your fleet, hear CI results for
+their branch, or use a shared tool, under that computer's rules ([Requirements](requirements.md)).
+
+Orca's own settings stay in charge of the agents it starts, including **Agent permissions**, which defaults to
+bypassing permission prompts. [fleetlayer-orca](plugins/orca.md#approvals-and-orcas-permission-settings) explains what
+that means for approvals.
 
 To start with Fleetlayer, see [Start here](getting-started.md).

@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use fleetlayer_plugin::{Handler, Peer, answer, params};
 use fleetlayer_protocol::acp::{
     self, Capabilities, Implementation, InitializeRequest, InitializeResponse, ListSessionsResponse, SessionInfo,
-    SessionInfoTag, SessionInfoUpdate, SessionNotification, SessionRef, SessionUpdate,
+    SessionRef,
 };
 use fleetlayer_protocol::ext::{
     self, Deliver, Delivered, How, NodeMeta, OpenSession, OpenedSession, PluginMeta, Roles, SessionEnded,
@@ -544,16 +544,7 @@ async fn poll(plugin: &Arc<Plugin>, peer: &Peer) {
 }
 
 fn update(peer: &Peer, session_id: &str, meta: SessionMeta, title: Option<String>) {
-    let n = SessionNotification {
-        session_id: session_id.into(),
-        update: SessionUpdate::Info(SessionInfoUpdate {
-            session_update: SessionInfoTag::SessionInfoUpdate,
-            title,
-            updated_at: Some(Timestamp::now()),
-            meta: Some(ext::meta_with(meta_key::SESSION, &meta)),
-        }),
-    };
-    peer.notify(acp::method::SESSION_UPDATE, &n);
+    fleetlayer_plugin::session_updated(peer, session_id, &meta, title);
 }
 
 fn ended(peer: &Peer, session_id: &str, how: How) {

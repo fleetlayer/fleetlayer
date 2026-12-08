@@ -98,6 +98,7 @@ export const pages = [
   { file: "guides/driving-claude-code", group: "Building software", label: "Driving Claude Code from outside", description: "Answer Claude Code's prompts, type into its sessions safely, and read its queue and transcript from another program, with the traps we found." },
   { file: "guides/make-it-yours", group: "Building software", label: "Make it yours", description: "Change Fleetlayer, run your own build on your machines, and contribute it back if you like." },
   { file: "directory", group: "Plugins", label: "Plugin directory", generated: true },
+  { file: "plugins/orca", group: "Plugins", label: "Orca", description: "Put the agents you run in Orca's terminals in your fleet, with their status, messages by name from any session, and close and interrupt from anywhere, while you keep working in Orca." },
   { file: "plugins/rex", group: "Plugins", label: "Rex", description: "Set up and configure the Rex session manager plugin." },
   { file: "plugins/tmux", group: "Plugins", label: "tmux", description: "Put the Claude Code and Codex sessions you run in tmux panes in your fleet: their status, messages and webhooks, prompts answered from anywhere, sessions started and closed remotely, and fleetlayer attach, without changing your layout." },
   { file: "plugins/summaries", group: "Plugins", label: "Summaries", description: "Get a one-liner, a paragraph and a page summarising each hour of every agent session, without reading transcripts." },

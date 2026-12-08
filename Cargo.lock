@@ -2484,6 +2484,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleetlayer-orca"
+version = "0.4.29"
+dependencies = [
+ "async-trait",
+ "fleetlayer-plugin",
+ "fleetlayer-protocol",
+ "jiff 1.0.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "fleetlayer-pages"
 version = "0.4.29"
 dependencies = [
@@ -2570,6 +2586,7 @@ version = "0.4.29"
 dependencies = [
  "async-trait",
  "fleetlayer-protocol",
+ "jiff 1.0.3",
  "serde",
  "serde_json",
  "tokio",
