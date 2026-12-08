@@ -58,7 +58,6 @@ pub mod common {
 
 /// What an empty state offers: a page to go to, or a command to run on a computer.
 pub enum Action<'a> {
-    None,
     /// A primary button to a page of the dashboard: `(href, label)`.
     Button(&'a str, &'a str),
     /// A command to copy, then a quiet text link to the guide: `(command, link text, href)`.
@@ -70,7 +69,6 @@ pub enum Action<'a> {
 pub fn block(title: &str, body: Option<&str>, action: Action) -> String {
     let body = body.map(|b| format!("<p>{}</p>", esc(b))).unwrap_or_default();
     let action = match action {
-        Action::None => String::new(),
         Action::Button(href, label) => {
             format!(r#"<a class="btn btn-primary" href="{}">{}</a>"#, esc(href), esc(label))
         }
