@@ -13,6 +13,7 @@ import ai.fleetlayer.mobile.core.FleetView
 import ai.fleetlayer.mobile.core.IconChoice
 import ai.fleetlayer.mobile.core.PlaneRootCrypto
 import ai.fleetlayer.mobile.core.PushOpen
+import ai.fleetlayer.mobile.core.PushPermission
 import ai.fleetlayer.mobile.core.PushPlatform
 import ai.fleetlayer.mobile.core.PushRequests
 import ai.fleetlayer.mobile.core.SealedSummaries
@@ -130,6 +131,9 @@ class AppModel(
     private val suggestions: ShareSuggestions? = null,
     /** Push notifications on this platform: null where the app doesn't get them (the demo, the screenshots). */
     private val push: PushPlatform? = null,
+    /** Whether the person said Not now to the question about notifications ([pushNotNow]), and keeping that. */
+    pushLater: Boolean = false,
+    private val keepPushLater: (Boolean) -> Unit = {},
     /** Where the share sheet leaves the messages it sent ([SharedMessage]), for the conversations to show. */
     private val sharedSent: Folder? = null,
     /** A fleet's plane root, as this phone handles it: null where the phone can't hold an admin key (the demo). */
@@ -535,20 +539,46 @@ class AppModel(
     }
 
     private var pushing: Job? = null
+    /** The person said Not now to the question about notifications: Settings offers it instead. */
+    var pushLater: Boolean by mutableStateOf(pushLater)
+        private set
+
+    /**
+     * Whether to ask the person about notifications now (sc-11101): a fleet offers them, the system hasn't asked yet,
+     * and the person hasn't said Not now. The question gives the reason first; only its Allow brings up the system's.
+     */
+    var asksPush: Boolean by mutableStateOf(false)
+        private set
+
+    /** What the system says about this app's notifications, as last read; null where the app doesn't get them. */
+    var pushPermission: PushPermission? by mutableStateOf(null)
+        private set
 
     /**
      * Makes every fleet's push registration current: on start, on signing in, and when the system gives a new push
-     * token ([pushTokenChanged]). A fleet that can't be reached now is tried again the next time.
+     * token ([pushTokenChanged]). A fleet that can't be reached now is tried again the next time. Until the person is
+     * allowed notifications, nothing here asks the system ([PushPlatform.token] would): a fleet that offers them sets
+     * [asksPush] instead, unless `ask` (the person just said yes to [asksPush]'s question).
      */
-    fun refreshPush() {
+    fun refreshPush(ask: Boolean = false) {
         val push = push ?: return
-        if (pushing?.isActive == true) return
+        if (pushing?.isActive == true) {
+            if (!ask) return
+            pushing?.cancel()
+        }
         val fleets = accounts.mapNotNull { account -> tokens.token(account.tokenName)?.let { account to it } }
         pushing = scope.launch {
+            val permission = push.permission()
+            pushPermission = permission
             for ((account, token) in fleets) {
                 val plane = Client(transport(Endpoint(account.address, token)))
                 try {
                     val offer = plane.me().push ?: continue
+                    if (permission != PushPermission.ALLOWED && !ask) {
+                        val offered = offer.relays.isNotEmpty() && push.platform != null
+                        if (permission == PushPermission.NOT_ASKED && offered && !pushLater) asksPush = true
+                        continue
+                    }
                     refreshFleetPush(account.tokenName, offer, push, plane) { address, key -> Client(transport(Endpoint(address, key ?: ""))) }
                 } catch (e: CancellationException) {
                     throw e
@@ -556,7 +586,29 @@ class AppModel(
                     // Unreachable, refused or unreadable: the next refresh tries again.
                 }
             }
+            // What the person said to the system's question, for Settings.
+            if (ask) pushPermission = push.permission()
         }
+    }
+
+    /** The person said yes to the question about notifications: the system's own question comes now. */
+    fun allowPush() {
+        asksPush = false
+        pushLater = false
+        keepPushLater(false)
+        refreshPush(ask = true)
+    }
+
+    /** The person said Not now: not asked again by itself, only from Settings ([allowPush] there). */
+    fun pushNotNow() {
+        asksPush = false
+        pushLater = true
+        keepPushLater(true)
+    }
+
+    /** Notifications the person refused at the system's question are turned back on in the system's settings. */
+    fun openPushSettings() {
+        push?.openSettings()
     }
 
     /** The system gave a new push token: every fleet's relay is told. */

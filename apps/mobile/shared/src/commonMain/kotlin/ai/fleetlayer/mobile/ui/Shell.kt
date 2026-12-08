@@ -1,5 +1,12 @@
 package ai.fleetlayer.mobile.ui
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.graphics.Color
+import org.jetbrains.compose.resources.painterResource
+import ai.fleetlayer.mobile.resources.Res
+import ai.fleetlayer.mobile.resources.app_icon
 import ai.fleetlayer.mobile.app.AppModel
 import ai.fleetlayer.mobile.app.Lock
 import ai.fleetlayer.mobile.app.OpenLock
@@ -155,6 +162,7 @@ fun Shell(model: AppModel, lock: Lock = remember { Lock(OpenLock()) }, start: St
         Box(Modifier.fillMaxSize().hidesKeyboard()) {
             if (model.current == null) ConnectScreen() else Tabs(model, start)
             AddsALinkedFleet(model)
+            AsksForNotifications(model, shown = enabled && !lock.covers(enabled))
             LockCover(lock, enabled)
         }
         LocksInBackground(lock, enabled)
@@ -176,6 +184,49 @@ private fun AddsALinkedFleet(model: AppModel) {
     }
     // Signed in to the new one: it's the fleet shown now.
     LaunchedEffect(model.current?.id) { if (model.current?.id != shown) adding = false }
+}
+
+/**
+ * Asks about notifications once a fleet offers them and the system hasn't asked yet (sc-11101): the reason first, and
+ * the system's own question only after Allow. `-demoPage notifications` shows it for the screenshots.
+ */
+@Composable
+private fun AsksForNotifications(model: AppModel, shown: Boolean) {
+    val startPage = LocalStartPage.current
+    var picture by remember { mutableStateOf(startPage == "notifications") }
+    if (!shown || !(model.asksPush || picture)) return
+    Ask(
+        "Turn on notifications?",
+        "So your agents can reach you.",
+        yes = "Allow",
+        no = "Not now",
+        onYes = {
+            picture = false
+            model.allowPush()
+        },
+        onNo = {
+            picture = false
+            model.pushNotNow()
+        },
+        shows = { SampleNotification() },
+    )
+}
+
+/** What a notification will look like (DESIGN.md: show what it will be before the system's question): made up, never a real session. */
+@Composable
+private fun SampleNotification() {
+    Row(
+        Modifier.padding(top = 12.dp).fillMaxWidth().background(if (colours.dark) Color(0xFF3A3A3C) else Color.White, RoundedCornerShape(18.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Image(painterResource(Res.drawable.app_icon), contentDescription = null, Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)))
+        Column(Modifier.weight(1f)) {
+            Txt("deploy on server", Type.subheadline.copy(fontWeight = FontWeight.SemiBold), colours.label, maxLines = 1)
+            Txt("Should the release ship as 2.0.0?", Type.subheadline, colours.secondary, maxLines = 2)
+        }
+    }
 }
 
 /**

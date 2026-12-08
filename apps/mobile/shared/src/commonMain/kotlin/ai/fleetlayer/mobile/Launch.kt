@@ -117,6 +117,8 @@ fun launch(
         },
         crashReports = crashReports,
         push = phone.push,
+        pushLater = preferences.bool(Preferences.PUSH_LATER) ?: false,
+        keepPushLater = { preferences.set(Preferences.PUSH_LATER, it.takeIf { later -> later }) },
         sharedSent = phone.handoff?.folder(SHARED_SENT),
         planeRootsFor = planeRoots(phone.approverKeys, preferences, phone.secrets),
         sealingKey = phone.sealingKey,

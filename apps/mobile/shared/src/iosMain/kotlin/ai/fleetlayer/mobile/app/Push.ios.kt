@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.app
 
+import ai.fleetlayer.mobile.core.PushPermission
 import ai.fleetlayer.mobile.core.PushPlatform
 import ai.fleetlayer.mobile.core.PushRegistration
 import ai.fleetlayer.mobile.ui.toByteArray
@@ -35,7 +36,12 @@ import platform.Security.kSecClass
 import platform.Security.kSecClassGenericPassword
 import platform.Security.kSecReturnData
 import platform.Security.kSecValueData
+import platform.Foundation.NSURL
+import platform.UIKit.UIApplication
+import platform.UIKit.UIApplicationOpenSettingsURLString
 import platform.UserNotifications.UNAuthorizationOptionAlert
+import platform.UserNotifications.UNAuthorizationStatusDenied
+import platform.UserNotifications.UNAuthorizationStatusNotDetermined
 import platform.UserNotifications.UNAuthorizationOptionBadge
 import platform.UserNotifications.UNAuthorizationOptionSound
 import platform.UserNotifications.UNUserNotificationCenter
@@ -120,6 +126,25 @@ class IosPush(private val group: String?) : PushPlatform {
         val askApple = IosPushBridge.askApple ?: return@withContext null
         askApple()
         withTimeoutOrNull(30_000) { arrived.await() }.also { IosPushBridge.waiting = null }
+    }
+
+    override suspend fun permission(): PushPermission {
+        val read = CompletableDeferred<PushPermission>()
+        UNUserNotificationCenter.currentNotificationCenter().getNotificationSettingsWithCompletionHandler { settings ->
+            read.complete(
+                when (settings?.authorizationStatus) {
+                    UNAuthorizationStatusNotDetermined -> PushPermission.NOT_ASKED
+                    UNAuthorizationStatusDenied -> PushPermission.REFUSED
+                    else -> PushPermission.ALLOWED
+                },
+            )
+        }
+        return read.await()
+    }
+
+    override fun openSettings() {
+        val url = NSURL.URLWithString(UIApplicationOpenSettingsURLString) ?: return
+        UIApplication.sharedApplication.openURL(url, emptyMap<Any?, Any?>(), null)
     }
 
     // Checked: an unchecked failure would leave 32 zero bytes, a key anyone can work out, and the relay could read

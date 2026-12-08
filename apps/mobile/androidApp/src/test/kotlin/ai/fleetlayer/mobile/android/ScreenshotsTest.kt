@@ -51,6 +51,8 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "machines" to Screen(listOf("-place.tab", "2"), "Machines"),
             "usage" to Screen(listOf("-place.tab", "4"), "Usage"),
             "settings" to Screen(listOf("-place.tab", "3"), "Settings"),
+            // The question before the system's own about notifications (sc-11101).
+            "notifications" to Screen(listOf("-demoPage", "notifications"), "Should the release ship as 2.0.0?"),
             "newsession" to Screen(listOf("-demoPage", "new"), "Usage tier"),
             "prompt-form" to Screen(listOf("-demoExtras", "-demoPrompt", "form", "-place.sessions", "onboarding-1@server"), "Inline annotations"),
             "prompt-plan" to Screen(listOf("-demoExtras", "-demoPrompt", "plan", "-place.sessions", "onboarding-1@server"), "Tell Claude what to change"),

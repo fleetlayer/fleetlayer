@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.ui
 
+import ai.fleetlayer.mobile.core.PushPermission
 import ai.fleetlayer.mobile.core.HexColour
 import ai.fleetlayer.mobile.core.MarkColours
 import ai.fleetlayer.mobile.core.RowSize
@@ -79,6 +80,14 @@ fun SettingsScreen(push: (Route) -> Unit) {
             FormSection(gap = 4.dp) {
                 row { PushRow(it, "Approve from this phone") { push(Route.Approver) } }
                 if (model.planeRoots() != null) row { PushRow(it, "Plane root") { push(Route.PlaneRoot) } }
+            }
+            // Notifications the person put off at the app's question, or refused at the system's (sc-11101).
+            when {
+                model.pushPermission == PushPermission.NOT_ASKED && model.pushLater ->
+                    FormSection { row { ButtonRow(it, "Turn on notifications") { model.allowPush() } } }
+                model.pushPermission == PushPermission.REFUSED ->
+                    FormSection { row { ButtonRow(it, "Turn on notifications in Settings") { model.openPushSettings() } } }
+                else -> Unit
             }
             FormSection { row { ToggleRow(it, "Show conversation details", settings.debug) { on -> model.settings = model.settings.copy(debug = on) } } }
             model.crashReports?.takeIf { it.available }?.let { reports ->
