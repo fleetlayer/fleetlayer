@@ -16,6 +16,8 @@ async fn the_usage_page_counts_sessions_per_model_and_moves_them() {
     assert!(page.contains(r#"id="model-opus""#) && page.contains("Opus 5.5"), "{page}");
     assert!(page.contains(r#"action="/_/models/move""#) && page.contains(r#"<option value="fable">Fable</option>"#));
     assert!(!page.contains(r#"<option value="opus">Opus</option>"#), "never offers the model they're on");
+    // The live view keeps the form open, ticks and all, across refreshes while it is open.
+    assert!(page.contains(r#"<details class="fold model-move" data-keep="model-move/opus">"#), "{page}");
     let to = |r: Response| {
         let l = r.headers()[header::LOCATION].to_str().unwrap().to_string();
         percent_decode(&l)
