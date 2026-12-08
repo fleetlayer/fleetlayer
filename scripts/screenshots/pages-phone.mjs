@@ -41,6 +41,15 @@ function pinned(v) {
   return o;
 }
 
+// The session's state, pinned too: both phones and both themes run against one demo service at once, so a message
+// another run just sent can leave the session working when this run looks (chat, chat-typing and chat-attach flipped
+// between Working and Idle from one build to the next). The long thread sets its own.
+function steady(j) {
+  return j && typeof j === "object" && !Array.isArray(j) && "status" in j
+    ? { ...j, status: "idle" }
+    : j;
+}
+
 // The chat's answers on their way to the page, with their times pinned.
 async function pinTimes(p, rewrite = (j) => j) {
   await p.route(/\/_\/chat\/demo\//, async (route) => {
@@ -50,7 +59,7 @@ async function pinTimes(p, rewrite = (j) => j) {
     const type = res.headers()["content-type"] ?? "";
     if (!type.includes("json")) return route.fulfill({ response: res });
     const json = pinned(await res.json());
-    await route.fulfill({ response: res, json: route.request().method() === "GET" ? rewrite(json) : json });
+    await route.fulfill({ response: res, json: route.request().method() === "GET" ? rewrite(steady(json)) : json });
   });
 }
 
