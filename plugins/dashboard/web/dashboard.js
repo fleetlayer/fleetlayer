@@ -1027,10 +1027,16 @@ document.addEventListener("submit", (e) => {
 (() => {
   const ready = (f) => {
     if (f.classList.contains("is-sending")) return;
-    // A lone step (sc-10984): Done sends at once; its note's Send waits for words.
+    // A lone step (sc-10984): Done sends at once; its note's Send waits for words. Once there are words, the person has
+    // said they're not done, so Send note leads and Done steps back (Done still sends the words with it).
     if (f.matches("[data-one-click]")) {
       const note = f.querySelector("[data-step-send]");
-      if (note) note.disabled = !f.querySelector("textarea")?.value.trim();
+      const words = Boolean(f.querySelector("textarea")?.value.trim());
+      if (note) {
+        note.disabled = !words;
+        note.classList.toggle("btn-primary", words);
+      }
+      f.querySelector("[data-step-done]")?.classList.toggle("btn-primary", !words);
       return;
     }
     const send = f.querySelector(".prompt-send button");
@@ -1048,15 +1054,15 @@ document.addEventListener("submit", (e) => {
     const keep = e.target.closest("[data-keep]");
     if (!f || !keep) return;
     keep.dataset.dirty = "1";
+    if (!f.matches("form.q-answer")) return;
     const q = e.target.closest("fieldset[data-q]");
-    if (q && f.matches("form.q-answer")) {
-      if (e.target.matches("textarea") && e.target.value.trim()) {
-        q.querySelectorAll('input[type="radio"]').forEach((r) => { r.checked = false; });
-      } else if (e.target.matches('input[type="radio"]') && e.target.checked) {
-        q.querySelectorAll("textarea").forEach((t) => { t.value = ""; });
-      }
-      ready(f);
+    if (q && e.target.matches("textarea") && e.target.value.trim()) {
+      q.querySelectorAll('input[type="radio"]').forEach((r) => { r.checked = false; });
+    } else if (q && e.target.matches('input[type="radio"]') && e.target.checked) {
+      q.querySelectorAll("textarea").forEach((t) => { t.value = ""; });
     }
+    // A lone step's note sits outside any fieldset, and its Send waits for words too.
+    ready(f);
   };
   document.addEventListener("input", touched);
   document.addEventListener("change", touched);
