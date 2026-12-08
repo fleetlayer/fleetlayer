@@ -79,7 +79,7 @@ fun SettingsScreen(push: (Route) -> Unit) {
             }
             FormSection(gap = 4.dp) {
                 row { PushRow(it, "Approve from this phone") { push(Route.Approver) } }
-                if (model.planeRoots() != null) row { PushRow(it, "Plane root") { push(Route.PlaneRoot) } }
+                if (model.planeRoots() != null) row { PushRow(it, "Recovery kit") { push(Route.PlaneRoot) } }
             }
             // Notifications the person put off at the app's question, or refused at the system's (sc-11101).
             when {

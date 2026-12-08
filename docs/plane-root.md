@@ -183,8 +183,8 @@ renamed. Store the new kit as you did the first.
 
 ## In the Fleetlayer app
 
-On the phone app (the iPhone app, and the Android app, which is built but not released yet), **Settings, then Plane
-root**, for the fleet that's shown:
+On the phone app (the iPhone app, and the Android app, which is built but not released yet), **Settings, then Recovery
+kit**, for the fleet that's shown (the app says "control plane" and "fleet key" where these docs say plane and root):
 
 - **A plane waiting for its owner** (a [hosted cell](cells.md), whose card answers `{"state": "waiting"}`): it takes
   the setup code from your account page and sets the plane up ([Plane identity](plane-identity.md#a-plane-set-up-by-its-owners-app)).
@@ -192,15 +192,17 @@ root**, for the fleet that's shown:
   it. It keeps the seed on this phone alone (the Keychain, or a file the Android Keystore seals; never in the share
   sheet's group) until the root is made, so an app closed between the two steps finishes with the same key: the plane
   refuses any other for good. It checks the card's ID and recovery key against what it sent, then goes on as below
-  with the same code filled in. A plane someone else set up first is refused with "someone else may have set it up
+  with the same code filled in (**Set up**). A plane someone else set up first is refused with "someone else may have set it up
   first": don't use it.
 - **No root yet:** it shows the plane's ID from its card (checked to come from the card's keys) for you to compare
-  with your plane's page, and takes the setup code. Make the root makes this phone's admin key in its secure hardware
+  with your plane's page, and takes the setup code. **Make the recovery kit** makes this phone's admin key in its secure hardware
   (the Secure Enclave, or the Android Keystore's StrongBox or TEE), which signs only with your face or fingerprint,
-  signs version 1 with it and sends it. The recovery kit is shown once, to copy into your password manager or print:
+  signs version 1 with it and sends it. The recovery kit is shown once: **Save the kit…** opens the share sheet, to
+  save it in your password manager or Files on this phone (AirDrop is left out), or print it from there:
   the app never keeps the recovery key, and asks before the kit is closed. It's held by the app, not the page, so
-  leaving the page or turning the phone doesn't lose it. Copying it puts it on this phone's clipboard only (never
-  Universal Clipboard to a Mac where agents run), marked sensitive on Android, and clears it after two minutes.
+  leaving the page or turning the phone doesn't lose it. **Copy the code** puts the code on this phone's clipboard
+  only (never Universal Clipboard to a Mac where agents run, so it won't paste on your Mac), marked sensitive on
+  Android, and clears it after two minutes; the app says so when it's copied.
   Android also keeps the kit out of screenshots and the recent apps; an iPhone can't stop a screenshot, but covers
   the kit when the app leaves the screen, so the app switcher's picture doesn't show it.
 - **A root:** its ID, version, how many admins it has and whether this phone is one, which comes from the key in its

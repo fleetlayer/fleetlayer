@@ -56,7 +56,7 @@ fun BrowsersPage(back: () -> Unit) {
             } catch (e: PlaneRootProblem) {
                 problem = e.message
             } catch (e: Exception) {
-                problem = "Couldn't reach the plane."
+                problem = "Couldn't reach the control plane."
             } finally {
                 busy = false
             }
@@ -67,7 +67,7 @@ fun BrowsersPage(back: () -> Unit) {
 
     Pushed("Browsers", back) {
         FormScroll {
-            FormSection(footer = "Scan the code on your plane's dashboard.") {
+            FormSection(footer = "Scan the code on your fleet's dashboard.") {
                 row { ButtonRow(it, "Pair a browser", enabled = pairing != null && !busy) { pairingOpen = true } }
             }
             val shown = keys
@@ -140,7 +140,7 @@ private fun PairSheet(pairing: BrowserPairing, known: List<String>, dismiss: () 
             } catch (e: PlaneRootProblem) {
                 problem = e.message
             } catch (e: Exception) {
-                problem = "Couldn't reach the plane."
+                problem = "Couldn't reach the control plane."
             } finally {
                 busy = false
             }

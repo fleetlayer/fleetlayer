@@ -126,15 +126,15 @@ class PlaneRoots(
         val (versions, proof) = chain() ?: run {
             if (kept?.pin != null) {
                 throw PlaneRootProblem(
-                    "This plane no longer serves its root, and this phone has seen root ${kept.pin.root}: don't make " +
-                        "another. Check with your plane's other admins.",
+                    "Your control plane no longer serves your fleet's keys, and this phone has seen fleet key ${kept.pin.root}: " +
+                        "don't make another. Check with your fleet's other admin devices.",
                 )
             }
             // A version 1 sent and not served (yet): its key stays until another root or another try replaces it.
             return RootStanding.None(plane)
         }
         val state = PlaneRoot.replay(versions, kept?.pin?.root, now(), crypto)
-        if (state.plane != plane) throw PlaneRootProblem("This address serves plane $plane, and its root names plane ${state.plane}.")
+        if (state.plane != plane) throw PlaneRootProblem("This address serves control plane $plane, and your fleet's keys name control plane ${state.plane}.")
         PlaneRoot.checkPin(kept?.pin, versions, state)
         // A plane its owner's app set up counts only with the kit proof that its root is the owner's (sc-10930).
         PlaneRoot.checkKitServed(card, versions, proof, crypto)
@@ -184,20 +184,20 @@ class PlaneRoots(
      * signature never removes the key: it's the plane's admin key.
      */
     internal suspend fun signAsAdmin(prompt: String, statement: (PlaneRootState, String) -> ByteArray): AdminSigned {
-        val made = standing() as? RootStanding.Made ?: throw PlaneRootProblem("This plane has no root yet.")
+        val made = standing() as? RootStanding.Made ?: throw PlaneRootProblem("Your fleet has no recovery kit yet.")
         if (!made.admin) {
             throw PlaneRootProblem(
-                if (made.keyGone) "This phone's admin key isn't on it any more: recover the plane with its kit." else "This phone isn't one of the plane's admins.",
+                if (made.keyGone) "This phone's admin key isn't on it any more: recover with your recovery kit." else "This phone isn't one of your fleet's admin devices.",
             )
         }
         val held = kept(made.plane)?.keyName?.let(hardware::find)?.takeIf { it.inHardware && it.presenceEveryUse }
-            ?: throw PlaneRootProblem("This phone isn't one of the plane's admins.")
+            ?: throw PlaneRootProblem("This phone isn't one of your fleet's admin devices.")
         val kid = PlaneRoot.kid(held.publicKey)
         val bytes = statement(made.state, kid)
         val signature = when (val signed = hardware.sign(held, bytes, prompt)) {
             is HardwareSigned.Signature -> signed.bytes
             HardwareSigned.Cancelled -> throw PlaneRootProblem("Cancelled: nothing was signed.")
-            HardwareSigned.Gone -> throw PlaneRootProblem("This phone's admin key can't sign any more: your face or fingerprints changed. Recover the plane with its kit.")
+            HardwareSigned.Gone -> throw PlaneRootProblem("This phone's admin key can't sign any more: your face or fingerprints changed. Recover with your recovery kit.")
             is HardwareSigned.Failed -> throw PlaneRootProblem(signed.why)
         }
         return AdminSigned(made.state, kid, signature)
@@ -222,10 +222,10 @@ class PlaneRoots(
         val public = crypto.ed25519Public(PlaneRoot.signerRecoverySeed(seed))
         val plane = withContext(NonCancellable) { init(code, public) }
         val card = card()
-            ?: throw PlaneRootProblem("The plane says it's set up as $plane, and doesn't show its card yet: try again in a moment.")
-        if (card.id != plane) throw PlaneRootProblem("The plane said it's $plane, and its card says ${card.id}: don't use it.")
+            ?: throw PlaneRootProblem("The control plane says it's set up as $plane, and doesn't show its card yet: try again in a moment.")
+        if (card.id != plane) throw PlaneRootProblem("The control plane said it's $plane, and its card says ${card.id}: don't use it.")
         if (!card.recoveryHash.contentEquals(sha256(public))) {
-            throw PlaneRootProblem("Plane $plane wasn't set up with this phone's recovery key: someone else set it up first. Don't use it.")
+            throw PlaneRootProblem("Control plane $plane wasn't set up with this phone's recovery key: someone else set it up first. Don't use it.")
         }
         requireKitCard(card)
         remember(card)
@@ -240,20 +240,20 @@ class PlaneRoots(
         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
             throw e
         } catch (_: Exception) {
-            throw PlaneRootProblem("Couldn't reach the plane. Asking again is safe.")
+            throw PlaneRootProblem("Couldn't reach the control plane. Asking again is safe.")
         }
         val text = answer.body.decodeToString()
         val reason = lenient { readJson(text) { it.asObject()["error"]?.asString() } }
         return when (answer.status) {
             in 200 until 300 -> lenient { readJson(text) { it.asObject()["plane_id"]?.asString() } }?.takeIf { PlaneRoot.isPlaneId(it) }
-                ?: throw PlaneRootProblem("The plane's answer couldn't be read. Asking again is safe.")
+                ?: throw PlaneRootProblem("The control plane's answer couldn't be read. Asking again is safe.")
             401 -> throw PlaneRootProblem("That setup code is wrong, used or expired.")
             409 -> throw PlaneRootProblem(
-                "The plane refused this phone's recovery key: someone else may have set it up first. Don't use it." +
+                "The control plane refused this phone's recovery key: someone else may have set it up first. Don't use it." +
                     (reason?.let { " ($it)" } ?: ""),
             )
-            in 500 until 600 -> throw PlaneRootProblem("The plane isn't ready: try again in a minute." + (reason?.let { " ($it)" } ?: ""))
-            else -> throw PlaneRootProblem(reason ?: "The plane refused (${answer.status}).")
+            in 500 until 600 -> throw PlaneRootProblem("The control plane isn't ready: try again in a minute." + (reason?.let { " ($it)" } ?: ""))
+            else -> throw PlaneRootProblem(reason ?: "The control plane refused (${answer.status}).")
         }
     }
 
@@ -266,16 +266,16 @@ class PlaneRoots(
         val code = setupCode.trim()
         if (!code.startsWith("frs_")) throw PlaneRootProblem("A setup code starts with frs_.")
         val now = now()
-        val card = card() ?: throw PlaneRootProblem("This plane isn't set up yet.")
-        if (card.id != plane) throw PlaneRootProblem("This address is now plane ${card.id}, not $plane: nothing was made.")
+        val card = card() ?: throw PlaneRootProblem("This control plane isn't set up yet.")
+        if (card.id != plane) throw PlaneRootProblem("This address is now control plane ${card.id}, not $plane: nothing was made.")
         val standing = standingOf(card)
-        if (standing is RootStanding.Made) throw PlaneRootProblem("Plane $plane has a root already (${standing.state.root}).")
+        if (standing is RootStanding.Made) throw PlaneRootProblem("Your fleet has a recovery kit already (fleet key ${standing.state.root}).")
         // A plane set up here: the kit's seed is the one its recovery key came from, so the one kit recovers both, and
         // version 1 carries the kit's proof (the plane refuses it without). A kept seed that doesn't match is another
         // setup's: a fresh kit would be refused, so nothing is made.
         val kept = keptSeed()
         if (kept != null && !keptSeedMatches(card)) {
-            throw PlaneRootProblem("This phone doesn't hold the kit plane $plane was set up with: nothing was made.")
+            throw PlaneRootProblem("This phone doesn't hold the kit control plane $plane was set up with: nothing was made.")
         }
         if (kept != null) requireKitCard(card)
         remember(card)
@@ -283,7 +283,7 @@ class PlaneRoots(
         val name = keyName(plane, 1)
         val held = newKey(name)
         val draft = PlaneRoot.first(plane, PlaneRootAdmin.of(PlaneRootAlg.ES256, held.publicKey), crypto.ed25519Public(seed), now)
-        val v = draft.signed(signature(held, draft.bytes, "Make your plane's root"))
+        val v = draft.signed(signature(held, draft.bytes, "Make your fleet's recovery kit"))
         val state = PlaneRoot.check(null, v, now, crypto)
         val kit = { why: String?, uncertain: Boolean ->
             RecoveryKit(PlaneRoot.recoveryCode(seed), PlaneRoot.kitText(plane, state.root, address, seed, today()), uncertain, why)
@@ -304,12 +304,12 @@ class PlaneRoots(
      * the one used, which stops working.
      */
     suspend fun recover(recoveryCode: String): RecoveryKit {
-        val standing = standing() as? RootStanding.Made ?: throw PlaneRootProblem("This plane has no root to recover.")
+        val standing = standing() as? RootStanding.Made ?: throw PlaneRootProblem("Your fleet has no recovery kit to recover with.")
         val state = standing.state
         val seed = PlaneRoot.parseRecoveryCode(recoveryCode)
         val public = crypto.ed25519Public(seed)
         if (PlaneRoot.recoveryHash(public) != state.recovery) {
-            throw PlaneRootProblem("That recovery code isn't this plane's current one: it may have been used already.")
+            throw PlaneRootProblem("That recovery code isn't your fleet's current one: it may have been used already.")
         }
         val plane = standing.plane
         val before = kept(plane)
@@ -392,19 +392,19 @@ class PlaneRoots(
         val text = answer.body.decodeToString()
         if (answer.status == 503 && lenient { readJson(text) { it.asObject()["state"]?.asString() } } == "waiting") return null
         APIError.from(answer.status, answer.body)?.let { e ->
-            if (e is APIError.NotFound) throw PlaneRootProblem("This fleet's plane has no identity yet: its operator sets that up first.")
+            if (e is APIError.NotFound) throw PlaneRootProblem("This fleet's control plane has no identity yet: whoever runs it sets that up first.")
             throw e
         }
         val card = lenient { readJson(text) { PlaneRoot.cardOf(it) } }
-            ?: throw PlaneRootProblem("This plane's card couldn't be read.")
+            ?: throw PlaneRootProblem("The control plane's card couldn't be read.")
         val id = card.id
         // The plane this fleet's address showed first: a card with another ID is another plane put in its place, and
         // its root would be checked against no pin at all.
         val seen = preferences.string(fleetKey)
         if (seen != null && seen != id) {
             throw PlaneRootProblem(
-                "This fleet's address now shows plane $id, and this phone has seen plane $seen there: the control plane " +
-                    "may have been taken over. Don't act on it; check with your plane's other admins.",
+                "This fleet's address now shows control plane $id, and this phone has seen control plane $seen there: it " +
+                    "may have been taken over. Don't act on it; check with your fleet's other admin devices.",
             )
         }
         return card
@@ -447,7 +447,7 @@ class PlaneRoots(
         } catch (e: PlaneRootProblem) {
             throw e
         } catch (e: Exception) {
-            throw PlaneRootProblem("This plane's root couldn't be read: ${e.message}")
+            throw PlaneRootProblem("Your fleet's keys couldn't be read: ${e.message}")
         }
     }
 

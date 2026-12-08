@@ -108,7 +108,7 @@ or Mac app, or `fleetlayer plane root init` on their computer ([Make the root](p
 1. Derives the plane's recovery key from the root's recovery kit (HKDF-SHA256 of the kit's 32-byte seed with no
    salt, info `fleetlayer-plane-signer-recovery/1`, 32 bytes out as the Ed25519 seed), so the one kit recovers both.
    For the seed 00 01 02 … 1f it's `907a5da62dd02ff6cb3a256113a675ef9375801f7d21f0fc644cf1b6c9a6582d`. The phone app
-   does this in **Settings, then Plane root** ([In the Fleetlayer app](plane-root.md#in-the-fleetlayer-app)).
+   does this in **Settings, then Recovery kit** ([In the Fleetlayer app](plane-root.md#in-the-fleetlayer-app)).
 2. Sends `POST /v1/plane/init` with `{"setup_code", "recovery_public"}` (the public half, base64url). The control
    plane checks the code without using it up and passes the key to the signer, which makes the plane's first key
    around it and keeps no recovery key at all. The answer is `{"plane_id"}`, which the app shows to compare with the

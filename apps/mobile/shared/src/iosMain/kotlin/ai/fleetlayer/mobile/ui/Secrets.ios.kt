@@ -8,6 +8,9 @@ import platform.Foundation.NSDate
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.dateWithTimeIntervalSinceNow
+import platform.UIKit.UIActivityTypeAirDrop
+import platform.UIKit.UIActivityTypeCopyToPasteboard
+import platform.UIKit.UIActivityViewController
 import platform.UIKit.UIApplication
 import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIApplicationWillResignActiveNotification
@@ -32,6 +35,18 @@ internal actual fun rememberSecretCopier(): (String) -> Unit = remember {
                 UIPasteboardOptionExpirationDate to NSDate.dateWithTimeIntervalSinceNow(120.0),
             ),
         )
+    }
+}
+
+/** The share sheet, with AirDrop and the shared clipboard left out: a password manager or Files on this iPhone. */
+@Composable
+internal actual fun rememberSecretSharer(): (String) -> Unit = remember {
+    { text: String ->
+        presenter()?.let { top ->
+            val sheet = UIActivityViewController(activityItems = listOf(text), applicationActivities = null)
+            sheet.excludedActivityTypes = listOf(UIActivityTypeAirDrop, UIActivityTypeCopyToPasteboard)
+            top.presentViewController(sheet, animated = true, completion = null)
+        }
     }
 }
 

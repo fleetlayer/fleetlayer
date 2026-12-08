@@ -8,3 +8,6 @@ internal actual fun rememberSecretCopier(): (String) -> Unit = {}
 
 @Composable
 internal actual fun HideFromScreenshots() {}
+
+@Composable
+internal actual fun rememberSecretSharer(): (String) -> Unit = {}
