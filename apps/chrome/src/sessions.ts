@@ -74,8 +74,11 @@ export class SessionDirectory {
   // The person invited `session` to a tab, from the panel, after the dashboard told that session (as them) it has the
   // tab. Connected now: the tab joins its tabs (and its group). Not connected: the tab goes in a grey group of its own
   // under the session's name, which its next connection takes (`invitedGroups`).
-  async invite(tabId: number, session: string, live: ClientSession | undefined): Promise<void> {
+  async invite(tabId: number, url: string, session: string, live: ClientSession | undefined): Promise<void> {
     const tab = await chrome.tabs.get(tabId);
+    // The agent was told about this page: a tab that has moved on since isn't the one it was told about.
+    if (tab.url !== url)
+      throw new Error('The tab changed: invite it again.');
     if (this._registry.ownerOf(tabId))
       throw new Error('An agent is using this tab already');
     await markPersonsTab(tabId);

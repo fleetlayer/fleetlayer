@@ -63,5 +63,5 @@ export type PageMessage =
   // Fleetlayer: what the chat panel shows for a tab.
   | { type: 'tabContext', tabId: number }
   // Fleetlayer: the person invited a session to a tab from the panel; the connect page looks for its invited group.
-  | { type: 'inviteTab', tabId: number, session: string }
+  | { type: 'inviteTab', tabId: number, session: string, url: string }
   | { type: 'invitedGroups', session: string };

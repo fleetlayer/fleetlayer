@@ -1265,7 +1265,12 @@ signin.restore();
   const invited = document.querySelector("body.framed [data-invited]");
   if (invited && window.parent !== window) {
     window.parent.postMessage(
-      { type: "fleetlayer.invited", session: invited.dataset.invited },
+      {
+        type: "fleetlayer.invited",
+        session: invited.dataset.invited,
+        tabId: Number(invited.dataset.tab),
+        url: invited.dataset.url,
+      },
       "chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm",
     );
   }

@@ -71,16 +71,21 @@ const Invite: React.FC<{ dashboard: string, tab: ActiveTab, onInvited: () => voi
     const onMessage = (e: MessageEvent) => {
       if (e.origin !== dashboard || e.source !== frame.current?.contentWindow)
         return;
-      const data = e.data as { type?: unknown, session?: unknown };
-      if (data?.type !== 'fleetlayer.invited' || typeof data.session !== 'string' || tab.tabId === undefined)
+      const data = e.data as { type?: unknown, session?: unknown, tabId?: unknown, url?: unknown };
+      if (data?.type !== 'fleetlayer.invited' || typeof data.session !== 'string' || typeof data.url !== 'string')
         return;
-      void chrome.runtime.sendMessage<PageMessage>({ type: 'inviteTab', tabId: tab.tabId, session: data.session })
+      // Only the tab this invitation was for, still on the page the agent was told about.
+      if (tab.tabId === undefined || data.tabId !== tab.tabId) {
+        setError('The tab changed: invite it again.');
+        return;
+      }
+      void chrome.runtime.sendMessage<PageMessage>({ type: 'inviteTab', tabId: tab.tabId, session: data.session, url: data.url })
           .then((r: { success: boolean, error?: string }) => r.success ? onInvited() : setError(r.error));
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
   }, [dashboard, tab.tabId, onInvited]);
-  const src = `${dashboard}/_/panel/invite?url=${encodeURIComponent(tab.url ?? '')}&title=${encodeURIComponent(tab.title ?? '')}`;
+  const src = `${dashboard}/_/panel/invite?url=${encodeURIComponent(tab.url ?? '')}&title=${encodeURIComponent(tab.title ?? '')}&tab=${tab.tabId}`;
   return (
     <>
       {error && <p className='notice is-bad' role='alert'>{error}</p>}

@@ -81,10 +81,11 @@ do there is what you'd do on the dashboard, as you.
 - **Only this extension can show the dashboard in a frame, and only the chat.** No website can put your dashboard's
   forms inside its page, and approvals, sharing, restarts and the rest of the dashboard never show in the panel: a
   permission to approve opens in a tab of its own ([details](dashboard.md#in-chromes-side-panel)).
-- **An invitation is a message from you** to the session you picked, saying which tab it now has (address, and the
-  title the page gives itself, quoted as the page's), sent by the dashboard as you, like any other message. Only then
-  does the dashboard's page tell the panel which agent it was, and the extension, hearing it from that page alone,
-  puts the tab in that session's group: straight away when the session is connected, or in a grey group with its name
+- **An invitation is a message from you** to the session you picked, saying it has a tab, sent by the dashboard as
+  you, like any other message. The tab's address and title are the page's own words, so they travel in it as outside
+  data (marked with a random token the page can't know), never as yours. Only then does the dashboard's page tell the
+  panel which agent it was, for which tab and page; the extension, hearing it from that page alone, checks the tab is
+  still on that page and puts it in that session's group: straight away when the session is connected, or in a grey group with its name
   that it takes at its next connection.
 
 ## Build it from source

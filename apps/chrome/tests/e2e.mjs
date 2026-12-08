@@ -230,6 +230,9 @@ if (DASHBOARD) {
 
   // Inviting the agent to a tab of the person's own, while it's connected: the tab joins its tabs.
   const given = await invite('/shop/1', 'connected');
+  // An invitation for a page the tab has left since isn't carried out.
+  const moved = await manage.evaluate(id => chrome.runtime.sendMessage({ type: 'inviteTab', tabId: id, session: 'deploy@edge', url: 'http://127.0.0.1:8123/elsewhere' }), manageTab.id);
+  check(!moved.success && /tab changed/.test(moved.error), `a tab that moved on isn't grouped (${JSON.stringify(moved)})`);
   // The agent closing a tab the person gave it lets go of it: the tab stays open, theirs again.
   const listed = JSON.stringify((await rpc('tools/call', { name: 'browser_tabs', arguments: { action: 'list' } })).result);
   const index = Number(/- (\d+):[^\n]*shop\/1/.exec(JSON.parse(listed).content[0].text)?.[1]);

@@ -69,7 +69,7 @@ class Extension {
       case 'tabContext':
         return await this._sessions.context(message.tabId);
       case 'inviteTab':
-        return await this._sessions.invite(message.tabId, message.session, this._broker.liveSession(message.session));
+        return await this._sessions.invite(message.tabId, message.url, message.session, this._broker.liveSession(message.session));
       case 'invitedGroups':
         return { groupIds: await this._sessions.invitedGroups(message.session) };
       case 'keepalive':
