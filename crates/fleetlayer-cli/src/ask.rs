@@ -60,6 +60,7 @@ pub struct AskArgs {
 #[derive(Subcommand)]
 enum AskCommand {
     /// This session's questions, or one by its ID: open, answered (with the answer) or withdrawn.
+    #[command(visible_alias = "list")]
     Status { id: Option<String> },
     /// Withdraw an open question of this session's.
     Cancel { id: String },
@@ -179,6 +180,9 @@ fn form(a: &AskArgs) -> anyhow::Result<Value> {
         let text = if f == "-" { std::io::read_to_string(std::io::stdin())? } else { f.clone() };
         return Ok(serde_json::from_str(&text)?);
     }
+    if let Some(problem) = a.question.as_deref().and_then(not_a_question) {
+        anyhow::bail!(problem);
+    }
     let flags = fleetlayer_protocol::forms::AskFlags {
         question: a.question.clone(),
         options: a.options.clone(),
@@ -194,4 +198,35 @@ fn form(a: &AskArgs) -> anyhow::Result<Value> {
         replaces: a.replaces.clone(),
     };
     fleetlayer_protocol::forms::ask_form(&flags).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// Why a question given on the command line isn't one: a single word with no question mark is almost always a
+/// mistyped subcommand (`fleetlayer ask ls` sent the person a question reading "ls", 8 Dec 2026), never something to
+/// put in front of them.
+fn not_a_question(question: &str) -> Option<String> {
+    let q = question.trim();
+    if q.contains(char::is_whitespace) || q.contains('?') {
+        return None;
+    }
+    Some(format!(
+        "\"{q}\" isn't a question, so nothing was asked. Ask in a full sentence (a question ends with \"?\", a step \
+         with --done says what to do), or use a subcommand: status (alias list) for this session's questions, pending \
+         for every question waiting on a person, cancel <id> to withdraw one"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::not_a_question;
+
+    #[test]
+    fn a_lone_word_is_a_mistyped_subcommand_not_a_question() {
+        for word in ["list", "ls", "show", "help", " pending ", "Deploy"] {
+            let problem = not_a_question(word).unwrap();
+            assert!(problem.contains("nothing was asked") && problem.contains("status (alias list)"), "{problem}");
+        }
+        for question in ["Deploy?", "Deploy the EU rack now", "Create the deploy key in GitHub"] {
+            assert_eq!(not_a_question(question), None, "{question}");
+        }
+    }
 }
