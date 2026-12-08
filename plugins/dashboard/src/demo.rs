@@ -226,7 +226,7 @@ impl Demo {
     }
 
     /// The handoffs in the demo: one session's work moved to the workers machine.
-    /// An answer given a little while ago, for the Questions page's "Answered recently".
+    /// Answers given a little while ago, which To do leaves out until their sessions catch up.
     pub fn answered(&self, now: i64) -> Vec<crate::questions::Answered> {
         if self.fleet != Fleet::Full {
             return vec![];
@@ -234,21 +234,11 @@ impl Demo {
         vec![
             crate::questions::Answered {
                 key: "reviewer/c310/q_pr9a/1".into(),
-                node: "reviewer".into(),
-                session_id: "c310".into(),
-                session: "pr-review@reviewer".into(),
-                what: "Should the review block on the missing tests for the retry path?".into(),
-                lines: vec!["Yes".into()],
                 at: now - 41 * 60_000,
             },
             crate::questions::Answered {
                 // A step done, with a note (sc-10984).
                 key: "edge/f4e2/q_wh2c/1".into(),
-                node: "edge".into(),
-                session_id: "f4e2".into(),
-                session: "deploy@edge".into(),
-                what: "Rotate the webhook secret in the payments dashboard".into(),
-                lines: vec!["Done, “and the old one is revoked”".into()],
                 at: now - 2 * 60 * 60_000,
             },
         ]
@@ -1217,7 +1207,7 @@ mod tests {
     /// The pages say what shows up there and how, and the computer offers to start a session on it (sc-11014).
     #[test]
     fn a_first_run_shows_one_computer_and_what_to_do() {
-        use crate::views::{Ctx, approvals, overview, sessions};
+        use crate::views::{Ctx, overview, sessions};
         let c = Ctx { can_act: true, csrf: "tok", now: crate::views::now_ms(), stepup: &|_: &str| None, here: "/" };
         let s = super::Demo::of(super::Fleet::One).snapshot();
         assert!(s.errors.is_empty(), "{:?}", s.errors);
@@ -1242,9 +1232,9 @@ mod tests {
         assert!(m.contains("1 machine.") && !m.contains("A node is"), "{m}");
         let x = sessions(&s, &c, Default::default());
         assert!(x.contains("Your sessions show up here") && x.contains(r#"href="/sessions/new""#), "{x}");
-        let a = approvals(&s, &c);
-        assert!(a.contains("Nothing waiting for you") && !a.contains("req-h"), "one quiet line: {a}");
-        assert!(!a.contains("Touch ID"), "no devices to speak of yet: {a}");
+        let a = crate::todo::page(&[], None, Ok(()), &c);
+        assert!(a.contains("Nothing waiting for you"), "one quiet line: {a}");
+        assert!(crate::views::approver_devices(&s, &c).is_empty(), "no devices to speak of yet");
         assert_eq!(super::Demo::of(super::Fleet::One).start_options()["suggested"], "laptop");
 
         let none = super::Demo::of(super::Fleet::None).snapshot();
@@ -1272,19 +1262,17 @@ mod tests {
                 crate::views::access(&s, &c),
                 crate::capacity::page(&s, &c),
                 crate::usage::page(&s, &c, None),
-                crate::questions::page(
-                    &crate::questions::waiting(&s, None, &[], at),
-                    &d.answered(at),
-                    "tok",
-                    Ok(()),
-                    at,
-                ),
+                {
+                    let waiting = crate::questions::waiting(&s, None, &d.answered(at), at);
+                    let pending = s.pending_approvals();
+                    crate::todo::page(&crate::todo::entries(&waiting, &pending), None, Ok(()), &c)
+                },
             ]
             .concat()
         };
         let first = render();
         assert!(first.contains("38 min"), "times are relative to the pinned moment");
-        assert!(first.contains("Which version should it ship as?") && first.contains("Answered recently"));
+        assert!(first.contains("<h1>To do</h1>"));
         for _ in 0..3 {
             assert_eq!(render(), first);
         }

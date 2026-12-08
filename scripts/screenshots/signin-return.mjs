@@ -47,7 +47,19 @@ await page.route("**/_/login?*", (route) => {
   return route.fulfill({ status: 200, contentType: "text/html", body: `<!DOCTYPE html><script>location.replace(${JSON.stringify(next)})</script>` });
 });
 
-// Answers every question of the first card with a text box, the text box with `words`; returns the card's action.
+// Opens To do on the first entry whose card has a text box (one card shows at a time), skipping `skip`'s actions.
+const open = async (skip = []) => {
+  await page.goto(`${base}/todo`);
+  const rows = await page.evaluate(() => [...document.querySelectorAll("a.todo-row")].map((a) => a.getAttribute("href")));
+  for (const href of rows) {
+    await page.goto(`${base}${href}`);
+    const ok = await page.evaluate((skip) => [...document.querySelectorAll("form.q-answer")].some((x) => x.querySelector("textarea") && !skip.includes(x.getAttribute("action"))), skip);
+    if (ok) return href;
+  }
+  fail("no question card with a text box on /todo");
+};
+
+// Answers every question of the card with a text box, the text box with `words`; returns the card's action.
 const fill = async (words, skip = []) => {
   const action = await page.evaluate(({ words, skip }) => {
     const f = [...document.querySelectorAll("form.q-answer")].find((x) => x.querySelector("textarea") && !skip.includes(x.getAttribute("action")));
@@ -65,21 +77,20 @@ const fill = async (words, skip = []) => {
     });
     return f.getAttribute("action");
   }, { words, skip });
-  check(action, "no question card with a text box on /questions");
+  check(action, "no question card with a text box on /todo");
   return action;
 };
 const send = (action) => page.locator(`form[action="${action}"] .prompt-send button`).click();
 const sentWith = (words) => posts.some((p) => [...p.values()].includes(words));
 
-await page.goto(`${base}/questions`);
-
 // 1. The quiet bounce: sent again on its own.
+const firstAt = await open();
 const first = await fill("kept through the bounce");
 await send(first);
-await page.waitForURL(`${base}/questions`, { waitUntil: "load" });
+await page.waitForURL(`${base}${firstAt}`, { waitUntil: "load" });
 await page.waitForFunction(() => document.readyState === "complete");
 await page.waitForTimeout(1500);
-check(trips.length === 1 && trips[0] === "/questions", `one trip through sign-in back to /questions, got ${JSON.stringify(trips)}`);
+check(trips.length === 1 && trips[0] === firstAt, `one trip through sign-in back to ${firstAt}, got ${JSON.stringify(trips)}`);
 check(posts.length === 2, `the answer sent once more after the bounce (posts: ${posts.length})`);
 check(sentWith("kept through the bounce"), "the answer sent again with the same words");
 check(posts[1].get("csrf") !== null, "the new page's form token");
@@ -87,6 +98,7 @@ check(await page.evaluate(() => localStorage.getItem("fleetlayer-signin-keep")) 
 
 // 2. Lost again within five minutes: the notice, and a deliberate sign-in that restores without sending.
 lapsed = true;
+const secondAt = await open([first]);
 const second = await fill("kept for the notice", [first]);
 await send(second);
 const notice = page.locator(".signed-out");
@@ -98,7 +110,7 @@ const note = await page.locator(`form[action="${second}"]`).locator("xpath=ances
 check(!note.includes("didn't go through"), `the card doesn't say "didn't go through": ${note}`);
 const before = posts.length;
 await notice.getByRole("link", { name: "Sign in again" }).click();
-await page.waitForURL(`${base}/questions`, { waitUntil: "load" });
+await page.waitForURL(`${base}${secondAt}`, { waitUntil: "load" });
 await page.waitForTimeout(1500);
 check(trips.length === 2, "Sign in again went through sign-in");
 check(posts.length === before, "a deliberate sign-in doesn't send on its own");
@@ -112,7 +124,7 @@ if (out) {
   mkdirSync(out, { recursive: true });
   for (const width of [1440, 390]) {
     const shot = await browser.newPage({ viewport: { width, height: 900 } });
-    await shot.goto(`${base}/questions`);
+    await shot.goto(`${base}/todo`);
     await shot.evaluate(() => signin.notice());
     await shot.locator(".signed-out").waitFor({ state: "visible" });
     const wide = await shot.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);

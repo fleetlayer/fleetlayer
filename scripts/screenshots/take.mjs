@@ -38,12 +38,12 @@ const fleetPages = [
   // Prompts answered on the page (sc-9814): a permission with its menu, and a form of two questions.
   ["session-prompt", "/sessions/workers/33c7"],
   ["session-question", "/sessions/workers/a7c2"],
-  // Questions agents asked without stopping (sc-10503): the list, and two on a session's page.
-  ["questions", "/questions"],
+  // To do (sc-11407): everything waiting on the person in one list, the first open beside it; a request opened.
+  ["todo", "/todo"],
+  ["todo-approval", "/todo?item=approval%2Fap_7d21"],
   ["session-asked", "/sessions/workers/44aa"],
   ["machines", "/machines"],
   ["events", "/events"],
-  ["approvals", "/approvals"],
   ["access", "/access"],
   ["sync", "/sync"],
   ["capacity", "/capacity"],
@@ -62,8 +62,7 @@ const firstPages = {
     ["first-one-sessions", "/sessions"],
     ["first-one-session-new", "/sessions/new"],
     ["first-one-machines", "/machines"],
-    ["first-one-approvals", "/approvals"],
-    ["first-one-questions", "/questions"],
+    ["first-one-todo", "/todo"],
   ],
   "fleet-none": [
     ["first-none-overview", "/"],

@@ -139,7 +139,7 @@ pub fn starting(node: &str, tab: &str, tier: Option<&str>) -> String {
 /// A refusal that waits for someone to approve the start says where to find it.
 fn approval_hint(problem: &str) -> Option<&'static str> {
     problem.contains("to approve request").then_some(
-        r#"<p class="hint">It waits for an approval: see it on <a href="/approvals">Approvals</a>. Once it's approved, start it again with the same choices.</p>"#,
+        r#"<p class="hint">It waits for an approval: see it on <a href="/todo">To do</a>. Once it's approved, start it again with the same choices.</p>"#,
     )
 }
 

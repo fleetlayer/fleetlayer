@@ -453,7 +453,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/usage", get(page_usage))
         .route("/services", get(page_services))
         .route("/sessions", get(page_sessions))
-        .route("/questions", get(page_questions))
+        .route("/todo", get(page_todo))
+        .route("/questions", get(to_todo))
         .route("/_/live", get(crate::live::stream))
         .route("/managers", get(page_managers))
         .route("/sessions/{node}/{session}", get(page_session))
@@ -464,7 +465,7 @@ pub fn router(app: Arc<App>) -> Router {
         // A POST, but it only reads.
         .route("/_/search", post(search))
         .route("/events", get(page_events))
-        .route("/approvals", get(page_approvals))
+        .route("/approvals", get(to_todo))
         .route("/access", get(page_access))
         .route("/sync", get(page_sync))
         .route("/architecture", get(page_architecture))
@@ -615,10 +616,9 @@ pub(crate) enum Page {
     Usage,
     Services,
     Sessions,
-    Questions,
+    Todo,
     Managers,
     Events,
-    Approvals,
     Access,
     Sync,
     Architecture,
@@ -632,10 +632,9 @@ pub(crate) enum Page {
 const NAV: &[(Page, &str, &str)] = &[
     (Page::Overview, "/", "Overview"),
     (Page::Sessions, "/sessions", "Sessions"),
-    (Page::Questions, "/questions", "Questions"),
+    (Page::Todo, "/todo", "To do"),
     (Page::Managers, "/managers", "Managers"),
     (Page::Events, "/events", "Events"),
-    (Page::Approvals, "/approvals", "Approvals"),
     (Page::Access, "/access", "Access"),
     (Page::Machines, "/machines", "Machines"),
     (Page::Capacity, "/capacity", "Capacity"),
@@ -658,8 +657,7 @@ const SIDEBAR: &[(&str, &[(Page, &str)])] = &[
         &[
             (Page::Overview, "layout-dashboard"),
             (Page::Sessions, "list-details"),
-            (Page::Questions, "help-circle"),
-            (Page::Approvals, "hand-stop"),
+            (Page::Todo, "inbox"),
             (Page::Managers, "terminal-2"),
             (Page::Events, "webhook"),
         ],
@@ -693,6 +691,9 @@ const SIDEBAR: &[(&str, &[(Page, &str)])] = &[
 struct PageQuery {
     #[serde(default)]
     fragment: Option<String>,
+    /// To do's selected entry (`todo::Entry::key`).
+    #[serde(default)]
+    item: Option<String>,
     #[serde(default)]
     node: Option<String>,
     #[serde(default)]
@@ -760,7 +761,7 @@ pub(crate) fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main:
                 r#"<li><a href="{href}"{}>{}<span>{label}</span>{}</a></li>"#,
                 if *p == page { r#" aria-current="page""# } else { "" },
                 crate::icons::icon(icon),
-                if *p == Page::Questions { QUESTIONS_COUNT } else { "" }
+                if *p == Page::Todo { QUESTIONS_COUNT } else { "" }
             );
         }
         nav.push_str("</ul>");
@@ -807,7 +808,7 @@ pub(crate) fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main:
         banner = if app.public.is_some() { DEMO_BANNER } else { "" },
         // What the live stream covers in full: these pages poll only slowly while it's up.
         // A frozen demo holds no stream: nothing changes, and a browser waiting for a quiet network would wait forever.
-        covered = match (views::frozen(), matches!(page, Page::Questions | Page::Approvals)) {
+        covered = match (views::frozen(), matches!(page, Page::Todo)) {
             (true, _) => "",
             (false, true) => r#" data-stream="/_/live" data-stream-covers"#,
             (false, false) => r#" data-stream="/_/live""#,
@@ -947,8 +948,13 @@ async fn page_sessions(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Sessions).await
 }
 
-async fn page_questions(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
-    page(s, h, q, Page::Questions).await
+async fn page_todo(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
+    page(s, h, q, Page::Todo).await
+}
+
+/// Questions and Approvals became To do (sc-11407): their old addresses lead there.
+async fn to_todo() -> Response {
+    axum::response::Redirect::permanent("/todo").into_response()
 }
 
 async fn page_managers(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
@@ -957,10 +963,6 @@ async fn page_managers(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
 
 async fn page_events(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Events).await
-}
-
-async fn page_approvals(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
-    page(s, h, q, Page::Approvals).await
 }
 
 async fn page_access(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
@@ -1147,11 +1149,13 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
                 can_change: can_say(&app, &v).is_ok(),
             },
         ),
-        Page::Questions => crate::questions::page(&waiting, &answered, &v.csrf, can_say(&app, &v), c.now),
+        Page::Todo => {
+            let pending = snap.pending_approvals();
+            crate::todo::page(&crate::todo::entries(&waiting, &pending), q.item.as_deref(), can_say(&app, &v), &c)
+        }
         Page::Managers => crate::managers::page(&snap, &c),
         Page::Events => views::events(&snap, &c),
-        Page::Approvals => views::approvals(&snap, &c),
-        Page::Access => views::access(&snap, &c),
+        Page::Access => views::access(&snap, &c) + &views::approver_devices(&snap, &c),
         Page::Sync => crate::sync::page(&snap, &c),
         Page::Architecture => crate::arch::page(
             &snap,
@@ -1171,7 +1175,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     if let Some(h) = hidden {
         main.insert_str(0, &format!(r#"<p class="hint cap-hidden" role="note">{}</p>"#, esc(&h)));
     }
-    if fleet_down && which == Page::Questions {
+    if fleet_down && which == Page::Todo {
         // Not "Nothing waiting": the questions couldn't be read.
         main = format!(
             r#"<div class="notice is-warn" role="status">{}<p class="notice-text">Can't reach the control plane right now, so your questions can't be shown. This page tries again by itself.</p></div>"#,
@@ -1952,8 +1956,8 @@ async fn approver_key_remove(
     };
     app.cache.forget().await;
     match done {
-        Ok(_) => back(&headers, Some("/approvals"), "Removed that device: it approves nothing from now on."),
-        Err(e) => back(&headers, Some("/approvals"), &failed_words(&e)),
+        Ok(_) => back(&headers, Some("/access"), "Removed that device: it approves nothing from now on."),
+        Err(e) => back(&headers, Some("/access"), &failed_words(&e)),
     }
 }
 
@@ -2302,7 +2306,7 @@ struct CsrfForm {
 
 /// Where to go back to after an action: the page the form was on, when that's a page here, else Approvals.
 fn back(headers: &HeaderMap, from: Option<&str>, msg: &str) -> Response {
-    let from = from.and_then(|f| NAV.iter().find(|(_, h, _)| *h == f).map(|(_, h, _)| *h)).unwrap_or("/approvals");
+    let from = from.and_then(|f| NAV.iter().find(|(_, h, _)| *h == f).map(|(_, h, _)| *h)).unwrap_or("/todo");
     Redirect::to(&format!("{from}?{}", flash_qs(headers, "msg", msg))).into_response()
 }
 
@@ -2370,7 +2374,7 @@ fn notice_ok(headers: &HeaderMap, msg: &str, t: Option<&str>) -> bool {
     reason = "an axum Response as the error, built once per request and returned at once, never stored"
 )]
 async fn actor(app: &App, headers: &HeaderMap, csrf: &str) -> Result<Viewer, Response> {
-    let v = viewer(app, headers, "/approvals").await?;
+    let v = viewer(app, headers, "/todo").await?;
     if !auth_eq(&v.csrf, csrf) {
         return Err(simple(
             StatusCode::FORBIDDEN,
@@ -2534,14 +2538,14 @@ async fn confirm(
         return simple(
             StatusCode::NOT_FOUND,
             "Nothing to approve",
-            r#"<p>That request isn't waiting any more: it was decided, or it expired.</p><a class="btn btn-block" href="/approvals">Back to Approvals</a>"#,
+            r#"<p>That request isn't waiting any more: it was decided, or it expired.</p><a class="btn btn-block" href="/todo">Back to To do</a>"#,
         );
     };
     if !app.powers(&v).await.windows {
         return simple(
             StatusCode::FORBIDDEN,
             "Not from here",
-            r#"<p>Approving this from the dashboard needs you signed in as yourself, and the dashboard's delegate token.</p><a class="btn btn-block" href="/approvals">Back to Approvals</a>"#,
+            r#"<p>Approving this from the dashboard needs you signed in as yourself, and the dashboard's delegate token.</p><a class="btn btn-block" href="/todo">Back to To do</a>"#,
         );
     }
     // Anything but a window: the request as access control words it, with the agent's own text.
@@ -2550,7 +2554,7 @@ async fn confirm(
             StatusCode::OK,
             "Approve this request?",
             &format!(
-                r#"<p>{}</p>{}<p>Your passkey confirmed it. Approve within five minutes.</p><form class="login-form" method="post" action="/_/approvals/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="back" value="/approvals"><button class="btn btn-primary btn-block" name="decision" value="approve">Approve</button></form><a class="btn btn-ghost btn-block" href="/approvals">Not now</a>"#,
+                r#"<p>{}</p>{}<p>Your passkey confirmed it. Approve within five minutes.</p><form class="login-form" method="post" action="/_/approvals/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="back" value="/todo"><button class="btn btn-primary btn-block" name="decision" value="approve">Approve</button></form><a class="btn btn-ghost btn-block" href="/todo">Not now</a>"#,
                 esc(&a.line),
                 a.detail.as_deref().map(|d| format!(r#"<p class="why">{}</p>"#, esc(d))).unwrap_or_default(),
                 esc(&form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>()),
@@ -2563,7 +2567,7 @@ async fn confirm(
         StatusCode::OK,
         "Open the window?",
         &format!(
-            r#"<p>{} asks to open the <span class="addr">{}</span> window.{}</p><p>Your passkey confirmed it. Approve within five minutes.</p><form class="login-form" method="post" action="/_/approvals/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="back" value="/approvals"><button class="btn btn-primary btn-block" name="decision" value="approve">Open the window</button></form><a class="btn btn-ghost btn-block" href="/approvals">Not now</a>"#,
+            r#"<p>{} asks to open the <span class="addr">{}</span> window.{}</p><p>Your passkey confirmed it. Approve within five minutes.</p><form class="login-form" method="post" action="/_/approvals/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="back" value="/todo"><button class="btn btn-primary btn-block" name="decision" value="approve">Open the window</button></form><a class="btn btn-ghost btn-block" href="/todo">Not now</a>"#,
             views::addr(&a.from),
             esc(what),
             a.detail.as_deref().map(|d| format!(" {}", esc(d))).unwrap_or_default(),
@@ -2752,7 +2756,7 @@ mod tests {
         assert_eq!(get(&app, "/_/approvals/ap_7d21/confirm", None).await.0, StatusCode::NOT_FOUND);
         let pages = [
             "/",
-            "/approvals",
+            "/todo",
             "/services",
             "/sessions",
             "/sessions?settings=1",
@@ -2776,10 +2780,10 @@ mod tests {
             }
             assert!(!html.contains(r#"href="/sessions/new"#), "{page}: a link to New session");
         }
-        let (_, _, fragment) = get(&app, "/approvals?fragment=1", None).await;
+        let (_, _, fragment) = get(&app, "/todo?fragment=1", None).await;
         assert!(fragment.starts_with(crate::view_only::BANNER), "the live view keeps the banner");
         // The same pages without view_only have the forms this took away.
-        let (_, _, full) = get(&demo(), "/approvals", None).await;
+        let (_, _, full) = get(&demo(), "/todo?item=approval%2Fap_7d21", None).await;
         assert!(full.contains(r#"action="/_/approvals/ap_7d21""#) && !full.contains(crate::view_only::BANNER));
     }
 
@@ -3048,29 +3052,30 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), before, "{:?}", seen.lock().unwrap());
     }
 
-    /// A question an agent asked without stopping is answered on Questions as the person (sc-10503): only the forms
-    /// for them, the version they saw, the answer through form-answer, then listed as answered; someone quicker is
-    /// named; a forged form, an old version or another's question sends nothing.
+    /// A question an agent asked without stopping is answered on To do as the person (sc-10503, sc-11407): only the
+    /// forms for them, the version they saw, the answer through form-answer, then gone from the list; someone quicker
+    /// is named; a forged form, an old version or another's question sends nothing.
     #[tokio::test]
     async fn a_question_is_answered_on_the_questions_page_as_the_person() {
         let (app, sam, csrf, seen) = signed_in_person("delegate").await;
-        let page = get_page(&app, "/questions", &sam).await;
+        let page = get_page(&app, "/todo", &sam).await;
         assert!(
             page.contains("Ship it now?") && !page.contains("Kim&#x27;s alone") && !page.contains("Kim's alone"),
             "{page}"
         );
-        assert!(
-            page.contains(r#"action="/_/questions/laptop/s1/q_1""#) && page.contains("make deploy"),
-            "the form and the prompt: {page}"
-        );
-        assert!(page.contains(r#"data-questions aria-label="2 waiting">2<"#), "the sidebar's count: {page}");
-        // The tab's count: those two, and the requests Sam may decide where the dashboard lets Sam act.
-        let (_, h, _) = get(&app, "/questions?fragment=1", Some(&sam)).await;
+        let form = "/todo?item=laptop%2Fs1%2Fq_1%2F2";
+        assert!(page.contains(form) && page.contains("prompt"), "the form and the prompt, each a row: {page}");
+        let open = get_page(&app, form, &sam).await;
+        assert!(open.contains(r#"action="/_/questions/laptop/s1/q_1""#), "the form, opened: {open}");
+        // The counts: those two, and the requests Sam may decide where the dashboard lets Sam act, by To do and on
+        // the tab.
+        let (_, h, _) = get(&app, "/todo?fragment=1", Some(&sam)).await;
         assert_eq!(h["x-fleetlayer-questions"], "2");
         let waiting: usize = h["x-fleetlayer-waiting"].to_str().unwrap().parse().unwrap();
         assert!(waiting >= 2, "{h:?}");
+        assert!(page.contains(&format!(r#"data-questions aria-label="{waiting} waiting">{waiting}<"#)), "{page}");
         assert!(page.contains(&format!(r#"data-waiting="{waiting}""#)), "{page}");
-        assert!(page.contains(&format!("<title>({waiting}) Questions · Fleetlayer</title>")), "{page}");
+        assert!(page.contains(&format!("<title>({waiting}) To do · Fleetlayer</title>")), "{page}");
         let before = seen.lock().unwrap().len();
         for bad in [
             format!("csrf={csrf}&version=1&q0=0"),
@@ -3098,11 +3103,8 @@ mod tests {
             "{:?}",
             seen.lock().unwrap()
         );
-        let page = get_page(&app, "/questions", &sam).await;
-        assert!(
-            page.contains("Answered recently") && !page.contains(r#"action="/_/questions/laptop/s1/q_1""#),
-            "{page}"
-        );
+        let page = get_page(&app, "/todo", &sam).await;
+        assert!(!page.contains(form) && !page.contains(r#"action="/_/questions/laptop/s1/q_1""#), "{page}");
         let (_, _, body) = get(&app, "/_/sessions/laptop/s1/chat?after=600&epoch=e", Some(&sam)).await;
         assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["formsKey"], "", "gone from the session's page too");
     }
@@ -3113,7 +3115,7 @@ mod tests {
     #[tokio::test]
     async fn an_answer_goes_on_the_snapshot_the_page_showed() {
         let (app, sam, _, _) = signed_in_person("delegate").await;
-        get_page(&app, "/questions", &sam).await;
+        get_page(&app, "/todo", &sam).await;
         app.cache.age(std::time::Duration::from_secs(30)).await;
         let headers = {
             let mut h = HeaderMap::new();
@@ -3603,7 +3605,7 @@ mod tests {
         let body: &'static str = Box::leak(format!("csrf={csrf}&decision=approve").into_boxed_str());
         let r = router(app.clone()).oneshot(post(body)).await.unwrap();
         assert_eq!(r.status(), StatusCode::SEE_OTHER);
-        assert!(r.headers()[header::LOCATION].to_str().unwrap().starts_with("/approvals?msg=Demo"));
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().starts_with("/todo?msg=Demo"));
     }
 
     /// What reached the fake control plane: each decision or close, and who it was for.
@@ -4122,13 +4124,13 @@ mod tests {
             sid: None,
         };
         let kim = format!("{}={}", auth::COOKIE, app.auth.start(Some(kim)).await);
-        let page = get_page(&app, "/approvals", &kim).await;
+        let page = get_page(&app, "/todo", &kim).await;
         assert!(!page.contains("tool:b@n"), "{page}");
         assert!(page.contains("tool:kim@n") && page.contains("Someone else decides"), "{page}");
         assert!(!page.contains("/_/approvals/ap_kim"), "no buttons on it: {page}");
         // An admin sees them.
         let (admin_app, sam, _, _) = signed_in_person("delegate").await;
-        let page = get_page(&admin_app, "/approvals", &sam).await;
+        let page = get_page(&admin_app, "/todo", &sam).await;
         assert!(page.contains("tool:b@n"), "{page}");
     }
 
@@ -4219,8 +4221,8 @@ mod tests {
             *seen.lock().unwrap(),
             [("ap_tool".to_string(), Some("p_sam".to_string())), ("close ops".to_string(), Some("p_sam".to_string()))]
         );
-        // A window request: Access offers the passkey page, which comes back to the confirm page here.
-        let (_, _, page) = get(&app, "/approvals", Some(&cookie)).await;
+        // A window request: To do offers the passkey page, which comes back to the confirm page here.
+        let (_, _, page) = get(&app, "/todo?item=approval%2Fap_win", Some(&cookie)).await;
         let want = "https://signin.example/stepup?tenant=home&amp;approval=ap_win&amp;return=https%3A%2F%2Fd.example%2F_%2Fapprovals%2Fap_win%2Fconfirm";
         assert!(page.contains(want), "{page}");
         let (status, _, page) = get(&app, "/_/approvals/ap_win/confirm", Some(&cookie)).await;
@@ -4238,7 +4240,7 @@ mod tests {
         assert_eq!(r.status(), StatusCode::FORBIDDEN, "the admin token would record 'admin token', not the person");
         let r = post_form(&app, "/_/approvals/ap_win", &cookie, format!("csrf={csrf}&decision=approve")).await;
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
-        let (_, _, page) = get(&app, "/approvals", Some(&cookie)).await;
+        let (_, _, page) = get(&app, "/todo", Some(&cookie)).await;
         assert!(!page.contains("stepup") && !page.contains(r#"value="approve""#), "{page}");
         assert!(seen.lock().unwrap().is_empty(), "nothing reached the control plane");
     }
@@ -4263,9 +4265,9 @@ mod tests {
     #[tokio::test]
     async fn questions_never_read_as_none_while_the_fleet_cannot_be_read() {
         let (app, cookie, _, _) = keyed_control("admin", Some("http://127.0.0.1:1".into())).await;
-        let (status, _, _) = get(&app, "/questions?fragment=1", Some(&cookie)).await;
+        let (status, _, _) = get(&app, "/todo?fragment=1", Some(&cookie)).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        let (status, _, page) = get(&app, "/questions", Some(&cookie)).await;
+        let (status, _, page) = get(&app, "/todo", Some(&cookie)).await;
         assert_eq!(status, StatusCode::OK);
         assert!(page.contains("Can't reach the control plane") && !page.contains("Nothing waiting"), "{page}");
     }

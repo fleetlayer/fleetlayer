@@ -371,7 +371,7 @@ that joined less than 30 minutes ago, and promotes at most three from a device a
 passkey or a click can't approve it.
 
 Set it up once, on the signer's machine as its user. Look up each device's key (its ID, `apk_…`, is on the dashboard's
-Approvals page) and compare the fingerprint it prints with the one the device shows for itself:
+Access page) and compare the fingerprint it prints with the one the device shows for itself:
 
 ```sh
 fleetlayer-plane-signer approvers add apk_… --issuer https://signin.example.com

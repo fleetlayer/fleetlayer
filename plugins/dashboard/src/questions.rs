@@ -18,7 +18,7 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::model::{Session, Snapshot};
-use crate::views::{self, enc, esc};
+use crate::views::{enc, esc};
 
 /// How many answers each person's "Answered recently" keeps, and for how long.
 const RECENT_MAX: usize = 10;
@@ -98,23 +98,10 @@ fn iso_ms(s: &str) -> Option<i64> {
     s.parse::<jiff::Timestamp>().ok().map(|t| t.as_millisecond())
 }
 
-/// A session as "<b>tab</b> on node", as the waiting cards show it, from its address (`tab@node`).
-fn session_label(address: &str, node: &str) -> String {
-    let name = address.strip_suffix(&format!("@{node}")).unwrap_or(address);
-    format!("<b>{}</b> on {}", esc(name), esc(node))
-}
-
 /// One answer given on this dashboard, for "Answered recently".
 #[derive(Debug, Clone)]
 pub struct Answered {
     pub key: String,
-    pub node: String,
-    pub session_id: String,
-    pub session: String,
-    /// The question, or the form's title.
-    pub what: String,
-    /// What was answered, a line per question.
-    pub lines: Vec<String>,
     pub at: i64,
 }
 
@@ -319,7 +306,7 @@ fn linked(text: &str) -> String {
 }
 
 /// A key as an element ID: letters and digits kept, anything else a dash.
-fn dom_id(key: &str) -> String {
+pub(crate) fn dom_id(key: &str) -> String {
     key.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
@@ -337,63 +324,6 @@ pub fn session_forms(x: &Session, forms: &[Form], csrf: &str, can: Result<(), &s
 
 pub fn forms_key(x: &Session, forms: &[Form]) -> String {
     forms.iter().map(|f| form_key(&x.node, &x.session_id, &f.id, f.version)).collect::<Vec<_>>().join(" ")
-}
-
-/// The Questions page.
-pub fn page(waiting: &[Waiting<'_>], answered: &[Answered], csrf: &str, can: Result<(), &str>, now: i64) -> String {
-    let mut o = views::page_head("Questions", "What your agents are waiting on you for.");
-    o.push_str(r#"<section aria-labelledby="q-waiting">"#);
-    if waiting.is_empty() {
-        o.push_str(&crate::first_run::quiet(crate::first_run::questions::TITLE));
-    } else {
-        o.push_str(&views::sec_head("q-waiting", "Waiting", Some(waiting.len()), None));
-    }
-    o.push_str(r#"<div class="q-list">"#);
-    for w in waiting {
-        let x = w.session;
-        let href = format!("/sessions/{}/{}", enc(&x.node), enc(&x.session_id));
-        let (card, keep) = match &w.item {
-            Item::Form(f) => (form_card(x, f, csrf, can, now), String::new()),
-            Item::Prompt(_) => {
-                let base = format!("/_/sessions/{}/{}", enc(&x.node), enc(&x.session_id));
-                let dom = format!("q-{}", dom_id(&w.key()));
-                (crate::prompt::card_as(x, &base, csrf, can, &dom), format!(r#" data-keep="{}""#, esc(&w.key())))
-            }
-        };
-        let what = match &w.item {
-            Item::Form(_) => "asked",
-            Item::Prompt(_) => "stopped",
-        };
-        let _ = write!(
-            o,
-            r#"<article class="q-item"{keep}><div class="q-meta"><a class="q-session" href="{href}"><b>{}</b> on {}</a><span class="row-meta">{what} {}</span><a class="btn btn-sm btn-ghost q-open" href="{href}">Open session{}</a></div>{card}</article>"#,
-            esc(&x.name()),
-            esc(&x.node),
-            views::time_tag(w.at, now),
-            crate::icons::icon("chevron-right"),
-        );
-    }
-    o.push_str("</div></section>");
-    if !answered.is_empty() {
-        o.push_str(r#"<section aria-labelledby="q-answered">"#);
-        o.push_str(&views::sec_head("q-answered", "Answered recently", None, None));
-        o.push_str(r#"<div class="list">"#);
-        for a in answered {
-            let _ = write!(
-                o,
-                r#"<div class="row row-tight">{}<div class="row-body"><p class="row-title"><a class="row-link" href="/sessions/{}/{}">{}</a></p><p class="row-text">{}</p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
-                views::tile("check", "accent"),
-                esc(&enc(&a.node)),
-                esc(&enc(&a.session_id)),
-                session_label(&a.session, &a.node),
-                esc(&a.what),
-                esc(&a.lines.join(" · ")),
-                views::time_tag(a.at, now),
-            );
-        }
-        o.push_str(r#"</div><p class="hint">What you answered on this dashboard in the last day. The agent has each answer as a message.</p></section>"#);
-    }
-    o
 }
 
 /// The answers a posted card gives, one per question in order, from its fields (`q<i>`: an option's index, repeated
@@ -434,22 +364,6 @@ pub fn answers(f: &Form, fields: &[(String, String)]) -> Result<Vec<QuestionAnsw
         Some(p) => Err(format!("That answer doesn't fit the question: {p}.")),
         None => Ok(out),
     }
-}
-
-/// What was answered, a line per question: the options' labels, and the person's own words.
-pub fn answer_lines(f: &Form, answers: &[QuestionAnswer]) -> Vec<String> {
-    f.questions
-        .iter()
-        .zip(answers)
-        .map(|(q, a)| {
-            let mut parts: Vec<String> =
-                a.chosen.iter().filter_map(|c| q.options.get(*c as usize)).map(|o| o.label.clone()).collect();
-            if let Some(t) = &a.text {
-                parts.push(format!("“{}”", t.chars().take(200).collect::<String>()));
-            }
-            parts.join(", ")
-        })
-        .collect()
 }
 
 /// What became of an answer, in the phone's words: `Ok` when it was taken, else why not.

@@ -573,7 +573,7 @@ pub(super) async fn form_answer(
         Redirect::to(&format!("/questions?{}", flash_qs(&headers, if ok { "msg" } else { "err" }, &words)))
             .into_response()
     };
-    let v = match viewer(&app, &headers, "/questions").await {
+    let v = match viewer(&app, &headers, "/todo").await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -633,14 +633,8 @@ pub(super) async fn form_answer(
     );
     match outcome {
         Ok(()) => {
-            let what = f.title.clone().or_else(|| f.questions.first().map(|q| q.question.clone())).unwrap_or_default();
             let a = crate::questions::Answered {
                 key: crate::questions::form_key(&node, &id, &f.id, f.version),
-                node: node.clone(),
-                session_id: id.clone(),
-                session: x.address(),
-                what,
-                lines: crate::questions::answer_lines(&f, &answers),
                 at: views::now_ms(),
             };
             app.answered.add(answered_by(&v), a).await;
