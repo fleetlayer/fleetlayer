@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""No page shows the browser's own select control (Nathan, 8 Dec 2026: "i want to ban default html select controls from
+all my products"). Every <select> in the code that writes pages (Rust, JavaScript, HTML, Astro) has the class "input":
+web/select.css styles it (no browser chevron, the height of inputs and buttons) and web/select.js, which every page
+with one loads (fleetlayer_web::SELECT_SCRIPT), draws Fleetlayer's listbox in its place. fleetlayer_web::check_page
+checks the pages each service serves; this checks the source, including selects a script builds.
+
+A <select> in backticks (a doc comment naming the element) is prose. A line that means to show a bad select (a test of
+this rule) says so with "check-selects: allow".
+"""
+import re
+import subprocess
+import sys
+
+EXTS = (".rs", ".js", ".mjs", ".ts", ".tsx", ".html", ".astro", ".svelte", ".vue")
+TAG = re.compile(r"<select(?=[\s>])[^>]*>", re.S)
+CLASS = re.compile(r"""class\s*=\s*["']([^"']*)["']""")
+
+
+def main() -> int:
+    files = subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True, text=True).stdout.split("\0")
+    bad = 0
+    for path in files:
+        if not path.endswith(EXTS) or "/node_modules/" in path:
+            continue
+        try:
+            text = open(path, encoding="utf-8").read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if "<select" not in text:
+            continue
+        for m in TAG.finditer(text):
+            start = m.start()
+            if start > 0 and text[start - 1] == "`":
+                continue
+            line_start = text.rfind("\n", 0, start) + 1
+            line_end = text.find("\n", m.end())
+            line = text[line_start : line_end if line_end >= 0 else len(text)]
+            if "check-selects: allow" in line:
+                continue
+            tag = m.group(0).replace('\\"', '"')
+            classes = CLASS.search(tag)
+            if classes and "input" in classes.group(1).split():
+                continue
+            n = text.count("\n", 0, start) + 1
+            print(
+                f"selects: {path}:{n}: {m.group(0)[:80]}: give it class=\"input\". No page shows the browser's own "
+                "select (Nathan, 8 Dec 2026): web/select.css styles it and web/select.js draws Fleetlayer's listbox "
+                "(the page loads fleetlayer_web::SELECT_SCRIPT)",
+                file=sys.stderr,
+            )
+            bad += 1
+    if not bad:
+        print("selects: every <select> uses Fleetlayer's select")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

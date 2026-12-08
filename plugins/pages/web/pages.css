@@ -710,6 +710,8 @@ mark.q { background: color-mix(in oklch, var(--color-accent) 22%, transparent); 
 .share-people:not([hidden]) + .share-link { border-top: 1px solid var(--color-rule); padding-top: var(--space-md); }
 .person-add { display: flex; flex-wrap: wrap; gap: var(--space-2xs); }
 .person-add .person-handle { min-width: 0; flex: 1; }
+/* The end date is as wide as its longest choice, the height of the field and the button beside it. */
+.person-add .person-days { width: auto; flex: none; }
 .person-list { display: grid; gap: var(--space-2xs); margin: 0; padding: 0; list-style: none; }
 .person-list:empty { display: none; }
 .person-item { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }

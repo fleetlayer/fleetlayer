@@ -394,7 +394,6 @@ code.json { font-size: var(--text-xs); color: var(--color-ink-2); overflow-wrap:
 /* The form's button lines up with its inputs: an empty label line above it, spaced like a field's. */
 .add-form .row-end { gap: 2px; }
 .form-spacer { margin-bottom: 0; }
-select.input { appearance: auto; }
 .row-end-inline { flex-direction: row; align-items: center; }
 .invite-link { display: block; margin-top: var(--space-3xs); overflow-wrap: anywhere; user-select: all; }
 .policy-text { margin: 0; padding: var(--space-sm) var(--space-md); overflow-x: auto; font-size: var(--text-xs); line-height: 1.6; }

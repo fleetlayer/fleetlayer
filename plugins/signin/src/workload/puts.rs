@@ -11,9 +11,9 @@
 //! passkey and approver key it serves. The control plane sees the secret's name, the machine and who put it, never the
 //! value.
 
-use fleetlayer_web::MESSAGE_SLOT;
 use base64::Engine as _;
 use fleetlayer_protocol::link::{self as l, PasskeyKey, SecretPut};
+use fleetlayer_web::MESSAGE_SLOT;
 use sha2::Digest as _;
 use webauthn_rs::prelude::{COSEAlgorithm, COSEKeyType, ECDSACurve, EDDSACurve};
 
@@ -96,7 +96,10 @@ pub async fn passkey_key(
             .people
             .iter()
             .find_map(|(person, c)| {
-                c.passkeys.iter().find(|k| crate::passkeys::id_of(&k.passkey) == id).map(|k| (person.clone(), k.passkey.clone()))
+                c.passkeys
+                    .iter()
+                    .find(|k| crate::passkeys::id_of(&k.passkey) == id)
+                    .map(|k| (person.clone(), k.passkey.clone()))
             })
             .filter(|(person, _)| people.vouches(&app.store.dir, person, Some(&id)))
     };
@@ -201,7 +204,13 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap, Query(q):
     let me = match app.control.person(&person).await {
         Ok(Some(p)) => p,
         Ok(None) => return refuse("you aren't a member of any fleet here"),
-        Err(_) => return page(StatusCode::SERVICE_UNAVAILABLE, "Try again shortly", "<p>The control plane can't be asked now.</p>"),
+        Err(_) => {
+            return page(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Try again shortly",
+                "<p>The control plane can't be asked now.</p>",
+            );
+        }
     };
     let tenants: Vec<&crate::control::Membership> =
         me.tenants.iter().filter(|m| q.tenant.as_deref().is_none_or(|t| t == m.tenant || t == m.slug)).collect();
@@ -260,7 +269,10 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap, Query(q):
             esc(nodes.keys().next().map(String::as_str).unwrap_or_default())
         )
     } else {
-        format!("<label for=\"target\">Machine</label><select id=\"target\" class=\"input\">{options}</select>")
+        format!(
+            "<label for=\"target\">Machine</label><select id=\"target\" class=\"input\">{options}</select>{}",
+            *fleetlayer_web::SELECT_SCRIPT
+        )
     };
     page_with_own_scripts(
         StatusCode::OK,
@@ -387,7 +399,8 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json
         Ok(v) => Json(v).into_response(),
         Err(e) => {
             tracing::warn!("a put from the form couldn't be relayed: {e:#}");
-            Json(json!({"ok": false, "error": "the control plane can't take it now: try again shortly"})).into_response()
+            Json(json!({"ok": false, "error": "the control plane can't take it now: try again shortly"}))
+                .into_response()
         }
     }
 }

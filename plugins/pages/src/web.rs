@@ -214,7 +214,11 @@ const FILE_CSP: &str = "sandbox allow-same-origin; default-src 'self'; script-sr
 
 /// The pages site's stylesheet: Fleetlayer's faces first (web/fonts.css, at /_/fonts/, which every service serves),
 /// then its own look.
-pub(crate) const PAGES_CSS: &str = concat!(include_str!("../../../web/fonts.css"), include_str!("../web/pages.css"));
+pub(crate) const PAGES_CSS: &str = concat!(
+    include_str!("../../../web/fonts.css"),
+    include_str!("../web/pages.css"),
+    include_str!("../../../web/select.css")
+);
 
 const ASSETS: &[(&str, &str, &str)] = &[
     ("pages.css", "text/css; charset=utf-8", PAGES_CSS),
@@ -626,6 +630,7 @@ pub(crate) fn layout_full(
     } else {
         ""
     };
+    let select = &*fleetlayer_web::SELECT_SCRIPT;
     format!(
         r#"<!doctype html>
 <html lang="en">
@@ -636,6 +641,7 @@ pub(crate) fn layout_full(
 <link rel="icon" href="/_/assets/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/_/assets/pages.css">
 <script src="/_/assets/pages.js" defer></script>
+{select}
 </head>
 <body{live_attr}>
 <header class="appbar"><div class="wrap appbar-row"><nav class="crumbs" aria-label="Where you are">{nav}</nav><div class="appbar-end">{live_badge}{signout}</div></div></header>

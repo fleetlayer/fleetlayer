@@ -1332,9 +1332,8 @@ async fn invite_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): 
     };
     // The place's name, unless it's still the built-in one nobody chose ("Join Default" means nothing to the person
     // invited). The handle isn't shown: it's the admins' word for them, not something they need to know.
-    let place = invite["tenant_name"]
-        .as_str()
-        .filter(|n| !n.is_empty() && !(invite["tenant"] == "default" && *n == "Default"));
+    let place =
+        invite["tenant_name"].as_str().filter(|n| !n.is_empty() && !(invite["tenant"] == "default" && *n == "Default"));
     let title = place.map(|p| format!("Join {p}")).unwrap_or_else(|| "You're invited".into());
     let warning = if app.settings.passkeys_fixed {
         "<p class=\"warn\">Passkeys made now stop working if sign-in moves to another address; use a domain you own to avoid that.</p>"
@@ -1388,10 +1387,7 @@ async fn invite_join(State(app): State<Arc<App>>, headers: HeaderMap, Form(f): F
                 StatusCode::OK,
                 Some(Mark::Ok),
                 "You've joined",
-                &format!(
-                    "<p>You can close this page, or go back to the service you were using.</p>{}",
-                    welcome_link()
-                ),
+                &format!("<p>You can close this page, or go back to the service you were using.</p>{}", welcome_link()),
             )
         }
         Err(e) => page(StatusCode::BAD_REQUEST, "That didn't work", &format!("<p>{}</p>", esc(&e.to_string()))),
@@ -1740,7 +1736,10 @@ fn phone_app_next(s: &Settings) -> String {
     };
     // The app (0.2.1 on) opens on this fleet from the link, filled in, and waits for Continue (sc-10137). Without the
     // app, or with an older one, the link does nothing, so the address to type stays beside it.
-    let link = format!("ai.fleetlayer.mobile:/connect?fleet={}", form_urlencoded::byte_serialize(f.as_bytes()).collect::<String>());
+    let link = format!(
+        "ai.fleetlayer.mobile:/connect?fleet={}",
+        form_urlencoded::byte_serialize(f.as_bytes()).collect::<String>()
+    );
     format!(
         "<div class=\"next\"><p><b>Next: the Fleetlayer app.</b> Install it on your phone \
          (<a href=\"{APP_STORE}\">App Store</a>), type <b class=\"address\">{}</b> when it asks for your fleet, and \
@@ -1843,10 +1842,7 @@ fn document_csp(status: StatusCode, title: &str, body_class: &str, inner: &str, 
     let h = resp.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert("x-frame-options", HeaderValue::from_static("DENY"));
-    h.insert(
-        "content-security-policy",
-        HeaderValue::from_static(csp),
-    );
+    h.insert("content-security-policy", HeaderValue::from_static(csp));
     resp
 }
 
@@ -1882,6 +1878,7 @@ pub(crate) fn page_with_own_scripts(status: StatusCode, mark: Option<Mark>, titl
 pub(crate) const CSS: &str = concat!(
     include_str!("../../../web/fonts.css"),
     include_str!("../../../web/fleetlayer.css"),
+    include_str!("../../../web/select.css"),
     include_str!("../web/signin.css")
 );
 
