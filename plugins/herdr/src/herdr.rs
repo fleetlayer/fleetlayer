@@ -232,24 +232,42 @@ pub fn parse_status(s: Option<&str>) -> Status {
     }
 }
 
+/// What a pane's foreground said about the session herdr reported for it: pane → (the reported session, the session
+/// the pane shows instead, if another). Checked once per pane and reported session, not on every snapshot.
+pub type Checked = std::collections::HashMap<String, (String, Option<String>)>;
+
 /// Every agent herdr runs on this machine. Panes that run no agent (a shell) are left out. `claude_sessions` is Claude
-/// Code's session registry, which corrects a pane a background session took over ([`own_session`]).
-pub async fn snapshot(herdr: &str, claude_sessions: &Path) -> anyhow::Result<Vec<Session>> {
+/// Code's session registry, which corrects a pane another Claude Code session took over ([`shown_instead`]); `checked`
+/// keeps what each pane's foreground said, so each pane is asked once per session herdr reports for it.
+pub async fn snapshot(herdr: &str, claude_sessions: &Path, checked: &mut Checked) -> anyhow::Result<Vec<Session>> {
     let agents: AgentList = run_json(herdr, &["agent", "list"]).await?;
     let tabs: TabList = run_json(herdr, &["tab", "list"]).await.unwrap_or(TabList { tabs: vec![] });
     let mut sessions = join(agents, tabs);
     let regs = claude_registrations(claude_sessions).await;
+    checked.retain(|pane, _| sessions.iter().any(|s| s.pane == *pane));
     for s in &mut sessions {
-        let Some(id) = s.session_id.as_deref() else { continue };
-        if let Some(job) = parked_job(&regs, id) {
+        let Some(id) = s.session_id.clone() else { continue };
+        if let Some(job) = parked_job(&regs, &id) {
             s.session_id = Some(job);
             continue;
         }
-        if !is_background(&regs, id) || is_parked_job(&regs, id) {
+        // No Claude Code session on this machine: nothing could have taken a pane over.
+        if regs.is_empty() || is_parked_job(&regs, &id) {
             continue;
         }
-        let foreground = foreground_pids(herdr, &s.pane).await;
-        if let Some(own) = own_session(&regs, &foreground, id) {
+        let instead = match checked.get(&s.pane) {
+            Some((reported, instead)) if *reported == id => instead.clone(),
+            _ => {
+                let instead = shown_instead(&regs, &foreground_pids(herdr, &s.pane).await, &id);
+                // An ID the registry doesn't know yet may be the pane's own session under its new ID (after `/clear`,
+                // herdr can hear it before Claude Code rewrites its registry): asked again on the next snapshot.
+                if instead.is_none() || is_registered(&regs, &id) {
+                    checked.insert(s.pane.clone(), (id.clone(), instead.clone()));
+                }
+                instead
+            }
+        };
+        if let Some(own) = instead {
             s.session_id = Some(own);
         }
     }
@@ -308,6 +326,23 @@ pub fn own_session(regs: &[Registration], foreground: &[u32], reported: &str) ->
     let own = regs.iter().find(|r| foreground.contains(&r.pid) && r.kind.as_deref() != Some("bg"))?;
     let known = regs.iter().map(|r| r.session_id.as_str()).chain([reported]);
     Some(shown_session(&own.session_id, own.parked_job_id.as_deref(), known).to_string())
+}
+
+/// Whether Claude Code's registry has a running session `id`.
+pub fn is_registered(regs: &[Registration], id: &str) -> bool {
+    regs.iter().any(|r| r.session_id == id)
+}
+
+/// The session a pane shows when herdr reports `reported` for it but that isn't the Claude Code session in the pane's
+/// foreground. Herdr names whichever process last reported from the pane, and every process started there inherits
+/// its `HERDR_PANE_ID`: a background session (sc-9125), or a `claude` an agent started from its own shell, which runs
+/// in a process group of its own (sc-11054). `None` when `reported` is the pane's own, or when the foreground has no
+/// Claude Code session to go by (another harness, a herdr without `pane process-info`).
+pub fn shown_instead(regs: &[Registration], foreground: &[u32], reported: &str) -> Option<String> {
+    if is_parked_job(regs, reported) {
+        return None;
+    }
+    own_session(regs, foreground, reported).filter(|own| own != reported)
 }
 
 /// The job a Claude Code session `id` parked its conversation as, when it did and the job's ID is known: the session
@@ -977,7 +1012,7 @@ async fn ready_anyway(
     pane: Option<&str>,
 ) -> Option<(String, Option<String>)> {
     // A session just started has started no background session yet: no registry to check.
-    let sessions = snapshot(herdr, Path::new("")).await.ok()?;
+    let sessions = snapshot(herdr, Path::new(""), &mut Checked::new()).await.ok()?;
     let found = sessions.into_iter().find(|s| {
         pane.is_some_and(|p| s.pane == p) || tab.is_some_and(|t| !t.is_empty() && s.tab_id.as_deref() == Some(t))
     })?;
@@ -1153,6 +1188,37 @@ mod tests {
         assert_eq!(super::own_session(&regs, &[], "c1013b23"), None, "a herdr without process-info changes nothing");
         assert!(!super::is_parked_job(&regs, "c1013b23"), "nothing parked");
         assert_eq!(super::parked_job(&regs, "34c5e6a0"), None);
+    }
+
+    // A pane on the agents VM on 9 December 2026 (sc-11054): its Claude Code is the foreground process group, and a
+    // command its Bash tool started ran in a process group of its own, outside the foreground. A `claude` started that
+    // way is an ordinary interactive session in the registry, with the pane's `HERDR_PANE_ID`.
+    #[test]
+    fn a_claude_started_from_an_agents_shell_doesnt_take_its_pane() {
+        let info = serde_json::json!({"process_info": {"foreground_process_group_id": 1362624, "foreground_processes": [
+            {"name": "claude", "pid": 1362624}, {"name": "fleetlayer", "pid": 1362720}],
+            "pane_id": "w1:p94", "shell_pid": 1362609}, "type": "pane_process_info"});
+        let pids = super::pids_of(&info);
+        let shell: Vec<super::Registration> = serde_json::from_value(serde_json::json!([
+            {"pid": 1362624, "sessionId": "agent-own", "kind": "interactive", "entrypoint": "cli"},
+            {"pid": 936790, "sessionId": "scratch", "kind": "interactive", "entrypoint": "cli"}
+        ]))
+        .unwrap();
+        assert!(!super::is_background(&shell, "scratch"), "the 3 December check alone let it through");
+        assert_eq!(super::shown_instead(&shell, &pids, "scratch").as_deref(), Some("agent-own"));
+        assert_eq!(super::shown_instead(&shell, &pids, "agent-own"), None, "the pane's own session stays");
+        assert_eq!(
+            super::shown_instead(&shell, &pids, "gone"),
+            Some("agent-own".into()),
+            "a scratch session that exited, which herdr still names, isn't the pane's either"
+        );
+        assert_eq!(super::shown_instead(&shell, &[], "scratch"), None, "a herdr without process-info changes nothing");
+        assert_eq!(
+            super::shown_instead(&shell, &[4242], "codex-id"),
+            None,
+            "another harness in the foreground: nothing to go by"
+        );
+        assert_eq!(super::shown_instead(&regs(), &[82760], "c1013b23").as_deref(), Some("34c5e6a0"), "background too");
     }
 
     // The same pane on 5 December 2026, as it really was: the session in the pane had parked its conversation as a
