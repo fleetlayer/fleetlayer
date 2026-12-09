@@ -219,7 +219,7 @@ object Measure {
     /** A list card's inset from the screen's edge, its rows' inset inside it, and its corners. */
     val cardSide = 16.dp
     val rowSide = 16.dp
-    val cardCorner = 26.dp
+    val cardCorner = 16.dp
 
     fun rowHeight(compact: Boolean): Dp = if (compact) 36.dp else 52.dp
 

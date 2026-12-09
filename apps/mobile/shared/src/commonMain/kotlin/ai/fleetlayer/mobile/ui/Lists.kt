@@ -35,8 +35,11 @@ import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.draw.drawBehind
@@ -146,8 +149,9 @@ data class Place(val first: Boolean, val last: Boolean) {
 }
 
 /**
- * One row of an inset grouped list: on its card, with the line under it starting where its text does (`lineStart`
- * from the card's edge), and greyed while it's pressed when it can be tapped.
+ * One row of an inset grouped list: on its card, which sits on a hairline (never a shadow, as on fleetlayer.ai), with
+ * the line under it starting where its text does (`lineStart` from the card's edge), and greyed while it's pressed
+ * when it can be tapped.
  */
 @Composable
 fun CardRow(
@@ -162,7 +166,7 @@ fun CardRow(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val separator = colours.separator
-    val pressedColour = if (colours.dark) Color(0xFF3A3A3C) else Color(0xFFD1D1D6)
+    val pressedColour = colours.fillSecondary
     Row(
         modifier
             .padding(horizontal = Measure.cardSide)
@@ -172,6 +176,18 @@ fun CardRow(
             .then(if (onClick != null) Modifier.clickable(interaction, indication = null, onClick = onClick) else Modifier)
             .drawWithContent {
                 drawContent()
+                // The card's hairline: this row's part of one rounded outline, running on past its open edges.
+                val line = 1.dp.toPx()
+                val corner = Measure.cardCorner.toPx()
+                val top = if (place.first) line / 2 else -2 * corner
+                val bottom = if (place.last) size.height - line / 2 else size.height + 2 * corner
+                drawRoundRect(
+                    separator,
+                    topLeft = Offset(line / 2, top),
+                    size = Size(size.width - line, bottom - top),
+                    cornerRadius = CornerRadius(corner - line / 2),
+                    style = Stroke(line),
+                )
                 if (!place.last) {
                     val y = size.height - 1.dp.toPx() / 2
                     drawLine(separator, Offset(lineStart.toPx(), y), Offset(size.width - Measure.rowSide.toPx(), y), 1.dp.toPx())
