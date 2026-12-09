@@ -1440,12 +1440,12 @@ fn people_summary(kind: &str, b: &Value, subject: Option<&str>) -> Option<String
     let url = s("url").map(|u| format!(" {u}")).unwrap_or_default();
     let line = match kind {
         "pull_request" => {
-            // A drop from the merge queue is `github.pull_request.blocked` (hooks_blocked.rs); any other `dequeued` is
-            // the queue merging it, or a person taking it out, which "dequeued" alone made read like a failure
-            // (sc-10798).
-            let what = match (action, b.get("merged").and_then(Value::as_bool)) {
-                ("closed", Some(true)) => "merged",
-                ("dequeued", Some(true)) => "left the merge queue, merged",
+            // A drop is `github.pull_request.blocked` (hooks_blocked.rs); a merge may say so by its reason alone
+            let merged = b.get("merged").and_then(Value::as_bool) == Some(true)
+                || s("reason").is_some_and(crate::hooks_blocked::merged_reason);
+            let what = match (action, merged) {
+                ("closed", true) => "merged",
+                ("dequeued", true) => "left the merge queue, merged",
                 ("dequeued", _) => "left the merge queue",
                 (a, _) => a,
             };
@@ -2733,25 +2733,34 @@ mod tests {
             assert_eq!(taken(&inbox).await.iter().filter(|g| g.0 == "coord").count(), 1);
         }
 
-        /// A pull request leaving the merge queue reads as what happened (sc-10798): dropped by the queue, a coordinator
-        /// with --skip-bots hears it as blocked, though GitHub signs it `github-merge-queue[bot]` (sc-10910); merged,
-        /// it says so rather than a bare "dequeued" that reads like a failure.
+        /// Leaving the merge queue reads as what happened (sc-10798): a drop is blocked, heard with --skip-bots too
+        /// (sc-10910); the queue's merge (reason MERGE, still open) says merged, and --skip-bots hears the merge itself.
         #[tokio::test]
         async fn a_pull_request_leaving_the_merge_queue_reads_as_what_happened() {
             let (app, inbox, ep) = fleet().await;
             let repo = "fleetlayer/fleetlayer";
             let quiet = Subscription { skip_bots: true, ..subscription(repo, "coord@laptop") };
             subscribe(&app, "default", &quiet, None).await.unwrap();
-            let mut dropped = pr_event("dequeued", false);
-            dropped["sender"] = json!({"login": "github-merge-queue[bot]", "type": "Bot"});
-            dropped["reason"] = json!("CI_FAILURE");
-            gh(&app, &ep, "pull_request", "q1", dropped).await;
-            gh(&app, &ep, "pull_request", "q2", pr_event("dequeued", true)).await;
+            subscribe(&app, "default", &subscription(repo, "all@laptop"), None).await.unwrap();
+            let queue = |reason: &str| {
+                let mut e = pr_event("dequeued", false);
+                e["sender"] = json!({"login": "github-merge-queue[bot]", "type": "Bot"});
+                e["reason"] = json!(reason);
+                e
+            };
+            gh(&app, &ep, "pull_request", "q1", queue("CI_FAILURE")).await;
+            // The queue merging it: still open, merged false, only the reason says so (as GitHub sends it).
+            gh(&app, &ep, "pull_request", "q2", queue("MERGE")).await;
+            gh(&app, &ep, "pull_request", "q3", pr_event("closed", true)).await;
             let got = taken(&inbox).await;
-            let coord: Vec<&String> = got.iter().filter(|g| g.0 == "coord").map(|g| &g.1).collect();
-            assert_eq!(coord.len(), 2, "{coord:?}");
+            let to = |t: &str| got.iter().filter(|g| g.0 == t).map(|g| g.1.clone()).collect::<Vec<_>>();
+            let coord = to("coord");
+            assert_eq!(coord.len(), 2, "the drop and the merge, not the queue's own dequeue: {coord:?}");
             assert!(coord[0].contains("dropped from the merge queue (CI_FAILURE)"), "{}", coord[0]);
-            assert!(coord[1].contains("PR #12 left the merge queue, merged"), "{}", coord[1]);
+            assert!(coord[1].contains("PR #12 merged"), "{}", coord[1]);
+            let all = to("all");
+            assert_eq!(all.len(), 3, "{all:?}");
+            assert!(all[1].contains("PR #12 left the merge queue, merged"), "{}", all[1]);
         }
 
         /// A bot keeping its status comment current doesn't wake a pull request's subscribers (sc-11698): its edits

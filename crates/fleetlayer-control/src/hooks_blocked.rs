@@ -17,13 +17,18 @@ pub const BLOCKED: &str = "github.pull_request.blocked";
 /// A `dequeued` reason that means the pull request merged, not that it was dropped.
 const MERGED_REASONS: [&str; 3] = ["merge", "merged", "already_merged"];
 
+/// Whether a `dequeued` reason means the queue merged the pull request.
+pub(crate) fn merged_reason(reason: &str) -> bool {
+    MERGED_REASONS.contains(&reason.to_ascii_lowercase().as_str())
+}
+
 /// Whether a `pull_request` delivery says the pull request can no longer merge by itself.
 fn blocked(j: &Value) -> bool {
     let s = |p: &str| j.pointer(p).and_then(Value::as_str);
     let open = s("/pull_request/state") != Some("closed")
         && j.pointer("/pull_request/merged").and_then(Value::as_bool) != Some(true);
     match s("/action") {
-        Some("dequeued") => open && !s("/reason").is_some_and(|r| MERGED_REASONS.contains(&r.to_ascii_lowercase().as_str())),
+        Some("dequeued") => open && !s("/reason").is_some_and(merged_reason),
         Some("auto_merge_disabled") => open,
         _ => false,
     }
@@ -78,8 +83,14 @@ mod tests {
         assert_eq!(e.kind, BLOCKED);
         assert_eq!(e.subject.as_deref(), Some("acme/app@fix-login"));
         assert_eq!(e.body["reason"], "MERGE_CONFLICT");
-        assert!(e.summary.starts_with("PR #51 blocked on acme/app@fix-login \"Fix login\": dropped from the merge queue \
-                                       (MERGE_CONFLICT), so it won't merge by itself."), "{}", e.summary);
+        assert!(
+            e.summary.starts_with(
+                "PR #51 blocked on acme/app@fix-login \"Fix login\": dropped from the merge queue \
+                                       (MERGE_CONFLICT), so it won't merge by itself."
+            ),
+            "{}",
+            e.summary
+        );
         assert!(e.summary.ends_with("https://github.com/acme/app/pull/51"), "{}", e.summary);
         let off = event(&delivery("auto_merge_disabled", None, "open", false));
         assert_eq!(off.kind, BLOCKED);
