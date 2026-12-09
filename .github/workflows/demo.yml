@@ -2,8 +2,8 @@ name: Demo
 
 # The public demo's image (demo.fleetlayer.ai, deploy/Dockerfile.demo): built on every push to main that touches the
 # dashboard or what it's built from, and pushed to ghcr.io/fleetlayer/fleetlayer-demo as :<commit>, then :main once it
-# has passed the smoke test, the scan and signing (the deployed demo follows :main by itself). The
-# digest is in the run's summary; the cluster pins it by digest (docs/dashboard.md). It's signed with
+# has passed the smoke test, the scan and signing and is still main's newest (scripts/ci/still-newest); the deployed
+# demo follows :main by itself. The digest is in the run's summary; the cluster pins it by digest (docs/dashboard.md). It's signed with
 # cosign (keyless: the certificate names this workflow on main) and carries a build provenance attestation, so a
 # cluster that runs only signed images takes it.
 on:
@@ -37,6 +37,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Main's history, for scripts/ci/still-newest.
+          fetch-depth: 0
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -93,7 +95,13 @@ jobs:
           subject-name: ghcr.io/fleetlayer/fleetlayer-demo
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+      # Only main's newest image for what it's built from takes :main (scripts/ci/still-newest): never a branch's, and
+      # never an older one finishing after a newer one, or a re-run of an old run.
+      - id: newest
+        name: Still main's newest
+        run: scripts/ci/still-newest .github/workflows/demo.yml "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
       - name: Tag as main
+        if: steps.newest.outputs.ok == 'true'
         env:
           IMAGE: ghcr.io/fleetlayer/fleetlayer-demo@${{ steps.build.outputs.digest }}
         run: docker buildx imagetools create --tag ghcr.io/fleetlayer/fleetlayer-demo:main "$IMAGE"

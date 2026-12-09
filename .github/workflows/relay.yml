@@ -2,8 +2,10 @@ name: Relay image
 
 # The relay's image (crates/fleetlayer-relay, deploy/Dockerfile.relay): built on every push to main that touches
 # it, and pushed to ghcr.io/fleetlayer/fleetlayer-relay as :<commit>; :main moves to it only once it's passed the
-# smoke test and the scan and is signed, and only from main (a manual run on a branch never moves it). The digest is in the run's summary; a cluster pins it by digest. Signed with cosign (keyless: the
-# certificate names this workflow on main) and with a build provenance attestation, as the demo's image is.
+# smoke test and the scan and is signed, and only while its commit is main's newest for what it's built from
+# (scripts/ci/still-newest; a manual run on a branch never moves it). The digest is in the run's summary; a cluster
+# pins it by digest. Signed with cosign (keyless: the certificate names this workflow on main) and with a build
+# provenance attestation, as the demo's image is.
 on:
   push:
     branches: [main]
@@ -35,6 +37,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Main's history, for scripts/ci/still-newest.
+          fetch-depth: 0
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -102,8 +106,13 @@ jobs:
           subject-name: ghcr.io/fleetlayer/fleetlayer-relay
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+      # Only main's newest image for what it's built from takes :main (scripts/ci/still-newest): never a branch's, and
+      # never an older one finishing after a newer one, or a re-run of an old run.
+      - id: newest
+        name: Still main's newest
+        run: scripts/ci/still-newest .github/workflows/relay.yml "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
       - name: Tag main
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && steps.newest.outputs.ok == 'true'
         env:
           IMAGE: ghcr.io/fleetlayer/fleetlayer-relay@${{ steps.build.outputs.digest }}
         run: docker buildx imagetools create --tag ghcr.io/fleetlayer/fleetlayer-relay:main "$IMAGE"

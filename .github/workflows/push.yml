@@ -1,7 +1,8 @@
 name: Push relay
 
 # The push relay's image (crates/fleetlayer-push, deploy/Dockerfile.push): built on every push to main that touches
-# it, and pushed to ghcr.io/fleetlayer/fleetlayer-push as :<commit> and :main, so a fix ships without waiting for a
+# it, and pushed to ghcr.io/fleetlayer/fleetlayer-push as :<commit>, then :main once it has passed the smoke test, the
+# scan and signing and is still main's newest (scripts/ci/still-newest), so a fix ships without waiting for a
 # release. The digest is in the run's summary; a cluster pins it by digest. Signed with cosign (keyless: the
 # certificate names this workflow on main) and with a build provenance attestation, as the demo's image is.
 on:
@@ -33,6 +34,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Main's history, for scripts/ci/still-newest.
+          fetch-depth: 0
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -47,9 +50,8 @@ jobs:
           file: deploy/Dockerfile.push
           push: true
           provenance: false
-          tags: |
-            ghcr.io/fleetlayer/fleetlayer-push:${{ github.sha }}
-            ghcr.io/fleetlayer/fleetlayer-push:main
+          # :main is added at the end, once the image has passed its checks.
+          tags: ghcr.io/fleetlayer/fleetlayer-push:${{ github.sha }}
           cache-from: type=gha,scope=push
           cache-to: type=gha,scope=push,mode=max
       # The image starts as a deployment runs it (read-only root, settings and a key mounted, state on a volume),
@@ -105,6 +107,16 @@ jobs:
           subject-name: ghcr.io/fleetlayer/fleetlayer-push
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+      # Only main's newest image for what it's built from takes :main (scripts/ci/still-newest): never a branch's, and
+      # never an older one finishing after a newer one, or a re-run of an old run.
+      - id: newest
+        name: Still main's newest
+        run: scripts/ci/still-newest .github/workflows/push.yml "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: Tag main
+        if: steps.newest.outputs.ok == 'true'
+        env:
+          IMAGE: ghcr.io/fleetlayer/fleetlayer-push@${{ steps.build.outputs.digest }}
+        run: docker buildx imagetools create --tag ghcr.io/fleetlayer/fleetlayer-push:main "$IMAGE"
       - name: Summary
         run: echo "ghcr.io/fleetlayer/fleetlayer-push@${STEPS_BUILD_OUTPUTS_DIGEST}" >> "$GITHUB_STEP_SUMMARY"
         env:

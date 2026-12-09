@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Whether an image workflow's run may move a moving tag (:main) to the image it built: only when its commit is on
+# origin/main and no later commit on main touches what the workflow builds from (its own `on.push.paths`). A strict
+# "is main's head" check would leave :main behind for good whenever an unrelated commit lands meanwhile, since that
+# commit starts no run of the workflow. A later commit that does touch them has its own run, which moves the tag, so
+# this one never moves it back to an older image (two pushes finishing out of order, a re-run of an old run).
+#
+#   scripts/ci/still-newest .github/workflows/demo.yml <commit>
+#
+# Prints ok=true or ok=false (for $GITHUB_OUTPUT), and says why it's skipped in $GITHUB_STEP_SUMMARY when it is.
+# Needs main's history: check out with fetch-depth: 0.
+set -euo pipefail
+[ $# -eq 2 ] || { echo "usage: scripts/ci/still-newest <workflow file> <commit>" >&2; exit 2; }
+workflow=$1 commit=$2
+cd "$(git rev-parse --show-toplevel)"
+skip() {
+  echo "::notice::not moving :main: $1"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "Not moving :main: $1" >> "$GITHUB_STEP_SUMMARY"; fi
+  echo "ok=false"
+  exit 0
+}
+git fetch --quiet origin main
+if ! git merge-base --is-ancestor "$commit" origin/main; then
+  skip "$commit isn't on main"
+fi
+mapfile -t paths < <(yq -r '.on.push.paths[]' "$workflow")
+[ ${#paths[@]} -gt 0 ] || { echo "$workflow lists no on.push.paths" >&2; exit 1; }
+# GitHub's path filters are globs: ** crosses folders, as git's glob pathspec reads it.
+newer=$(git log --format=%h -1 "$commit..origin/main" -- "${paths[@]/#/:(glob)}")
+if [ -n "$newer" ]; then
+  skip "main's $newer, after $commit, changes what this image is built from, and its own run moves the tag"
+fi
+echo "ok=true"
