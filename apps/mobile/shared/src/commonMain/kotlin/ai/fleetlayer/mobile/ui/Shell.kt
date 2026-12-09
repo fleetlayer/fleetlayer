@@ -86,9 +86,10 @@ val LocalBottomClearance = staticCompositionLocalOf { 0.dp }
 /** A tab, by the iPhone app's numbers for them (kept the same, so a saved place still opens the same tab). */
 enum class Tab(val number: Int, val title: String, val symbol: ImageVector, val size: Dp) {
     SESSIONS(1, "Sessions", Symbols.sessions, 29.dp),
+    // Second: the tab you open when its badge shows. The numbers are the tabs' saved IDs, not their order.
+    TODO(5, "Needs you", Symbols.todo, 24.dp),
     MACHINES(2, "Machines", Symbols.machines, 27.dp),
     USAGE(4, "Usage", Symbols.usage, 26.dp),
-    TODO(5, "Needs you", Symbols.todo, 24.dp),
     SETTINGS(3, "Settings", Symbols.settings, 26.dp),
 }
 

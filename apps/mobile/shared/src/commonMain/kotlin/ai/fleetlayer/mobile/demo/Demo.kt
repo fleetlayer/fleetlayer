@@ -886,7 +886,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         }
         if (enrolled && approving) {
             items += obj(
-                "id" to "ap_1", "kind" to "approval", "title" to APPROVAL_LINE, "from" to from("release", "studio"), "where" to "anywhere",
+                "id" to "ap_1", "kind" to "approval", "title" to "Call “reveal/deploy”, a tool of the 1password plugin on secrets", "from" to from("release", "studio"), "where" to "anywhere",
                 "approval" to obj("id" to "ap_1", "line" to APPROVAL_LINE, "from" to "release@studio", "verb" to "call", "to" to "tool:1password/reveal/deploy@secrets", "status" to "pending", "strong" to true),
             )
         }

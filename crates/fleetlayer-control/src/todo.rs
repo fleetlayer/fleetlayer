@@ -216,9 +216,24 @@ fn page_link(base: &str, page: &Value) -> Option<String> {
 fn approval_item(a: &Value) -> Value {
     let from = a["from"].as_str().unwrap_or_default();
     let session = from.strip_prefix("session:").unwrap_or(from);
-    json!({"id": a["id"], "kind": "approval", "title": cut(first_line(a["line"].as_str().unwrap_or("A request"))),
+    json!({"id": a["id"], "kind": "approval", "title": cut(&approval_title(a)),
         "from": {"session": session}, "where": "anywhere", "needs": [], "askedAt": a["createdAt"], "ended": false, "done": null,
         "approval": a})
+}
+
+/// An approval's title: what it asks, without who (the item's `from` says that): "Call “reveal/deploy”, a tool of the
+/// 1password plugin on secrets". A request worded otherwise (a proposal) keeps its own line's first line.
+fn approval_title(a: &Value) -> String {
+    let (verb, to) = (a["verb"].as_str().unwrap_or_default(), a["to"].as_str().unwrap_or_default());
+    let asks = (!verb.is_empty() && !to.is_empty())
+        .then(|| fleetlayer_protocol::plain::plain_text(&fleetlayer_protocol::plain::ask_predicate_parts(verb, to)));
+    match asks.as_deref().and_then(|s| s.strip_prefix("Wants to ")) {
+        Some(rest) => {
+            let mut c = rest.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+        }
+        None => first_line(a["line"].as_str().unwrap_or("A request")).to_string(),
+    }
 }
 
 /// A form's short title: the asker's title, else the first question's header (when it says something), else the

@@ -200,7 +200,8 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                     .padding(top = 8.dp, bottom = 40.dp + LocalBottomClearance.current),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Txt(item.title, Type.headline)
+                // In the display face, as a question's words are in a conversation.
+                Txt(item.title, Type.headline.copy(fontFamily = Faces.display))
                 Txt(item.from.words, Type.subheadline, colours.secondary, maxLines = 1)
                 when {
                     state == TodoState.Unreached -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

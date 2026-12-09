@@ -538,7 +538,8 @@ class AppModel(
         )
         val approving = approvals
         val waiting = Todos(scope, client, store, approver = { approving?.approver?.takeIf { approving.enrolment?.active == true } }) {
-            kotlin.time.Clock.System.now().toEpochMilliseconds()
+            // The display clock, so a frozen demo's snoozes hold still with its badge.
+            ai.fleetlayer.mobile.core.DisplayClock.now.toEpochMilliseconds()
         }
         // Needs you starts reading once the fleet has loaded (follow), so a removed device asks nothing more.
         todos = waiting

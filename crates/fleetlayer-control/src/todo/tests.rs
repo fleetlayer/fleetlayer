@@ -214,3 +214,15 @@ fn a_pages_address_is_its_space_and_folder_under_the_fleets_pages_service() {
     );
     assert_eq!(page_link("https://pages.example.invalid", &json!({"space": "", "folder": "x"})), None);
 }
+
+#[test]
+fn an_approvals_title_says_what_it_asks_without_who() {
+    let a = json!({"id": "ap_1", "from": "session:release@studio", "verb": "use_tool", "to": "tool:browser@laptop",
+        "line": "release on studio wants to use laptop's browser"});
+    let item = approval_item(&a);
+    assert_eq!(item["title"], json!("Use laptop's browser"));
+    assert_eq!(item["from"]["session"], json!("release@studio"));
+    // Worded some other way (no verb or target): its own line.
+    let bare = json!({"id": "ap_2", "from": "session:x@y", "line": "Something else entirely\nmore"});
+    assert_eq!(approval_item(&bare)["title"], json!("Something else entirely"));
+}
