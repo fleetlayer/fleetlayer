@@ -65,11 +65,22 @@ public struct ApprovalContent: View {
         }
     }
 
-    /// A detail the control plane wrote from what it stored (a proposed change: the diff, then the whole new text):
-    /// the agent's one line on its own, beside the bar that marks its words, then every line as written, in a box that
-    /// scrolls.
+    /// A detail the control plane wrote from what it stored (a proposed change): read in its parts, the outside-data
+    /// warning, who proposes what, the agent's one line beside the bar that marks its words, the diff, then the whole
+    /// new text, each box scrolling. A detail that doesn't read as its parts shows every line as written, under "From
+    /// Fleetlayer".
     private func fleetlayers(_ detail: FleetlayerDetail) -> some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let outside = detail.parts?.outside {
+                Label { Text(verbatim: outside).fixedSize(horizontal: false, vertical: true) } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
+                .font(.callout)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityIdentifier("approval.outside")
+            }
             if let reason = detail.reason, !reason.isEmpty {
                 Text(verbatim: reason).font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     .agentWords()
@@ -78,29 +89,52 @@ public struct ApprovalContent: View {
                     .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8))
                     .accessibilityIdentifier("approval.reason")
             }
+            // Everything under this heading is the control plane's own words, built from what it stored.
             VStack(alignment: .leading, spacing: 6) {
                 Text("From Fleetlayer").font(.caption).foregroundStyle(.secondary).textCase(.uppercase)
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(detail.lines) { line in
-                            Text(verbatim: line.text.isEmpty ? " " : line.text)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(line.mark == .added ? Color.green : line.mark == .removed ? Color.red : Color.primary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 4)
-                                .background(
-                                    line.mark == .added ? Color.green.opacity(0.12) : line.mark == .removed ? Color.red.opacity(0.12) : Color.clear)
-                        }
+                if let parts = detail.parts {
+                    Text(verbatim: parts.summary).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                    label("The change").padding(.top, 2)
+                    codeBox(parts.change, height: 220).accessibilityIdentifier("approval.change")
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        label("The new text in full")
+                        Text(verbatim: parts.fullNote).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
                     }
-                    .textSelection(.enabled)
-                    .padding(6)
+                    .padding(.top, 2)
+                    codeBox(parts.full, height: 220).accessibilityIdentifier("approval.full")
+                } else {
+                    codeBox(detail.lines, height: 340)
                 }
-                .frame(maxHeight: 340)
-                .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8))
             }
             .accessibilityIdentifier("approval.detail")
         }
+    }
+
+    private func label(_ text: String) -> some View {
+        Text(text).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+    }
+
+    /// Lines in the code face in a box that scrolls, a diff's added and removed lines tinted.
+    private func codeBox(_ lines: [FleetlayerDetail.Line], height: CGFloat) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(lines) { line in
+                    Text(verbatim: line.text.isEmpty ? " " : line.text)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(line.mark == .added ? Color.green : line.mark == .removed ? Color.red : Color.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 4)
+                        .background(
+                            line.mark == .added ? Color.green.opacity(0.12) : line.mark == .removed ? Color.red.opacity(0.12) : Color.clear)
+                }
+            }
+            .textSelection(.enabled)
+            .padding(6)
+        }
+        .frame(maxHeight: height)
+        .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func fact(_ name: String, _ value: String, mono: Bool = false) -> some View {

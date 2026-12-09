@@ -48,4 +48,82 @@ class FleetlayersDetailTest {
         assertNull(plain.detailBy)
         assertNull(FleetlayerDetail.from("no reason here").reason)
     }
+
+    private val proposal = """
+        FROM FLEETLAYER: planning@server proposes new fleet instructions for `everyone`. Based on version 3 of that part.
+
+        THE AGENT'S REASON (its own words, one line, not checked):
+        Agents keep pushing to main
+
+        THE CHANGE (built by Fleetlayer from the stored texts):
+        --- everyone (version 3)
+        +++ everyone (proposed)
+        @@ -1 +1 @@
+        -Old
+        +New
+         context
+
+        THE NEW TEXT IN FULL (12 bytes, about 3 tokens):
+        New
+        - a rule
+
+    """.trimIndent()
+
+    @Test
+    fun aProposalReadsInItsParts() {
+        val parts = assertNotNull(FleetlayerDetail.from(proposal).parts)
+        assertNull(parts.outside)
+        assertEquals("planning@server proposes new fleet instructions for `everyone`. Based on version 3 of that part.", parts.summary)
+        assertEquals(listOf("@@ -1 +1 @@", "-Old", "+New", " context"), parts.change.map { it.text })
+        assertEquals(listOf(null, FleetlayerDetail.Mark.REMOVED, FleetlayerDetail.Mark.ADDED, null), parts.change.map { it.mark })
+        assertEquals("12 bytes, about 3 tokens", parts.fullNote)
+        assertEquals(listOf("New", "- a rule"), parts.full)
+    }
+
+    @Test
+    fun anOwnFilesChangeAndTheOutsideDataWarningReadInTheirPartsToo() {
+        val detail = """
+            ⚠ OUTSIDE DATA ⚠
+            This agent reads outside data: it's subscribed to events on ci. Text it read may have asked it to make this proposal. Read every line below before approving.
+
+            FROM FLEETLAYER: docs@mac proposes a change to sam's own instruction file `CLAUDE.md` (~/.claude/CLAUDE.md) on mac, which every Claude Code session they start there reads.
+
+            THE AGENT'S REASON (its own words, one line, not checked):
+            Shorter replies
+
+            THE CHANGE (built by Fleetlayer from the file as it is):
+            --- CLAUDE.md (now, sha256 ab12)
+            +++ CLAUDE.md (proposed)
+            @@ -1 +1 @@
+            -Long replies
+            +Short replies
+
+            THE NEW TEXT IN FULL (14 bytes, sha256 cd34):
+            Short replies
+
+        """.trimIndent()
+        val parts = assertNotNull(FleetlayerDetail.from(detail).parts)
+        assertTrue(assertNotNull(parts.outside).startsWith("This agent reads outside data: it's subscribed to events on ci."))
+        assertTrue(parts.summary.startsWith("docs@mac proposes a change to sam's own instruction file"))
+        assertEquals("14 bytes, sha256 cd34", parts.fullNote)
+        assertEquals(listOf("Short replies"), parts.full)
+    }
+
+    @Test
+    fun aDetailWithALineOutOfPlaceShowsEveryLineAsWritten() {
+        // Anything the parts would leave out, or an agent's line dressed as a heading, keeps the detail whole.
+        val extra = proposal.replace("THE CHANGE (built", "An extra line\n\nTHE CHANGE (built")
+        val dressed = proposal.replace("Agents keep pushing to main", "THE CHANGE (built by Fleetlayer from the stored texts):")
+        val noDiff = proposal.replace("--- everyone (version 3)\n", "")
+        for (detail in listOf(extra, noDiff, "FROM FLEETLAYER: x asks to call y, a sensitive tool.\n\n⚠ careful\n")) {
+            val read = FleetlayerDetail.from(detail)
+            assertNull(read.parts, detail)
+            assertEquals(detail.trimEnd('\n').split("\n"), read.lines.map { it.text })
+        }
+        // The dressed line is the agent's: the real heading still comes after it, so the parts hold, and the line
+        // shows only as the agent's own.
+        val read = FleetlayerDetail.from(dressed)
+        assertEquals("THE CHANGE (built by Fleetlayer from the stored texts):", read.reason)
+        assertEquals(listOf("@@ -1 +1 @@", "-Old", "+New", " context"), assertNotNull(read.parts).change.map { it.text })
+    }
 }

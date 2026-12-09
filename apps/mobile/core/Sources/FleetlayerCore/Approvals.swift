@@ -179,9 +179,27 @@ public struct FleetlayerDetail: Equatable, Sendable {
         public var mark: Mark?
     }
 
+    /// A proposed change read in its parts, so it shows as words, a diff and a text rather than the control plane's
+    /// headings. Every line of the detail is in one of them except the headings, the diff's two file lines and the
+    /// repeat of the agent's line (shown on its own as `reason`).
+    public struct Parts: Equatable, Sendable {
+        /// The outside-data warning's words, when the agent reads outside data.
+        public var outside: String?
+        /// Who proposes what, for whom: the control plane's first sentence, without "FROM FLEETLAYER: ".
+        public var summary: String
+        /// The diff's hunks, marked.
+        public var change: [Line]
+        /// What the control plane says of the new text (its size), as "139 bytes, about 35 tokens".
+        public var fullNote: String
+        /// The new text in full, line for line.
+        public var full: [Line]
+    }
+
     public var lines: [Line]
     /// The agent's one line, when the detail has one.
     public var reason: String?
+    /// The detail in its parts, when every line of it is one the control plane writes; nil shows `lines` as written.
+    public var parts: Parts?
 
     public init(_ detail: String) {
         var lines: [Line] = []
@@ -211,6 +229,48 @@ public struct FleetlayerDetail: Equatable, Sendable {
         if lines.last?.text.isEmpty == true { lines.removeLast() }
         self.lines = lines
         self.reason = reason
+        self.parts = Self.parts(lines, reasonLine: reasonLine)
+    }
+
+    /// The parts, or nil when any line isn't where the control plane writes it: then every line shows as written, so
+    /// nothing in a detail it didn't expect is ever left out.
+    private static func parts(_ lines: [Line], reasonLine: Int?) -> Parts? {
+        let from = "FROM FLEETLAYER: ", changeHeading = "THE CHANGE (built by Fleetlayer", fullHeading = "THE NEW TEXT IN FULL ("
+        func heading(_ i: Int, _ prefix: String) -> Bool { i != reasonLine && lines[i].text.hasPrefix(prefix) }
+        func skipBlank(_ i: inout Int) { while i < lines.count, lines[i].text.isEmpty { i += 1 } }
+        var i = 0
+        var outside: String?
+        if let first = lines.first, first.text == "⚠ OUTSIDE DATA ⚠" {
+            i = 1
+            var words: [String] = []
+            while i < lines.count, !lines[i].text.isEmpty { words.append(lines[i].text); i += 1 }
+            if words.isEmpty { return nil }
+            outside = words.joined(separator: " ")
+            skipBlank(&i)
+        }
+        guard i < lines.count, heading(i, from) else { return nil }
+        let summary = String(lines[i].text.dropFirst(from.count))
+        i += 1
+        skipBlank(&i)
+        // The agent's line, under its label: shown on its own, so only its place is checked here.
+        if i < lines.count, lines[i].text == reasonLabel, i != reasonLine {
+            guard reasonLine == i + 1 else { return nil }
+            i += 2
+            skipBlank(&i)
+        }
+        guard i < lines.count, heading(i, changeHeading), lines[i].text.hasSuffix(":") else { return nil }
+        i += 1
+        guard let full = (i..<lines.count).first(where: { heading($0, fullHeading) }) else { return nil }
+        // The diff: its two file lines, then hunks only.
+        let diff = Array(lines[i..<full])
+        guard diff.count >= 2, diff[0].text.hasPrefix("--- "), diff[1].text.hasPrefix("+++ ") else { return nil }
+        var change = Array(diff.dropFirst(2))
+        while change.last?.text.isEmpty == true { change.removeLast() }
+        guard let first = change.first, first.text.hasPrefix("@@") else { return nil }
+        let head = lines[full].text
+        guard head.hasSuffix("):") else { return nil }
+        let note = String(head.dropFirst(fullHeading.count).dropLast(2))
+        return Parts(outside: outside, summary: summary, change: change, fullNote: note, full: Array(lines[(full + 1)...]))
     }
 }
 
