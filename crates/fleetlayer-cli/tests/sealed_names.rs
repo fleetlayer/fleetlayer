@@ -199,7 +199,13 @@ fn with_names_sealed_the_plane_holds_no_session_names() {
     stop.0.insert(0, (&alpha, "node"));
     beta.service("start", "node");
     stop.0.insert(0, (&beta, "node"));
-    wait_until("both nodes to link", 60, || alpha.linked() && beta.linked());
+    common::wait_linked(
+        "both nodes to link",
+        &[
+            (&alpha.home, &|| alpha.fleetlayer(&["--json", "status"])),
+            (&beta.home, &|| beta.fleetlayer(&["--json", "status"])),
+        ],
+    );
 
     // Each node anchors the other's keys, as the sign-in service's check would have: its age keys as the fleet
     // lists them, and the fingerprint of the sign key it signs envelopes with.

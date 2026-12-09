@@ -338,7 +338,7 @@ fn the_control_plane_moves_and_its_nodes_follow() {
     let token = f.a.enrol("laptop");
     f.a.node("laptop", Some((old, &token)), "");
     f.a.start("node");
-    wait_until("the node to link", 30, || f.a.linked());
+    common::wait_linked("the node to link", &[(&f.a.home, &|| f.a.fleetlayer(&["--json", "status"]))]);
     let key = f.a.status().unwrap()["publicKey"].as_str().unwrap().to_string();
     let admin = f.a.read(".local/state/fleetlayer/control/admin-token");
 
@@ -366,7 +366,10 @@ fn the_control_plane_moves_and_its_nodes_follow() {
 
     // The node followed: it links to the new address with the same token and key (the control plane refuses a
     // changed key), and kept the address in its node.yaml.
-    wait_until("the node to link to the moved control plane", 30, || f.a.linked());
+    common::wait_linked(
+        "the node to link to the moved control plane",
+        &[(&f.a.home, &|| f.a.fleetlayer(&["--json", "status"]))],
+    );
     assert_eq!(f.a.status().unwrap()["publicKey"], key.as_str());
     let node_yaml = f.a.read(".config/fleetlayer/node.yaml");
     assert!(node_yaml.contains(&format!("ws://127.0.0.1:{new}/v1/link")), "{node_yaml}");
@@ -384,7 +387,7 @@ fn a_node_moves_with_its_name_and_key() {
     f.a.write(".local/state/fleetlayer/ai-auth-hub-login", &"l".repeat(48));
     f.a.node("laptop", Some((port, &token)), &hub_plugin(&h));
     f.a.start("node");
-    wait_until("the node to link", 30, || f.a.linked());
+    common::wait_linked("the node to link", &[(&f.a.home, &|| f.a.fleetlayer(&["--json", "status"]))]);
     let key = f.a.status().unwrap()["publicKey"].as_str().unwrap().to_string();
     let pq_before = f.a.read(".config/fleetlayer/node-pq-key");
     let sign_before = f.a.read(".config/fleetlayer/node-sign-key");
@@ -608,7 +611,7 @@ fn a_move_that_cant_finish_puts_everything_back() {
     let token = f.a.enrol("laptop");
     f.a.node("laptop", Some((old, &token)), "");
     f.a.start("node");
-    wait_until("the node to link", 30, || f.a.linked());
+    common::wait_linked("the node to link", &[(&f.a.home, &|| f.a.fleetlayer(&["--json", "status"]))]);
     let db = std::fs::read(f.a.path(".local/state/fleetlayer/control/control.db")).unwrap().len();
 
     // The port it would use there is taken, so it never gets healthy there.
@@ -651,7 +654,7 @@ fn linked_control(f: &Fleet) -> u16 {
     let token = f.a.enrol("laptop");
     f.a.node("laptop", Some((old, &token)), "");
     f.a.start("node");
-    wait_until("the node to link", 30, || f.a.linked());
+    common::wait_linked("the node to link", &[(&f.a.home, &|| f.a.fleetlayer(&["--json", "status"]))]);
     old
 }
 

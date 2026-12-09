@@ -94,11 +94,6 @@ impl Machine {
         }
     }
 
-    fn linked(&self) -> bool {
-        let out = self.fleetlayer(&["--json", "status"]);
-        serde_json::from_slice::<serde_json::Value>(&out.stdout).is_ok_and(|s| s["control"]["connected"] == true)
-    }
-
     fn control(&self, port: u16) {
         let h = self.home.display();
         self.write(".local/state/fleetlayer/control/admin-token", &"a".repeat(64));
@@ -184,7 +179,13 @@ fn a_shared_command_runs_checked_and_decided() {
     f.laptop.service("start", "control");
     f.laptop.service("start", "node");
     f.agents.service("start", "node");
-    wait_until("both nodes to link", 30, || f.laptop.linked() && f.agents.linked());
+    common::wait_linked(
+        "both nodes to link",
+        &[
+            (&f.laptop.home, &|| f.laptop.fleetlayer(&["--json", "status"])),
+            (&f.agents.home, &|| f.agents.fleetlayer(&["--json", "status"])),
+        ],
+    );
 
     // The list: what each takes, and nothing the laptop's own who: leaves out.
     let mut listed = String::new();

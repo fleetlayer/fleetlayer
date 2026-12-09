@@ -23,17 +23,6 @@ fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
-fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(secs);
-    while Instant::now() < until {
-        if f() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(300));
-    }
-    panic!("timed out waiting for {what}");
-}
-
 struct Machine {
     home: PathBuf,
     instance: String,
@@ -98,11 +87,6 @@ impl Machine {
             let out = out.unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         }
-    }
-
-    fn linked(&self) -> bool {
-        let out = self.fleetlayer(&["--json", "status"]);
-        serde_json::from_slice::<serde_json::Value>(&out.stdout).is_ok_and(|s| s["control"]["connected"] == true)
     }
 
     fn control(&self, port: u16) {
@@ -233,7 +217,7 @@ fn an_acp_agent_runs_as_a_session_with_no_terminal() {
     f.start_host();
     f.m.service("start", "control");
     f.m.service("start", "node");
-    wait_until("the node to link", 30, || f.m.linked());
+    common::wait_linked("the node to link", &[(&f.m.home, &|| f.m.fleetlayer(&["--json", "status"]))]);
     let work = f.m.home.join("work");
     std::fs::create_dir_all(&work).unwrap();
 
@@ -276,7 +260,7 @@ fn an_acp_agent_runs_as_a_session_with_no_terminal() {
     f.wait("the slow turn", 30, |f| f.session().is_some_and(|s| s["meta"]["status"] == "working"));
     f.m.service("stop", "node");
     f.m.service("start", "node");
-    wait_until("the node to link again", 30, || f.m.linked());
+    common::wait_linked("the node to link again", &[(&f.m.home, &|| f.m.fleetlayer(&["--json", "status"]))]);
     f.wait("the turn to still run", 30, |f| f.session().is_some_and(|s| s["meta"]["status"] == "working"));
     let out = f.m.fleetlayer(&["session", "interrupt", "api"]);
     assert!(out.status.success(), "{:?}", text(&out));

@@ -140,7 +140,10 @@ fn a_restarted_session_comes_back_in_its_tab_with_its_parent() {
     stop.0.insert(0, (&m, "node"));
     b.service("start", "node");
     stop.0.insert(0, (&b, "node"));
-    wait_until("both nodes to link", 60, || m.linked() && b.linked());
+    common::wait_linked(
+        "both nodes to link",
+        &[(&m.home, &|| m.fleetlayer(&["--json", "status"])), (&b.home, &|| b.fleetlayer(&["--json", "status"]))],
+    );
 
     let starter = "11111111-2222-4333-8444-0000000000aa";
     let folder = m.home.join("work-restart");

@@ -97,11 +97,6 @@ impl Machine {
         }
     }
 
-    fn linked(&self) -> bool {
-        let out = self.fleetlayer(&["--json", "status"]);
-        serde_json::from_slice::<serde_json::Value>(&out.stdout).is_ok_and(|s| s["control"]["connected"] == true)
-    }
-
     fn control(&self, port: u16) {
         let h = self.home.display();
         self.write(".local/state/fleetlayer/control/admin-token", &"a".repeat(64));
@@ -237,7 +232,13 @@ fn a_desk_reports_to_the_authority_and_agents_read_and_set_presence() {
     f.hub.service("start", "control");
     f.hub.service("start", "node");
     f.laptop.service("start", "node");
-    wait_until("both nodes to link", 30, || f.hub.linked() && f.laptop.linked());
+    common::wait_linked(
+        "both nodes to link",
+        &[
+            (&f.hub.home, &|| f.hub.fleetlayer(&["--json", "status"])),
+            (&f.laptop.home, &|| f.laptop.fleetlayer(&["--json", "status"])),
+        ],
+    );
 
     // The laptop's desk reaches the authority on the hub: present.
     let (mut line, mut err);
