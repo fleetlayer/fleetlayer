@@ -2718,6 +2718,7 @@ dependencies = [
  "jiff 1.0.3",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",

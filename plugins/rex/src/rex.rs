@@ -34,6 +34,9 @@ pub struct Rex {
 pub enum Failure {
     /// The session or block isn't there.
     NotHere(String),
+    /// No Rex server is running, and the plugin doesn't start one (`--autostart=false`): the person closed Rex. A normal
+    /// state, not a failure (sc-11780).
+    NoServer(String),
     /// Anything else, as a sentence.
     Other(String),
 }
@@ -41,7 +44,7 @@ pub enum Failure {
 impl Failure {
     pub fn message(&self) -> &str {
         match self {
-            Failure::NotHere(m) | Failure::Other(m) => m,
+            Failure::NotHere(m) | Failure::NoServer(m) | Failure::Other(m) => m,
         }
     }
 }
@@ -275,6 +278,9 @@ pub fn classify(stderr: &str) -> Failure {
     let code = message.rsplit_once("code=").map(|(_, c)| c.trim_end_matches(')').to_string());
     match code.as_deref() {
         Some("session_not_found" | "not_found") => Failure::NotHere(message),
+        _ if message.starts_with("no Rex server is running") || message.contains("autostart is disabled") => {
+            Failure::NoServer(message)
+        }
         _ => Failure::Other(message),
     }
 }
@@ -685,6 +691,12 @@ mod tests {
             "Error: stream response \"control-2\" failed: method not found: \"x\" (status=404 code=method_not_found)";
         assert!(matches!(classify(method), Failure::Other(_)));
         assert_eq!(classify(""), Failure::Other("rex failed".into()));
+        // Rex closed by its person, with autostart off (sc-11780): not a failure.
+        let closed = "Error: no Rex server is running at /Users/x/Library/Application Support/rex/server.sock, and \
+                      autostart is disabled\n";
+        assert!(matches!(classify(closed), Failure::NoServer(m) if m.ends_with("autostart is disabled")));
+        let refused = "Error: connecting to /Users/x/Library/Application Support/rex/server.sock: Connection refused";
+        assert!(matches!(classify(refused), Failure::Other(_)), "a server that's there but won't answer still fails");
     }
 
     #[test]
