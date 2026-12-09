@@ -12,11 +12,6 @@ pub(super) fn approve_key(csrf: &str, id: &str) -> String {
     hex::encode(&sha2::Sha256::digest(format!("fleetlayer dashboard approve v1\0{csrf}\0{id}").as_bytes())[..16])
 }
 
-/// Whether `a` and `b` are equal, taking as long whichever byte differs.
-fn same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
 /// `/_/approvals/<id>/confirm`: where the sign-in service's passkey page sends the person back. The step-up is
 /// recorded. Coming back from the person's own Approve (its [`approve_key`]), the passkey was the approval: it's
 /// approved here at once and the person goes back to Needs you, on to the next item. Otherwise (an old link) this page
@@ -62,7 +57,7 @@ pub(super) async fn confirm(
     }
     // The person's own Approve, then their passkey: that's the approval.
     if let Some(k) = key
-        && same(k.as_bytes(), approve_key(&v.csrf, &id).as_bytes())
+        && auth_eq(k, &approve_key(&v.csrf, &id))
     {
         let (Ok(msg) | Err(msg)) = decide_now(&app, &v, &id, true).await;
         return back(&headers, Some("/needs-you"), &msg);
