@@ -192,7 +192,7 @@ fn table(s: &Snapshot, c: &Ctx, to: &At, leases: &[&Value], columns: &[String], 
             let by = l["by"].as_str().map(|b| format!(" by {}", addr(b))).unwrap_or_default();
             let _ = write!(
                 o,
-                "<td>{}</td><td class=\"lease-wrap\">{}{}{}</td>",
+                "<td class=\"nowrap\">{}</td><td class=\"lease-wrap\">{}{}{}</td>",
                 at("endedAt").map(|t| ago(t, c.now)).unwrap_or_default(),
                 esc(how),
                 esc(&detail),
