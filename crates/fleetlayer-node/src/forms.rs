@@ -35,7 +35,7 @@ pub async fn put(node: &Node, plugin: &str, p: SessionForms) -> Result<(), RpcEr
         }
         f.plugin = plugin.to_string();
     }
-    if let Some(tab) = p.tab.as_deref().filter(|t| ext::reserved_tab(t) || t.is_empty() || t.len() > 128) {
+    if let Some(tab) = p.tab.as_deref().filter(|t| ext::reserved_session_tab(t) || t.is_empty() || t.len() > 128) {
         return Err(RpcError::invalid_params(format!("tab {tab:?} can't name a session")));
     }
     node.registry.set_forms(&p.session_id, plugin, forms, p.tab.as_deref()).await.map_err(RpcError::refused)

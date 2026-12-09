@@ -1503,10 +1503,14 @@ pub(super) mod start {
         let (app, home) = fleet().await;
         let e = act_session(&app, "default", "laptop", act("planning", answer_two())).await.unwrap_err();
         assert!(e.message.to_lowercase().contains("approv"), "{}", e.message);
-        let e =
-            act_session(&app, "default", "laptop", act("planning", l::SessionAction::Close { discard_draft: false, force: false }))
-                .await
-                .unwrap_err();
+        let e = act_session(
+            &app,
+            "default",
+            "laptop",
+            act("planning", l::SessionAction::Close { discard_draft: false, force: false }),
+        )
+        .await
+        .unwrap_err();
         assert!(e.message.to_lowercase().contains("approv"), "{}", e.message);
         assert!(home.served.lock().await.is_empty());
 
@@ -1519,10 +1523,14 @@ pub(super) mod start {
         let served = home.served.lock().await.clone();
         assert_eq!((served[0]["action"].as_str(), served[0]["prompt"].as_str()), (Some("answer"), Some("toolu_1")));
         assert_eq!(served[0]["caller"], "plugin:runner@laptop");
-        let closed =
-            act_session(&app, "default", "laptop", act("triage", l::SessionAction::Close { discard_draft: false, force: false }))
-                .await
-                .unwrap();
+        let closed = act_session(
+            &app,
+            "default",
+            "laptop",
+            act("triage", l::SessionAction::Close { discard_draft: false, force: false }),
+        )
+        .await
+        .unwrap();
         assert_eq!(closed.done, "closed");
         let log: Vec<String> =
             sqlx::query_scalar("SELECT reason FROM audit_log").fetch_all(&app.db).await.unwrap_or_default();
@@ -2452,6 +2460,13 @@ pub(super) mod start {
         // A session whose ID is named like a plugin is left out, as one named like a person.
         let mut id = json!({"sessionId": "plugin:runner", "meta": {"tab": "x"}});
         assert!(!crate::link::unreserve(&app, "default", "laptop", &mut id));
+        // One session is never every session on its node, nor its shell, whatever the node sends (sc-11881).
+        for (tab, renamed) in [("*", "tab-*"), (" - ", "tab- - ")] {
+            let mut s = json!({"sessionId": "s11", "meta": {"tab": tab}});
+            assert!(crate::link::unreserve(&app, "default", "laptop", &mut s));
+            assert_eq!(s["meta"]["tab"].as_str(), Some(renamed));
+        }
+        assert!(!crate::link::unreserve(&app, "default", "laptop", &mut json!({"sessionId": "*", "meta": {}})));
     }
 
     #[test]

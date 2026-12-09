@@ -74,8 +74,7 @@ impl Session {
     /// Its tab, or its session ID when the tab is reserved or names more than one session (`*`, every session on the
     /// node, and `-`, its shell: sc-11881), before the ID itself is checked.
     fn unchecked_name(&self) -> &str {
-        let usable = |t: &&str| !fleetlayer_protocol::ext::reserved_tab(t) && !matches!(t.trim(), "*" | "-");
-        self.tab().filter(usable).unwrap_or(&self.session_id)
+        self.tab().filter(|t| !fleetlayer_protocol::ext::reserved_session_tab(t)).unwrap_or(&self.session_id)
     }
 
     /// The name it acts under (`<name>@<node>`): its tab, or its session ID when it has none or the tab reads like
@@ -85,9 +84,9 @@ impl Session {
     /// An ID that itself reads like a reserved name (a harness that let a session choose its ID) goes as
     /// `session-<ID>` with its colons as dashes, which names nothing the policy knows.
     pub fn name(&self) -> std::borrow::Cow<'_, str> {
-        use fleetlayer_protocol::ext::reserved_tab;
+        use fleetlayer_protocol::ext::reserved_session_tab;
         match self.unchecked_name() {
-            n if !reserved_tab(n) => n.into(),
+            n if !reserved_session_tab(n) => n.into(),
             id => format!("session-{}", id.replace(':', "-")).into(),
         }
     }
@@ -95,7 +94,9 @@ impl Session {
     /// safely act under (an ID that itself reads like a reserved name; the control plane leaves such a session out).
     pub fn caller(session: Option<&Session>) -> std::borrow::Cow<'_, str> {
         match session {
-            Some(s) if s.tab().is_some() && !fleetlayer_protocol::ext::reserved_tab(s.unchecked_name()) => s.name(),
+            Some(s) if s.tab().is_some() && !fleetlayer_protocol::ext::reserved_session_tab(s.unchecked_name()) => {
+                s.name()
+            }
             _ => "-".into(),
         }
     }

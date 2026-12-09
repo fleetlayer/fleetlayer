@@ -880,13 +880,15 @@ fn approved_sync<'a>(subject: &'a str, target: &'a str) -> Option<(&'a str, &'a 
 /// role (`person:nathan`): `<tab>@<node>` would read as that person wherever the policy tells people from agents by
 /// the prefix. Its tab is renamed `tab-<name>` here, before it's stored, decided on or shown (the name it came with
 /// kept in `meta.tabReserved`), and an `access.reserved_name` event names it once; a session whose ID is named so is
-/// left out. False: leave it out.
+/// left out. A tab or ID of `*` or `-` (every session on the node, its shell) goes the same way, for every node
+/// version (sc-11881). False: leave it out.
 pub(crate) fn unreserve(app: &std::sync::Arc<App>, tenant: &str, node: &str, s: &mut Value) -> bool {
-    if s["sessionId"].as_str().is_some_and(fleetlayer_protocol::ext::reserved_tab) {
+    if s["sessionId"].as_str().is_some_and(fleetlayer_protocol::ext::reserved_session_tab) {
         tracing::warn!(node, "left out a session whose ID is named like a person, team, role or plugin");
         return false;
     }
-    let Some(tab) = s["meta"]["tab"].as_str().filter(|t| fleetlayer_protocol::ext::reserved_tab(t)).map(str::to_string)
+    let Some(tab) =
+        s["meta"]["tab"].as_str().filter(|t| fleetlayer_protocol::ext::reserved_session_tab(t)).map(str::to_string)
     else {
         return true;
     };
