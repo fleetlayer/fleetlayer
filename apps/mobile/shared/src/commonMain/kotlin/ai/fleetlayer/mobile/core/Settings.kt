@@ -251,15 +251,16 @@ data class MarkColours(
             )
         }
 
-        /** The default for a mark. A working session is yellow, as a dot or a pulse. */
+        /**
+         * The default for a mark, the homepage's state colours (sc-11571): cobalt working (as a square or a pulse),
+         * amber waiting on the person, green done, grey read or paused.
+         */
         fun standard(mark: StatusMark, working: WorkingStyle, dark: Boolean): HexColour {
             val hex = when (mark) {
-                StatusMark.NEEDS_YOU -> if (dark) "#ea4350" else "#d20f39"
-                StatusMark.WORKING -> if (dark) "#f2cb62" else "#df8e1d"
-                StatusMark.JUST_FINISHED -> if (dark) "#ee94d2" else "#ea76cb"
-                StatusMark.UNREAD -> if (dark) "#56cfba" else "#179299"
-                StatusMark.READ -> if (dark) "#74d470" else "#40a02b"
-                StatusMark.MUTED_IDLE, StatusMark.STOPPED -> if (dark) "#6c7086" else "#9ca0b0"
+                StatusMark.NEEDS_YOU -> if (dark) "#efa831" else "#e19b1b"
+                StatusMark.WORKING -> if (dark) "#4998fe" else "#006ce2"
+                StatusMark.JUST_FINISHED, StatusMark.UNREAD -> if (dark) "#54b66e" else "#399d57"
+                StatusMark.READ, StatusMark.MUTED_IDLE, StatusMark.STOPPED -> if (dark) "#2d333d" else "#d9dfe6"
             }
             return HexColour.parse(hex)!!
         }
