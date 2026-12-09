@@ -90,6 +90,13 @@ pub enum RootCommand {
         #[arg(long)]
         url: String,
     },
+    /// Vouch for the control plane's key log key. This admin device signs it, and nodes then check records against
+    /// that key transparency log. It's sent after `init` and `recover`; run it again when the control plane's key log key
+    /// changes or the admin who vouched for it leaves the fleet key's admins. Asks for the device's passphrase.
+    KeyLog {
+        #[arg(long)]
+        url: String,
+    },
     /// Sign the access policy (`--policy`, the whole file) as the tenant's next version, on top of the version this
     /// device signed last there, or the one `--on` names by hash after you've checked it with the admin who signed it
     /// (docs/access-control.md, "Signed policy"). From the first signed version on, the policy changes only this way.
@@ -314,6 +321,13 @@ impl DeviceKeys {
         Ok(DeviceKeys { sign: Key::generate().map_err(|e| anyhow!(e))?, seal: age::pq::Identity::generate() })
     }
 
+    /// This admin device's binding of the key log's key `key` to fleet key `root`.
+    fn key_log_binding(&self, root: &str, key: &str, at: i64) -> anyhow::Result<fleetlayer_plane::key_log::Binding> {
+        let admin = Admin::new(Alg::EdDSA, &self.sign.public()).map_err(|e| anyhow!(e))?;
+        let signer = Borrowed { key: &self.sign, admin };
+        fleetlayer_plane::key_log::Binding::make(root, key, &signer, at).map_err(|e| anyhow!(e))
+    }
+
     /// The sealing key's binding to the admin key for fleet key `root`, signed by it.
     fn binding(&self, root: &str, at: i64) -> anyhow::Result<Binding> {
         let admin = Admin::new(Alg::EdDSA, &self.sign.public()).map_err(|e| anyhow!(e))?;
@@ -407,6 +421,26 @@ async fn publish_binding(client: &reqwest::Client, base: &str, root: &str, keys:
         eprintln!(
             "fleetlayer: this device's sealing key wasn't published ({e}): run `fleetlayer plane root seal-key --url {base}`"
         );
+    }
+    if let Err(e) = bind_key_log(client, base, root, keys).await {
+        eprintln!(
+            "fleetlayer: the plane's key log key wasn't vouched for ({e}): run `fleetlayer plane root key-log --url {base}`"
+        );
+    }
+}
+
+/// Vouch for the key log key the plane serves, as this admin device. Answers the key.
+async fn bind_key_log(client: &reqwest::Client, base: &str, root: &str, keys: &DeviceKeys) -> anyhow::Result<String> {
+    let url = format!("{base}/.well-known/fleetlayer-key-log");
+    let (status, served) = get(client, &url).await?;
+    if status != 200 {
+        bail!("{url}: {status} {served}");
+    }
+    let key = served["key"].as_str().ok_or_else(|| anyhow!("{url}: no key in {served}"))?.to_string();
+    let b = keys.key_log_binding(root, &key, now())?;
+    match post(client, &format!("{base}/v1/key-log/bindings"), None, None, serde_json::to_string(&b)?).await {
+        Sent::Taken(_) => Ok(key),
+        Sent::Refused(e) | Sent::Unknown(e) => Err(e),
     }
 }
 
@@ -921,7 +955,26 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 Sent::Refused(e) | Sent::Unknown(e) => return Err(e),
             }
         }
-        RootCommand::SignPolicy { url, policy, tenant, on, out, accept_removed_signers } => {
+        RootCommand::KeyLog { url } => {
+            let base = base_url(&url)?;
+            let pins = read_pins(&dir)?;
+            let (id, versions, s, _) = fetch_for(&client, &base, &pins, None, false, None).await?;
+            check_pin(pins.get(&id), &versions, &s)?;
+            let sealed = std::fs::read(device_path(&dir, &id))
+                .with_context(|| format!("this device has no key for control plane {id}"))?;
+            let passphrase = match &inputs.passphrase {
+                Some(p) => Secret::new(p.clone()),
+                None => Secret::new(ask("This device's passphrase: ", true)?),
+            };
+            let (keys, _) = open_device_key(&sealed, &passphrase)?;
+            let admin = Admin::new(Alg::EdDSA, &keys.sign.public()).map_err(|e| anyhow!(e))?;
+            if !s.admins.contains(&admin) {
+                bail!("this device ({}) isn't one of the fleet key's admins any more", admin.kid);
+            }
+            let key = bind_key_log(&client, &base, &s.root, &keys).await?;
+            println!("Vouched for the control plane's key log key ({key}).");
+        }
+                RootCommand::SignPolicy { url, policy, tenant, on, out, accept_removed_signers } => {
             use crate::plane_policy::{Kept, Pending, PlaneHead, base, keep, kept};
             let base_url = base_url(&url)?;
             let pins = read_pins(&dir)?;

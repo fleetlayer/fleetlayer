@@ -103,6 +103,8 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     // The node's own statements, signed by its own key, and the log's checkpoint (`node_statements`), never by policy.
     (m::AUDIT_APPEND, None),
     (m::AUDIT_CHECKPOINT, None),
+    // Proofs from the key log for records the node checks, never by policy (`key_proof`).
+    (m::KEY_PROOF, None),
     // `share` on `page:<space>/<folder>`, or on the session shared (`shares::from_session`).
     (m::SHARE, Some("share")),
     (m::SESSION_START, Some("start")),
@@ -3248,6 +3250,7 @@ mod tests {
             m::INTERVIEW_NOTE,
             m::AUDIT_APPEND,
             m::AUDIT_CHECKPOINT,
+            m::KEY_PROOF,
             m::SHARE,
             m::SESSION_START,
             m::ROOM_CHECK,

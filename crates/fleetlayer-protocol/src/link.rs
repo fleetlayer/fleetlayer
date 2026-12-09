@@ -160,6 +160,10 @@ pub mod method {
     /// the largest checkpoint its witnesses cosigned, with a proof from it to the latest. `AuditCheckpoint` →
     /// `AuditCheckpointReply`.
     pub const AUDIT_CHECKPOINT: &str = "link/audit_checkpoint";
+    /// Node → control plane: proofs that records the node is about to take (root versions, policy versions) are in
+    /// the key transparency log (sc-9497), in the checkpoint it checks them against, with the admins' bindings of the
+    /// log's key. `KeyProof` → `KeyProofReply`.
+    pub const KEY_PROOF: &str = "link/key_proof";
     /// A session opens a page or a session to a person or a team, ends that, or lists the shares of one
     /// (`fleetlayer pages share`, `fleetlayer session share`). `ShareRequest` → `{share}`, `{pending, reason}`,
     /// `{ended}` or `{shares}`.
@@ -530,6 +534,63 @@ pub struct AuditCheckpoint {
     pub since: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cosigned: Option<u64>,
+}
+
+/// The most records one `link/key_proof` asks about.
+pub const MAX_KEY_RECORDS: usize = 256;
+/// The most hashes in one proof of a `link/key_proof` answer: a tree of 2^64 leaves needs at most 64 for an inclusion
+/// proof, and a consistency proof as many again at most.
+pub const MAX_KEY_PROOF: usize = 128;
+
+/// One record in the key log, as the node computes its leaf: its kind (`root`, `policy`, `chain-link`), whose it is,
+/// which one and the record's own hash (`fleetlayer_tlog::KeyLeaf`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeyRecord {
+    pub kind: String,
+    pub subject: String,
+    pub seq: u64,
+    pub hash: String,
+}
+
+/// `link/key_proof`: the records to prove (at most [`MAX_KEY_RECORDS`]); `since`, the size of the tree the node last
+/// checked; `cosigned`, how many of the log's witnesses must have cosigned the checkpoint the proofs are against (the
+/// node's quorum). Without `cosigned`, the proofs are against the latest checkpoint the log signed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeyProof {
+    pub records: Vec<KeyRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cosigned: Option<u64>,
+}
+
+/// Where one record is in the checkpoint's tree: its leaf index and inclusion proof (base64 hashes), or none when the
+/// tree doesn't hold it (not logged, or logged after the checkpoint: not witnessed yet).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyInclusion {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proof: Vec<String>,
+}
+
+/// The checkpoint the proofs are against (with every cosignature the log holds for it; none while nothing that fits
+/// is signed), the consistency proof from `since` to it, one inclusion per record asked about (in order), the log's
+/// key, and every admin's binding of that key (`fleetlayer_plane::key_log::Binding`, as JSON).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyProofReply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consistency: Vec<String>,
+    pub records: Vec<KeyInclusion>,
+    pub log_key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<Value>,
 }
 
 /// The latest signed checkpoint, the consistency proof from `since` to it (base64 hashes, empty without `since`), and

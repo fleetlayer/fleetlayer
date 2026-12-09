@@ -42,6 +42,11 @@ pub fn new(key: Option<&[u8]>) -> Log {
 }
 
 static LOG: OnceLock<Log> = OnceLock::new();
+/// Wakes [`run`] when a leaf is appended, so the witnesses cosign it within seconds rather than at the next minute:
+/// nodes take a record only once a witnessed checkpoint holds it.
+static APPENDED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// How long [`run`] waits after a wake for the record's transaction to commit and for others to land with it.
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Set the control plane's key log, once, when it starts (its key, anchor folder and witnesses from `control.yaml`).
 pub fn configure(log: Log) -> anyhow::Result<()> {
@@ -91,6 +96,7 @@ pub async fn append_to(log: &Log, conn: &mut SqliteConnection, leaf: &KeyLeaf) -
     let note = log.checkpoint_of(size, root).note(&log.verifier(), &appended.sig);
     anyhow::ensure!(note.verified_by(&log.verifier()), "the key log's new checkpoint doesn't verify");
     let proof = log.inclusion_proof(&mut *conn, appended.index, size).await?;
+    APPENDED.notify_one();
     Ok(Receipt::new(appended.index, note.to_string(), &proof))
 }
 
@@ -127,12 +133,16 @@ fn check_key(
     Ok(())
 }
 
-/// Have the witnesses cosign the key log's newest checkpoint and publish it to its anchor folder, every minute.
+/// Have the witnesses cosign the key log's newest checkpoint and publish it to its anchor folder: every minute, and a
+/// moment after each append ([`APPENDED`]).
 pub async fn run(db: crate::db::Db) {
     let client = crate::tlog::witness_client();
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
     loop {
-        tick.tick().await;
+        tokio::select! {
+            _ = tick.tick() => {}
+            () = APPENDED.notified() => tokio::time::sleep(SETTLE).await,
+        }
         let l = log();
         l.witness_and_publish(&db, &client, l.anchors(), async |dir| l.publish(&db, dir).await).await;
     }

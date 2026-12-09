@@ -134,6 +134,8 @@ struct Fake {
     chain: Vec<fleetlayer_plane::chain::Link>,
     /// Nodes' cards under chain invites, by the invite's ID; the node proves with the seed-5 key.
     cards: std::collections::BTreeMap<String, Value>,
+    /// Admins' bindings of the key log's key ([`FAKE_KEY_LOG`]).
+    key_log: Vec<fleetlayer_plane::key_log::Binding>,
     /// The account service's answer about a setup code (`plane_account.rs`): its status and body.
     account: (u16, Value),
     /// The setup code hashes the account service was asked about.
@@ -144,6 +146,8 @@ struct Fake {
     read_proof: Option<String>,
     versions_read: usize,
 }
+
+const FAKE_KEY_LOG: &str = "fleetlayer-keys/0123456789abcdef+01234567+AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB";
 
 async fn serve(fake: std::sync::Arc<std::sync::Mutex<Fake>>) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -289,6 +293,18 @@ fn handle(f: &mut Fake, first: &str, bearer: Option<&str>, body: &[u8]) -> (u16,
             f.bindings.push(b);
             (200, "{}".into())
         }
+        ["GET", "/.well-known/fleetlayer-key-log"] => {
+            (200, json!({"key": FAKE_KEY_LOG, "bindings": f.key_log}).to_string())
+        }
+        ["POST", "/v1/key-log/bindings"] => {
+            let b: fleetlayer_plane::key_log::Binding = serde_json::from_slice(body).unwrap();
+            let s = root::replay(&f.versions, None, at).unwrap();
+            if b.key != FAKE_KEY_LOG || b.check(&s).is_err() {
+                return (403, "\"no\"".into());
+            }
+            f.key_log.push(b);
+            (200, "{}".into())
+        }
         [method, path] if path.starts_with("/v1/chains") => chain_route(f, method, path, bearer, body, at),
         [method, path] if path.starts_with("/v1/policy") => policy_route(f, method, path, body, at),
         _ => (404, "\"no\"".into()),
@@ -416,6 +432,7 @@ fn fake_plane() -> (String, std::sync::Arc<std::sync::Mutex<Fake>>) {
         hand_card_on_init: false,
         chain: vec![],
         cards: Default::default(),
+        key_log: vec![],
         account: (404, json!({})),
         account_asked: vec![],
         policies: vec![],
@@ -727,6 +744,13 @@ async fn init_then_recover_against_a_plane() {
     assert_eq!(bound.len(), 1);
     let admin = Admin::new(Alg::EdDSA, &device.sign.public()).unwrap();
     assert_eq!(bound[0].check(&id_root(&fake), &admin).unwrap().recipient(), device.seal.to_public().to_string());
+    // And it vouched for the plane's key log key, as its admin; `key-log` does it again.
+    let vouched = fake.lock().unwrap().key_log.clone();
+    assert_eq!(vouched.len(), 1);
+    assert_eq!(vouched[0].signer, admin);
+    assert_eq!(vouched[0].key, FAKE_KEY_LOG);
+    run_in(&cfg, RootCommand::KeyLog { url: url.clone() }, false, inputs("")).await.unwrap();
+    assert_eq!(fake.lock().unwrap().key_log.len(), 2);
     // `seal-key` publishes it again with the passphrase.
     run_in(&cfg, RootCommand::SealKey { url: url.clone() }, false, inputs("")).await.unwrap();
     assert_eq!(fake.lock().unwrap().bindings.len(), 2);
