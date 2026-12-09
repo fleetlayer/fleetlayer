@@ -1,0 +1,1 @@
+- **Spinners turn at their own speed with Reduce Motion on.** The reduced-motion rule cut every animation to 1 ms and left the endless ones running, so the Send spinner on Needs you (and the pages' image spinner) spun about 1,000 times a second. Reduced motion now plays other animations once, and never applies to spinners.

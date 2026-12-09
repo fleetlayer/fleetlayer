@@ -394,7 +394,6 @@ a.crumb:hover { color: var(--color-ink); }
   animation: img-spin 0.8s linear infinite;
 }
 @keyframes img-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .prose figure a.lb:not(.loaded)::before { animation-duration: 2.4s; } }
 .prose figcaption { font-size: var(--text-sm); color: var(--color-ink-2); margin-top: var(--space-2xs); line-height: 1.45; }
 .prose .single { margin-top: var(--space-md); margin-bottom: var(--space-md); }
 .prose .single img { max-height: 80vh; width: auto; }
@@ -467,7 +466,12 @@ a.crumb:hover { color: var(--color-ink); }
 .login-hint { font-size: var(--text-sm); color: var(--color-ink-3); text-align: center; }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
+  /* Every animation plays once, at once; an endless one would otherwise turn 1,000 times a second. Spinners are
+     exempt (Nathan: reduced motion never applies to spinners) and name themselves below at their own speed. */
+  *, *::before, *::after {
+    animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important;
+  }
+  .prose figure a.lb:not(.loaded)::before { animation: img-spin 0.8s linear infinite !important; }
 }
 
 /* ---------------------------------------------------------------- chat with the page's agent */
