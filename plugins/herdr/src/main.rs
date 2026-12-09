@@ -67,6 +67,8 @@ struct Plugin {
     settings: Mutex<Option<Arc<Settings>>>,
     /// The session ID the node knows each pane's session by (`@<pane>` while unnamed), from the last snapshot or event.
     panes: Mutex<HashMap<String, String>>,
+    /// What each pane's foreground said about the session herdr reports for it (sc-11054).
+    checked: Mutex<herdr::Checked>,
     /// Each pane's last status from `pane.updated` (stock herdr), so a title change isn't taken for a status change.
     statuses: Mutex<HashMap<String, Status>>,
     events_started: Mutex<bool>,
@@ -175,8 +177,9 @@ impl Plugin {
 
     async fn snapshot(&self) -> Result<Vec<herdr::Session>, RpcError> {
         let s = self.settings().await?;
-        let sessions =
-            herdr::snapshot(&s.program, &s.claude_sessions).await.map_err(|e| RpcError::refused(e.to_string()))?;
+        let sessions = herdr::snapshot(&s.program, &s.claude_sessions, &mut *self.checked.lock().await)
+            .await
+            .map_err(|e| RpcError::refused(e.to_string()))?;
         let mut panes = self.panes.lock().await;
         panes.clear();
         for x in &sessions {
@@ -393,7 +396,7 @@ impl Handler for Shared {
                 let r: SessionRef = params(p)?;
                 let s = plugin.settings().await?;
                 let pane = plugin.pane_of(&r.session_id).await?;
-                let sessions = herdr::snapshot(&s.program, &s.claude_sessions)
+                let sessions = herdr::snapshot(&s.program, &s.claude_sessions, &mut *plugin.checked.lock().await)
                     .await
                     .map_err(|e| RpcError::refused(e.to_string()))?;
                 let tab = sessions
@@ -570,6 +573,20 @@ async fn background(plugin: &Arc<Plugin>, ids: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// Whether `id`, which herdr now reports for `pane`, isn't the Claude Code session in the pane's foreground: a `claude`
+/// an agent started from its own shell, which inherits the pane's `HERDR_PANE_ID` (sc-11054). The pane keeps its named
+/// session rather than being renamed to it.
+async fn stray(plugin: &Arc<Plugin>, pane: &str, id: &str) -> bool {
+    let Ok(s) = plugin.settings().await else { return false };
+    let regs = herdr::claude_registrations(&s.claude_sessions).await;
+    if regs.is_empty() {
+        return false;
+    }
+    let instead = herdr::shown_instead(&regs, &herdr::foreground_pids(&s.program, pane).await, id);
+    plugin.checked.lock().await.insert(pane.to_string(), (id.to_string(), instead.clone()));
+    instead.is_some()
+}
+
 /// The session a pane herdr names `id` shows: the job `id` parked its conversation as, if it did (sc-9354).
 async fn shown(plugin: &Arc<Plugin>, id: Option<String>) -> Option<String> {
     let id = id?;
@@ -619,7 +636,18 @@ async fn handle(plugin: &Arc<Plugin>, peer: &Peer, event: Event) {
                 return;
             }
             let mut panes = plugin.panes.lock().await;
-            let sid = session.or_else(|| pane.as_ref().and_then(|p| panes.get(p).cloned()));
+            let known = pane.as_ref().and_then(|p| panes.get(p).cloned());
+            // Another session that reported from the pane ended (a `claude` an agent started from its shell), not the
+            // pane's named session: the node reads the list again (sc-11054).
+            if let (Some(known), Some(s)) = (&known, &session)
+                && !known.starts_with('@')
+                && known != s
+            {
+                drop(panes);
+                changed(peer);
+                return;
+            }
+            let sid = session.or(known);
             if let Some(p) = &pane {
                 panes.remove(p);
             }
@@ -636,7 +664,15 @@ async fn handle(plugin: &Arc<Plugin>, peer: &Peer, event: Event) {
             // A background session started from the pane isn't the pane's session: the pane keeps the one it has.
             let session = shown(plugin, session).await;
             let bg = background(plugin, &session.as_deref().into_iter().collect::<Vec<_>>()).await;
-            let session = session.filter(|s| !bg.contains(s));
+            let mut session = session.filter(|s| !bg.contains(s));
+            let known = plugin.panes.lock().await.get(&pane).cloned();
+            if let (Some(old), Some(new)) = (&known, &session)
+                && !old.starts_with('@')
+                && old != new
+                && stray(plugin, &pane, new).await
+            {
+                session = None;
+            }
             let mut panes = plugin.panes.lock().await;
             let known = panes.get(&pane).cloned();
             let sid = match (known, session) {
@@ -848,6 +884,92 @@ esac
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(heard, Ok(true), "the node is told to read the sessions again once herdr is up");
+    }
+
+    #[tokio::test]
+    async fn a_claude_started_from_an_agents_shell_doesnt_take_over_its_tab() {
+        // On 7 December 2026 test sessions an agent started from its own shell inherited its pane's HERDR_PANE_ID:
+        // herdr named them as the pane's agent, the node took the agent's session as renamed to them, and sends to it
+        // failed (sc-11054).
+        use std::os::unix::fs::PermissionsExt;
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
+        let dir = std::env::temp_dir().join(format!("flh-nested-{}-{nanos}", std::process::id()));
+        let regs = dir.join("sessions");
+        std::fs::create_dir_all(&regs).unwrap();
+        std::fs::write(regs.join("100.json"), r#"{"pid":100,"sessionId":"agent-own","kind":"interactive"}"#).unwrap();
+        std::fs::write(regs.join("200.json"), r#"{"pid":200,"sessionId":"scratch","kind":"interactive"}"#).unwrap();
+        let script = dir.join("herdr");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+d=$(dirname "$0")
+case "$1 $2" in
+  "agent list") echo '{"id":"x","result":{"agents":[{"agent":"claude","pane_id":"w1:p1","tab_id":"w1:t1",
+    "agent_status":"working","agent_session":{"kind":"id","value":"scratch"}}]}}' ;;
+  "tab list") echo '{"id":"x","result":{"tabs":[]}}' ;;
+  "pane process-info") echo x >> "$d/asked"; echo '{"id":"x","result":{"process_info":{
+    "foreground_process_group_id":100,"foreground_processes":[{"name":"claude","pid":100}]}}}' ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let plugin = Arc::new(Plugin::default());
+        *plugin.settings.lock().await = Some(Arc::new(Settings {
+            program: script.to_string_lossy().into_owned(),
+            machine: "vm".into(),
+            stopped_is_fine: false,
+            claude_sessions: regs,
+        }));
+
+        for _ in 0..3 {
+            let listed = plugin.snapshot().await.unwrap();
+            assert_eq!(listed[0].session_id.as_deref(), Some("agent-own"), "the tab is the agent's own session");
+        }
+        let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
+        assert_eq!(asked.lines().count(), 1, "the pane's foreground is asked once, not on every snapshot");
+
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let ((ar, aw), (br, bw)) = (tokio::io::split(a), tokio::io::split(b));
+        let (plugin_peer, _) = fleetlayer_plugin::connect(ar, aw, Arc::new(Shared(plugin.clone())));
+        let (tx, mut notes) = tokio::sync::mpsc::unbounded_channel();
+        let (_node, _) = fleetlayer_plugin::connect(br, bw, Arc::new(NodeSide(tx)));
+        let updated = |session: &str| Event::Updated {
+            pane: "w1:p1".into(),
+            session: Some(session.into()),
+            tab: None,
+            cwd: None,
+            status: None,
+            group: None,
+        };
+        // The scratch session reports from the pane: the agent's session isn't renamed to it.
+        handle(&plugin, &plugin_peer, updated("scratch")).await;
+        // It exits: the agent's session hasn't ended, the node only reads the list again.
+        let exited = How::AgentExited { final_status: None, terminal_closed: false };
+        handle(
+            &plugin,
+            &plugin_peer,
+            Event::AgentExited { pane: Some("w1:p1".into()), session: Some("scratch".into()), how: exited },
+        )
+        .await;
+        // The agent's own session reports again, as itself.
+        handle(&plugin, &plugin_peer, updated("agent-own")).await;
+        drop(plugin_peer);
+        let mut methods = vec![];
+        while let Ok(Some((m, p))) = tokio::time::timeout(Duration::from_millis(300), notes.recv()).await {
+            methods.push((m, p));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(plugin.panes.lock().await.get("w1:p1").map(String::as_str), Some("agent-own"));
+        for (m, p) in &methods {
+            assert_ne!(m, ext::method::SESSION_RENAMED, "{p}");
+            assert_ne!(m, ext::method::SESSION_ENDED, "{p}");
+        }
+        assert!(methods.iter().any(|(m, _)| m == ext::method::SESSIONS_CHANGED), "{methods:?}");
+        assert!(
+            methods.iter().any(|(m, p)| m == acp::method::SESSION_UPDATE && p.to_string().contains("agent-own")),
+            "{methods:?}"
+        );
     }
 
     #[test]
