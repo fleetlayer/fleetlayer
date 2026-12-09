@@ -63,8 +63,8 @@ owners share them with Google, under Google's privacy policy.
 
 ## Removing your data
 
-Tap Disconnect in Settings to remove the device token; remove the phone from your devices on your fleet's dashboard,
-or sign out everywhere at your fleet's sign-in page, to revoke it. A phone unused for 90 days is signed out by itself. Disconnecting also asks the push relay to delete the phone's
+Tap Sign out in Settings to remove the device token; remove the phone from your devices on your fleet's dashboard,
+or sign out everywhere at your fleet's sign-in page, to revoke it. A phone unused for 90 days is signed out by itself. Signing out also asks the push relay to delete the phone's
 registration, and the relay deletes any registration no notification has been sent to for six months. There is no
 account with us to delete.
 

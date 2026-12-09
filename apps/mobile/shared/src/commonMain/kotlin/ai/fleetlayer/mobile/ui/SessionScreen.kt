@@ -244,8 +244,12 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
                 Box(Modifier.align(Alignment.TopEnd).padding(top = top - 6.dp, end = 16.dp)) {
                     Menu(
                         buildList {
-                            add(MenuItem("Expand tool calls", chosen = model.settings.expandTools) {
+                            add(MenuItem("Show tool steps", chosen = model.settings.expandTools) {
                                 model.settings = model.settings.copy(expandTools = !model.settings.expandTools)
+                            })
+                            // How the conversation loaded (its items, when it was last heard), for finding why it's wrong.
+                            add(MenuItem("Show conversation details", chosen = model.settings.debug) {
+                                model.settings = model.settings.copy(debug = !model.settings.debug)
                             })
                             if (agents.isNotEmpty()) add(MenuItem("Subagents (${agents.size})", Symbols.branch) { choosingAgent = true })
                             if (sharing?.mayShare == true) add(MenuItem("Share", Symbols.share) { sharingShown = true })

@@ -32,7 +32,7 @@ import kotlinx.coroutines.launch
 /**
  * One tab's stack of screens over its first one, as a navigation stack has them: a screen is pushed in from the
  * trailing edge and goes back the same way, by its back button, the edge swipe on iOS (which follows the finger) or
- * the system back on Android. Reduce Motion doesn't change it: the app's own "Disable all animations" does.
+ * the system back on Android. Reduce Motion doesn't change it: turning off the app's own Animations does.
  */
 @Stable
 class Navigator<R : Any>(private val scope: CoroutineScope) {

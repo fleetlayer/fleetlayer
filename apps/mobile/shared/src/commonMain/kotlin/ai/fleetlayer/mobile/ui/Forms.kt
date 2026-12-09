@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.ui
 
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -188,10 +189,35 @@ fun PushRow(place: Place, title: String, value: String? = null, lineStart: Dp = 
     }
 }
 
-/** A row with a switch. */
+/**
+ * A settings row's tile: its symbol in the accent on a wash of it, as the iPhone's Settings has. A row with one draws
+ * its hairline from the title, past the tile.
+ */
 @Composable
-fun ToggleRow(place: Place, title: String, on: Boolean, change: (Boolean) -> Unit) {
-    FormRow(place, onClick = { change(!on) }) {
+fun SettingTile(symbol: ImageVector) {
+    Box(Modifier.size(30.dp).background(colours.accentWash, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+        Symbol(symbol, colours.accent, 17.dp)
+    }
+}
+
+@Composable
+private fun Tiled(tile: ImageVector?) {
+    if (tile == null) return
+    SettingTile(tile)
+    Spacer(Modifier.width(12.dp))
+}
+
+/** Where a row's hairline starts: after its tile, if it has one. */
+fun tileLine(tile: ImageVector?): Dp = if (tile == null) Measure.rowSide else TILED_LINE
+
+/** A tiled row's hairline start: the row's side, the tile and the space after it. */
+val TILED_LINE: Dp = Measure.rowSide + 42.dp
+
+/** A row with a switch, maybe a tile before its title. */
+@Composable
+fun ToggleRow(place: Place, title: String, on: Boolean, tile: ImageVector? = null, change: (Boolean) -> Unit) {
+    FormRow(place, onClick = { change(!on) }, lineStart = tileLine(tile)) {
+        Tiled(tile)
         Txt(title, Type.body, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(12.dp))
         Toggle(on, change)
@@ -223,9 +249,10 @@ fun Toggle(on: Boolean, change: (Boolean) -> Unit, enabled: Boolean = true) {
 
 /** A row whose value opens a menu of the choices, as a picker in a form does. */
 @Composable
-fun MenuRow(place: Place, title: String, value: String, items: List<MenuItem>) {
+fun MenuRow(place: Place, title: String, value: String, items: List<MenuItem>, tile: ImageVector? = null) {
     var open by remember { mutableStateOf(false) }
-    FormRow(place, onClick = { open = true }) {
+    FormRow(place, onClick = { open = true }, lineStart = tileLine(tile)) {
+        Tiled(tile)
         Txt(title, Type.body, modifier = Modifier.weight(1f), maxLines = 1)
         Box {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -239,8 +266,9 @@ fun MenuRow(place: Place, title: String, value: String, items: List<MenuItem>) {
 
 /** A row that's a button: its title in the tint (red when it destroys something), dimmed while it can't be pressed. */
 @Composable
-fun ButtonRow(place: Place, title: String, colour: Color = colours.accent, enabled: Boolean = true, centred: Boolean = false, go: () -> Unit) {
-    FormRow(place, onClick = if (enabled) go else null) {
+fun ButtonRow(place: Place, title: String, colour: Color = colours.accent, enabled: Boolean = true, centred: Boolean = false, tile: ImageVector? = null, go: () -> Unit) {
+    FormRow(place, onClick = if (enabled) go else null, lineStart = tileLine(tile)) {
+        Tiled(tile)
         Txt(
             title,
             Type.body,

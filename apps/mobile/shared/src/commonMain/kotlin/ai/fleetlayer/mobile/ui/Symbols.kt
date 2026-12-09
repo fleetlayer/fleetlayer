@@ -527,6 +527,26 @@ object Symbols {
         }
     }
 
+    /** circle.lefthalf.filled, for the theme: a ring with its left half filled. */
+    val circleLeftHalf = symbol("circle.lefthalf.filled") {
+        stroke(1.7f) { circle(12f, 12f, 8.6f) }
+        fill {
+            moveTo(12f, 3.4f)
+            arcTo(8.6f, 8.6f, 0f, false, false, 12f, 20.6f)
+            close()
+        }
+    }
+
+    /** square.grid.2x2.fill, for the status marks: four of the logo's squares. */
+    val squareGrid = symbol("square.grid.2x2.fill") {
+        fill {
+            roundRect(3.5f, 3.5f, 10.8f, 10.8f, 2f)
+            roundRect(13.2f, 3.5f, 20.5f, 10.8f, 2f)
+            roundRect(3.5f, 13.2f, 10.8f, 20.5f, 2f)
+            roundRect(13.2f, 13.2f, 20.5f, 20.5f, 2f)
+        }
+    }
+
     val xmark = symbol("xmark") {
         stroke(2.1f) {
             moveTo(6f, 6f); lineTo(18f, 18f)
