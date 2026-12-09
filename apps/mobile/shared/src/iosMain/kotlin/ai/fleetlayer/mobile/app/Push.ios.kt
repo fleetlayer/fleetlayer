@@ -157,6 +157,10 @@ class IosPush(private val group: String?) : PushPlatform {
         IosPushBridge.takeTapped()?.let { (fleet, open) -> tapped(fleet, open) }
     }
 
+    override fun badge(count: Int) {
+        UNUserNotificationCenter.currentNotificationCenter().setBadgeCount(count.coerceAtLeast(0).toLong(), withCompletionHandler = null)
+    }
+
     override fun recipient(seed: ByteArray): String? = IosPushBridge.recipient?.invoke(seed.toNSData())
 
     override fun load(fleet: String): PushRegistration? = Cf.scoped { cf ->

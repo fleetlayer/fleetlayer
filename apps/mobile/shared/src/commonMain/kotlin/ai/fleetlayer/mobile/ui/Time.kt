@@ -25,6 +25,12 @@ internal expect fun clockTime(date: Instant, weekday: Boolean): String
 /** Whether two moments fall on the same day where the phone is. */
 internal expect fun sameDay(a: Instant, b: Instant): Boolean
 
+/** `hour` o'clock where the phone is, `days` days after the day `now` falls on (a snooze's "this evening"). */
+internal expect fun atLocalHour(now: Instant, days: Int, hour: Int): Instant
+
+/** The hour of the day where the phone is, 0 to 23. */
+internal expect fun localHour(now: Instant): Int
+
 /** The same words as the iPhone's for its shortest form, in English, where the platform has none of its own. */
 internal fun englishRelativeShort(date: Instant, now: Instant): String {
     val seconds = (date - now).inWholeSeconds

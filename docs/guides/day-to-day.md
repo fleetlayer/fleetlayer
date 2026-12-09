@@ -223,8 +223,7 @@ An agent that needs your decision but has other work to do asks with `fleetlayer
 fleetlayer ask "Which region first?" --option eu --option us --recommend 1
 ```
 
-The question shows at the end of its session's conversation and on the Questions page in the dashboard, in the phone
-app (Sessions has a Questions row while any are waiting), and above the prompt of your Claude Code sessions, where you can answer it
+The question shows on its session in the dashboard and in the phone app's Needs you tab, and above the prompt of your Claude Code sessions, where you can answer it
 ([Questions in Claude Code's terminal](../plugins/claude-code-terminal.md)). Your phone is notified with the session's
 name, never the words. The first answer from any device is
 taken and comes back to the session as a message. Claude Code's own question tool, by contrast, stops the session until

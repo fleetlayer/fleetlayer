@@ -2199,7 +2199,7 @@ mod tests {
             crate::api::get_people(State(app.clone()), h.clone()).await.unwrap_err().0,
             StatusCode::UNAUTHORIZED
         );
-        // Approvals are the phone's Approvals tab: a device of someone who isn't one of the tenant's admins (Sam is a
+        // Approvals are in the phone's Needs you tab: a device of someone who isn't one of the tenant's admins (Sam is a
         // member) reads only their own requests (none here), read-only (sc-8671).
         assert_eq!(
             crate::api::get_approvals(State(app.clone()), h.clone(), axum::extract::Query(Default::default()))

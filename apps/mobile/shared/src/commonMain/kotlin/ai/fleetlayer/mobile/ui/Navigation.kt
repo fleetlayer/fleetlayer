@@ -68,6 +68,16 @@ class Navigator<R : Any>(private val scope: CoroutineScope) {
         }
     }
 
+    /** Puts `entry` in place of the top screen, sliding it in as a push does (the next item after an answer). */
+    fun replace(entry: R) {
+        if (entries.isEmpty()) return push(entry)
+        scope.launch {
+            if (!still) offset.snapTo(1f)
+            entries[entries.lastIndex] = entry
+            if (!still) offset.animateTo(0f, tween(420, easing = SLIDE))
+        }
+    }
+
     /** Back to the first screen at once. */
     fun clear() {
         entries.clear()

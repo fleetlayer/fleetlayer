@@ -75,9 +75,7 @@ async fn a_members_request_goes_to_her_and_not_to_an_admin() {
         h.insert(crate::api::PERSON_HEADER, p.parse().unwrap());
         h
     };
-    let list = async |h: HeaderMap| {
-        crate::api::get_approvals(State(app.clone()), h, axum::extract::Query(Default::default())).await.unwrap().0
-    };
+    let list = async |h: HeaderMap| crate::api::get_approvals(State(app.clone()), h).await.unwrap().0;
     let deploy = |node: &str| format!("tool:deploy@{node}");
     let audit = "tool:audit@laptop".to_string();
 
@@ -192,7 +190,7 @@ async fn a_waiting_request_says_who_decides_it_and_whether_they_can() {
     assert!(says("tool:audit@laptop").await.contains("it's for the fleet's admins to decide"));
     assert!(says("tool:deploy@shared").await.contains("it's for team family to decide"));
 
-    // Once Sam has an approver key, the app's Approvals tab; no passkey page, as this plane has no sign-in service.
+    // Once Sam has an approver key, Needs you in the app; no passkey page, as this plane has no sign-in service.
     sqlx::query(
         "INSERT INTO approver_keys (tenant, id, handle, person, name, node, sign_key, read_key, status, request, created_at)
          VALUES (?, 'ak_sam', 'sam', ?, 'phone', 'phone', 'k', 'k', 'active', 'ap_x', 0)",
@@ -203,7 +201,7 @@ async fn a_waiting_request_says_who_decides_it_and_whether_they_can() {
     .await
     .unwrap();
     assert!(
-        says("tool:deploy@laptop").await.ends_with("(it's for sam to decide, in the Fleetlayer app's Approvals tab)")
+        says("tool:deploy@laptop").await.ends_with("(it's for sam to decide, under Needs you in the Fleetlayer app)")
     );
     // The admins still have none.
     assert!(says("tool:audit@laptop").await.contains("nobody who decides it has a device"));

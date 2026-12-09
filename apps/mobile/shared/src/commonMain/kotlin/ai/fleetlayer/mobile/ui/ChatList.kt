@@ -879,7 +879,7 @@ private fun StepLink(title: String, tap: () -> Unit) {
  * single choice has a radio circle, a multiple choice a box to tick, and the picked one is outlined in the accent.
  */
 @Composable
-private fun OptionCard(
+internal fun OptionCard(
     option: BlockedPrompt.Option,
     picked: Boolean,
     multi: Boolean,

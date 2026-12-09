@@ -71,7 +71,7 @@ agent works wait their turn, and you can still edit or withdraw them. It's free 
 When an agent needs your yes, the request comes to you.
 
 - **On your Mac:** Touch ID, with who's asking and why.
-- **On your phone:** Face ID, in the app's Approvals tab.
+- **On your phone:** Face ID, under Needs you in the app.
 - **In the dashboard:** from any browser you're signed in on.
 
 Your device signs exactly the request it showed you, so an agent can't approve its own request.

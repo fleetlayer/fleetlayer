@@ -87,7 +87,12 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             // Both again at a large text size: the agent's words beside the orange bar, which alone marks them (sc-11403).
             "approval-large" to Screen(listOf("-demoApprover", "-demoPage", "ap_1"), "For 10 minutes", fontScale = 1.6f),
             "proposal-large" to Screen(listOf("-demoApprover", "-demoPage", "ap_2"), "Three sessions this week wrote dates", fontScale = 1.6f),
-                        // The fleet's paired browsers, and pairing one (sc-9994): the code pasted, as a phone with no camera does.
+            // Needs you (sc-11406): away from the desk, what needs it folded into one row; at the desk, one list; a step and a question opened.
+            "needs-you" to Screen(listOf("-demoApprover", "-demoExtras", "-demoPresence", "away", "-place.tab", "5"), "for your desk"),
+            "needs-you-desk" to Screen(listOf("-demoApprover", "-demoExtras", "-demoPresence", "desk", "-place.tab", "5"), "Paste the staging token"),
+            "needs-you-step" to Screen(listOf("-demoPage", "todo:form:server:deploy-1:t-2"), "Write to the agent"),
+            "needs-you-question" to Screen(listOf("-demoExtras", "-demoPage", "todo:form:server:docs-1:f-1"), "Send answer"),
+            // The fleet's paired browsers, and pairing one (sc-9994): the code pasted, as a phone with no camera does.
             "browsers" to Screen(listOf("-demoPage", "browsers"), "Chrome on MacBook"),
             "pair" to Screen(listOf("-demoPage", "pair"), "Paste it from Copy code on the dashboard."),
             // The fleet's recovery kit (sc-11335): before it's made, the kit just made, and the screen once it is.

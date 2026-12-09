@@ -1,0 +1,347 @@
+package ai.fleetlayer.mobile.ui
+
+import ai.fleetlayer.mobile.app.PromptForm
+import ai.fleetlayer.mobile.app.TODO_UNREACHED
+import ai.fleetlayer.mobile.app.TodoGroups
+import ai.fleetlayer.mobile.app.TodoState
+import ai.fleetlayer.mobile.app.Todos
+import ai.fleetlayer.mobile.core.DisplayClock
+import ai.fleetlayer.mobile.core.OutboxMessage
+import ai.fleetlayer.mobile.core.SessionForm
+import ai.fleetlayer.mobile.core.TodoAction
+import ai.fleetlayer.mobile.core.TodoItem
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import kotlin.time.Instant
+import kotlinx.coroutines.launch
+
+/**
+ * Everything waiting for the person (sc-11406): one list in the order asked, each row a short title and who asked;
+ * a tap opens the whole of it. Away from the desk, what needs the desk folds into one row; what's snoozed is one more.
+ */
+@Composable
+fun TodoScreen(open: (TodoItem) -> Unit) {
+    val model = LocalModel.current
+    val todos = model.todos
+    val groups = todos?.groups() ?: TodoGroups(emptyList(), emptyList(), emptyList())
+    var deskShown by rememberSaveable { mutableStateOf(false) }
+    var snoozedShown by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().background(colours.background).statusBarsPadding()) {
+        TopTitle("Needs you")
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            val list = rememberLazyListState()
+            ScrollsToTop(list)
+            LazyColumn(Modifier.headerFade { list.scrolled() }, state = list, contentPadding = PaddingValues(top = 4.dp, bottom = LocalBottomClearance.current)) {
+                todoRows("list", groups.list, open)
+                if (groups.desk.isNotEmpty()) {
+                    item("desk") {
+                        FoldedRow("${groups.desk.size} for your desk", deskShown, Modifier.padding(top = if (groups.list.isEmpty()) 0.dp else 22.dp)) { deskShown = !deskShown }
+                    }
+                    if (deskShown) todoRows("desk", groups.desk, open, top = 8.dp)
+                }
+                if (groups.snoozed.isNotEmpty()) {
+                    item("snoozed") {
+                        FoldedRow("${groups.snoozed.size} snoozed", snoozedShown, Modifier.padding(top = 22.dp)) { snoozedShown = !snoozedShown }
+                    }
+                    if (snoozedShown) todoRows("snoozed", groups.snoozed, open, top = 8.dp)
+                }
+            }
+            if (todos?.loaded == true && groups.isEmpty) Empty("All caught up")
+        }
+    }
+}
+
+private fun LazyListScope.todoRows(group: String, items: List<TodoItem>, open: (TodoItem) -> Unit, top: androidx.compose.ui.unit.Dp = 0.dp) {
+    itemsIndexed(items, key = { _, item -> "$group:${item.id}" }) { i, item ->
+        CardRow(
+            Place.of(i, items.size),
+            modifier = if (i == 0 && top > 0.dp) Modifier.padding(top = top) else Modifier,
+            padding = Measure.rowInsets(false),
+            minHeight = Measure.rowHeight(false),
+            onClick = { open(item) },
+        ) {
+            Symbol(kindSymbol(item.kind), if (item.high) colours.orange else colours.secondary, 20.dp)
+            Spacer(Modifier.width(14.dp))
+            Column(
+                Modifier.weight(1f).padding(vertical = Measure.rowPadding(false)),
+                verticalArrangement = Arrangement.spacedBy(Measure.lineGap(false)),
+            ) {
+                Txt(item.title, Measure.name(false), maxLines = 2)
+                Txt(item.from.words, Measure.detail(false), colours.secondary, maxLines = 1)
+            }
+            Spacer(Modifier.width(12.dp))
+            Chevron()
+        }
+    }
+}
+
+/** A row standing for several items folded away: a tap shows them under it, another folds them again. */
+@Composable
+private fun FoldedRow(title: String, open: Boolean, modifier: Modifier = Modifier, toggle: () -> Unit) {
+    CardRow(Place.alone, modifier = modifier, padding = Measure.rowInsets(false), minHeight = 44.dp, onClick = toggle) {
+        Txt(title, Type.body, colours.secondary, Modifier.weight(1f), maxLines = 1)
+        Txt(if (open) "Hide" else "Show", Type.body, colours.accent, maxLines = 1)
+    }
+}
+
+private fun kindSymbol(kind: TodoItem.Kind): ImageVector = when (kind) {
+    TodoItem.Kind.APPROVAL -> Symbols.checkmarkSeal
+    TodoItem.Kind.QUESTION -> Symbols.bubbleLeft
+    TodoItem.Kind.TASK -> Symbols.checkmarkCircle
+    TodoItem.Kind.PAGE -> Symbols.doc
+    TodoItem.Kind.PROMPT -> Symbols.terminal
+}
+
+/**
+ * One question, step or page, opened from the list: the whole of what the agent wrote, beside the orange bar that marks
+ * its words, then what the person can do. A question's choices and own words, then Send answer; a step's or a page's
+ * box to write to the agent, always open, with the arrow inside it sending the words alone and Done (with them or without). Each can be
+ * snoozed.
+ */
+@Composable
+fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back) {
+    // Once only: an answer here and the item's leaving the list both move on.
+    val leave = remember(id) {
+        var gone = false
+        { if (!gone) { gone = true; next() } }
+    }
+    val model = LocalModel.current
+    val todos = model.todos
+    val item = todos?.item(id)
+    // Gone: done here, or finished elsewhere and read back. The next item opens in its place. Not before the list has
+    // been read: opened from a notification, it isn't there yet.
+    val gone = item == null && todos?.loaded == true
+    LaunchedEffect(gone) { if (gone) leave() }
+    if (todos == null || item == null) {
+        Blank()
+        return
+    }
+    val scope = rememberCoroutineScope()
+    // Answering a question goes through its session's chat; everything else is the list's own action, whose state
+    // the model keeps, so it's the same when the screen is opened again.
+    var answering by remember(id) { mutableStateOf(false) }
+    var problem by remember(id) { mutableStateOf<String?>(null) }
+    val state = todos.state(id)
+    val pending = todos.pending(id)
+    val busy = answering || state == TodoState.Sending || state == TodoState.Unreached
+    var note by rememberSaveable(id) { mutableStateOf("") }
+    var snoozing by remember(id) { mutableStateOf(false) }
+    val form = item.form
+    val answers = remember(form) { form?.let { PromptForm(it.asPrompt()) } }
+    val noteKey = rememberSaveable(id) { OutboxMessage.newID() }
+    // The item stays, with a spinner on what was pressed, until the control plane takes it; a done one then leaves the
+    // list (and this screen with it), a snoozed one moves.
+    fun act(action: TodoAction, leaves: Boolean) {
+        problem = null
+        scope.launch {
+            // Done carries the note itself; anything else that ends or hides the item sends it first.
+            if (note.isNotBlank() && action !is TodoAction.Done) {
+                if (todos.act(TodoAction.Note(id, note.trim(), noteKey)) != null) return@launch
+                note = ""
+            }
+            if (todos.act(action) == null && leaves) leave()
+        }
+    }
+    val doneSpins = busy && (answering || pending is TodoAction.Done)
+    val noteSpins = busy && pending is TodoAction.Note
+    val snoozeSpins = busy && (pending is TodoAction.SnoozeUntil || pending is TodoAction.SnoozeForDesk || pending is TodoAction.Unsnooze)
+    Pushed("", back, background = colours.screen) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            val scroll = rememberScrollState()
+            ScrollsToTop(scroll)
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .headerFade(colours.screen) { scroll.value.toFloat() }
+                    .windowInsetsPadding(WindowInsets.ime.only(WindowInsetsSides.Bottom))
+                    .verticalScroll(scroll)
+                    .padding(horizontal = DETAIL_SIDE)
+                    .padding(top = 8.dp, bottom = 40.dp + LocalBottomClearance.current),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Txt(item.title, Type.headline)
+                Txt(item.from.words, Type.subheadline, colours.secondary, maxLines = 1)
+                when {
+                    state == TodoState.Unreached -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Notice(NoticeKind.WARNING, TODO_UNREACHED)
+                        TextLink("Cancel", enabled = true) { todos.cancel(id) }
+                    }
+                    state is TodoState.Refused -> Notice(NoticeKind.ERROR, state.why)
+                    problem != null -> Notice(NoticeKind.ERROR, problem!!)
+                }
+                if (form != null && answers != null) {
+                    FormBody(item, form, answers, enabled = !busy)
+                }
+                item.page?.let { page ->
+                    val uri = LocalUriHandler.current
+                    BigButton(enabled = true, prominent = false, modifier = Modifier.fillMaxWidth(), go = { uri.openUri(page.url) }) { ink ->
+                        Symbol(Symbols.doc, ink, 18.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Txt("Open the page", Type.body, ink, maxLines = 1)
+                    }
+                }
+                val isQuestion = item.kind == TodoItem.Kind.QUESTION
+                if (!isQuestion) {
+                    // Always open (Nathan, 9 Dec): words to the agent are how he redirects it.
+                    // The message bar's arrow inside the box sends the words alone and keeps the item; the next one opens.
+                    WordsField(
+                        "Write to the agent", note, chosen = note.isNotBlank(), enabled = !busy, lines = WORDS_LINES,
+                        sending = noteSpins,
+                        send = {
+                            problem = null
+                            scope.launch {
+                                if (todos.act(TodoAction.Note(id, note.trim(), noteKey)) == null) {
+                                    note = ""
+                                    leave()
+                                }
+                            }
+                        },
+                    ) { note = it }
+                }
+                Spacer(Modifier.height(4.dp))
+                if (isQuestion) {
+                    BigButton(enabled = !busy && answers?.complete == true, prominent = true, modifier = Modifier.fillMaxWidth(), go = {
+                        val given = answers?.answers() ?: return@BigButton
+                        val session = model.fleet.sessions.firstOrNull { it.id == item.sessionId } ?: model.fleet.sessions.firstOrNull { it.address == item.from.session }
+                        val chats = model.chats
+                        if (session == null || chats == null || form == null) {
+                            problem = "Its session isn't in your fleet now."
+                            return@BigButton
+                        }
+                        answering = true
+                        problem = null
+                        scope.launch {
+                            problem = chats.answerForm(session, form, form.answers(given))
+                            answering = false
+                            // Taken: it leaves the list now, as the control plane's next read will say.
+                            if (problem == null) {
+                                todos.finish(id)
+                                leave()
+                            }
+                        }
+                    }) { ink -> ButtonLabel("Send answer", ink, doneSpins, "Sending your answer") }
+                } else {
+                    // Done finishes it, with the words or without.
+                    BigButton(enabled = !busy, prominent = true, modifier = Modifier.fillMaxWidth(), go = {
+                        act(TodoAction.Done(id, note), leaves = true)
+                    }) { ink -> ButtonLabel("Done", ink, doneSpins, "Sending") }
+                }
+                Box {
+                    BigButton(enabled = !busy, prominent = false, modifier = Modifier.fillMaxWidth(), go = { snoozing = true }) { ink ->
+                        if (snoozeSpins) {
+                            Spinner(Modifier.semantics { contentDescription = "Snoozing" }, size = 18.dp, colour = ink)
+                        } else {
+                            Txt(if (item.snooze != null) "Snoozed" else "Snooze", Type.body, ink, maxLines = 1)
+                        }
+                    }
+                    if (snoozing) {
+                        Menu(snoozeChoices(id, item.snooze != null, DisplayClock.now) { act(it, leaves = it !is TodoAction.Unsnooze) }, dismiss = { snoozing = false }, place = MenuPlace.ABOVE)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A button's words, or a spinner in their place while what it sent is on its way. */
+@Composable
+private fun ButtonLabel(title: String, ink: Color, spinning: Boolean, said: String) {
+    if (spinning) {
+        Spinner(Modifier.semantics { contentDescription = said }, size = 18.dp, colour = ink)
+    } else {
+        Txt(title, Type.body.weight(FontWeight.SemiBold), ink, maxLines = 1)
+    }
+}
+
+/** A question's or a step's words, each beside the bar that marks them as the agent's, with a question's choices. */
+@Composable
+private fun FormBody(item: TodoItem, form: SessionForm, answers: PromptForm, enabled: Boolean) {
+    val several = form.questions.size > 1
+    form.questions.forEachIndexed { q, question ->
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (several && question.header != null) Txt(question.header, Type.footnote.weight(FontWeight.SemiBold), colours.secondary)
+            // The title already says it when it's the only question: the agent's words here are what it wrote under it.
+            if (question.question != item.title || several) AgentWords(question.question, Type.body, selectable = true)
+            if (item.kind == TodoItem.Kind.QUESTION) {
+                for (option in answers.options(q)) {
+                    OptionCard(option, picked = answers.picked(q, option.n), multi = answers.isMulti(q), enabled = enabled, recommended = question.recommended == option.n) {
+                        answers.tap(q, option.n)
+                    }
+                }
+                // Every question has a box to write in (Nathan, 9 Dec).
+                val placeholder = if (question.kind == SessionForm.Kind.TEXT) "Your answer" else "Or write your own"
+                WordsField(placeholder, answers.typed(q), answers.typing(q), enabled, lines = WORDS_LINES) { answers.type(q, it) }
+            }
+        }
+    }
+}
+
+/** Plain accent words that act, centred under the buttons. */
+@Composable
+private fun TextLink(title: String, enabled: Boolean, go: () -> Unit) {
+    Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+        Txt(
+            title,
+            Type.body,
+            if (enabled) colours.accent else colours.tertiary,
+            Modifier.clickable(remember { MutableInteractionSource() }, indication = null, enabled = enabled, onClick = go),
+            maxLines = 1,
+        )
+    }
+}
+
+/** The snooze menu's choices: until the desk, an hour, this evening (while it's still to come), tomorrow morning. */
+internal fun snoozeChoices(id: String, snoozed: Boolean, now: Instant, act: (TodoAction) -> Unit): List<MenuItem> = buildList {
+    add(MenuItem("Until I'm at my desk") { act(TodoAction.SnoozeForDesk(id)) })
+    add(MenuItem("For an hour") { act(TodoAction.SnoozeUntil(id, now.toEpochMilliseconds() + 3_600_000)) })
+    if (localHour(now) < EVENING - 1) add(MenuItem("Until this evening") { act(TodoAction.SnoozeUntil(id, atLocalHour(now, 0, EVENING).toEpochMilliseconds())) })
+    add(MenuItem("Until tomorrow morning") { act(TodoAction.SnoozeUntil(id, atLocalHour(now, 1, MORNING).toEpochMilliseconds())) })
+    if (snoozed) add(MenuItem("Not snoozed") { act(TodoAction.Unsnooze(id)) })
+}
+
+private const val EVENING = 18
+private const val MORNING = 9
+
+/** A request's margin, wider than a list's, like the system's readable width. */
+private val DETAIL_SIDE = 20.dp

@@ -56,7 +56,7 @@ data class DemoOptions(
     val two: Boolean = false,
     /** The pictures of the app take each screen light and dark (`-demoTheme dark`). */
     val theme: Theme? = null,
-    /** The tab to open on (`-place.tab 2`), by the iPhone app's numbers: 1 Sessions, 2 Machines, 3 Settings, 4 Usage. */
+    /** The tab to open on (`-place.tab 2`), by the iPhone app's numbers: 1 Sessions, 2 Machines, 3 Settings, 4 Usage, 5 Needs you. */
     val tab: Int? = null,
     /**
      * Opens on a search of the transcripts for this text (`-demoSearch build`), for the pictures of the search: a
@@ -69,7 +69,7 @@ data class DemoOptions(
      * More of the kinds of rows a conversation has (`-demoExtras`), for the pictures of the chat: `onboarding` stops to
      * ask a question, and `release` has a finished conversation with an image, a notice and a thought. With it too,
      * `pairing` on Dana's laptop is shared with Sam by `dana`, and with `-demoApprover` a third request (`ap_3`, a
-     * sensitive tool's) carries words the agent wrote. Off by default, so the sessions list and the Approvals tab stay
+     * sensitive tool's) carries words the agent wrote. Off by default, so the sessions list and Needs you stay
      * the iPhone app's.
      */
     val extras: Boolean = false,
@@ -77,12 +77,14 @@ data class DemoOptions(
     val fresh: Boolean = false,
     /** The phone's lock over the app (`-demoLocked`), its prompt cancelled: the lock screen's picture. */
     val locked: Boolean = false,
-    /** This phone already set up to approve (`-demoApprover`), so the Approvals tab shows from the start. */
+    /** This phone already set up to approve (`-demoApprover`), so approvals are under Needs you from the start. */
     val approver: Boolean = false,
+    /** Where the person is for Needs you (`-demoPresence away`): `desk`, `away`, or unknown when not given. */
+    val presence: String? = null,
     /**
      * Opens on one of the screens a person reaches by taps (`-demoPage icons`), for the pictures: `marks`,
      * `mark.working`, `icons`, `rule`, `icon` (the planning session's icon), `view`, `view.custom`, `groups`, `new` (New Session), `approver`,
-     * `addfleet`, a request by its ID on the Approvals tab (`ap_1`, `ap_2`, and `ap_3` with `-demoExtras`), `share` (the
+     * `addfleet`, a request by its ID in Needs you (`ap_1`, `ap_2`, and `ap_3` with `-demoExtras`), an item of Needs you as `todo:<id>`, `share` (the
      * Share sheet over the conversation `-place.sessions` opens), and with `-fresh` the sign-in screen's
      * `signin.service`, `signin.token` and `signin.pair` (a QR code from `fleetlayer up` just scanned; `signin.pair.long` with a host that wraps), and joining a chain with a code:
      * `signin.join` (the address and code typed), `signin.join.asked` (whose chain) and `signin.join.numbers`.
@@ -146,6 +148,7 @@ data class DemoOptions(
                 fresh = "-fresh" in arguments,
                 locked = "-demoLocked" in arguments,
                 approver = "-demoApprover" in arguments,
+                presence = after("-demoPresence"),
                 page = after("-demoPage"),
                 prompt = after("-demoPrompt"),
                 form = after("-demoForm"),
@@ -331,10 +334,19 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
 
     private val now: Instant get() = DisplayClock.now
 
+    /** The Needs you list's made-up items finished, and those snoozed, by their IDs. */
+    private val todoFinished = mutableSetOf<String>()
+    private val todoSnoozes = mutableMapOf<String, JsonElement>(
+        "form:server:support-1:t-4" to obj("until" to (1_796_200_000_000L)),
+    )
+
     suspend fun answer(address: String, request: APIRequest): Pair<Int, JsonElement> {
         val query = request.query.associate { it.name to (it.value ?: "") }
         val body = request.body?.let { runCatching { Json.parseToJsonElement(it.decodeToString()) as? JsonObject }.getOrNull() } ?: JsonObject(emptyMap())
         val path = "/" + request.path.trimStart('/')
+        Regex("^/v1/todo/([^/]+)/(snooze|note|done|cant)$").find(path)?.let { m ->
+            return lock.withLock { todoAct(request.method, m.groupValues[1], m.groupValues[2], body) }
+        }
         return when (request.method to path) {
             "GET" to "/v1/me" -> 200 to obj(
                 "person" to obj("id" to "p1", "handle" to "sam"), "tenant" to "t1", "device" to obj("id" to "d1", "label" to "Simulator"),
@@ -364,6 +376,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                 lock.withLock { enrolled = false }
                 200 to obj()
             }
+            "GET" to "/v1/todo" -> todoRead(query)
             "GET" to "/v1/approvals" -> lock.withLock {
                 if (!enrolled) return@withLock 403 to obj("error" to "key not active")
                 val list = mutableListOf<JsonElement>()
@@ -834,6 +847,102 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
             }
         }
         return obj("hits" to JsonArray(hits), "missing" to JsonArray(listOf(obj("node" to "laptop", "why" to "offline"))))
+    }
+
+    /**
+     * The Needs you list's made-up list (sc-11406): the approvals while this phone approves, `docs`'s question with `-demoExtras`, and
+     * steps and a page agents left for Sam, some for the desk or one machine, one snoozed until tomorrow.
+     */
+    /** `GET /v1/todo`: with `unless`, waits (up to `wait` seconds) for the list to change from it, as the control plane does. */
+    private suspend fun todoRead(query: Map<String, String>): Pair<Int, JsonElement> {
+        val unless = query["unless"]
+        if (unless != null) {
+            val steps = ((query["wait"]?.toDoubleOrNull() ?: 50.0) * 1000 / 50).toInt()
+            var step = 0
+            while (step < steps && lock.withLock { todoRev() } == unless) {
+                delay(50.milliseconds)
+                step++
+            }
+            if (lock.withLock { todoRev() } == unless) return 200 to obj("unchanged" to true)
+        }
+        return lock.withLock { 200 to todo() }
+    }
+
+    private fun todoRev(): String = "t${todoFinished.size}-${todoSnoozes.hashCode()}"
+
+    private fun todo(): JsonElement {
+        val items = mutableListOf<JsonElement>()
+        fun from(tab: String, node: String) = obj("session" to "$tab@$node", "node" to node, "sessionId" to "$tab-1")
+        fun step(id: String, title: String, tab: String, node: String, words: String, where: String = "anywhere", page: String? = null): JsonObject {
+            val form = obj(
+                "id" to id.substringAfterLast(':'), "version" to 1, "plugin" to "questions", "title" to title,
+                "questions" to JsonArray(listOf(obj("question" to words, "kind" to "done", "options" to JsonArray(emptyList())))),
+            )
+            return obj(
+                "id" to id, "kind" to if (page != null) "page" else "task", "title" to title, "from" to from(tab, node), "where" to where,
+                "askedAt" to 1_796_000_000_000, "done" to if (page != null) "looked" else null, "form" to form,
+                "page" to page?.let { obj("url" to it, "space" to "sam", "folder" to it.substringAfterLast('/')) },
+            )
+        }
+        if (enrolled && approving) {
+            items += obj(
+                "id" to "ap_1", "kind" to "approval", "title" to APPROVAL_LINE, "from" to from("release", "studio"), "where" to "anywhere",
+                "approval" to obj("id" to "ap_1", "line" to APPROVAL_LINE, "from" to "release@studio", "verb" to "call", "to" to "tool:1password/reveal/deploy@secrets", "status" to "pending", "strong" to true),
+            )
+        }
+        if (formOpen) {
+            items += obj(
+                "id" to "form:server:docs-1:f-1", "kind" to "question", "title" to "Before I publish the install guide", "from" to from("docs", "server"),
+                "where" to "anywhere", "done" to "answer", "form" to docsForm(),
+            )
+        }
+        items += step(
+            "form:studio:design-1:p-1", "Look over the new onboarding screens", "design", "studio",
+            "Six screens, light and dark. The second one is the one I'm least sure of: it asks for the first computer.",
+            page = "https://pages.example.com/sam/onboarding-screens/",
+        )
+        items += step(
+            "form:server:billing-1:t-1", "Sign the contractor agreement", "billing", "server",
+            "It's in your email from the accountant, due Friday. Sign it there; I'll file the copy once it comes back.",
+        )
+        items += step(
+            "form:server:deploy-1:t-2", "Paste the staging token into 1Password", "deploy", "server",
+            "Open the empty item Agents / staging-api-token, field credential. Create a token in the provider's console named deploy staging, read and write, then paste it in and save.",
+            where = "desk",
+        )
+        items += step(
+            "form:studio:api-1:t-3", "Sign in to the registry in your Mac's browser", "api", "studio",
+            "The registry wants a fresh sign-in before it takes the new images. Sign in once in your Mac's browser and I'll carry on.",
+            where = "desk",
+        )
+        items += step(
+            "form:studio:infra-1:t-5", "Allow Full Disk Access for the backup agent", "infra", "studio",
+            "System Settings, Privacy & Security, Full Disk Access: turn on fleetlayer-backup.",
+            where = "machine:studio",
+        )
+        items += step(
+            "form:server:support-1:t-4", "Renew the signing certificate", "support", "server",
+            "The certificate runs out on the 20th. Renewing takes your passkey on the provider's site.",
+        )
+        val shown = items.map { it as JsonObject }.filter { (it["id"] as JsonPrimitive).content !in todoFinished }.map { item ->
+            val id = (item["id"] as JsonPrimitive).content
+            JsonObject(item + mapOf("snooze" to (todoSnoozes[id] ?: kotlinx.serialization.json.JsonNull)))
+        }
+        val count = shown.count { item -> (item["snooze"] as? JsonObject)?.get("until") == null }
+        return obj(
+            "rev" to todoRev(), "count" to count,
+            "presence" to (options.presence ?: "unknown"), "items" to JsonArray(shown),
+        )
+    }
+
+    /** An action on one of the Needs you list's made-up items. */
+    private fun todoAct(method: String, id: String, what: String, body: JsonObject): Pair<Int, JsonElement> {
+        when (what) {
+            "snooze" -> if (method == "DELETE") todoSnoozes -= id else todoSnoozes[id] = body
+            "done", "cant" -> todoFinished += id
+        }
+        rev += 1
+        return 200 to obj("ok" to true)
     }
 
     /** What `docs` asks without stopping, with `-demoExtras`: a choice with a recommendation, and words; or a step. */

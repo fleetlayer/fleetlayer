@@ -2,6 +2,9 @@ package ai.fleetlayer.mobile.ui
 
 import kotlin.time.Instant
 import platform.Foundation.NSCalendar
+import platform.Foundation.NSCalendarUnitDay
+import platform.Foundation.NSCalendarUnitHour
+import platform.Foundation.timeIntervalSince1970
 import platform.Foundation.NSDate
 import platform.Foundation.NSDateFormatter
 import platform.Foundation.NSLocale
@@ -29,6 +32,15 @@ internal actual fun clockTime(date: Instant, weekday: Boolean): String {
 }
 
 internal actual fun sameDay(a: Instant, b: Instant): Boolean = NSCalendar.currentCalendar.isDate(a.date(), inSameDayAsDate = b.date())
+
+internal actual fun atLocalHour(now: Instant, days: Int, hour: Int): Instant {
+    val calendar = NSCalendar.currentCalendar
+    val day = calendar.dateByAddingUnit(NSCalendarUnitDay, value = days.toLong(), toDate = now.date(), options = 0u) ?: now.date()
+    val at = calendar.dateBySettingHour(hour.toLong(), minute = 0, second = 0, ofDate = day, options = 0u) ?: day
+    return Instant.fromEpochMilliseconds((at.timeIntervalSince1970 * 1000).toLong())
+}
+
+internal actual fun localHour(now: Instant): Int = NSCalendar.currentCalendar.component(NSCalendarUnitHour, fromDate = now.date()).toInt()
 
 internal actual fun relativeLong(date: Instant, now: Instant, named: Boolean): String {
     val words = NSRelativeDateTimeFormatter()
