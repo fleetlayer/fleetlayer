@@ -306,17 +306,25 @@ try {
         // The Share form on its own: its "For" sits below the fold of the Details panel in session-share (sc-11058).
         await page.goto(base + "/sessions/workers/d1f0?share=1", { waitUntil: "networkidle" });
         await page.evaluate(() => document.fonts.ready);
-        // The shot is clipped to the form's box as measured just before it's taken. Anything above it that lays out
-        // late (the page's live refresh, the Sharing list) moves the form down after that, and the shot shows the list
-        // above it instead (sc-11058's shot, once, on a branch that didn't touch the dashboard). So wait until the box
-        // is the same over several frames, once the form is in view and the page's live updates have gone quiet (a box
-        // still for five frames was still measured before the live view's late layout at 390: the craftsman, build
-        // 2552).
+        // The form's box in the page itself, not the window: the session page scrolls itself (to its newest message, as
+        // live updates land), and an element shot is clipped in window coordinates, so a scroll between measuring and
+        // capturing showed the Sharing list above the form instead (#215's builds 2498 and 2577, #216's 2552). A
+        // full-page capture clipped to the page's coordinates doesn't move with the scroll. Taken once the page's
+        // live updates have gone quiet and the box has held still.
         const form = page.locator(".share-form");
-        await form.scrollIntoViewIfNeeded();
         await quiet(page);
         await stillBox(page, form);
-        await form.screenshot({ path: `${out}/session-share-form-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
+        const clip = await form.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return { x: r.left + window.scrollX, y: r.top + window.scrollY, width: r.width, height: r.height };
+        });
+        await page.screenshot({
+          path: `${out}/session-share-form-${theme}-${width}.png`,
+          fullPage: true,
+          clip,
+          animations: "disabled",
+          caret: "hide",
+        });
         if (width === 1440) await selectOpen(page, theme);
       }
       if (!browserKeys && !firstRun && width === 390) await stepNote(page, theme, width);
