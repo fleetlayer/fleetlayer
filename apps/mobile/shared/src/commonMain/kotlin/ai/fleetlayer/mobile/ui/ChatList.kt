@@ -76,6 +76,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
@@ -855,11 +856,14 @@ private fun FormProblem(state: Chats.FormState, drop: (() -> Unit)? = null) {
  */
 @Composable
 private fun StepView(form: SessionForm, open: Boolean, busy: Boolean, go: (List<FormAnswer>) -> Unit, dismiss: () -> Unit) {
-    var note by remember(form.id, form.version) { mutableStateOf("") }
+    val typed = LocalStartTyped.current
+    var note by remember(form.id, form.version) { mutableStateOf(typed ?: "") }
     // Which went, so the spinner stays on the one pressed until the fleet takes the answer.
     var sentDone by remember(form.id, form.version) { mutableStateOf(true) }
     QuestionText(form.questions[0].question)
-    WordsField("Write to the agent", note, note.isNotEmpty(), open, lines = WORDS_LINES, sending = busy && !sentDone, send = {
+    WordsField(
+        "Write to the agent", note, note.isNotEmpty(), open, lines = WORDS_LINES, sending = busy && !sentDone,
+        ready = typed != null, keyboard = typed == null, send = {
         sentDone = false
         go(form.stepAnswers(note, done = false))
     }) { note = it }
@@ -946,10 +950,17 @@ internal fun WordsField(
     send: (() -> Unit)? = null,
     /** Set: the box takes the keyboard as it appears (the next item after an answer, ready to type in). */
     ready: Boolean = false,
+    /** Off: the box takes the caret as it appears without the software keyboard (`-demoTyped`'s pictures). */
+    keyboard: Boolean = true,
     change: (String) -> Unit,
 ) {
     val focus = remember { FocusRequester() }
-    LaunchedEffect(ready) { if (ready) runCatching { focus.requestFocus() } }
+    val keys = LocalSoftwareKeyboardController.current
+    LaunchedEffect(ready) {
+        if (ready) runCatching { focus.requestFocus() }
+        // The keyboard comes up a beat after the focus.
+        if (ready && !keyboard) repeat(3) { delay(400); keys?.hide() }
+    }
     Row(
         Modifier
             .fillMaxWidth()

@@ -8,6 +8,10 @@ shots=${2:?usage: scripts/shots <simulator ID> <screenshots folder> [screens]}
 mkdir -p "$shots"
 xcrun simctl boot "$sim" 2>/dev/null || true
 xcrun simctl bootstatus "$sim" -b >/dev/null
+# The keyboard's one-time tips (QuickPath's "Speed up your typing…") as seen, so none covers a picture.
+for key in DidShowContinuousPathIntroduction KeyboardDidShowProductivityTutorial DidShowGestureKeyboardIntroduction; do
+  xcrun simctl spawn "$sim" defaults write com.apple.keyboard.preferences "$key" -bool true
+done
 xcodegen generate --quiet
 export TEST_RUNNER_SHOTS="$shots"
 if [ -n "${3:-}" ]; then export TEST_RUNNER_SHOTS_ONLY="$3"; fi

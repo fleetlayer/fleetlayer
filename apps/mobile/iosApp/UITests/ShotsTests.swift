@@ -41,15 +41,15 @@ final class ShotsTests: XCTestCase {
         Screen(name: "machines", arguments: ["-place.tab", "2"], shows: "Machines"),
         Screen(name: "usage", arguments: ["-place.tab", "4"], shows: "Usage"),
         Screen(name: "settings", arguments: ["-place.tab", "3"], shows: "Settings"),
-        // A lone step with words typed in its box, which is always open: Send and Done beside it.
+        // A lone step with words in its box, which is always open: the caret in it, Send and Done beside it. The words come
+        // with the launch (`-demoTyped`), so the box has the caret without the software keyboard, as Android's picture.
         Screen(
-            name: "step-note", arguments: ["-demoExtras", "-demoForm", "step", "-place.sessions", "docs-1@server"],
-            shows: "Write to the agent",
-            then: { app in
-                ShotsTests.find(app, "Write to the agent").tap()
-                Thread.sleep(forTimeInterval: 1)
-                app.typeText("The hosting console is down for maintenance until noon.")
-            }),
+            name: "step-note",
+            arguments: [
+                "-demoExtras", "-demoForm", "step", "-place.sessions", "docs-1@server",
+                "-demoTyped", "The hosting console is down for maintenance until noon.",
+            ],
+            shows: "The hosting console is down"),
         // The question before the system's own about notifications (sc-11101).
         Screen(name: "notifications", arguments: ["-demoPage", "notifications"], shows: "Should the release ship as 2.0.0?"),
         Screen(name: "newsession", arguments: ["-demoPage", "new"], shows: "Usage tier"),

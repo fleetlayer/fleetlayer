@@ -113,6 +113,10 @@ jobs:
           echo "PLATFORM=ios-$os/iphone-17-pro" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
+          # The keyboard's one-time tips (QuickPath's "Speed up your typing…") as seen, so none covers a picture.
+          for key in DidShowContinuousPathIntroduction KeyboardDidShowProductivityTutorial DidShowGestureKeyboardIntroduction; do
+            xcrun simctl spawn "$udid" defaults write com.apple.keyboard.preferences "$key" -bool true
+          done
           xcrun simctl status_bar "$udid" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
             --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
       - name: Install VisualCI
