@@ -14,6 +14,9 @@ by Fleetlayer's pages plugin behind one sign-in.
 
 - **A page is a folder.** `index.md` (or `index.html` for a mock-up) and its images, in a folder named after the date
   and a short name. Any agent or script that can write files makes one: Claude, Codex, Gemini, a shell script.
+  A built static site (an Astro or Hugo build, its base path set to the page's address) is a page too: each folder
+  shows its `index.html`, an empty `.nojekyll` at its top serves its `_` folders, and its scripts never run
+  ([A static site](../plugins/pages.md#a-static-site)).
 - **A space is a folder of pages.** Each agent writes into its own space's folder in a synced, backed-up vault. An
   agent you trust less gets only its own space's folder, so the filesystem keeps it out of the others.
 - **`fleetlayer-pages` hosts whatever is there.** There's no publish step and nothing to build. A page's address

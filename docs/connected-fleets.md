@@ -198,10 +198,10 @@ Nothing crosses until **both admins pair the two agents**, each on their own con
 word for who may write to whom:
 
 ```sh
-# on your plane: your pitch@laptop may write to acme's desk@home first; acme's desk may write back
+# on your control plane: your pitch@laptop may write to acme's desk@home first; acme's desk may write back
 fleetlayer admin peer pair add acme --local pitch@laptop --remote desk@home
 
-# on acme's plane: their desk may only answer your pitch, within 24 hours of a message from it
+# on acme's control plane: their desk may only answer your pitch, within 24 hours of a message from it
 fleetlayer admin peer pair add yours --local desk@home --remote pitch@laptop --send reply
 
 fleetlayer admin peer pair list             # the pairs, and each reply window that's open
@@ -289,7 +289,7 @@ proxy's address and they all share one address's allowance (`peer guests open` s
 ```sh
 fleetlayer admin peer guests open cigen --message "Talk to us about cigen" \
   --interviewers intake-1,intake-2 --interviewer-model sonnet --interviewer-prompt-file cigen-intake.md
-# The door cigen's settings are saved. It takes guests once it's open on the plane signer: …
+# The door cigen's settings are saved. It takes guests once it's open on the control plane signer: …
 fleetlayer-plane-signer door open cigen      # as the signer's Unix user: now it takes guests
 fleetlayer admin peer guests close cigen --message "Back on Monday"     # those who joined stay
 fleetlayer admin peer guests list

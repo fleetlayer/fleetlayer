@@ -217,10 +217,10 @@ The card reuses the blocked-prompt card's pieces: a form becomes a question prom
 option numbered by its place in the form, so what the card gathers maps straight back to the answer's `chosen`.
 
 A question outlives its session. When the session ends or its machine restarts, the control plane keeps listing it as ended
-while it has questions, so the card stays in its conversation and on Questions, marked "This session has ended:
+while it has questions, so the card stays in its conversation and on Needs you, marked "This session has ended:
 answering resumes it." Answering resumes the session with the answer as its first prompt, and the control plane's `note` on the
 reply (resumed, or couldn't be and the answer is kept) shows under the conversation's last entry and at the top of
-Questions for ten minutes, since the card itself goes once the question is answered. Under Send, Dismiss ends a question
+Needs you for ten minutes, since the card itself goes once the question is answered. Under Send, Dismiss ends a question
 without an answer (`dismiss: true`, no answers): it leaves every screen and its asker is told. A dismissal goes
 through the same queue as an answer when there's no connection.
 
@@ -233,7 +233,7 @@ one person (`to`) is shown only to them. `shared/.../core/Forms.kt`, `app/Chats.
 
 ## Needs you: everything waiting for you, in one tab
 
-Needs you replaces the Approvals tab and the Questions row: approvals, questions, steps an agent left for you
+Needs you, the second tab beside Sessions, replaces the Approvals tab and the Questions row: approvals, questions, steps an agent left for you
 (`fleetlayer ask --done`), pages to look at and sessions stopped on a prompt, in one list read from `GET /v1/todo`
 ([the questions plugin](../plugins/questions.md#needs-you)). The tab is always there, and its badge (and the app icon's)
 is the number waiting.
@@ -452,7 +452,7 @@ Files of any kind take three things the pictures didn't:
 ## Reading your own summaries: the key goes to the sign-in service, signed by the device
 
 A phone opens sealed summaries with its own sealing key (`SealingKey`: kept on the phone, never synced). An admin's
-phone binds it to the fleet key (the fleet key settings). A person's own phone records it at the fleet's sign-in
+phone binds it to the fleet key (Settings, Recovery kit, **Read sealed summaries here**). A person's own phone records it at the fleet's sign-in
 service instead ([summaries](../plugins/summaries.md#sealed-summaries)), and her machines learn of it from there,
 never from the control plane (sc-10382):
 

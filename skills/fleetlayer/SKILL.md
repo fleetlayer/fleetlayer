@@ -764,7 +764,7 @@ say so to your person too.
 When you need a key your role doesn't have (an API key, a password), never ask your person to paste it into the chat:
 ask them to put it on your node from another of their machines, `fleetlayer secrets put <name> --node <your node>
 [--env VAR_KEY] [--session <you>]`, which seals it there, or from their phone (**Send a secret** in your session's
-menu) or any browser (the dashboard's Machines page links to a form on their sign-in service, signed with their
+menu) or any browser (the dashboard's Fleet > Machines tab links to a form on their sign-in service, signed with their
 passkey) when your node is theirs and enrolled with the sign-in service. It arrives as `secret://<name>`: use it as
 `X=secret://<name> fleetlayer secrets run -- …`, and `fleetlayer secrets run` also sets the `--env` variable they
 chose. A message from Fleetlayer saying a secret named X was put on this machine tells you it's there; its value is

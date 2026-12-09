@@ -72,11 +72,11 @@ the node's plugin named `questions`, about a session that node has, named as the
 
 ## Answering
 
-- **On the dashboard.** Questions, under Sessions in the sidebar with the number waiting, lists every question for
-  you, high priority and stopped sessions first, then the oldest: each under its session, with when it was asked,
-  its options (the recommended one chosen to start with) and a box for your own words, sent with Send, never on a
+- **On the dashboard.** Needs you, in the sidebar with the number waiting, lists every question for you with
+  everything else waiting on you, in the order it was asked ([Needs you](#needs-you)). The open item shows beside the
+  list: its options (the recommended one chosen to start with) and a box for your own words, sent with Send, never on a
   click. Sessions stopped on a harness prompt are there too, answered as on the session's page. A question you answer
-  leaves the list. The dashboard answers with its delegate token, as you
+  leaves the list, and the next one opens. The dashboard answers with its delegate token, as you
   ([The dashboard](../dashboard.md)).
 - **The first answer wins.** Several devices may show the same question; the first answer taken is the answer, and
   every other device is told who answered and from where.

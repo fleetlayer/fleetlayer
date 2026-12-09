@@ -122,8 +122,10 @@ explain. Then set `mode: enforce` on the role, and apply the firewall again (enf
 
 When an agent needs a host that isn't on the list, it runs `fleetlayer-egress ask <host> --why "…"`. The request
 reaches you through the control plane's approvals ([access control](../access-control.md#asking-the-person-approval-and-justification)):
-an `access.ask` event, approved with `fleetlayer admin approvals approve <id>`. Once approved, it stays allowed
-while it's used.
+an `access.ask` event, approved under Needs you on the dashboard or the phone, or with `fleetlayer admin approvals
+approve <id>`. Once approved, it stays allowed while it's used. To take one back before it runs out, use **Revoke**
+under Standing approvals on the dashboard's Access tab, or `fleetlayer admin approvals list --held` and `fleetlayer
+admin approvals revoke <id>`.
 
 If your policy turns approvals off (`ask: []`), any host an agent asks for is allowed, with its reason in the audit
 log. To keep asking for hosts only:

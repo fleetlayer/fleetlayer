@@ -10,10 +10,11 @@ root vouches for a chain's first link, and from then on the person's own devices
 chain keys, turned on with `device_chains: true` in control.yaml ([below](#on-the-control-plane)); and `fleetlayer
 plane chain` from the command line ([below](#from-the-command-line)): starting a chain, putting a node on it, adding
 another device with a typed code ([Add a device](#add-a-device), Matrix's `m.sas.v1`, relayed by the control plane), and
-approving requests with a chain device ([below](#approve-from-a-device-on-your-chain)). The phone app has the same
-enrolment and short-code checks in its shared code, passing the same vectors, but no screens for them yet. Next come the
-apps' screens (adding a device, approving), and using chains to decide whose keys messages are sealed to. This page
-will say when each one ships.
+approving requests with a chain device ([below](#approve-from-a-device-on-your-chain)). The phone app on main (not yet
+in an App Store release) joins a chain as the new device, with **Join with a code** on its first screen or **Add this
+phone with a code** in Settings, and signs approvals with its chain key where the control plane asks for one. It passes
+the same enrolment vectors. Next come adding a device from the apps (the side that shows the code), and using chains to
+decide whose keys messages are encrypted to. This page will say when each one ships.
 
 ## What a chain holds
 
@@ -222,8 +223,9 @@ At the control plane (`device_chains: true`):
 ## Approve from a device on your chain
 
 A device on your chain decides your requests by signing them with its key. Today that's the command line (its
-passphrase, typed each time); the Fleetlayer apps on a phone or Mac (Face ID, Touch ID or the passcode at each use)
-follow, and until they ship they can't approve on a control plane whose approvals come only from chains. The control plane
+passphrase, typed each time) and the phone app on main, once it has joined your chain (Face ID, a fingerprint or the
+passcode at each use; not yet in an App Store release). The Mac app follows, and until it ships it can't approve on a
+control plane whose approvals come only from chains. The control plane
 counts the decision when the device is on your chain at that moment, you decide that request (it goes to you, or to the
 fleet's admins and you're one, or it's from a tool you own), you're still a member, and the signature covers the
 request as the control plane stored it. Revoke the device and its decisions stop at once: one it signed but the control plane hadn't
@@ -254,7 +256,7 @@ The signed bytes are one line per field, each its name, the value's length in by
 
 ```
 fleetlayer chain approval decision v1
-plane <len>:<the plane's ID, as this device pinned it>
+plane <len>:<the control plane's ID, as this device pinned it>
 root <len>:<the root's ID>
 chain <len>:<this device's chain>
 key <len>:<this device's key ID>
@@ -371,11 +373,11 @@ Signing in uses its own header, so a sign-in signature can't be taken for a link
 
 ```
 fleetlayer device login v1
-plane <len>:<the plane's ID>
-root <len>:<the plane root's ID>
+plane <len>:<the control plane's ID>
+root <len>:<the fleet key's ID>
 chain <len>:<the chain's ID>
 kid <len>:<the key's ID>
-challenge <len>:<the challenge the plane gave: 32 bytes, base64url>
+challenge <len>:<the challenge the control plane gave: 32 bytes, base64url>
 label <len>:<what the device calls itself>
 ```
 

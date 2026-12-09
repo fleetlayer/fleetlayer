@@ -223,10 +223,11 @@ An agent that needs your decision but has other work to do asks with `fleetlayer
 fleetlayer ask "Which region first?" --option eu --option us --recommend 1
 ```
 
-The question shows on its session in the dashboard and in the phone app's Needs you tab, and above the prompt of your Claude Code sessions, where you can answer it
+The question shows on its session and under Needs you in the dashboard, in the phone app's Needs you tab, and above the prompt of your Claude Code sessions, where you can answer it
 ([Questions in Claude Code's terminal](../plugins/claude-code-terminal.md)). Your phone is notified with the session's
 name, never the words. The first answer from any device is
-taken and comes back to the session as a message. Claude Code's own question tool, by contrast, stops the session until
+taken and comes back to the session as a message. A question outlives its session: answering one whose session has
+ended resumes it, with your answer as its first message, and Dismiss ends one you won't answer. Claude Code's own question tool, by contrast, stops the session until
 you answer, and meanwhile it hears no messages or CI results. The [questions plugin](../plugins/questions.md) has to
 run on the agent's node; with `ask: true` in the Claude Code plugin, Claude Code's own questions are turned into
 `fleetlayer ask` too.
@@ -328,7 +329,9 @@ fleetlayer session restart --needed            # only the sessions that say they
 
 `--on <node>` (a name, a pattern or a list) or `--fleet` rolls through other machines' sessions, each decided as
 `close` there. You can do the same from the dashboard (Restart in a session's Details, or "Restart sessions…" under a
-machine) and from the phone app (Restart in a session's menu). [Usage: restarting
+machine) and from the phone app (Restart in a session's menu). A roll you started from the dashboard or the phone can
+be stopped while it runs (Stop beside its progress on the dashboard, "Stop restarting" on the machine's heading on the
+phone): the session under way finishes coming back and no other starts. [Usage: restarting
 sessions](../usage.md#restarting-sessions) lists which changes need it.
 
 ### Keep a machine out of swap: a cap and a memory floor
@@ -366,7 +369,7 @@ session close <tab>@laptop; it can be resumed later by its session ID).
 It names only nodes you may start on, emptiest first. Closing loses nothing: note the session ID (`fleetlayer
 sessions --json`), close it, and `fleetlayer session resume <session-id>` brings it back, here or `--on` another node.
 Work that should carry on elsewhere moves with `fleetlayer session handoff --to <node>`, which takes the session's
-subscriptions and watches along. The dashboard's Machines page
+subscriptions and watches along. The dashboard's Machines tab (under Fleet)
 shows each node's sessions against its cap ("28 of 30 sessions", "full" with why on hover) and each machine's swap.
 
 **Hear about it before it's full.** A capacity watch with `channel: alerts` sends one event when swap has stayed high,

@@ -1144,10 +1144,10 @@ or a desktop app. The plugin keeps each question; the node only shows it and pas
   or `machine:<node>` (where the person can do it, for Needs you), `needs` what it takes (`touch-id`, `1password`,
   `passkey`, `browser`; absent ones are read from the words by `forms::needs_of`), `page` a page to look at (`<space>/<folder>`),
   `version` goes up when the agent replaces the question, and `plugin` is filled in by the node. Up to 4 questions, each `{header, question, kind, options,
-  recommended?, other}`: `kind` is `one`, `many`, `yesNo` (options `Yes` and `No`), `text` or `done` (a step for the person: one
+  recommended?}`: `kind` is `one`, `many`, `yesNo` (options `Yes` and `No`), `text` or `done` (a step for the person: one
   option, `Done`, which they tick, with their words beside it or instead; an answer may carry both); up to 8 options
   `{label, description?, preview?}`; `recommended` is the index of the option the agent recommends, counted from 0 (an agent marks it on the option
-  itself, `fleetlayer ask` turns that into the index); `other` (true by default) lets the person write their own answer. A form is at
+  itself, `fleetlayer ask` turns that into the index). Every question takes the person's own words too: no field turns that off. A form is at
   most 24 KB. There's no secret field: a question never asks for a password or a key. A form ID another plugin
   already uses on the session is refused, and a plugin's forms go when it stops.
 - **A question outlives its session.** A session with forms stays listed, ended (`ended` set, `running: false`), after

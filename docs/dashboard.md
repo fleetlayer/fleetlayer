@@ -197,8 +197,8 @@ own address as before:
   in git where the agents it limits can't change it, and applied with `fleetlayer admin acl apply`. Once an admin has
   signed a version of the policy ([signed policy](access-control.md#signed-policy)), the page says which version is in force and
   whose key signed it, and only a newer signed version changes it.
-- **Guests**: control planes that came in by one of your public doors ([connected fleets](connected-fleets.md)) in the last
-  week: each one's door, when it joined, messages each way, its state (waiting, interviewing, declining or declined,
+- **Guests**: control planes that joined through one of your public join links ([connected fleets](connected-fleets.md)) in the last
+  week: each one's join link (its door), when it joined, messages each way, its state (waiting, interviewing, declining or declined,
   with why) and its interviewer's notes. Notes are written from what the guest said, so they're folded away and, once
   opened, shown in a box marked as outside data. **Decline** (with an optional message the guest is told) ends a
   guest's interview; it needs no fresh passkey, since it only takes access away. **Promote** shows the control plane signer's
@@ -446,7 +446,7 @@ figures from an earlier month, and marks a figure not read for twice its interva
   where the policy asks), start limits, room, and the first message checked as anything they say is. It needs the
   delegate token and a signed-in person, not the login key. The first message isn't logged by the dashboard. Once
   started, the dashboard opens the session's page as soon as its machine lists it; a start that waits for an approval
-  says so and links Approvals, and one whose usage tier couldn't be set runs without it and says why. On Sessions filtered to one machine, New session starts with that machine chosen.
+  says so and links Needs you, and one whose usage tier couldn't be set runs without it and says why. On Sessions filtered to one machine, New session starts with that machine chosen.
 - **Search** on the Sessions page looks through what every session said (its transcripts), as the signed-in person:
   only the nodes and sessions they may read, best matches first, each with the command that reads it from there, and
   the nodes it couldn't search. It's a form, so the text never goes in an address or an access log. It needs a

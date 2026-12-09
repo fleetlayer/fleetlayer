@@ -103,10 +103,12 @@ fleet key's ID on every device, as above, is what catches that.)
 [envelopes](envelopes.md) can be sealed to this device. If publishing fails, `fleetlayer plane root seal-key --url …`
 sends it again.
 
-`init` and `recover` also vouch, as this admin device, for the key of the plane's
+`init` and `recover` also vouch, as this admin device, for the key of the control plane's
 [key transparency log](access-control.md#the-key-transparency-log): nodes take that key only from an admin of the
-root they pin, never from the plane. Run `fleetlayer plane root key-log --url …` when that fails, when the plane's key
-log key changes, or when the admin who vouched for it leaves the root: their binding stops counting then.
+fleet key they pin, never from the control plane. Run `fleetlayer plane root key-log --url …` when that fails, when
+the control plane's key log key changes, or when the admin who vouched for it leaves the fleet key: their binding
+stops counting then. It refuses a control plane with no `key_log_key_file`, whose key is derived from a public value:
+give it a key file first.
 
 ## Check it
 

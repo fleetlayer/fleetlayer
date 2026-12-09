@@ -213,7 +213,9 @@ dozen idle sessions on an 8 GB VM leave nothing for the ones that work.
 - **Pick a number per project and machine.** For example, at most six sessions of one project on a small VM. Put it in
   the project's `AGENTS.md`, so a coordinator agent knows the limit before it starts a seventh.
 - **Close finished sessions.** A coordinator looks over the project's sessions every so often and closes the ones
-  whose work is done. A closed Claude Code session can be resumed by name later, so closing loses nothing.
+  whose work is done. A closed session comes back with `fleetlayer session resume <session-id>`, under its old tab
+  name, so closing loses nothing. A session whose last message still waits on you isn't closed (`fleetlayer session
+  close` refuses it until you've answered, or with `--force`).
 - **Alert when the count stays high.** A count above the limit for an hour usually means a coordinator stopped closing
   sessions. Give it a check like any other background thing (see [Monitoring](monitoring.md)), sent to the coordinator.
 
@@ -329,7 +331,7 @@ stuck, whose session holds it, whether its process still exists.
   helper does, through `FLEETLAYER_LEASE_PID`), so a killed process leaves the queue within seconds; keep TTLs short
   for the class (an hour for light commands); and set `stuck_after` so a queue that stops moving is an alert. On the
   authority's machine, `fleetlayer-leases release <id>` ends a stray lease by hand, and **Release** on the dashboard's
-  Leases page does the same from anywhere for the holder's owner or an admin.
+  Leases page (Fleet > Capacity, **All leases** beside "Waiting for room") does the same from anywhere for the holder's owner or an admin.
 - **Conflict markers in the build script.** A merge left them in, and the script failed for everyone until someone
   read it. Fix: a CI step and a pre-commit hook that fail on them, and `bash -n` over every script:
 

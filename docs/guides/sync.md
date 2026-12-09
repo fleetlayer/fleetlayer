@@ -250,7 +250,7 @@ set a `file-sync.set` reading (its files, what was skipped and why, its version)
 fleetlayer readings sync.status file-sync.set
 ```
 
-The [dashboard](../dashboard.md)'s **Sync** page shows the same: each set with its source, and every target's state
+The [dashboard](../dashboard.md)'s **Sync** tab (under Fleet) shows the same: each set with its source, and every target's state
 with what to do.
 
 The node's own heartbeat fails when a sync has waited on a person (an approval, a changed key, an access rule) for

@@ -30,7 +30,7 @@ fn target_state(r: &Reading, now: i64) -> (String, String) {
     let (kind, words) = match d["state"].as_str().unwrap_or("") {
         "applied" => ("ok", format!("Up to date: {version}")),
         "offline" => ("", format!("Offline: {version} goes when it's back")),
-        "waiting_for_approval" => ("warn", "Waiting for an approval under Approvals".to_string()),
+        "waiting_for_approval" => ("warn", "Waiting for an approval under Needs you".to_string()),
         "refused" => ("bad", "Refused by the access policy".to_string()),
         "key_changed" => ("bad", "Its key changed: nothing is sent until someone checks it".to_string()),
         "failed" => ("bad", "Failing".to_string()),
