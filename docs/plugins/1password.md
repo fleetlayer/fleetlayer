@@ -145,9 +145,9 @@ fleetlayer secrets run --why "apply the database firewall change" --env-file .en
 ```
 
 `fleetlayer secrets run` collects every 'ask each time' reference the run needs (from the environment and the env
-files) into **one request**. You see who asks, every reference, the command, the folder and the reason, and approve
-or refuse the run once, on your phone, on your Mac or in the dashboard ([Approvals](../approvals.md)). The command
-waits for you (`--wait`, ten minutes by default) and runs as soon as you approve. A run without `--why` is refused
+files) into **one request** ("deploy on studio wants a secret from 1Password"). You see who asks, every reference,
+the command, the folder and the reason, and approve or refuse the run once, under Needs you on your phone or the
+dashboard, or on your Mac ([Approvals](../approvals.md)). The command waits for you (`--wait`, ten minutes by default) and runs as soon as you approve. A run without `--why` is refused
 before anything is sent. `$FLEETLAYER_WHY` works too.
 
 How it works:

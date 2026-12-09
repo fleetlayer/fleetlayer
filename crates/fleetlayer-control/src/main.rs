@@ -2518,7 +2518,7 @@ async fn main() -> anyhow::Result<()> {
                             println!("The door {door} takes guests. {link}");
                         } else {
                             println!(
-                                "The door {door}'s settings are saved. It takes guests once it's open on the control \
+                                "The door {door}'s settings are saved. It takes guests once it's open on the \
                                  control plane signer: run `fleetlayer-plane-signer door open {door}` as the signer's \
                                  Unix user. {link}"
                             );

@@ -561,8 +561,8 @@ then relays it with the cell's relay token. The settings, off by default:
 provisioner:
   support:
     windows: true
-    ca: <the support CA's public key, base64url>   # proposed to each plane: trusted once one of its owners approves it
-    revoked: ["SHA256:…"]                          # staff key fingerprints, refused by every plane from then on
+    ca: <the support CA's public key, base64url>   # proposed to each control plane: trusted once one of its owners approves it
+    revoked: ["SHA256:…"]                          # staff key fingerprints, refused by every control plane from then on
 ```
 
 Once support windows are on, the provisioner gives each cell two Secrets. `support-relay` holds the cell's relay token

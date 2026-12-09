@@ -39,7 +39,7 @@ SAML providers aren't supported yet.
    plugins:
      - name: signin
        command: fleetlayer-signin
-       grants: [reading.publish]   # the dashboard's Services page lists the services that sign in here
+       grants: [reading.publish]   # the dashboard's Services tab lists the services that sign in here
        config:
          dir: ~/.local/state/fleetlayer/signin
          issuer: https://signin.example.com
@@ -157,7 +157,7 @@ upstreams:
 - **Only mapped groups count**, and only into teams that already exist (make them on the dashboard's **Teams**
   page): a group that maps to a missing team is skipped and logged. Group names are matched ignoring case.
 - **Teams an admin set are kept.** The provider's own memberships are replaced each time its groups are read. The
-  dashboard's Teams page marks them "from acme-google"; taking someone off one lasts until their groups are read again.
+  dashboard's Teams tab (under People) marks them "from acme-google"; taking someone off one lasts until their groups are read again.
 - **When groups are read:** at every sign-in through the provider. For Google Workspace, also every day for everyone
   linked to it: leaving a group reaches their teams within a day without a sign-in, and an account that's suspended
   or deleted loses its teams and is signed out everywhere. An OpenID Connect provider can only be read at a sign-in,
@@ -565,7 +565,7 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
   again after she removes or replaces that phone, it's refused. The app is sent back to `ai.fleetlayer.mobile://seal-key?status=added` (or `cancelled`); another app's
   scheme goes in `workload: device_callbacks: [<scheme>]`, which takes the place of the default. Kept in
   `workload/devices.json`.
-- **The put form** (sc-10117), `/account/secrets` (the dashboard's Machines page links to it): a person puts a
+- **The put form** (sc-10117), `/account/secrets` (the dashboard's Machines tab, under Fleet, links to it): a person puts a
   secret on one of her machines from a browser, signed in with this service's passkey. It lists the machines she owns
   (or the one `?node=` names) whose sealing-key binding is kept here, encrypts the put in the browser to those keys with
   typage (`/account/secrets/age.js`, built from `plugins/signin/age/` and pinned in the page by its hash; the page's

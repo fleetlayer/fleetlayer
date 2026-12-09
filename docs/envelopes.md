@@ -352,7 +352,7 @@ sessions only once an admin has signed it on an admin device of the [fleet key](
 policy](access-control.md#signed-policy)):
 
 ```sh
-fleetlayer plane root sign-policy --url https://fleet.example.com --policy policy.yaml   # --tenant <id> on a plane with several
+fleetlayer plane root sign-policy --url https://fleet.example.com --policy policy.yaml   # --tenant <id> on a control plane with several
 ```
 
 It shows the rules for single sessions it finds (groups written out in full) and signs the whole file as the tenant's

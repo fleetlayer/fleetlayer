@@ -463,7 +463,7 @@ fn card(k: &Keys, at: i64) -> anyhow::Result<plane::Signed> {
 /// The control planes this signer has signed a join proof for: its own list, which a control plane can't edit. An entry
 /// starts pending, holding the join's transcript and this side's role; it's confirmed only by `confirm` run here, as
 /// this Unix user, with the code the other admin reads out. Link proofs are signed only for confirmed control planes,
-/// so a control control plane taken over can't connect to a control plane no person confirmed.
+/// so a control plane taken over can't connect to a control plane no person confirmed.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Peers {

@@ -292,7 +292,7 @@ And if it takes back-channel logouts itself rather than through a library, it ch
 - **Behind forward-auth, the service sees nobody signed in** (Caddy): the header strip runs after `forward_auth`. Put
   both in a `route` block, strip first.
 - **Someone left a Google group but still has the team:** it reaches their teams within a day. Take them off the team on
-  the dashboard's Teams page for now; it lasts until the next read.
+  the dashboard's Teams tab (under People) for now; it lasts until the next read.
 - **Passkeys stopped working after a move:** the new address is outside the domain the passkeys were made for. Move
   back under it, or have people make new ones.
 

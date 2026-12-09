@@ -250,15 +250,16 @@ ask:
 - A lease whose reason and payload together are too long to show the person whole (over 1000 characters) is refused,
   never put to them cut short.
 - The person sees an approval request naming the holder, the reason and the payload
-  (`fleetlayer admin approvals list`, or wherever `access.ask` events reach them). Approving it approves that
+  (on Needs you in the dashboard and the phone app, `fleetlayer admin approvals list`, or wherever `access.ask` events
+  reach them). Approving it approves that
   payload of that kind for every session, because the request is the plugin's: the next session that asks for the
   same payload starts at once.
 - While it waits, the lease is `asking`: `acquire` returns at once with its ID unless `--wait`, and the session gets a
   message when it starts. A refusal ends it; nobody answering within a day ends it.
 - Without an `ask` rule, Fleetlayer's default asks first for `write` (30 days). A fleet whose policy has `ask: []`
   allows every payload at once unless a rule like the one above asks.
-- An approval lasts as long as its rule's `for:`. Revoke it sooner on the dashboard's Access page, or with
-  `fleetlayer admin approvals revoke <id>` ([Taking an approval back](../approvals.md#taking-an-approval-back)); the
+- An approval lasts as long as its rule's `for:`. Revoke it sooner under Standing approvals on the dashboard's Access
+  tab (under People), or with `fleetlayer admin approvals revoke <id>` ([Taking an approval back](../approvals.md#taking-an-approval-back)); the
   next lease with that payload asks again. A `deny:` rule on its target refuses that payload for good.
 
 ## Events: for the service that acts on a lease
@@ -327,7 +328,8 @@ says. A script's caller is `-@<node>`.
 
 ### People ending a lease
 
-From the dashboard's Leases page, a person ends a held lease (**Release**) or one that waits (**Cancel**). The call
+From the dashboard's Leases page (Fleet > Capacity, **All leases**), a person ends a held lease (**Release**) or one
+that waits (**Cancel**). The call
 reaches the plugin through the control plane as that person (`POST /v1/plugins/call`, method `release`), and the plugin
 ends it only when the access policy lets them `close` the holder's session: its owner, or an admin. It ends as
 `ended_by_person`, with `by` the person, and the holder gets a message saying who ended it. The page asks the plugin
@@ -338,7 +340,8 @@ nothing else.
 ### Builds that take turns
 
 When a machine is short of room ("strained" or "critical" in its `capacity.host` reading) while two or more sessions
-work on it, and no kind of lease names it, the dashboard's Machines page offers **Let them take turns** on its card.
+work on it, and no kind of lease names it, the dashboard's Machines tab (under Fleet) offers **Let them take turns** on its
+card.
 One tap calls the plugin's `turns` method as that person (`{"machine": "<name>", "on": true}`), which needs `write` on
 `service:leases/kind/<machine>`. The plugin adds a kind named after the machine with one slot, and messages each
 session working on any of its nodes to run builds and test runs with `fleetlayer lease run <machine> -- <command>`.
@@ -395,7 +398,7 @@ The authority keeps a week of finished waits and publishes, per kind, the last h
 typical and longest wait, and the **agent-hours lost**: time callers spent blocked on `--wait` (a wait still going
 counts as it goes; a caller that gave up isn't counted). Kinds the person approves are left out: their wait is for a
 person, not for room. A caller using `--or` waits in each kind's queue, so it shows in each one's live figures; the
-wait it finishes counts once. Name what one more slot would cost, and the Capacity page
+wait it finishes counts once. Name what one more slot would cost, and the Capacity tab
 puts the two side by side ("2.3 agent-hours lost waiting; a second build VM would cost about 0.45 EUR an hour"):
 
 ```yaml
@@ -536,7 +539,7 @@ pools:
   the lease's ID and fencing number, as `FLEETLAYER_LEASE_KIND`, `FLEETLAYER_LEASE_POOL`, `FLEETLAYER_LEASE_ID` and
   `FLEETLAYER_LEASE_FENCE`.
 - The `lease.pool` reading shows each pool's members, their tiers and slots, which are down, and how many requests
-  wait; `fleetlayer lease list` and the dashboard's Capacity page show them too. With `check_calls`, acquiring from a
+  wait; `fleetlayer lease list` and the dashboard's Capacity tab show them too. With `check_calls`, acquiring from a
   pool is decided as `tool:leases/acquire/<pool>@<node>`: name the pool in rules that name kinds.
 
 ### Down: a kind whose machine is paused
@@ -551,7 +554,7 @@ A request that names a down kind (not its pool) waits only when something will s
 members are doing, so the session that starts the box hears someone wants this one. A down kind without
 `alert_wait_after` is refused at once, with its reason and what to ask for instead (its pool, or to wait until it's
 marked up), rather than leaving the caller waiting for something nobody will do. `--or` passes over it like a full
-kind, and a pool's own requests wait in its line as before. `lease list`, the `lease.kind` reading (`down: {since, by, reason}`) and the Capacity page show it. The
+kind, and a pool's own requests wait in its line as before. `lease list`, the `lease.kind` reading (`down: {since, by, reason}`) and the Capacity tab show it. The
 access policy decides who may, as `write` on `service:leases/kind/<kind>`; with Fleetlayer's default rules the person
 is asked once, for 30 days. A session on another node than the authority's can't be asked for (the control plane
 files approval requests only through the session's own node), so it needs an allow rule, like this one that lets the
@@ -608,7 +611,7 @@ kinds:
   held for five minutes, so a machine hovering around a threshold doesn't message anyone every round.
 - `acquire` without `--wait` says why there's no room; `fleetlayer lease list` shows it under the kind ("no room,
   starts nobody: alex is present (this kind runs only while away or asleep)"), and so do the `lease.kind` reading and
-  the dashboard's Capacity page. A queue that waits for room on purpose isn't reported as stuck.
+  the dashboard's Capacity tab. A queue that waits for room on purpose isn't reported as stuck.
 - The authority's node needs the `reading.subscribe` grant for it (it asks for the newest `capacity.host` and
   `presence` readings each round), and the access policy must let it `read` the machine's node and the presence
   authority's node: readings it may not read never reach it. When the readings can't be read for five minutes, the

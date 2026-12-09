@@ -105,7 +105,7 @@ with `--manager herdr`.
 Nothing else has to change while you try the new app. The fleet lists the sessions in both together:
 `fleetlayer fleet`, the [dashboard](../dashboard.md) and the Fleetlayer phone app show herdr's and Rex's sessions
 side by side, each with its status, and you answer a blocked one from any of them the same way. The dashboard's
-Managers page shows how many sessions each app holds on each machine, and its Sessions page filters by one
+Managers tab (under Sessions) shows how many sessions each app holds on each machine, and its Sessions page filters by one
 (`/sessions?manager=rex`).
 
 Messages cross between them too. A session in herdr sends to one in Rex with the same command it uses for any other

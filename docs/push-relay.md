@@ -16,7 +16,7 @@ yourself.
 
 ## What the phone opens
 
-Sealed inside each push is a small JSON note, which only the phone can open. Its fields:
+Encrypted inside each push is a small JSON note, which only the phone can open. Its fields:
 
 - `v`: 1.
 - `kind`: `blocked`, `question` or `approval`.

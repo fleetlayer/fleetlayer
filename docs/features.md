@@ -48,7 +48,9 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Fleetlayer's messages, sessions, transcripts, watches and leases as MCP tools in every session](mcp.md)
 - [Stop an agent, see what's queued for it, and have it read your message now, from anywhere](harnesses.md#typing-ahead-stop-and-send-now)
 - [Sessions know who started them, and tell them when they're done](guides/day-to-day.md)
-- [Restart a session so it picks up a new MCP server or an upgrade, or roll a restart through a machine or the whole fleet, from the CLI, the dashboard or your phone](usage.md#restarting-sessions); sessions that need one say so ("Restart needed", with why), and `fleetlayer session restart --needed` restarts just those
+- [A closed session resumed by its ID comes back under its old tab name, so messages to it still arrive](guides/day-to-day.md)
+- [A session can't be closed while its last message still waits on you, unless you say so](guides/day-to-day.md)
+- [Restart a session so it picks up a new MCP server or an upgrade, or roll a restart through a machine or the whole fleet, from the CLI, the dashboard or your phone, and stop a roll partway](usage.md#restarting-sessions); sessions that need one say so ("Restart needed", with why), and `fleetlayer session restart --needed` restarts just those
 - [Move a running session to another model from your phone or the dashboard, when one model's limits run low, or have an agent do it with `fleetlayer session model`](harnesses.md#changing-a-running-sessions-model)
 - [Run a session's slash commands (`/compact`, `/clear`) from its menu on your phone](guides/phone-app.md#running-a-sessions-slash-commands)
 - [See how many sessions are on each model beside each account's limits for it, and change several sessions' settings at once (model, context window, permission mode, effort) from one panel](dashboard.md#the-pages)
@@ -65,6 +67,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Prompts sent to a session on a schedule](plugins/scheduler.md)
 - [Presence: agents know whether you're at your desk, away or asleep](plugins/presence.md)
 - [Agents ask you questions without stopping: answer from the phone app or the dashboard's Needs you page, and the answer comes back to the session as a message](plugins/questions.md)
+- [A question outlives the session that asked it: answering it resumes the session, and you can dismiss one you won't answer](plugins/questions.md)
 - [A step only you can do asked as one click on Done, never a yes or no, and every question takes your own words](plugins/questions.md)
 - [Claude Code's own questions (AskUserQuestion) asked the same way, so a session keeps working while it waits for you](plugins/questions.md#claude-codes-askuserquestion)
 - [Questions in Claude Code's terminal: this session's above the prompt, every other session's one key away, answered in place](plugins/claude-code-terminal.md)
@@ -74,26 +77,28 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 
 ### Events from outside
 
-- [CI results, reviews, comments and merges to the agent that pushed, through webhooks](guides/ci-results.md): a failure the moment it happens, then one summary when every workflow for the commit has finished
+- [CI results, reviews, comments and merges to the agent that pushed, through webhooks](guides/ci-results.md): a failure the moment it happens, then one summary when every workflow for the commit has finished; a bot rewriting its status comment wakes nobody
+- [VisualCI's builds as events, with their signatures checked](events.md)
 - [When GitHub says 5000/5000: agents that stop polling](guides/github-rate-limit.md)
 - [Matrix rooms as channels agents hear and answer](plugins/matrix.md)
 - [Slack: alert channels your agents hear, and a bot that answers when mentioned and follows the thread after](plugins/slack.md)
 
 ### Your phone and the dashboard
 
-- [The dashboard: machines, sessions, events and approvals, live; a question or a request for your approval appears the moment it's asked](dashboard.md#live-updates)
+- [The dashboard: machines, sessions, events and what needs you, live; a question or a request for your approval appears the moment it's asked](dashboard.md#live-updates)
+- [Needs you: every question, step, approval and stopped prompt in one list, filtered by kind or by whether it needs your desk, each with a box to write to its agent, and the next item opened as you answer](dashboard.md#the-pages)
 - [The dashboard's tab shows how many questions and approvals wait for you, on its icon and in its title, even in the background](dashboard.md#the-pages)
 - [A public demo of the dashboard to click around, with a made-up fleet: demo.fleetlayer.ai](https://demo.fleetlayer.ai/)
 - [A page for each session on the dashboard: its conversation as a live chat, read as you, with the pictures its agent shows, a message box that writes as you with pictures and files if you like, its prompts answered in place, and its handoffs](dashboard.md#the-pages)
 - [New sessions started from the dashboard, on the machine with the most room or the one you choose, as you](dashboard.md#who-sees-what)
 - [A view-only dashboard, for people who watch without acting: one setting, and nothing on it can change anything](dashboard.md#set-it-up)
 - [Sessions grouped under project headings, from their folders, on the dashboard and in herdr's sidebar](guides/project-groups.md)
-- [A Managers page: which session managers (herdr, Rex, tmux) run on which machines, their versions and health, and the sessions each holds](dashboard.md#the-pages)
-- [A Leases page: every build slot and claim agents hold or wait for, a tab per kind, with each mail filter's query and whether it's really in place, and Release or Cancel on a lease for its holder's owner or an admin](dashboard.md#the-pages)
-- [A Capacity page: CPU, memory, pressure and disk on every machine and inside its VMs and containers](plugins/capacity.md)
+- [A Managers tab: which session managers (herdr, Rex, tmux) run on which machines, their versions and health, and the sessions each holds](dashboard.md#the-pages)
+- [A Leases page, from Capacity's "Waiting for room": every build slot and claim agents hold or wait for, a tab per kind, with each mail filter's query and whether it's really in place, and Release or Cancel on a lease for its holder's owner or an admin](dashboard.md#the-pages)
+- [A Capacity tab: CPU, memory, pressure and disk on every machine and inside its VMs and containers](plugins/capacity.md)
 - [A Usage page: each Claude account's 5-hour, weekly and per-model use with its reset times, other harnesses' usage, and the month's spend](dashboard.md#the-pages)
-- [What needs you first on the dashboard's overview, rented machines marked with a pill, and Approvals and Sync pages: each folder kept the same on other machines and where every version got to](dashboard.md#the-pages)
-- [An Architecture page: the fleet as an architecture diagram (machines, nodes, the webhooks it receives with a lock on each signed one, the services it calls) in seven layouts (among them a matrix of who may use what, where every secret is kept and which nodes it reaches, and each machine's networks with the ports it opens on each), light or dark, exported as SVG or PNG for a report](dashboard.md#the-pages)
+- [What needs you first on the dashboard's overview, rented machines marked with a pill, and a Sync tab: each folder kept the same on other machines and where every version got to](dashboard.md#the-pages)
+- [An Architecture tab: the fleet as an architecture diagram (machines, nodes, the webhooks it receives with a lock on each signed one, the services it calls) in seven layouts (among them a matrix of who may use what, where every secret is kept and which nodes it reaches, and each machine's networks with the ports it opens on each), light or dark, exported as SVG or PNG for a report](dashboard.md#the-pages)
 - [Fleetlayer's iPhone app, free on the App Store](https://fleetlayer.ai/phone/): every agent on every machine with what it's doing, its conversation as a chat, messages with pictures and files (or shared from any app), new sessions on the machine you choose, and Needs you: every approval, question, step and page waiting for you in one list, with what needs your desk folded away while you're out and each item snoozed as you choose (an answer written with no signal goes once there is one)
 - [Your family on your fleet: their own private agents, a project you build together, and the app on their phone](guides/family.md)
 - [Every machine on your phone, through one herdr relay](guides/phone.md)
@@ -106,7 +111,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [An overflow account with extra usage, used only once every other account is spent](usage.md#an-overflow-account)
 - [An agent handed to Codex (or back) in its own tab when one plan runs low](usage.md#switching-a-session-to-another-agent)
 - [Your signed-in browser, for agents on any machine](guides/browser.md)
-- [Fleetlayer for Chrome: each agent's tabs in a group named after its session, its chat in the side panel beside them, and your own tabs given to an agent](chrome.md)
+- [Fleetlayer for Chrome: each agent's tabs in a group named after its session, its chat in the side panel beside them, and any of your own tabs given to an agent from the side panel](chrome.md#give-an-agent-one-of-your-tabs)
 - [Your Mac's screenshots and downloads, for agents anywhere](guides/shared-folders.md)
 - [Approved commands that run on another machine](guides/shared-commands.md)
 - [Executor's MCP tools, with each call checked by your policy](guides/executor.md)
@@ -129,14 +134,17 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Share one page publicly with a link, from the page](plugins/pages.md#sharing-a-page-with-a-link)
 - [Edit a page from the browser or your phone, with its agent told what you changed](plugins/pages.md#editing)
 - [Every version of every page kept, whoever changed it: see what changed and restore any of them](plugins/pages.md#history)
+- [A built static site (Astro and the like) served as a page, folder addresses and all](plugins/pages.md#a-static-site)
 
 ### Safety
 
 - [Access rules, approvals and a tamper-evident audit log](access-control.md)
-- [Approve from a device on your own chain (the command line today); on a hosted control plane, only your devices approve, never a token or the operator](device-chains.md#approve-from-a-device-on-your-chain)
+- [Approve with one touch of your passkey from any browser, and take back a long approval (a year's mail filter) before it runs out](approvals.md#taking-an-approval-back)
+- [Every member sets up their own phone or Mac to approve their agents' requests](approvals.md#approving-with-touch-id-or-face-id)
+- [Approve from a device on your own chain (the command line, and the phone app from its next build); on a hosted control plane, only your devices approve, never a token or the operator](device-chains.md#approve-from-a-device-on-your-chain)
 - [Add a device to your chain by comparing a short code on both, so the control plane can't slip in a key of its own](device-chains.md#add-a-device)
 - [An access policy signed version by version by your own devices, each naming the one before it](access-control.md#signed-policy)
-- [A key transparency log: every change to who holds admin keys, in a witnessed log the control plane can't quietly rewrite](access-control.md#the-key-transparency-log)
+- [A key transparency log: every change to who holds admin keys, in a witnessed log the control plane can't quietly rewrite, and nodes that take a fleet key or policy only once it's the log's newest](access-control.md#the-key-transparency-log)
 - [Agents that read strangers' text, kept in a Unix user of their own](guides/untrusted-input.md)
 - [Secrets per role from 1Password, scrubbed from what leaves a machine](credentials.md)
 - [Hand an agent a key without pasting it into the chat: encrypted on your machine, your phone or any browser (signed with your passkey), kept only on the agent's](credentials.md#handing-a-secret-to-a-session)

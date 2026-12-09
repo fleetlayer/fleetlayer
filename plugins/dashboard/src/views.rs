@@ -840,7 +840,7 @@ pub fn machines_with(s: &Snapshot, c: &Ctx, put: Option<&str>) -> String {
     if let Some(put) = put {
         let _ = write!(
             o,
-            r#"<p class="hint"><a href="{}">Put a secret on one of your machines</a>: sealed in your browser to the machine's own keys and signed with your passkey, on your sign-in page.</p>"#,
+            r#"<p class="hint"><a href="{}">Put a secret on one of your machines</a>: encrypted in your browser to the machine's own keys and signed with your passkey, on your sign-in page.</p>"#,
             esc(put)
         );
     }
@@ -1321,7 +1321,7 @@ pub fn access(s: &Snapshot, c: &Ctx) -> String {
                 tile("lock-open", "accent"),
                 format!("Open, closes {}.", w.ends_at.map(|e| until(e, now)).unwrap_or_default()),
             ),
-            "pending" => (tile("key", "warn"), "Asked for: approve it under Approvals.".to_string()),
+            "pending" => (tile("key", "warn"), "Asked for: approve it under Needs you.".to_string()),
             _ => (tile("lock-open", ""), format!("Off. Opens for up to {} at a time.", duration_words(w.longest_ms))),
         };
         let _ = write!(

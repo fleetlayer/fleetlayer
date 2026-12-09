@@ -77,7 +77,7 @@ Your sessions are private: on a control plane with several people, nobody else s
 teammate follow one, share it.
 
 **From the dashboard:** open the session's page and press **Share**. Choose a person or a team, **Read** or **Chat**,
-whether their agents may read it too (Read only), how long (an hour, a day, a week, or until you stop it), and say why
+whether their agents may read it too (Read only), how long under **For** (An hour, A day, A week or No end), and say why
 if you like. The page lists whom it's shared with, each with **Stop sharing**. The button shows only on sessions you
 may share, and the control plane decides and records each share as yours.
 
@@ -149,11 +149,11 @@ needs the scopes `im:write` and `users:read.email`). Each delivery shows in `fle
 so a notice nobody received doesn't go unnoticed.
 
 To email them as well, set up the [mail plugin](../plugins/mail.md#shares-and-mentions) with `tell_people: true` (and
-`settings_url`, your dashboard's Access page), the grant `event.subscribe.people`, and a rule naming it for
+`settings_url`, your dashboard's Access page under People), the grant `event.subscribe.people`, and a rule naming it for
 `channel:people` and `channel:notices`. The email says only who shared or mentioned them and the link: nothing from the
 page or session.
 
-**Each person chooses.** Under **Notifications** on the dashboard's Access page, each person ticks Slack, email or both
+**Each person chooses.** Under **Notifications** on the dashboard's Access page (under People), each person ticks Slack, email or both
 for shares and for mentions, or neither. Until they choose, they're told once: by Slack where the bot reaches them,
 else by email a minute later. Phone notifications come later.
 

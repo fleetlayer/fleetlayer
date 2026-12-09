@@ -13,7 +13,7 @@ the CLI. The CLI stays for scripts and for everything that isn't a tool.
 | Tool | What it does | The command it comes from |
 |---|---|---|
 | `msg_send` | Message another session (`<tab>@<node>`); reply to a message the same way (`text`, or `message` as Claude Code's SendMessage names it) | `fleetlayer msg send` |
-| `sessions` | The sessions on this node, one flat record each (`sessionId`, `node`, `tab`, `cwd`, `status`, `lastActiveAt`, `running`, and `model` when known); filters `tab` (`*` wildcard), `status`, `since`; `raw` for the node's own view | `fleetlayer sessions` |
+| `sessions` | The sessions on this node, one flat record each (`sessionId`, `node`, `tab`, `cwd`, `status`, `input` (whether text waits unsent in its input line), `lastActiveAt`, `running`, and `model` when known); filters `tab` (`*` wildcard), `status`, `since`; `raw` for the node's own view | `fleetlayer sessions` |
 | `fleet` | Sessions across the fleet, as flat records, with the same filters plus `node`; `find` searches every session, ended ones too (a year), by its tab, folder and summaries; `raw` for the control plane's view | `fleetlayer fleet`, `fleetlayer find` |
 | `me` | What this session may use: sessions to message, shared tools, pages spaces, nodes to start sessions on | `fleetlayer me` |
 | `transcript` | Read part of another session's transcript, 40 KB at a time | `fleetlayer transcript` |

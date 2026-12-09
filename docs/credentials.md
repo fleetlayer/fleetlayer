@@ -13,8 +13,8 @@ them: what works today, checked against the code, then what's still coming, and 
   belongs to a **role**: a Unix user with its own node, because that's the boundary the machine enforces. A handful of
   roles covers most fleets (everyday work, untrusted input, a trusted runner, infrastructure), and a new session in a
   role has that role's secrets with no setup. Which session used a secret is still recorded in the audit log.
-- **The control plane holds no credentials.** Secrets live on machines you control and travel only sealed to the key
-  of the machine that needs them.
+- **The control plane holds no credentials.** Secrets live on machines you control and travel only encrypted end to
+  end, to the key of the machine that needs them.
 
 ## How it works today
 
@@ -22,7 +22,7 @@ them: what works today, checked against the code, then what's still coming, and 
 
 The control plane connects your machines, but it never sees the credentials agents use. Claude sign-ins, cookies and
 API tokens live only on machines you control. When one machine needs a credential another holds, it travels as a
-**sealed bundle**:
+**sealed bundle**, encrypted end to end:
 
 - Every node has its own key pair ([age](https://age-encryption.org) X25519). The private key never leaves the node's
   config folder, which only its Unix user can read.
@@ -68,20 +68,20 @@ or Touch ID on your Mac ([Approvals](approvals.md)). Only then does the source r
 machine's key and hand them to that one run. Nothing stays behind for the next run.
 [1Password: ask each time](plugins/1password.md#ask-each-time) has the setup.
 
-### Claude sign-ins: year-long setup tokens, delivered sealed
+### Claude sign-ins: year-long setup tokens, encrypted end to end
 
 A normal Claude sign-in can't be shared: each refresh revokes the copy on every other machine. So the Claude accounts
 plugin keeps one hub on an always-on machine you control. The hub holds each account's sign-in and a setup token
 (`claude setup-token`: it lasts a year and can only run Claude). It sends the setup tokens to every machine as a
-sealed bundle. Each machine writes them into account slots, readable only by its user, and checks that each one
+sealed bundle, encrypted end to end. Each machine writes them into account slots, readable only by its user, and checks that each one
 works. Sessions everywhere use the same accounts without anyone copying a sign-in folder.
 [Many AI accounts on many machines](guides/ai-accounts.md) covers the setup.
 
 ### Signed-in browser cookies, only where you send them
 
 Some tools act as you on a website with your browser's cookies. `fleetlayer-cookies` reads the cookies of the sites
-you list (and only the cookie names you list, if you list them) on the machine with your browser. It sends them sealed
-to the machines you name, which write them where the tool looks. When an agent only needs to look at a page or click
+you list (and only the cookie names you list, if you list them) on the machine with your browser. It sends them encrypted
+end to end to the machines you name, which write them where the tool looks. When an agent only needs to look at a page or click
 through it, [your shared browser](guides/browser.md) is better: the cookies never leave your laptop.
 [fleetlayer-cookies](plugins/cookies.md) has the details.
 
@@ -180,7 +180,7 @@ fleetlayer secrets put openai --node laptop --env OPENAI_API_KEY --session app-b
   **Send a secret** in a session's menu (on your own machines, once the phone approves): a name, the secret, and the
   variable its sessions get, then Face ID or a fingerprint. The session is told the secret is there, never what it is.
 
-- **From a browser, with your passkey.** The dashboard's Machines page links to a form on your sign-in service
+- **From a browser, with your passkey.** The dashboard's Machines tab (under Fleet) links to a form on your sign-in service
   (`/account/secrets`) that puts a secret on one of your machines from any browser. The page seals it in the browser
   to the machine's two keys as the machine bound them at the sign-in service (signed with its workload key, never the
   control plane's copy), and your passkey signs it through WebAuthn: its challenge is the SHA-256 of

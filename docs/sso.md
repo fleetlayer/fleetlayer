@@ -107,7 +107,7 @@ Two kinds of information, kept apart:
 - **Who belongs where** (people's IDs, handles, tenant and team memberships and roles, member agents, teams, nodes'
   and things' owners, invites waiting
   to be used): not secret. **It lives on the control plane**, per tenant, next to the policy that uses it and the
-  audit log that records its changes. Admins manage it there (CLI, API, and the dashboard's People and Teams pages).
+  audit log that records its changes. Admins manage it there (CLI, API, and the dashboard's People page and its Teams tab).
 - **Credentials** (passkey registrations, links to upstream accounts, upstream client secrets, people's sessions, and
   above all the **token-signing key**: whoever holds it can sign in as anyone to every service): **never on the control
   control plane**, which holds no credentials and may be hosted by someone else. Emails stay out of it too.
@@ -564,7 +564,7 @@ Commands, with `--tenant <slug>` (default: the deployment's first tenant):
   sign-in page says. `node owner <name> <person>|team:<name>|tenant|none`;
   `node list` shows owners, and names the nodes with none once something reads as a person (a delegate token, a read
   token with `--owner`, a device), since nobody signed in reads those; `token add` says so too, and the dashboard's
-  Machines page shows it to its admins (`GET /v1/nodes/ownerless`)
+  Machines tab shows it to its admins (`GET /v1/nodes/ownerless`)
 - `--as <handle>` names who made a change, for the audit log (default `admin`)
 
 Every change to tenants, members, roles, teams, invites and owners is written to the tenant's audit log, with who

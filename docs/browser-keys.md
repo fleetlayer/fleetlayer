@@ -27,7 +27,7 @@ A browser key is for viewing only. The dashboard it signs in to reads as its per
    `key` is the uncompressed point (65 bytes, starting `0x04`) in base64url without padding. `origin` is
    `https://host[:port]`, as the browser's `location.origin` writes it (no default port). `label` is at most 64
    bytes.
-2. In the Fleetlayer app (Settings, Plane root, Browsers, Pair a browser), the owner scans the code (or pastes it,
+2. In the Fleetlayer app (Settings, Recovery kit, Browsers, Pair a browser), the owner scans the code (or pastes it,
    for a browser on the phone itself). The app refuses a
    control plane it holds no admin key for, and any origin but that of the dashboard the control plane names in
    `/.well-known/fleetlayer` (`dashboard`, its origin taken as a browser takes it: no path or default port). It shows the label as the browser's own claim, and the fingerprint to

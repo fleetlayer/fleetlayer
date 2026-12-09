@@ -93,7 +93,7 @@ never in `node.yaml` itself.
 | `bounces_channel` | Optional: the channel a Postmark webhook endpoint (reader `postmark`) publishes bounces on. |
 | `state_dir` | Optional, `~/.local/state/fleetlayer/mail` by default: the outbox, what it has sent, and the devices it has seen. |
 | `tell_people` | Optional, `false` by default: email people of shares and mentions too ([below](#shares-and-mentions)). |
-| `settings_url` | Optional: where people choose how they're told, such as the dashboard's Access page (`https://dashboard.example.com/access`). The last line of those emails. `https://`. |
+| `settings_url` | Optional: where people choose how they're told, such as the dashboard's Access tab (`https://dashboard.example.com/access`). The last line of those emails. `https://`. |
 
 ## Which events send an email
 
@@ -158,7 +158,7 @@ To choose how Fleetlayer tells you of shares and mentions: https://dashboard.exa
 
 A session share says "Sam shared a session with you", with a link only if the event carries one; a mention says "Sam
 mentioned you on a page". Only an `https://` link goes in an email; any other is left out. Without `settings_url`, the
-last line points to Notifications on the dashboard's Access page.
+last line points to Notifications on the dashboard's Access tab (under People).
 
 **As each person chose.** Each event carries the person's routes for its kind (`routes`, kept by the control plane, see
 [Notifications](../dashboard.md#notifications)):

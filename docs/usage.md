@@ -158,7 +158,7 @@ its Details (tick "Now, even mid-turn" to cut its turn short), and the phone app
 control plane's `POST /v1/sessions/restart` `{to, reason?, now?}` as you, decided as your `close` on the session, and
 show what happened: restarted, restarting when its turn ends, or not restarted and why.
 
-**A whole node from the dashboard or your phone.** In Machines on the dashboard, a linked node with Claude Code or
+**A whole node from the dashboard or your phone.** On the dashboard's Machines tab (under Fleet), a linked node with Claude Code or
 Codex sessions has "Restart sessions…" under its row: "Restart all N", or "Restart the N that need it" when some say
 they need a restart. On the phone, with sessions grouped by node, a long press on a node's heading offers the same,
 and asks before it starts. The control plane restarts them one at a time as you (`POST /v1/nodes/restart` `{node,

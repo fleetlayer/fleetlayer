@@ -767,10 +767,6 @@ stateDiagram-v2
 ```
 <!-- end generated -->
 
-  left: None
- right: Some("stateDiagram-v2\n    state \"open\" as Open\n    state \"answered, not sent yet\" as Answered\n    state \"answered and sent\" as Sent\n    state \"withdrawn\" as Withdrawn\n    Answered --> Sent: sent to the session, its ID the delivery ID\n    Open --> Answered: the first answer to the open version, written to disk\n    Open --> Withdrawn: the agent withdraws it\n    Sent --> Answered: the plugin restarts\n    [*] --> Open")
-note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
-
 **The model** (`crates/fleetlayer-models/src/questions.rs`) has one question, two devices, an agent that may replace
 the question once or withdraw it, and a plugin that may restart once, keeping only what it wrote to disk. The rules:
 **at most one device is told its answer was taken**, **a question a device was told it answered never opens again**,
