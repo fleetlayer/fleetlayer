@@ -45,7 +45,8 @@
 # scope goes inside that systemd slice) and `cpus=<list|all>` (the cores it's pinned to, 0-7 by default; all: none), or
 # `os=macos` for a Mac (`laptop laptop-build 12G 6G os=macos`): the copy goes under ~/.local/state/fleetlayer-builds and
 # cargo runs under nice with no memory cap or pinning (a Mac has no cgroups: the lease's admission is the guard), and
-# the Docker commands (swift-test, android-*, kmp) don't run there. With several hosts, each checkout always
+# neither the Docker commands (swift-test, android-*, kmp) nor test and coverage run there: the end-to-end tests and CI
+# are Linux, so a Mac checks, lints and builds only. With several hosts, each checkout always
 # uses the same one for each class (picked from its name), so its target/ stays warm there. A line `pool <name>` (or
 # $FLEETLAYER_DEV_POOL) takes the slot from that lease pool instead and builds on the line whose slot name is the member
 # the pool gave (own machines first, a rented box only as overflow: docs/plugins/leases.md).
@@ -70,6 +71,15 @@ cmd=$1; shift
 # test, lock, sync, clean) go to the hosts that take them, picked the same way.
 case "$cmd" in fmt | format | check | clippy | swift-test | android-core | android-test | android-essentials | android-app | kmp) class=light ;; *) class=heavy ;; esac
 candidates=$(printf '%s\n' "$hosts" | awk -v class="$class" 'class == "light" || $3 != "-"')
+# Commands that run only on Linux (Docker, and the tests, whose end-to-end ones are Linux like CI) leave out the Macs.
+linux_only=
+case $cmd in test | coverage | swift-test | android-* | kmp) linux_only=1 ;; esac
+# The pool's member is looked up among them all, so a Mac it gives is named as a Mac and asked again without.
+pool_lines=$candidates
+if [ -n "$linux_only" ]; then
+  candidates=$(printf '%s\n' "$candidates" | awk '{m = 0; for (i = 5; i <= NF; i++) if ($i == "os=macos") m = 1} !m')
+fi
+[ -n "$candidates" ] || [ -z "$linux_only" ] || die "no Linux build host in $hosts_from: $cmd runs only on Linux, as CI does"
 [ -n "$candidates" ] || die "no build host in $hosts_from takes $class commands"
 count=$(printf '%s\n' "$candidates" | wc -l)
 pick=$(( $(printf '%s' "$name" | cksum | cut -d' ' -f1) % count + 1 ))
@@ -77,7 +87,7 @@ line=$(printf '%s\n' "$candidates" | sed -n "${pick}p")
 # Inside a slot taken from the pool: the host is the one the pool gave (its light twin has the same host).
 if [ -n "$pool" ] && [ -n "${FLEETLAYER_LEASE_POOL:-}" ] && [ -n "${FLEETLAYER_LEASE_KIND:-}" ]; then
   got=${FLEETLAYER_LEASE_KIND%-light}
-  line=$(printf '%s\n' "$candidates" | awk -v k="$got" '$2 == k {print; exit}')
+  line=$(printf '%s\n' "$pool_lines" | awk -v k="$got" '$2 == k {print; exit}')
   # A checkout's own .dev-host copied before the pool grew has no line for a newer member: take the shared list's
   # (sc-11580: a stale copy left out agents-build-6, the one member with a free slot, and the build queued instead).
   if [ -z "$line" ] && [ "$hosts_from" != "$shared_hosts" ] && [ -f "$shared_hosts" ]; then
@@ -90,14 +100,12 @@ if [ -n "$pool" ] && [ -n "${FLEETLAYER_LEASE_POOL:-}" ] && [ -n "${FLEETLAYER_L
     [ -n "${FLEETLAYER_DEV_SLOT_MISSING:-}" ] && printf '%s\n' "$FLEETLAYER_LEASE_KIND" >> "$FLEETLAYER_DEV_SLOT_MISSING"
     exit 75
   fi
-  # A Mac's line for a command that runs in Docker on Linux: the same, so a Linux member builds it.
-  case $cmd in swift-test | android-* | kmp)
-    if [ -n "$line" ] && printf '%s\n' "$line" | awk '{for (i = 5; i <= NF; i++) if ($i == "os=macos") m = 1} END {exit !m}'; then
-      echo "on-dev: the $pool pool gave $FLEETLAYER_LEASE_KIND, a Mac, and $cmd runs in Docker on Linux; asking the pool again without it." >&2
-      [ -n "${FLEETLAYER_DEV_SLOT_MISSING:-}" ] && printf '%s\n' "$FLEETLAYER_LEASE_KIND" >> "$FLEETLAYER_DEV_SLOT_MISSING"
-      exit 75
-    fi ;;
-  esac
+  # A Mac for a command that runs only on Linux (Docker, or the tests): the same, so a Linux member runs it.
+  if [ -n "$linux_only" ] && [ -n "$line" ] && printf '%s\n' "$line" | awk '{for (i = 5; i <= NF; i++) if ($i == "os=macos") m = 1} END {exit !m}'; then
+    echo "on-dev: the $pool pool gave $FLEETLAYER_LEASE_KIND, a Mac, and $cmd runs only on Linux; asking the pool again without it." >&2
+    [ -n "${FLEETLAYER_DEV_SLOT_MISSING:-}" ] && printf '%s\n' "$FLEETLAYER_LEASE_KIND" >> "$FLEETLAYER_DEV_SLOT_MISSING"
+    exit 75
+  fi
   if [ -z "$line" ]; then
     # Not a build that fails: the slot goes back and the pool is asked again without this member (the outer run).
     echo "on-dev: the $pool pool gave $FLEETLAYER_LEASE_KIND, which no line in $hosts_from names; asking the pool again without it. Add a line for $got to build there too." >&2
@@ -121,7 +129,7 @@ done
 if [ "$os" = macos ]; then
   [ -z "$slice" ] || die "slice= is for a Linux host's systemd; the line for ${slot_name:-$host} in $hosts_from says os=macos"
   cpus=all
-  case $cmd in swift-test | android-* | kmp) die "$cmd runs in Docker on a Linux build host; ${slot_name:-$host} is a Mac (os=macos): pick a Linux host (FLEETLAYER_DEV_HOST)" ;; esac
+  [ -z "$linux_only" ] || die "$cmd runs only on a Linux build host (Docker, or the Linux end-to-end tests, as in CI); ${slot_name:-$host} is a Mac (os=macos): pick a Linux host (FLEETLAYER_DEV_HOST)"
 fi
 case $slice in *[!A-Za-z0-9_.@-]*) die "slice=$slice isn't a unit name" ;; esac
 case $cpus in "" | *[!0-9,-]*) [ "$cpus" = all ] || die "cpus=$cpus isn't all or a list like 0-7" ;; esac
