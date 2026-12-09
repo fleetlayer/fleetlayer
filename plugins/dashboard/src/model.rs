@@ -514,6 +514,8 @@ pub struct Snapshot {
     pub sessions: Vec<Session>,
     pub events: Vec<Event>,
     pub approvals: Vec<Approval>,
+    /// The approvals that hold for a while now (`/v1/approvals?held=1`), which the Access page revokes (sc-10504).
+    pub held: Vec<Approval>,
     pub windows: Vec<WindowRole>,
     pub window_history: Vec<WindowRecord>,
     pub readings: Vec<Reading>,
@@ -735,6 +737,16 @@ impl Snapshot {
         self
     }
 
+    pub fn with_held(mut self, held: Result<Value, Failed>) -> Snapshot {
+        match held {
+            Ok(v) => self.held = serde_json::from_value(v["approvals"].clone()).unwrap_or_default(),
+            Err(e) => {
+                self.errors.insert("standing approvals", e.to_string());
+            }
+        }
+        self
+    }
+
     pub fn with_approver_keys(mut self, keys: Result<Value, Failed>) -> Snapshot {
         match keys {
             Ok(v) => self.approver_keys = serde_json::from_value(v["keys"].clone()).unwrap_or_default(),
@@ -876,6 +888,7 @@ impl Cache {
                         c.get_for("/v1/approvals", person),
                         c.get_for("/v1/windows", person),
                         c.get_for("/v1/approver_keys", person),
+                        c.get_for("/v1/approvals?held=1", person),
                         // Only a signed-in person has settings of their own.
                         async {
                             match person {
@@ -885,11 +898,12 @@ impl Cache {
                         },
                     )
                 };
-                let ((fleet, events, readings, approvals, windows, keys, notify), shared) =
+                let ((fleet, events, readings, approvals, windows, keys, held, notify), shared) =
                     tokio::join!(mine, self.shared(c));
                 let mut s = Snapshot::from_parts(fleet, events, approvals, windows, readings, shared.tools)
                     .with_links(shared.links)
                     .with_approver_keys(keys)
+                    .with_held(held)
                     .with_notifications(notify);
                 match &shared.ownerless {
                     Ok(v) => s.ownerless = serde_json::from_value(v["nodes"].clone()).unwrap_or_default(),

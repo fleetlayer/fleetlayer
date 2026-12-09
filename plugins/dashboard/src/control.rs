@@ -236,6 +236,12 @@ impl Control {
         self.send(Self::as_person(req, person), &path).await
     }
 
+    /// `POST /v1/approvals/<id>/revoke`, as `person` when the token is a delegate token (sc-10504).
+    pub async fn revoke(&self, id: &str, person: Option<&str>) -> Result<Value, Failed> {
+        let path = format!("/v1/approvals/{}/revoke", enc(id));
+        self.send(Self::as_person(self.http.post(format!("{}{path}", self.base)), person), &path).await
+    }
+
     /// `DELETE /v1/windows/<role>`, as `person` when the token is a delegate token.
     pub async fn close_window(&self, role: &str, person: Option<&str>) -> Result<Value, Failed> {
         let path = format!("/v1/windows/{}", enc(role));

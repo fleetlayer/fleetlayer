@@ -10,11 +10,14 @@ public enum Copy {
         public static func denied(line: String, id: String) -> String { "Denied: \(line). (\(id))" }
         public static let deny = "Deny"
         public static let everyone = "everyone"
+        public static let may = "may"
         public static func message(whom: String) -> String { "wants to message \(whom)" }
         public static func openWindow(name: String) -> String { "wants to open the \(name) window" }
         public static func other(verb: String, what: String) -> String { "wants to \(verb) \(what)" }
         public static func proposeInstructions(whom: String) -> String { "proposes new fleet instructions for \(whom)" }
         public static func read(what: String) -> String { "wants to read \(what)" }
+        public static let revoke = "Revoke"
+        public static func revoked(line: String, id: String) -> String { "Revoked: \(line). (\(id))" }
         public static func run(what: String) -> String { "wants to run \(what)" }
         public static func send(what: String, machine: String) -> String { "wants to send \(what) to \(machine)" }
         public static func sendSet(set: String, machine: String) -> String { "wants to send its \(set) set to \(machine)" }

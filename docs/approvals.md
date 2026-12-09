@@ -170,6 +170,25 @@ was made, and when it was last used.
 the tenant stops working at once, and one whose person is no longer an admin decides only the requests that go to
 them. Enrolling a new key takes one of the tenant's admins.
 
+## Taking an approval back
+
+An approval holds for as long as its rule's `for:` says: ten minutes, a day, or a year for a lease's mail filter. To
+end one sooner, open the dashboard's **Access** page: **Standing approvals** lists every approval that holds now, with
+when it runs out, and **Revoke** ends it. From the command line, `fleetlayer admin approvals list --held` shows the
+same list and `fleetlayer admin approvals revoke <id>` ends one.
+
+From then on it lets nothing through and never renews with use. The agent's next try asks you again, as if it had
+never been approved. Whatever it did while it held stays done, and a connection already open under it (a browser
+session approved with Touch ID) keeps going until it closes, at most a day.
+
+Whoever may decide a request may revoke its approval, with the same tokens. You don't need Touch ID or a passkey,
+since revoking only takes rights away. The list leaves out three kinds, which end their own way: a role's window, which
+you close from the same page (or `fleetlayer admin role deactivate <role>`), a support window, which you close so its
+record shows it opened and closed, and an approval for a single use, which is used or lapses within the hour. Each
+revoke goes into the audit log. One from the dashboard or the API is also announced as `access.revoked` on the
+`access` channel; one from the command line isn't, since only the running control plane publishes events. To refuse
+something for good, add a `deny:` rule to your [access policy](access-control.md).
+
 ## For plugins and actions: asking the person
 
 Anything a node checks with the control plane can wait for you. Plugins and actions don't build their own approvals:
@@ -188,7 +207,8 @@ Anything a node checks with the control plane can wait for you. Plugins and acti
 
 Each request is an `access.ask` event on the `access` channel, with the request's ID, access control's line, who
 asked, the verb, the target and the agent's detail (marked as outside data). Each answer is an `access.decided`
-event, with the ID, whether it was approved and who decided. Whatever shows requests elsewhere (a chat bot, a pager)
+event, with the ID, whether it was approved and who decided, and each approval taken back early is an
+`access.revoked` event, with the ID and who revoked it. Whatever shows requests elsewhere (a chat bot, a pager)
 can subscribe to both. With more than one person who signs in, an agent subscribed to `access` gets only what's about
 its own person (or team): requests, refusals and new approver keys of theirs and their agents, and the requests they
 decide (an admin's agents also get the requests that go to nobody in particular). Another person's agents never read
@@ -211,6 +231,7 @@ ASN.1 DER, in base64.
 | `GET /v1/approvals` | Pending requests (newest first), each with `line` and `parts` |
 | `GET /v1/approvals/<id>` | One request, `{request: {id, from, verb, to, detail, holdMs, createdAt, status, detailBy?}, line, parts}`: `line` is the request in plain words, worded by the copy deck, and `parts` is the same sentence in pieces (`{t: "name" \| "machine" \| "code" \| "text", s}`), so every app shows the names in its sans, computers in grey and code in mono; `detailBy: "fleetlayer"` when the control plane wrote the detail (a proposed instructions change), so it isn't titled as the agent's words |
 | `POST /v1/approvals/<id>` `{approve}` | Decide it, signed |
+| `GET /v1/approvals?held=1`, `POST /v1/approvals/<id>/revoke` | The approvals that hold now, and taking one back ([above](#taking-an-approval-back)); revoking takes an admin, approve or delegate token, unsigned |
 | `POST /v1/approver_keys` `{name, signKey, readKey}` | Enrol a key, with the device's own device token (phone or Mac app) |
 | `GET /v1/approver_keys`, `DELETE /v1/approver_keys/<id>` | List and remove keys |
 

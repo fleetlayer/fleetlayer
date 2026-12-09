@@ -806,7 +806,8 @@ impl<'a> Seer<'a> {
     ///   not read is left out;
     /// - on any other channel (`access`, `ci`, rooms…): a tenant admin sees it; anyone else only where a policy rule
     ///   lets them `subscribe` to the channel (people match only rules that name them, so a member sees none by
-    ///   default), and on `access` their own requests and their answers (`access.ask`, `access.decided`).
+    ///   default), and on `access` their own requests and their answers (`access.ask`, `access.decided`,
+    ///   `access.revoked`).
     async fn show(&mut self, e: &mut Value) -> bool {
         let Reader::As { who, channels } = self.reader else { return true };
         let channel = e["channel"].as_str().unwrap_or_default().to_string();
@@ -818,7 +819,8 @@ impl<'a> Seer<'a> {
         // A request and its answer: who it goes to sees them, and whose agent asked, as `GET /v1/approvals` shows them
         // (sc-10116); one of the tenant's admins sees those that go to nobody in particular, never another person's.
         // A rule that lets someone subscribe to the whole `access` channel shows them every one.
-        if channel == "access" && matches!(e["kind"].as_str(), Some("access.ask" | "access.decided")) {
+        if channel == "access" && matches!(e["kind"].as_str(), Some("access.ask" | "access.decided" | "access.revoked"))
+        {
             let route = crate::stepup::Route {
                 owner: e["body"]["owner"].as_str().map(str::to_string),
                 goes_to: e["body"]["goes_to"].as_str().map(str::to_string),
@@ -1335,7 +1337,27 @@ pub async fn get_tools(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiRe
     Ok(Json(json!({"tools": tools})))
 }
 
-pub async fn get_approvals(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
+#[derive(serde::Deserialize, Default)]
+pub struct ApprovalsQuery {
+    /// The approvals that hold now, which `POST /v1/approvals/<id>/revoke` takes back (sc-10504), in place of the
+    /// requests waiting. `1` or `true`: serde_urlencoded's own bool takes only `true` and `false`.
+    #[serde(default, deserialize_with = "flag")]
+    held: bool,
+}
+
+/// A query flag: `1` or `true` is set, anything else isn't.
+fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let s: String = serde::Deserialize::deserialize(d)?;
+    Ok(matches!(s.as_str(), "1" | "true"))
+}
+
+/// `GET /v1/approvals` (`?held=1`: the approvals holding now): each with `mayDecide`, whether this reader decides it,
+/// and so may revoke it once approved.
+pub async fn get_approvals(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Query(q): Query<ApprovalsQuery>,
+) -> ApiResult {
     let view = approvals_view(&app, &headers, "*").await?;
     let viewing = scope_of(&app, &headers).await == Some(Scope::View);
     // The approver key that signed this read, if one did (approvals_view checked its signature).
@@ -1343,7 +1365,12 @@ pub async fn get_approvals(State(app): State<Arc<App>>, headers: HeaderMap) -> A
         .then(|| headers.get(crate::approvers::KEY_HEADER).and_then(|v| v.to_str().ok()).map(str::to_string))
         .flatten();
     let mut shown = vec![];
-    for mut a in crate::approvals::list(&app.db, DEFAULT_TENANT, false).await.map_err(internal)? {
+    let listed = if q.held {
+        crate::approvals::held(&app.db, DEFAULT_TENANT).await
+    } else {
+        crate::approvals::list(&app.db, DEFAULT_TENANT, false).await
+    };
+    for mut a in listed.map_err(internal)? {
         let (verb, to) = (a["verb"].as_str().unwrap_or_default(), a["to"].as_str().unwrap_or_default());
         if let Some((key, _)) = crate::approvers::enrols(verb, to) {
             // A device never sees the request that enrols its own key: another device, or the passkey, decides it.
@@ -3147,6 +3174,10 @@ pub mod restart;
 #[path = "api_view_tests.rs"]
 mod view_tests;
 
+#[path = "api_revoke.rs"]
+mod revoke;
+pub use revoke::post_approval_revoke;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3471,7 +3502,10 @@ mod tests {
         let mut h = bearer(&token);
         h.insert(PERSON_HEADER, sam.parse().unwrap());
         assert!(get_fleet(State(app.clone()), h.clone(), Query(Default::default())).await.is_ok());
-        assert_eq!(get_approvals(State(app.clone()), h.clone()).await.unwrap_err().0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            get_approvals(State(app.clone()), h.clone(), Query(Default::default())).await.unwrap_err().0,
+            StatusCode::FORBIDDEN
+        );
         assert_eq!(get_people(State(app.clone()), h.clone()).await.unwrap_err().0, StatusCode::FORBIDDEN);
         let q = Query(EventsQuery { after: None, ..Default::default() });
         assert_eq!(get_events(State(app.clone()), h.clone(), q).await.unwrap_err().0, StatusCode::FORBIDDEN);
@@ -3535,7 +3569,7 @@ mod tests {
         };
         // It reads like a read token, and says what it is.
         assert!(get_fleet(State(app.clone()), h.clone(), Query(Default::default())).await.is_ok());
-        assert!(get_approvals(State(app.clone()), h.clone()).await.is_ok());
+        assert!(get_approvals(State(app.clone()), h.clone(), Query(Default::default())).await.is_ok());
         let Json(t) = get_token(State(app.clone()), h.clone()).await.unwrap();
         assert_eq!(
             (t["scope"].clone(), t["name"].clone(), t["tenant"].clone()),
@@ -3643,7 +3677,7 @@ mod tests {
 
         let listed = |h: HeaderMap| {
             let app = app.clone();
-            async move { get_approvals(State(app), h).await.unwrap().0["approvals"].clone() }
+            async move { get_approvals(State(app), h, Query(Default::default())).await.unwrap().0["approvals"].clone() }
         };
         let mine = listed(as_person(&dana)).await;
         assert_eq!(mine.as_array().unwrap().len(), 2, "{mine}");
@@ -3755,7 +3789,7 @@ mod tests {
         assert!(get_approval(State(app.clone()), read_h("ap_other"), path("ap_tool")).await.is_err(), "another ID");
         let stale = signed(&read, &crate::approvers::read_bytes(&key, "ap_tool", now - 600_000), Some(now - 600_000));
         assert!(get_approval(State(app.clone()), stale, path("ap_tool")).await.is_err(), "an old read");
-        assert!(get_approvals(State(app.clone()), read_h("*")).await.is_ok(), "the list");
+        assert!(get_approvals(State(app.clone()), read_h("*"), Query(Default::default())).await.is_ok(), "the list");
         // Approving: the sign key over exactly this request. The read key, or bytes for anything else, don't count.
         let r = crate::approvers::request(db, DEFAULT_TENANT, "ap_tool").await.unwrap().unwrap();
         let mut other = r.clone();
@@ -3831,7 +3865,7 @@ mod tests {
         let listed = |v: &Value| -> Vec<String> {
             v["approvals"].as_array().unwrap().iter().filter_map(|a| a["id"].as_str().map(str::to_string)).collect()
         };
-        let Json(l) = get_approvals(State(app.clone()), read_h("*")).await.unwrap();
+        let Json(l) = get_approvals(State(app.clone()), read_h("*"), Query(Default::default())).await.unwrap();
         assert!(!listed(&l).contains(&late.request) && listed(&l).contains(&second.request), "{l}");
         let status = |id: String| {
             sqlx::query_scalar::<_, String>("SELECT status FROM approvals WHERE id = ?").bind(id).fetch_one(db)
@@ -4112,7 +4146,7 @@ mod tests {
         let deck = db::add_scoped_token(db, DEFAULT_TENANT, "deck", "approve", Some(&sam), None).await.unwrap();
         let h = bearer(&deck);
         // It reads approvals and windows, and nothing else.
-        assert!(get_approvals(State(app.clone()), h.clone()).await.is_ok());
+        assert!(get_approvals(State(app.clone()), h.clone(), Query(Default::default())).await.is_ok());
         assert!(get_windows(State(app.clone()), h.clone()).await.is_ok());
         assert_eq!(
             get_fleet(State(app.clone()), h.clone(), Query(Default::default())).await.unwrap_err().0,

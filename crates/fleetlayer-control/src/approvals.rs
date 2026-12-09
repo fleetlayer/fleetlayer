@@ -95,12 +95,15 @@ pub async fn check_spending(
                 }
                 // A strong approval holds for exactly what the person approved: use never extends it (sc-9039).
                 if let Some(to) = renewal(verb, expires, hold, now).filter(|_| !was_strong) {
-                    sqlx::query("UPDATE approvals SET expires_at = ? WHERE tenant = ? AND id = ?")
-                        .bind(to)
-                        .bind(tenant)
-                        .bind(&id)
-                        .execute(db)
-                        .await?;
+                    // Only while it's still approved: a revoke between the read and here stands (sc-10504).
+                    sqlx::query(
+                        "UPDATE approvals SET expires_at = ? WHERE tenant = ? AND id = ? AND status = 'approved'",
+                    )
+                    .bind(to)
+                    .bind(tenant)
+                    .bind(&id)
+                    .execute(db)
+                    .await?;
                 }
                 return Ok((Status::Approved, None));
             }
@@ -540,8 +543,126 @@ pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<serde_
     .bind(all as i64)
     .fetch_all(db)
     .await?;
-    Ok(rows
-        .iter()
+    Ok(shown(&rows))
+}
+
+/// The approvals that hold for a while now (sc-10504): approved, not yet run out, and not for one use only (that one
+/// is used or lapses within the hour), a role's window (which closes on its own, from the Access page or
+/// `role deactivate`) nor anything of support access (a window closes with `POST /v1/support/windows/<id>/close`). These
+/// are what [`revoke`] takes back. The longest-lasting first, as those are the ones worth taking back, and the cap is
+/// well past what any fleet holds, so the per-reader filter after it doesn't lose any.
+pub async fn held(db: &Db, tenant: &str) -> anyhow::Result<Vec<serde_json::Value>> {
+    let rows = sqlx::query(
+        "SELECT id, subject, verb, target, status, created_at, expires_at, detail, hold_ms, strong, detail_by, owner,
+         agent_detail, goes_to FROM approvals
+         WHERE tenant = ? AND status = 'approved' AND expires_at > ? AND hold_ms != ? AND verb != 'activate'
+           AND NOT ((verb = 'open' AND target LIKE 'support-window:%') OR (verb = 'trust' AND target LIKE 'support-ca:%'))
+         ORDER BY expires_at DESC LIMIT 2000",
+    )
+    .bind(tenant)
+    .bind(now_ms())
+    .bind(crate::policy::ONCE)
+    .fetch_all(db)
+    .await?;
+    Ok(shown(&rows))
+}
+
+/// Why approval `id` can't be revoked, when it's one [`held`] leaves out: a role's window closes instead, and one for
+/// a single use lapses on its own. None for anything else (revoke then says whether it held).
+pub async fn revoke_refusal(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<String>> {
+    let row =
+        sqlx::query("SELECT verb, target, hold_ms FROM approvals WHERE tenant = ? AND id = ? AND status = 'approved'")
+            .bind(tenant)
+            .bind(id)
+            .fetch_optional(db)
+            .await?;
+    let Some(r) = row else { return Ok(None) };
+    let (verb, target, hold): (String, String, i64) = (r.get(0), r.get(1), r.get(2));
+    Ok(if crate::support::is_support(&verb, &target) {
+        Some(format!(
+            "{id} is support access: close a support window instead (`POST /v1/support/windows/<id>/close`), so its \
+             record shows it opened and closed"
+        ))
+    } else if verb == "activate" {
+        let role = target.strip_prefix("window:").unwrap_or(&target);
+        Some(format!(
+            "{id} opened the {role} window: close the window instead (Close now on the dashboard's Access page, or \
+             `fleetlayer-control role deactivate {role}`)"
+        ))
+    } else if hold == crate::policy::ONCE {
+        Some(format!(
+            "{id} was approved for one use: it's used or lapses within the hour, so there's nothing to revoke"
+        ))
+    } else {
+        None
+    })
+}
+
+/// Take back approval `id` before it runs out (sc-10504): it lets nothing more through, never renews, and the next use
+/// asks again. Only one approved and still holding is revoked; None otherwise (never approved, run out, or revoked
+/// already). Something it let an agent do already stays done.
+///
+/// It's kept as a refusal that has run out (`denied`, expiring now, `decided_by` "revoked by …"): the table's statuses
+/// are pending, approved and denied, every reader already treats it as over, and a refusal run out asks again.
+pub async fn revoke(db: &Db, tenant: &str, id: &str, by: &str) -> anyhow::Result<Option<Decided>> {
+    let mut c = db.acquire().await?;
+    revoke_in(&mut c, tenant, id, by).await
+}
+
+/// [`revoke`] on a connection or in a transaction, so the command line commits it with its audit entry.
+pub async fn revoke_in(
+    db: &mut sqlx::SqliteConnection,
+    tenant: &str,
+    id: &str,
+    by: &str,
+) -> anyhow::Result<Option<Decided>> {
+    let now = now_ms();
+    let r = sqlx::query(
+        "SELECT subject, verb, target, owner, goes_to FROM approvals
+         WHERE tenant = ? AND id = ? AND status = 'approved' AND expires_at > ?",
+    )
+    .bind(tenant)
+    .bind(id)
+    .bind(now)
+    .fetch_optional(&mut *db)
+    .await?;
+    let Some(r) = r else { return Ok(None) };
+    let decided = Decided { subject: r.get(0), verb: r.get(1), target: r.get(2), owner: r.get(3), goes_to: r.get(4) };
+    // One conditional write, so a use renewing it at the same moment can't undo it (renewals need 'approved').
+    let done = sqlx::query(
+        "UPDATE approvals SET status = 'denied', expires_at = ?1, decided_by = ?4
+         WHERE tenant = ?2 AND id = ?3 AND status = 'approved' AND expires_at > ?1
+           AND verb != 'activate' AND hold_ms != ?5
+           AND NOT ((verb = 'open' AND target LIKE 'support-window:%') OR (verb = 'trust' AND target LIKE 'support-ca:%'))",
+    )
+    .bind(now)
+    .bind(tenant)
+    .bind(id)
+    .bind(format!("revoked by {by}"))
+    .bind(crate::policy::ONCE)
+    .execute(&mut *db)
+    .await?
+    .rows_affected();
+    Ok((done == 1).then_some(decided))
+}
+
+/// Announce that an approval was taken back (`access.revoked`), naming only access control's own fields and who did.
+pub async fn announce_revoked(app: &App, tenant: &str, id: &str, d: &Decided, by: &str) {
+    let e = fleetlayer_protocol::ext::Event {
+        channel: "access".into(),
+        kind: "access.revoked".into(),
+        subject: Some(format!("{} -> {}", d.subject, d.target)),
+        at: jiff::Timestamp::now(),
+        dedupe_key: Some(format!("{id}/revoked")),
+        summary: format!("approval {id} ({} may {} {}) was revoked by {by}", d.subject, d.verb, d.target),
+        body: serde_json::json!({"id": id, "from": d.subject, "verb": d.verb, "to": d.target, "by": by,
+            "owner": d.owner, "goes_to": d.goes_to}),
+    };
+    let _ = crate::route::publish(app, tenant, e, "fleetlayer access control").await;
+}
+
+fn shown(rows: &[sqlx::sqlite::SqliteRow]) -> Vec<serde_json::Value> {
+    rows.iter()
         .map(|r| {
             let (from, verb, to) = (r.get::<String, _>(1), r.get::<String, _>(2), r.get::<String, _>(3));
             serde_json::json!({"id": r.get::<String, _>(0),
@@ -554,7 +675,7 @@ pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<serde_
                 "agentDetail": r.get::<Option<String>, _>(12), "goesTo": r.get::<Option<String>, _>(13),
                 "once": r.get::<i64, _>(8) == crate::policy::ONCE, "strong": r.get::<i64, _>(9) != 0})
         })
-        .collect())
+        .collect()
 }
 
 /// What a caller is told while request `id` waits (sc-10762): who decides it and where they can, on this plane. It
