@@ -1440,8 +1440,13 @@ fn people_summary(kind: &str, b: &Value, subject: Option<&str>) -> Option<String
     let url = s("url").map(|u| format!(" {u}")).unwrap_or_default();
     let line = match kind {
         "pull_request" => {
+            // A drop from the merge queue is `github.pull_request.blocked` (hooks_blocked.rs); any other `dequeued` is
+            // the queue merging it, or a person taking it out, which "dequeued" alone made read like a failure
+            // (sc-10798).
             let what = match (action, b.get("merged").and_then(Value::as_bool)) {
                 ("closed", Some(true)) => "merged",
+                ("dequeued", Some(true)) => "left the merge queue, merged",
+                ("dequeued", _) => "left the merge queue",
                 (a, _) => a,
             };
             let number = b.get("number").and_then(Value::as_i64).map(|n| format!(" #{n}")).unwrap_or_default();
@@ -2726,6 +2731,27 @@ mod tests {
             assert!(coord.bot_edits, "kept");
             gh(&app, &ep, "issue_comment", "b5", comment("edited", "visual-bot[bot]", "Bot")).await;
             assert_eq!(taken(&inbox).await.iter().filter(|g| g.0 == "coord").count(), 1);
+        }
+
+        /// A pull request leaving the merge queue reads as what happened (sc-10798): dropped by the queue, a coordinator
+        /// with --skip-bots hears it as blocked, though GitHub signs it `github-merge-queue[bot]` (sc-10910); merged,
+        /// it says so rather than a bare "dequeued" that reads like a failure.
+        #[tokio::test]
+        async fn a_pull_request_leaving_the_merge_queue_reads_as_what_happened() {
+            let (app, inbox, ep) = fleet().await;
+            let repo = "fleetlayer/fleetlayer";
+            let quiet = Subscription { skip_bots: true, ..subscription(repo, "coord@laptop") };
+            subscribe(&app, "default", &quiet, None).await.unwrap();
+            let mut dropped = pr_event("dequeued", false);
+            dropped["sender"] = json!({"login": "github-merge-queue[bot]", "type": "Bot"});
+            dropped["reason"] = json!("CI_FAILURE");
+            gh(&app, &ep, "pull_request", "q1", dropped).await;
+            gh(&app, &ep, "pull_request", "q2", pr_event("dequeued", true)).await;
+            let got = taken(&inbox).await;
+            let coord: Vec<&String> = got.iter().filter(|g| g.0 == "coord").map(|g| &g.1).collect();
+            assert_eq!(coord.len(), 2, "{coord:?}");
+            assert!(coord[0].contains("dropped from the merge queue (CI_FAILURE)"), "{}", coord[0]);
+            assert!(coord[1].contains("PR #12 left the merge queue, merged"), "{}", coord[1]);
         }
 
         /// A bot keeping its status comment current doesn't wake a pull request's subscribers (sc-11698): its edits
