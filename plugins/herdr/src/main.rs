@@ -575,11 +575,12 @@ async fn background(plugin: &Arc<Plugin>, ids: &[&str]) -> Vec<String> {
 
 /// Whether `id`, which herdr now reports for `pane`, isn't the Claude Code session in the pane's foreground: a `claude`
 /// an agent started from its own shell, which inherits the pane's `HERDR_PANE_ID` (sc-11054). The pane keeps its named
-/// session rather than being renamed to it.
+/// session rather than being renamed to it. Only a session the registry has counts: a new ID it doesn't have yet is
+/// the pane's own session after `/clear` or a resume, which is renamed as before.
 async fn stray(plugin: &Arc<Plugin>, pane: &str, id: &str) -> bool {
     let Ok(s) = plugin.settings().await else { return false };
     let regs = herdr::claude_registrations(&s.claude_sessions).await;
-    if regs.is_empty() {
+    if !herdr::is_registered(&regs, id) {
         return false;
     }
     let instead = herdr::shown_instead(&regs, &herdr::foreground_pids(&s.program, pane).await, id);
@@ -635,13 +636,20 @@ async fn handle(plugin: &Arc<Plugin>, peer: &Peer, event: Event) {
                 changed(peer);
                 return;
             }
+            // Another session that reported from the pane ended (a `claude` an agent started from its shell, found
+            // stray when it reported), not the pane's named session: the node reads the list again (sc-11054).
+            let stray = match (pane.as_ref(), &session) {
+                (Some(p), Some(s)) => {
+                    plugin.checked.lock().await.get(p).is_some_and(|(r, instead)| r == s && instead.is_some())
+                }
+                _ => false,
+            };
             let mut panes = plugin.panes.lock().await;
             let known = pane.as_ref().and_then(|p| panes.get(p).cloned());
-            // Another session that reported from the pane ended (a `claude` an agent started from its shell), not the
-            // pane's named session: the node reads the list again (sc-11054).
             if let (Some(known), Some(s)) = (&known, &session)
                 && !known.starts_with('@')
                 && known != s
+                && stray
             {
                 drop(panes);
                 changed(peer);
@@ -954,12 +962,15 @@ esac
         .await;
         // The agent's own session reports again, as itself.
         handle(&plugin, &plugin_peer, updated("agent-own")).await;
-        drop(plugin_peer);
-        let mut methods = vec![];
-        while let Ok(Some((m, p))) = tokio::time::timeout(Duration::from_millis(300), notes.recv()).await {
-            methods.push((m, p));
-        }
-        let _ = std::fs::remove_dir_all(&dir);
+        let heard = |notes: &mut tokio::sync::mpsc::UnboundedReceiver<(String, Value)>| {
+            let mut methods = vec![];
+            while let Ok((m, p)) = notes.try_recv() {
+                methods.push((m, p));
+            }
+            methods
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let methods = heard(&mut notes);
         assert_eq!(plugin.panes.lock().await.get("w1:p1").map(String::as_str), Some("agent-own"));
         for (m, p) in &methods {
             assert_ne!(m, ext::method::SESSION_RENAMED, "{p}");
@@ -968,6 +979,27 @@ esac
         assert!(methods.iter().any(|(m, _)| m == ext::method::SESSIONS_CHANGED), "{methods:?}");
         assert!(
             methods.iter().any(|(m, p)| m == acp::method::SESSION_UPDATE && p.to_string().contains("agent-own")),
+            "{methods:?}"
+        );
+
+        // The agent's own session clears: herdr hears its new ID before Claude Code's registry has it. That's still
+        // the pane's session, renamed as before.
+        handle(&plugin, &plugin_peer, updated("cleared")).await;
+        // And it exits under an ID newer still: the pane's session ended.
+        let exited = How::AgentExited { final_status: None, terminal_closed: false };
+        handle(
+            &plugin,
+            &plugin_peer,
+            Event::AgentExited { pane: Some("w1:p1".into()), session: Some("newer".into()), how: exited },
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let methods = heard(&mut notes);
+        drop(plugin_peer);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(methods.iter().any(|(m, p)| m == ext::method::SESSION_RENAMED && p["to"] == "cleared"), "{methods:?}");
+        assert!(
+            methods.iter().any(|(m, p)| m == ext::method::SESSION_ENDED && p["sessionId"] == "newer"),
             "{methods:?}"
         );
     }

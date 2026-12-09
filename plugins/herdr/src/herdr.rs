@@ -259,7 +259,11 @@ pub async fn snapshot(herdr: &str, claude_sessions: &Path, checked: &mut Checked
             Some((reported, instead)) if *reported == id => instead.clone(),
             _ => {
                 let instead = shown_instead(&regs, &foreground_pids(herdr, &s.pane).await, &id);
-                checked.insert(s.pane.clone(), (id.clone(), instead.clone()));
+                // An ID the registry doesn't know yet may be the pane's own session under its new ID (after `/clear`,
+                // herdr can hear it before Claude Code rewrites its registry): asked again on the next snapshot.
+                if instead.is_none() || is_registered(&regs, &id) {
+                    checked.insert(s.pane.clone(), (id.clone(), instead.clone()));
+                }
                 instead
             }
         };
@@ -322,6 +326,11 @@ pub fn own_session(regs: &[Registration], foreground: &[u32], reported: &str) ->
     let own = regs.iter().find(|r| foreground.contains(&r.pid) && r.kind.as_deref() != Some("bg"))?;
     let known = regs.iter().map(|r| r.session_id.as_str()).chain([reported]);
     Some(shown_session(&own.session_id, own.parked_job_id.as_deref(), known).to_string())
+}
+
+/// Whether Claude Code's registry has a running session `id`.
+pub fn is_registered(regs: &[Registration], id: &str) -> bool {
+    regs.iter().any(|r| r.session_id == id)
 }
 
 /// The session a pane shows when herdr reports `reported` for it but that isn't the Claude Code session in the pane's
