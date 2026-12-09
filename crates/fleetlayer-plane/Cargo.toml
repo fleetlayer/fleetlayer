@@ -29,6 +29,12 @@ ml-kem = { version = "0.3.4", features = ["zeroize"] }
 # A root document's P-256 admin keys (ES256), as the apps' Secure Enclave keys sign. Already in the tree.
 ring = "0.17"
 
+# Device attestation (sc-11235): Android's certificate chains and Apple's credential certificates, with signatures
+# checked through ring (x509-parser's `verify`; MIT or Apache-2.0, already in the tree), and App Attest's CBOR object
+# (ciborium, Apache-2.0).
+x509-parser = { version = "0.18.1", features = ["verify"] }
+ciborium = "0.2.2"
+
 # Sealed envelopes: age's hybrid post-quantum recipients (already in the tree, the same pin as the node's).
 age = { version = "=0.13.0", default-features = false, features = ["armor", "legacy"] } # x25519 recipients (chain.rs)
 
@@ -40,6 +46,9 @@ curve25519-dalek = "5.1.0"
 # Deterministic P-256 signatures (RFC 6979) for the enrolment vectors' phone, which the apps reproduce exactly; ring's
 # are randomised. The version already in the tree.
 p256 = { version = "0.14", features = ["ecdsa"] }
+# Test certificate chains for the attestation vectors, signed by test roots (already in the tree).
+rcgen = { version = "0.14.11", default-features = false, features = ["ring"] }
+time = "0.3"
 
 [lints]
 workspace = true

@@ -1008,6 +1008,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e4de3bc4ea267985becf712dc6d9eed8b04c953b3fcfb339ebc87acd9804901"
 
 [[package]]
+name = "ciborium"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42e69ffd6f0917f5c029256a24d0161db17cea3997d185db0d35926308770f0e"
+dependencies = [
+ "ciborium-io",
+ "ciborium-ll",
+ "serde",
+]
+
+[[package]]
+name = "ciborium-io"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05afea1e0a06c9be33d539b876f1ce3692f4afea2cb41f740e7743225ed1c757"
+
+[[package]]
+name = "ciborium-ll"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57663b653d948a338bfb3eeba9bb2fd5fcfaecb9e199e87e1eda4d9e8b240fd9"
+dependencies = [
+ "ciborium-io",
+ "half",
+]
+
+[[package]]
 name = "cipher"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2547,6 +2574,7 @@ dependencies = [
  "base64 0.23.1",
  "bip39",
  "chacha20poly1305",
+ "ciborium",
  "curve25519-dalek",
  "ed25519-dalek",
  "getrandom 0.4.3",
@@ -2554,12 +2582,15 @@ dependencies = [
  "hmac 0.13.0",
  "ml-kem",
  "p256",
+ "rcgen",
  "ring",
  "serde",
  "serde_json",
  "sha2 0.11.2",
+ "time",
  "vodozemac",
  "x25519-dalek",
+ "x509-parser",
  "zeroize",
 ]
 
