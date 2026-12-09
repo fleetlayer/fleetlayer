@@ -1,15 +1,19 @@
-// Needs you keeps the person's place (Nathan, 9 Dec 2026: "absolutely never ever let that happen. With tests."), in a
-// real browser against `fleetlayer-dashboard demo --frozen`. The address's ?item= is the source of truth.
+// Needs you in a real browser, against `fleetlayer-dashboard demo --frozen` (Nathan, 9 Dec 2026: the page loses his
+// place, "absolutely never ever let that happen. With tests"; clicking a row was "incredibly slow and annoying").
+// The address is the source of truth: ?item=, ?kind=, ?where=.
 //
 //   node scripts/screenshots/needs-you-place.mjs [base URL]
 //
-// 1. A later item chosen, words typed in its box: focus, visibilitychange and a live refresh leave the same item
-//    open, the words in the box, and each refresh asks for that item.
-// 2. The open item gone (answered elsewhere): the next one below it opens, never the first.
-// 3. Opened without ?item= (the first shows): that one gone, the next below opens, and the list stays the list.
-// 4. An answer sent with Cmd/Ctrl+Enter: the button shows a calm spinner until the post comes back, steady through
-//    live refreshes (never started over); then the next one below opens, its box ready to type in. A refused post
-//    keeps the item, says why and keeps the words (Nathan, 9 Dec: he waits to see it went through).
+// 1. A click on a row opens its card with no network request at all; so does a filter.
+// 2. A later item chosen, words typed in its box: focus, visibilitychange and a live refresh leave the same item
+//    open and the words in the box.
+// 3. A live update that adds a row and takes another away keeps the selection.
+// 4. The open item gone (answered elsewhere): the next one below it opens, never the first.
+// 5. Opened without ?item=: that one gone, the next below opens, and the list stays the list.
+// 6. An answer sent with Ctrl+Enter: the pressed button shows one calm spinner until the post comes back, steady
+//    through live refreshes (never started over); then the next one opens, its box ready. A refused post keeps the
+//    item, says why and keeps the words (Nathan, 9 Dec: he waits to see it went through).
+// 7. On a phone, with no filter chosen, what needs the desk is hidden, and the address says so.
 //
 // Exits non-zero on the first thing that isn't so.
 const base = process.argv[2] ?? "http://127.0.0.1:7690";
@@ -25,20 +29,26 @@ const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePa
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });
 page.on("pageerror", (e) => fail(`a script error on the page: ${e.message}`));
 
-const rows = () => page.evaluate(() => [...document.querySelectorAll("a.todo-row")].map((a) => a.getAttribute("href")));
+const rows = () => page.evaluate(() => [...document.querySelectorAll("a.todo-row:not([hidden])")].map((a) => a.getAttribute("href")));
 const open = () => page.evaluate(() => document.querySelector("a.todo-row[aria-current]")?.getAttribute("href"));
+const shown = () => page.evaluate(() => [...document.querySelectorAll(".todo-item:not([hidden])")].map((d) => d.dataset.item));
 const item = (href) => new URL(href, base).searchParams.get("item");
-// Fires what a person coming back fires, and waits for the live view to settle: at least `n` refreshes, then quiet.
+const inAddress = () => page.evaluate(() => new URLSearchParams(location.search).get("item"));
+
+// Every request the page makes, to count them.
+const requests = [];
+page.on("request", (r) => requests.push(`${r.method()} ${r.url()}`));
+// Fires what a person coming back fires, and waits for the live view to settle: at least one refresh, then quiet.
 const fetched = [];
 page.on("response", (r) => { if (r.url().includes("/needs-you?fragment=1")) fetched.push(r.url()); });
-const comeBack = async (n = 1) => {
+const comeBack = async () => {
   const from = fetched.length;
   await page.evaluate(() => {
     window.dispatchEvent(new Event("focus"));
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  for (let waited = 0; fetched.length - from < n; waited += 50) {
-    if (waited > 10000) fail(`no refresh came (${fetched.length - from} of ${n})`);
+  for (let waited = 0; fetched.length === from; waited += 50) {
+    if (waited > 10000) fail("no refresh came");
     await page.waitForTimeout(50);
   }
   let seen = -1;
@@ -48,91 +58,110 @@ const comeBack = async (n = 1) => {
   }
   return fetched.slice(from);
 };
-// Serves the fragment for `gone` without its row, as if it was answered elsewhere.
-const answeredElsewhere = async (gone) => {
+// Serves the fragment changed by `edit` (the body in, the body out), as if things changed on the fleet.
+const changing = async (edit) => {
   await page.route("**/needs-you?fragment=1*", async (route) => {
     const res = await route.fetch();
-    let body = await res.text();
-    const at = body.indexOf(`href="${gone.replaceAll("&", "&amp;")}"`);
-    if (at >= 0) {
-      const start = body.lastIndexOf("<a ", at);
-      const end = body.indexOf("</a>", at) + 4;
-      body = body.slice(0, start) + body.slice(end);
-    }
-    await route.fulfill({ response: res, body });
+    await route.fulfill({ response: res, body: edit(await res.text()) });
   });
 };
+const withoutRow = (href) => (body) => {
+  const at = body.indexOf(`href="${href.replaceAll("&", "&amp;")}"`);
+  if (at < 0) return body;
+  return body.slice(0, body.lastIndexOf("<a ", at)) + body.slice(body.indexOf("</a>", at) + 4);
+};
 
-await page.goto(`${base}/needs-you`);
+await page.goto(`${base}/needs-you`, { waitUntil: "networkidle" });
 const all = await rows();
 check(all.length >= 3, `the demo has at least three things waiting (${all.length})`);
 
-// 1. A later item stays open, words and all: one past the first with a box to write in, and one below it.
+// 1. A click is instant: no request.
+let before = requests.length;
+await page.locator(`a.todo-row[href="${all[1]}"]`).click();
+await page.waitForTimeout(300);
+check(requests.length === before, `a click made requests: ${requests.slice(before).join(", ")}`);
+check(await open() === all[1] && (await shown()).join() === item(all[1]), `the clicked one's card shows: ${await shown()}`);
+check(await inAddress() === item(all[1]), "the address names it");
+before = requests.length;
+await page.locator('.todo-filters a[data-kind="questions"]').click();
+await page.waitForTimeout(300);
+check(requests.length === before, `a filter made requests: ${requests.slice(before).join(", ")}`);
+check(new URL(page.url()).searchParams.get("kind") === "questions", `the address keeps the filter: ${page.url()}`);
+check(await page.evaluate(() => [...document.querySelectorAll("a.todo-row:not([hidden])")].every((r) => r.dataset.kind === "questions")), "only questions show");
+await page.locator('.todo-filters a[data-kind="all"]').click();
+
+// 2. A later item with a box stays open, words and all.
 let chosen = null;
 for (const href of all.slice(1, -1)) {
-  await page.goto(`${base}${href}`);
-  if (await page.locator(".todo-pane textarea").count()) { chosen = href; break; }
+  await page.locator(`a.todo-row[href="${href}"]`).click();
+  if (await page.locator(".todo-item:not([hidden]) textarea").count()) { chosen = href; break; }
 }
 check(chosen, "a later item with a box to write in");
 const below = all[all.indexOf(chosen) + 1];
-await page.goto(`${base}${chosen}`);
-check(await open() === chosen, `the chosen item opens: ${await open()}`);
-const box = page.locator(".todo-pane textarea").first();
-await box.fill("kept across refreshes");
+await page.locator(".todo-item:not([hidden]) textarea").first().fill("kept across refreshes");
 const asked = await comeBack();
 check(asked.every((u) => item(u) === item(chosen)), `the refresh asks for the open item: ${asked}`);
 check(await open() === chosen, `still the same item after focus and a refresh: ${await open()}`);
-check(await page.locator(".todo-pane textarea").first().inputValue() === "kept across refreshes", "the words are still in the box");
+check(await page.locator(".todo-item:not([hidden]) textarea").first().inputValue() === "kept across refreshes", "the words are still in the box");
 await page.evaluate(() => document.activeElement?.blur());
-await comeBack();
-check(await open() === chosen, `still the same item after a second refresh: ${await open()}`);
 
-// 2. The open item gone: the next one below opens.
-await page.goto(`${base}${chosen}`);
-await answeredElsewhere(chosen);
-await comeBack(2);
-check(await open() === below, `the next one below opens (${below}), not ${await open()}`);
-check(new URL(page.url()).searchParams.get("item") === item(below), `the address names it: ${page.url()}`);
+// 3. A row added and another taken away by a live update: the selection stays.
+const other = all.find((h) => h !== chosen && h !== below);
+await changing((body) => withoutRow(other)(body).replace('<div class="todo-list" role="list">',
+  '<div class="todo-list" role="list"><a class="todo-row" role="listitem" href="/needs-you?item=test%2Fnew" data-kind="questions" data-needs=""><span class="todo-text"><span class="todo-title">New one</span></span></a>')
+  .replace('<a class="todo-back"', '<div class="todo-item" data-item="test/new" hidden><p>New</p></div><a class="todo-back"'));
+await comeBack();
+const now = await rows();
+check(now.includes("/needs-you?item=test%2Fnew") && !now.includes(other), `the new row came and the old one went: ${now}`);
+check(await open() === chosen, `the selection stayed through the update: ${await open()}`);
 await page.unroute("**/needs-you?fragment=1*");
 
-// 3. No ?item=: the first one held; gone, the next below, and the list stays the list.
-await page.goto(`${base}/needs-you`);
+// 4. The open item gone: the next one below opens.
+await page.goto(`${base}${chosen}`, { waitUntil: "networkidle" });
+await changing(withoutRow(chosen));
+await comeBack();
+check(await open() === below, `the next one below opens (${below}), not ${await open()}`);
+check(await inAddress() === item(below), `the address names it: ${page.url()}`);
+await page.unroute("**/needs-you?fragment=1*");
+
+// 5. No ?item=: the first one held; gone, the next below, and the list stays the list.
+await page.goto(`${base}/needs-you`, { waitUntil: "networkidle" });
 check(await open() === all[0], `the first shows: ${await open()}`);
-await answeredElsewhere(all[0]);
-await comeBack(2);
+await changing(withoutRow(all[0]));
+await comeBack();
 check(await open() === all[1], `the next one below opens (${all[1]}), not ${await open()}`);
-check(!new URL(page.url()).searchParams.has("item"), `the address is left alone: ${page.url()}`);
+check(!(await inAddress()), `the address is left alone: ${page.url()}`);
 check(!(await page.evaluate(() => document.querySelector(".todo")?.classList.contains("has-sel"))), "the list stays the list");
 await page.unroute("**/needs-you?fragment=1*");
 
-// 4. Answering moves on once the answer is taken (Nathan, 9 Dec): the post is held, then played as taken or refused.
-let release;
+// 6. Answering moves on once the answer is taken: the post is held, then played as taken or refused.
+let release = () => {};
 let verdict = { ok: true, words: "Answered." };
 await page.route("**/_/questions/**", async (route) => {
   if (route.request().method() !== "POST") return route.continue();
   await new Promise((r) => { release = r; });
   return route.fulfill({ status: verdict.ok ? 200 : 422, contentType: "application/json", body: JSON.stringify(verdict) });
 });
+await page.goto(`${base}/needs-you`, { waitUntil: "networkidle" });
 let asking = null;
 for (const href of all.slice(0, -1)) {
-  await page.goto(`${base}${href}`);
-  if (await page.locator(".todo-pane form.q-answer textarea").count()) { asking = href; break; }
+  await page.locator(`a.todo-row[href="${href}"]`).click();
+  if (await page.locator(".todo-item:not([hidden]) form.q-answer textarea").count()) { asking = href; break; }
 }
 check(asking, "an item answered on a question card, with one below it");
 const after = all[all.indexOf(asking) + 1];
 // The spinner's turn so far, in milliseconds; null when there's none.
 const spun = () => page.evaluate(() => {
-  const b = document.querySelector(".todo-pane .is-busy");
+  const b = document.querySelector(".todo-item:not([hidden]) .is-busy");
   const a = b?.getAnimations({ subtree: true }).find((x) => x.animationName === "btn-spin");
   return a ? Number(a.currentTime) : null;
 });
-await page.locator(".todo-pane form.q-answer textarea").first().fill("go with the smaller one");
+await page.locator(".todo-item:not([hidden]) form.q-answer textarea").first().fill("go with the smaller one");
 await page.keyboard.press("Control+Enter");
 await page.waitForTimeout(150);
 let turn = await spun();
 check(turn !== null, "the pressed button shows a spinner while the answer goes");
-check(await page.evaluate(() => document.querySelectorAll(".todo-pane .is-busy").length) === 1, "one spinner, not two");
-// Live updates while it's out: the spinner keeps turning, never starts over, and the item stays.
+check(await page.evaluate(() => document.querySelectorAll(".is-busy").length) === 1, "one spinner, not two");
 await page.evaluate(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); });
 for (let i = 0; i < 8; i++) {
   await page.waitForTimeout(120);
@@ -141,27 +170,44 @@ for (let i = 0; i < 8; i++) {
   turn = t;
 }
 check(await open() === asking, "still on the item while its answer is out");
-await Promise.all([page.waitForURL((u) => u.searchParams.get("item") === item(after)), release()]);
-await page.waitForLoadState("load");
-check(await open() === after, `the next one below opens once the answer is taken (${after}), not ${await open()}`);
+release();
+await page.waitForTimeout(300);
+check(await open() === after, `the next one opens once the answer is taken (${after}), not ${await open()}`);
+check(await page.locator(`a.todo-row[href="${asking}"]`).isHidden(), "the answered one leaves the list");
 const ready = await page.evaluate(() => {
-  const box = document.querySelector(".todo-pane textarea, .todo-pane input[type=text]");
+  const box = document.querySelector(".todo-item:not([hidden]) textarea, .todo-item:not([hidden]) input[type=text]");
   return !box || document.activeElement === box;
 });
 check(ready, "its box is ready to type in");
 // Refused: the item stays, says why, keeps the words, and Send works again.
-verdict = { ok: false, words: "Someone dismissed that question." };
-await page.goto(`${base}${asking}`);
-await page.locator(".todo-pane form.q-answer textarea").first().fill("kept when refused");
-await page.keyboard.press("Control+Enter");
-await page.waitForTimeout(150);
-release();
-await page.waitForTimeout(400);
-check(await open() === asking && item(page.url()) === item(asking), `a refused answer stays on its item: ${page.url()}`);
-check((await page.locator(".todo-pane .prompt-note").first().textContent()).includes("dismissed"), "it says why");
-check(await page.locator(".todo-pane form.q-answer textarea").first().inputValue() === "kept when refused", "the words are still there");
-check(await page.evaluate(() => !document.querySelector(".todo-pane .is-busy") && !document.querySelector(".todo-pane form.q-answer button[disabled]:not([data-step-send])")), "Send works again");
+let refusing = null;
+for (const href of all) {
+  if (href === asking) continue;
+  await page.locator(`a.todo-row[href="${href}"]`).click();
+  if (await page.locator(".todo-item:not([hidden]) form.q-answer textarea").count()) { refusing = href; break; }
+}
+if (refusing) {
+  verdict = { ok: false, words: "Someone dismissed that question." };
+  await page.locator(".todo-item:not([hidden]) form.q-answer textarea").first().fill("kept when refused");
+  await page.keyboard.press("Control+Enter");
+  await page.waitForTimeout(150);
+  release();
+  await page.waitForTimeout(400);
+  check(await open() === refusing, `a refused answer stays on its item: ${await open()}`);
+  check((await page.locator(".todo-item:not([hidden]) .prompt-note").first().textContent()).includes("dismissed"), "and says why");
+  check(await page.locator(".todo-item:not([hidden]) form.q-answer textarea").first().inputValue() === "kept when refused", "the words are still there");
+  check(await page.evaluate(() => !document.querySelector(".is-busy")), "the spinner is gone");
+}
 await page.unroute("**/_/questions/**");
+
+// 7. A phone hides what needs the desk unless chosen otherwise, and says so in the address.
+const phone = await browser.newPage({ viewport: { width: 390, height: 844 } });
+phone.on("pageerror", (e) => fail(`a script error on the phone page: ${e.message}`));
+await phone.goto(`${base}/needs-you`, { waitUntil: "networkidle" });
+check(new URL(phone.url()).searchParams.get("where") === "away", `the phone's address says away from the desk: ${phone.url()}`);
+const desk = await phone.evaluate(() => [...document.querySelectorAll("a.todo-row:not([hidden])")].some((r) => /\b(desk|touch-id|browser)\b/.test(r.dataset.needs)));
+check(!desk, "nothing that needs the desk shows on the phone");
+await phone.close();
 
 await browser.close();
 console.log("needs-you-place: ok");

@@ -1266,7 +1266,7 @@ mod tests {
         assert!(m.contains("1 machine.") && !m.contains("A node is"), "{m}");
         let x = sessions(&s, &c, Default::default());
         assert!(x.contains("Your sessions show up here") && x.contains(r#"href="/sessions/new""#), "{x}");
-        let a = crate::todo::page(&[], None, Ok(()), &c);
+        let a = crate::todo::page(&[], None, Default::default(), Ok(()), &c);
         assert!(a.contains("All caught up"), "one quiet line: {a}");
         assert!(crate::views::approver_devices(&s, &c).is_empty(), "no devices to speak of yet");
         assert_eq!(super::Demo::of(super::Fleet::One).start_options()["suggested"], "laptop");
@@ -1299,7 +1299,7 @@ mod tests {
                 {
                     let waiting = crate::questions::waiting(&s, None, &d.answered(at), at);
                     let pending = s.pending_approvals();
-                    crate::todo::page(&crate::todo::entries(&waiting, &pending, &s.sessions), None, Ok(()), &c)
+                    crate::todo::page(&crate::todo::entries(&waiting, &pending, &s.sessions), None, Default::default(), Ok(()), &c)
                 },
             ]
             .concat()

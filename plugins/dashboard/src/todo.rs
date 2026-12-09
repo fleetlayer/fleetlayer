@@ -65,12 +65,195 @@ impl Entry<'_, '_> {
         }
     }
 
+    /// Which of the filter bar's kinds it is: a question to answer, a task (a step to do), or an approval (a request,
+    /// or a session stopped on a permission prompt or a plan).
+    pub fn kind(&self) -> Kind {
+        match self {
+            Entry::Asked(w) => match &w.item {
+                Item::Form(f) if is_step(f) => Kind::Tasks,
+                Item::Form(_) => Kind::Questions,
+                Item::Prompt(_) if matches!(w.session.prompt_kind(), Some("permission" | "plan")) => Kind::Approvals,
+                Item::Prompt(_) => Kind::Questions,
+            },
+            Entry::Approval(..) => Kind::Approvals,
+        }
+    }
+
+    /// What it needs that the person may not have to hand, read from its words (sc-11405's `place` will say so
+    /// outright; until it does, the words are all there is).
+    pub fn needs(&self) -> Vec<Need> {
+        let text = match self {
+            Entry::Asked(w) => match &w.item {
+                Item::Form(f) => {
+                    let mut t = f.title.clone().unwrap_or_default();
+                    for q in &f.questions {
+                        t.push('\n');
+                        t.push_str(&q.question);
+                    }
+                    t
+                }
+                Item::Prompt(_) => w.session.prompt_line().unwrap_or_default(),
+            },
+            Entry::Approval(a, _) => {
+                format!("{}\n{}\n{}", a.line, a.detail.as_deref().unwrap_or(""), a.agent_detail.as_deref().unwrap_or(""))
+            }
+        };
+        Need::read(&text)
+    }
+
     /// Who asked: a session's name with its computer, or whoever sent the request.
     fn who(&self) -> String {
         match self {
             Entry::Asked(w) => session_title(w.session),
             Entry::Approval(a, _) => asker_title(&a.from),
         }
+    }
+}
+
+/// The filter bar's first row (Nathan, 9 Dec): everything, or one kind.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Questions,
+    Tasks,
+    Approvals,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 3] = [Kind::Questions, Kind::Tasks, Kind::Approvals];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Kind::Questions => "questions",
+            Kind::Tasks => "tasks",
+            Kind::Approvals => "approvals",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Kind::Questions => "Questions",
+            Kind::Tasks => "Tasks",
+            Kind::Approvals => "Approvals",
+        }
+    }
+
+    pub fn of(key: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|k| k.key() == key)
+    }
+}
+
+/// Something an item needs that the person may not have with them: their desk, the Mac's Touch ID, 1Password, or
+/// the Mac's browser. The first, second and last mean the desk.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Need {
+    Desk,
+    TouchId,
+    OnePassword,
+    Browser,
+}
+
+impl Need {
+    pub fn key(self) -> &'static str {
+        match self {
+            Need::Desk => "desk",
+            Need::TouchId => "touch-id",
+            Need::OnePassword => "1password",
+            Need::Browser => "browser",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Need::Desk => "Desk",
+            Need::TouchId => "Touch ID",
+            Need::OnePassword => "1Password",
+            Need::Browser => "Browser",
+        }
+    }
+
+    /// Whether it can only be done at the desk.
+    pub fn at_desk(self) -> bool {
+        self != Need::OnePassword
+    }
+
+    /// The needs its words name, case aside.
+    fn read(text: &str) -> Vec<Need> {
+        let t = text.to_lowercase();
+        let any = |words: &[&str]| words.iter().any(|w| t.contains(w));
+        let mut o = vec![];
+        if any(&["at your desk", "at the desk", "on your mac", "on the mac", "your laptop", "the laptop", "terminal", "yubikey", "usb"]) {
+            o.push(Need::Desk);
+        }
+        if any(&["touch id", "touchid"]) {
+            o.push(Need::TouchId);
+        }
+        if any(&["1password", "one password"]) {
+            o.push(Need::OnePassword);
+        }
+        if any(&["browser", "chrome", "safari"]) {
+            o.push(Need::Browser);
+        }
+        o
+    }
+}
+
+/// Where the person is, the filter bar's second row: everything, only what can be done away from the desk (a phone's
+/// default: a few spare minutes, Nathan 8 Dec), or only what's waiting for the desk.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Where {
+    All,
+    Away,
+    Desk,
+}
+
+impl Where {
+    pub fn key(self) -> &'static str {
+        match self {
+            Where::All => "all",
+            Where::Away => "away",
+            Where::Desk => "desk",
+        }
+    }
+
+    pub fn of(key: &str) -> Option<Where> {
+        [Where::All, Where::Away, Where::Desk].into_iter().find(|w| w.key() == key)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Where::All => "Anywhere",
+            Where::Away => "Away from desk",
+            Where::Desk => "At my desk",
+        }
+    }
+
+    fn shows(self, needs: &[Need]) -> bool {
+        let desk = needs.iter().any(|n| n.at_desk());
+        match self {
+            Where::All => true,
+            Where::Away => !desk,
+            Where::Desk => desk,
+        }
+    }
+}
+
+/// The filter the address asks for (`?kind=`, `?where=`); the script applies the same in the page, without a
+/// request.
+#[derive(Clone, Copy, Debug)]
+pub struct Filter {
+    pub kind: Option<Kind>,
+    pub place: Where,
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        Filter { kind: None, place: Where::All }
+    }
+}
+
+impl Filter {
+    fn shows(&self, e: &Entry<'_, '_>) -> bool {
+        self.kind.is_none_or(|k| e.kind() == k) && self.place.shows(&e.needs())
     }
 }
 
@@ -133,47 +316,105 @@ pub fn entries<'a, 'b>(
     all
 }
 
-/// The page: the heading, the list, and the selected entry beside it (the first when none is chosen). `selected` is
-/// the address's `?item=`; one that's gone (answered elsewhere) falls back to the first.
-pub fn page(entries: &[Entry<'_, '_>], selected: Option<&str>, can: Result<(), &str>, c: &Ctx) -> String {
+/// The page: the heading, the filter bar, the list, and every entry's card beside it, the selected one shown (the
+/// first the filter shows when none is chosen). Every card is in the page, so a click on a row only shows another
+/// (Nathan, 9 Dec: clicking was "incredibly slow and annoying"); the live view keeps them current. `selected` is the
+/// address's `?item=`; one that's gone (answered elsewhere) falls back to the first.
+pub fn page(entries: &[Entry<'_, '_>], selected: Option<&str>, filter: Filter, can: Result<(), &str>, c: &Ctx) -> String {
     let mut o = String::from(r#"<div class="page-head"><h1>Needs you</h1></div>"#);
     if entries.is_empty() {
         o.push_str(&crate::first_run::quiet(crate::first_run::todo::TITLE));
         return o;
     }
-    let chosen = selected.and_then(|k| entries.iter().position(|e| e.key() == k));
-    let sel = chosen.unwrap_or(0);
+    o.push_str(&filter_bar(entries, filter));
+    let shown: Vec<usize> = (0..entries.len()).filter(|&i| filter.shows(&entries[i])).collect();
+    let chosen = selected.and_then(|k| entries.iter().position(|e| e.key() == k)).filter(|i| shown.contains(i));
+    let sel = chosen.or_else(|| shown.first().copied());
     let _ = write!(
         o,
         r#"<div class="todo{}"><div class="todo-list" role="list">"#,
         if chosen.is_some() { " has-sel" } else { "" }
     );
     for (i, e) in entries.iter().enumerate() {
+        let needs = e.needs();
+        let tags: String = needs.iter().map(|n| format!(r#"<span class="todo-need">{}</span>"#, n.label())).collect();
         let _ = write!(
             o,
-            r#"<a class="todo-row" role="listitem" href="/needs-you?item={}"{}>{}<span class="todo-text"><span class="todo-title">{}</span><span class="todo-who">{}</span></span>{}</a>"#,
+            r#"<a class="todo-row" role="listitem" href="/needs-you?item={}" data-kind="{}" data-needs="{}"{}{}>{}<span class="todo-text"><span class="todo-title">{}</span><span class="todo-who">{}{}</span></span>{}</a>"#,
             esc(&enc(&e.key())),
-            if i == sel { r#" aria-current="true""# } else { "" },
+            e.kind().key(),
+            needs.iter().map(|n| n.key()).collect::<Vec<_>>().join(" "),
+            if Some(i) == sel { r#" aria-current="true""# } else { "" },
+            if shown.contains(&i) { "" } else { " hidden" },
             e.tile(),
             e.title(),
             e.who(),
+            if tags.is_empty() { String::new() } else { format!(r#"<span class="todo-needs">{tags}</span>"#) },
             icon("chevron-right"),
         );
     }
-    o.push_str("</div>");
     let _ = write!(
         o,
-        r#"<div class="todo-pane"><a class="todo-back" href="/needs-you">{}Needs you</a>{}</div></div>"#,
+        r#"<p class="quiet-empty todo-none"{}>Nothing here</p></div><div class="todo-pane"><a class="todo-back" href="/needs-you">{}Needs you</a>"#,
+        if shown.is_empty() { "" } else { " hidden" },
         icon("chevron-right"),
-        detail(&entries[sel], next_after(entries, sel).as_deref(), can, c)
     );
+    for (i, e) in entries.iter().enumerate() {
+        let _ = write!(
+            o,
+            r#"<div class="todo-item" data-item="{}"{}>{}</div>"#,
+            esc(&e.key()),
+            if Some(i) == sel { "" } else { " hidden" },
+            detail(e, next_after(entries, i).as_deref(), can, c)
+        );
+    }
+    o.push_str("</div></div>");
     o
 }
 
-/// The selected entry in full: who asked, then the card that answers it, and always a box to write to the agent
-/// (Nathan, 9 Dec: it's how he redirects one, and without it the page "isn't going to work at all"). A question's
-/// card has its own (its words are the answer); a prompt's takes the agent's own "tell it what to do instead" where
-/// there is one; anything else gets a message box beside it. DESIGN.md, "Needs you".
+/// The filter bar: every kind, then where the person is, as links the script follows in the page. Each kind says how
+/// many it has where they are.
+fn filter_bar(entries: &[Entry<'_, '_>], f: Filter) -> String {
+    let href = |kind: Option<Kind>, place: Where| {
+        let mut q = vec![];
+        if let Some(k) = kind {
+            q.push(format!("kind={}", k.key()));
+        }
+        if place != Where::All {
+            q.push(format!("where={}", place.key()));
+        }
+        if q.is_empty() { "/needs-you".to_string() } else { format!("/needs-you?{}", q.join("&amp;")) }
+    };
+    let count = |kind: Option<Kind>| {
+        entries.iter().filter(|e| kind.is_none_or(|k| e.kind() == k) && f.place.shows(&e.needs())).count()
+    };
+    let mut o = String::from(r#"<div class="todo-filters"><nav class="segmented" aria-label="Kind">"#);
+    for kind in [None].into_iter().chain(Kind::ALL.map(Some)) {
+        let _ = write!(
+            o,
+            r#"<a href="{}" data-kind="{}"{}>{}<span class="seg-count">{}</span></a>"#,
+            href(kind, f.place),
+            kind.map(Kind::key).unwrap_or("all"),
+            if kind == f.kind { r#" aria-current="page""# } else { "" },
+            kind.map(Kind::label).unwrap_or("All"),
+            count(kind),
+        );
+    }
+    o.push_str(r#"</nav><nav class="segmented" aria-label="Where you are">"#);
+    for place in [Where::All, Where::Away, Where::Desk] {
+        let _ = write!(
+            o,
+            r#"<a href="{}" data-where="{}"{}>{}</a>"#,
+            href(f.kind, place),
+            place.key(),
+            if place == f.place { r#" aria-current="page""# } else { "" },
+            place.label(),
+        );
+    }
+    o.push_str("</nav></div>");
+    o
+}
+
 /// Where Needs you goes once `sel` is answered (Nathan, 9 Dec): the one below it, else the one above; None when it
 /// was the last.
 fn next_after(entries: &[Entry<'_, '_>], sel: usize) -> Option<String> {

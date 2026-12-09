@@ -233,11 +233,11 @@ async function stepNote(page, theme, width) {
   let found = false;
   for (const href of rows) {
     await page.goto(base + href, { waitUntil: "networkidle" });
-    if (await page.locator(".todo-pane form[data-one-click]").count()) { found = true; break; }
+    if (await page.locator(".todo-item:not([hidden]) form[data-one-click]").count()) { found = true; break; }
   }
   if (!found) throw new Error(`step note, ${theme} ${width}px: no lone step on /needs-you`);
   await page.evaluate(() => document.fonts.ready);
-  const card = page.locator(".todo-pane section.q-form", { has: page.locator("form[data-one-click]") }).first();
+  const card = page.locator(".todo-item:not([hidden]) section.q-form", { has: page.locator("form[data-one-click]") }).first();
   await card.locator("textarea").fill("The hosting console is down for maintenance until noon.");
   // With words typed, the box's arrow shows and sends them; Done stays the primary button.
   if (!(await card.locator("[data-step-send]").isVisible()) || !(await card.locator("[data-step-send]").isEnabled())) throw new Error(`step note, ${theme} ${width}px: the box's Send arrow isn't there with words typed`);

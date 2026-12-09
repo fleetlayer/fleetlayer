@@ -153,22 +153,29 @@ const signin = (() => {
 // card arriving mustn't take the cursor out of the one being typed in. A kept fold (a <details> with data-keep, such
 // as the form that moves sessions to another model) is kept while it's open, ticks and all (Nathan, 8 Dec 2026: it
 // closed itself every time the page refreshed).
-// Needs you's place (Nathan, 9 Dec: "absolutely never ever" lose it): the address's ?item= is the source of truth. The
-// item each row opens, in the list's order, in `root` (the page, or fresh HTML not yet swapped in).
-const todoKeys = (root) =>
-  [...root.querySelectorAll("a.todo-row")].map((a) => new URL(a.getAttribute("href"), location.href).searchParams.get("item"));
-const todoInAddress = () => (location.pathname === "/needs-you" ? new URLSearchParams(location.search).get("item") : null);
+// Needs you, in the page (Nathan, 9 Dec: clicking a row was "incredibly slow and annoying"). Every item's card comes
+// with the page, so a click on a row, a filter or the next item after an answer only shows another card: no request.
+// The live view (one fetch per change, told by the stream) keeps the list current, and `todoApply` puts the person's
+// place, filter and the answers still on their way back on it each time. The address is the source of truth: `?item=`
+// (never lost: "absolutely never ever let that happen"), `?kind=` and `?where=`.
+const todoOn = () => location.pathname === "/needs-you";
+const todoKeyOf = (a) => new URL(a.getAttribute("href"), location.href).searchParams.get("item");
+// The item each row opens, in the list's order, in `root` (the page, or fresh HTML not yet swapped in).
+const todoKeys = (root) => [...root.querySelectorAll("a.todo-row")].map(todoKeyOf);
+const todoInAddress = () => (todoOn() ? new URLSearchParams(location.search).get("item") : null);
 // Opened without ?item= (the first shows), the place is held here instead, so the list stays the list on a phone.
 let todoHeld = null;
 const todoItem = () => {
-  if (location.pathname !== "/needs-you") return null;
+  if (!todoOn()) return null;
   if (todoInAddress()) return todoInAddress();
   if (!todoHeld) {
     const open = document.querySelector("a.todo-row[aria-current]");
-    if (open) todoHeld = new URL(open.getAttribute("href"), location.href).searchParams.get("item");
+    if (open) todoHeld = todoKeyOf(open);
   }
   return todoHeld;
 };
+// Answered here, their posts on the way: hidden at once, and kept hidden by every refresh until they're gone.
+const todoGoing = new Set();
 // Where to go when `item` has left the list: the next one below it in the list as it was (`before`), else the nearest
 // above, never back to the first; null when nothing is left.
 const todoNext = (item, before, now) => {
@@ -176,38 +183,138 @@ const todoNext = (item, before, now) => {
   if (i < 0) return now[0] ?? null;
   return before.slice(i + 1).find((k) => now.includes(k)) ?? before.slice(0, i).reverse().find((k) => now.includes(k)) ?? null;
 };
-// After answering (`gone`: it leaves the list) or writing to the open item: the next one opens, below it, else above,
-// its box ready to type in; nothing left, the page's "All caught up" (Nathan, 9 Dec: never a blank pane, never the
-// first). Deciding a request comes back on the next one too, through the form's `back`.
-const todoOnward = (gone) => {
-  const keys = todoKeys(document);
-  const item = todoItem();
-  const next = todoNext(item, keys, keys.filter((k) => k !== item));
-  if (!next && !gone) return;
-  sessionStorage.setItem("fleetlayer:todo-ready", "1");
-  location.assign(next ? `/needs-you?item=${encodeURIComponent(next)}` : "/needs-you");
-};
-document.addEventListener("submit", (e) => {
-  if (e.target.matches?.(".todo-pane form.row-actions")) {
-    sessionStorage.setItem("fleetlayer:todo-ready", "1");
-    // Approve or Deny: the same calm spinner until the decision comes back.
-    e.submitter?.classList.add("is-busy");
-  }
-});
-// Arrived from answering one: the next one's box is ready to type in.
-if (location.pathname === "/needs-you" && sessionStorage.getItem("fleetlayer:todo-ready")) {
-  sessionStorage.removeItem("fleetlayer:todo-ready");
-  document.querySelector(".todo-pane textarea, .todo-pane input[type=text]")?.focus({ preventScroll: true });
-}
-const todoGo = (item) => {
-  if (!todoInAddress()) { todoHeld = item; return; }
+const todoSet = (changes) => {
   const u = new URL(location.href);
-  if (item) u.searchParams.set("item", item);
-  else u.searchParams.delete("item");
+  for (const [k, v] of Object.entries(changes)) {
+    if (v) u.searchParams.set(k, v);
+    else u.searchParams.delete(k);
+  }
   history.replaceState(history.state, "", u.pathname + u.search);
 };
-
-todoItem();
+const todoGo = (item) => {
+  if (!todoInAddress()) { todoHeld = item; return; }
+  todoSet({ item });
+};
+// The filter: a kind, and where the person is. A narrow screen with none chosen hides what needs the desk (Nathan,
+// 8 Dec: a few spare minutes on the phone), and says so in the address.
+const TODO_DESK = ["desk", "touch-id", "browser"];
+const todoFilter = () => {
+  const p = new URLSearchParams(location.search);
+  return { kind: p.get("kind") || "all", where: p.get("where") || "all" };
+};
+const todoShows = (row, f) => {
+  if (todoGoing.has(todoKeyOf(row))) return false;
+  if (f.kind !== "all" && row.dataset.kind !== f.kind) return false;
+  const desk = (row.dataset.needs || "").split(" ").some((n) => TODO_DESK.includes(n));
+  return f.where === "away" ? !desk : f.where === "desk" ? desk : true;
+};
+// Puts the place, the filter and the answers on their way on the page as it is now.
+const todoApply = () => {
+  const box = document.querySelector(".todo");
+  if (!todoOn() || !box) return;
+  const f = todoFilter();
+  const rows = [...box.querySelectorAll("a.todo-row")];
+  const shown = rows.filter((r) => todoShows(r, f));
+  rows.forEach((r) => { r.hidden = !shown.includes(r); });
+  let item = todoItem();
+  if (!shown.some((r) => todoKeyOf(r) === item)) {
+    const keys = rows.map(todoKeyOf);
+    item = todoNext(item, keys, shown.map(todoKeyOf)) ?? null;
+    if (todoInAddress()) todoSet({ item });
+    todoHeld = item;
+  }
+  rows.forEach((r) => { if (todoKeyOf(r) === item) r.setAttribute("aria-current", "true"); else r.removeAttribute("aria-current"); });
+  box.querySelectorAll(".todo-item").forEach((d) => { d.hidden = d.dataset.item !== item; });
+  box.classList.toggle("has-sel", Boolean(todoInAddress()) && Boolean(item));
+  const none = box.querySelector(".todo-none");
+  if (none) {
+    none.hidden = shown.length > 0;
+    none.textContent = rows.some((r) => !todoGoing.has(todoKeyOf(r))) ? "Nothing here" : "All caught up";
+  }
+  document.querySelectorAll(".todo-filters [data-kind]").forEach((a) => {
+    const kind = a.dataset.kind;
+    if (kind === f.kind) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+    const n = rows.filter((r) => todoShows(r, { kind, where: f.where })).length;
+    const c = a.querySelector(".seg-count");
+    if (c) c.textContent = String(n);
+  });
+  document.querySelectorAll(".todo-filters [data-where]").forEach((a) => {
+    if (a.dataset.where === f.where) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  });
+};
+// The open item's box, ready to type in.
+const todoReady = () => document.querySelector(".todo-item:not([hidden]) textarea, .todo-item:not([hidden]) input[type=text]")?.focus({ preventScroll: true });
+// Opens `item` (chosen: it goes in the address, and on a phone the card takes the screen).
+const todoSelect = (item, chosen) => {
+  if (chosen) todoSet({ item }); else todoGo(item);
+  todoHeld = item;
+  todoApply();
+};
+// Once an answer to `item` is taken (`gone`: it leaves the list, hidden until the live view drops it) or words to it
+// are: the next one the filter shows opens, below it, else above, its box ready to type in; nothing left, "All caught
+// up" (Nathan, 9 Dec: never a blank pane, never the first).
+const todoOnward = (gone, item) => {
+  const was = item ?? todoItem();
+  // Not the open one (they chose another while it went): it only leaves the list.
+  if (was !== todoItem()) {
+    if (gone) todoGoing.add(was);
+    todoApply();
+    return was;
+  }
+  const f = todoFilter();
+  const rows = [...document.querySelectorAll("a.todo-row")];
+  const keys = rows.map(todoKeyOf);
+  if (gone) todoGoing.add(was);
+  const next = todoNext(was, keys, rows.filter((r) => todoShows(r, f) && todoKeyOf(r) !== was).map(todoKeyOf));
+  if (!next && !gone) return was;
+  todoSelect(next, Boolean(todoInAddress()));
+  todoReady();
+  return was;
+};
+// A decision that wasn't taken: its item, open, with why.
+const todoBack = (item, words) => {
+  todoGoing.delete(item);
+  todoSelect(item, Boolean(todoInAddress()));
+  const pane = [...document.querySelectorAll(".todo-item")].find((d) => d.dataset.item === item);
+  let say = pane?.querySelector(".prompt-note, .todo-say-note, .todo-error");
+  if (pane && !say) {
+    say = document.createElement("p");
+    say.className = "todo-error";
+    say.setAttribute("role", "alert");
+    pane.append(say);
+  }
+  if (say) { say.textContent = words; say.classList.add("is-bad"); }
+};
+if (todoOn()) {
+  // A link to one item opens it, wherever it's done.
+  const asked = new URLSearchParams(location.search);
+  if (window.matchMedia("(max-width: 48rem)").matches && !asked.has("where") && !asked.has("item")) todoSet({ where: "away" });
+  todoItem();
+  todoApply();
+  document.addEventListener("click", (e) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const row = e.target.closest?.("a.todo-row");
+    if (row) {
+      e.preventDefault();
+      todoSelect(todoKeyOf(row), true);
+      if (window.matchMedia("(max-width: 48rem)").matches) window.scrollTo(0, 0);
+      return;
+    }
+    const seg = e.target.closest?.(".todo-filters a");
+    if (seg) {
+      e.preventDefault();
+      if (seg.dataset.kind) todoSet({ kind: seg.dataset.kind === "all" ? null : seg.dataset.kind });
+      if (seg.dataset.where) todoSet({ where: seg.dataset.where === "all" && !window.matchMedia("(max-width: 48rem)").matches ? null : seg.dataset.where });
+      todoApply();
+      return;
+    }
+    if (e.target.closest?.("a.todo-back")) {
+      e.preventDefault();
+      todoSet({ item: null });
+      todoApply();
+    }
+  });
+}
 
 function swapKeeping(target, html) {
   const kept = new Map();
@@ -381,6 +488,26 @@ const setCounts = (() => {
     live.dataset.state = s;
     if (label) label.textContent = text;
   };
+  // Out of touch: a quiet "Reconnecting…" while it tries again, soon at first (1 s, then 2, 4, up to the usual 5),
+  // and "Unreachable" only after 30 s of it (Nathan, 9 Dec: a blip shouldn't look like an outage). The server keeps
+  // answering with what it last had for 30 s of the control plane's own trouble.
+  let downSince = 0;
+  let retry = null;
+  let backoff = 1000;
+  const UNREACHABLE = 30000;
+  const down = () => {
+    if (!downSince) downSince = Date.now();
+    const long = Date.now() - downSince >= UNREACHABLE;
+    state(long ? "off" : "retry", long ? "Unreachable" : "Reconnecting…");
+    clearTimeout(retry);
+    retry = setTimeout(() => tick(true), backoff);
+    backoff = Math.min(backoff * 2, EVERY);
+  };
+  const up = () => {
+    downSince = 0;
+    backoff = 1000;
+    clearTimeout(retry);
+  };
 
   // `now`: asked for by the stream, so it goes even while the person is typing (their card is kept, focus and all).
   async function tick(now) {
@@ -397,12 +524,15 @@ const setCounts = (() => {
     }
     busy = true;
     try {
-      // Needs you asks for the item the address has open, whatever the page was first loaded with.
+      // Needs you asks for the item that's open, whatever the page was first loaded with; the filter is the page's
+      // to apply (every row comes, its card too).
       const url = new URL(main.dataset.refresh, location.href);
-      if (location.pathname === "/needs-you") {
+      if (todoOn()) {
         const item = todoItem();
         if (item) url.searchParams.set("item", item);
         else url.searchParams.delete("item");
+        url.searchParams.delete("kind");
+        url.searchParams.delete("where");
       }
       const res = await fetch(url.pathname + url.search, { credentials: "same-origin", headers: { Accept: "text/html" } });
       if (signin.out(res)) {
@@ -417,33 +547,30 @@ const setCounts = (() => {
       const w = res.headers.get("x-fleetlayer-waiting");
       setCounts(q !== null && w !== null ? { questions: q, approvals: Number(w) - Number(q) } : { questions: q });
       const html = await res.text();
-      // The open item has gone (answered elsewhere): open the next one below it, never the first, and look again.
+      // The open item has gone (answered elsewhere): the next one below it opens, never the first.
       const item = todoItem();
-      if (item) {
+      if (item && !todoGoing.has(item)) {
         const t = document.createElement("template");
         t.innerHTML = html;
-        const now = todoKeys(t.content);
-        if (now.length && !now.includes(item)) {
-          todoGo(todoNext(item, todoKeys(main), now));
-          again = true;
-          return;
-        }
+        const now = todoKeys(t.content).filter((k) => !todoGoing.has(k));
+        if (!now.includes(item)) todoGo(todoNext(item, todoKeys(main), now));
       }
       // The callout from an action belongs to the first view only.
       if (html !== last) {
         const y = window.scrollY;
         swapKeeping(main, html);
-        // Held, not chosen: the page shows the list with the item beside it, as it first came.
-        if (todoHeld && !todoInAddress()) main.querySelector(".todo.has-sel")?.classList.remove("has-sel");
+        // The place, the filter and the answers on their way, as they were.
+        todoApply();
         last = html;
         window.scrollTo(0, y);
         state("updated", "Live");
-        setTimeout(() => state(streaming || !main.dataset.stream || !window.EventSource ? "on" : "off", streaming || !main.dataset.stream || !window.EventSource ? "Live" : "Reconnecting"), 900);
+        setTimeout(() => state(streaming || !main.dataset.stream || !window.EventSource ? "on" : "retry", streaming || !main.dataset.stream || !window.EventSource ? "Live" : "Reconnecting…"), 900);
       } else if (streaming || !main.dataset.stream || !window.EventSource) {
         state("on", "Live");
       }
+      up();
     } catch {
-      state("off", "Reconnecting");
+      down();
     } finally {
       busy = false;
       if (again) { again = false; tick(true); }
@@ -469,7 +596,7 @@ const setCounts = (() => {
       try { d = JSON.parse(e.data); } catch { return; }
       if (!d.up) {
         streaming = false;
-        state("off", "Reconnecting");
+        if (!downSince) state("retry", "Reconnecting…");
         return;
       }
       const was = streaming;
@@ -487,7 +614,7 @@ const setCounts = (() => {
     source.addEventListener("error", () => {
       if (streaming) catchUp = true;
       streaming = false;
-      state("off", "Reconnecting");
+      if (!downSince) state("retry", "Reconnecting…");
       // A refusal closes it for good (signed out): the poll finds out and reloads. Otherwise the browser reconnects.
       if (source.readyState === EventSource.CLOSED) {
         source = null;
@@ -1167,7 +1294,7 @@ document.addEventListener("submit", (e) => {
   // Cmd+Enter (Ctrl+Enter off a Mac) sends the answer being typed (Nathan, 7 Dec); plain Enter stays a new line.
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.isComposing) return;
-    const f = e.target.closest?.("form.q-answer, .todo-pane .chat-prompt form, form.todo-say");
+    const f = e.target.closest?.("form.q-answer, .todo-item .chat-prompt form, form.todo-say");
     if (!f) return;
     e.preventDefault();
     // The box's own arrow first: in a prompt, the words go with their option, never the first option.
@@ -1187,33 +1314,80 @@ document.addEventListener("submit", (e) => {
     const button = f.querySelector('button[type="submit"]');
     f.classList.add("is-sending");
     button.classList.add("is-busy");
+    const body = new URLSearchParams(new FormData(f));
+    say.textContent = "";
+    // The spinner shows until the message is taken (Nathan, 9 Dec: he waits to see it went), then the next one opens
+    // (this one stays in the list); refused, it stays here with why and the words.
+    const was = f.closest(".todo-item")?.dataset.item;
+    const failed = (words) => {
+      say.textContent = words;
+      say.classList.add("is-bad");
+    };
     try {
-      const res = await fetch(f.getAttribute("action"), { method: "POST", body: new URLSearchParams(new FormData(f)), credentials: "same-origin", headers: { Accept: "application/json" } });
+      const res = await fetch(f.getAttribute("action"), { method: "POST", body, credentials: "same-origin", headers: { Accept: "application/json" } });
       if (signin.out(res)) {
         signin.lost({ form: f, submitter: button, resend: true });
       } else {
         const data = await res.json().catch(() => ({ ok: false, words: "That didn't go through: reload the page and try again." }));
-        say.textContent = data.ok ? "Sent." : data.words || "That didn't go through: try again.";
-        say.classList.toggle("is-bad", !data.ok);
         if (data.ok) {
           box.value = "";
           delete f.dataset.dirty;
-          // Said what they had to say: on to the next one, as after an answer (this one stays in the list).
-          todoOnward(false);
+          say.classList.remove("is-bad");
+          say.textContent = "Sent.";
+          if (todoOn() && was) todoOnward(false, was);
+        } else {
+          failed(data.words || "That didn't go through: try again.");
         }
       }
     } catch {
-      say.textContent = "That didn't go through: check your connection and try again.";
-      say.classList.add("is-bad");
+      failed("That didn't go through: check your connection and try again.");
     } finally {
       f.classList.remove("is-sending");
       button.classList.remove("is-busy");
     }
   });
 
+  // Approve and Deny on Needs you: the pressed button's spinner until the decision is taken, then the next one opens
+  // without a page load; refused, the request stays with why.
   document.addEventListener("submit", async (e) => {
     const f = e.target;
-    if (!f.matches("form.q-answer, .todo-pane .chat-prompt form")) return;
+    if (!todoOn() || !f.matches(".todo-item form.row-actions")) return;
+    e.preventDefault();
+    if (f.classList.contains("is-sending")) return;
+    const body = new URLSearchParams(new FormData(f, e.submitter));
+    const was = f.closest(".todo-item").dataset.item;
+    const pressed = e.submitter;
+    f.classList.add("is-sending");
+    pressed?.classList.add("is-busy");
+    let ok = false;
+    let words = "";
+    try {
+      const res = await fetch(f.getAttribute("action"), { method: "POST", body, credentials: "same-origin", headers: { Accept: "application/json" } });
+      if (signin.out(res)) {
+        signin.lost(null);
+        words = "You're signed out: sign in again, then decide it.";
+      } else {
+        const data = await res.json().catch(() => ({ ok: false, words: "That didn't go through: reload the page and try again." }));
+        ok = Boolean(data.ok);
+        words = data.words || "That didn't go through: try again.";
+      }
+    } catch {
+      words = "That didn't go through: check your connection and try again.";
+    } finally {
+      f.classList.remove("is-sending");
+      pressed?.classList.remove("is-busy");
+    }
+    if (ok) {
+      setCounts.answered();
+      todoOnward(true, was);
+    } else {
+      todoBack(was, words);
+    }
+  });
+
+  document.addEventListener("submit", async (e) => {
+    const f = e.target;
+    if (!f.matches("form.q-answer, .todo-item .chat-prompt form")) return;
     e.preventDefault();
     if (f.classList.contains("is-sending")) return;
     const card = f.closest(".chat-prompt");
@@ -1231,6 +1405,9 @@ document.addEventListener("submit", (e) => {
     const pressed = e.submitter || f.querySelector('button[type="submit"]');
     pressed?.classList.add("is-busy");
     show(true, "");
+    // On Needs you, the spinner until the answer is taken, then the next one opens (Nathan, 9 Dec: he waits to see it
+    // went through); refused, it stays with why and the words.
+    const was = todoOn() ? f.closest(".todo-item")?.dataset.item : null;
     let ok = false;
     let out = false;
     let note = "";
@@ -1270,8 +1447,7 @@ document.addEventListener("submit", (e) => {
           else c.remove();
         });
         setCounts.answered();
-        // On Needs you the next one opens straight away, even when the control plane said something of it.
-        if (location.pathname === "/needs-you") todoOnward(true);
+        if (was) todoOnward(true, was);
       } else {
         controls.forEach((el) => { el.disabled = false; });
         if (!out && pressed && pressed.textContent.trim() === "Send") pressed.textContent = "Send again";
