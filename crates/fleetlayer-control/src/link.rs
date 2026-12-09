@@ -892,7 +892,12 @@ pub(crate) fn unreserve(app: &std::sync::Arc<App>, tenant: &str, node: &str, s: 
     else {
         return true;
     };
-    let renamed = format!("tab-{tab}");
+    // A name the plane picks matches nothing else when copied into a rule: no glob characters (sc-11881).
+    let renamed = match tab.trim() {
+        "*" => "tab-star".to_string(),
+        "-" => "tab-dash".to_string(),
+        _ => format!("tab-{tab}"),
+    };
     s["meta"]["tab"] = json!(renamed);
     s["meta"]["tabReserved"] = json!(tab);
     tracing::warn!(node, renamed = %renamed, "a session's tab is named like a person, team or role: renamed");

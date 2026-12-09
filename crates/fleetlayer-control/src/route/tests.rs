@@ -2461,7 +2461,7 @@ pub(super) mod start {
         let mut id = json!({"sessionId": "plugin:runner", "meta": {"tab": "x"}});
         assert!(!crate::link::unreserve(&app, "default", "laptop", &mut id));
         // One session is never every session on its node, nor its shell, whatever the node sends (sc-11881).
-        for (tab, renamed) in [("*", "tab-*"), (" - ", "tab- - ")] {
+        for (tab, renamed) in [("*", "tab-star"), (" - ", "tab-dash")] {
             let mut s = json!({"sessionId": "s11", "meta": {"tab": tab}});
             assert!(crate::link::unreserve(&app, "default", "laptop", &mut s));
             assert_eq!(s["meta"]["tab"].as_str(), Some(renamed));

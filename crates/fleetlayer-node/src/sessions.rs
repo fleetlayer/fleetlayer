@@ -82,12 +82,12 @@ impl Session {
     /// a terminal tab chooses that name.
     ///
     /// An ID that itself reads like a reserved name (a harness that let a session choose its ID) goes as
-    /// `session-<ID>` with its colons as dashes, which names nothing the policy knows.
+    /// `session-<ID>` with its colons as dashes and a `*` as `star`, which names nothing the policy knows and globs nothing.
     pub fn name(&self) -> std::borrow::Cow<'_, str> {
         use fleetlayer_protocol::ext::reserved_session_tab;
         match self.unchecked_name() {
             n if !reserved_session_tab(n) => n.into(),
-            id => format!("session-{}", id.replace(':', "-")).into(),
+            id => format!("session-{}", id.replace(':', "-").replace('*', "star")).into(),
         }
     }
     /// The caller to send the control plane when it acts: its name, or `-` when it has no tab or nothing it could
@@ -1604,6 +1604,7 @@ mod tests {
             ("plugin:x", "plugin:y"),
             ("s6", "*"),
             ("s7", "-"),
+            ("*", "-"),
         ];
         r.replace("herdr", Role::Manager, tabs.iter().map(|(id, t)| info(id, t, json!({}))).collect()).await;
         let name = |id: &'static str| {
@@ -1617,6 +1618,7 @@ mod tests {
         // Nor every session there, nor the node's shell (sc-11881)
         assert_eq!(name("s6").await, "s6");
         assert_eq!(name("s7").await, "s7");
+        assert_eq!(name("*").await, "session-star", "no glob in a name the node picks");
         // An ID that itself reads like a reserved name (sc-10071): escaped, so it names nothing the policy knows
         assert_eq!(name("plugin:x").await, "session-plugin-x");
         assert!(!fleetlayer_protocol::ext::reserved_tab(&name("plugin:x").await));
