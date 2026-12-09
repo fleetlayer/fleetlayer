@@ -2,6 +2,15 @@
 # image. Each names the package, says why it's safe, and expires within 6 months: an expired entry stops applying, so
 # the scan fails again and someone looks.
 vulnerabilities:
+  - id: CVE-2026-136270
+    purls:
+      - pkg:deb/debian/libc6
+    statement: >-
+      distroless/cc-debian12 still ships libc6 2.36-9+deb12u14 (Debian has deb12u15, published 9 Dec 2026); the flaw
+      needs an attacker to set OUTPUT_CHARSET in a process's environment, and these images' programs run with the
+      environment their own service sets. The fix arrives when distroless rebuilds and the base image's digest is
+      bumped; this expires soon so that's checked within days
+    expired_at: 2026-12-16
   - id: CVE-2026-84782
     purls:
       - pkg:deb/debian/libssl3
