@@ -69,20 +69,13 @@ pub(crate) fn agent_words(a: &Approval) -> String {
 /// None for any other request.
 pub(crate) fn plain_request(a: &Approval, asker: Option<&str>) -> Option<String> {
     let r = fleetlayer_protocol::plain::reveal(a.detail.as_deref()?)?;
-    let items = r.items.iter().map(|i| format!("<strong>{}</strong>", esc(i))).collect::<Vec<_>>().join(", ");
-    let what = match (&r.command, &r.dir) {
-        (Some(c), Some(d)) => format!(" to run <code>{}</code> in <span class=\"addr\">{}</span>", esc(c), esc(d)),
-        (Some(c), None) => format!(" to run <code>{}</code>", esc(c)),
-        _ => String::new(),
-    };
     let lead = match asker {
         Some(who) => format!("{who} wants"),
         None => "Wants".into(),
     };
     Some(format!(
-        "<p class=\"ask-plain\">{lead} {items} from 1Password{what}.</p>{}\
-         <details class=\"ask-raw\"><summary>Details</summary><pre class=\"detail-block\">{}\n\n{}</pre></details>",
-        r.why.map(|w| format!("<p class=\"why\">{}</p>", esc(&w))).unwrap_or_default(),
+        "{}<details class=\"ask-raw\"><summary>Details</summary><pre class=\"detail-block\">{}\n\n{}</pre></details>",
+        fleetlayer_web::reveal_words(&lead, &r.items, r.command.as_deref(), r.dir.as_deref(), r.why.as_deref()),
         esc(&a.line),
         esc(a.detail.as_deref().unwrap_or_default()),
     ))

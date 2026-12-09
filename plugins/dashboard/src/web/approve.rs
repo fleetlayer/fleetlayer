@@ -56,8 +56,8 @@ pub(super) async fn confirm(
     if !app.powers(&v).await.windows {
         return simple(
             StatusCode::FORBIDDEN,
-            "Not from here",
-            r#"<p>Approving this from the dashboard needs you signed in as yourself, and the dashboard's delegate token.</p><a class="btn btn-block" href="/needs-you">Back to Needs you</a>"#,
+            "This link is for another dashboard",
+            r#"<p>Open the request from your own Needs you page.</p><a class="btn btn-block" href="/needs-you">Back to Needs you</a>"#,
         );
     }
     // The person's own Approve, then their passkey: that's the approval.
@@ -74,7 +74,7 @@ pub(super) async fn confirm(
             StatusCode::OK,
             "Approve this request?",
             &format!(
-                r#"{body}<p>Your passkey confirmed it. Approve within five minutes.</p><form class="login-form" method="post" action="/_/approvals/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="back" value="/needs-you"><button class="btn btn-primary btn-block" name="decision" value="approve">Approve</button></form><a class="btn btn-ghost btn-block" href="/needs-you">Not now</a>"#,
+                r#"{body}<p>Your passkey is confirmed. Approve within five minutes, or ask again.</p><form class="login-form" method="post" action="/_/approvals/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="back" value="/needs-you"><button class="btn btn-primary btn-block" name="decision" value="approve">Approve</button></form><a class="btn btn-ghost btn-block" href="/needs-you">Not now</a>"#,
                 esc(&form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>()),
                 esc(&v.csrf),
             ),
@@ -85,7 +85,7 @@ pub(super) async fn confirm(
             StatusCode::OK,
             "Approve this request?",
             &format!(
-                r#"<p>{}</p>{}<p>Your passkey confirmed it. Approve within five minutes.</p><form class="login-form" method="post" action="/_/approvals/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="back" value="/needs-you"><button class="btn btn-primary btn-block" name="decision" value="approve">Approve</button></form><a class="btn btn-ghost btn-block" href="/needs-you">Not now</a>"#,
+                r#"<p>{}</p>{}<p>Your passkey is confirmed. Approve within five minutes, or ask again.</p><form class="login-form" method="post" action="/_/approvals/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="back" value="/needs-you"><button class="btn btn-primary btn-block" name="decision" value="approve">Approve</button></form><a class="btn btn-ghost btn-block" href="/needs-you">Not now</a>"#,
                 esc(&a.line),
                 a.detail.as_deref().map(|d| format!(r#"<p class="why">{}</p>"#, esc(d))).unwrap_or_default(),
                 esc(&form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>()),
@@ -98,7 +98,7 @@ pub(super) async fn confirm(
         StatusCode::OK,
         "Open the window?",
         &format!(
-            r#"<p>{} asks to open the <span class="addr">{}</span> window.{}</p><p>Your passkey confirmed it. Approve within five minutes.</p><form class="login-form" method="post" action="/_/approvals/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="back" value="/needs-you"><button class="btn btn-primary btn-block" name="decision" value="approve">Open the window</button></form><a class="btn btn-ghost btn-block" href="/needs-you">Not now</a>"#,
+            r#"<p>{} asks to open the <span class="addr">{}</span> window.{}</p><p>Your passkey is confirmed. Approve within five minutes, or ask again.</p><form class="login-form" method="post" action="/_/approvals/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="back" value="/needs-you"><button class="btn btn-primary btn-block" name="decision" value="approve">Open the window</button></form><a class="btn btn-ghost btn-block" href="/needs-you">Not now</a>"#,
             views::addr(&a.from),
             esc(what),
             a.detail.as_deref().map(|d| format!(" {}", esc(d))).unwrap_or_default(),

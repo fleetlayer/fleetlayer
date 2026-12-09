@@ -1843,6 +1843,8 @@ fn document_csp(status: StatusCode, title: &str, body_class: &str, inner: &str, 
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert("x-frame-options", HeaderValue::from_static("DENY"));
     h.insert("content-security-policy", HeaderValue::from_static(csp));
+    // A page's address can carry a request's return key: never send it on (hosted audit, 9 Dec 2026).
+    h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
     resp
 }
 
@@ -1910,7 +1912,8 @@ function signIn(start = '/passkey/login/start', finish = '/passkey/login/finish'
       location.href = done.redirect;
     } catch (e) {
       busy(go, false);
-      if (quiet === true && e.name === 'NotAllowedError') return;
+      // Started by the page: any failure (no focus yet, a browser that wants a click) just leaves the button.
+      if (quiet === true) return;
       msg('error', e.name === 'NotAllowedError' ? 'The passkey was cancelled or timed out. Try again.' : e.message);
     }
   };

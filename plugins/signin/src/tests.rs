@@ -1092,6 +1092,7 @@ async fn the_pages_fonts_are_served_and_allowed() {
     let req = Request::builder().uri("/login").body(Body::empty()).unwrap();
     let resp = web::router(a.clone()).oneshot(req).await.unwrap();
     assert!(resp.headers()["content-security-policy"].to_str().unwrap().contains("font-src 'self'"));
+    assert_eq!(resp.headers()["referrer-policy"], "no-referrer");
     let page = call(&a, "GET", "/login", None, None, "").await;
     assert!(page.text.contains(r#"url("/_/fonts/inter.woff2")"#), "{}", page.text);
 }

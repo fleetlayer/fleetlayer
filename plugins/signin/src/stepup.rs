@@ -303,16 +303,9 @@ pub fn detail_block(d: &str) -> String {
 /// A reveal's items, command and folder as a sentence, its reason set apart, and the request's arguments as written
 /// behind "Details".
 fn reveal_words(r: &fleetlayer_protocol::plain::Reveal, detail: &str) -> String {
-    let items = r.items.iter().map(|i| format!("<strong>{}</strong>", esc(i))).collect::<Vec<_>>().join(", ");
-    let what = match (&r.command, &r.dir) {
-        (Some(c), Some(d)) => format!(" to run <code>{}</code> in {}", esc(c), esc(d)),
-        (Some(c), None) => format!(" to run <code>{}</code>", esc(c)),
-        _ => String::new(),
-    };
     format!(
-        "<p class=\"ask-plain\">It wants {items} from 1Password{what}.</p>{}\
-         <details class=\"ask-raw\"><summary>Details</summary>{}</details>",
-        r.why.as_ref().map(|w| format!("<p class=\"why\">{}</p>", esc(w))).unwrap_or_default(),
+        "{}<details class=\"ask-raw\"><summary>Details</summary>{}</details>",
+        fleetlayer_web::reveal_words("It wants", &r.items, r.command.as_deref(), r.dir.as_deref(), r.why.as_deref()),
         detail_block(detail)
     )
 }
