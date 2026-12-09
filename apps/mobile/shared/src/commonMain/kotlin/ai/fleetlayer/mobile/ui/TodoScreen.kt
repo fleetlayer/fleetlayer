@@ -209,9 +209,12 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
             ) {
                 // In the display face, as a question's words are in a conversation.
                 Txt(item.title, Type.headline.copy(fontFamily = Faces.display))
-                Txt(item.from.words, Type.subheadline, colours.secondary, maxLines = 1)
-                if (item.ended) Txt(FORM_ENDED_MARK, Type.footnote, colours.secondary)
-                item.snooze?.let { Txt(snoozedLine(it, DisplayClock.now), Type.footnote, colours.secondary) }
+                // Who asked, then what's true of it now, kept together.
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Txt(item.from.words, Type.subheadline, colours.secondary, maxLines = 1)
+                    if (item.ended) Txt(FORM_ENDED_MARK, Type.footnote, colours.secondary)
+                    item.snooze?.let { Txt(snoozedLine(it, DisplayClock.now), Type.footnote, colours.secondary) }
+                }
                 // What the fleet said about the answer just given (the next item opens in its place).
                 todos.freshNote()?.let { Notice(NoticeKind.INFO, it.line) }
                 when {
