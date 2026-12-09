@@ -249,9 +249,26 @@ pub fn resolve(space_dir: &Path, rel: &str) -> Option<PathBuf> {
 /// folder before it (`openat` with `O_NOFOLLOW`), so swapping a part for a link between a check and the read doesn't
 /// help. Hidden and private parts are refused, like `resolve`. `root` itself is trusted (a space's folder).
 pub fn open_beneath(root: &Path, rel: &str) -> Option<(std::fs::File, std::fs::Metadata)> {
+    open_beneath_as(root, rel, false)
+}
+
+/// Whether the page folder `dir` is a static site: a regular file [`render::SITE_MARKER`] at its top, never a link.
+pub fn is_site(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join(render::SITE_MARKER)).is_ok_and(|m| m.is_file())
+}
+
+/// One of page `folder`'s files, as [`open_beneath`] opens it; in a static site ([`is_site`]), its `_` names too.
+pub fn open_page_file(root: &Path, folder: &str, rest: &str) -> Option<(std::fs::File, std::fs::Metadata)> {
+    let rel = format!("{folder}/{rest}");
+    open_beneath(root, &rel).or_else(|| {
+        (valid_folder(folder) && is_site(&root.join(folder))).then(|| open_beneath_as(root, &rel, true)).flatten()
+    })
+}
+
+fn open_beneath_as(root: &Path, rel: &str, site: bool) -> Option<(std::fs::File, std::fs::Metadata)> {
     use rustix::fs::{Mode, OFlags, open, openat};
     let rel = Path::new(rel);
-    if !render::servable(rel) {
+    if !render::servable_for(rel, site) {
         return None;
     }
     let parts: Vec<_> = rel.components().map(|c| c.as_os_str().to_owned()).collect();

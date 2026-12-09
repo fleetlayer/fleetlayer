@@ -329,7 +329,7 @@ async fn file_of(app: &App, token: &str, rest: &str, headers: &HeaderMap) -> Res
     if kind == "image/svg+xml" && headers.get("sec-fetch-dest").and_then(|v| v.to_str().ok()) != Some("image") {
         return not_found();
     }
-    let Some((f, m)) = space::open_beneath(&cfg.dir, &format!("{}/{rest}", s.folder)) else { return not_found() };
+    let Some((f, m)) = space::open_page_file(&cfg.dir, &s.folder, rest) else { return not_found() };
     let mut res = if kind.starts_with("text/html") || kind == "image/svg+xml" {
         // Small and text: read whole, so a referrer policy of its own can be taken out (see `neutralize`).
         use std::io::Read;

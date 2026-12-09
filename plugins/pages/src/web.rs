@@ -2277,10 +2277,19 @@ async fn file(
         Ok(c) => c,
         Err(r) => return r,
     };
-    let rel = format!("{folder}/{rest}");
+    // A folder inside the page (a static site's `blog/post/`) shows its index.html.
+    let rest = if rest.is_empty() || rest.ends_with('/') { format!("{rest}index.html") } else { rest };
     // Opened part by part without following a symbolic link: an agent that writes the space can't make a page's file
     // show one outside it, even by swapping a link in between a check and the read.
-    let Some((f, m)) = space::open_beneath(&cfg.dir, &rel) else { return not_found("There's no file by that name.") };
+    let Some((f, m)) = space::open_page_file(&cfg.dir, &folder, &rest) else {
+        // A folder named without its slash goes to it with one, so its index.html's own links resolve inside it.
+        if space::open_page_file(&cfg.dir, &folder, &format!("{rest}/index.html")).is_some() {
+            let last = rest.rsplit('/').next().unwrap_or_default();
+            return Redirect::permanent(&format!("{}/", url_seg(last))).into_response();
+        }
+        return not_found("There's no file by that name.");
+    };
+    let rel = format!("{folder}/{rest}");
     let kind = content_type(Path::new(&rel));
     let mut res = file_body(f, m.len(), &headers, None);
     let h = res.headers_mut();
@@ -2629,6 +2638,41 @@ pub(crate) mod tests {
         );
         assert_eq!(get(&app, "/personal/.fleetlayer-space/x", Some(&sid)).await.status(), StatusCode::NOT_FOUND);
         assert_eq!(get(&app, "/nope/", Some(&sid)).await.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// A static site's folders show their index.html, and its `_` folders are served once it has a `.nojekyll`
+    /// (sc-9192); a page without one keeps them private, and hidden files stay hidden either way.
+    #[tokio::test]
+    async fn a_static_site_serves_its_folders_and_underscore_assets() {
+        let (app, d) = app();
+        let sid = signed_in(&app).await;
+        let site = d.path().join("2026-11-25-blog");
+        for f in ["_astro/a.css", "blog/post/index.html", ".git/config"] {
+            std::fs::create_dir_all(site.join(f).parent().unwrap()).unwrap();
+            std::fs::write(site.join(f), "x").unwrap();
+        }
+        std::fs::write(site.join("index.html"), "<title>Blog</title>").unwrap();
+        let status = |r: Response| r.status();
+        assert_eq!(
+            status(get(&app, "/personal/2026-11-25-blog/_astro/a.css", Some(&sid)).await),
+            StatusCode::NOT_FOUND
+        );
+        std::fs::write(site.join(".nojekyll"), "").unwrap();
+        let css = get(&app, "/personal/2026-11-25-blog/_astro/a.css", Some(&sid)).await;
+        assert_eq!(css.status(), StatusCode::OK);
+        assert_eq!(css.headers()[header::CONTENT_TYPE], "text/css; charset=utf-8");
+        let post = get(&app, "/personal/2026-11-25-blog/blog/post/", Some(&sid)).await;
+        assert_eq!(post.status(), StatusCode::OK);
+        assert!(post.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
+        assert!(post.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("script-src 'none'"));
+        let bare = get(&app, "/personal/2026-11-25-blog/blog/post", Some(&sid)).await;
+        assert_eq!(bare.status(), StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(bare.headers()[header::LOCATION], "post/");
+        for hidden in [".git/config", ".nojekyll"] {
+            let r = get(&app, &format!("/personal/2026-11-25-blog/{hidden}"), Some(&sid)).await;
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{hidden}");
+        }
+        assert_eq!(get(&app, "/personal/2026-11-25-blog/nope/", Some(&sid)).await.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

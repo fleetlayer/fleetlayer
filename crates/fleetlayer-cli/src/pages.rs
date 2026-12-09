@@ -19,9 +19,15 @@ pub struct File {
     pub sha256: String,
 }
 
+/// The file at the top of a page that makes it a static site, whose `_` folders (Astro's `_astro/`) are served:
+/// the same one GitHub Pages reads.
+const SITE_MARKER: &str = ".nojekyll";
+
 /// The page's files: everything under `dir` except hidden (`.`) and private (`_`) names and `node_modules`, which
-/// are never served. Symbolic links are skipped and listed, since the page on the other machine can't follow them.
+/// are never served. A static site (a `.nojekyll` at its top) sends that file and its `_` names too. Symbolic links
+/// are skipped and listed, since the page on the other machine can't follow them.
 pub fn collect(dir: &Path) -> anyhow::Result<(Vec<File>, Vec<String>)> {
+    let site = std::fs::symlink_metadata(dir.join(SITE_MARKER)).is_ok_and(|m| m.is_file());
     let mut files = vec![];
     let mut links = vec![];
     let mut stack = vec![PathBuf::new()];
@@ -29,7 +35,8 @@ pub fn collect(dir: &Path) -> anyhow::Result<(Vec<File>, Vec<String>)> {
         for e in std::fs::read_dir(dir.join(&rel))? {
             let e = e?;
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || name.starts_with('_') || name == "node_modules" {
+            let marker = site && rel.as_os_str().is_empty() && name == SITE_MARKER;
+            if (name.starts_with('.') && !marker) || (name.starts_with('_') && !site) || name == "node_modules" {
                 continue;
             }
             let r = rel.join(&name);
@@ -362,6 +369,22 @@ mod tests {
         assert_eq!(links, ["img/p"]);
         assert_eq!(files[1].sha256.len(), 64);
         assert_eq!(default_name(&p).as_deref(), Some("signing-qa"));
+    }
+
+    #[test]
+    fn a_static_site_sends_its_underscore_folders_and_its_marker() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("blog");
+        for dir in ["_astro", "post", ".git", "post/.cache"] {
+            std::fs::create_dir_all(p.join(dir)).unwrap();
+        }
+        for f in ["index.html", ".nojekyll", "_astro/a.css", "post/index.html", ".git/config", "post/.cache/x"] {
+            std::fs::write(p.join(f), "x").unwrap();
+        }
+        // Only at the top: a marker deeper down is a hidden file like any other.
+        std::fs::write(p.join("post/.nojekyll"), "").unwrap();
+        let names: Vec<String> = collect(&p).unwrap().0.into_iter().map(|f| f.rel).collect();
+        assert_eq!(names, [".nojekyll", "_astro/a.css", "index.html", "post/index.html"]);
     }
 
     #[test]

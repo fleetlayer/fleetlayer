@@ -26,7 +26,7 @@ agent that wrote `personal/2026-11-27-signing-flow-qa/` knows its address.
 
 Folder names: start with the date (`2026-11-27-`) so the list sorts by it, then a short name in lower case with
 hyphens. A folder without a date is dated by its last change. Folders and files starting with `.` or `_` are never
-served.
+served, except `_` ones in [a static site](#a-static-site).
 
 ## The page format
 
@@ -95,6 +95,22 @@ change.
 - A `<title>`: it's the page's title in the list. `<meta name="description" content="…">` is its summary.
 - `<meta name="fleetlayer-session" content="review@server">` names who made it, for its chat. A mock-up's
   chat takes no quotes: its frame runs no scripts, so text selected inside it can't be sent.
+
+#### A static site
+
+A built static site (a blog preview from Astro, Hugo, Docusaurus and the like) is an `index.html` page with more
+files: copy the build into the page's folder.
+
+- **Set its base path** to the page's address, `/<space>/<folder>/` (Astro's `base`, Hugo's `baseURL`), or use
+  relative links: an absolute link such as `/_astro/a.css` points outside the page.
+- **Its `_` folders** (Astro's `_astro/`) are served when the folder has an empty `.nojekyll` at its top, the file
+  GitHub Pages reads for the same reason (Docusaurus writes one). Without it, `_` names stay private, as everywhere
+  else. Hidden (`.`) files are never served, `.nojekyll` included.
+- **A folder inside it** (`…/blog/post/`) shows its `index.html`; without its slash, it's redirected to it.
+- **No scripts**, as for every page: pages share one origin, so a page's script could read every other page its
+  viewer may. A site that needs scripts is an [app](apps.md), on an origin of its own.
+- `fleetlayer pages push` sends `.nojekyll` and the `_` files with the rest, and a later push without `.nojekyll`
+  takes them away.
 
 ### Problems are shown on the page
 
@@ -488,6 +504,7 @@ control plane can push, whether or not it has the vault.
 - **The same name updates the same page**, so its link stays the same: the name is the folder's name without its date
   (`signing-qa`), or `--name`. A first push makes `<today>-<name>/`. `--new` starts a fresh dated folder.
 - **Left out:** hidden (`.`) and private (`_`) files, `node_modules`, and symbolic links. Up to 200 files and 50 MB.
+  A [static site](#a-static-site) (a `.nojekyll` at its top) sends that file and its `_` files too.
 - **It prints the page's problems** (a missing image, no title), the same ones the page shows.
 - **Who may push:** it's a `write` on `page:<space>/<name>`, checked by the control plane and recorded in the audit
   log. An agent is asked for by default, and one approval covers its whole space (`page:<space>/*`) for 30 days; a

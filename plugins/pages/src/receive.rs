@@ -60,14 +60,18 @@ pub fn valid_page_name(s: &str) -> bool {
     space::valid_name(s) && !s.ends_with('-') && space::folder_date(s).is_none()
 }
 
-/// A path in a manifest: relative, `/`-separated, served (no hidden or `_` parts), no `node_modules`.
-fn valid_path(p: &str) -> bool {
+/// A path in a manifest: relative, `/`-separated, served (no hidden or `_` parts, but `_` ones in a static site and
+/// the site's own marker), no `node_modules`.
+fn valid_path(p: &str, site: bool) -> bool {
+    if site && p == crate::render::SITE_MARKER {
+        return true;
+    }
     let path = Path::new(p);
     !p.is_empty()
         && p.len() <= 400
         && !p.contains('\\')
         && !p.contains('\0')
-        && crate::render::servable(path)
+        && crate::render::servable_for(path, site)
         && path.components().all(|c| matches!(c, Component::Normal(s) if s != "node_modules"))
 }
 
@@ -106,15 +110,18 @@ fn sha256_file(p: &Path) -> Option<String> {
 }
 
 /// Every served regular file under `dir`, relative to it: what a push could have written, and so may remove. Hidden and
-/// `_` files are left alone.
-fn files_under(dir: &Path) -> BTreeSet<String> {
+/// `_` files are left alone, except in a static site (`site`): its `_` files and its marker.
+fn files_under(dir: &Path, site: bool) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
+    if site && crate::space::is_site(dir) {
+        out.insert(crate::render::SITE_MARKER.to_string());
+    }
     let mut stack = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(dir.join(&rel)) else { continue };
         for e in rd.flatten() {
             let r = rel.join(e.file_name());
-            if !crate::render::servable(&r) {
+            if !crate::render::servable_for(&r, site) {
                 continue;
             }
             match e.file_type() {
@@ -163,10 +170,11 @@ fn push<R: BufRead, W: Write>(req: &Request, input: &mut R, out: &mut W) -> anyh
         total / 1_000_000,
         MAX_BYTES / 1_000_000
     );
+    let site = m.manifest.iter().any(|e| e.path == crate::render::SITE_MARKER);
     let mut entries = BTreeMap::new();
     for e in m.manifest {
         anyhow::ensure!(
-            valid_path(&e.path),
+            valid_path(&e.path, site),
             "{:?} can't be part of a page (hidden, private or outside its folder)",
             e.path
         );
@@ -190,7 +198,9 @@ fn push<R: BufRead, W: Write>(req: &Request, input: &mut R, out: &mut W) -> anyh
         std::fs::symlink_metadata(&dest).map(|m| m.is_dir()).unwrap_or(true),
         "{folder} in the space is a file or a link, not a folder"
     );
-    let existing = files_under(&dest);
+    // A page that was a static site may stop being one: its `_` files and marker go then too.
+    let was_site = crate::space::is_site(&dest);
+    let existing = files_under(&dest, site || was_site);
     let mut want = vec![];
     let mut kept = 0;
     for (path, e) in &entries {
@@ -291,7 +301,7 @@ fn push<R: BufRead, W: Write>(req: &Request, input: &mut R, out: &mut W) -> anyh
             removed += 1;
         }
     }
-    remove_empty_dirs(&dest);
+    remove_empty_dirs(&dest, site || was_site);
     let _ = std::fs::remove_dir_all(&staging);
 
     let rendered = crate::render::page(&root, Path::new(&folder));
@@ -310,14 +320,14 @@ fn push<R: BufRead, W: Write>(req: &Request, input: &mut R, out: &mut W) -> anyh
     Ok(done)
 }
 
-/// Removes folders left empty under `dir` (not `dir` itself), skipping hidden ones.
-fn remove_empty_dirs(dir: &Path) -> bool {
+/// Removes folders left empty under `dir` (not `dir` itself), skipping hidden ones (and `_` ones unless `site`).
+fn remove_empty_dirs(dir: &Path, site: bool) -> bool {
     let Ok(rd) = std::fs::read_dir(dir) else { return false };
     let mut empty = true;
     for e in rd.flatten() {
         let p = e.path();
-        let hidden = !crate::render::servable(Path::new(&e.file_name()));
-        if !hidden && e.file_type().is_ok_and(|t| t.is_dir()) && remove_empty_dirs(&p) {
+        let hidden = !crate::render::servable_for(Path::new(&e.file_name()), site);
+        if !hidden && e.file_type().is_ok_and(|t| t.is_dir()) && remove_empty_dirs(&p, site) {
             let _ = std::fs::remove_dir(&p);
         } else {
             empty = false;
@@ -460,6 +470,25 @@ mod tests {
             let (r, _) = push_files(&cfg, &[("index.md", MD), (bad, b"x")], false);
             assert!(r.is_err(), "{bad} was accepted");
         }
+    }
+
+    #[test]
+    fn a_static_site_brings_its_underscore_folders_and_takes_them_away_when_it_stops_being_one() {
+        let (_d, cfg) = space();
+        let html: &[u8] = b"<title>Blog</title>";
+        let site: [(&str, &[u8]); 4] =
+            [("index.html", html), (".nojekyll", b""), ("_astro/a.css", b"css"), ("post/index.html", html)];
+        push_files(&cfg, &site, false).0.unwrap();
+        let page = cfg.dir.join("2026-11-27-qa");
+        assert!(page.join("_astro/a.css").is_file() && page.join(".nojekyll").is_file());
+        // Without the marker, a `_` path is still private, and a hidden one never travels.
+        assert!(push_files(&cfg, &[("index.html", html), ("_astro/a.css", b"css")], false).0.is_err());
+        let hidden: [(&str, &[u8]); 3] = [("index.html", html), (".nojekyll", b""), (".git/config", b"x")];
+        assert!(push_files(&cfg, &hidden, false).0.is_err());
+        // A push that's no longer a site removes the marker and the `_` files it brought.
+        let v = push_files(&cfg, &[("index.html", html)], false).0.unwrap();
+        assert_eq!(v["removed"], 3, "{v}");
+        assert!(!page.join(".nojekyll").exists() && !page.join("_astro").exists());
     }
 
     #[test]
