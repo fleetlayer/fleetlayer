@@ -7,7 +7,8 @@ import kotlinx.serialization.json.JsonPrimitive
 /**
  * Questions an agent put to a person on its session without stopping (sc-10149, sc-10287): a session's meta carries
  * them as `forms`, oldest first. The session keeps working while one waits; the person answers when they like, and the
- * answer reaches the agent as a message.
+ * answer reaches the agent as a message. A question outlives its session: it stays until the agent withdraws it or the
+ * person answers or dismisses it, and answering one whose session has ended resumes the session with the answer.
  */
 data class SessionForm(
     val id: String,
@@ -158,9 +159,10 @@ data class FormAnswer(val chosen: List<Int>? = null, val text: String? = null) {
 
 /**
  * An answer kept on the phone until it reaches its session: there was no connection when it was sent. It names the
- * form's version, so sending it again can never answer a question the agent has since changed.
+ * form's version, so sending it again can never answer a question the agent has since changed. A dismissal is kept the
+ * same way, with no answers.
  */
-data class QueuedFormAnswer(val to: String, val formId: String, val version: Int, val answers: List<FormAnswer>) {
+data class QueuedFormAnswer(val to: String, val formId: String, val version: Int, val answers: List<FormAnswer>, val dismiss: Boolean = false) {
     val key: String get() = formKey(to, formId, version)
 
     fun toJson(): JsonElement = jsonObjectOf(
@@ -168,6 +170,7 @@ data class QueuedFormAnswer(val to: String, val formId: String, val version: Int
         "formId" to formId.json,
         "version" to JsonPrimitive(version),
         "answers" to formAnswersJson(answers),
+        "dismiss" to (if (dismiss) JsonPrimitive(true) else null),
     )
 
     companion object {
@@ -178,6 +181,7 @@ data class QueuedFormAnswer(val to: String, val formId: String, val version: Int
                 formId = o.required("formId") { it.asString() },
                 version = o.required("version") { it.asInt() },
                 answers = o.required("answers") { list -> list.asList { FormAnswer.fromJson(it) } },
+                dismiss = lenient { o.optional("dismiss") { it.asBoolean() } } ?: false,
             )
         }
     }
@@ -186,8 +190,18 @@ data class QueuedFormAnswer(val to: String, val formId: String, val version: Int
 /** One version of one form on one session, as the phone keeps track of its answer. */
 fun formKey(to: String, formId: String, version: Int): String = "$to/$formId/$version"
 
-/** What became of an answer: taken, or refused with why (someone answered first, a newer version, withdrawn, gone). */
-data class FormActed(val taken: Boolean, val reason: String? = null, val answeredBy: String? = null, val answeredFrom: String? = null) {
+/**
+ * What became of an answer or a dismissal: taken, or refused with why (someone answered first, a newer version,
+ * withdrawn, dismissed, gone). [note] is a sentence for the person about a taken answer: its session had ended, and
+ * answering resumed it, or couldn't and the answer is kept.
+ */
+data class FormActed(
+    val taken: Boolean,
+    val reason: String? = null,
+    val answeredBy: String? = null,
+    val answeredFrom: String? = null,
+    val note: String? = null,
+) {
     companion object {
         fun fromJson(json: JsonElement): FormActed {
             val o = json.asObject()
@@ -198,9 +212,18 @@ data class FormActed(val taken: Boolean, val reason: String? = null, val answere
                 reason = form?.let { f -> lenient { f.optional("reason") { it.asString() } } },
                 answeredBy = by?.let { b -> lenient { b.optional("person") { it.asString() } } },
                 answeredFrom = by?.let { b -> lenient { b.optional("from") { it.asString() } } },
+                note = form?.let { f -> lenient { f.optional("note") { it.asString() } } }?.takeIf { it.isNotBlank() },
             )
         }
     }
 }
+
+/**
+ * What a question's card says about its session, when there's something to say: its session has ended (its questions
+ * outlive it), and an answer starts it again.
+ */
+fun formSessionMark(session: Session): String? = if (session.ended) FORM_ENDED_MARK else null
+
+const val FORM_ENDED_MARK = "This session has ended: answering resumes it."
 
 internal fun formAnswersJson(answers: List<FormAnswer>): JsonElement = JsonArray(answers.map { it.toJson() })

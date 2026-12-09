@@ -128,6 +128,9 @@ pub struct TerminalAnswer {
     pub form_id: String,
     pub version: u32,
     pub answers: Vec<QuestionAnswer>,
+    /// Dismiss the question instead of answering it (`answers` empty): it leaves every screen, and its asker is told.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dismiss: bool,
 }
 
 /// Who answered: the person, and the device or app they answered from, as the control plane checked them.
@@ -151,9 +154,13 @@ pub struct FormAnswer {
     pub form_id: String,
     /// The version the person answered.
     pub version: u32,
-    /// One per question, in order.
+    /// One per question, in order; empty for a dismissal.
     pub answers: Vec<QuestionAnswer>,
     pub by: AnsweredBy,
+    /// The person dismissed the question rather than answering it: it ends, whatever its version, and its asker is
+    /// told who dismissed it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dismiss: bool,
 }
 
 /// What became of an answer.
@@ -163,12 +170,16 @@ pub struct FormAnswered {
     /// It's the form's answer.
     pub taken: bool,
     /// When it wasn't taken: `answered` (someone answered first: `answeredBy` says who), `changed` (the asker
-    /// replaced the form: load it again), `withdrawn`, or `gone` (no such form).
+    /// replaced the form: load it again), `withdrawn`, `dismissed`, or `gone` (no such form).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// Who answered first, when someone did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answered_by: Option<AnsweredBy>,
+    /// What the person should know about a taken answer, in a sentence for them: its session had ended and was
+    /// resumed with the answer, or couldn't be resumed and the answer is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// A plugin's forms for one of its node's sessions ([`SESSION_FORMS`](crate::ext::method::SESSION_FORMS)): all of
@@ -178,6 +189,10 @@ pub struct FormAnswered {
 pub struct SessionForms {
     pub session_id: String,
     pub forms: Vec<Form>,
+    /// The session's tab, for a session the node no longer lists (it ended before the node restarted): with forms to
+    /// show, the node lists it again as ended under this tab, so its questions stay on every screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
 }
 
 impl Form {

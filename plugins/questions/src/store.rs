@@ -1,7 +1,11 @@
 //! The questions this node's agents asked, kept in one file in the plugin's state directory, and the rules the model
 //! of questions checks (`fleetlayer-models` `questions`): only the open version's first answer is taken, and it's on
-//! disk before the device is told "taken"; a question once answered or withdrawn never opens again; the answer goes
-//! to the session with the question's own delivery ID, so the node hands it over once.
+//! disk before the device is told "taken"; a question once answered, withdrawn or dismissed never opens again; the
+//! answer goes to the session with the question's own delivery ID, so the node hands it over once.
+//!
+//! A question outlives its session (Nathan, 8 Dec 2026: "definitely dont close questions if the session closes"):
+//! only its asker withdrawing it or a person dismissing it ends it unanswered. Nothing here ends a question because its
+//! session ended, closed or its node restarted; an answer to one whose session is gone resumes that session.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -26,12 +30,37 @@ pub enum State {
         version: u32,
         answers: Vec<QuestionAnswer>,
         by: AnsweredBy,
-        /// The answer reached the session (or the node said it took it already).
+        /// The answer reached the session (or the node said it took it already), or a resume of the session that had
+        /// ended carried it as its first prompt.
         sent: bool,
+        /// The session had ended when the answer came: when its resume was asked, and why it failed if it did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume: Option<Resume>,
+        /// A send of it is under way (written before it's asked): still set after a restart, that send may have
+        /// arrived, so a session that has ended since isn't resumed with it again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sending: bool,
     },
+    /// The asker withdrew it (`fleetlayer ask cancel`). Nothing else withdraws a question.
     Withdrawn {
         at: Timestamp,
     },
+    /// A person dismissed it rather than answer it; the asker is told, once.
+    Dismissed {
+        by: AnsweredBy,
+        sent: bool,
+    },
+}
+
+/// A resume of an ended session, asked so that it gets its answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Resume {
+    pub at: Timestamp,
+    /// Why it couldn't be resumed (its node doesn't know where it worked, access control refused it): the answer is
+    /// kept, and sent as a message if the session comes back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -201,20 +230,23 @@ impl Store {
         }
     }
 
-    /// A person's answer, from the node. Taken only for the open version, and only once it's on disk.
+    /// A person's answer (or dismissal), from the node. An answer is taken only for the open version, a dismissal for
+    /// any, and only once it's on disk.
     pub fn answer(&mut self, a: &FormAnswer) -> FormAnswered {
         let refused = |reason: &str, by: Option<AnsweredBy>| FormAnswered {
             taken: false,
             reason: Some(reason.into()),
             answered_by: by,
+            note: None,
         };
         let Some(q) = self.book.questions.get_mut(&a.form_id).filter(|q| q.session_id == a.session_id) else {
             return refused("gone", None);
         };
         match &q.state {
             State::Answered { by, .. } => return refused("answered", Some(by.clone())),
+            State::Dismissed { by, .. } => return refused("dismissed", Some(by.clone())),
             State::Withdrawn { .. } => return refused("withdrawn", None),
-            State::Open if a.version != q.form.version => return refused("changed", None),
+            State::Open if !a.dismiss && a.version != q.form.version => return refused("changed", None),
             State::Open => {}
         }
         // The node checks `to` against the form it shows; this is the form as it stands, which a replacement may have
@@ -222,10 +254,21 @@ impl Store {
         if q.form.to.as_deref().is_some_and(|to| to != a.by.person) {
             return refused("this question is for someone else", None);
         }
-        if let Some(problem) = q.form.answer_problem(&a.answers) {
-            return refused(&problem, None);
-        }
-        q.state = State::Answered { version: a.version, answers: a.answers.clone(), by: a.by.clone(), sent: false };
+        q.state = if a.dismiss {
+            State::Dismissed { by: a.by.clone(), sent: false }
+        } else {
+            if let Some(problem) = q.form.answer_problem(&a.answers) {
+                return refused(&problem, None);
+            }
+            State::Answered {
+                version: a.version,
+                answers: a.answers.clone(),
+                by: a.by.clone(),
+                sent: false,
+                resume: None,
+                sending: false,
+            }
+        };
         if let Err(e) = self.save() {
             if let Some(q) = self.book.questions.get_mut(&a.form_id) {
                 q.state = State::Open;
@@ -233,17 +276,58 @@ impl Store {
             tracing::warn!("couldn't record an answer to {}: {e}", a.form_id);
             return refused("this node couldn't record the answer: try again", None);
         }
-        FormAnswered { taken: true, reason: None, answered_by: None }
+        FormAnswered { taken: true, reason: None, answered_by: None, note: None }
     }
 
-    /// The answer to `id` reached its session.
+    /// The answer to `id` (or the news it was dismissed) reached its session.
     pub fn sent(&mut self, id: &str) {
-        if let Some(Question { state: State::Answered { sent, .. }, .. }) = self.book.questions.get_mut(id) {
-            *sent = true;
-            if let Err(e) = self.save() {
-                tracing::warn!("couldn't note that {id}'s answer was sent: {e}");
+        let Some(q) = self.book.questions.get_mut(id) else { return };
+        match &mut q.state {
+            State::Answered { sent, .. } | State::Dismissed { sent, .. } => *sent = true,
+            _ => return,
+        }
+        if let Err(e) = self.save() {
+            tracing::warn!("couldn't note that {id}'s answer was sent: {e}");
+        }
+    }
+
+    /// A resume of `id`'s session was asked, to carry its answer: carried (`error` none: sent, at most once, as a
+    /// message is when the node can't say whether it arrived), or refused with why (kept, sent if the session comes
+    /// back).
+    pub fn resumed(&mut self, id: &str, at: Timestamp, error: Option<String>) {
+        let Some(Question { state: State::Answered { sent, resume, .. }, .. }) = self.book.questions.get_mut(id) else {
+            return;
+        };
+        *sent |= error.is_none();
+        *resume = Some(Resume { at, error });
+        if let Err(e) = self.save() {
+            tracing::warn!("couldn't note {id}'s resume: {e}");
+        }
+    }
+
+    /// A send of `id`'s answer starts (`true`, on disk before it's asked) or has its outcome (`false`). False when it
+    /// couldn't be written: then the send isn't made.
+    pub fn sending(&mut self, id: &str, on: bool) -> bool {
+        let Some(Question { state: State::Answered { sending, .. }, .. }) = self.book.questions.get_mut(id) else {
+            return true;
+        };
+        if *sending == on {
+            return true;
+        }
+        *sending = on;
+        match self.save() {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("couldn't note {id}'s send: {e}");
+                false
             }
         }
+    }
+
+    /// The tab of the session that asked `id`, as the control plane named it when it asked.
+    pub fn tab_of(&self, session_id: &str) -> Option<String> {
+        let q = self.book.questions.values().filter(|q| q.session_id == session_id).max_by_key(|q| q.form.asked_at)?;
+        q.asker.rsplit_once('@').map(|(tab, _)| tab.to_string())
     }
 
     /// The delivery ID of `id`'s answer: the same on every retry, never another question's.
@@ -251,28 +335,32 @@ impl Store {
         format!("answer-{}-{id}", self.book.epoch)
     }
 
-    /// The session ended: its open questions are withdrawn (nobody's left to read the answer).
-    pub fn retire(&mut self, session_id: &str, now: Timestamp) {
-        let mut changed = false;
-        for q in self.book.questions.values_mut().filter(|q| q.session_id == session_id && q.state == State::Open) {
-            q.state = State::Withdrawn { at: now };
-            changed = true;
-        }
-        if changed && let Err(e) = self.save() {
-            tracing::warn!("couldn't record that {session_id}'s questions ended with it: {e}");
-        }
-    }
-
     pub fn get(&self, id: &str) -> Option<&Question> {
         self.book.questions.get(id)
     }
 
-    /// Answers taken but not yet sent (after a restart, or a send that failed).
+    /// Answers (and dismissals) taken but not yet sent: after a restart, a send that failed, or a resume that was
+    /// refused (sent as a message if the session comes back).
     pub fn unsent(&self) -> Vec<String> {
         self.book
             .questions
             .iter()
-            .filter(|(_, q)| matches!(q.state, State::Answered { sent: false, .. }))
+            .filter(|(_, q)| {
+                matches!(q.state, State::Answered { sent: false, .. } | State::Dismissed { sent: false, .. })
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// Answers kept because their session had ended and couldn't be resumed: waiting for it, not a problem of this
+    /// plugin's.
+    pub fn waiting_for_session(&self) -> Vec<String> {
+        self.book
+            .questions
+            .iter()
+            .filter(|(_, q)| {
+                matches!(&q.state, State::Answered { sent: false, resume: Some(Resume { error: Some(_), .. }), .. })
+            })
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -302,7 +390,9 @@ impl Store {
     /// The session's questions, for `status`: open ones and those that ended in the last week. Drops older ones.
     pub fn status(&mut self, session_id: &str, now: Timestamp) -> Value {
         let old = |q: &Question| match &q.state {
-            State::Answered { by, sent: true, .. } => now.duration_since(by.at).as_secs() > KEEP_ENDED_SECS,
+            State::Answered { by, sent: true, .. } | State::Dismissed { by, sent: true } => {
+                now.duration_since(by.at).as_secs() > KEEP_ENDED_SECS
+            }
             State::Withdrawn { at } => now.duration_since(*at).as_secs() > KEEP_ENDED_SECS,
             _ => false,
         };
@@ -326,8 +416,19 @@ pub fn status_of(q: &Question) -> Value {
     match &q.state {
         State::Open => v["state"] = json!("open"),
         State::Withdrawn { at } => (v["state"], v["withdrawnAt"]) = (json!("withdrawn"), json!(at)),
-        State::Answered { by, .. } => {
+        State::Dismissed { by, .. } => (v["state"], v["dismissedBy"]) = (json!("dismissed"), json!(by)),
+        State::Answered { by, sent, resume, .. } => {
             (v["state"], v["answeredBy"], v["answer"]) = (json!("answered"), json!(by), json!(answer_lines(q)));
+            if let Some(r) = resume {
+                v["resumedAt"] = json!(r.at);
+                if let Some(e) = &r.error {
+                    v["resume"] = json!(format!(
+                        "its session had ended and couldn't be resumed ({e}): the answer is kept, and sent if the \
+                         session comes back"
+                    ));
+                }
+            }
+            v["sent"] = json!(sent);
         }
     }
     v
@@ -368,8 +469,15 @@ fn own_words(text: &str) -> String {
     format!("in their own words:\n{}", quoted.join("\n"))
 }
 
-/// The message the asking session gets.
+/// The message the asking session gets: its answer, or that a person dismissed it.
 pub fn answer_message(q: &Question) -> String {
+    if let State::Dismissed { by, .. } = &q.state {
+        let what = q.form.title.as_deref().map(|t| format!(" (\"{t}\")")).unwrap_or_default();
+        return format!(
+            "Your question {}{what} was dismissed by {} from {}: they won't answer it. Ask again if you still need it.",
+            q.form.id, by.person, by.from
+        );
+    }
     let State::Answered { by, version, .. } = &q.state else { return String::new() };
     let what = q.form.title.as_deref().map(|t| format!(" (\"{t}\")")).unwrap_or_default();
     let replaced = if *version > 1 { format!(", version {version}") } else { String::new() };
@@ -380,35 +488,4 @@ pub fn answer_message(q: &Question) -> String {
         text.push_str(&line);
     }
     text
-}
-
-/// How long the node may not know a session before its open questions are withdrawn. Right after the node starts (a
-/// deploy, a restart) it hasn't listed its sessions yet and says it has none of them: withdrawing then took the
-/// person's questions away on every deploy (7 Dec 2026, q_14). A session that's really gone stays unknown past this.
-pub const MISSING_GRACE_SECS: i64 = 30 * 60;
-
-/// The sessions the node said it doesn't have, each since when (the plugin asks again every minute).
-#[derive(Default)]
-pub struct Missing(std::collections::HashMap<String, Timestamp>);
-
-impl Missing {
-    /// The node doesn't have `session` now: whether it has been gone long enough to withdraw its questions.
-    pub fn gone(&mut self, session: &str, now: Timestamp) -> bool {
-        let since = *self.0.entry(session.to_string()).or_insert(now);
-        let gone = now.duration_since(since).as_secs() >= MISSING_GRACE_SECS;
-        if gone {
-            self.0.remove(session);
-        }
-        gone
-    }
-
-    /// The node has `session` again.
-    pub fn found(&mut self, session: &str) {
-        self.0.remove(session);
-    }
-
-    /// The sessions to ask about again.
-    pub fn sessions(&self) -> Vec<String> {
-        self.0.keys().cloned().collect()
-    }
 }

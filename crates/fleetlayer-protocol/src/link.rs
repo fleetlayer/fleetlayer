@@ -2223,7 +2223,8 @@ pub enum SessionAction {
     /// Answer one of the forms a plugin put on it (`meta.forms`: a question its agent asked, `crate::forms`); the
     /// form's plugin takes the first answer to its current version. Only from the control plane, for a signed-in person
     /// (`POST /v1/sessions/form-answer`), checked as their `answer`, with `by` set by the control plane. `done`:
-    /// `taken` or `refused`, and `form` says why and who answered first.
+    /// `taken` or `refused`, and `form` says why and who answered first. A session that has ended takes answers too:
+    /// its node lists it, ended, while it has forms, and the form's plugin resumes it with the answer.
     FormAnswer {
         #[serde(rename = "formId")]
         form_id: String,
@@ -2231,6 +2232,9 @@ pub enum SessionAction {
         answers: Vec<crate::forms::QuestionAnswer>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<crate::forms::AnsweredBy>,
+        /// Dismiss the question instead of answering it (`answers` empty).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dismiss: bool,
     },
     /// Close its agent and resume it by its ID in its tab, once it's idle with nothing typed and no prompt (`now`: even
     /// while it works), telling it `reason` if it was working or had background work. Checked as `close`; answered

@@ -17,8 +17,8 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use fleetlayer_protocol::forms::{AnsweredBy, QuestionAnswer, TerminalAnswer};
-use fleetlayer_protocol::rpc::RpcError;
 use fleetlayer_protocol::link as l;
+use fleetlayer_protocol::rpc::RpcError;
 
 use crate::App;
 use crate::api::ApiResult;
@@ -31,7 +31,12 @@ pub struct PostFormAnswer {
     form_id: String,
     /// The version of the form the person answered (the `version` they were shown).
     version: u32,
+    /// One per question; left out to dismiss.
+    #[serde(default)]
     answers: Vec<QuestionAnswer>,
+    /// Dismiss the question instead of answering it: it leaves every screen and its asker is told.
+    #[serde(default)]
+    dismiss: bool,
 }
 
 pub async fn post_form_answer(
@@ -49,8 +54,13 @@ pub async fn post_form_answer(
         return Err((StatusCode::BAD_REQUEST, problem));
     }
     let by = AnsweredBy { person, from: answered_from(&app, &headers).await, at: jiff::Timestamp::now() };
-    let action =
-        l::SessionAction::FormAnswer { form_id: a.form_id, version: a.version, answers: a.answers, by: Some(by) };
+    let action = l::SessionAction::FormAnswer {
+        form_id: a.form_id,
+        version: a.version,
+        answers: a.answers,
+        by: Some(by),
+        dismiss: a.dismiss,
+    };
     let checked = started.elapsed();
     let done = crate::route::act_as_person(&app, &tenant, &who, &a.to, action).await;
     // How long each part took, so a slow answer says where it waited (sc-10605): the node's part includes the plugin.
@@ -94,8 +104,18 @@ pub async fn from_terminal(
         return Err(RpcError::invalid_params(problem));
     }
     let caller = format!("{tab}@{node}");
-    let by = AnsweredBy { person: owner_handle(app, tenant, node).await, from: terminal_name(&caller, &a.to), at: jiff::Timestamp::now() };
-    let action = l::SessionAction::FormAnswer { form_id: a.form_id, version: a.version, answers: a.answers, by: Some(by) };
+    let by = AnsweredBy {
+        person: owner_handle(app, tenant, node).await,
+        from: terminal_name(&caller, &a.to),
+        at: jiff::Timestamp::now(),
+    };
+    let action = l::SessionAction::FormAnswer {
+        form_id: a.form_id,
+        version: a.version,
+        answers: a.answers,
+        by: Some(by),
+        dismiss: a.dismiss,
+    };
     crate::route::answer_from_terminal(app, tenant, &caller, &a.to, action).await
 }
 

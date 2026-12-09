@@ -7,6 +7,10 @@
 //! plugin takes the first answer. The page lists only forms that name nobody or this person. A prompt's card is the
 //! session page's own (`crate::prompt`), answered through the same route.
 //!
+//! A question outlives its session: one whose session has ended stays listed, marked, until it's answered (which
+//! resumes the session with the answer), withdrawn by its asker or dismissed by a person (Dismiss on its card, the
+//! same route with `dismiss`). A harness prompt goes with its session.
+//!
 //! What the person answered here stays in a short "Answered recently" list, kept in memory for a day: the question's
 //! plugin keeps the real record on its node, which the dashboard can't read.
 
@@ -75,11 +79,12 @@ pub fn forms_for(x: &Session, handle: Option<&str>, answered: &[Answered]) -> Ve
 }
 
 /// Everything waiting on this person in their view of the fleet: high priority and stopped sessions first, then the
-/// oldest, as the phone orders its list.
+/// oldest, as the phone orders its list. A session that has ended still has its questions here (answering resumes
+/// it), never a prompt.
 pub fn waiting<'a>(s: &'a Snapshot, handle: Option<&str>, answered: &[Answered], now: i64) -> Vec<Waiting<'a>> {
     let mut out = vec![];
-    for x in s.live_sessions() {
-        if let Some(p) = crate::prompt::of(x) {
+    for x in &s.sessions {
+        if let Some(p) = crate::prompt::of(x).filter(|_| x.is_live()) {
             let at = p["at"].as_str().and_then(iso_ms).unwrap_or(now);
             let id = p["id"].as_str().unwrap_or_default().to_string();
             out.push(Waiting { session: x, item: Item::Prompt(id), at, first: true });
@@ -144,8 +149,10 @@ fn form_marks(f: &Form, now: i64) -> String {
 }
 
 /// A form's card: its questions, the options to choose (the recommended one chosen to start with, as on the phone),
-/// a box for the person's own words where the asker allows them, and Send. Nothing goes on a click: nothing is waiting
-/// on it, so a slip shouldn't answer for the person. `can` is why they can't answer from here, when they can't.
+/// a box for the person's own words where the asker allows them, Send, and Dismiss beside it to end the question
+/// unanswered. Nothing goes on a click of an option: nothing is waiting on it, so a slip shouldn't answer for the
+/// person. Send comes first in the form, so Enter in a field never dismisses. A session that has ended says answering
+/// resumes it. `can` is why they can't answer from here, when they can't.
 pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: i64) -> String {
     let key = form_key(&x.node, &x.session_id, &f.id, f.version);
     let dom = format!("q-{}", dom_id(&key));
@@ -155,6 +162,9 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
         esc(f.title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or("Question"))
     );
     o.push_str(&form_marks(f, now));
+    if !x.is_live() {
+        o.push_str(r#"<p class="hint q-ended" role="note">This session has ended: answering resumes it.</p>"#);
+    }
     let several = f.questions.len() > 1;
     // A title only when the asker gave one: "It has a question for you" said nothing (Nathan, 7 Dec).
     if let Some(t) = f.title.as_deref().filter(|t| !t.trim().is_empty()) {
@@ -255,7 +265,7 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
                 r#"<button type="button" class="btn btn-sm btn-ghost" data-step-note aria-expanded="false" aria-controls="{dom}-note">Can't do it yet</button>"#
             );
         }
-        o.push_str(r#"<button type="submit" name="q0" value="0" class="btn btn-sm btn-primary" data-step-done>Done</button></div>"#);
+        o.push_str(r#"<button type="submit" class="btn btn-sm q-dismiss" name="dismiss" value="1" title="End this question without answering it: its agent is told">Dismiss</button><button type="submit" name="q0" value="0" class="btn btn-sm btn-primary" data-step-done>Done</button></div>"#);
         if f.questions[0].other {
             let _ = write!(
                 o,
@@ -264,7 +274,7 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
         }
         o.push_str("</form>");
     } else if answerable {
-        o.push_str(r#"<div class="prompt-send"><button type="submit" class="btn btn-sm btn-primary">Send</button></div></form>"#);
+        o.push_str(r#"<div class="prompt-send q-send"><button type="submit" class="btn btn-sm btn-primary">Send</button><button type="submit" class="btn btn-sm q-dismiss" name="dismiss" value="1" title="End this question without answering it: its agent is told">Dismiss</button></div></form>"#);
     } else if let Err(why) = can {
         let _ = write!(o, r#"<p class="hint prompt-off">{}</p>"#, esc(why));
     }
@@ -366,17 +376,18 @@ pub fn answers(f: &Form, fields: &[(String, String)]) -> Result<Vec<QuestionAnsw
     }
 }
 
-/// What became of an answer, in the phone's words: `Ok` when it was taken, else why not.
-pub fn outcome(done: &Value, me: Option<&str>) -> Result<(), String> {
+/// What became of an answer, in the phone's words: `Ok` when it was taken, with what the person should know of it
+/// when the control plane says something (its session had ended and was resumed with it), else why not.
+pub fn outcome(done: &Value, me: Option<&str>) -> Result<Option<String>, String> {
     let form = &done["form"];
     if form["taken"] == true || (form.is_null() && done["done"] == "taken") {
-        return Ok(());
+        return Ok(form["note"].as_str().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string));
     }
     let by = &form["answeredBy"];
     if let Some(person) = by["person"].as_str() {
         // Its own answer, sent again after the first one's reply was lost.
         if me == Some(person) {
-            return Ok(());
+            return Ok(None);
         }
         let from = by["from"].as_str().map(|f| format!(" from {f}")).unwrap_or_default();
         return Err(format!("Answered by {person}{from}."));
@@ -392,6 +403,8 @@ fn refusal(reason: Option<&str>) -> String {
         "The question changed. Look again and answer.".into()
     } else if l.contains("withdrawn") {
         "The agent took that question back.".into()
+    } else if l.contains("dismissed") {
+        "Someone dismissed that question.".into()
     } else if l.contains("gone") || l.contains("expired") {
         "That question is gone.".into()
     } else {

@@ -40,6 +40,7 @@ fn answer(id: &str, version: u32, person: &str) -> FormAnswer {
         version,
         answers: vec![chosen(0), QuestionAnswer { chosen: vec![], text: Some("eu, but tell me first".into()) }],
         by: by(person),
+        dismiss: false,
     }
 }
 
@@ -164,14 +165,11 @@ fn a_question_for_one_person_takes_only_their_answer_even_before_the_node_shows_
 }
 
 #[test]
-fn an_ended_sessions_questions_end_and_a_new_file_never_reuses_a_delivery_id() {
+fn a_new_file_never_reuses_a_delivery_id() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = Store::open(dir.path().into()).unwrap();
     s.ask("review@laptop", "s1", ship(), Timestamp::now()).unwrap();
     let first = s.delivery_id("q_1");
-    s.retire("s1", Timestamp::now());
-    assert_eq!(s.answer(&answer("q_1", 1, "nathan")).reason.as_deref(), Some("withdrawn"));
-    assert!(s.sessions().is_empty());
     drop(s);
     assert_eq!(Store::open(dir.path().into()).unwrap().delivery_id("q_1"), first, "kept across a restart");
     std::fs::remove_file(dir.path().join("questions.json")).unwrap();
@@ -179,21 +177,110 @@ fn an_ended_sessions_questions_end_and_a_new_file_never_reuses_a_delivery_id() {
     assert_ne!(Store::open(dir.path().into()).unwrap().delivery_id("q_1"), first, "a lost file starts afresh");
 }
 
-/// A node that has just started doesn't know its sessions yet: questions survive that (7 Dec 2026, a deploy withdrew
-/// q_14), and end only once the session has stayed unknown for the grace.
+/// A question outlives its session (Nathan, 8 Dec 2026): a restart keeps it open, with the tab its session had, so the
+/// node can list that session again; nothing but its asker or a person ends it.
 #[test]
-fn a_session_the_node_doesnt_know_yet_keeps_its_questions_for_a_while() {
-    let t0 = Timestamp::now();
-    let mut m = store::Missing::default();
-    assert!(!m.gone("s1", t0), "unknown once: maybe the node is only starting");
-    assert!(!m.gone("s1", t0 + jiff::SignedDuration::from_mins(29)));
-    assert_eq!(m.sessions(), vec!["s1".to_string()], "asked about again every minute");
-    // Found again: the clock starts over.
-    m.found("s1");
-    assert!(m.sessions().is_empty());
-    assert!(!m.gone("s1", t0 + jiff::SignedDuration::from_mins(40)));
-    assert!(m.gone("s1", t0 + jiff::SignedDuration::from_mins(40 + 30)), "unknown for the whole grace: it ended");
-    assert!(m.sessions().is_empty());
+fn a_question_stays_open_across_restarts_and_knows_its_sessions_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::open(dir.path().into()).unwrap();
+    s.ask("api review@laptop", "s1", ship(), Timestamp::now()).unwrap();
+    drop(s);
+    let s = Store::open(dir.path().into()).unwrap();
+    assert_eq!(s.sessions(), ["s1"], "shown again after the restart");
+    assert_eq!(s.open_of("s1").len(), 1);
+    assert_eq!(s.tab_of("s1").as_deref(), Some("api review"));
+    assert_eq!(s.tab_of("s2"), None);
+}
+
+#[test]
+fn a_person_dismisses_any_version_once_and_the_asker_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::open(dir.path().into()).unwrap();
+    s.ask("review@laptop", "s1", ship(), Timestamp::now()).unwrap();
+    let mut again = ship();
+    again.replaces = Some("q_1".into());
+    s.ask("review@laptop", "s1", again, Timestamp::now()).unwrap();
+    // Dismissed from a device still showing version 1: a dismissal names no answer, so the version doesn't matter.
+    let mut d = answer("q_1", 1, "nathan");
+    (d.answers, d.dismiss) = (vec![], true);
+    assert!(s.answer(&d).taken);
+    assert!(s.open_of("s1").is_empty(), "off every screen");
+    assert_eq!(s.unsent(), ["q_1"], "the asker is still to be told");
+    let late = s.answer(&answer("q_1", 2, "dana"));
+    assert_eq!(
+        (late.reason.as_deref(), late.answered_by.map(|b| b.person)),
+        (Some("dismissed"), Some("nathan".into()))
+    );
+    assert!(s.cancel("s1", "q_1", Timestamp::now()).is_err(), "not open any more");
+    assert!(
+        store::answer_message(s.get("q_1").unwrap()).starts_with(
+            "Your question q_1 (\"The release\") was dismissed by nathan from iPhone: they won't answer it."
+        )
+    );
+    assert_eq!(s.status("s1", Timestamp::now())["questions"][0]["state"], "dismissed");
+    s.sent("q_1");
+    assert!(Store::open(dir.path().into()).unwrap().unsent().is_empty(), "told once");
+    // A question for one person: only they dismiss it.
+    let mut for_dana = ship();
+    for_dana.to = Some("dana".into());
+    s.ask("review@laptop", "s1", for_dana, Timestamp::now()).unwrap();
+    let mut d = answer("q_2", 1, "nathan");
+    (d.answers, d.dismiss) = (vec![], true);
+    assert!(!s.answer(&d).taken);
+}
+
+/// An answer to a session that had ended resumes it. A resume that carried it is the send; one refused keeps the
+/// answer, waiting for the session (not a problem of the plugin's), with why in `status`; never resumed twice.
+#[test]
+fn an_answer_kept_when_its_session_cant_be_resumed_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::open(dir.path().into()).unwrap();
+    s.ask("review@laptop", "s1", ship(), Timestamp::now()).unwrap();
+    s.ask("review@laptop", "s1", ship(), Timestamp::now()).unwrap();
+    assert!(s.answer(&answer("q_1", 1, "nathan")).taken);
+    assert!(s.answer(&answer("q_2", 1, "nathan")).taken);
+    s.resumed("q_1", Timestamp::now(), None);
+    s.resumed("q_2", Timestamp::now(), Some("laptop doesn't know where session s1 worked".into()));
+    drop(s);
+    let mut s = Store::open(dir.path().into()).unwrap();
+    assert_eq!(s.unsent(), ["q_2"], "q_1 went with the resume");
+    assert_eq!(s.waiting_for_session(), ["q_2"]);
+    let st = s.status("s1", Timestamp::now());
+    let q2 = &st["questions"][1];
+    assert_eq!((q2["state"].as_str(), q2["sent"].as_bool()), (Some("answered"), Some(false)));
+    assert!(q2["resume"].as_str().unwrap().contains("couldn't be resumed (laptop doesn't know"), "{q2}");
+    assert!(st["questions"][0]["resume"].is_null() && st["questions"][0]["resumedAt"].is_string());
+    // The session came back: the answer went as a message.
+    s.sent("q_2");
+    assert!(s.unsent().is_empty() && s.waiting_for_session().is_empty());
+}
+
+#[test]
+fn the_person_is_told_plainly_what_became_of_an_answer_to_an_ended_session() {
+    use crate::Sent;
+    assert_eq!(Sent::Delivered.note(), None);
+    assert_eq!(
+        Sent::Resumed { tab: "api review".into() }.note().unwrap(),
+        "Its session had ended: answering resumed it (api review), with your answer as its first message."
+    );
+    let kept = Sent::Kept { why: "access control refused it".into() }.note().unwrap();
+    assert!(kept.starts_with("Its session has ended and couldn't be resumed (access control refused it). Your answer"));
+}
+
+/// A send cut short by a restart may have arrived: its mark survives the restart, so a session that ended since isn't
+/// resumed with the answer a second time (the model's counterexample: delivered, ended, restarted, resumed).
+#[test]
+fn a_send_under_way_is_on_disk_before_its_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::open(dir.path().into()).unwrap();
+    s.ask("review@laptop", "s1", ship(), Timestamp::now()).unwrap();
+    assert!(s.answer(&answer("q_1", 1, "nathan")).taken);
+    assert!(s.sending("q_1", true));
+    drop(s);
+    let mut s = Store::open(dir.path().into()).unwrap();
+    assert!(matches!(s.get("q_1").unwrap().state, State::Answered { sending: true, sent: false, .. }));
+    assert!(s.sending("q_1", false));
+    assert!(matches!(s.get("q_1").unwrap().state, State::Answered { sending: false, .. }));
 }
 
 #[test]
@@ -230,6 +317,7 @@ fn a_step_reads_as_done_their_words_or_both() {
             version: 1,
             answers: vec![QuestionAnswer { chosen, text: text.map(str::to_owned) }],
             by: by("nathan"),
+            dismiss: false,
         });
         assert!(taken.taken, "{taken:?}");
         assert_eq!(store::answer_lines(s.get(&q.form.id).unwrap()), [line]);

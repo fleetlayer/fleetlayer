@@ -2582,6 +2582,7 @@ async fn confirm(
 mod tests {
     use super::*;
     mod models;
+    mod questions;
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt;
@@ -3759,11 +3760,12 @@ mod tests {
                 post({
                     let s8 = seen.clone();
                     move |h: HeaderMap, axum::Json(b): axum::Json<serde_json::Value>| async move {
-                        s8.lock().unwrap().push((format!("form {} {} v{} {}", b["to"].as_str().unwrap_or_default(), b["formId"].as_str().unwrap_or_default(), b["version"], b["answers"]), person(&h)));
+                        s8.lock().unwrap().push((format!("form {} {} v{} {}{}", b["to"].as_str().unwrap_or_default(), b["formId"].as_str().unwrap_or_default(), b["version"], b["answers"], if b["dismiss"] == true { " dismiss" } else { "" }), person(&h)));
                         if b["answers"][0]["text"] == "late" {
                             return axum::Json(serde_json::json!({"done": "refused", "form": {"taken": false, "reason": "answered", "answeredBy": {"person": "kim", "from": "Kim's phone", "at": "2026-12-07T10:02:00Z"}}}));
                         }
-                        axum::Json(serde_json::json!({"done": "taken", "form": {"taken": true}}))
+                        let note = (b["answers"][0]["chosen"][0] == 0).then_some("Its session had ended: answering resumed it (api-tab), with your answer as its first message.");
+                        axum::Json(serde_json::json!({"done": "taken", "form": {"taken": true, "note": note}}))
                     }
                 }),
             )

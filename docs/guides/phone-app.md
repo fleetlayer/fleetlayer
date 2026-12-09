@@ -217,12 +217,20 @@ it twice can't answer anything twice, and the phone's own earlier answer coming 
 The card reuses the blocked-prompt card's pieces: a form becomes a question prompt (`SessionForm.asPrompt`), each
 option numbered by its place in the form, so what the card gathers maps straight back to the answer's `chosen`.
 
+A question outlives its session. When the session ends or its machine restarts, the control plane keeps listing it as ended
+while it has questions, so the card stays in its conversation and on Questions, marked "This session has ended:
+answering resumes it." Answering resumes the session with the answer as its first prompt, and the control plane's `note` on the
+reply (resumed, or couldn't be and the answer is kept) shows under the conversation's last entry and at the top of
+Questions for ten minutes, since the card itself goes once the question is answered. Under Send, Dismiss ends a question
+without an answer (`dismiss: true`, no answers): it leaves every screen and its asker is told. A dismissal goes
+through the same queue as an answer when there's no connection.
+
 Lessons from an earlier forms screen shaped it. Answers go back through the control plane in the form's own shape, not as a
 comment the agent has to go and find. Nothing is sent on a tap: a question with several parts is filled in, then sent
 once. The answer names the version it was given to, so one the agent has since changed is refused rather than applied
 to a different question, and a second answer is told who answered first and from which device. A form addressed to
-one person (`to`) is shown only to them. `shared/.../core/Forms.kt`, `app/Chats.kt` (`forms`, `answerForm`),
-`ui/ChatList.kt` (`FormView`).
+one person (`to`) is shown only to them. `shared/.../core/Forms.kt`, `app/Chats.kt` (`forms`, `answerForm`,
+`dismissForm`, `formNote`), `ui/ChatList.kt` (`FormView`).
 
 ## Changing a session's model
 

@@ -104,6 +104,9 @@ data class ChatEntry(val id: String, val kind: Kind) {
         /** A question the agent asked without stopping, for this person to answer when they like. */
         data class Form(val form: SessionForm) : Kind
 
+        /** What the fleet said about an answer just given here: its session had ended, and was resumed or couldn't be. */
+        data class FormNote(val text: String) : Kind
+
         data object Working : Kind
 
         /** Under a finished turn: when it ended. */
@@ -193,6 +196,9 @@ class Chats(
 
     /** Questions this phone's answer was taken for, by key: they leave the lists before their session stops carrying them. */
     private var answeredForms: Set<String> by mutableStateOf(emptySet())
+
+    /** What the fleet said about answers taken lately, by their session's address: shown in its chat for a while. */
+    private var formNotes: Map<String, FormNoted> by mutableStateOf(emptyMap())
     private var sendingForms: Job? = null
 
     /** Messages said to a session while it was working. */
@@ -523,13 +529,32 @@ class Chats(
      * The answer is written to the phone before it's sent, and sent from this model's own scope: a screen that closes,
      * or a card that scrolls away, can't cancel it half-sent (sc-11445).
      */
-    suspend fun answerForm(session: Session, form: SessionForm, answers: List<FormAnswer>): String? {
-        val answer = QueuedFormAnswer(session.address, form.id, form.version, answers)
+    suspend fun answerForm(session: Session, form: SessionForm, answers: List<FormAnswer>): String? =
+        actOnForm(QueuedFormAnswer(session.address, form.id, form.version, answers))
+
+    /**
+     * Dismisses a question: it ends without an answer, leaves every screen, and its asker is told. Null once it's taken or
+     * kept to send (no connection), else why not (someone answered first, the agent withdrew it).
+     */
+    suspend fun dismissForm(session: Session, form: SessionForm): String? =
+        actOnForm(QueuedFormAnswer(session.address, form.id, form.version, emptyList(), dismiss = true))
+
+    private suspend fun actOnForm(answer: QueuedFormAnswer): String? {
         formProblems = formProblems - answer.key
         unreachedForms = unreachedForms - answer.key
         keepQueuedForms(queuedFormAnswers.filter { it.key != answer.key } + answer)
-        return scope.async { settle(answer, sendForm(answer.to, answer.formId, answer.version, answer.answers)) }.await()
+        return scope.async { settle(answer, sendForm(answer)) }.await()
     }
+
+    /** What the fleet said about the answer last taken on this session, for ten minutes after: it was resumed, or not. */
+    fun formNote(session: Session): String? =
+        formNotes[session.address]?.takeIf { clock() - it.at < FORM_NOTE_SHOWN }?.text
+
+    /** The notes about answers taken lately across these sessions, with their session: the newest first. */
+    fun formNotes(sessions: List<Session>): List<Pair<Session, String>> =
+        sessions.mapNotNull { s -> formNotes[s.address]?.takeIf { clock() - it.at < FORM_NOTE_SHOWN }?.let { s to it } }
+            .sortedByDescending { it.second.at }
+            .map { it.first to it.second.text }
 
     /** What happened to an answer, recorded; null once taken, else what the question shows. */
     private fun settle(answer: QueuedFormAnswer, sent: FormSent): String? = when (sent) {
@@ -575,19 +600,26 @@ class Chats(
         data class Refused(val why: String) : FormState
     }
 
+    private class FormNoted(val text: String, val at: Instant)
+
     private sealed interface FormSent {
         data object Taken : FormSent
         data class Refused(val why: String) : FormSent
         data object NoConnection : FormSent
     }
 
-    private suspend fun sendForm(to: String, formId: String, version: Int, answers: List<FormAnswer>): FormSent = try {
-        val acted = client.answerForm(to, formId, version, answers)
+    private suspend fun sendForm(answer: QueuedFormAnswer): FormSent = try {
+        val acted = client.answerForm(answer.to, answer.formId, answer.version, answer.answers, answer.dismiss)
+        val from = acted.answeredFrom?.let { " from $it" } ?: ""
         when {
-            acted.taken -> FormSent.Taken
-            // Its own answer, sent again after the first try's reply was lost.
+            acted.taken -> {
+                acted.note?.let { formNotes = formNotes + (answer.to to FormNoted(it, clock())) }
+                FormSent.Taken
+            }
+            // Its own answer or dismissal, sent again after the first try's reply was lost.
             acted.answeredBy != null && acted.answeredBy == me -> FormSent.Taken
-            acted.answeredBy != null -> FormSent.Refused("Answered by ${acted.answeredBy}" + (acted.answeredFrom?.let { " from $it" } ?: "") + ".")
+            acted.reason == "dismissed" && acted.answeredBy != null -> FormSent.Refused("Dismissed by ${acted.answeredBy}$from.")
+            acted.answeredBy != null -> FormSent.Refused("Answered by ${acted.answeredBy}$from.")
             else -> FormSent.Refused(formRefusal(acted.reason))
         }
     } catch (e: CancellationException) {
@@ -616,7 +648,7 @@ class Chats(
             while (queuedFormAnswers.isNotEmpty()) {
                 delay(backoff.next())
                 for (answer in queuedFormAnswers.toList()) {
-                    val sent = sendForm(answer.to, answer.formId, answer.version, answer.answers)
+                    val sent = sendForm(answer)
                     // Taken or refused meanwhile from the screen: nothing more to record.
                     if (queuedFormAnswers.none { it.key == answer.key }) continue
                     if (sent == FormSent.NoConnection) unreachedForms = unreachedForms + answer.key else settle(answer, sent)
@@ -883,6 +915,7 @@ class Chats(
         }
         session.prompt?.let { out += ChatEntry("prompt-${it.id}", ChatEntry.Kind.Prompt(it)) }
         for (form in forms(session)) out += ChatEntry("form-${form.id}-${form.version}", ChatEntry.Kind.Form(form))
+        formNote(session)?.let { out += ChatEntry("form-note", ChatEntry.Kind.FormNote(it)) }
         if (session.status == Status.WORKING) out += ChatEntry("working", ChatEntry.Kind.Working)
         // Send now sits under the last waiting message only, and is there as soon as the message is.
         if (early.isNotEmpty()) {
@@ -1105,6 +1138,9 @@ class Chats(
         const val FORM_ANSWERS = "form-answers"
         const val TRIES = "say-tries"
 
+        /** How long the fleet's note about a taken answer stays in its session's chat. */
+        val FORM_NOTE_SHOWN = 10.minutes
+
         /** A record laid out as the iPhone app lays it out: two spaces, keys sorted, slashes as they are. */
         @OptIn(ExperimentalSerializationApi::class)
         val PRETTY = Json {
@@ -1143,6 +1179,7 @@ internal fun formRefusal(reason: String?): String = when {
     reason.contains("version", ignoreCase = true) || reason.contains("changed", ignoreCase = true) ->
         "The question changed. Look again and answer."
     reason.contains("withdrawn", ignoreCase = true) -> "The agent took that question back."
+    reason.contains("dismissed", ignoreCase = true) -> "That question was dismissed."
     reason.contains("gone", ignoreCase = true) || reason.contains("expired", ignoreCase = true) -> "That question is gone."
     else -> reason
 }

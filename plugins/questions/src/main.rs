@@ -7,7 +7,12 @@
 //! (`_fleetlayer.dev/form/answer`) and sends it to the session with the question's own delivery ID. Agents reach it
 //! through the `questions` tool the same node shares, `fleetlayer-questions serve --caller {caller}`.
 //!
-//! It has no settings: its state is `~/.local/state/fleetlayer/questions`. Grants: `session.forms`, `sessions.query`, `message.send`, `event.publish`.
+//! A question outlives its session: it stays on the session, shown as ended, until it's answered, withdrawn by its
+//! asker or dismissed by a person. An answer to a session that has ended resumes it (`_fleetlayer.dev/session/start`
+//! with `resume`), the answer its first prompt; one that can't be resumed is kept, and the person told why.
+//!
+//! It has no settings: its state is `~/.local/state/fleetlayer/questions`. Grants: `session.forms`, `sessions.query`,
+//! `message.send`, `event.publish`, `session.start`.
 
 mod store;
 #[cfg(test)]
@@ -56,6 +61,11 @@ enum Command {
 struct Config {}
 
 const NODE_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a resume through the control plane may take: a session start waits for the agent to take input.
+const RESUME_TIMEOUT: Duration = Duration::from_secs(150);
+/// How long the person's device waits to hear what became of an answer to an ended session (its resume) before it's
+/// told the answer was taken and the resume goes on without it: inside the node's 20 seconds for a form's answer.
+const ANSWER_WAIT: Duration = Duration::from_secs(12);
 pub const TOOLS: &[&str] = &["ask", "status", "cancel"];
 
 /// Whether the node said the message may have arrived (a timeout on the way, a resend of one being handed over).
@@ -78,8 +88,40 @@ pub struct Plugin {
     node: OnceCell<String>,
     /// Why the last send of an answer failed, while one is still to send.
     stuck: Mutex<Option<String>>,
-    /// Sessions the node said it doesn't have, while their questions wait to see whether it was only starting up.
-    missing: Mutex<store::Missing>,
+    /// Sessions with open questions the node said it doesn't have yet (it's starting, and its session managers haven't
+    /// listed theirs): shown again every minute. Their questions stay open, whatever happens.
+    unshown: Mutex<std::collections::BTreeSet<String>>,
+    /// Questions whose answer is being sent now, so two sends (the answer's own, the minute's) never resume twice.
+    sending: Mutex<std::collections::BTreeSet<String>>,
+}
+
+/// What became of an answer's send.
+#[derive(Debug, PartialEq)]
+pub enum Sent {
+    /// Handed to the session (or held for it, or it may have arrived).
+    Delivered,
+    /// Its session had ended and was resumed with it, in tab `tab`.
+    Resumed { tab: String },
+    /// Its session had ended and couldn't be resumed: kept.
+    Kept { why: String },
+    /// Not sent: tried again in a minute, or already being sent.
+    Later,
+}
+
+impl Sent {
+    /// What the person who answered is told, beside "taken".
+    pub fn note(&self) -> Option<String> {
+        match self {
+            Sent::Resumed { tab } => Some(format!(
+                "Its session had ended: answering resumed it ({tab}), with your answer as its first message."
+            )),
+            Sent::Kept { why } => Some(format!(
+                "Its session has ended and couldn't be resumed ({why}). Your answer is kept: the agent gets it if its \
+                 session comes back."
+            )),
+            Sent::Delivered | Sent::Later => None,
+        }
+    }
 }
 
 impl Plugin {
@@ -89,7 +131,8 @@ impl Plugin {
             peer: OnceCell::new(),
             node: OnceCell::new(),
             stuck: Mutex::new(None),
-            missing: Mutex::new(store::Missing::default()),
+            unshown: Mutex::new(Default::default()),
+            sending: Mutex::new(Default::default()),
         }
     }
 
@@ -122,43 +165,94 @@ impl Plugin {
             .ok_or_else(|| format!("no session {name} on {node}"))
     }
 
-    /// Put the session's open questions on it.
+    /// Whether the node runs session `session_id` now (an answer to one that ended resumes it).
+    async fn running(&self, session_id: &str) -> bool {
+        let Ok(peer) = self.peer() else { return false };
+        let Ok(v) = peer.request_within::<_, Value>(ext::method::SESSIONS_QUERY, &json!({}), NODE_TIMEOUT).await else {
+            return false;
+        };
+        v["sessions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|s| s["sessionId"] == session_id && s["ended"].is_null() && s["meta"]["running"] != json!(false))
+    }
+
+    /// Put the session's open questions on it, with its tab, so a node that no longer lists it (it ended before the
+    /// node restarted) lists it again, ended, to show them.
     async fn show(&self, session_id: &str) {
-        let forms = match self.store.lock().await.as_ref() {
-            Some(s) => s.open_of(session_id),
+        let (forms, tab) = match self.store.lock().await.as_ref() {
+            Some(s) => (s.open_of(session_id), s.tab_of(session_id)),
             None => return,
         };
         let Ok(peer) = self.peer() else { return };
-        let p = SessionForms { session_id: session_id.into(), forms };
+        let p = SessionForms { session_id: session_id.into(), forms, tab };
         match peer.request_within::<_, Value>(ext::method::SESSION_FORMS, &p, NODE_TIMEOUT).await {
-            Ok(_) => self.missing.lock().await.found(session_id),
-            // The node refuses forms for a session it doesn't have. Right after it starts it has listed none yet, so
-            // its questions end only once it has gone on not having it (`MISSING_GRACE_SECS`), asked every minute.
+            Ok(_) => {
+                self.unshown.lock().await.remove(session_id);
+            }
+            // The node refuses forms for a session it doesn't have until its session managers have listed theirs
+            // (right after it starts): shown again every minute. A question never ends because of this (7 Dec 2026, a
+            // deploy withdrew q_13 and q_14).
             Err(e) if e.code == code::REFUSED && e.message.starts_with("no session") => {
-                if self.missing.lock().await.gone(session_id, Timestamp::now())
-                    && let Some(s) = self.store.lock().await.as_mut()
-                {
-                    s.retire(session_id, Timestamp::now());
-                }
+                self.unshown.lock().await.insert(session_id.to_string());
             }
             Err(e) => tracing::warn!("couldn't show {session_id}'s questions: {}", e.message),
         }
     }
 
-    /// Send the answer to `id` to its session, once: its delivery ID is the question's. Delivered, held for a paused
-    /// session, or "it may have arrived" all count as sent (at most once; `status` still shows the answer); a session
-    /// that ended gets nothing more; anything else is tried again and reported.
-    async fn deliver(&self, id: &str) {
-        let (to, text, delivery_id) = {
-            let store = self.store.lock().await;
-            let Some(s) = store.as_ref() else { return };
-            let Some(q) = s.get(id) else { return };
-            (q.session_id.clone(), store::answer_message(q), s.delivery_id(id))
+    /// Send the answer to `id` (or the news it was dismissed) to its session, once: its delivery ID is the
+    /// question's. Delivered, held for a paused session, or "it may have arrived" all count as sent (at most once;
+    /// `status` still shows the answer). A session that has ended is resumed with the answer as its first prompt
+    /// ([`Plugin::resume_with`]); a dismissal isn't worth a resume. Anything else is tried again and reported.
+    async fn deliver(&self, id: &str) -> Sent {
+        if !self.sending.lock().await.insert(id.to_string()) {
+            return Sent::Later;
+        }
+        let sent = self.deliver_once(id).await;
+        self.sending.lock().await.remove(id);
+        sent
+    }
+
+    async fn deliver_once(&self, id: &str) -> Sent {
+        let (to, text, delivery_id, dismissed, resume_tried, cut_short) = {
+            let mut store = self.store.lock().await;
+            let Some(s) = store.as_mut() else { return Sent::Later };
+            let Some(q) = s.get(id) else { return Sent::Later };
+            // `sending` still set: a send before a restart never had its outcome, and may have arrived.
+            let (dismissed, resume_tried, cut_short) = match &q.state {
+                store::State::Answered { sent: false, resume, sending, .. } => (false, resume.is_some(), *sending),
+                store::State::Dismissed { sent: false, .. } => (true, false, false),
+                _ => return Sent::Later,
+            };
+            let picked = (q.session_id.clone(), store::answer_message(q), s.delivery_id(id));
+            if !s.sending(id, true) {
+                return Sent::Later;
+            }
+            (picked.0, picked.1, picked.2, dismissed, resume_tried, cut_short)
         };
-        let Ok(peer) = self.peer() else { return };
+        let sent = self.send_or_resume(id, &to, text, delivery_id, dismissed, resume_tried, cut_short).await;
+        if let Some(s) = self.store.lock().await.as_mut() {
+            s.sending(id, false);
+        }
+        sent
+    }
+
+    async fn send_or_resume(
+        &self,
+        id: &str,
+        to: &str,
+        text: String,
+        delivery_id: String,
+        dismissed: bool,
+        resume_tried: bool,
+        cut_short: bool,
+    ) -> Sent {
+        let to = to.to_string();
+        let Ok(peer) = self.peer() else { return Sent::Later };
         let m = MessageSend {
             to: to.clone(),
-            text,
+            text: text.clone(),
             untrusted: false,
             subkind: Some("answer".into()),
             refuse_if_blocked: false,
@@ -173,20 +267,88 @@ impl Plugin {
             Err(e) if !(e.code == code::HELD || may_have_arrived(&e) || gone(&e)) => {
                 tracing::warn!("couldn't send the answer to {id} yet: {}", e.message);
                 *self.stuck.lock().await = Some(format!("the answer to {id} couldn't be sent yet: {}", e.message));
-                return;
+                return Sent::Later;
             }
-            Err(e) if gone(&e) => tracing::info!("{to} ended before the answer to {id} reached it: {}", e.message),
+            Err(e) if gone(&e) && dismissed => {
+                tracing::info!("{to} has ended: it isn't resumed to hear {id} was dismissed ({})", e.message);
+            }
+            // Kept already: it waits for its session to come back, and isn't resumed again.
+            Err(_) if resume_tried => return Sent::Later,
+            // A send before a restart may have handed it over before the session ended: never twice.
+            Err(e) if gone(&e) && cut_short => {
+                tracing::info!(
+                    "{to} has ended, and the answer to {id} may have reached it before a restart: not resumed"
+                );
+            }
+            Err(e) if gone(&e) => {
+                tracing::info!("{to} has ended: resuming it with the answer to {id} ({})", e.message);
+                return self.resume_with(id, &to, text).await;
+            }
             Err(e) => tracing::info!(ms, "handed the answer to {id} to the node for {to}: {}", e.message),
             Ok(_) => tracing::info!(ms, "sent the answer to {id} to {to}"),
         }
         if let Some(s) = self.store.lock().await.as_mut() {
             s.sent(id);
         }
+        Sent::Delivered
+    }
+
+    /// Resume session `session_id`, which has ended, with the answer to `id` as its first prompt: through the node and
+    /// the control plane, as `plugin:questions@<node>` (decided as a start of that session, which needs its `close`
+    /// and `read` too), framed as the plugin's message, as a delivered answer is. A resume that may have started counts
+    /// as sent (at most once); one refused is kept, with why. Not linked to the control plane now: tried again later.
+    async fn resume_with(&self, id: &str, session_id: &str, text: String) -> Sent {
+        let Ok(peer) = self.peer() else { return Sent::Later };
+        let tab = self.store.lock().await.as_ref().and_then(|s| s.tab_of(session_id));
+        let mut p = json!({"resume": session_id, "prompt": text, "notify": "off",
+            "why": format!("a person answered its question {id} after it ended")});
+        if let Some(t) = &tab {
+            p["tab"] = json!(t);
+        }
+        let r = peer.request_within::<_, Value>(ext::method::SESSION_START, &p, RESUME_TIMEOUT).await;
+        let now = Timestamp::now();
+        let definite = |e: &RpcError| {
+            [code::REFUSED, code::NO_SUCH, code::UNKNOWN_SESSION, code::INVALID_PARAMS].contains(&e.code)
+                && !may_have_arrived(e)
+        };
+        let sent = match r {
+            Ok(v) => {
+                let tab = v["tab"].as_str().map(str::to_string).or(tab).unwrap_or_else(|| session_id.to_string());
+                tracing::info!(%tab, "resumed {session_id} with the answer to {id}");
+                Sent::Resumed { tab }
+            }
+            Err(e) if e.code == code::NOT_HERE => {
+                tracing::warn!("couldn't resume {session_id} for {id} yet: {}", e.message);
+                *self.stuck.lock().await = Some(format!("the answer to {id} couldn't be sent yet: {}", e.message));
+                return Sent::Later;
+            }
+            Err(e) if definite(&e) => {
+                tracing::warn!("couldn't resume {session_id} for {id}: {}", e.message);
+                if let Some(s) = self.store.lock().await.as_mut() {
+                    s.resumed(id, now, Some(e.message.clone()));
+                }
+                return Sent::Kept { why: e.message };
+            }
+            // Timed out, or failed after it may have started: never asked twice.
+            Err(e) => {
+                tracing::warn!("{session_id}'s resume for {id} may have started: {}", e.message);
+                Sent::Resumed { tab: tab.unwrap_or_else(|| session_id.to_string()) }
+            }
+        };
+        if let Some(s) = self.store.lock().await.as_mut() {
+            s.resumed(id, now, None);
+        }
+        sent
     }
 
     /// Whether it does its job: an answer it took and couldn't hand over is a problem until it's sent.
     async fn report(&self) {
-        let unsent = self.store.lock().await.as_ref().map(Store::unsent).unwrap_or_default();
+        let (unsent, waiting) = match self.store.lock().await.as_ref() {
+            Some(s) => (s.unsent(), s.waiting_for_session()),
+            None => Default::default(),
+        };
+        // An answer kept for a session that couldn't be resumed waits on that session, not on this plugin.
+        let unsent: Vec<String> = unsent.into_iter().filter(|id| !waiting.contains(id)).collect();
         let mut stuck = self.stuck.lock().await;
         if unsent.is_empty() {
             *stuck = None;
@@ -266,8 +428,8 @@ impl Plugin {
             self.show(&s).await;
         }
         loop {
-            let missing = self.missing.lock().await.sessions();
-            for s in missing {
+            let unshown: Vec<String> = self.unshown.lock().await.iter().cloned().collect();
+            for s in unshown {
                 self.show(&s).await;
             }
             let unsent = self.store.lock().await.as_ref().map(Store::unsent).unwrap_or_default();
@@ -333,12 +495,19 @@ impl Handler for Shared {
                     Some(s) => s.answer(&a),
                     None => return Err(RpcError::refused("the questions plugin hasn't started yet")),
                 };
+                let mut answered = answered;
                 if answered.taken {
+                    let ended = !a.dismiss && !self.0.running(&a.session_id).await;
                     let plugin = self.0.clone();
-                    tokio::spawn(async move {
+                    let sending = tokio::spawn(async move {
                         plugin.show(&a.session_id).await;
-                        plugin.deliver(&a.form_id).await;
+                        plugin.deliver(&a.form_id).await
                     });
+                    // The person hears whether a session that had ended was resumed with their answer, when that's
+                    // known in time; the send goes on either way.
+                    if ended && let Ok(Ok(sent)) = tokio::time::timeout(ANSWER_WAIT, sending).await {
+                        answered.note = sent.note();
+                    }
                 }
                 answer(&answered)
             }

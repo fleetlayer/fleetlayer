@@ -27,7 +27,7 @@ fleetlayer ask "Which checks?" --option lint --option tests --option e2e --many
 fleetlayer ask "What should the banner say?" --text
 fleetlayer ask --done "Create the deploy key in the hosting console and paste it into …"   # a step for them to do
 fleetlayer ask --form - < question.json                          # up to four questions at once
-fleetlayer ask status                                            # your questions: open, answered, withdrawn (or ask list)
+fleetlayer ask status                                            # your questions: open, answered, withdrawn, dismissed (or ask list)
 fleetlayer ask cancel q_3                                        # you don't need it any more
 fleetlayer ask pending                                           # every question waiting, this session's first
 fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: answers to the old one are refused
@@ -52,6 +52,19 @@ fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: a
 - `--title` names the whole form, and `--priority high` for something that holds up real work. Each question
   notifies the person's phone; `--priority low` doesn't (it waits in their apps), for things that can wait.
 - At most eight open questions per session. Withdraw the ones you no longer need, so the person isn't asked for nothing.
+
+## Your questions outlive you
+
+- A question stays open when your session ends, is closed or its machine restarts or deploys. The person still sees
+  it, marked "This session has ended: answering resumes it." So a session may finish and close with questions open:
+  it doesn't need to stay up waiting for them.
+- When the person answers after your session ended, the answer resumes it (the same session, by its ID), and the
+  answer is its first message. Pick up from there: read back what you were doing, then act on the answer.
+- Withdraw (`fleetlayer ask cancel`) anything you no longer need before you finish: nothing else takes it away.
+- The person may dismiss a question instead of answering: you get "Your question q_3 … was dismissed by alice from
+  iPhone: they won't answer it." Go on without it, or ask again differently if you still need it.
+- `fleetlayer ask status` shows an answer that couldn't resume its session ("couldn't be resumed (…): the answer is
+  kept") and when a resume carried one.
 - Never ask for a password, a token or a key: answers are stored and shown on every device. For a secret the person must paste
   into 1Password, ask with `--done` and the link `fleetlayer secrets link "op://<vault>/<item>/<field>"` prints (it makes the
   item first), and name the vault, the item and the field (the `fleetlayer-1password` skill).

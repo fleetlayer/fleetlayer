@@ -18,6 +18,11 @@ question stand on its own: they may see only the question, not the conversation 
 questions plugin yet, `fleetlayer ask` says so ("doesn't share a questions tool with this session"): ask with your
 harness's question tool instead.
 
+**Questions outlive the session that asked them.** A question stays open on the person's screens when your session
+ends, is closed or its machine restarts, marked as ended; their answer resumes your session with the answer as its
+first message, and they can dismiss it instead (you're told). So finishing or closing never takes a question away:
+withdraw (`fleetlayer ask cancel`) only what you no longer need.
+
 **Don't stop to wait.** Your harness's own question tool (in Claude Code, its multiple-choice question) also reaches
 their apps, but it stops your session until they answer: no messages, CI results or alerts in the meantime, sometimes
 for a whole night. Use it only when you truly can't go on without the answer, and then only after you've done
@@ -80,7 +85,8 @@ them where.
   the session had and waits until it's idle with nothing typed; never close and resume by hand for this.
 - **Close sessions whose work is done** (`fleetlayer session close`), after noting their session IDs
   (`fleetlayer sessions --json`), so they can come back. Close only your own, or ones the person said may go; never
-  another agent's to make room, and never a long-running role (it compacts instead).
+  another agent's to make room, and never a long-running role (it compacts instead). Its open questions stay with the person, and
+  answering one resumes it.
 - **When your work is done, stop the noise; close only what was started for that work.** Don't sit answering each
   incoming notice (a push, a CI result) with "nothing to do": unsubscribe from what you no longer need, or hand those
   subscriptions to whoever owns those repositories or channels now (tell them which). Then:

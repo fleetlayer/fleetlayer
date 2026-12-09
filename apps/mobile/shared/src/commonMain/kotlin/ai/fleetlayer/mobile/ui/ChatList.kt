@@ -22,6 +22,7 @@ import ai.fleetlayer.mobile.core.Status
 import ai.fleetlayer.mobile.core.TimelineItem
 import ai.fleetlayer.mobile.core.TimelineRow
 import ai.fleetlayer.mobile.core.ToolRow
+import ai.fleetlayer.mobile.core.formSessionMark
 import ai.fleetlayer.mobile.core.homeAsTilde
 import ai.fleetlayer.mobile.core.sentFiles
 import androidx.compose.animation.core.Animatable
@@ -213,6 +214,7 @@ fun EntryView(entry: ChatEntry, session: Session, agent: String?, user: String?,
         is ChatEntry.Kind.Queued -> QueuedView(session, kind.text, kind.last, kind.images, kind.files, entry.sentID, chats)
         is ChatEntry.Kind.Prompt -> PromptView(session, kind.prompt, chats)
         is ChatEntry.Kind.Form -> FormView(session, kind.form, chats)
+        is ChatEntry.Kind.FormNote -> FormNoteLine(kind.text)
         ChatEntry.Kind.Working -> WorkingLine()
         is ChatEntry.Kind.Done -> DoneLine(kind.at)
         ChatEntry.Kind.Older -> Box(Modifier.fillMaxWidth().height(20.dp), contentAlignment = Alignment.Center) {
@@ -668,7 +670,8 @@ private fun PromptView(session: Session, prompt: BlockedPrompt, chats: Chats) {
 /**
  * A question the agent asked without stopping (sc-10287), on a card of its own colour: the session keeps working while
  * it waits. Filled in as a blocked prompt's questions are, and sent with Send, never on a tap: nothing is waiting on
- * it, so a slip shouldn't answer for the person. It goes from the chat once the agent has the answer.
+ * it, so a slip shouldn't answer for the person. Dismiss ends it without an answer. It goes from the chat once the
+ * agent has the answer. A question outlives its session: on an ended one, the card says answering resumes it.
  */
 @Composable
 internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
@@ -679,6 +682,7 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
     val state = chats.formState(session, form)
     val busy = state == Chats.FormState.Sending || state == Chats.FormState.Unreached
     val open = !busy
+    val mark = formSessionMark(session)
     var folded by rememberSaveable(form.id) { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().background(colours.orange.copy(alpha = 0.1f), RoundedCornerShape(14.dp)).padding(14.dp),
@@ -692,11 +696,13 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
             FormProblem(state)
             return@Column
         }
+        mark?.let { Txt(it, Type.caption, colours.secondary) }
         form.title?.let { Txt(it, Type.headline) }
         val several = form.questions.size > 1
         val go: (List<FormAnswer>) -> Unit = { given -> scope.launch { chats.answerForm(session, form, given) } }
+        val dismiss: () -> Unit = { scope.launch { chats.dismissForm(session, form) } }
         if (form.oneClick) {
-            StepView(form, open, busy, go)
+            StepView(form, open, busy, go, dismiss)
             FormProblem(state) { chats.dropQueuedForm(session, form) }
             return@Column
         }
@@ -725,6 +731,8 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
             val given = answers.answers() ?: return@SendButton
             go(form.answers(given))
         }
+        // Secondary to Send: ends the question without an answer, and its asker is told.
+        DismissButton(open, dismiss)
         FormProblem(state) { chats.dropQueuedForm(session, form) }
     }
 }
@@ -747,7 +755,7 @@ private fun FormProblem(state: Chats.FormState, drop: (() -> Unit)? = null) {
  * sent on its own.
  */
 @Composable
-private fun StepView(form: SessionForm, open: Boolean, busy: Boolean, go: (List<FormAnswer>) -> Unit) {
+private fun StepView(form: SessionForm, open: Boolean, busy: Boolean, go: (List<FormAnswer>) -> Unit, dismiss: () -> Unit) {
     var noting by remember(form.id, form.version) { mutableStateOf(false) }
     var note by remember(form.id, form.version) { mutableStateOf("") }
     QuestionText(form.questions[0].question)
@@ -765,6 +773,7 @@ private fun StepView(form: SessionForm, open: Boolean, busy: Boolean, go: (List<
         else -> {
             SendButton("Done", open, busy) { go(form.stepAnswers()) }
             StepLink("Can't do it yet") { noting = true }
+            DismissButton(open, dismiss)
         }
     }
 }
@@ -859,6 +868,19 @@ private fun SendButton(title: String, enabled: Boolean, busy: Boolean = false, g
         // While it goes: a spinner in place of the words, so the button keeps its size.
         if (busy) Spinner(Modifier.semantics { contentDescription = "Sending your answer" }, size = 18.dp, colour = ink) else Txt(title, Type.subheadline.weight(FontWeight.SemiBold), ink)
     }
+}
+
+@Composable
+private fun DismissButton(enabled: Boolean, go: () -> Unit) {
+    BigButton(enabled = enabled, prominent = false, modifier = Modifier.fillMaxWidth(), height = 36.dp, go = go) { ink ->
+        Txt("Dismiss", Type.subheadline, ink)
+    }
+}
+
+/** What the fleet said about an answer just given: its session had ended, and was resumed or couldn't be. */
+@Composable
+internal fun FormNoteLine(text: String) {
+    Txt(text, Type.caption, colours.secondary, Modifier.fillMaxWidth())
 }
 
 /** Shown for the moment before anything is known about a conversation: never a blank screen. */

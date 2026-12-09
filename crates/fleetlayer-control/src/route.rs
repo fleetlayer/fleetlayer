@@ -1364,13 +1364,17 @@ pub async fn answer_from_terminal(
     let target = format!("{session}@{node}");
     crate::authz::act_rate(app, caller, &target)?;
     crate::authz::check_why(app, tenant, caller, "message", &target, None).await?;
-    let l::SessionAction::FormAnswer { form_id, version, answers, .. } = &action else {
+    let l::SessionAction::FormAnswer { form_id, version, answers, dismiss, .. } = &action else {
         return Err(RpcError::invalid_params("only a form's answer comes from a terminal this way"));
     };
-    let t = format!(
-        "answer form {form_id} (version {version}) from {caller}'s terminal with {}",
-        serde_json::to_string(answers).unwrap_or_default()
-    );
+    let t = if *dismiss {
+        format!("dismiss form {form_id} from {caller}'s terminal")
+    } else {
+        format!(
+            "answer form {form_id} (version {version}) from {caller}'s terminal with {}",
+            serde_json::to_string(answers).unwrap_or_default()
+        )
+    };
     let record = |reason: String| crate::audit::Entry {
         decision: "allowed".into(),
         subject: caller.into(),
@@ -1543,6 +1547,7 @@ async fn act_as_with(
         // What the restarted session may be told, as its asker's message: on record like anything typed.
         l::SessionAction::Restart { reason: Some(r), .. } => Some(format!("restart it, telling it why: {r}")),
         l::SessionAction::Restart { .. } => None,
+        l::SessionAction::FormAnswer { form_id, dismiss: true, .. } => Some(format!("dismiss form {form_id}")),
         l::SessionAction::FormAnswer { form_id, version, answers, .. } => Some(format!(
             "answer form {form_id} (version {version}) with {}",
             serde_json::to_string(answers).unwrap_or_default()

@@ -106,6 +106,43 @@ class FormTests {
         assertEquals("version", acted("""{"done":"refused","form":{"taken":false,"reason":"version"}}""").reason)
         // A reply with no form still says whether it was taken.
         assertTrue(acted("""{"done":"taken"}""").taken)
+        assertNull(acted("""{"done":"taken"}""").note)
+        assertEquals("dismissed", acted("""{"done":"refused","form":{"taken":false,"reason":"dismissed"}}""").reason)
+        // An answer to an ended session's question says what became of the session.
+        val resumed = acted("""{"done":"taken","form":{"taken":true,"note":"Its session had ended: answering resumed it (docs@server)."}}""")
+        assertTrue(resumed.taken)
+        assertEquals("Its session had ended: answering resumed it (docs@server).", resumed.note)
+        assertNull(acted("""{"done":"taken","form":{"taken":true,"note":"  "}}""").note)
+    }
+
+    @Test
+    fun aDismissalIsSentAndKeptWithNoAnswers() {
+        val body = APIRequest.answerForm("docs@server", "f-1", 3, emptyList(), dismiss = true).body!!.decodeToString()
+        assertEquals("""{"answers":[],"dismiss":true,"formId":"f-1","to":"docs@server","version":3}""", body)
+        // An answer never says dismiss.
+        assertFalse(APIRequest.answerForm("docs@server", "f-1", 3, emptyList()).body!!.decodeToString().contains("dismiss"))
+
+        val kept = QueuedFormAnswer("docs@server", "f-1", 3, emptyList(), dismiss = true)
+        assertEquals(kept, QueuedFormAnswer.fromJson(Json.parseToJsonElement(kept.toJson().toString())))
+        // One kept by an older version, with no dismiss, reads as an answer.
+        assertFalse(QueuedFormAnswer.fromJson(Json.parseToJsonElement("""{"to":"a@b","formId":"f","version":1,"answers":[]}""")).dismiss)
+    }
+
+    @Test
+    fun anEndedSessionsQuestionsAreReadAndItsCardSaysAnsweringResumesIt() {
+        val ended = Session.fromJson(
+            Json.parseToJsonElement(
+                """{"node":"server","sessionId":"docs-1","ended":"2026-12-08T01:00:00Z","meta":{"tab":"docs","running":false,
+                   "forms":[{"id":"f-1","version":1,"questions":[{"question":"Ship it?","kind":"yesNo"}]}]}}""",
+            ),
+        )
+        assertTrue(ended.ended)
+        assertFalse(ended.running)
+        assertEquals(listOf("f-1"), ended.forms?.map { it.id })
+        assertEquals("This session has ended: answering resumes it.", formSessionMark(ended))
+        val running = session(""""forms":[{"id":"f-1","version":1,"questions":[]}]""")
+        assertFalse(running.ended)
+        assertNull(formSessionMark(running))
     }
 
     /** A lone step is answered in one tap (Nathan, 8 Dec, q_37): Done, or only a note saying what's in the way. */

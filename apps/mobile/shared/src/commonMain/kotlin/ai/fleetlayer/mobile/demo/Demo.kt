@@ -476,6 +476,11 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                     return@withLock 200 to JsonObject(acted + mapOf("done" to JsonPrimitive("refused"), "form" to obj("taken" to false, "reason" to "answered", "answeredBy" to by)))
                 }
                 formOpen = false
+                // Dismissed: it ends without an answer, and the agent goes on without one.
+                if (body.bool("dismiss") == true) {
+                    rev += 1
+                    return@withLock 200 to JsonObject(acted + mapOf("done" to JsonPrimitive("taken"), "form" to obj("taken" to true)))
+                }
                 docs += obj("id" to "${docs.size.toLong() * STEP}.0", "kind" to "assistant", "text" to "Thanks. The quick start leads with the Mac.", "at" to time(Clock.System.now()))
                 rev += 1
                 200 to JsonObject(acted + mapOf("done" to JsonPrimitive("taken"), "form" to obj("taken" to true)))

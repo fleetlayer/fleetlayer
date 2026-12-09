@@ -553,8 +553,11 @@ pub(super) fn restart_form(x: &crate::model::Session, base: &str, csrf: &str, ca
 /// `POST /_/questions/<node>/<session>/<form>`: a question an agent asked without stopping, answered on the
 /// Questions page or the session's page (sc-10503), as the person, through the control plane's
 /// `POST /v1/sessions/form-answer`. The control plane checks they may answer the session, the session's node that the
-/// form is theirs, and the form's plugin takes the first answer; what happened comes back in the phone's words. The
-/// page's script asks for JSON (`{ok, words}`); without script, the form posts and comes back to Questions.
+/// form is theirs, and the form's plugin takes the first answer; what happened comes back in the phone's words. A
+/// `dismiss` field dismisses the question instead (Dismiss on the card): it goes as `dismiss: true` with no answers,
+/// checked the same way, and ends the question whatever its version. A taken answer's `note` from the control plane
+/// (its session had ended and was resumed with it) is said to the person. The page's script asks for JSON
+/// (`{ok, words, note}`); without script, the form posts and comes back to Questions.
 pub(super) async fn form_answer(
     State(app): St,
     headers: HeaderMap,
@@ -565,14 +568,17 @@ pub(super) async fn form_answer(
     let field = |k: &str| fields.iter().find(|(f, _)| f == k).map(|(_, v)| v.as_str()).unwrap_or_default();
     let json =
         headers.get(header::ACCEPT).and_then(|a| a.to_str().ok()).is_some_and(|a| a.contains("application/json"));
-    let done = |ok: bool, words: String| -> Response {
+    let dismiss = !field("dismiss").is_empty();
+    let reply = |ok: bool, words: String, note: Option<String>| -> Response {
         if json {
             let status = if ok { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY };
-            return no_store((status, axum::Json(serde_json::json!({"ok": ok, "words": words}))).into_response());
+            let body = serde_json::json!({"ok": ok, "words": words, "note": note});
+            return no_store((status, axum::Json(body)).into_response());
         }
         Redirect::to(&format!("/needs-you?{}", flash_qs(&headers, if ok { "msg" } else { "err" }, &words)))
             .into_response()
     };
+    let done = |ok: bool, words: String| reply(ok, words, None);
     let v = match viewer(&app, &headers, "/needs-you").await {
         Ok(v) => v,
         Err(r) => return r,
@@ -607,15 +613,19 @@ pub(super) async fn form_answer(
     if !crate::questions::for_person(&f, handle(&v)) {
         return done(false, "That question is for someone else.".into());
     }
-    if version != Some(f.version) {
+    // A dismissal ends the question whatever its version: the person has seen enough of it to want it gone.
+    if version != Some(f.version) && !dismiss {
         return done(false, "The question changed. Look again and answer.".into());
     }
-    let answers = match crate::questions::answers(&f, &fields) {
-        Ok(a) => a,
-        Err(why) => return done(false, why),
+    let body = if dismiss {
+        serde_json::json!({"to": format!("{id}@{node}"), "formId": f.id, "version": f.version, "dismiss": true})
+    } else {
+        let answers = match crate::questions::answers(&f, &fields) {
+            Ok(a) => a,
+            Err(why) => return done(false, why),
+        };
+        serde_json::json!({"to": format!("{id}@{node}"), "formId": f.id, "version": f.version, "answers": answers})
     };
-    let body =
-        serde_json::json!({"to": format!("{id}@{node}"), "formId": f.id, "version": f.version, "answers": answers});
     let sent = std::time::Instant::now();
     let answer = match (&app.source, app.acting_as(&v)) {
         (Source::Demo(_), _) => Ok(serde_json::json!({"done": "taken", "form": {"taken": true}})),
@@ -627,19 +637,20 @@ pub(super) async fn form_answer(
         Err(e) => Err(act_refused(&e)),
     };
     tracing::info!(
-        who = %v.label(), %node, session = %id, form = %f.id, taken = outcome.is_ok(),
+        who = %v.label(), %node, session = %id, form = %f.id, taken = outcome.is_ok(), dismiss,
         check_ms = checked.as_millis() as u64, plane_ms = sent.elapsed().as_millis() as u64,
         "answered a question from the dashboard"
     );
     match outcome {
-        Ok(()) => {
+        Ok(note) => {
             let a = crate::questions::Answered {
                 key: crate::questions::form_key(&node, &id, &f.id, f.version),
                 at: views::now_ms(),
             };
             app.answered.add(answered_by(&v), a).await;
             app.cache.forget().await;
-            done(true, "Sent.".into())
+            let words = note.clone().unwrap_or_else(|| if dismiss { "Dismissed." } else { "Sent." }.into());
+            reply(true, words, note)
         }
         Err(why) => done(false, why),
     }

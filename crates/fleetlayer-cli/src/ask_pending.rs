@@ -33,12 +33,15 @@ pub async fn run(socket: &Path, follow: bool, as_json: bool) -> anyhow::Result<(
                     backoff = (backoff * 2).min(MAX_BACKOFF);
                     continue;
                 }
-                Err(e) => anyhow::bail!("can't reach the node at {} ({e}). Is fleetlayer-node running?", socket.display()),
+                Err(e) => {
+                    anyhow::bail!("can't reach the node at {} ({e}). Is fleetlayer-node running?", socket.display())
+                }
             }
         }
         let Some((p, _task)) = &peer else { continue };
         let wait = if follow && etag.is_some() { WAIT_S } else { 0 };
-        let asked: Result<Value, _> = crate::ask(p, "node/fleet", &json!({"forms": true, "unless": etag, "wait": wait})).await;
+        let asked: Result<Value, _> =
+            crate::ask(p, "node/fleet", &json!({"forms": true, "unless": etag, "wait": wait})).await;
         let fleet = match asked {
             Ok(v) => v,
             Err(e) if follow => {
@@ -67,19 +70,32 @@ pub async fn run(socket: &Path, follow: bool, as_json: bool) -> anyhow::Result<(
     }
 }
 
-/// `fleetlayer ask answer`: an answer from this session's terminal, through its node (`node/form_answer`). Prints what
-/// happened in a line for the person (`said` with --json, beside the control plane's answer).
-pub async fn answer(socket: &Path, to: &str, id: &str, version: u32, answers: &str, as_json: bool) -> anyhow::Result<()> {
-    let answers: Vec<fleetlayer_protocol::forms::QuestionAnswer> =
-        serde_json::from_str(answers).map_err(|e| anyhow::anyhow!("--answers isn't a list of answers: {e}"))?;
+/// What `fleetlayer ask answer` sends: the person's answers (JSON from `--answers`), or a dismissal.
+pub enum Reply {
+    Answers(String),
+    Dismiss,
+}
+
+/// `fleetlayer ask answer`: an answer from this session's terminal, or a dismissal, through its node
+/// (`node/form_answer`). Prints what happened in a line for the person (`said` with --json, beside the control plane's
+/// answer).
+pub async fn answer(
+    socket: &Path,
+    to: &str,
+    id: &str,
+    version: Option<u32>,
+    reply: Reply,
+    as_json: bool,
+) -> anyhow::Result<()> {
+    let mut p = params(to, id, version, &reply)?;
     let stream = tokio::net::UnixStream::connect(socket).await.map_err(|e| {
         anyhow::anyhow!("can't reach the node at {} ({e}). Is fleetlayer-node running?", socket.display())
     })?;
     let (r, w) = stream.into_split();
     let (peer, _task) = fleetlayer_plugin::connect(r, w, std::sync::Arc::new(crate::NoRequests));
-    let p = json!({"caller": crate::caller(), "to": to, "formId": id, "version": version, "answers": answers});
+    p["caller"] = crate::caller();
     let mut v: Value = crate::ask(&peer, "node/form_answer", &p).await.map_err(|e| anyhow::anyhow!("{}", e.message))?;
-    let said = said(&v, id);
+    let said = said(&v, id, matches!(reply, Reply::Dismiss));
     if as_json {
         v["said"] = json!(said);
         crate::to_stdout(format_args!("{v}\n"));
@@ -93,15 +109,38 @@ pub async fn answer(socket: &Path, to: &str, id: &str, version: u32, answers: &s
     Ok(())
 }
 
-/// The answer's outcome in words: taken, or why its plugin refused it.
-fn said(v: &Value, id: &str) -> String {
+/// `node/form_answer`'s parameters, but for the caller: a dismissal sends no answers and, with no --version, version 0
+/// (a dismissal ends the question whatever its version).
+fn params(to: &str, id: &str, version: Option<u32>, reply: &Reply) -> anyhow::Result<Value> {
+    Ok(match reply {
+        Reply::Answers(a) => {
+            let answers: Vec<fleetlayer_protocol::forms::QuestionAnswer> =
+                serde_json::from_str(a).map_err(|e| anyhow::anyhow!("--answers isn't a list of answers: {e}"))?;
+            let version = version.ok_or_else(|| anyhow::anyhow!("--version is needed to answer"))?;
+            json!({"to": to, "formId": id, "version": version, "answers": answers})
+        }
+        Reply::Dismiss => {
+            json!({"to": to, "formId": id, "version": version.unwrap_or(0), "answers": [], "dismiss": true})
+        }
+    })
+}
+
+/// The answer's outcome in words: taken (with what the person should know about it, when there's something), or
+/// why its plugin refused it.
+fn said(v: &Value, id: &str, dismiss: bool) -> String {
     let f = &v["form"];
     if f["taken"] == true {
-        return format!("Answered {id}.");
+        let done = if dismiss { "Dismissed.".to_string() } else { format!("Answered {id}.") };
+        return match f["note"].as_str().filter(|n| !n.is_empty()) {
+            Some(note) => format!("{done} {note}"),
+            None => done,
+        };
     }
     let why = f["reason"].as_str().unwrap_or("it wasn't taken");
     match f["answeredBy"]["person"].as_str() {
-        Some(p) => format!("Not taken: {why} (answered by {p} from {}).", f["answeredBy"]["from"].as_str().unwrap_or("?")),
+        Some(p) => {
+            format!("Not taken: {why} (answered by {p} from {}).", f["answeredBy"]["from"].as_str().unwrap_or("?"))
+        }
         None => format!("Not taken: {why}."),
     }
 }
@@ -126,9 +165,10 @@ fn print(list: &[Value], as_json: bool) {
     for q in list {
         let form = &q["form"];
         let mine = if q["mine"] == true { " (this session)" } else { "" };
+        let ended = if q["ended"].is_null() { "" } else { " (session ended: answering resumes it)" };
         let title = form["title"].as_str().map(|t| format!(" \"{t}\"")).unwrap_or_default();
         crate::to_stdout(format_args!(
-            "{}{mine}: {}{title}\n",
+            "{}{mine}{ended}: {}{title}\n",
             q["address"].as_str().unwrap_or("?"),
             form["id"].as_str().unwrap_or("?")
         ));
@@ -148,10 +188,15 @@ pub fn pending(fleet: &Value, me: Option<&str>) -> Vec<Value> {
         let tab = s["meta"]["tab"].as_str();
         let address = format!("{}@{node}", tab.unwrap_or(id));
         for form in s["meta"]["forms"].as_array().into_iter().flatten() {
-            out.push(json!({
+            let mut q = json!({
                 "sessionId": id, "node": node, "tab": tab, "address": address,
                 "mine": me.is_some_and(|m| m == id), "form": form,
-            }));
+            });
+            // A question outlives its session: answering one whose session has ended resumes it.
+            if let Some(ended) = s.get("ended").filter(|e| !e.is_null()) {
+                q["ended"] = ended.clone();
+            }
+            out.push(q);
         }
     }
     let rank = |q: &Value| {
@@ -171,11 +216,54 @@ mod tests {
 
     #[test]
     fn an_answer_says_whether_it_was_taken_and_why_not() {
-        assert_eq!(said(&json!({"form": {"taken": true}}), "q_1"), "Answered q_1.");
+        assert_eq!(said(&json!({"form": {"taken": true}}), "q_1", false), "Answered q_1.");
         let refused = json!({"form": {"taken": false, "reason": "already answered",
             "answeredBy": {"person": "alice", "from": "iPhone"}}});
-        assert_eq!(said(&refused, "q_1"), "Not taken: already answered (answered by alice from iPhone).");
-        assert_eq!(said(&json!({"form": {"taken": false}}), "q_1"), "Not taken: it wasn't taken.");
+        assert_eq!(said(&refused, "q_1", false), "Not taken: already answered (answered by alice from iPhone).");
+        assert_eq!(said(&json!({"form": {"taken": false}}), "q_1", false), "Not taken: it wasn't taken.");
+        let dismissed = json!({"form": {"taken": false, "reason": "dismissed"}});
+        assert_eq!(said(&dismissed, "q_1", false), "Not taken: dismissed.");
+    }
+
+    #[test]
+    fn a_taken_answer_carries_its_note_and_a_dismissal_says_so() {
+        let resumed = json!({"form": {"taken": true, "note":
+            "Its session had ended: answering resumed it (api review), with your answer as its first message."}});
+        assert_eq!(
+            said(&resumed, "q_1", false),
+            "Answered q_1. Its session had ended: answering resumed it (api review), with your answer as its first message."
+        );
+        assert_eq!(said(&json!({"form": {"taken": true}}), "q_1", true), "Dismissed.");
+        assert_eq!(said(&json!({"form": {"taken": true, "note": ""}}), "q_1", true), "Dismissed.");
+    }
+
+    #[test]
+    fn a_dismissal_sends_dismiss_and_no_answers_and_needs_no_version() {
+        let p = params("api@n", "q_1", None, &Reply::Dismiss).unwrap();
+        assert_eq!(p, json!({"to": "api@n", "formId": "q_1", "version": 0, "answers": [], "dismiss": true}));
+        let p: fleetlayer_protocol::forms::TerminalAnswer = serde_json::from_value(
+            json!({"caller": "-", "to": p["to"], "formId": p["formId"], "version": p["version"],
+                "answers": p["answers"], "dismiss": p["dismiss"]}),
+        )
+        .unwrap();
+        assert!(p.dismiss && p.answers.is_empty());
+        assert_eq!(params("api@n", "q_1", Some(3), &Reply::Dismiss).unwrap()["version"], 3);
+        let a = params("api@n", "q_1", Some(2), &Reply::Answers(r#"[{"chosen": [0]}]"#.into())).unwrap();
+        assert_eq!(a, json!({"to": "api@n", "formId": "q_1", "version": 2, "answers": [{"chosen": [0]}]}));
+        assert!(params("api@n", "q_1", Some(2), &Reply::Answers("nope".into())).is_err());
+        assert!(params("api@n", "q_1", None, &Reply::Answers("[]".into())).is_err());
+    }
+
+    #[test]
+    fn a_question_whose_session_ended_says_so() {
+        let fleet = json!({"sessions": [
+            {"sessionId": "a", "node": "n", "ended": "2026-12-07T00:00:00Z",
+                "meta": {"tab": "api", "forms": [{"id": "q_1", "askedAt": "2026-12-06T00:00:00Z"}]}},
+            {"sessionId": "b", "node": "n", "meta": {"tab": "web", "forms": [{"id": "q_2", "askedAt": "2026-12-07T00:00:00Z"}]}},
+        ]});
+        let list = pending(&fleet, None);
+        assert_eq!(list[0]["ended"], "2026-12-07T00:00:00Z");
+        assert!(list[1].get("ended").is_none(), "a live session's question has no ended");
     }
 
     #[test]
