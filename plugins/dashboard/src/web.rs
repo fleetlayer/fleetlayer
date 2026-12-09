@@ -3413,8 +3413,9 @@ mod tests {
         assert!(body.contains(r#"data-refresh="/needs-you?fragment=1&amp;item=approval%2Fap_7d21""#), "{body}");
         let (_, _, fragment) = get(&app, "/needs-you?fragment=1&item=approval%2Fap_7d21", None).await;
         assert!(
-            fragment.contains(r#"href="/needs-you?item=approval%2Fap_7d21" data-kind="approvals" data-needs="browser" aria-current="true""#)
-                && fragment.contains(r#"<div class="todo-item" data-item="approval/ap_7d21"><"#),
+            fragment.contains(
+                r#"href="/needs-you?item=approval%2Fap_7d21" data-kind="approvals" data-needs="" aria-current="true""#
+            ) && fragment.contains(r#"<div class="todo-item" data-item="approval/ap_7d21"><"#),
             "the same item is open after a refresh: {fragment}"
         );
         let (_, _, body) = get(&app, "/needs-you", None).await;

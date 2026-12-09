@@ -192,7 +192,7 @@ fn table(s: &Snapshot, c: &Ctx, to: &At, leases: &[&Value], columns: &[String], 
             let by = l["by"].as_str().map(|b| format!(" by {}", addr(b))).unwrap_or_default();
             let _ = write!(
                 o,
-                "<td>{}</td><td class=\"lease-wrap\">{}{}{}</td>",
+                "<td class=\"nowrap\">{}</td><td class=\"lease-wrap\">{}{}{}</td>",
                 at("endedAt").map(|t| ago(t, c.now)).unwrap_or_default(),
                 esc(how),
                 esc(&detail),
@@ -208,7 +208,8 @@ fn table(s: &Snapshot, c: &Ctx, to: &At, leases: &[&Value], columns: &[String], 
                 }
                 _ => String::new(),
             };
-            let _ = write!(o, "<td>{}</td><td>{}</td>", esc(&since), ends);
+            // "in 3 h 35 min" on one line (craftsman, 9 Dec).
+            let _ = write!(o, r#"<td class="nowrap">{}</td><td class="nowrap">{}</td>"#, esc(&since), ends);
         }
         if can_end {
             o.push_str("<td>");
@@ -271,9 +272,16 @@ fn value(v: &Value) -> String {
 fn holder_link(s: &Snapshot, holder: &str) -> String {
     match s.live_sessions().find(|x| x.address() == holder) {
         Some(x) => {
-            format!(r#"<a href="/sessions/{}/{}">{}</a>"#, esc(&enc(&x.node)), esc(&enc(&x.session_id)), addr(holder))
+            // Its name, then "on" with its machine as one piece, so a narrow cell breaks only before "on".
+            format!(
+                r#"<a href="/sessions/{}/{}">{}</a>"#,
+                esc(&enc(&x.node)),
+                esc(&enc(&x.session_id)),
+                crate::names::session_title(x)
+            )
         }
-        None => addr(holder),
+        // A session that isn't running any more reads the same way, without the link.
+        None => crate::names::asker_title(holder),
     }
 }
 

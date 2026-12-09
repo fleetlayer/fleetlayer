@@ -93,7 +93,9 @@ own address as before:
   requests waiting for your approval ([Approvals](approvals.md)). Each row is a title and who asked; the selected one
   opens beside the list (on a phone, on its own) at once, with no wait, with the card that answers it. A bar above the
   list filters it: All, Questions, Tasks (steps for you to do) or Approvals, and Anywhere, Away from desk or At my
-  desk, read from what each item says it needs (your desk, Touch ID, 1Password, the browser; the item marks it). On
+  desk, from where each question's agent said it can be done and what it needs (Touch ID, 1Password, a passkey, the
+  browser; the item marks it), read from its words when the agent didn't say, as the phone reads it. Approvals and
+  stopped sessions can be answered anywhere. 1Password and passkeys don't mean the desk. On
   a phone it starts on Away from desk. The filter is in the page's address, so a link keeps it. In the card: pick an option or write your own words
   (Cmd+Enter, or Ctrl+Enter, sends), or Approve and Deny. Every item has a box for anything else you want to tell
   its agent: a question's words are its answer, a prompt's go as "what to do instead", and under a request they go to
