@@ -1154,9 +1154,10 @@ class DeliveryContractTest {
             SendOutcome.from(403, json(mixed)),
         )
         // The node took it and didn't answer in time (sc-10512): the control plane records its outcome as unknown and
-        // answers 400 with the node's error, so the phone calls it unknown too, never refused.
+        // answers 504 with the node's error (400 before sc-10531), so the phone calls it unknown too, never refused.
         val timedOut = """{"code":-32603,"message":"link/session_act_serve didn't answer within 35s"}"""
         // The next try of the same ID has the control plane ask the node how it went (sc-10645).
+        assertEquals(SendOutcome.OutcomeUnknown("Its machine didn't answer in time", askAgain = true), SendOutcome.from(504, json(timedOut)))
         assertEquals(SendOutcome.OutcomeUnknown("Its machine didn't answer in time", askAgain = true), SendOutcome.from(400, json(timedOut)))
         val dropped = """{"code":-32099,"message":"the link closed"}"""
         assertEquals(SendOutcome.OutcomeUnknown("The link to its machine dropped", askAgain = true), SendOutcome.from(400, json(dropped)))
