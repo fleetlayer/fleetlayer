@@ -391,31 +391,8 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
         ["t": "name", "s": "docs"], ["t": "text", "s": " on "], ["t": "machine", "s": "server"],
         ["t": "text", "s": " proposes new fleet instructions for everyone"],
     ]
-    /// A proposed change to the fleet's instructions, as the control plane writes its detail.
-    private static let proposal = """
-        FROM FLEETLAYER: docs@server proposes new fleet instructions for `everyone`, read by every agent on every node in every session. Based on version 4 of that part.
-
-        THE AGENT'S REASON (its own words, one line, not checked):
-        Three sessions this week wrote dates as 12/03, which reads differently in different countries.
-
-        THE CHANGE (built by Fleetlayer from the stored texts):
-        --- everyone (version 4)
-        +++ everyone (proposed)
-        @@ -2,3 +2,4 @@
-         Run the tests before you push.
-        -Write dates however you like.
-        +Write dates as 3 Dec 2026, never 12/03.
-        +Times carry their zone.
-         Ask before deleting anything.
-
-        THE NEW TEXT IN FULL (139 bytes, about 35 tokens):
-        Keep commits small.
-        Run the tests before you push.
-        Write dates as 3 Dec 2026, never 12/03.
-        Times carry their zone.
-        Ask before deleting anything.
-
-        """
+    /// A proposed change to the fleet's instructions, shared with the other app's pictures.
+    private static let proposal = DemoProposal.detail
 
     private static func search(_ q: String) -> [String: Any] {
         let words = q.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)

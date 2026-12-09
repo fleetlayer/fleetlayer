@@ -1,0 +1,1 @@
+- **A fleet proposal says "every machine".** A proposal for the `everyone` part says the new text is read by every agent on every machine, and an approved one that it reaches every machine soon, in the words the apps use everywhere else.
