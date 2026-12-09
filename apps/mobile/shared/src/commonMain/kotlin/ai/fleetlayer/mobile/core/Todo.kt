@@ -125,7 +125,8 @@ data class TodoItem(
         }
     }
 
-    data class Page(val url: String, val space: String? = null, val folder: String? = null)
+    /** `url`: where it opens, when the fleet has a pages service to say; without one there's nothing to open here. */
+    data class Page(val url: String?, val space: String? = null, val folder: String? = null)
 
     /** Its session's ID in the fleet (`<sessionId>@<node>`, as [Session.id]), for opening its conversation. */
     val sessionId: String?
@@ -161,7 +162,7 @@ data class TodoItem(
                 page = lenient {
                     o.optional("page") { p ->
                         val q = p.asObject()
-                        Page(q.required("url") { it.asString() }, lenient { q.optional("space") { it.asString() } }, lenient { q.optional("folder") { it.asString() } })
+                        Page(lenient { q.optional("url") { it.asString() } }, lenient { q.optional("space") { it.asString() } }, lenient { q.optional("folder") { it.asString() } })
                     }
                 },
             )

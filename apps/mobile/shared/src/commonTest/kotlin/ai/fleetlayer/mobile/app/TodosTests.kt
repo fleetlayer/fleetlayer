@@ -95,6 +95,20 @@ class TodosTests {
     }
 
     @Test
+    fun aPageCarriesItsAddressOnlyWhenTheFleetHasAPagesService() {
+        val list = TodoList.fromJson(
+            Json.parseToJsonElement(
+                """{"rev":"r1","count":2,"presence":"desk","items":[
+                {"id":"form:server:docs-1:p-1","kind":"page","title":"Look at the screens","from":{"session":"docs@server"},"done":"looked","page":{"space":"sam","folder":"screens","url":"https://pages.example.invalid/sam/screens/"}},
+                {"id":"form:server:docs-1:p-2","kind":"page","title":"And these","from":{"session":"docs@server"},"done":"looked","page":{"space":"sam","folder":"more"}}
+                ]}""",
+            ),
+        )
+        assertEquals(listOf("https://pages.example.invalid/sam/screens/", null), list.items.map { it.page?.url })
+        assertEquals(listOf("screens", "more"), list.items.map { it.page?.folder })
+    }
+
+    @Test
     fun anItemOfAKindThisAppDoesntKnowIsLeftOutNotTheList() {
         val list = TodoList.fromJson(
             Json.parseToJsonElement(

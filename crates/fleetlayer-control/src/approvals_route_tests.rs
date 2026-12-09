@@ -75,7 +75,9 @@ async fn a_members_request_goes_to_her_and_not_to_an_admin() {
         h.insert(crate::api::PERSON_HEADER, p.parse().unwrap());
         h
     };
-    let list = async |h: HeaderMap| crate::api::get_approvals(State(app.clone()), h).await.unwrap().0;
+    let list = async |h: HeaderMap| {
+        crate::api::get_approvals(State(app.clone()), h, axum::extract::Query(Default::default())).await.unwrap().0
+    };
     let deploy = |node: &str| format!("tool:deploy@{node}");
     let audit = "tool:audit@laptop".to_string();
 

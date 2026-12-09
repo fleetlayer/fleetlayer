@@ -213,9 +213,9 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                 if (form != null && answers != null) {
                     FormBody(item, form, answers, enabled = !busy)
                 }
-                item.page?.let { page ->
+                item.page?.url?.let { url ->
                     val uri = LocalUriHandler.current
-                    BigButton(enabled = true, prominent = false, modifier = Modifier.fillMaxWidth(), go = { uri.openUri(page.url) }) { ink ->
+                    BigButton(enabled = true, prominent = false, modifier = Modifier.fillMaxWidth(), go = { uri.openUri(url) }) { ink ->
                         Symbol(Symbols.doc, ink, 18.dp)
                         Spacer(Modifier.width(10.dp))
                         Txt("Open the page", Type.body, ink, maxLines = 1)
