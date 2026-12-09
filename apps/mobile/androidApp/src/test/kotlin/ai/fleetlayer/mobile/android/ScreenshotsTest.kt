@@ -91,6 +91,8 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "needs-you" to Screen(listOf("-demoApprover", "-demoExtras", "-demoPresence", "away", "-place.tab", "5"), "for your desk"),
             "needs-you-desk" to Screen(listOf("-demoApprover", "-demoExtras", "-demoPresence", "desk", "-place.tab", "5"), "Paste the staging token"),
             "needs-you-step" to Screen(listOf("-demoPage", "todo:form:server:deploy-1:t-2"), "Write to the agent"),
+            // A step whose session has ended: the line says Done resumes it, and the box has no send of its own.
+            "needs-you-ended" to Screen(listOf("-demoPage", "todo:form:server:support-1:t-4"), "answering resumes it"),
             "needs-you-question" to Screen(listOf("-demoExtras", "-demoPage", "todo:form:server:docs-1:f-1"), "Send answer"),
             // The fleet's paired browsers, and pairing one (sc-9994): the code pasted, as a phone with no camera does.
             "browsers" to Screen(listOf("-demoPage", "browsers"), "Chrome on MacBook"),

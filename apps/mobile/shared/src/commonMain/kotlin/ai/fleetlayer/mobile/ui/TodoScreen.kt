@@ -6,6 +6,7 @@ import ai.fleetlayer.mobile.app.TodoGroups
 import ai.fleetlayer.mobile.app.TodoState
 import ai.fleetlayer.mobile.app.Todos
 import ai.fleetlayer.mobile.core.DisplayClock
+import ai.fleetlayer.mobile.core.FORM_ENDED_MARK
 import ai.fleetlayer.mobile.core.OutboxMessage
 import ai.fleetlayer.mobile.core.SessionForm
 import ai.fleetlayer.mobile.core.TodoAction
@@ -73,6 +74,9 @@ fun TodoScreen(open: (TodoItem) -> Unit) {
             val list = rememberLazyListState()
             ScrollsToTop(list)
             LazyColumn(Modifier.headerFade { list.scrolled() }, state = list, contentPadding = PaddingValues(top = 4.dp, bottom = LocalBottomClearance.current)) {
+                todos?.freshNote()?.let { note ->
+                    item("note") { Notice(NoticeKind.INFO, note.line, Modifier.padding(horizontal = Measure.cardSide).padding(bottom = 14.dp)) }
+                }
                 todoRows("list", groups.list, open)
                 if (groups.desk.isNotEmpty()) {
                     item("desk") {
@@ -161,10 +165,11 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
     // Answering a question goes through its session's chat; everything else is the list's own action, whose state
     // the model keeps, so it's the same when the screen is opened again.
     var answering by remember(id) { mutableStateOf(false) }
+    var dismissing by remember(id) { mutableStateOf(false) }
     var problem by remember(id) { mutableStateOf<String?>(null) }
     val state = todos.state(id)
     val pending = todos.pending(id)
-    val busy = answering || state == TodoState.Sending || state == TodoState.Unreached
+    val busy = answering || dismissing || state == TodoState.Sending || state == TodoState.Unreached
     var note by rememberSaveable(id) { mutableStateOf("") }
     var snoozing by remember(id) { mutableStateOf(false) }
     val form = item.form
@@ -176,13 +181,15 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
         problem = null
         scope.launch {
             // Done carries the note itself; anything else that ends or hides the item sends it first.
-            if (note.isNotBlank() && action !is TodoAction.Done) {
+            if (note.isNotBlank() && action !is TodoAction.Done && !item.ended) {
                 if (todos.act(TodoAction.Note(id, note.trim(), noteKey)) != null) return@launch
                 note = ""
             }
             if (todos.act(action) == null && leaves) leave()
         }
     }
+    // The session that asked, in the fleet shown: a question is answered or dismissed through its chat.
+    fun asker() = model.fleet.sessions.firstOrNull { it.id == item.sessionId } ?: model.fleet.sessions.firstOrNull { it.address == item.from.session }
     val doneSpins = busy && (answering || pending is TodoAction.Done)
     val noteSpins = busy && pending is TodoAction.Note
     val snoozeSpins = busy && (pending is TodoAction.SnoozeUntil || pending is TodoAction.SnoozeForDesk || pending is TodoAction.Unsnooze)
@@ -203,6 +210,9 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                 // In the display face, as a question's words are in a conversation.
                 Txt(item.title, Type.headline.copy(fontFamily = Faces.display))
                 Txt(item.from.words, Type.subheadline, colours.secondary, maxLines = 1)
+                if (item.ended) Txt(FORM_ENDED_MARK, Type.footnote, colours.secondary)
+                // What the fleet said about the answer just given (the next item opens in its place).
+                todos.freshNote()?.let { Notice(NoticeKind.INFO, it.line) }
                 when {
                     state == TodoState.Unreached -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Notice(NoticeKind.WARNING, TODO_UNREACHED)
@@ -229,7 +239,8 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                     WordsField(
                         "Write to the agent", note, chosen = note.isNotBlank(), enabled = !busy, lines = WORDS_LINES,
                         sending = noteSpins, ready = ready,
-                        send = {
+                        // An ended session takes no words alone (they'd have nowhere to go): Done carries them and resumes it.
+                        send = if (item.ended) null else fun() {
                             problem = null
                             scope.launch {
                                 if (todos.act(TodoAction.Note(id, note.trim(), noteKey)) == null) {
@@ -244,7 +255,7 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                 if (isQuestion) {
                     BigButton(enabled = !busy && answers?.complete == true, prominent = true, modifier = Modifier.fillMaxWidth(), go = {
                         val given = answers?.answers() ?: return@BigButton
-                        val session = model.fleet.sessions.firstOrNull { it.id == item.sessionId } ?: model.fleet.sessions.firstOrNull { it.address == item.from.session }
+                        val session = asker()
                         val chats = model.chats
                         if (session == null || chats == null || form == null) {
                             problem = "Its session isn't in your fleet now."
@@ -257,6 +268,7 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                             answering = false
                             // Taken: it leaves the list now, as the control plane's next read will say.
                             if (problem == null) {
+                                chats.formNote(session)?.let { todos.noted(id, it) }
                                 todos.finish(id)
                                 leave()
                             }
@@ -278,6 +290,33 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                     }
                     if (snoozing) {
                         Menu(snoozeChoices(id, item.snooze != null, DisplayClock.now) { act(it, leaves = it !is TodoAction.Unsnooze) }, dismiss = { snoozing = false }, place = MenuPlace.ABOVE)
+                    }
+                }
+                if (isQuestion && form != null) {
+                    // Ends it without an answer, and its asker is told; it stays, with a spinner, until that's taken.
+                    if (dismissing) {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+                            Spinner(Modifier.semantics { contentDescription = "Dismissing" }, size = 18.dp)
+                        }
+                    } else {
+                        TextLink("Dismiss", enabled = !busy) {
+                            val session = asker()
+                            val chats = model.chats
+                            if (session == null || chats == null) {
+                                problem = "Its session isn't in your fleet now."
+                                return@TextLink
+                            }
+                            dismissing = true
+                            problem = null
+                            scope.launch {
+                                problem = chats.dismissForm(session, form)
+                                dismissing = false
+                                if (problem == null) {
+                                    todos.finish(id)
+                                    leave()
+                                }
+                            }
+                        }
                     }
                 }
             }
