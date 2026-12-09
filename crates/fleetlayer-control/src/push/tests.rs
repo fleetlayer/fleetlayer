@@ -122,7 +122,12 @@ fn the_plaintext_stays_small_and_opens_with_the_phones_key() {
     assert!(text.len() <= MAX_PLAINTEXT, "{}", text.len());
     let id = age::pq::Identity::generate();
     let sealed = seal(&id.to_public().to_string(), &text).unwrap();
-    assert!(sealed.len() <= 3600, "fits the relay's limit: {}", sealed.len());
+    // age adds a stanza of random length to every header ("grease"), so one sample says little (sc-10945): take this
+    // one's grease out and put the longest age can make in its place, with a plaintext of the full MAX_PLAINTEXT.
+    let raw = base64::engine::general_purpose::STANDARD.decode(&sealed).unwrap();
+    let worst = raw.len() - grease_len(&raw) + GREASE_MAX + (MAX_PLAINTEXT - text.len());
+    let worst_sealed = worst.div_ceil(3) * 4;
+    assert!(worst_sealed <= RELAY_MAX_SEALED, "fits the relay's limit even at its longest: {worst_sealed}");
     assert_eq!(open(&id, &sealed)["title"], "t");
     assert!(seal("age1notakey", &text).is_err());
 }
@@ -372,4 +377,25 @@ fn the_plaintext_carries_the_to_do_count_when_there_is_one() {
     assert!(v.get("count").is_none());
     let v: Value = serde_json::from_slice(&plaintext(&Note { count: Some(4), ..n }, 1)).unwrap();
     assert_eq!(v["count"], 4);
+}
+
+/// The push relay's limit on a sealed notification, in base64 characters (`fleetlayer_push::MAX_SEALED`).
+const RELAY_MAX_SEALED: usize = 3600;
+
+/// The longest grease stanza age 0.13 writes (`age_core::format::grease_the_joint`): `-> `, a tag of up to 8
+/// characters and `-grease`, up to 4 arguments of up to 8 characters, a newline, and a body of up to 99 random bytes
+/// in base64 (132 characters, as lines of 64, 64 and 4, each with its newline).
+const GREASE_MAX: usize = 3 + 8 + 7 + 4 * 9 + 1 + (64 + 1) * 2 + 4 + 1;
+
+/// The bytes of the grease stanza in an age file's header: from its `-> …-grease` line up to the next `-> ` or `---`.
+fn grease_len(file: &[u8]) -> usize {
+    let header_end = file.windows(4).position(|w| w == b"\n---").expect("an age header") + 1;
+    let header = std::str::from_utf8(&file[..header_end]).unwrap();
+    let start = header
+        .match_indices("-> ")
+        .map(|(i, _)| i)
+        .find(|&i| header[i..].lines().next().unwrap().split(' ').nth(1).unwrap().ends_with("-grease"))
+        .expect("age greases every header");
+    let end = header[start + 3..].find("\n-> ").map(|i| start + 3 + i + 1).unwrap_or(header.len());
+    end - start
 }
