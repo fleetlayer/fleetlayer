@@ -91,6 +91,7 @@ fun TodoScreen(open: (TodoItem) -> Unit) {
                     if (snoozedShown) todoRows("snoozed", groups.snoozed, open, top = 8.dp)
                 }
             }
+            ScrollBar(list, bottom = LocalBottomClearance.current)
             if (todos?.loaded == true && groups.isEmpty) Empty("All caught up")
         }
     }
@@ -333,6 +334,7 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                     }
                 }
             }
+            ScrollBar(scroll, bottom = LocalBottomClearance.current)
         }
     }
 }
