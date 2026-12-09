@@ -68,6 +68,9 @@ struct Plugin {
     /// Each agent terminal's block ID → what the node knows it by.
     blocks: Mutex<HashMap<String, Known>>,
     events_started: Mutex<bool>,
+    /// Whether Rex was open at the last snapshot (None before the first), told to [`report_status`] when it changes.
+    rex_open: Mutex<Option<bool>>,
+    rex_changed: tokio::sync::Notify,
 }
 
 fn session_id(a: &Agent) -> String {
@@ -119,6 +122,7 @@ fn session_info(a: &Agent) -> SessionInfo {
 fn failure(e: Failure) -> RpcError {
     match e {
         Failure::NotHere(m) => RpcError::not_here(m),
+        Failure::NoServer(m) => RpcError::not_here(format!("Rex isn't open on this machine: {m}")),
         Failure::Other(m) => RpcError::refused(m),
     }
 }
@@ -132,9 +136,22 @@ impl Plugin {
         self.settings.lock().await.clone().ok_or_else(|| RpcError::refused("initialize first"))
     }
 
+    /// Every agent in Rex, or none while Rex is closed: a person quitting Rex.app (with the plugin's autostart off) isn't
+    /// a failing plugin, so the node stays healthy (sc-11780). The events loop notices Rex opening again and has the
+    /// node list once more.
     async fn snapshot(&self) -> Result<Vec<Agent>, RpcError> {
         let s = self.settings().await?;
-        let agents = s.rex.snapshot(&s.claude_sessions).await.map_err(failure)?;
+        let agents = match s.rex.snapshot(&s.claude_sessions).await {
+            Ok(a) => {
+                self.rex_is(true, "").await;
+                a
+            }
+            Err(Failure::NoServer(m)) => {
+                self.rex_is(false, &m).await;
+                vec![]
+            }
+            Err(e) => return Err(failure(e)),
+        };
         let mut blocks = self.blocks.lock().await;
         blocks.clear();
         for a in &agents {
@@ -187,7 +204,53 @@ impl Plugin {
         if !*started {
             *started = true;
             tokio::spawn(events(self.clone(), peer.clone()));
+            tokio::spawn(report_status(self.clone(), peer.clone()));
         }
+    }
+
+    /// Rex is open, or closed (`why`: Rex's own words), as a snapshot just found: logged and reported when it changes.
+    async fn rex_is(&self, open: bool, why: &str) {
+        let mut now = self.rex_open.lock().await;
+        if *now == Some(open) {
+            return;
+        }
+        match (open, now.is_some()) {
+            (true, true) => tracing::info!("Rex is open again"),
+            (false, _) => tracing::info!("Rex isn't open, so it has no sessions to list: {why}"),
+            (true, false) => {}
+        }
+        *now = Some(open);
+        self.rex_changed.notify_waiters();
+    }
+}
+
+/// What the plugin's status says while Rex is closed.
+const CLOSED_NOTE: &str = "Rex isn't open; its sessions will be listed when it opens";
+
+/// Say whether Rex is open (`_fleetlayer.dev/plugin/status`) when that changes, and at least once a minute while the
+/// plugin runs, so the node doesn't take its quiet for a stuck plugin. Closed Rex is a note, not a problem: its person
+/// quit the app (sc-11780). Rex on another machine (`server:`) runs as a service there, so its server missing is a
+/// problem.
+async fn report_status(plugin: Arc<Plugin>, peer: Peer) {
+    while !peer.is_closed() {
+        let open = *plugin.rex_open.lock().await;
+        if let (Some(open), Ok(settings)) = (open, plugin.settings().await) {
+            peer.notify(ext::method::PLUGIN_STATUS, &status_report(open, settings.rex.server.as_deref()));
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(50), plugin.rex_changed.notified()).await;
+    }
+}
+
+fn status_report(open: bool, server: Option<&str>) -> ext::PluginStatusReport {
+    if open {
+        return ext::PluginStatusReport { problem: None, detail: json!({"rex": "open"}) };
+    }
+    match server {
+        Some(s) => ext::PluginStatusReport {
+            problem: Some(format!("the Rex server at {s} isn't running")),
+            detail: json!({"rex": "stopped"}),
+        },
+        None => ext::PluginStatusReport { problem: None, detail: json!({"rex": "closed", "note": CLOSED_NOTE}) },
     }
 }
 
@@ -239,6 +302,7 @@ async fn wait_ready(s: &Settings, session: &str, block: &str, harness: &str) -> 
             }
             Ok(_) => {}
             Err(Failure::NotHere(_)) => return Err(format!("{harness} exited before it took input")),
+            Err(Failure::NoServer(m)) => return Err(format!("Rex closed before {harness} took input: {m}")),
             Err(Failure::Other(m)) => tracing::debug!("waiting for {harness}: {m}"),
         }
     }
@@ -582,5 +646,45 @@ mod tests {
         assert_eq!(meta.tab.as_deref(), Some("planning"));
         assert_eq!(meta.named, Some(false));
         assert_eq!(meta.opens_in.as_deref(), Some("Rex"));
+    }
+
+    /// A fake `rex` that fails every call with `stderr`, as Rex does.
+    fn failing_rex(dir: &std::path::Path, stderr: &str) -> Plugin {
+        use std::os::unix::fs::PermissionsExt;
+        let program = dir.join("rex");
+        std::fs::write(&program, format!("#!/bin/sh\nprintf '%s\\n' '{stderr}' >&2\nexit 1\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = Settings {
+            rex: Rex { program: program.display().to_string(), server: None },
+            claude_sessions: dir.join("sessions"),
+        };
+        let plugin = Plugin::default();
+        *plugin.settings.try_lock().unwrap() = Some(Arc::new(settings));
+        plugin
+    }
+
+    /// A person quitting Rex.app, with the plugin's autostart off, leaves no sessions to list: not a failing plugin,
+    /// so the node stays healthy (sc-11780). A Rex that's there but won't answer still fails.
+    #[tokio::test]
+    async fn a_closed_rex_has_no_sessions_and_a_broken_one_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let closed = failing_rex(
+            dir.path(),
+            "Error: no Rex server is running at /tmp/rex/server.sock, and autostart is disabled",
+        );
+        assert!(closed.snapshot().await.unwrap().is_empty());
+        let e = closed.locate("@b1").await.unwrap_err();
+        assert_eq!(e.code, code::NOT_HERE, "{}", e.message);
+
+        assert_eq!(*closed.rex_open.lock().await, Some(false));
+        let report = status_report(false, None);
+        assert_eq!((report.problem, report.detail["note"].as_str()), (None, Some(CLOSED_NOTE)));
+        assert!(status_report(false, Some("ssh://build")).problem.is_some(), "another machine's Rex runs as a service");
+        assert_eq!(status_report(true, None).problem, None);
+
+        let other = tempfile::tempdir().unwrap();
+        let broken = failing_rex(other.path(), "Error: connecting to /tmp/rex/server.sock: Connection refused");
+        let e = broken.snapshot().await.unwrap_err();
+        assert!(e.message.contains("Connection refused"), "{}", e.message);
     }
 }

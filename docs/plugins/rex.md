@@ -28,8 +28,11 @@ plugins:
       # claude_dir: ~/.claude            # where Claude Code keeps its session registry
 ```
 
-The plugin talks to the Rex server of the node's Unix user, and never starts one: a Rex server that isn't running
-shows as a failing plugin in `fleetlayer status` until it is.
+The plugin talks to the Rex server of the node's Unix user, and never starts one. While Rex is closed it simply has
+no sessions to list, and the node stays healthy: quitting Rex isn't a fault. The plugin's status says so ("Rex isn't
+open; its sessions will be listed when it opens"), and its sessions come back when you open Rex again. A Rex that's
+running but doesn't answer still shows as a failing plugin in `fleetlayer status`, and so does a missing server on
+another machine (`server:`), which runs there as a service.
 
 Run it beside the Claude Code plugin (`fleetlayer-claude-code`): messages to Claude Code then arrive through Claude
 Code's own messaging channel, labelled with who sent them, and this plugin types a message in only for agents that

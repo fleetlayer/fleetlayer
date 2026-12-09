@@ -322,7 +322,8 @@ pub async fn run(a: Args) -> anyhow::Result<()> {
                             last = now;
                         }
                     }
-                    Err(Failure::NotHere(m)) => {
+                    // The block went, or Rex was closed with it (sc-11780).
+                    Err(Failure::NotHere(m) | Failure::NoServer(m)) => {
                         emit(&mut out, json!({"type": "terminal.closed", "code": "closed", "reason": m})).await?;
                         return Ok(());
                     }
