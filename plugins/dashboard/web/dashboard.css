@@ -894,6 +894,9 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
   .todo-filters > .segmented { display: flex; flex: 1 1 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .todo-filters > .segmented::-webkit-scrollbar { display: none; }
   .todo-filters > .segmented > a { flex: 1 0 0; min-width: max-content; justify-content: center; }
+  /* Waiting | Done shares the filter box's row, so a phone has three rows of controls at most (craftsman). */
+  .todo-filters:has(> nav[aria-label="List"]) > .todo-find { flex: 1 1 0; min-width: 8rem; }
+  .todo-filters > nav[aria-label="List"] { flex: 0 0 auto; }
 }
 .seg-count { margin-left: 0.375rem; color: var(--color-ink-3); font-variant-numeric: tabular-nums; font-weight: 500; }
 /* What an item needs that you may not have with you (the desk, Touch ID, 1Password, the browser). */

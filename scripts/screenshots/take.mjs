@@ -42,6 +42,8 @@ const fleetPages = [
   ["needs-you", "/needs-you"],
   ["needs-you-approval", "/needs-you?item=approval%2Fap_7d21"],
   ["needs-you-reveal", "/needs-you?item=approval%2Fap_3b90"],
+  // What's done (sc-11953): the newest open, a question with his choice and his own words.
+  ["needs-you-done", "/needs-you?view=done"],
   ["session-asked", "/sessions/workers/44aa"],
   ["machines", "/machines"],
   ["events", "/events"],
