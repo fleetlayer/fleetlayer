@@ -953,7 +953,12 @@ internal fun WordsField(
     Row(
         Modifier
             .fillMaxWidth()
-            .background(if (chosen && text.isNotBlank()) colours.accent.copy(alpha = 0.15f) else colours.fillTertiary, RoundedCornerShape(corner))
+            // A card on a hairline, as the screen's other cards; chosen with words, the line and a tint turn cobalt.
+            .let { m ->
+                val picked = chosen && text.isNotBlank()
+                m.background(if (picked) colours.accent.copy(alpha = 0.08f) else colours.card, RoundedCornerShape(corner))
+                    .border(1.dp, if (picked) colours.accent else colours.separator, RoundedCornerShape(corner))
+            }
             .padding(start = 12.dp, end = if (send != null) 6.dp else 12.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
