@@ -251,6 +251,10 @@ struct WorkloadConfig {
     /// default the Fleetlayer app's, `ai.fleetlayer.mobile`.
     #[serde(default)]
     device_callbacks: Option<Vec<String>>,
+    /// The control plane isn't trusted to vouch for nodes' keys (a hosted one): the list of nodes waiting to be
+    /// confirmed ticks none, and an admin compares each fingerprint (sc-11680).
+    #[serde(default)]
+    untrusted_control_plane: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -528,6 +532,7 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
             let w_trusted = w.trusted_proxies;
             let w_admins = w.admins;
             let w_callbacks = w.device_callbacks;
+            let w_untrusted = w.untrusted_control_plane;
             anyhow::ensure!(w_trusted.unwrap_or(1) <= 5, "workload.trusted_proxies: 0 to 5");
             let mut audiences = vec![];
             for a in w.audiences {
@@ -554,6 +559,7 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
             }
             let mut w = workload::Workload::open(&dir, audiences)?;
             w.trusted_proxies = w_trusted.unwrap_or(1);
+            w.untrusted_control_plane = w_untrusted;
             if let Some(schemes) = w_callbacks {
                 for s in &schemes {
                     // A custom scheme only: never one a browser would open as a page.

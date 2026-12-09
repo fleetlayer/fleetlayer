@@ -522,6 +522,7 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .route("/workload/whoami", post(crate::workload::whoami))
         .route("/workload/owner", post(crate::workload::owner))
         .route("/workload/confirm", get(crate::workload::confirm_page).post(crate::workload::confirm))
+        .route("/workload/confirm_many", post(crate::workload::waiting::post))
         .route("/workload/token", post(crate::workload::token))
         .route("/workload/devices", post(crate::workload::devices::query))
         .route("/account/devices", get(crate::workload::devices::page_get))

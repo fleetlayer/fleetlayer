@@ -167,6 +167,10 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
   may put secrets onto it. For someone else's machine, set its owner first (`fleetlayer admin node owner <node>
   <person>`); after a handover, run `fleetlayer identity enrol` on the node again and have an admin confirm the new
   owner. `fleetlayer identity status` on the node shows the owner recorded.
+- **Nodes waiting for their key to be confirmed:** every node with a sign-in service asks by itself while its key
+  isn't confirmed, and waits on `/workload/confirm` (no code), where an admin confirms many with one passkey sign-in.
+  Send your person that link, never one link per node. Confirm every node that has `identity:` in its node.yaml
+  ("Which nodes to confirm" in `docs/plugins/signin.md`).
 - **Changing its address:** put the old one in `previous_issuers` and repoint every client before the old address
   goes. See "Change its address" in the reference. Passkeys keep working only under the same domain.
 

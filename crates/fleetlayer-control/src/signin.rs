@@ -284,8 +284,16 @@ pub async fn post_workload_check(
     let Some(aud) = r.aud else {
         let owner = crate::authz::try_owner_of(&app, &tenant.id, &format!("-@{}", r.node)).await.map_err(internal)?;
         let owner_id = owner_id(&app.db, &tenant.id, &owner).await;
+        // The key the node proved it holds on its link (sc-10343), the same key it asks the sign-in service to pin:
+        // the list of nodes waiting there checks each one against it, so a request made with another key stands out
+        // (sc-11680). None when it never proved one.
+        let sign_key = if crate::db::sign_key_proven(&app.db, &tenant.id, &r.node).await.map_err(internal)? {
+            crate::db::node_sign_key(&app.db, &tenant.id, &r.node).await.map_err(internal)?
+        } else {
+            None
+        };
         return Ok(Json(json!({"allowed": true, "tenantSlug": tenant.slug, "enrolment": enrolment, "owner": owner,
-            "ownerId": owner_id})));
+            "ownerId": owner_id, "signKey": sign_key})));
     };
     let req = fleetlayer_protocol::link::AccessCheck {
         tenant: tenant.id.clone(),

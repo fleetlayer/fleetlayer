@@ -4,7 +4,7 @@
 use super::*;
 use fleetlayer_secrets::workload as wl;
 
-fn signed_form(k: &wl::NodeKey, purpose: &str, node: &str, aud: &str, nonce: &str) -> String {
+pub(super) fn signed_form(k: &wl::NodeKey, purpose: &str, node: &str, aud: &str, nonce: &str) -> String {
     let (r, s) = k.sign(&wl::Request {
         purpose: purpose.into(),
         node: node.into(),
@@ -18,11 +18,11 @@ fn signed_form(k: &wl::NodeKey, purpose: &str, node: &str, aud: &str, nonce: &st
     format!("request={r}&signature={s}")
 }
 
-async fn post_form(app: &Arc<web::App>, uri: &str, body: String) -> Resp {
+pub(super) async fn post_form(app: &Arc<web::App>, uri: &str, body: String) -> Resp {
     call(app, "POST", uri, None, Some(Body::from(body)), "application/x-www-form-urlencoded").await
 }
 
-fn cookie(value: String) -> String {
+pub(super) fn cookie(value: String) -> String {
     format!("{}={value}", if ORIGIN.starts_with("https") { "__Host-fleetlayer-signin" } else { "fleetlayer-signin" })
 }
 
@@ -68,7 +68,11 @@ async fn an_admin_confirms_a_nodes_owner_with_its_key_and_only_the_one_shown() {
     let r = confirm(code, "p_two", session).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let pin = w.pinned().await.pop().unwrap();
-    assert_eq!((pin.owner.as_deref(), pin.confirmed_by.as_str()), (Some("p_two"), "p_a"), "the owner, by ID, not the admin");
+    assert_eq!(
+        (pin.owner.as_deref(), pin.confirmed_by.as_str()),
+        (Some("p_two"), "p_a"),
+        "the owner, by ID, not the admin"
+    );
     let first = pin.owner_at;
     assert!(first > 0);
     // A handover: the control plane proposes the team; an admin confirms again, and it's recorded later.
@@ -92,7 +96,8 @@ async fn an_admin_confirms_a_nodes_owner_with_its_key_and_only_the_one_shown() {
     // A key pinned before owners were recorded (owner_at 0) is confirmed again even when nobody owns it now, so it
     // gets an owner on record; trusted as is once it has one.
     let old = wl::NodeKey::load_or_create(&dir.path().join("old-key")).unwrap();
-    let legacy = crate::workload::Pinned { owner: None, owner_at: 0, node: "old".into(), public_key: old.public(), ..pin };
+    let legacy =
+        crate::workload::Pinned { owner: None, owner_at: 0, node: "old".into(), public_key: old.public(), ..pin };
     w.pin_for_test(&old.fingerprint(), legacy).await;
     seen.lock().unwrap().owner = Some(String::new());
     let r = post_form(&app, "/workload/enrol", signed_form(&old, "enrol", "old", "", &wl::nonce())).await;
@@ -128,19 +133,37 @@ async fn a_nodes_owner_is_told_only_to_signed_requests_from_its_tenant() {
     let nonce = wl::nonce();
     let r = post_form(&app, "/workload/owner", signed_form(&asker, "owner", "agents", "laptop", &nonce)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    assert_eq!((r.body["owner"].as_str(), r.body["ownerAt"].as_i64(), &r.body["pinned"]), (Some("p_two"), Some(7), &json!(true)));
+    assert_eq!(
+        (r.body["owner"].as_str(), r.body["ownerAt"].as_i64(), &r.body["pinned"]),
+        (Some("p_two"), Some(7), &json!(true))
+    );
     assert_eq!(r.body["kid"].as_str(), Some(laptop.fingerprint().as_str()), "the key it answers for");
     // Asked about itself, a node reads its own key's pin, never another key pinned under its name.
     let again = wl::NodeKey::load_or_create(&dir.path().join("again")).unwrap();
-    w.pin_for_test(&again.fingerprint(), crate::workload::Pinned { owner_at: 9, ..pin(&again, "agents", "t_acme", Some("p_new")) }).await;
+    w.pin_for_test(
+        &again.fingerprint(),
+        crate::workload::Pinned { owner_at: 9, ..pin(&again, "agents", "t_acme", Some("p_new")) },
+    )
+    .await;
     let r = post_form(&app, "/workload/owner", signed_form(&asker, "owner", "agents", "agents", &wl::nonce())).await;
-    assert_eq!((r.body["kid"].as_str(), &r.body["owner"]), (Some(asker.fingerprint().as_str()), &Value::Null), "{}", r.text);
+    assert_eq!(
+        (r.body["kid"].as_str(), &r.body["owner"]),
+        (Some(asker.fingerprint().as_str()), &Value::Null),
+        "{}",
+        r.text
+    );
     // The same request again: a replay.
     let r = post_form(&app, "/workload/owner", signed_form(&asker, "owner", "agents", "laptop", &nonce)).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
     // A node of another tenant learns nothing of this one's.
-    let r = post_form(&app, "/workload/owner", signed_form(&outsider, "owner", "elsewhere", "laptop", &wl::nonce())).await;
-    assert_eq!((r.status, &r.body["pinned"], &r.body["owner"]), (StatusCode::OK, &json!(false), &Value::Null), "{}", r.text);
+    let r =
+        post_form(&app, "/workload/owner", signed_form(&outsider, "owner", "elsewhere", "laptop", &wl::nonce())).await;
+    assert_eq!(
+        (r.status, &r.body["pinned"], &r.body["owner"]),
+        (StatusCode::OK, &json!(false), &Value::Null),
+        "{}",
+        r.text
+    );
     // A key pinned nowhere, a signature by another key, another purpose, no node named: refused.
     let r = post_form(&app, "/workload/owner", signed_form(&stranger, "owner", "agents", "laptop", &wl::nonce())).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.text);
@@ -188,15 +211,31 @@ async fn an_admin_records_the_owners_of_older_keys_in_one_go() {
     // Enrolled again at the control plane since: only the single confirm records it.
     w.pin_for_test(&keys[2].fingerprint(), legacy("agents-old", "e0", &keys[2])).await;
     // Not signed in with a passkey: nothing.
-    let r = call(&app, "POST", "/workload/owners", None, Some(Body::from(r#"{"tenant":"t_acme","nodes":[]}"#)), "application/json").await;
+    let r = call(
+        &app,
+        "POST",
+        "/workload/owners",
+        None,
+        Some(Body::from(r#"{"tenant":"t_acme","nodes":[]}"#)),
+        "application/json",
+    )
+    .await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
     let mut passkey = SoftPasskey::new(true);
     let session = register(&app, &mut passkey).await;
     crate::admins::add(dir.path(), "t_acme", "p_a", "operator").unwrap();
     let page = call(&app, "GET", "/workload/owners", Some(&session), None, "").await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.text);
-    assert!(page.text.contains("agents") && page.text.contains("agents-desk") && page.text.contains("nathan (p_nathan)"), "{}", page.text);
-    assert!(page.text.contains("(2 listed)") && page.text.matches("type=\"checkbox\" checked").count() == 2, "{}", page.text);
+    assert!(
+        page.text.contains("agents") && page.text.contains("agents-desk") && page.text.contains("nathan (p_nathan)"),
+        "{}",
+        page.text
+    );
+    assert!(
+        page.text.contains("(2 listed)") && page.text.matches("type=\"checkbox\" checked").count() == 2,
+        "{}",
+        page.text
+    );
     assert!(page.text.contains("enrolled again since"), "{}", page.text);
     // "Recorded 6." is good news, so it shows as a success (green), never in the red the slot used to default to
     // (Nathan, 7 Dec). A batch with machines left out is a warning, a failure an error; the slot has no look of its own.
@@ -208,13 +247,19 @@ async fn an_admin_records_the_owners_of_older_keys_in_one_go() {
     let post = |nodes: serde_json::Value| {
         let (app, session) = (app.clone(), session.clone());
         let body = json!({"tenant": "t_acme", "nodes": nodes}).to_string();
-        async move { call(&app, "POST", "/workload/owners", Some(&session), Some(Body::from(body)), "application/json").await }
+        async move {
+            call(&app, "POST", "/workload/owners", Some(&session), Some(Body::from(body)), "application/json").await
+        }
     };
     let (k0, k1, k2) = (keys[0].fingerprint(), keys[1].fingerprint(), keys[2].fingerprint());
-    let r = post(json!([{"kid": k0, "owner": "p_nathan"}, {"kid": k1, "owner": "p_someone"}, {"kid": k2, "owner": "p_nathan"}])).await;
+    let r = post(
+        json!([{"kid": k0, "owner": "p_nathan"}, {"kid": k1, "owner": "p_someone"}, {"kid": k2, "owner": "p_nathan"}]),
+    )
+    .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!(r.body["recorded"], json!(["agents"]));
-    let skipped: Vec<&str> = r.body["skipped"].as_array().unwrap().iter().map(|s| s["node"].as_str().unwrap()).collect();
+    let skipped: Vec<&str> =
+        r.body["skipped"].as_array().unwrap().iter().map(|s| s["node"].as_str().unwrap()).collect();
     assert_eq!(skipped, ["agents-desk", "agents-old"]);
     let pins = w.pinned().await;
     let of = |node: &str| pins.iter().find(|p| p.node == node).unwrap().clone();
@@ -225,5 +270,10 @@ async fn an_admin_records_the_owners_of_older_keys_in_one_go() {
     assert_eq!((r.body["recorded"].clone(), r.body["skipped"][0]["node"].clone()), (json!([]), json!("agents")));
     let events = seen.lock().unwrap().events.clone();
     assert_eq!(events.iter().filter(|e| e.starts_with("workload_owner_recorded")).count(), 1, "{events:?}");
-    assert!(events.iter().any(|e| e.starts_with("detail:workload_owner_recorded node agents ") && e.contains("owner p_nathan") && e.contains("batch")), "{events:?}");
+    assert!(
+        events.iter().any(|e| e.starts_with("detail:workload_owner_recorded node agents ")
+            && e.contains("owner p_nathan")
+            && e.contains("batch")),
+        "{events:?}"
+    );
 }

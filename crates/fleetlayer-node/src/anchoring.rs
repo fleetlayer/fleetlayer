@@ -38,6 +38,8 @@ static FAILING: std::sync::Mutex<Option<HashMap<String, i64>>> = std::sync::Mute
 /// Whether the last pass's lookups were refused because this node's own key isn't confirmed at the sign-in service:
 /// then no lookup can work, and the heartbeat says what to do instead of naming the nodes it looked up.
 static OWN_UNCONFIRMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Where an admin confirms this node's key: the sign-in service's list of nodes waiting.
+static CONFIRM_AT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// The sign-in service's words when it refuses a node whose key no admin has confirmed (plugins/signin/src/workload.rs;
 /// a test below keeps the two in step).
 const NOT_CONFIRMED: &str = "this node's key isn't confirmed here";
@@ -53,6 +55,9 @@ pub async fn run(node: Arc<Node>) {
         return;
     }
     STARTED.store(now_s(), Ordering::Relaxed);
+    if let Some(w) = &node.workload_identity {
+        let _ = CONFIRM_AT.set(format!("{}/workload/confirm", w.issuer.trim_end_matches('/')));
+    }
     tokio::time::sleep(Duration::from_secs(30)).await;
     loop {
         match pass(&node).await {
@@ -133,6 +138,16 @@ async fn pass(node: &Node) -> Result<usize, String> {
     let now = now_s();
     note_failures(&failed, now);
     OWN_UNCONFIRMED.store(own_unconfirmed, Ordering::Relaxed);
+    // Its own key isn't confirmed: ask (again), so it waits on the sign-in service's list for an admin, rather than
+    // until someone runs `fleetlayer identity enrol` and opens a link in time (sc-11680). Asking again only keeps the
+    // same request waiting.
+    if own_unconfirmed {
+        match crate::openbao::enrol(node).await {
+            Ok(v) if v["pinned"] == true => {}
+            Ok(v) => tracing::info!(at = %v["confirmUrl"], "this node's key waits for an admin to confirm it"),
+            Err(e) => tracing::info!("asking the sign-in service to confirm this node's key: {e}"),
+        }
+    }
     // Every lookup failing means the sign-in service itself isn't answering (unless it's refusing this node's own
     // key): the pass doesn't count, so the heartbeat asks whether the service is reachable instead of naming every node.
     if pass_counts(todo.len(), failed.len(), own_unconfirmed) {
@@ -197,8 +212,9 @@ pub fn problem() -> Option<String> {
         return failing_long(now).map(|(names, minutes)| {
             if OWN_UNCONFIRMED.load(Ordering::Relaxed) {
                 return format!(
-                    "this node's own key isn't confirmed at the sign-in service, so it can't check other nodes there \
-                     ({minutes} minutes): run `fleetlayer identity enrol` and have an admin confirm it"
+                    "this node's key waits for an admin to confirm it at {}, so it can't check other nodes there \
+                     ({minutes} minutes)",
+                    CONFIRM_AT.get().map_or("the sign-in service", String::as_str)
                 );
             }
             format!(

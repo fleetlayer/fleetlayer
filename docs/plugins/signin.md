@@ -200,7 +200,7 @@ For Google, the service account, once:
 | `dashboard` | The [dashboard](../dashboard.md)'s address (`https://dashboard.example.com`): the signed-in page sends admins there to manage people, invites and teams. |
 | `fleet` | The fleet's address as people type it into the phone app: the control plane's public `https://` address. With a `device: true` client, the signed-in page (where someone lands after accepting an invite) tells them to install the app, type this address and sign in with the passkey they just made, with an **Open in the Fleetlayer app** button and a QR code that open the app (0.2.1 or later) on this fleet, filled in. Without it, the page says to ask whoever invited them for the address. |
 | `heartbeat` | Pushed every five minutes; it fails when `/healthz` would. |
-| `workload` | `trusted_proxies`: how many proxies in front append to X-Forwarded-For (default 1; 0 when nothing is in front), for the per-address limit on enrolments. `audiences`, each a `name` and a `lifetime` in seconds (30 to 900, default 300): short-lived tokens about a node, for OpenBao's JWT login ([OpenBao with Fleetlayer](../guides/openbao.md)). `admins` (`[{tenant, person}]`) and `device_callbacks`, both below. Off when absent. An audience may not be a client's name. |
+| `workload` | `trusted_proxies`: how many proxies in front append to X-Forwarded-For (default 1; 0 when nothing is in front), for the per-address limit on enrolments. `audiences`, each a `name` and a `lifetime` in seconds (30 to 900, default 300): short-lived tokens about a node, for OpenBao's JWT login ([OpenBao with Fleetlayer](../guides/openbao.md)). `admins` (`[{tenant, person}]`) and `device_callbacks`, both below. `untrusted_control_plane: true` for a control plane you don't trust (a hosted one): the list of nodes waiting ticks none by its word. Off when absent. An audience may not be a client's name. |
 
 ## For a service
 
@@ -530,8 +530,10 @@ whose sessions check the token again send people to sign in; sessions they alrea
 With `workload:` set, the sign-in service also vouches for nodes, so they can log in to OpenBao (or anything that
 trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides/openbao.md)):
 
-- `POST /workload/enrol`: a node asks for its Ed25519 key to be trusted (at most 30 a minute, 200 waiting). An admin
-  confirms it on `/workload/confirm`, seeing the node's name, the key's fingerprint and the node's owner (a person,
+- `POST /workload/enrol`: a node asks for its Ed25519 key to be trusted (signed by that key; at most 10 a minute from
+  one address and 5 for one node name, 200 waiting). A node with a sign-in service asks by itself while its key isn't
+  confirmed, every ten minutes, so it stays waiting until an admin gets to it; `fleetlayer identity enrol` asks at once
+  and prints the link. An admin confirms it on `/workload/confirm`, seeing the node's name, the key's fingerprint and the node's owner (a person,
   shown by handle and recorded by ID, which no one else can take later; a team; the whole organisation; or nobody: the
   admins'), with this service's own passkey used after the node asked and within ten minutes (never a sign-in through
   an upstream provider). The owner is the one the control plane names, and it's recorded only as shown: if it changed
@@ -542,7 +544,16 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
   owner). Confirmed keys are kept in `workload/nodes.json`, each bound to the node's enrolment at the control plane:
   enrolled again, or removed, and the key is dropped. An enrolment waiting for its admin is kept in
   `workload/enrolling.json` (by its code's hash, never the code), so a restart or an update doesn't break a confirm
-  link someone is about to open; it lapses after 15 minutes as before.
+  link someone is about to open; it lapses 30 minutes after the node last asked.
+- `/workload/confirm` with no code: every node waiting in the fleets you administer, to confirm many with one passkey
+  sign-in (sc-11680). Nobody compares twenty fingerprints by hand, so each request's key is checked against the key
+  the node proved it holds on its link to the control plane, the same key: the ones that match are ticked. One with
+  another key on record, or none, or a key trusted for another node already, is listed unticked with why, to compare
+  with `fleetlayer identity status` on it. A name that isn't one of the fleet's nodes isn't listed (anyone can ask in
+  any name). The ticks take the control plane's word for each node's key: with a control plane you don't trust (a
+  hosted one), set `untrusted_control_plane: true` under `workload:`, and nothing comes ticked: compare each
+  fingerprint and tick the ones that match. Confirming the ticked ones checks each again: still waiting, asked before your passkey was used, still the
+  fleet's, and with the owner shown; each is in the audit log as a single confirm is. At most 500 at once.
 - `/workload/owners`: the nodes confirmed before owners were recorded, each with the owner the control plane names
   for it now and a checkbox (an admin unchecks one whose owner is wrong and fixes the policy first), and one button that
   records the checked ones, with the same passkey step as a single confirm. Only the owner the
@@ -652,6 +663,27 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
 A workload key is confirmed for one tenant: confirming a key already pinned in another tenant is refused.
 
 Tokens are never written to its log.
+
+
+### Which nodes to confirm
+
+Confirm every node that has a sign-in service (`identity:` in its node.yaml): build boxes and service nodes alike.
+A node whose key isn't confirmed:
+
+- gets no tokens from the sign-in service (OpenBao);
+- isn't anchored by the other nodes, and anchors none itself: its own lookups are refused;
+- has no owner on record, so summaries sealed for an owner's machines (`same_owner`) leave it out;
+- can't be named or read once names, summaries or transcripts are sealed ([envelopes](../envelopes.md));
+- on a control plane you don't trust, gets and sends no secrets at all.
+
+It still links, runs sessions and takes messages by name, and on a control plane you trust it still gets and sends
+sealed bundles after its post-quantum check.
+
+Why every node, rather than only those that need it today: sealing and owners are switches for the whole fleet, and
+a node left out fails quietly the day one is turned on (a send by sealed name refused, a machine missing from a
+summary). Confirming one more costs a tick on `/workload/confirm`. A node that shouldn't take part has no `identity:`
+in its node.yaml: it never asks, and nothing on it reports a missing confirmation. One that has a sign-in service and
+waits for more than two hours says so in its health, with the page's link.
 
 ## Keep it running
 

@@ -2600,10 +2600,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 println!("The sign-in service trusts this key already.");
             } else if let Some(url) = v["confirmUrl"].as_str() {
                 let what = if v["ownerChange"] == true {
-                    "Its owner changed: an admin confirms the new one within 15 minutes, signed in with their passkey"
+                    "Its owner changed: an admin confirms the new one within 30 minutes, signed in with their passkey"
                 } else {
-                    "An admin confirms it within 15 minutes, signed in with their passkey, checking the fingerprint \
-                     matches"
+                    "It waits for an admin to confirm it, signed in with their passkey, on the list of nodes waiting \
+                     (the node asks again every ten minutes)"
                 };
                 println!("{what}:\n  {url}");
             } else {

@@ -36,9 +36,11 @@ use crate::web::{App, Mark, bad, esc, page, page_with, random};
 pub mod devices;
 pub mod owners;
 pub mod puts;
+pub mod waiting;
 
-/// A pending enrolment waits this long for a person.
-const ENROL_MS: i64 = 15 * 60_000;
+/// A pending enrolment waits this long for a person after the node last asked. A node whose key isn't confirmed asks
+/// again every ten minutes (the node's `anchoring` pass), so it stays listed at `/workload/confirm` while it runs.
+const ENROL_MS: i64 = 30 * 60_000;
 /// Confirming needs a passkey used this recently.
 const CONFIRM_FRESH_MS: i64 = 10 * 60_000;
 /// At most this many enrolments wait at once.
@@ -129,7 +131,7 @@ pub(crate) struct Enrolling {
     public_key: String,
     kid: String,
     /// When the node asked: the person's passkey must be used after this.
-    created: i64,
+    pub(crate) created: i64,
     expires: i64,
 }
 
@@ -140,6 +142,9 @@ pub struct Workload {
     pub trusted_proxies: usize,
     /// Workload admins from the config (`workload: admins:`), `(tenant, person)`: beside `admins.json` (`admins.rs`).
     pub admins: Vec<(String, String)>,
+    /// The control plane isn't trusted to vouch for nodes' keys (`workload: untrusted_control_plane:`, a hosted one):
+    /// the list of nodes waiting ticks none by its word (sc-11680).
+    pub untrusted_control_plane: bool,
     pins_file: PathBuf,
     pins: Mutex<Pins>,
     enrolling: Mutex<BTreeMap<String, Enrolling>>,
@@ -251,7 +256,7 @@ impl Workload {
             None => BTreeMap::new(),
         };
         let enrolling_file = wdir.join("enrolling.json");
-        // Only links that lapse within 15 minutes: one that can't be read (an older format) is set aside and the
+        // Only requests that lapse within 30 minutes: one that can't be read (an older format) is set aside and the
         // service starts without them, never stopping it from starting the way a bad pins file does.
         let mut enrolling: BTreeMap<String, Enrolling> = match read(&enrolling_file)? {
             Some(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
@@ -286,6 +291,7 @@ impl Workload {
             used_file,
             trusted_proxies: 1,
             admins: vec![],
+            untrusted_control_plane: false,
             pins_file,
             pins: Mutex::new(pins),
             enrolling: Mutex::new(enrolling),
@@ -397,16 +403,26 @@ impl Workload {
         crate::store::write_private(&self.enrolling_file, &serde_json::to_vec(e)?)
     }
 
-    /// Keep a new enrolment and give its code; an error says why it can't wait (too many waiting, or not saved).
+    /// Keep a new enrolment and give its code, or, when this node's key waits already, keep that one waiting longer
+    /// (None: its first link still works, and the list shows it). It keeps when it was first asked, so a passkey used
+    /// since still vouches for it. An error says why it can't wait (too many waiting, or not saved).
     pub(crate) async fn start_enrolment(
         &self,
         node: &str,
         public_key: String,
         kid: &str,
         now: i64,
-    ) -> Result<String, (StatusCode, &'static str)> {
+    ) -> Result<Option<String>, (StatusCode, &'static str)> {
         let mut e = self.enrolling.lock().await;
         e.retain(|_, x| x.expires > now);
+        if let Some(x) = e.values_mut().find(|x| x.node == node && x.kid == kid) {
+            x.expires = now + ENROL_MS;
+            if let Err(err) = self.save_enrolling(&e) {
+                tracing::error!("saving the waiting enrolments: {err:#}");
+                return Err((StatusCode::INTERNAL_SERVER_ERROR, "the enrolment couldn't be saved: try again"));
+            }
+            return Ok(None);
+        }
         if e.len() >= PENDING_MAX || e.values().filter(|x| x.node == node).count() >= PENDING_PER_NODE {
             return Err((StatusCode::TOO_MANY_REQUESTS, "too many enrolments are waiting: try again later"));
         }
@@ -419,7 +435,26 @@ impl Workload {
             tracing::error!("saving the waiting enrolments: {err:#}");
             return Err((StatusCode::INTERNAL_SERVER_ERROR, "the enrolment couldn't be saved: try again"));
         }
-        Ok(code)
+        Ok(Some(code))
+    }
+
+    /// Every enrolment waiting now, oldest first.
+    pub(crate) async fn waiting_enrolments(&self, now: i64) -> Vec<Enrolling> {
+        let mut v: Vec<Enrolling> = self.enrolling.lock().await.values().filter(|x| x.expires > now).cloned().collect();
+        v.sort_by(|a, b| (a.created, &a.node).cmp(&(b.created, &b.node)));
+        v
+    }
+
+    /// Take the enrolment waiting for `node` with the key `kid`, once.
+    pub(crate) async fn take_enrolment_of(&self, node: &str, kid: &str, now: i64) -> Option<Enrolling> {
+        let mut e = self.enrolling.lock().await;
+        let hash = e.iter().find(|(_, x)| x.node == node && x.kid == kid).map(|(h, _)| h.clone())?;
+        let x = e.remove(&hash)?;
+        if let Err(err) = self.save_enrolling(&e) {
+            tracing::error!("saving the waiting enrolments: {err:#}");
+            return None;
+        }
+        (x.expires > now).then_some(x)
     }
 
     /// The enrolment a code names, while it waits.
@@ -455,6 +490,49 @@ impl Workload {
             return false;
         }
         n.insert(nonce.to_string(), now + 2 * wl::FRESH_SECS * 1000 + 1000).is_none()
+    }
+
+    /// Pin a waiting enrolment's key for `tenant`, as `person` confirmed it with `owner`: one key per node name in a
+    /// tenant (the old one stops working), and one tenant per key.
+    pub(crate) async fn pin(
+        &self,
+        e: &Enrolling,
+        tenant: &str,
+        person: &str,
+        enrolment: String,
+        owner: Option<String>,
+        now: i64,
+    ) -> Result<(), (StatusCode, &'static str)> {
+        let mut pins = self.pins.lock().await;
+        // One tenant per key: a key pinned in another tenant isn't confirmed into this one over it.
+        if pins.keys.get(&e.kid).is_some_and(|p| p.tenant != tenant) {
+            return Err((
+                StatusCode::CONFLICT,
+                "this key is confirmed for a node in another tenant: give this node its own key",
+            ));
+        }
+        // Each owner confirmed later than the one before it, whatever the clock did: nodes refuse an older one.
+        let before = pins.keys.values().filter(|p| p.node == e.node && p.tenant == tenant).map(|p| p.owner_at).max();
+        let owner_at = now.max(before.unwrap_or(0) + 1);
+        pins.keys.retain(|_, p| !(p.node == e.node && p.tenant == tenant));
+        pins.keys.insert(
+            e.kid.clone(),
+            Pinned {
+                node: e.node.clone(),
+                public_key: e.public_key.clone(),
+                tenant: tenant.to_string(),
+                confirmed_by: person.to_string(),
+                confirmed_at: now,
+                enrolment,
+                owner,
+                owner_at,
+            },
+        );
+        if let Err(err) = self.save(&pins) {
+            tracing::error!("saving the pinned node keys: {err:#}");
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, "the key couldn't be saved"));
+        }
+        Ok(())
     }
 
     /// Drop a node's pin (it was removed, or enrolled again), but only the one checked: a pin confirmed again since
@@ -786,9 +864,12 @@ pub async fn enrol(State(app): State<Arc<App>>, peer: Peer, headers: HeaderMap, 
         Ok(code) => code,
         Err((status, why)) => return bad(status, why),
     };
-    let url = format!("{}/workload/confirm?code={}", app.settings.issuer, code);
-    Json(json!({"confirmUrl": url, "fingerprint": req.kid, "expiresIn": ENROL_MS / 1000, "ownerChange": owner_change}))
-        .into_response()
+    // A new request gets its own link; one waiting already is on the list of every node waiting, as it always is.
+    let list = format!("{}/workload/confirm", app.settings.issuer);
+    let url = code.map_or_else(|| list.clone(), |c| format!("{list}?code={c}"));
+    Json(json!({"confirmUrl": url, "waitingUrl": list, "fingerprint": req.kid, "expiresIn": ENROL_MS / 1000,
+                "ownerChange": owner_change}))
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -800,7 +881,8 @@ pub struct ConfirmQuery {
 /// they're an admin of.
 pub async fn confirm_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<ConfirmQuery>) -> Response {
     let Some(w) = &app.workload else { return off() };
-    let Some(code) = q.code else { return page(StatusCode::BAD_REQUEST, "No node", "<p>This link names no node.</p>") };
+    // No code: every node waiting, to confirm in one go.
+    let Some(code) = q.code else { return waiting::page_get(State(app.clone()), headers).await };
     let (node, kid, created) = {
         match w.enrolment(&code, now_ms()).await {
             Some(x) => (x.node, x.kid, x.created),
@@ -808,8 +890,8 @@ pub async fn confirm_page(State(app): State<Arc<App>>, headers: HeaderMap, Query
                 return page(
                     StatusCode::NOT_FOUND,
                     "Nothing to confirm",
-                    "<p>There's no node waiting here: the link is older than 15 minutes, or was used. Run \
-                     <code>fleetlayer identity enrol</code> on the node again.</p>",
+                    "<p>This link was used, or its node stopped asking. Every node waiting is on \
+                     <a href=\"/workload/confirm\">the list of nodes to confirm</a>.</p>",
                 );
             }
         }
@@ -1009,42 +1091,16 @@ pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): J
         Err(_) => return bad(StatusCode::SERVICE_UNAVAILABLE, "sign-in can't reach Fleetlayer now"),
     };
     if owner.as_deref().unwrap_or_default() != b.owner {
-        return bad(StatusCode::CONFLICT, "the machine's owner changed since this page loaded: reload it and check again");
+        return bad(
+            StatusCode::CONFLICT,
+            "the machine's owner changed since this page loaded: reload it and check again",
+        );
     }
     let Some(e) = w.take_enrolment(&b.code, now).await.filter(|e| e.node == waiting.node) else {
         return bad(StatusCode::NOT_FOUND, "nothing is waiting: run fleetlayer identity enrol on the node again");
     };
-    {
-        let mut pins = w.pins.lock().await;
-        // One tenant per key: a key pinned in another tenant isn't confirmed into this one over it.
-        if pins.keys.get(&e.kid).is_some_and(|p| p.tenant != m.tenant) {
-            return bad(
-                StatusCode::CONFLICT,
-                "this key is confirmed for a node in another tenant: give this node its own key",
-            );
-        }
-        // Each owner confirmed later than the one before it, whatever the clock did: nodes refuse an older one.
-        let before = pins.keys.values().filter(|p| p.node == e.node && p.tenant == m.tenant).map(|p| p.owner_at).max();
-        let owner_at = now.max(before.unwrap_or(0) + 1);
-        // One key per node name in a tenant: the old one stops working.
-        pins.keys.retain(|_, p| !(p.node == e.node && p.tenant == m.tenant));
-        pins.keys.insert(
-            e.kid.clone(),
-            Pinned {
-                node: e.node.clone(),
-                public_key: e.public_key.clone(),
-                tenant: m.tenant.clone(),
-                confirmed_by: person.id.clone(),
-                confirmed_at: now,
-                enrolment,
-                owner: owner.clone(),
-                owner_at,
-            },
-        );
-        if let Err(err) = w.save(&pins) {
-            tracing::error!("saving the pinned node keys: {err:#}");
-            return bad(StatusCode::INTERNAL_SERVER_ERROR, "the key couldn't be saved");
-        }
+    if let Err((status, why)) = w.pin(&e, &m.tenant, &person.id, enrolment, owner.clone(), now).await {
+        return bad(status, why);
     }
     let detail = format!("node {} key {} owner {}", e.node, e.kid, owner.as_deref().unwrap_or("none (the admins')"));
     app.control.event(&m.tenant, &person.id, "workload_key_confirmed", None, &detail).await;
@@ -1198,6 +1254,32 @@ fn passkey_for(s: &crate::store::Session, after: i64) -> bool {
 pub(crate) async fn vouching(app: &App, headers: &HeaderMap, after: i64) -> Option<(crate::store::Session, String)> {
     let (s, value) = app.session(headers).await.filter(|(s, _)| passkey_for(s, after))?;
     app.store.people.lock().await.vouches(&app.store.dir, &s.person, s.passkey.as_deref()).then_some((s, value))
+}
+
+/// The session and person behind a batch post from an admin page (`/workload/owners`, `/workload/confirm_many`): a
+/// fresh, unheld passkey session of an admin of `tenant`, for at most `max` items. Err: the answer refusing it.
+pub(crate) async fn batch_admin(
+    app: &App,
+    headers: &HeaderMap,
+    tenant: &str,
+    items: usize,
+    max: usize,
+) -> Result<(crate::store::Session, crate::control::Person), (StatusCode, String)> {
+    if items > max {
+        return Err((StatusCode::BAD_REQUEST, format!("at most {max} at once")));
+    }
+    let Some((session, _)) = vouching(app, headers, 0).await else {
+        if let Some(why) = held_note(app, headers).await {
+            return Err((StatusCode::FORBIDDEN, why));
+        }
+        return Err((StatusCode::UNAUTHORIZED, "sign in with your passkey again first".into()));
+    };
+    let person = match app.control.person(&session.person).await {
+        Ok(Some(p)) => p,
+        _ => return Err((StatusCode::SERVICE_UNAVAILABLE, "sign-in can't reach Fleetlayer now".into())),
+    };
+    administers(app, &person, tenant).map_err(|why| (StatusCode::FORBIDDEN, why))?;
+    Ok((session, person))
 }
 
 /// Why a fresh passkey session can't vouch, when it's because its passkey is held: words for the person.
