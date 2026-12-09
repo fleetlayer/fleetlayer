@@ -1201,6 +1201,25 @@ impl Compiled {
                 ));
             }
         }
+        // An Executor path without its `tools.` prefix (sc-11935): the gate checks every path as `tools.<app>.<tool>`
+        // (`target_prefix:`, sc-10696), so a rule naming the bare spelling never matches. Keyed on the tool being
+        // named executor, since the prefix lives in the gate node's config.
+        let rules = [("deny", &self.file.deny), ("only", &self.file.only), ("allow", &self.file.allow)];
+        let targets = rules
+            .iter()
+            .flat_map(|(kind, rules)| rules.iter().enumerate().map(move |(i, r)| (format!("{kind}[{i}]"), &r.to)))
+            .chain(self.file.ask.iter().flatten().enumerate().map(|(i, r)| (format!("ask[{i}]"), &r.to)));
+        for (rule, to) in targets {
+            for t in to.as_ref().map(|t| t.items()).unwrap_or_default() {
+                if let Some(path) = bare_executor_path(&t) {
+                    out.push(format!(
+                        "{rule} names the Executor path {path:?} without its tools. prefix: a gate with \
+                         `target_prefix: {{call: \"tools.\"}}` checks every path as tools.{path}, so this never matches. \
+                         Write tool:executor/call/tools.{path}@…"
+                    ));
+                }
+            }
+        }
         out
     }
 
@@ -1978,6 +1997,14 @@ mod channel_tests;
 #[path = "policy_endpoint_tests.rs"]
 mod endpoint_tests;
 
+/// The path an Executor `call` target names without its `tools.` prefix (`tool:executor/call/google.gmail.send@gate`),
+/// if it does: None for one with the prefix, a glob that starts with one, and any other target.
+fn bare_executor_path(target: &str) -> Option<&str> {
+    let path = target.strip_prefix("tool:executor/call/")?;
+    let path = path.split_once('@').map_or(path, |(p, _)| p);
+    (!path.is_empty() && !path.starts_with("tools.") && !path.starts_with('*')).then_some(path)
+}
+
 #[cfg(test)]
 mod tests {
     /// The plane and the receiving node read a policy's rules for single sessions from the same text the same way:
@@ -2223,6 +2250,23 @@ audit:
         let p = Compiled::parse(&format!("version: 2\ndefault: allow\n{by_node}")).unwrap();
         assert!(!p.decide("x@triage", "message", "finances@laptop", false).unwrap().allowed);
         assert!(suggest(&[], true).starts_with("# Nothing"));
+    }
+
+    /// An Executor rule written without the tools. prefix never matches behind a gate with `target_prefix:`, so acl apply
+    /// says so (sc-11935); one with the prefix, a glob, and other tools' targets pass.
+    #[test]
+    fn an_executor_path_without_its_prefix_is_warned_about() {
+        let p = Compiled::parse(
+            "version: 2\ndefault: allow\ndeny:\n  - { who: \"*\", can: call, to: \"tool:executor/call/google.gmail.send@gate\" }\n  \
+             - { who: \"*\", can: call, to: [\"tool:executor/call/tools.google.gmail.trash@gate\", \"tool:executor/call/*@gate\", \
+             \"tool:other/call/google.x@gate\", \"tool:executor/execute@gate\"] }\nask:\n  - { who: \"*\", can: call, \
+             to: \"tool:executor/call/slack.post@*\", for: once }\n",
+        )
+        .unwrap();
+        let w = p.warnings();
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w[0].starts_with("deny[0]") && w[0].contains("\"google.gmail.send\""), "{w:?}");
+        assert!(w[1].starts_with("ask[0]") && w[1].contains("tools.slack.post"), "{w:?}");
     }
 
     #[test]

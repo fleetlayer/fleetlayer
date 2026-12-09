@@ -110,7 +110,8 @@ whatever its arguments (`acl apply` warns about it).
 Apply it (`fleetlayer admin acl apply`, or let the control plane read the file itself), and check it with
 `fleetlayer admin acl explain --from inbox@triage --can call --to tool:executor/call/tools.google.gmail.send@gate`.
 Paths are whatever Executor calls them: `search` lists them. Executor also takes a path without its `tools.` prefix
-(`google.gmail.send`), and `target_prefix` above adds the prefix before the policy sees it, so write rules with it.
+(`google.gmail.send`), and `target_prefix` above adds the prefix before the policy sees it, so write rules with it
+(`acl apply` warns about an Executor path written without it).
 Without `target_prefix`, a `deny:` or `ask:` written for one spelling misses the other: rely on `only:` lists then. An
 app whose name has a hyphen is written dotted, `tools.app-name.tool`, as rules name it: Executor's own
 `tools["app-name"].tool` holds brackets and quotes, which the gate refuses. The gate takes paths of ASCII letters, digits and
