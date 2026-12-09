@@ -82,10 +82,9 @@
             return [
                 // Worded as the control plane words them (fleetlayer_protocol::plain), with their parts.
                 ("approval", approval(
-                    reveal, "release on studio wants to call “reveal/deploy”, a tool of the 1password plugin on secrets",
-                    [.init(.name, "release"), .init(.text, " on "), .init(.machine, "studio"), .init(.text, " wants to call "),
-                     .init(.code, "“reveal/deploy”"), .init(.text, ", a tool of the "), .init(.name, "1password"),
-                     .init(.text, " plugin on "), .init(.machine, "secrets")],
+                    reveal, "release on studio wants a secret from 1Password",
+                    [.init(.name, "release"), .init(.text, " on "), .init(.machine, "studio"),
+                     .init(.text, " wants a secret from 1Password")],
                     askedBy: "release on studio")),
                 ("proposal", approval(
                     proposal, "docs on server proposes new fleet instructions for everyone",

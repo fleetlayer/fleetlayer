@@ -698,8 +698,8 @@ impl Demo {
              "detail": "Open the staging admin page to check the fixed invoice totals", "once": false,
              "mayDecide": true},
             // A 1Password reveal, said in plain words (which items, to run what, where, why).
-            {"id": "ap_3b90", "from": "infra-plan@build", "verb": "use_tool", "to": "tool:1password@build", "status": "pending",
-             "line": fleetlayer_protocol::plain::ask_line("infra-plan@build", "use_tool", "tool:1password@build"),
+            {"id": "ap_3b90", "from": "infra-plan@build", "verb": "call", "to": "tool:1password/reveal/5c6f@build", "status": "pending",
+             "line": fleetlayer_protocol::plain::ask_line("infra-plan@build", "call", "tool:1password/reveal/5c6f@build"),
              "createdAt": now - 2 * min, "expiresAt": now + 58 * min,
              "detail": "reveal {\"refs\": [\"op://infra/terraform-cloud/credential\"], \"set\": \"5c6f0e9a2d41b7c3\", \
                  \"why\": \"Plan the staging network change before Friday's review\", \

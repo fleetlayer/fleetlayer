@@ -16,6 +16,7 @@ public enum Copy {
         public static func other(verb: String, what: String) -> String { "wants to \(verb) \(what)" }
         public static func proposeInstructions(whom: String) -> String { "proposes new fleet instructions for \(whom)" }
         public static func read(what: String) -> String { "wants to read \(what)" }
+        public static let reveal = "wants a secret from 1Password"
         public static let revoke = "Revoke"
         public static func revoked(line: String, id: String) -> String { "Revoked: \(line). (\(id))" }
         public static func run(what: String) -> String { "wants to run \(what)" }

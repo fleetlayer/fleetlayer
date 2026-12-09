@@ -143,6 +143,21 @@ fn nm(n: &str) -> Vec<Part> {
     vec![Part::Name(name(n))]
 }
 
+/// A plugin's or tool's name as its maker spells it ("1Password", not "1password"), where the ID lowercases a brand.
+fn brand(id: &str) -> Vec<Part> {
+    nm(match id {
+        "1password" => "1Password",
+        "openbao" => "OpenBao",
+        "github" => "GitHub",
+        other => other,
+    })
+}
+
+/// Whether `to` is the 1Password plugin's reveal (`tool:1password/reveal[/<set>]@<node>[#<hash>]`).
+fn is_reveal(to: &str) -> bool {
+    to.strip_prefix("tool:1password/reveal").is_some_and(|rest| rest.starts_with('/') || rest.starts_with('@'))
+}
+
 fn quoted_name(n: &str) -> Vec<Part> {
     vec![Part::Name(quoted(n))]
 }
@@ -168,9 +183,10 @@ pub fn principal_parts(p: &str) -> Vec<Part> {
             return match what.split_once('/') {
                 Some((tool, called)) if prefix == "tool:" => fill(
                     subject::TOOL_CALL,
-                    &[("what", vec![Part::Code(quoted(called))]), ("tool", nm(tool)), ("machine", machine(node))],
+                    &[("what", vec![Part::Code(quoted(called))]), ("tool", brand(tool)), ("machine", machine(node))],
                 ),
-                _ => fill(template, &[("name", nm(what)), ("machine", machine(node))]),
+                _ if prefix == "command:" => fill(template, &[("name", nm(what)), ("machine", machine(node))]),
+                _ => fill(template, &[("name", brand(what)), ("machine", machine(node))]),
             };
         }
     }
@@ -217,6 +233,7 @@ fn ask(verb: &str, to: &str) -> Vec<Part> {
             None => fill(a::START_ON, &[("machine", quoted_name(to))]),
         },
         "run" => fill(a::RUN, &[("what", t)]),
+        "call" if is_reveal(to) => fill(a::REVEAL, &[]),
         "call" => fill(a::CALL, &[("what", t)]),
         "activate" => {
             fill(a::OPEN_WINDOW, &[("name", nm(to.strip_prefix("window:").or(to.strip_prefix("role:")).unwrap_or(to)))])
@@ -517,14 +534,18 @@ mod tests {
         let line = ask_line("release@studio", "call", "tool:1password/reveal@secrets");
         assert_eq!(
             crate::copy::approval::denied(&line, "ap_1"),
-            "Denied: release on studio wants to call “reveal”, a tool of the 1password plugin on secrets. (ap_1)"
+            "Denied: release on studio wants a secret from 1Password. (ap_1)"
         );
+        // Another of the plugin's tools still names it, spelt as its maker does.
+        let line = ask_line("release@studio", "call", "tool:1password/fill@secrets");
+        assert!(line.ends_with("“fill”, a tool of the 1Password plugin on secrets"), "{line}");
+        assert!(!is_reveal("tool:1password/revealer@x") && is_reveal("tool:1password/reveal/ab@x#h1"));
         assert_eq!(crate::copy::approval::written_by("the machine build"), "written by the machine build");
     }
 
     #[test]
     fn a_name_ending_in_s_takes_an_apostrophe() {
-        assert_eq!(principal("tool:1password@secrets"), "secrets' 1password");
+        assert_eq!(principal("tool:1password@secrets"), "secrets' 1Password");
         assert_eq!(principal("tool:browser@laptop"), "laptop's browser");
         assert_eq!(principal("tool:x@my bus"), "\u{201C}my bus\u{201D}' x");
     }

@@ -17,6 +17,7 @@ object Copy {
         fun other(verb: String, what: String): String = "wants to ${verb} ${what}"
         fun proposeInstructions(whom: String): String = "proposes new fleet instructions for ${whom}"
         fun read(what: String): String = "wants to read ${what}"
+        const val reveal: String = "wants a secret from 1Password"
         const val revoke: String = "Revoke"
         fun revoked(line: String, id: String): String = "Revoked: ${line}. (${id})"
         fun run(what: String): String = "wants to run ${what}"
