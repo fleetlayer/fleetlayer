@@ -218,6 +218,9 @@ fleetlayer subscribe ci --subject your-org/your-repo --failures --skip-bots \
 - `--actions`: only events with those GitHub actions, so edits (`edited`) and pushes to a pull request
   (`synchronize`) stay out while openings, closes, new comments and submitted reviews come. An event without an
   action still comes, and CI results go by `--failures` alone.
+- Without any filter, a bot's edits of its comments (a CI or review bot rewriting its status comment on each
+  build) don't come: they'd wake you with nothing new to act on. `--bot-edits` asks for them; the bot's new comments
+  always come.
 - `--skip-bots`: nothing a bot did or wrote (a GitHub user of type Bot, or a login ending in `[bot]`): its comments
   and their edits, and its pull requests. CI results still come, even for a bot's push. A project that wants to hear
   Dependabot's pull requests leaves it out and names the noisy one with `--skip-author <login>` instead (repeat it,

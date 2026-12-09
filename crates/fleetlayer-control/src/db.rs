@@ -900,6 +900,10 @@ pub struct Subscription {
     /// No event a bot acted on or wrote; CI results still come (`fleetlayer subscribe --skip-bots`).
     #[serde(default, rename = "skipBots", skip_serializing_if = "std::ops::Not::not")]
     pub skip_bots: bool,
+    /// A bot's edits of its comments come too (`fleetlayer subscribe --bot-edits`). Without it they don't: a bot that
+    /// keeps one comment current (a build's status) would wake every subscriber with nothing to act on (sc-11698).
+    #[serde(default, rename = "botEdits", skip_serializing_if = "std::ops::Not::not")]
+    pub bot_edits: bool,
     /// No event these GitHub logins acted on or wrote, case ignored; CI results still come
     /// (`fleetlayer subscribe --skip-author`).
     #[serde(default, rename = "skipAuthors", skip_serializing_if = "Vec::is_empty")]
@@ -945,6 +949,9 @@ impl Subscription {
         if self.skip_bots && e.body.get("bot").and_then(serde_json::Value::as_bool) == Some(true) {
             return false;
         }
+        if !self.bot_edits && crate::hooks::bot_edit(e) {
+            return false;
+        }
         let by = [s("author"), s("sender")];
         !self.skip_authors.iter().any(|skip| by.iter().flatten().any(|who| who.eq_ignore_ascii_case(skip)))
     }
@@ -965,6 +972,7 @@ impl Subscription {
             failures: r.get("failures"),
             actions: list_of(r, "actions"),
             skip_bots: r.get("skip_bots"),
+            bot_edits: r.try_get("bot_edits").unwrap_or(false),
             skip_authors: list_of(r, "skip_authors"),
             ..Default::default()
         }
@@ -978,6 +986,7 @@ impl Subscription {
             failures: f.failures,
             actions: f.actions,
             skip_bots: f.skip_bots,
+            bot_edits: f.bot_edits,
             skip_authors: f.skip_authors,
             each: f.each,
             ..self
@@ -1057,7 +1066,7 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     let updated = sqlx::query(
         "UPDATE subscriptions SET start = ?, start_cwd = ?, start_harness = ?, kinds = ?, failures = ?, actions = ?,
          skip_bots = ?, skip_authors = ?, session = COALESCE(?, session), admin_made = ?, each_result = ?,
-         summarized = 0
+         summarized = 0, bot_edits = ?
          WHERE tenant = ? AND channel = ? AND subject IS ? AND target = ?",
     )
     .bind(start)
@@ -1071,6 +1080,7 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     .bind(&session)
     .bind(s.admin_made)
     .bind(s.each)
+    .bind(s.bot_edits)
     .bind(tenant)
     .bind(&s.channel)
     .bind(&s.subject)
@@ -1082,8 +1092,8 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     }
     sqlx::query(
         "INSERT OR IGNORE INTO subscriptions (tenant, channel, subject, target, created_at, start, start_cwd,
-         start_harness, kinds, failures, actions, skip_bots, skip_authors, session, admin_made, each_result)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         start_harness, kinds, failures, actions, skip_bots, skip_authors, session, admin_made, each_result, bot_edits)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(tenant)
     .bind(&s.channel)
@@ -1101,6 +1111,7 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     .bind(&session)
     .bind(s.admin_made)
     .bind(s.each)
+    .bind(s.bot_edits)
     .execute(db)
     .await?;
     crate::unheard::heard(db, tenant, &s.channel, s.subject.as_deref()).await
@@ -1303,7 +1314,7 @@ pub async fn start_ended(db: &Db, id: i64, error: Option<&str>) -> anyhow::Resul
 pub async fn failed_starts(db: &Db, since: i64) -> anyhow::Result<Vec<(String, Subscription)>> {
     let rows = sqlx::query(
         "SELECT tenant, channel, subject, target, start, start_cwd, start_harness, starts, last_start_at,
-         last_start_error, last_start_error_at, kinds, failures, actions, skip_bots, skip_authors FROM subscriptions
+         last_start_error, last_start_error_at, kinds, failures, actions, skip_bots, skip_authors, bot_edits FROM subscriptions
          WHERE start = 1 AND last_start_error IS NOT NULL AND last_start_error_at >= ?",
     )
     .bind(since)
@@ -1346,7 +1357,7 @@ pub async fn unsubscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Res
 pub async fn subscriptions(db: &Db, tenant: &str) -> anyhow::Result<Vec<Subscription>> {
     let rows = sqlx::query(
         "SELECT channel, subject, target, session, start, start_cwd, start_harness, starts, last_start_at,
-         last_start_error, last_start_error_at, kinds, failures, actions, skip_bots, skip_authors, admin_made,
+         last_start_error, last_start_error_at, kinds, failures, actions, skip_bots, skip_authors, bot_edits, admin_made,
          each_result FROM subscriptions WHERE tenant = ?
          ORDER BY channel, target",
     )
@@ -1460,7 +1471,7 @@ pub async fn matched(
     subject: Option<&str>,
 ) -> anyhow::Result<Vec<Matched>> {
     let rows = sqlx::query(
-        "SELECT target, session, subject, kinds, failures, actions, skip_bots, skip_authors, admin_made, each_result
+        "SELECT target, session, subject, kinds, failures, actions, skip_bots, skip_authors, bot_edits, admin_made, each_result
          FROM subscriptions
          WHERE tenant = ? AND channel = ? AND (subject IS NULL OR subject = ? OR subject = ?
            OR (? IS NOT NULL AND subject LIKE '%/*'

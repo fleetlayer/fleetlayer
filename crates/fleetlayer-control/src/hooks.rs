@@ -1144,7 +1144,21 @@ fn github_body(kind: &str, j: &Value) -> Value {
     if author.into_iter().chain(sender).any(bot) {
         out.insert("bot".into(), json!(true));
     }
+    // A bot editing a comment (its own build status, kept current): subscribers hear it only with --bot-edits.
+    if j.pointer("/action").and_then(Value::as_str) == Some("edited")
+        && j.pointer("/comment").is_some()
+        && sender.is_some_and(bot)
+    {
+        out.insert("botEdit".into(), json!(true));
+    }
     Value::Object(out)
+}
+
+/// Whether `e` is a bot editing a comment on an issue or a pull request (sc-11698), which a subscription hears only with
+/// `--bot-edits`. A bot's new comment, and a person's edit of a bot's comment, aren't.
+pub fn bot_edit(e: &fleetlayer_protocol::ext::Event) -> bool {
+    matches!(e.kind.as_str(), "github.issue_comment" | "github.pull_request_review_comment")
+        && e.body.get("botEdit").and_then(Value::as_bool) == Some(true)
 }
 
 /// Replace the endpoint's secret wherever it appears in what's delivered: the summary, subject and every string in
@@ -2593,20 +2607,53 @@ mod tests {
             gh(&app, &ep, "workflow_run", "w1", run("CI", 1, "completed", Some("failure"))).await;
             let got = taken(&inbox).await;
             let to = |t: &str| got.iter().filter(|g| g.0 == t).map(|g| g.1.clone()).collect::<Vec<_>>();
-            assert_eq!(to("all").len(), 9, "an unfiltered subscription hears everything: {:?}", to("all"));
+            assert_eq!(to("all").len(), 8, "an unfiltered subscription hears all but the bot's edit: {:?}", to("all"));
             let coord = to("coord");
             assert_eq!(coord.len(), 3, "carol's comment, the opening and the failed run: {coord:?}");
             assert!(coord[0].contains("Comment by carol"), "{}", coord[0]);
             assert!(coord[1].contains("PR #12 opened"), "{}", coord[1]);
             assert!(coord[2].contains("CI failure"), "{}", coord[2]);
 
-            // Subscribing again replaces the filters: edits come now, bots' too.
-            subscribe(&app, "default", &subscription(repo, "coord@laptop"), None).await.unwrap();
+            // Subscribing again replaces the filters: edits come now, bots' too with --bot-edits.
+            let all = Subscription { bot_edits: true, ..subscription(repo, "coord@laptop") };
+            subscribe(&app, "default", &all, None).await.unwrap();
             let listed = db::subscriptions(&app.db, "default").await.unwrap();
             let coord = listed.iter().find(|s| s.target == "coord@laptop").unwrap();
             assert!(coord.actions.is_empty() && !coord.skip_bots && coord.skip_authors.is_empty(), "{coord:?}");
+            assert!(coord.bot_edits, "kept");
             gh(&app, &ep, "issue_comment", "b5", comment("edited", "visual-bot[bot]", "Bot")).await;
             assert_eq!(taken(&inbox).await.iter().filter(|g| g.0 == "coord").count(), 1);
+        }
+
+        /// A bot keeping its status comment current doesn't wake a pull request's subscribers (sc-11698): its edits
+        /// reach only a subscription with --bot-edits, while its new comment, and a person editing its comment, reach
+        /// every one.
+        #[tokio::test]
+        async fn a_bots_comment_edit_wakes_only_who_asked_for_bot_edits() {
+            let (app, inbox, ep) = fleet().await;
+            let repo = "fleetlayer/fleetlayer";
+            subscribe(&app, "default", &subscription(repo, "plain@laptop"), None).await.unwrap();
+            let opted = Subscription { bot_edits: true, ..subscription(repo, "opted@laptop") };
+            subscribe(&app, "default", &opted, None).await.unwrap();
+            let comment = |action: &str, by: (&str, &str), author: &str| {
+                json!({"action": action, "repository": {"full_name": repo},
+                    "sender": {"login": by.0, "type": by.1},
+                    "issue": {"number": 12, "title": "Fix the login form", "pull_request": {"url": "https://x"}},
+                    "comment": {"user": {"login": author, "type": "Bot"}, "body": "Build 41: 3 snapshots changed",
+                        "html_url": "https://github.com/fleetlayer/fleetlayer/pull/12#issuecomment-1"}})
+            };
+            let bot = ("visualci-com[bot]", "Bot");
+            gh(&app, &ep, "issue_comment", "e1", comment("edited", bot, bot.0)).await;
+            gh(&app, &ep, "pull_request_review_comment", "e2", comment("edited", bot, bot.0)).await;
+            gh(&app, &ep, "issue_comment", "c1", comment("created", bot, bot.0)).await;
+            gh(&app, &ep, "issue_comment", "p1", comment("edited", ("carol", "User"), bot.0)).await;
+            let got = taken(&inbox).await;
+            let to = |t: &str| got.iter().filter(|g| g.0 == t).count();
+            assert_eq!(to("plain"), 2, "the bot's new comment and carol's edit: {got:?}");
+            assert_eq!(to("opted"), 4, "{got:?}");
+            // Still stored on the channel.
+            let stored = db::recent_events(&app.db, "default", 10).await.unwrap();
+            assert_eq!(stored.len(), 4, "{stored:?}");
         }
 
         /// A green run on a pull request's branch that only a watch hears reaches the watcher, never the channel's

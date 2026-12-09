@@ -1012,6 +1012,10 @@ struct SubscribeArgs {
     /// its pull requests. CI results still come.
     #[arg(long)]
     skip_bots: bool,
+    /// A bot's edits of its comments too (a CI or review bot keeping its status comment current). Without it they
+    /// don't come; a bot's new comment always does.
+    #[arg(long)]
+    bot_edits: bool,
     /// No event this GitHub login did or wrote (repeat it, or separate with commas). CI results still come.
     #[arg(long = "skip-author", value_delimiter = ',', value_name = "LOGIN")]
     skip_authors: Vec<String>,
@@ -2918,7 +2922,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 .map_err(|e| anyhow::anyhow!(e))?;
             let args = json!({"channel": a.channel, "subject": subject, "target": a.target, "caller": caller(),
                 "start": start, "within": within, "kinds": a.kinds, "failures": a.failures, "actions": a.actions,
-                "skipBots": a.skip_bots, "skipAuthors": a.skip_authors, "each": a.each});
+                "skipBots": a.skip_bots, "botEdits": a.bot_edits, "skipAuthors": a.skip_authors, "each": a.each});
             let v: Value = ask(&peer, method, &args).await?;
             if cli.json {
                 println!("{v}");
@@ -2978,6 +2982,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 }
                 if s["skipBots"].as_bool() == Some(true) {
                     println!("    nothing by bots");
+                }
+                if s["botEdits"].as_bool() == Some(true) {
+                    println!("    bots' comment edits too");
                 }
                 if !list("skipAuthors").is_empty() {
                     println!("    nothing by {}", list("skipAuthors").join(", "));

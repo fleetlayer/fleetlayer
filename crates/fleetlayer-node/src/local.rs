@@ -216,6 +216,9 @@ struct SubscribeArgs {
     /// Nothing by bots (`--skip-bots`).
     #[serde(default, rename = "skipBots")]
     skip_bots: bool,
+    /// A bot's edits of its comments too (`--bot-edits`).
+    #[serde(default, rename = "botEdits")]
+    bot_edits: bool,
     /// Nothing by these logins (`--skip-author`).
     #[serde(default, rename = "skipAuthors")]
     skip_authors: Vec<String>,
@@ -341,7 +344,7 @@ impl Local {
                             m,
                             json!({"channel": s.channel, "subject": s.subject, "target": target, "start": start,
                             "within": s.within, "kinds": s.kinds, "failures": s.failures, "actions": s.actions,
-                            "skipBots": s.skip_bots, "skipAuthors": s.skip_authors, "each": s.each}),
+                            "skipBots": s.skip_bots, "botEdits": s.bot_edits, "skipAuthors": s.skip_authors, "each": s.each}),
                         )
                     }
                 };
