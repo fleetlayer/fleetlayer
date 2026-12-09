@@ -41,6 +41,7 @@ const fleetPages = [
   // Needs you (sc-11407): everything waiting on the person in one list, the first open beside it; a request opened.
   ["needs-you", "/needs-you"],
   ["needs-you-approval", "/needs-you?item=approval%2Fap_7d21"],
+  ["needs-you-reveal", "/needs-you?item=approval%2Fap_3b90"],
   ["session-asked", "/sessions/workers/44aa"],
   ["machines", "/machines"],
   ["events", "/events"],

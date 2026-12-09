@@ -697,6 +697,14 @@ impl Demo {
              "createdAt": now - 5 * min, "expiresAt": now + 55 * min,
              "detail": "Open the staging admin page to check the fixed invoice totals", "once": false,
              "mayDecide": true},
+            // A 1Password reveal, said in plain words (which items, to run what, where, why).
+            {"id": "ap_3b90", "from": "infra-plan@build", "verb": "use_tool", "to": "tool:1password@build", "status": "pending",
+             "line": fleetlayer_protocol::plain::ask_line("infra-plan@build", "use_tool", "tool:1password@build"),
+             "createdAt": now - 2 * min, "expiresAt": now + 58 * min,
+             "detail": "reveal {\"refs\": [\"op://infra/terraform-cloud/credential\"], \"set\": \"5c6f0e9a2d41b7c3\", \
+                 \"why\": \"Plan the staging network change before Friday's review\", \
+                 \"command\": [\"bash\", \"/home/agent/infra/scripts/plan.sh\"], \"cwd\": \"/home/agent/infra\"}",
+             "once": true, "mayDecide": true},
         ]});
         let windows = json!({"roles": [
             {"role": "ops-admin", "state": "open", "endsAt": now + 38 * min, "id": "w_19", "longestMs": 2 * hour,
@@ -1233,7 +1241,7 @@ mod tests {
         assert!(s.errors.is_empty(), "{:?}", s.errors);
         assert_eq!(s.machines().len(), 8);
         assert!(s.nodes.iter().filter(|n| n.online).all(|n| n.status.is_some()));
-        assert_eq!(s.pending_approvals().len(), 1);
+        assert_eq!(s.pending_approvals().len(), 2);
         assert!(s.live_sessions().any(|x| x.status() == "blocked"));
         assert_eq!(s.shared_sessions().len(), 1, "a session shared by a teammate");
     }

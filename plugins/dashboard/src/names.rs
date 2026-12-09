@@ -77,6 +77,16 @@ pub(crate) fn ask_sub(a: &crate::model::Approval, one: impl Fn(&str) -> String) 
         parts_html(&fleetlayer_protocol::plain::ask_predicate_parts(&a.verb, &a.to))
     );
     let detail = a.detail.as_deref().unwrap_or("");
+    // A 1Password reveal on one line: which items, to run what, and why; its arguments only where it's opened.
+    if let Some(r) = fleetlayer_protocol::plain::reveal(detail) {
+        let items = r.items.iter().map(|i| esc(i)).collect::<Vec<_>>().join(", ");
+        let run = r.command.map(|c| format!(" to run <code>{}</code>", esc(&c))).unwrap_or_default();
+        let why = r.why.map(|w| format!(" · {}", one(&w))).unwrap_or_default();
+        return format!(
+            r#"<span title="{}">Wants {items} from 1Password{run}</span>{why}"#,
+            esc(&format!("{} {} {}", a.from, a.verb, a.to))
+        );
+    }
     if detail.trim().is_empty() {
         ask
     } else if detail.trim_end().contains('\n') {
@@ -89,6 +99,27 @@ pub(crate) fn ask_sub(a: &crate::model::Approval, one: impl Fn(&str) -> String) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reveal's line in a list says what it wants in plain words, never its raw arguments.
+    #[test]
+    fn a_reveal_in_a_list_is_one_plain_line() {
+        let a = crate::model::Approval {
+            from: "infra-plan@build".into(),
+            verb: "use_tool".into(),
+            to: "tool:1password@build".into(),
+            detail: Some(
+                r#"reveal {"refs": ["op://infra/tf/credential"], "set": "5c6f", "why": "plan it", "command": ["bash", "/x/plan.sh"]}"#
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        let line = ask_sub(&a, esc);
+        assert!(
+            line.contains("Wants infra / tf / credential from 1Password to run <code>bash plan.sh</code>"),
+            "{line}"
+        );
+        assert!(line.ends_with(" · plan it") && !line.contains("5c6f") && !line.contains("op://"), "{line}");
+    }
 
     #[test]
     fn a_name_standing_alone_is_marked_by_its_style_not_quotes() {

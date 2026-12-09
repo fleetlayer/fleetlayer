@@ -419,9 +419,12 @@ figures from an earlier month, and marks a figure not read for twice its interva
 - Approving, denying and closing a window need `admin` on `service:dashboard`, a form token from the same session,
   and, for a signed-in person, the dashboard's delegate token: the control plane checks them and records every
   decision as theirs (`person:sam (via dashboard)`).
-- **Starting a role window** takes the person's passkey. Approve with passkey goes to the sign-in service's step-up
-  page for that request, which comes back to the dashboard to confirm; the control plane accepts it within five
-  minutes, once, and only from that person. The login key's holder can't open windows from the dashboard.
+- **Starting a role window**, and any request that needs the person's passkey, takes one touch: Approve with passkey
+  opens the sign-in service's step-up page for that request, which asks for the passkey at once; the passkey is the
+  approval, and the person comes back to Needs you on the next item. The way back carries a key made from their own
+  session and that request, so a link to the confirm page from anywhere else approves nothing (it shows the request
+  with an Approve button instead). The control plane accepts the step-up within five minutes, once, and only from
+  that person. The login key's holder can't open windows from the dashboard.
 - When the access check can't be made (the control plane is down), the dashboard shows nothing rather than guessing.
 - The **Sessions**, **Managers** and **Events** pages, and every count of sessions, show a signed-in person only the sessions the
   access policy lets them `read` and the events about them (the control plane answers `GET /v1/fleet` and

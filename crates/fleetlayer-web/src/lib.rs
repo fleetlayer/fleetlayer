@@ -219,6 +219,26 @@ pub const MARK: &str = "<svg viewBox=\"0 0 1024 1024\" aria-hidden=\"true\">\
 </g></svg>";
 
 /// HTML-escape text for an element or an attribute.
+/// A 1Password reveal as one sentence and its reason set apart, the same on the dashboard's card and the sign-in
+/// service's passkey page, so the touch that approves always follows the words the card showed (hosted audit, 9 Dec
+/// 2026). `lead` is HTML ("<who> wants", "It wants"); the rest is escaped here.
+pub fn reveal_words(
+    lead: &str,
+    items: &[String],
+    command: Option<&str>,
+    dir: Option<&str>,
+    why: Option<&str>,
+) -> String {
+    let items = items.iter().map(|i| format!("<strong>{}</strong>", esc(i))).collect::<Vec<_>>().join(", ");
+    let what = match (command, dir) {
+        (Some(c), Some(d)) => format!(" to run <code>{}</code> in <span class=\"addr\">{}</span>", esc(c), esc(d)),
+        (Some(c), None) => format!(" to run <code>{}</code>", esc(c)),
+        _ => String::new(),
+    };
+    let why = why.map(|w| format!("<p class=\"why\">{}</p>", esc(w))).unwrap_or_default();
+    format!("<p class=\"ask-plain\">{lead} {items} from 1Password{what}.</p>{why}")
+}
+
 pub fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }

@@ -1843,6 +1843,8 @@ fn document_csp(status: StatusCode, title: &str, body_class: &str, inner: &str, 
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert("x-frame-options", HeaderValue::from_static("DENY"));
     h.insert("content-security-policy", HeaderValue::from_static(csp));
+    // A page's address can carry a request's return key: never send it on (hosted audit, 9 Dec 2026).
+    h.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
     resp
 }
 
@@ -1893,9 +1895,10 @@ async function post(path, body) {
   const r = await fetch(path, {method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(body)});
   const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j;
 }
-function signIn(start = '/passkey/login/start', finish = '/passkey/login/finish', extra = {}) {
+function signIn(start = '/passkey/login/start', finish = '/passkey/login/finish', extra = {}, auto = false) {
   const go = document.getElementById('go');
-  go.onclick = async () => {
+  // quiet: started by the page itself (auto), so a browser that wants a click first just leaves the button.
+  go.onclick = async (quiet) => {
     msg('info', ''); busy(go, true);
     try {
       const {id, options} = await post(start, extra);
@@ -1907,8 +1910,14 @@ function signIn(start = '/passkey/login/start', finish = '/passkey/login/finish'
         signature: b2u(c.response.signature), userHandle: c.response.userHandle ? b2u(c.response.userHandle) : null}};
       const done = await post(finish, {...extra, id, credential, return: go.dataset.return});
       location.href = done.redirect;
-    } catch (e) { busy(go, false); msg('error', e.name === 'NotAllowedError' ? 'The passkey was cancelled or timed out. Try again.' : e.message); }
+    } catch (e) {
+      busy(go, false);
+      // Started by the page: any failure (no focus yet, a browser that wants a click) just leaves the button.
+      if (quiet === true) return;
+      msg('error', e.name === 'NotAllowedError' ? 'The passkey was cancelled or timed out. Try again.' : e.message);
+    }
   };
+  if (auto) go.onclick(true);
 }
 function register() {
   const go = document.getElementById('go');

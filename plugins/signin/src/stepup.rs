@@ -300,6 +300,16 @@ pub fn detail_block(d: &str) -> String {
 }
 
 /// The request's lines, for the page.
+/// A reveal's items, command and folder as a sentence, its reason set apart, and the request's arguments as written
+/// behind "Details".
+fn reveal_words(r: &fleetlayer_protocol::plain::Reveal, detail: &str) -> String {
+    format!(
+        "{}<details class=\"ask-raw\"><summary>Details</summary>{}</details>",
+        fleetlayer_web::reveal_words("It wants", &r.items, r.command.as_deref(), r.dir.as_deref(), r.why.as_deref()),
+        detail_block(detail)
+    )
+}
+
 fn describe(v: &Value) -> String {
     let field = |k: &str| v[k].as_str().map(esc).unwrap_or_default();
     let hold = v["holdMs"]
@@ -308,9 +318,14 @@ fn describe(v: &Value) -> String {
         .map(|h| format!("<tr><th>For</th><td>{}</td></tr>", duration(h)))
         .unwrap_or_default();
     // A detail of several lines (a proposed change's diff and text) as written, line for line; one line as a sentence.
+    // A 1Password reveal in plain words (which items, to run what, where, why), its arguments behind "Details".
     let detail = v["detail"]
         .as_str()
-        .map(|d| if d.trim_end().contains('\n') { detail_block(d) } else { format!("<p class=\"why\">{}</p>", esc(d)) })
+        .map(|d| match fleetlayer_protocol::plain::reveal(d) {
+            Some(r) => reveal_words(&r, d),
+            None if d.trim_end().contains('\n') => detail_block(d),
+            None => format!("<p class=\"why\">{}</p>", esc(d)),
+        })
         .unwrap_or_default();
     // An enrolment: the device's key, to compare with what the device itself shows. The fingerprints are worked out
     // here from the keys themselves.
@@ -329,6 +344,10 @@ fn describe(v: &Value) -> String {
     } else {
         detail
     };
+    // A reveal names its tool and set's hash as what it's on: the sentence says it better, and Details keeps it all.
+    if v["detail"].as_str().and_then(fleetlayer_protocol::plain::reveal).is_some() {
+        return format!("<table class=\"kv\"><tr><th>From</th><td>{}</td></tr>{hold}</table>{detail}", field("from"));
+    }
     format!(
         "<table class=\"kv\"><tr><th>From</th><td>{}</td></tr><tr><th>Asks to</th><td>{}</td></tr><tr><th>On</th><td>{}</td></tr>\
          {hold}</table>{detail}",
@@ -492,7 +511,7 @@ pub async fn page_for(State(app): State<Arc<App>>, headers: HeaderMap, Query(q):
              <button id=\"go\" class=\"btn btn-primary btn-block\" data-return=\"{}\">{KEY_ICON}Confirm with your passkey</button>\
              {MESSAGE_SLOT}\
              <p class=\"hint\">Not something you expected? Close this page: nothing happens without your passkey.</p>\
-             <script>{PASSKEY_JS}\nsignIn('/stepup/start', '/stepup/finish', {});</script>",
+             <script>{PASSKEY_JS}\nsignIn('/stepup/start', '/stepup/finish', {}, true);</script>",
             html,
             esc(&ret),
             serde_json::to_string(&extra).unwrap_or_default().replace('<', "\\u003c")
