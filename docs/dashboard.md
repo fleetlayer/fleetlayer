@@ -254,8 +254,9 @@ live view, opens it for the counts alone.
 - Coming back to the page (showing its tab, focusing the window, going back to it, the network returning) fetches
   its view at once, even with the cursor in an answer box, and after 30 seconds away opens the stream afresh: a
   laptop's sleep can leave a stream that looks open but carries nothing.
-- While the dashboard can't read the fleet from the control plane (a restart or a deploy), a refresh keeps what's on
-  screen and the page shows Reconnecting: Needs you never says "Nothing waiting" because a read failed.
+- While the dashboard can't read the fleet from the control plane (a restart or a deploy), pages keep showing its last
+  good read for 30 seconds, so a routine restart goes unnoticed. After that a refresh keeps what's on screen and the
+  page shows Reconnecting: Needs you never says "Nothing waiting" because a read failed.
 - A heartbeat comment every 15 seconds keeps proxies from closing a quiet stream, and the answer carries
   `X-Accel-Buffering: no` and `Cache-Control: no-cache`. A proxy in front must not buffer or compress
   `text/event-stream` (Caddy and Traefik don't by default; nginx needs `proxy_buffering off` unless it honours that
@@ -545,7 +546,16 @@ settings are there the dashboard reads with its delegate token as before, and a 
 Its calls to the control plane, made at most once every three seconds however many people are looking (plus, for
 each signed-in person on the Capacity or Readings page, `/v1/readings` as them, at most once every three seconds).
 An action (an answer, a message, Esc) doesn't wait for them: it goes on what the page showed, up to a minute old,
-while that still shows the session and the same question or prompt, and only otherwise reads them first:
+while that still shows the session and the same question or prompt, and only otherwise reads them first.
+A page never waits for them either, once the dashboard has read something for the person: past three seconds it shows
+what was last read and reads again in the background, one read at a time. Only a person's first page after the
+dashboard starts waits for a read, and the first page after an action waits up to two seconds for the read that
+shows it. When reads fail (the control plane restarting), pages keep showing the last good read for 30 seconds before
+they say the control plane can't be reached. Every page answers with a `Server-Timing` header (sign-in, the read and
+whether it was `fresh`, `stale` or `read` for this page, and the total), which a browser's developer tools show; a
+page slower than half a second is logged with it.
+
+The calls:
 
 | Call | For |
 |---|---|

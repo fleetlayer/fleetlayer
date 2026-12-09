@@ -396,8 +396,13 @@ impl App {
     /// plane answered them for them, and the machines nobody owns only for the dashboard's admins (the login key's
     /// holder, or a person with `admin` on the service).
     pub async fn snapshot(&self, v: &Viewer) -> std::sync::Arc<crate::model::Snapshot> {
-        let snap = self.cache.get(&self.source, person_id(v)).await;
-        self.as_seen_by(v, snap).await
+        self.snapshot_found(v).await.0
+    }
+
+    /// [`App::snapshot`], and how the cache found it (for a page's `Server-Timing`).
+    pub async fn snapshot_found(&self, v: &Viewer) -> (std::sync::Arc<crate::model::Snapshot>, crate::model::Found) {
+        let (snap, found) = self.cache.get_found(&self.source, person_id(v)).await;
+        (self.as_seen_by(v, snap).await, found)
     }
 
     pub(super) async fn as_seen_by(
@@ -989,6 +994,7 @@ async fn page_readings(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
 }
 
 async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, which: Page) -> Response {
+    let started = std::time::Instant::now();
     let path = NAV.iter().find(|(p, _, _)| *p == which).map(|(_, h, _)| *h).unwrap_or("/");
     let mut here = path.to_string();
     let mut refresh = format!("{path}?fragment=1");
@@ -1061,7 +1067,9 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         }
     };
     let powers = app.powers(&v).await;
-    let snap = app.snapshot(&v).await;
+    let signed_in = started.elapsed();
+    let (snap, found) = app.snapshot_found(&v).await;
+    let read = started.elapsed() - signed_in;
     let (snap, hidden) = if matches!(which, Page::Capacity | Page::Leases | Page::Usage | Page::Readings) || models_tab
     {
         app.readings_for(&v, snap).await
@@ -1187,10 +1195,42 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         }
         let mut r = Html(main).into_response();
         counts.headers(&mut r);
+        server_timing(&mut r, signed_in, found, read, started.elapsed());
         return r;
     }
-    Html(with_counts(shell(which, &v, &app, &refresh, &main), counts)).into_response()
+    let mut r = Html(with_counts(shell(which, &v, &app, &refresh, &main), counts)).into_response();
+    server_timing(&mut r, signed_in, found, read, started.elapsed());
+    r
 }
+
+/// How long a page took, in its `Server-Timing` header (a browser's developer tools show it): signing the viewer in,
+/// finding their snapshot (`desc` says whether it was fresh, a stale one shown while a new one is read in the
+/// background, or read for this page) and the whole request. A slow one is logged too.
+fn server_timing(
+    r: &mut Response,
+    signed_in: std::time::Duration,
+    found: crate::model::Found,
+    read: std::time::Duration,
+    total: std::time::Duration,
+) {
+    let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+    let value = format!(
+        "auth;dur={:.1}, snapshot;desc={};dur={:.1}, total;dur={:.1}",
+        ms(signed_in),
+        found.word(),
+        ms(read),
+        ms(total)
+    );
+    if total > SLOW_PAGE {
+        tracing::info!(timing = %value, "a slow page");
+    }
+    if let Ok(v) = axum::http::HeaderValue::from_str(&value) {
+        r.headers_mut().insert("server-timing", v);
+    }
+}
+
+/// A page slower than this is logged with its timings.
+const SLOW_PAGE: std::time::Duration = std::time::Duration::from_millis(500);
 
 #[derive(Deserialize)]
 struct SearchForm {

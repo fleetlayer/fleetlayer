@@ -822,17 +822,23 @@ impl Snapshot {
     }
 }
 
-/// The newest snapshot for each viewer, read again when it's older than a few seconds, so several people (and the live
-/// refresh) don't each cost the control plane a round of calls. What a viewer may read differs per person (sc-8662):
-/// the fleet, the events and the readings are read as each signed-in person (`Fleetlayer-Person`, so the control
-/// plane answers with what they may read), and so are the requests, role windows and approver keys (an admin's all,
-/// anyone else's own, sc-8671); the tools are only those on the nodes in their fleet. The rest (tools, links, the
-/// machines nobody owns) is read once; [`Snapshot::for_non_admin`] says what of it a viewer who isn't an admin sees.
+/// The newest snapshot for each viewer, so several people (and the live refresh) don't each cost the control plane a
+/// round of calls. What a viewer may read differs per person (sc-8662): the fleet, the events and the readings are read
+/// as each signed-in person (`Fleetlayer-Person`, so the control plane answers with what they may read), and so are
+/// the requests, role windows and approver keys (an admin's all, anyone else's own, sc-8671); the tools are only those
+/// on the nodes in their fleet. The rest (tools, links, the machines nobody owns) is read once;
+/// [`Snapshot::for_non_admin`] says what of it a viewer who isn't an admin sees.
+///
+/// A page never waits on the control plane while a snapshot is kept for its viewer (Nathan, 9 Dec 2026: Needs you took
+/// 5-10 s whenever the last read was more than a few seconds old, while the plane's fleet read took 1-5 s). Past
+/// [`FRESH`] the kept one is shown and [`Cache::refresher`] reads a new one in the background; only a viewer with
+/// nothing kept (the first page after the dashboard starts) waits for a read. After an action ([`Cache::forget`]) a
+/// page waits up to [`AFTER_ACTION`] for that read, so it shows the change. A read that fails while a good snapshot is
+/// kept (the control plane restarting) keeps the good one for up to [`OUTAGE`], so a routine restart never blanks a
+/// page.
 ///
 /// The snapshots are held only while one is looked up or put back, never while one is read from the control plane: a
-/// refresh that takes seconds (the plane's events and readings can, under load) never holds up a person's action that
-/// can go on what's kept ([`Cache::kept`], sc-10605).
-#[derive(Default)]
+/// refresh that takes seconds never holds up a person's action that can go on what's kept ([`Cache::kept`], sc-10605).
 pub struct Cache {
     shared: Mutex<Option<(Instant, Shared)>>,
     /// By person ID; None for the login key's holder, who reads with the token's own rights.
@@ -841,10 +847,42 @@ pub struct Cache {
     refresh: Mutex<()>,
     /// Bumped by [`Cache::forget`]: a read that began before it isn't kept, since it may show what was just changed.
     generation: std::sync::atomic::AtomicU64,
+    /// Viewers whose snapshot [`Cache::refresher`] should read again, and the ones asked for and not read yet.
+    wants: tokio::sync::mpsc::UnboundedSender<Option<String>>,
+    wanted: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Option<String>>>>,
+    asked: std::sync::Mutex<std::collections::HashSet<Option<String>>>,
+    /// Whether [`Cache::refresher`] runs: without it (a test's dashboard), a stale snapshot is read again in place.
+    background: std::sync::atomic::AtomicBool,
+    /// Wakes a page waiting after an action when a read is put back.
+    read_done: tokio::sync::Notify,
+    /// Since when the fleet's reads have failed while a good snapshot was kept instead.
+    failing_since: std::sync::Mutex<Option<Instant>>,
 }
 
-/// A viewer's snapshot and when it was read.
-type Kept = (Instant, std::sync::Arc<Snapshot>);
+impl Default for Cache {
+    fn default() -> Cache {
+        let (wants, wanted) = tokio::sync::mpsc::unbounded_channel();
+        Cache {
+            shared: Mutex::default(),
+            per_person: Mutex::default(),
+            refresh: Mutex::default(),
+            generation: Default::default(),
+            wants,
+            wanted: Mutex::new(Some(wanted)),
+            asked: Default::default(),
+            background: Default::default(),
+            read_done: tokio::sync::Notify::new(),
+            failing_since: Default::default(),
+        }
+    }
+}
+
+/// A viewer's snapshot, when it was read, and whether something changed since ([`Cache::forget`]).
+struct Kept {
+    at: Instant,
+    snap: std::sync::Arc<Snapshot>,
+    changed: bool,
+}
 
 /// The parts read once for every viewer.
 #[derive(Clone)]
@@ -854,28 +892,169 @@ struct Shared {
     ownerless: Result<Value, Failed>,
 }
 
+/// How old a snapshot may be and still be shown without asking for a new one.
 const FRESH: Duration = Duration::from_secs(3);
 
 /// Viewers' snapshots kept at most: a person who stopped looking is dropped when the next one is made.
 const KEPT: usize = 64;
 
-/// How long a viewer's snapshot is kept: past [`FRESH`] it's read again for a page, but an action can still go on it.
+/// How long an action can go on a kept snapshot ([`Cache::kept`]).
 const KEPT_FOR: Duration = Duration::from_secs(60);
+
+/// How long a snapshot is shown while a new one is read in the background.
+const STALE_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// How long a page after an action waits for the read that shows it.
+const AFTER_ACTION: Duration = Duration::from_secs(2);
+
+/// How long failing reads keep the last good snapshot before a page says the control plane can't be reached.
+const OUTAGE: Duration = Duration::from_secs(30);
+
+/// How a page's snapshot was found, for its `Server-Timing`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    /// Read within [`FRESH`].
+    Fresh,
+    /// Older, shown while a new one is read in the background.
+    Stale,
+    /// Read for this page: nothing was kept, or it waited after an action.
+    Read,
+}
+
+impl Found {
+    pub fn word(self) -> &'static str {
+        match self {
+            Found::Fresh => "fresh",
+            Found::Stale => "stale",
+            Found::Read => "read",
+        }
+    }
+}
 
 impl Cache {
     /// The snapshot `person` (their ID; None: the login key's holder) may see.
     pub async fn get(&self, source: &Source, person: Option<&str>) -> std::sync::Arc<Snapshot> {
+        self.get_found(source, person).await.0
+    }
+
+    /// [`Cache::get`], and how it was found.
+    pub async fn get_found(&self, source: &Source, person: Option<&str>) -> (std::sync::Arc<Snapshot>, Found) {
         let key = person.map(str::to_string);
         if let Some(s) = self.within(&key, FRESH).await {
-            return s;
+            return (s, Found::Fresh);
+        }
+        if self.background.load(std::sync::atomic::Ordering::SeqCst) {
+            let kept = {
+                let per = self.per_person.lock().await;
+                per.get(&key).filter(|k| k.at.elapsed() < STALE_FOR).map(|k| (k.snap.clone(), k.changed))
+            };
+            if let Some((snap, changed)) = kept {
+                // Registered before asking, so a read put back in between still wakes the wait below.
+                let done = self.read_done.notified();
+                tokio::pin!(done);
+                done.as_mut().enable();
+                self.ask(&key);
+                if !changed {
+                    return (snap, Found::Stale);
+                }
+                let waited = tokio::time::timeout(AFTER_ACTION, async {
+                    loop {
+                        done.as_mut().await;
+                        if let Some(s) = self.unchanged(&key).await {
+                            return s;
+                        }
+                        done.set(self.read_done.notified());
+                        done.as_mut().enable();
+                    }
+                })
+                .await;
+                return match waited {
+                    Ok(s) => (s, Found::Read),
+                    Err(_) => (snap, Found::Stale),
+                };
+            }
         }
         let _one = self.refresh.lock().await;
         // Read by whoever held the lock before us.
         if let Some(s) = self.within(&key, FRESH).await {
-            return s;
+            return (s, Found::Fresh);
         }
+        (self.read(source, key).await, Found::Read)
+    }
+
+    /// Ask [`Cache::refresher`] to read `key`'s snapshot again, once however many pages ask.
+    fn ask(&self, key: &Option<String>) {
+        if self.asked.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone()) {
+            let _ = self.wants.send(key.clone());
+        }
+    }
+
+    /// Read the snapshots pages ask for ([`Cache::get`]) in the background, one at a time, for as long as the
+    /// dashboard runs. Started once with the server; pages wait on a read only while it isn't running.
+    pub async fn refresher(app: std::sync::Arc<crate::web::App>) {
+        let Some(mut wanted) = app.cache.wanted.lock().await.take() else { return };
+        app.cache.background.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Should this ever stop (a panic), pages go back to reading for themselves rather than showing what's kept.
+        struct Stopped<'a>(&'a Cache);
+        impl Drop for Stopped<'_> {
+            fn drop(&mut self) {
+                self.0.background.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let _stopped = Stopped(&app.cache);
+        while let Some(key) = wanted.recv().await {
+            app.cache.asked.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+            let _one = app.cache.refresh.lock().await;
+            if app.cache.within(&key, FRESH).await.is_none() || app.cache.unchanged(&key).await.is_none() {
+                app.cache.read(&app.source, key).await;
+            }
+        }
+    }
+
+    /// The snapshot kept for `key` when nothing changed since it was read.
+    async fn unchanged(&self, key: &Option<String>) -> Option<std::sync::Arc<Snapshot>> {
+        let per = self.per_person.lock().await;
+        per.get(key).filter(|k| !k.changed && k.at.elapsed() < STALE_FOR).map(|k| k.snap.clone())
+    }
+
+    /// Read `key`'s snapshot from the control plane and keep it; the caller holds `refresh`. A read whose fleet failed
+    /// keeps the good snapshot already kept for up to [`OUTAGE`] of failures, and answers with that.
+    async fn read(&self, source: &Source, key: Option<String>) -> std::sync::Arc<Snapshot> {
         let generation = self.generation.load(std::sync::atomic::Ordering::SeqCst);
-        let s = std::sync::Arc::new(match source {
+        let s = std::sync::Arc::new(self.fetch(source, key.as_deref()).await);
+        let mut per = self.per_person.lock().await;
+        per.retain(|_, k| k.at.elapsed() < STALE_FOR);
+        if per.len() >= KEPT {
+            per.clear();
+        }
+        let failed = s.errors.contains_key("fleet");
+        {
+            let mut since = self.failing_since.lock().unwrap_or_else(|e| e.into_inner());
+            if !failed {
+                *since = None;
+            } else if let Some(good) = per.get(&key).filter(|k| !k.snap.errors.contains_key("fleet")) {
+                let started = *since.get_or_insert_with(Instant::now);
+                if started.elapsed() < OUTAGE {
+                    tracing::info!(failing_for = ?started.elapsed(), "the fleet can't be read: showing the last snapshot");
+                    let good = good.snap.clone();
+                    drop(since);
+                    drop(per);
+                    self.read_done.notify_waiters();
+                    return good;
+                }
+            }
+        }
+        if self.generation.load(std::sync::atomic::Ordering::SeqCst) == generation {
+            per.insert(key, Kept { at: Instant::now(), snap: s.clone(), changed: false });
+        }
+        drop(per);
+        self.read_done.notify_waiters();
+        s
+    }
+
+    /// One round of calls to the control plane for `person`'s snapshot.
+    async fn fetch(&self, source: &Source, person: Option<&str>) -> Snapshot {
+        match source {
             Source::Control(c) => {
                 let mine = async {
                     tokio::join!(
@@ -919,16 +1098,7 @@ impl Cache {
                 s
             }
             Source::Demo(d) => d.snapshot(),
-        });
-        let mut per = self.per_person.lock().await;
-        per.retain(|_, (at, _)| at.elapsed() < KEPT_FOR);
-        if per.len() >= KEPT {
-            per.clear();
         }
-        if self.generation.load(std::sync::atomic::Ordering::SeqCst) == generation {
-            per.insert(key, (Instant::now(), s.clone()));
-        }
-        s
     }
 
     /// The snapshot kept for `person` (as [`Cache::get`] names them), however old within [`KEPT_FOR`], without reading
@@ -941,12 +1111,12 @@ impl Cache {
     /// the page around what was just read.
     pub fn kept_now(&self, person: Option<&str>) -> Option<std::sync::Arc<Snapshot>> {
         let per = self.per_person.try_lock().ok()?;
-        per.get(&person.map(str::to_string)).filter(|(at, _)| at.elapsed() < KEPT_FOR).map(|(_, s)| s.clone())
+        per.get(&person.map(str::to_string)).filter(|k| k.at.elapsed() < KEPT_FOR).map(|k| k.snap.clone())
     }
 
     async fn within(&self, key: &Option<String>, age: Duration) -> Option<std::sync::Arc<Snapshot>> {
         let per = self.per_person.lock().await;
-        per.get(key).filter(|(at, _)| at.elapsed() < age).map(|(_, s)| s.clone())
+        per.get(key).filter(|k| k.at.elapsed() < age).map(|k| k.snap.clone())
     }
 
     async fn shared(&self, c: &Control) -> Shared {
@@ -963,10 +1133,15 @@ impl Cache {
         s
     }
 
+    /// Something changed (an action): every kept snapshot is read again before it's shown fresh, and a page waits a
+    /// moment for that read ([`AFTER_ACTION`]). They're kept meanwhile, so a page never waits longer than that.
     pub async fn forget(&self) {
         self.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *self.shared.lock().await = None;
-        self.per_person.lock().await.clear();
+        for k in self.per_person.lock().await.values_mut() {
+            k.changed = true;
+            k.at = k.at.checked_sub(FRESH).unwrap_or(k.at);
+        }
     }
 }
 
@@ -974,8 +1149,8 @@ impl Cache {
 impl Cache {
     /// Make every kept snapshot `by` older, as if the page had stopped refreshing that long ago.
     pub(crate) async fn age(&self, by: Duration) {
-        for (at, _) in self.per_person.lock().await.values_mut() {
-            *at = at.checked_sub(by).unwrap_or(*at);
+        for k in self.per_person.lock().await.values_mut() {
+            k.at = k.at.checked_sub(by).unwrap_or(k.at);
         }
     }
 }
@@ -991,7 +1166,11 @@ mod tests {
     async fn a_kept_snapshot_never_waits_for_a_refresh() {
         let cache = Cache::default();
         let snap = std::sync::Arc::new(Snapshot::default());
-        cache.per_person.lock().await.insert(Some("p".into()), (Instant::now(), snap.clone()));
+        cache
+            .per_person
+            .lock()
+            .await
+            .insert(Some("p".into()), Kept { at: Instant::now(), snap: snap.clone(), changed: false });
         cache.age(Duration::from_secs(30)).await;
         let reading = cache.refresh.lock().await;
         let kept = tokio::time::timeout(Duration::from_millis(200), cache.kept(Some("p"))).await;
@@ -1008,6 +1187,132 @@ mod tests {
         assert_ne!(cache.generation.load(std::sync::atomic::Ordering::SeqCst), generation);
         cache.get(&source, Some("p")).await;
         assert!(cache.kept(Some("p")).await.is_some(), "a read after the forget is kept");
+    }
+
+    /// A fake control plane whose fleet read answers with one node (`OK`), hangs (`HANG`) or fails (`FAIL`), and how
+    /// many fleet reads it has had.
+    const OK: u8 = 0;
+    const HANG: u8 = 1;
+    const FAIL: u8 = 2;
+
+    struct Plane {
+        mode: std::sync::atomic::AtomicU8,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    async fn plane() -> (std::sync::Arc<crate::web::App>, std::sync::Arc<Plane>) {
+        use axum::routing::get;
+        let p = std::sync::Arc::new(Plane { mode: OK.into(), reads: 0.into() });
+        let p1 = p.clone();
+        let router = axum::Router::new()
+            .route(
+                "/v1/fleet",
+                get(move || async move {
+                    p1.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    match p1.mode.load(std::sync::atomic::Ordering::SeqCst) {
+                        HANG => {
+                            tokio::time::sleep(Duration::from_secs(60)).await;
+                            (axum::http::StatusCode::OK, axum::Json(json!({})))
+                        }
+                        FAIL => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({}))),
+                        _ => {
+                            (axum::http::StatusCode::OK, axum::Json(json!({"nodes": [{"name": "n1"}], "sessions": []})))
+                        }
+                    }
+                }),
+            )
+            .fallback(|| async { axum::Json(json!({})) });
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, router).await.unwrap() });
+        let c = Control::new(&url, "t").unwrap();
+        let app = crate::web::App::new(Source::Control(c), crate::auth::Auth::open(), None, vec![]);
+        (std::sync::Arc::new(app), p)
+    }
+
+    fn set(p: &Plane, mode: u8) {
+        p.mode.store(mode, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn reads(p: &Plane) -> usize {
+        p.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Needs you took 5-10 s whenever its snapshot was more than a few seconds old (Nathan, 9 Dec 2026): a page with a
+    /// snapshot kept shows it at once, however slow the control plane, and the refresher reads a new one behind it.
+    #[tokio::test]
+    async fn a_page_never_waits_on_a_slow_control_plane() {
+        let (app, p) = plane().await;
+        tokio::spawn(Cache::refresher(app.clone()));
+        while !app.cache.background.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // Nothing kept: the first page reads.
+        let (s, found) = app.cache.get_found(&app.source, None).await;
+        assert_eq!((found, s.nodes.len()), (Found::Read, 1));
+
+        // Kept but old, and the control plane hangs: shown at once, and a read is asked for behind it.
+        set(&p, HANG);
+        app.cache.age(Duration::from_secs(5)).await;
+        let fast = tokio::time::timeout(Duration::from_millis(300), app.cache.get_found(&app.source, None));
+        let (s, found) = fast.await.expect("a page doesn't wait on a hanging control plane");
+        assert_eq!((found, s.nodes.len()), (Found::Stale, 1));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(reads(&p), 2, "the refresher reads in the background");
+
+        // Several pages at once ask for one read between them.
+        for _ in 0..5 {
+            app.cache.get_found(&app.source, None).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(reads(&p), 2, "one read in progress and at most one asked for behind it");
+
+        // After an action, a page waits a moment for the read that shows it, and no longer.
+        app.cache.forget().await;
+        let started = Instant::now();
+        let (s, found) = app.cache.get_found(&app.source, None).await;
+        assert!(started.elapsed() < AFTER_ACTION + Duration::from_millis(500), "{:?}", started.elapsed());
+        assert_eq!((found, s.nodes.len()), (Found::Stale, 1));
+    }
+
+    /// After an action, the page waits for the read that shows it when the control plane answers.
+    #[tokio::test]
+    async fn a_page_after_an_action_shows_the_new_read() {
+        let (app, p) = plane().await;
+        tokio::spawn(Cache::refresher(app.clone()));
+        while !app.cache.background.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        app.cache.get_found(&app.source, None).await;
+        app.cache.forget().await;
+        let (_, found) = app.cache.get_found(&app.source, None).await;
+        assert_eq!((found, reads(&p)), (Found::Read, 2));
+        let (_, found) = app.cache.get_found(&app.source, None).await;
+        assert_eq!((found, reads(&p)), (Found::Fresh, 2));
+    }
+
+    /// A deploy restarting the control plane never blanks a page: failing reads keep the last good snapshot for
+    /// [`OUTAGE`], then the page says the fleet can't be read, and the first good read clears it (Nathan saw "Can't
+    /// reach the control plane" on Needs you after a 12 s restart, 9 Dec 2026).
+    #[tokio::test]
+    async fn a_restart_keeps_the_last_snapshot_until_a_real_outage() {
+        let (app, p) = plane().await;
+        let get = || app.cache.get(&app.source, Some("p"));
+        assert!(!get().await.errors.contains_key("fleet"));
+        set(&p, FAIL);
+        app.cache.age(Duration::from_secs(5)).await;
+        let s = get().await;
+        assert!(!s.errors.contains_key("fleet") && s.nodes.len() == 1, "kept through a few seconds of failures");
+        assert!(app.cache.failing_since.lock().unwrap().is_some());
+
+        *app.cache.failing_since.lock().unwrap() = Instant::now().checked_sub(OUTAGE + Duration::from_secs(1));
+        app.cache.age(Duration::from_secs(5)).await;
+        assert!(get().await.errors.contains_key("fleet"), "past the outage, the page says so");
+
+        set(&p, OK);
+        app.cache.age(Duration::from_secs(5)).await;
+        assert!(!get().await.errors.contains_key("fleet"), "it recovers by itself");
+        assert!(app.cache.failing_since.lock().unwrap().is_none());
     }
 
     #[test]

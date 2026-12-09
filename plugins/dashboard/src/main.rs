@@ -48,8 +48,8 @@ mod settings;
 mod share;
 mod sync;
 mod through_node;
-mod trend;
 mod todo;
+mod trend;
 mod usage;
 mod view_only;
 mod views;
@@ -276,6 +276,8 @@ async fn run(
             },
         );
     }
+    // Pages show what's kept and this reads it again in the background, so no page waits on the control plane.
+    tokio::spawn(crate::model::Cache::refresher(app.clone()));
     let a = app.clone();
     tokio::spawn(async move {
         let mut last: Option<String> = None;
