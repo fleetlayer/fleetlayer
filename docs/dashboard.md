@@ -91,7 +91,10 @@ own address as before:
   questions agents asked without stopping and the steps they left for you (`fleetlayer ask`, `--done`,
   [fleetlayer-questions](plugins/questions.md)), sessions stopped on a harness question or permission prompt, and
   requests waiting for your approval ([Approvals](approvals.md)). Each row is a title and who asked; the selected one
-  opens beside the list (on a phone, on its own) with the card that answers it: pick an option or write your own words
+  opens beside the list (on a phone, on its own) at once, with no wait, with the card that answers it. A bar above the
+  list filters it: All, Questions, Tasks (steps for you to do) or Approvals, and Anywhere, Away from desk or At my
+  desk, read from what each item says it needs (your desk, Touch ID, 1Password, the browser; the item marks it). On
+  a phone it starts on Away from desk. The filter is in the page's address, so a link keeps it. In the card: pick an option or write your own words
   (Cmd+Enter, or Ctrl+Enter, sends), or Approve and Deny. Every item has a box for anything else you want to tell
   its agent: a question's words are its answer, a prompt's go as "what to do instead", and under a request they go to
   the session that asked as a message it reads next. A step for you to do (`fleetlayer ask --done`) shows its steps

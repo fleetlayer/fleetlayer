@@ -159,6 +159,9 @@ One of each. A new variant needs a reason in its commit, and an entry here.
   the item that's open, the scroll position and what's typed. The address is the source of truth (`?item=` on Needs
   you). When the open item goes (answered elsewhere), the next one below it opens, never the first (Nathan, 9 Dec 2026:
   "absolutely never ever let that happen"). `scripts/screenshots/needs-you-place.mjs` checks it in CI.
+- **A click is instant.** A list you work through (Needs you) loads every item's content with the page, so choosing
+  a row, a filter or the next item shows it without a request, and the live stream keeps the list current (Nathan, 9
+  Dec 2026: clicking was "incredibly slow and annoying"). Sending still waits to be taken (below).
 - **Answering moves you on.** Once an item is answered (an answer, Done, Approve, Deny, or words sent to its agent),
   the button shows a calm spinner until the answer is taken, so you know it went through; then the next one opens, its box ready to type in: the one below it in the list as filtered, else the one
   above, never a blank pane and never back to the first. With nothing left, the list's "All caught up". The address

@@ -680,9 +680,12 @@ struct PageQuery {
     /// The notice's tag (`notice_tag`).
     #[serde(default)]
     t: Option<String>,
-    /// The Leases page's tab: one kind of lease.
+    /// The Leases page's tab: one kind of lease; on Needs you, one kind of item (`questions`, `tasks`, `approvals`).
     #[serde(default)]
     kind: Option<String>,
+    /// Needs you's second filter: `all`, `away` (from the desk) or `desk`.
+    #[serde(default, rename = "where")]
+    place: Option<String>,
     /// The Usage page's spend, for one tag only (`agents`, `ci`, `production`...).
     #[serde(default)]
     tag: Option<String>,
@@ -999,9 +1002,16 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     let path = NAV.iter().find(|(p, _, _)| *p == which).map(|(_, h, _)| *h).unwrap_or("/");
     let mut here = path.to_string();
     let mut refresh = format!("{path}?fragment=1");
-    // Needs you's open item, kept by its live view: a refresh never moves the person's place (Nathan, 9 Dec).
-    if let Some(item) = q.item.as_deref().filter(|_| which == Page::Todo) {
-        refresh = format!("{path}?fragment=1&item={}", enc(item));
+    // Needs you's open item and filter, kept by its live view: a refresh never moves the person's place (Nathan, 9
+    // Dec). The script asks with the address's own, which a click changes without a request.
+    if which == Page::Todo {
+        let kept: Vec<String> = [("item", &q.item), ("kind", &q.kind), ("where", &q.place)]
+            .into_iter()
+            .filter_map(|(k, v)| v.as_deref().map(|v| format!("{k}={}", enc(v))))
+            .collect();
+        if !kept.is_empty() {
+            refresh = format!("{path}?fragment=1&{}", kept.join("&"));
+        }
     }
     // The Sessions page's filters, kept by the address it comes back to and by its live view.
     let mut filters = vec![];
@@ -1079,7 +1089,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     };
     // The fleet couldn't be read (the control plane restarting, say): a live refresh keeps what's on screen rather
     // than swapping in empty lists, such as "Nothing waiting" under a sidebar that still counts questions (Nathan,
-    // 8 Dec 2026). The live view shows "Reconnecting" and tries again.
+    // 8 Dec 2026). The live view shows "Reconnecting…" and tries again.
     let fleet_down = snap.errors.contains_key("fleet");
     if fleet_down && q.fragment.is_some() && app.public.is_none() {
         return (StatusCode::SERVICE_UNAVAILABLE, "").into_response();
@@ -1128,9 +1138,14 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         ),
         Page::Todo => {
             let pending = snap.pending_approvals();
+            let filter = crate::todo::Filter {
+                kind: q.kind.as_deref().and_then(crate::todo::Kind::of),
+                place: q.place.as_deref().and_then(crate::todo::Where::of).unwrap_or(crate::todo::Where::All),
+            };
             crate::todo::page(
                 &crate::todo::entries(&waiting, &pending, &snap.sessions),
                 q.item.as_deref(),
+                filter,
                 can_say(&app, &v),
                 &c,
             )
@@ -2449,36 +2464,54 @@ async fn decide(
             Source::Demo(d) => Some(d.snapshot().approvals),
         };
         let Some(list) = fresh else {
-            return back(
+            return decided(
                 &headers,
                 to,
-                "The request can't be read from the control plane right now, so nothing was approved. Try again.",
+                Err("The request can't be read from the control plane right now, so nothing was approved. Try again."
+                    .into()),
             );
         };
         let Some(a) = list.iter().find(|a| a.id == id && a.status == "pending") else {
-            return back(&headers, to, "That request isn't waiting any more.");
+            return decided(&headers, to, Err("That request isn't waiting any more.".into()));
         };
         if a.verb == "activate" && !app.powers(&v).await.windows {
-            return back(
+            return decided(
                 &headers,
                 to,
-                "Opening a role window is approved with your passkey: sign in to the dashboard as yourself, or approve it from your deck.",
+                Err("Opening a role window is approved with your passkey: sign in to the dashboard as yourself, or approve it from your deck.".into()),
             );
         }
     }
     let msg = match &app.source {
-        Source::Demo(_) => format!("Demo: the request would be {}.", if approve { "approved" } else { "denied" }),
+        Source::Demo(_) => Ok(format!("Demo: the request would be {}.", if approve { "approved" } else { "denied" })),
         Source::Control(c) => match c.decide(&id, approve, app.acting_as(&v)).await {
             Ok(_) => {
                 tracing::info!(who = %v.label(), id, approve, "decided a request from the dashboard");
                 app.cache.decided(&id, approve);
-                format!("{} the request.", if approve { "Approved" } else { "Denied" })
+                Ok(format!("{} the request.", if approve { "Approved" } else { "Denied" }))
             }
-            Err(e) => failed_words(&e),
+            Err(e) => Err(failed_words(&e)),
         },
     };
     app.cache.forget().await;
-    back(&headers, to, &msg)
+    decided(&headers, to, msg)
+}
+
+/// A decision's outcome: as JSON (`{ok, words}`) to Needs you's script, which decides in the background (Nathan, 9
+/// Dec: the page moves on at once and only a refusal brings it back), else back to the page with it said.
+fn decided(headers: &HeaderMap, to: Option<&str>, done: Result<String, String>) -> Response {
+    let json =
+        headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("application/json"));
+    if json {
+        let (status, ok, words) = match done {
+            Ok(w) => (StatusCode::OK, true, w),
+            Err(w) => (StatusCode::UNPROCESSABLE_ENTITY, false, w),
+        };
+        return no_store((status, axum::Json(serde_json::json!({"ok": ok, "words": words}))).into_response());
+    }
+    match done {
+        Ok(w) | Err(w) => back(headers, to, &w),
+    }
 }
 
 /// Revoke on the Access page: take back an approval before it runs out (sc-10504). The control plane checks the person
@@ -3444,7 +3477,8 @@ mod tests {
         assert!(body.contains(r#"data-refresh="/needs-you?fragment=1&amp;item=approval%2Fap_7d21""#), "{body}");
         let (_, _, fragment) = get(&app, "/needs-you?fragment=1&item=approval%2Fap_7d21", None).await;
         assert!(
-            fragment.contains(r#"href="/needs-you?item=approval%2Fap_7d21" aria-current="true""#),
+            fragment.contains(r#"href="/needs-you?item=approval%2Fap_7d21" data-kind="approvals" data-needs="browser" aria-current="true""#)
+                && fragment.contains(r#"<div class="todo-item" data-item="approval/ap_7d21"><"#),
             "the same item is open after a refresh: {fragment}"
         );
         let (_, _, body) = get(&app, "/needs-you", None).await;
