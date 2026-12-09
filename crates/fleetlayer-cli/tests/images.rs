@@ -12,10 +12,6 @@ fn bin_dir() -> PathBuf {
     common::bin_dir(&["fleetlayer-control", "fleetlayer-node", "fleetlayer-claude-code"])
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 struct Machine {
     home: PathBuf,
 }
@@ -102,14 +98,14 @@ fn a_device_reads_an_image_an_agent_shows_and_nothing_else() {
     let laptop = Machine { home: root.path().join("laptop") };
     std::fs::create_dir_all(&laptop.home).unwrap();
     let h = laptop.home.display().to_string();
-    let port = free_port();
+    let port = common::free_port();
     laptop.write(".local/state/fleetlayer/control/admin-token", "a".repeat(64).as_bytes());
     laptop.write(".local/state/fleetlayer/control/audit-key", "k".repeat(64).as_bytes());
     laptop.write(
         ".config/fleetlayer/control.yaml",
         format!(
             "db: {h}/.local/state/fleetlayer/control/control.db\nlisten: 127.0.0.1:{port}\nhooks_listen: 127.0.0.1:{}\nadmin_token_file: {h}/.local/state/fleetlayer/control/admin-token\naudit_key_file: {h}/.local/state/fleetlayer/control/audit-key\n",
-            free_port()
+            common::free_port()
         )
         .as_bytes(),
     );

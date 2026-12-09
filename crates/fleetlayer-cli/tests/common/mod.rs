@@ -118,3 +118,75 @@ fn logs(dir: &Path, depth: usize) -> Vec<PathBuf> {
     found.sort();
     found
 }
+
+/// A free port for a test's control plane or service, that nothing else is given while this test binary runs (sc-11263,
+/// and 9 Dec 2026's restart flake: a plane found `127.0.0.1:36179` taken, and the node got another test's plane).
+///
+/// - It's below the kernel's ephemeral range (`ip_local_port_range`, 32768 and up on Linux; 49152 on a Mac), which
+///   both `bind(0)` and outgoing connections draw from, so neither hands it to someone else.
+/// - It's claimed across every test binary on the machine: an exclusive lock on a file named after it in the temp
+///   folder, held until this binary exits (the kernel lets go of it then, however the binary ends). So two binaries
+///   running side by side never pick the same port, and a plane that restarts finds its port still its own.
+#[allow(dead_code, reason = "not every test starts a service")]
+pub fn free_port() -> u16 {
+    loop {
+        let port = candidate_port();
+        if bindable(port) && claim(port) {
+            return port;
+        }
+    }
+}
+
+/// [`free_port`], with the port after it free and claimed too: a moved control plane listens on `--port` and takes the
+/// next one for its hooks.
+#[allow(dead_code, reason = "not every test starts a service")]
+pub fn free_port_pair() -> u16 {
+    loop {
+        let port = candidate_port();
+        // A port claimed whose next one isn't stays claimed, unused: it's one of thousands.
+        if bindable(port) && bindable(port + 1) && claim(port) && claim(port + 1) {
+            return port;
+        }
+    }
+}
+
+#[allow(dead_code, reason = "not every test starts a service")]
+fn bindable(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+/// A port between 10000 and the start of the kernel's ephemeral range, picked at random.
+#[allow(dead_code, reason = "not every test starts a service")]
+fn candidate_port() -> u16 {
+    use std::hash::BuildHasher;
+    let low: u16 = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .ok()
+        .and_then(|r| r.split_whitespace().next()?.parse().ok())
+        .filter(|&l: &u16| l > 12_000)
+        .unwrap_or(32_768);
+    let r = std::collections::hash_map::RandomState::new().hash_one((std::process::id(), std::time::Instant::now()));
+    10_000 + u16::try_from(r % u64::from(low - 1 - 10_000)).unwrap()
+}
+
+/// Whether `port` is now this test binary's: no other binary on the machine holds its lock file, and no test of this
+/// one was given it. The lock is held until the binary exits.
+#[allow(dead_code, reason = "not every test starts a service")]
+fn claim(port: u16) -> bool {
+    static HELD: std::sync::Mutex<Vec<(u16, std::fs::File)>> = std::sync::Mutex::new(Vec::new());
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if held.iter().any(|(p, _)| *p == port) {
+        return false;
+    }
+    let dir = std::env::temp_dir().join("fleetlayer-test-ports");
+    let _ = std::fs::create_dir_all(&dir);
+    let Ok(file) =
+        std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(port.to_string()))
+    else {
+        return false;
+    };
+    if file.try_lock().is_err() {
+        return false;
+    }
+    held.push((port, file));
+    true
+}

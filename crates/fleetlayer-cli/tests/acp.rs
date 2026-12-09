@@ -19,10 +19,6 @@ fn bin_dir() -> PathBuf {
     common::bin_dir(&["fleetlayer-control", "fleetlayer-node", "fleetlayer-acp"])
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 struct Machine {
     home: PathBuf,
     instance: String,
@@ -97,7 +93,7 @@ impl Machine {
             ".config/fleetlayer/control.yaml",
             &format!(
                 "db: {h}/.local/state/fleetlayer/control/control.db\nlisten: 127.0.0.1:{port}\nhooks_listen: 127.0.0.1:{}\nadmin_token_file: {h}/.local/state/fleetlayer/control/admin-token\naudit_key_file: {h}/.local/state/fleetlayer/control/audit-key\n",
-                free_port()
+                common::free_port()
             ),
         );
     }
@@ -196,7 +192,7 @@ fn text(o: &Output) -> (String, String) {
 fn an_acp_agent_runs_as_a_session_with_no_terminal() {
     let root = tempfile::Builder::new().prefix("flacp").tempdir().unwrap();
     let mut f = Fleet { m: Machine::new(root.path(), "box"), _root: root, host: None };
-    let port = free_port();
+    let port = common::free_port();
     f.m.control(port);
     let out = f.m.control_cli(&["node", "add", "box"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));

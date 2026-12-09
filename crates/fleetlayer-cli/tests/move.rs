@@ -29,58 +29,6 @@ fn bin_dir() -> PathBuf {
     ])
 }
 
-/// A free port the kernel never hands out by itself: from below its ephemeral range (`ip_local_port_range`, 32768 and
-/// up on Linux), which both `bind(0)` and outgoing connections draw from. A port from `bind(0)` is in that range, so
-/// while a control plane is down during a move, another test's listener (or, less often, a connection) could be given
-/// its port, the control plane put back here couldn't listen again, and the node had nothing to link to (sc-11263).
-/// Each port is handed out once per test binary.
-fn free_port() -> u16 {
-    loop {
-        let port = candidate_port();
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() && claim(port) {
-            return port;
-        }
-    }
-}
-
-/// A free port whose next port is free too, both below the ephemeral range: a moved control plane listens on
-/// `--port` and takes the next one for its hooks.
-fn free_port_pair() -> u16 {
-    loop {
-        let port = candidate_port();
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
-            && std::net::TcpListener::bind(("127.0.0.1", port + 1)).is_ok()
-            && claim(port)
-            && claim(port + 1)
-        {
-            return port;
-        }
-    }
-}
-
-/// A port between 10000 and the start of the kernel's ephemeral range, picked at random.
-fn candidate_port() -> u16 {
-    use std::hash::BuildHasher;
-    let low: u16 = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
-        .ok()
-        .and_then(|r| r.split_whitespace().next()?.parse().ok())
-        .filter(|&l: &u16| l > 12_000)
-        .unwrap_or(32_768);
-    let r = std::collections::hash_map::RandomState::new().hash_one((std::process::id(), Instant::now()));
-    10_000 + u16::try_from(r % u64::from(low - 1 - 10_000)).unwrap()
-}
-
-/// Whether `port` wasn't handed out yet in this test binary (its tests run side by side).
-fn claim(port: u16) -> bool {
-    static TAKEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
-    let mut taken = TAKEN.lock().unwrap();
-    if taken.contains(&port) {
-        return false;
-    }
-    taken.push(port);
-    true
-}
-
 /// How long a node may take to link to a control plane that's back after being down for a while: its reconnect backoff
 /// doubles up to a minute (`fleetlayer-node`'s link.rs MAX_BACKOFF), then a connect may take up to 15 s, on a build
 /// server loaded with other tests. A move that fails puts the control plane back after the node has backed off.
@@ -227,7 +175,7 @@ impl Machine {
             ".config/fleetlayer/control.yaml",
             &format!(
                 "db: {h}/.local/state/fleetlayer/control/control.db\nlisten: 127.0.0.1:{port}\nhooks_listen: 127.0.0.1:{}\nadmin_token_file: {h}/.local/state/fleetlayer/control/admin-token\naudit_key_file: {h}/.local/state/fleetlayer/control/audit-key\n",
-                free_port()
+                common::free_port()
             ),
         );
     }
@@ -239,7 +187,7 @@ impl Machine {
         let listening =
             || std::fs::read_to_string(&log).unwrap_or_default().matches("fleetlayer-control listening").count();
         for _ in 0..5 {
-            let port = free_port();
+            let port = common::free_port();
             self.control(port);
             let before = listening();
             self.start("control");
@@ -334,7 +282,7 @@ fn hub_plugin(h: &str) -> String {
 fn the_control_plane_moves_and_its_nodes_follow() {
     let f = Fleet::new();
     let old = f.a.control_up();
-    let new = free_port_pair();
+    let new = common::free_port_pair();
     let token = f.a.enrol("laptop");
     f.a.node("laptop", Some((old, &token)), "");
     f.a.start("node");
@@ -469,7 +417,7 @@ fn a_node_moves_with_its_name_and_key() {
 #[test]
 fn pages_moves_and_the_old_address_reaches_it() {
     let f = Fleet::new();
-    let (h, gw, new) = (f.a.home.display().to_string(), free_port(), free_port());
+    let (h, gw, new) = (f.a.home.display().to_string(), common::free_port(), common::free_port());
     f.a.write(".local/state/fleetlayer/pages/login", &"p".repeat(48));
     f.a.write("Fleetlayer/personal/pages/.fleetlayer-space", "");
     f.a.write("Fleetlayer/personal/apps/.fleetlayer-space", "");
@@ -522,7 +470,7 @@ fn pages_moves_and_the_old_address_reaches_it() {
 #[test]
 fn the_hub_moves_with_its_folder() {
     let f = Fleet::new();
-    let (h, new) = (f.a.home.display().to_string(), free_port());
+    let (h, new) = (f.a.home.display().to_string(), common::free_port());
     f.a.write(".local/state/fleetlayer/ai-auth-hub-login", &"l".repeat(48));
     f.a.node("laptop", None, &hub_plugin(&h));
     f.a.start("node");
@@ -557,7 +505,7 @@ fn the_hub_moves_with_its_folder() {
 fn sign_in_moves_with_its_signing_key() {
     let f = Fleet::new();
     let (h, control) = (f.a.home.display().to_string(), f.a.control_up());
-    let new = free_port();
+    let new = common::free_port();
     f.a.write(".config/fleetlayer/signin-token", &"t".repeat(40));
     f.a.node(
         "laptop",
@@ -584,7 +532,7 @@ fn sign_in_moves_with_its_signing_key() {
 #[test]
 fn the_gateway_moves_and_the_node_checks_it_there() {
     let f = Fleet::new();
-    let (old, new) = (free_port(), free_port());
+    let (old, new) = (common::free_port(), common::free_port());
     f.a.write(
         ".config/fleetlayer/gateway.yaml",
         &format!("listen: 127.0.0.1:{old}\nservices:\n  {{}}\nalerts: {{}}\n"),
@@ -665,7 +613,7 @@ fn nodes_keep_the_old_address_until_the_move_is_confirmed() {
     let old = linked_control(&f);
     // Healthy there, then the move fails anyway (as a check after health would): the copy there is undone after
     // the node may already have linked to it. The node must come back to the old address, and node.yaml keep it.
-    let new = free_port_pair().to_string();
+    let new = common::free_port_pair().to_string();
     let out = f
         .a
         .fleetlayer_with(&[("FLEETLAYER_MOVE_TEST_FAIL", "health")], &["move", "control", &f.dest(), "--port", &new]);
@@ -714,7 +662,7 @@ fn a_destination_that_cant_be_confirmed_stopped_isnt_restarted_here() {
 #[test]
 fn an_interrupted_move_can_be_finished_or_undone() {
     let f = Fleet::new();
-    let (h, new) = (f.a.home.display().to_string(), free_port());
+    let (h, new) = (f.a.home.display().to_string(), common::free_port());
     f.a.write(".local/state/fleetlayer/ai-auth-hub-login", &"l".repeat(48));
     f.a.node("laptop", None, &hub_plugin(&h));
     f.a.start("node");
@@ -751,7 +699,7 @@ fn an_interrupted_move_can_be_finished_or_undone() {
 #[test]
 fn plain_http_on_a_public_address_needs_saying_so() {
     let f = Fleet::new();
-    let old = free_port();
+    let old = common::free_port();
     f.a.write(
         ".config/fleetlayer/gateway.yaml",
         &format!("listen: 127.0.0.1:{old}\nservices:\n  {{}}\nalerts: {{}}\n"),

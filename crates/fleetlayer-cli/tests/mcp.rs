@@ -15,10 +15,6 @@ fn bin_dir() -> PathBuf {
     common::bin_dir(&["fleetlayer-control", "fleetlayer-node"])
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < until {
@@ -177,14 +173,14 @@ fn the_nodes_own_tools_answer_as_the_cli_does() {
     let root = tempfile::Builder::new().prefix("flmcp").tempdir().unwrap();
     let m = Machine { home: root.path().join("laptop") };
     std::fs::create_dir_all(&m.home).unwrap();
-    let (port, h) = (free_port(), m.home.display().to_string());
+    let (port, h) = (common::free_port(), m.home.display().to_string());
     m.write(".local/state/fleetlayer/control/admin-token", &"a".repeat(64));
     m.write(".local/state/fleetlayer/control/audit-key", &"k".repeat(64));
     m.write(
         ".config/fleetlayer/control.yaml",
         &format!(
             "db: {h}/.local/state/fleetlayer/control/control.db\nlisten: 127.0.0.1:{port}\nhooks_listen: 127.0.0.1:{}\nadmin_token_file: {h}/.local/state/fleetlayer/control/admin-token\naudit_key_file: {h}/.local/state/fleetlayer/control/audit-key\n",
-            free_port()
+            common::free_port()
         ),
     );
     let out = m
