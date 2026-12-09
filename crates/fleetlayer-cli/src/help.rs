@@ -141,7 +141,7 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
 const RARE_FLAGS: &[(&str, &[&str])] = &[
     // Joining with these follows a guide that names them.
     ("up", &["root", "plane"]),
-    ("ask", &["form", "replaces", "header", "title", "no_other"]),
+    ("ask", &["form", "replaces", "header", "title"]),
     ("subscribe", &["remote", "target", "start", "cwd", "harness", "actions", "skip_authors", "subject"]),
     (
         "unsubscribe",

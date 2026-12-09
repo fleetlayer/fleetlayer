@@ -39,8 +39,7 @@ export type Question = {
 export type Answer = { chosen?: number[]; text?: string }
 
 /** What the person has picked so far on the form shown, by form ID and version. */
-/** `noting`: a step's "Can't do it yet" was pressed, so its box for a note shows. */
-export type Draft = { key: string; step: number; answers: Answer[]; noting?: boolean }
+export type Draft = { key: string; step: number; answers: Answer[] }
 
 declare module 'claude-code' {
   interface PluginState {

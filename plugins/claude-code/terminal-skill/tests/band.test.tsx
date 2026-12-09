@@ -163,7 +163,7 @@ test('lines, ages and the card’s pick', async () => {
   expect(current([other(1)], 'gone')).toBeNull()
 })
 
-test('a step is one key: d for Done, or n and a note (sc-10984, q_37)', async ($, on) => {
+test('a step is one key: d for Done, with a box beside it for anything else (sc-10984, q_37; Nathan, 9 Dec)', async ($, on) => {
   const step: Pending = {
     ...mine,
     form: form('q_7', [{ question: 'Create the deploy key and paste it into the vault', kind: 'done', options: [{ label: 'Done' }] }]),
@@ -192,8 +192,7 @@ test('a step is one key: d for Done, or n and a note (sc-10984, q_37)', async ($
 
   ran.length = 0
   const again = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  await again.press({ key: 'note' })
-  expect(await again.find({ key: 'done' })).toBeUndefined()
+  expect(await again.find({ key: 'note' })).toBeUndefined()
   await again.input({ key: 'words-s-me q_7 v1-0', text: 'the console is down' })
   expect(ran[0]?.at(-1)).toBe('[{"text":"the console is down"}]')
   await again.unmount()

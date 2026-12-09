@@ -179,8 +179,8 @@ async function selectOpen(page, theme) {
   await page.keyboard.press("Escape");
 }
 
-// A lone step's "Can't do it yet" opened, with a note typed (sc-10984): a state no page loads in, so it's clicked to.
-// Send note must be on once there are words; the step's card is shot on its own, at the phone's width.
+// A lone step with words typed in its box (sc-10984; the box is always there, Nathan 9 Dec): Send must be on once
+// there are words, and lead; the step's card is shot on its own, at the phone's width.
 async function stepNote(page, theme, width) {
   // Needs you opens one entry at a time: walk its rows to the first lone step.
   await page.goto(base + "/needs-you", { waitUntil: "networkidle" });
@@ -193,12 +193,10 @@ async function stepNote(page, theme, width) {
   if (!found) throw new Error(`step note, ${theme} ${width}px: no lone step on /needs-you`);
   await page.evaluate(() => document.fonts.ready);
   const card = page.locator(".todo-pane section.q-form", { has: page.locator("form[data-one-click]") }).first();
-  await card.locator("[data-step-note]").click();
   await card.locator("textarea").fill("The hosting console is down for maintenance until noon.");
-  if (!(await card.locator("[data-step-send]").isEnabled())) throw new Error(`step note, ${theme} ${width}px: Send note is off with words typed`);
-  // With words typed the person has said they're not done: Send note leads, Done steps back.
-  const leads = await card.evaluate((c) => [c.querySelector("[data-step-send]")?.classList.contains("btn-primary"), c.querySelector("[data-step-done]")?.classList.contains("btn-primary")]);
-  if (!leads[0] || leads[1]) throw new Error(`step note, ${theme} ${width}px: with words typed, Send note should be the primary button and Done not`);
+  // With words typed, the box's arrow shows and sends them; Done stays the primary button.
+  if (!(await card.locator("[data-step-send]").isVisible()) || !(await card.locator("[data-step-send]").isEnabled())) throw new Error(`step note, ${theme} ${width}px: the box's Send arrow isn't there with words typed`);
+  if (!(await card.locator("[data-step-done]").evaluate((b) => b.classList.contains("btn-primary")))) throw new Error(`step note, ${theme} ${width}px: Done should stay the primary button`);
   await page.evaluate(() => document.activeElement?.blur());
   await card.screenshot({ path: `${out}/questions-step-note-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
 }

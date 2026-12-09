@@ -38,9 +38,6 @@ fn an_answer_is_read_off_the_card_as_shown() {
     );
     assert_eq!(answers(&f, &fields(&[])).unwrap_err(), "Choose an answer first.");
     assert!(answers(&f, &fields(&[("q0", "7")])).unwrap_err().contains("doesn't fit"));
-    let mut closed = one();
-    closed.questions[0].other = false;
-    assert_eq!(answers(&closed, &fields(&[("t0", "mine")])).unwrap_err(), "Choose an answer first.", "no own words");
 
     let many = form(json!({"id": "q_2", "version": 1, "askedAt": "2026-12-07T10:00:00Z", "questions": [
         {"question": "Where?", "kind": "many", "options": [{"label": "a"}, {"label": "b"}, {"label": "c"}]},
@@ -165,8 +162,9 @@ fn a_questions_web_address_is_a_link_and_the_rest_stays_escaped() {
 }
 
 #[test]
-fn a_lone_step_is_one_click_done_or_a_note_and_in_a_form_a_box_to_tick() {
-    // sc-10984, Nathan's q_37: a lone step is answered with one click on Done, or "Can't do it yet" and a note.
+fn a_lone_step_is_one_click_done_with_a_box_beside_it_and_in_a_form_a_box_to_tick() {
+    // sc-10984, Nathan's q_37: a lone step is answered with one click on Done; the box beside it takes anything else
+    // (Nathan, 9 Dec: every item has one, and no "Can't do it yet").
     let step = form(json!({"id": "q_3", "version": 1, "askedAt": "2026-12-07T10:00:00Z", "questions": [
         {"question": "Create the deploy key", "kind": "done", "options": [{"label": "Done"}]}]}));
     let x = Session { session_id: "s1".into(), node: "laptop".into(), ..Default::default() };
@@ -174,17 +172,19 @@ fn a_lone_step_is_one_click_done_or_a_note_and_in_a_form_a_box_to_tick() {
     assert!(card.contains(r#"data-one-click"#), "{card}");
     assert!(
         card.contains(
-            r#"<button type="submit" name="q0" value="0" class="btn btn-sm btn-primary" data-step-done>Done</button>"#
+            r#"<button type="submit" class="btn btn-sm btn-primary" name="q0" value="0" data-step-done>Done</button>"#
         ),
         "{card}"
     );
-    assert!(card.contains("Can't do it yet"), "{card}");
+    assert!(!card.contains("Can't do it"), "{card}");
     assert!(
-        card.contains(r#"hidden><label class="prompt-other">"#)
-            && card.contains("Can't do it yet: tell the agent why</span>")
-            && card.contains("data-step-send>Send note"),
+        card.contains(r#"<textarea name="t0" rows="3" maxlength="8000" placeholder="Write to the agent">"#)
+            && card.contains(r#"<button type="submit" class="box-send" aria-label="Send" data-step-send>"#),
         "{card}"
     );
+    // The box, then Dismiss quietly, then Done as the one primary button.
+    let (b, d, k) = (card.find("box-send").unwrap(), card.find(">Dismiss<").unwrap(), card.find(">Done<").unwrap());
+    assert!(b < d && d < k && card.contains("btn-ghost q-dismiss"), "{card}");
     assert!(!card.contains(r#"type="checkbox""#) && !card.contains(r#"type="radio""#), "{card}");
     // In a form of several questions, Done is a box to tick, sent with the rest.
     let mut two = step.clone();
@@ -218,4 +218,19 @@ fn a_steps_lines_after_the_first_are_numbered_steps() {
     let card = form_card(&x, &step, "tok", Ok(()), 0);
     assert!(card.contains(r#"<span class="prompt-q prompt-q-step">Set up the key:</span>"#), "{card}");
     assert!(card.contains(r#"<ol class="prompt-steps"><li>Create it</li><li>Paste it</li></ol>"#), "{card}");
+}
+
+#[test]
+fn every_question_has_a_box_for_the_persons_own_words() {
+    // Nathan, 9 Dec: every item takes anything else he wants to tell the agent, whatever the asker allowed: a form
+    // asked before with "other": false gets the box too, and its words are taken.
+    let yes_no = form(json!({"id": "q_4", "version": 1, "askedAt": "2026-12-07T10:00:00Z", "questions": [
+        {"question": "Ship it?", "kind": "yesNo", "options": [{"label": "Yes"}, {"label": "No"}], "other": false}]}));
+    let x = Session { session_id: "s1".into(), node: "laptop".into(), ..Default::default() };
+    let card = form_card(&x, &yes_no, "tok", Ok(()), 0);
+    assert!(card.contains(r#"<textarea name="t0""#), "{card}");
+    assert_eq!(
+        answers(&yes_no, &fields(&[("t0", "wait for the release")])).unwrap(),
+        vec![QuestionAnswer { chosen: vec![], text: Some("wait for the release".into()) }]
+    );
 }

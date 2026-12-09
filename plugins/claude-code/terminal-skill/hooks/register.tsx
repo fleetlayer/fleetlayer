@@ -220,22 +220,13 @@ export const register: Register = on => {
           </Button>,
         )
       })
-      // A step (sc-10984, Nathan's q_37): `d` answers Done at once; `n` opens a box for what's in the way.
+      // A step (sc-10984, Nathan's q_37): `d` answers Done at once; the box below takes anything else to say.
       if (q.kind === 'done') {
-        if (!d.noting) {
-          rows.push(
-            <Button key="done" plain hotkey="d" onPress={() => answer({ chosen: [0] })}>
-              Done
-            </Button>,
-          )
-        }
-        if (q.other !== false && !d.noting) {
-          rows.push(
-            <Button key="note" plain dimColor hotkey="n" onPress={() => update($, draft, () => ({ ...d, step, noting: true }))}>
-              Can’t do it yet
-            </Button>,
-          )
-        }
+        rows.push(
+          <Button key="done" plain hotkey="d" onPress={() => answer({ chosen: [0] })}>
+            Done
+          </Button>,
+        )
       }
       if (q.kind === 'many') {
         rows.push(
@@ -244,18 +235,18 @@ export const register: Register = on => {
           </Button>,
         )
       }
-      if (q.kind === 'text' || (q.kind === 'done' ? d.noting === true : q.other !== false)) {
-        rows.push(
-          <Input
-            key={`words-${key}-${step}`}
-            label={q.kind === 'text' ? 'Answer' : q.kind === 'done' ? 'What’s in the way' : 'Or in your own words'}
-            submitLabel={step + 1 < total ? 'next' : 'send'}
-            onSubmit={text =>
-              text.trim() === '' ? undefined : answer(chosen.length > 0 && q.kind !== 'done' ? { chosen, text } : { text })
-            }
-          />,
-        )
-      }
+      // Every question takes the person's own words, whatever the asker allowed: it's how they redirect an agent
+      // (Nathan, 9 Dec).
+      rows.push(
+        <Input
+          key={`words-${key}-${step}`}
+          label={q.kind === 'text' ? 'Answer' : q.kind === 'done' ? 'Write to the agent' : 'Or in your own words'}
+          submitLabel={step + 1 < total ? 'next' : 'send'}
+          onSubmit={text =>
+            text.trim() === '' ? undefined : answer(chosen.length > 0 && q.kind !== 'done' ? { chosen, text } : { text })
+          }
+        />,
+      )
       if (status?.key === key) {
         rows.push(
           <Text key="sent" color={status.isError ? 'error' : 'success'} wrap="wrap">

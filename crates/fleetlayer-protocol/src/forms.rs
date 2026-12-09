@@ -84,14 +84,6 @@ pub struct FormQuestion {
     /// The option the asker recommends, by its index: the apps choose it to start with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended: Option<u32>,
-    /// Whether the person may answer in their own words instead of an option. On for every choice unless the asker
-    /// turned it off.
-    #[serde(default = "yes")]
-    pub other: bool,
-}
-
-fn yes() -> bool {
-    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,12 +263,12 @@ impl Form {
             }
             let ok = match q.kind {
                 FormKind::Text => text && a.chosen.is_empty(),
-                FormKind::One | FormKind::YesNo => {
-                    (a.chosen.len() == 1 && !text) || (a.chosen.is_empty() && text && q.other)
-                }
-                FormKind::Many => (!a.chosen.is_empty() || (text && q.other)) && (!text || q.other),
+                FormKind::One | FormKind::YesNo => (a.chosen.len() == 1 && !text) || (a.chosen.is_empty() && text),
+                // Every question takes the person's own words, which no asker can turn off: it's how they redirect
+                // an agent (Nathan, 9 Dec 2026).
+                FormKind::Many => !a.chosen.is_empty() || text,
                 // Done, their words, or both: "done, and the key's in the vault as asked".
-                FormKind::Done => (!a.chosen.is_empty() || text) && (!text || q.other),
+                FormKind::Done => !a.chosen.is_empty() || text,
             };
             if !ok {
                 return Some(format!("answer {n} doesn't fit its question"));
@@ -318,7 +310,6 @@ pub struct AskFlags {
     pub done: bool,
     /// From 1.
     pub recommend: Option<u64>,
-    pub no_other: bool,
     pub header: Option<String>,
     pub title: Option<String>,
     pub priority: Option<String>,
@@ -351,7 +342,7 @@ pub fn ask_form(a: &AskFlags) -> Result<serde_json::Value, String> {
         _ => a.options.iter().map(|o| json!({"label": o})).collect(),
     };
     let count = options.len();
-    let mut q = json!({"question": question, "kind": kind, "options": options, "other": !a.no_other});
+    let mut q = json!({"question": question, "kind": kind, "options": options});
     if let Some(h) = &a.header {
         q["header"] = json!(h);
     }
@@ -433,7 +424,6 @@ mod tests {
                     FormOption { label: "Email".into(), description: None, preview: None },
                 ],
                 recommended: Some(0),
-                other: true,
             }],
             asked_at: Timestamp::UNIX_EPOCH,
             expires_at: None,
@@ -466,9 +456,6 @@ mod tests {
         assert!(f.answer_problem(&one(vec![0, 1], None)).is_some(), "one choice");
         assert!(f.answer_problem(&one(vec![2], None)).is_some(), "no such option");
         assert!(f.answer_problem(&[]).is_some(), "every question answered");
-        let mut closed = form();
-        closed.questions[0].other = false;
-        assert!(closed.answer_problem(&one(vec![], Some("mine"))).is_some(), "no own words when turned off");
     }
 
     #[test]
@@ -484,8 +471,6 @@ mod tests {
         assert_eq!(f.answer_problem(&one(vec![0], Some("and the key's in"))), None, "done, with words");
         assert_eq!(f.answer_problem(&one(vec![], Some("I can't find the page"))), None, "words only");
         assert!(f.answer_problem(&one(vec![], None)).is_some(), "nothing");
-        f.questions[0].other = false;
-        assert!(f.answer_problem(&one(vec![0], Some("mine"))).is_some(), "no own words when turned off");
     }
 
     #[test]
@@ -494,7 +479,6 @@ mod tests {
         let v = ask_form(&flags).unwrap();
         assert_eq!(v["questions"][0]["kind"], "done");
         assert_eq!(v["questions"][0]["options"], serde_json::json!([{"label": "Done"}]));
-        assert_eq!(v["questions"][0]["other"], true);
         let form: Form = serde_json::from_value(serde_json::json!({
             "id": "q_1", "version": 1, "askedAt": "2026-12-08T10:00:00Z", "questions": v["questions"]
         }))
@@ -541,14 +525,5 @@ mod tests {
         assert!(ask_form(&AskFlags { recommend: Some(3), ..flags }).unwrap_err().contains("1 to 2"));
         let null = serde_json::json!({"questions": [{"question": "Ship?", "kind": "yesNo", "recommended": null}]});
         assert!(ask_input(null).is_ok());
-    }
-
-    #[test]
-    fn other_is_on_unless_turned_off() {
-        let q: FormQuestion = serde_json::from_value(serde_json::json!({
-            "question": "Which?", "kind": "one", "options": [{"label": "a"}, {"label": "b"}]
-        }))
-        .unwrap();
-        assert!(q.other);
     }
 }

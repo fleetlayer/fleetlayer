@@ -75,7 +75,7 @@ pub fn form_of(input: &Value) -> Value {
                 (false, true) => "many",
                 (false, false) => "one",
             };
-            let mut out = json!({"question": q["question"], "kind": kind, "options": options, "other": true});
+            let mut out = json!({"question": q["question"], "kind": kind, "options": options});
             if let Some(h) = q["header"].as_str().filter(|h| !h.is_empty()) {
                 out["header"] = json!(h);
             }
@@ -130,6 +130,8 @@ mod tests {
         assert!(r.contains("fleetlayer ask --form - <<'EOF'") && r.contains("Which region first?"), "{r}");
         assert!(!r.contains("when they're back"));
         let r = reason(&f, Some("alice is asleep since 23:00, until 08:00: night"));
-        assert!(r.contains("alice is asleep since 23:00, until 08:00: night. Your question reaches them when they're back"));
+        assert!(
+            r.contains("alice is asleep since 23:00, until 08:00: night. Your question reaches them when they're back")
+        );
     }
 }

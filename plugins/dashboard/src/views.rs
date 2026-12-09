@@ -1843,7 +1843,7 @@ mod tests {
 
     /// A request opened on Needs you (`crate::todo`), as the first entry.
     fn approvals(s: &Snapshot, c: &Ctx) -> String {
-        crate::todo::page(&crate::todo::entries(&[], &s.pending_approvals()), None, Ok(()), c)
+        crate::todo::page(&crate::todo::entries(&[], &s.pending_approvals(), &s.sessions), None, Ok(()), c)
     }
 
     /// Needs you has the requests; Access keeps the windows and the approving devices, and nothing to decide.

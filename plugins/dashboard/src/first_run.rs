@@ -44,7 +44,7 @@ pub mod sessions {
 }
 
 pub mod todo {
-    pub const TITLE: &str = "Nothing waiting for you";
+    pub const TITLE: &str = "All caught up";
 }
 
 pub mod common {

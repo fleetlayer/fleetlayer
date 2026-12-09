@@ -153,6 +153,62 @@ const signin = (() => {
 // card arriving mustn't take the cursor out of the one being typed in. A kept fold (a <details> with data-keep, such
 // as the form that moves sessions to another model) is kept while it's open, ticks and all (Nathan, 8 Dec 2026: it
 // closed itself every time the page refreshed).
+// Needs you's place (Nathan, 9 Dec: "absolutely never ever" lose it): the address's ?item= is the source of truth. The
+// item each row opens, in the list's order, in `root` (the page, or fresh HTML not yet swapped in).
+const todoKeys = (root) =>
+  [...root.querySelectorAll("a.todo-row")].map((a) => new URL(a.getAttribute("href"), location.href).searchParams.get("item"));
+const todoInAddress = () => (location.pathname === "/needs-you" ? new URLSearchParams(location.search).get("item") : null);
+// Opened without ?item= (the first shows), the place is held here instead, so the list stays the list on a phone.
+let todoHeld = null;
+const todoItem = () => {
+  if (location.pathname !== "/needs-you") return null;
+  if (todoInAddress()) return todoInAddress();
+  if (!todoHeld) {
+    const open = document.querySelector("a.todo-row[aria-current]");
+    if (open) todoHeld = new URL(open.getAttribute("href"), location.href).searchParams.get("item");
+  }
+  return todoHeld;
+};
+// Where to go when `item` has left the list: the next one below it in the list as it was (`before`), else the nearest
+// above, never back to the first; null when nothing is left.
+const todoNext = (item, before, now) => {
+  const i = before.indexOf(item);
+  if (i < 0) return now[0] ?? null;
+  return before.slice(i + 1).find((k) => now.includes(k)) ?? before.slice(0, i).reverse().find((k) => now.includes(k)) ?? null;
+};
+// After answering (`gone`: it leaves the list) or writing to the open item: the next one opens, below it, else above,
+// its box ready to type in; nothing left, the page's "All caught up" (Nathan, 9 Dec: never a blank pane, never the
+// first). Deciding a request comes back on the next one too, through the form's `back`.
+const todoOnward = (gone) => {
+  const keys = todoKeys(document);
+  const item = todoItem();
+  const next = todoNext(item, keys, keys.filter((k) => k !== item));
+  if (!next && !gone) return;
+  sessionStorage.setItem("fleetlayer:todo-ready", "1");
+  location.assign(next ? `/needs-you?item=${encodeURIComponent(next)}` : "/needs-you");
+};
+document.addEventListener("submit", (e) => {
+  if (e.target.matches?.(".todo-pane form.row-actions")) {
+    sessionStorage.setItem("fleetlayer:todo-ready", "1");
+    // Approve or Deny: the same calm spinner until the decision comes back.
+    e.submitter?.classList.add("is-busy");
+  }
+});
+// Arrived from answering one: the next one's box is ready to type in.
+if (location.pathname === "/needs-you" && sessionStorage.getItem("fleetlayer:todo-ready")) {
+  sessionStorage.removeItem("fleetlayer:todo-ready");
+  document.querySelector(".todo-pane textarea, .todo-pane input[type=text]")?.focus({ preventScroll: true });
+}
+const todoGo = (item) => {
+  if (!todoInAddress()) { todoHeld = item; return; }
+  const u = new URL(location.href);
+  if (item) u.searchParams.set("item", item);
+  else u.searchParams.delete("item");
+  history.replaceState(history.state, "", u.pathname + u.search);
+};
+
+todoItem();
+
 function swapKeeping(target, html) {
   const kept = new Map();
   const active = document.activeElement;
@@ -162,7 +218,10 @@ function swapKeeping(target, html) {
   const caret = active && "selectionStart" in active ? [active.selectionStart, active.selectionEnd] : null;
   // The signed-out notice (`signin`) isn't part of the view: it stays at the top across updates.
   const pinned = target.querySelector(":scope > .signed-out-wrap");
+  // Lists and panes that scroll on their own (Needs you's) keep where they were.
+  const scrolled = [...target.querySelectorAll(".todo-list, .todo-pane")].map((el) => [el.className.split(" ")[0], el.scrollTop]);
   target.innerHTML = html;
+  scrolled.forEach(([cls, top]) => { const el = target.querySelector(`.${cls}`); if (el) el.scrollTop = top; });
   if (pinned) target.prepend(pinned);
   kept.forEach((el, key) => {
     const fresh = [...target.querySelectorAll("[data-keep]")].find((n) => n.dataset.keep === key);
@@ -329,9 +388,23 @@ const setCounts = (() => {
     if (busy) { if (now) again = true; return; }
     const a = document.activeElement;
     if (!now && main.contains(a) && a.matches("button, input, textarea, a.btn") && !a.closest("[data-keep]")) return;
+    // Something is being sent: the view waits until it's done. Swapping the page around a card takes it out and puts
+    // it back, which starts its spinner over; an answer sets off several changes at once, so the spinner jumped back
+    // again and again and looked frantic (Nathan, 8 and 9 Dec). It looks again, without a request, until it's sent.
+    if (main.querySelector(".is-sending")) {
+      setTimeout(() => tick(true), 300);
+      return;
+    }
     busy = true;
     try {
-      const res = await fetch(main.dataset.refresh, { credentials: "same-origin", headers: { Accept: "text/html" } });
+      // Needs you asks for the item the address has open, whatever the page was first loaded with.
+      const url = new URL(main.dataset.refresh, location.href);
+      if (location.pathname === "/needs-you") {
+        const item = todoItem();
+        if (item) url.searchParams.set("item", item);
+        else url.searchParams.delete("item");
+      }
+      const res = await fetch(url.pathname + url.search, { credentials: "same-origin", headers: { Accept: "text/html" } });
       if (signin.out(res)) {
         if (signin.lost(null) === "notice") state("off", "Signed out");
         return;
@@ -344,10 +417,24 @@ const setCounts = (() => {
       const w = res.headers.get("x-fleetlayer-waiting");
       setCounts(q !== null && w !== null ? { questions: q, approvals: Number(w) - Number(q) } : { questions: q });
       const html = await res.text();
+      // The open item has gone (answered elsewhere): open the next one below it, never the first, and look again.
+      const item = todoItem();
+      if (item) {
+        const t = document.createElement("template");
+        t.innerHTML = html;
+        const now = todoKeys(t.content);
+        if (now.length && !now.includes(item)) {
+          todoGo(todoNext(item, todoKeys(main), now));
+          again = true;
+          return;
+        }
+      }
       // The callout from an action belongs to the first view only.
       if (html !== last) {
         const y = window.scrollY;
         swapKeeping(main, html);
+        // Held, not chosen: the page shows the list with the item beside it, as it first came.
+        if (todoHeld && !todoInAddress()) main.querySelector(".todo.has-sel")?.classList.remove("has-sel");
         last = html;
         window.scrollTo(0, y);
         state("updated", "Live");
@@ -1045,16 +1132,10 @@ document.addEventListener("submit", (e) => {
 (() => {
   const ready = (f) => {
     if (f.classList.contains("is-sending")) return;
-    // A lone step (sc-10984): Done sends at once; its note's Send waits for words. Once there are words, the person has
-    // said they're not done, so Send note leads and Done steps back (Done still sends the words with it).
+    // A lone step (sc-10984): Done sends at once, with any words; the box's arrow sends the words alone.
     if (f.matches("[data-one-click]")) {
       const note = f.querySelector("[data-step-send]");
-      const words = Boolean(f.querySelector("textarea")?.value.trim());
-      if (note) {
-        note.disabled = !words;
-        note.classList.toggle("btn-primary", words);
-      }
-      f.querySelector("[data-step-done]")?.classList.toggle("btn-primary", !words);
+      if (note) note.disabled = !f.querySelector("textarea")?.value.trim();
       return;
     }
     const send = f.querySelector(".prompt-send button:not(.q-dismiss)");
@@ -1079,7 +1160,6 @@ document.addEventListener("submit", (e) => {
     } else if (q && e.target.matches('input[type="radio"]') && e.target.checked) {
       q.querySelectorAll("textarea").forEach((t) => { t.value = ""; });
     }
-    // A lone step's note sits outside any fieldset, and its Send waits for words too.
     ready(f);
   };
   document.addEventListener("input", touched);
@@ -1087,22 +1167,48 @@ document.addEventListener("submit", (e) => {
   // Cmd+Enter (Ctrl+Enter off a Mac) sends the answer being typed (Nathan, 7 Dec); plain Enter stays a new line.
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.isComposing) return;
-    const f = e.target.closest?.("form.q-answer, .todo-pane .chat-prompt form");
+    const f = e.target.closest?.("form.q-answer, .todo-pane .chat-prompt form, form.todo-say");
     if (!f) return;
     e.preventDefault();
-    const send = f.querySelector('[data-step-send]:not([disabled])') || f.querySelector('button[type="submit"]:not([name="dismiss"]):not([disabled])');
+    // The box's own arrow first: in a prompt, the words go with their option, never the first option.
+    const send = e.target.closest?.(".box")?.querySelector(".box-send:not([disabled])") || f.querySelector('[data-step-send]:not([disabled])') || f.querySelector('button[type="submit"]:not([name="dismiss"]):not([disabled])');
     if (send) f.requestSubmit(send);
   });
-  // "Can't do it yet" opens the step's note, and goes.
-  document.addEventListener("click", (e) => {
-    const open = e.target.closest?.("[data-step-note]");
-    if (!open) return;
-    const box = document.getElementById(open.getAttribute("aria-controls"));
-    if (!box) return;
-    box.hidden = false;
-    open.setAttribute("aria-expanded", "true");
-    open.hidden = true;
-    box.querySelector("textarea")?.focus();
+
+  // Needs you's box for anything else to tell the agent (Nathan, 9 Dec): a message it reads next. The item stays
+  // until it's answered, so the box empties and says it went.
+  document.addEventListener("submit", async (e) => {
+    const f = e.target;
+    if (!f.matches("form.todo-say")) return;
+    e.preventDefault();
+    if (f.classList.contains("is-sending")) return;
+    const say = f.querySelector(".todo-say-note");
+    const box = f.querySelector("textarea");
+    const button = f.querySelector('button[type="submit"]');
+    f.classList.add("is-sending");
+    button.classList.add("is-busy");
+    try {
+      const res = await fetch(f.getAttribute("action"), { method: "POST", body: new URLSearchParams(new FormData(f)), credentials: "same-origin", headers: { Accept: "application/json" } });
+      if (signin.out(res)) {
+        signin.lost({ form: f, submitter: button, resend: true });
+      } else {
+        const data = await res.json().catch(() => ({ ok: false, words: "That didn't go through: reload the page and try again." }));
+        say.textContent = data.ok ? "Sent." : data.words || "That didn't go through: try again.";
+        say.classList.toggle("is-bad", !data.ok);
+        if (data.ok) {
+          box.value = "";
+          delete f.dataset.dirty;
+          // Said what they had to say: on to the next one, as after an answer (this one stays in the list).
+          todoOnward(false);
+        }
+      }
+    } catch {
+      say.textContent = "That didn't go through: check your connection and try again.";
+      say.classList.add("is-bad");
+    } finally {
+      f.classList.remove("is-sending");
+      button.classList.remove("is-busy");
+    }
   });
 
   document.addEventListener("submit", async (e) => {
@@ -1149,7 +1255,7 @@ document.addEventListener("submit", (e) => {
       pressed?.classList.remove("is-busy");
       if (ok) {
         // Answered: it goes at once (Nathan, 7 Dec: it used to sit there until the next live update), and the counts
-        // that named it go down; the live view then puts it under "Answered recently".
+        // that named it go down.
         if (keep) delete keep.dataset.dirty;
         // What the control plane said of it (its session had ended and was resumed with it) stays in its place.
         if (note) {
@@ -1164,8 +1270,8 @@ document.addEventListener("submit", (e) => {
           else c.remove();
         });
         setCounts.answered();
-        // On Needs you the next one opens in its place.
-        if (location.pathname === "/needs-you" && !note) location.assign("/needs-you");
+        // On Needs you the next one opens straight away, even when the control plane said something of it.
+        if (location.pathname === "/needs-you") todoOnward(true);
       } else {
         controls.forEach((el) => { el.disabled = false; });
         if (!out && pressed && pressed.textContent.trim() === "Send") pressed.textContent = "Send again";
