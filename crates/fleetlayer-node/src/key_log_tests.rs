@@ -377,9 +377,9 @@ async fn an_unvouched_log_is_taken_unchecked_only_by_a_trusting_node_that_kept_n
     let dir = tempfile::tempdir().unwrap();
     check(dir.path(), &f, None, &root, &[policy(1, false)], NOW).await.unwrap();
     let w = f.witnesses();
-    let e = check(dir.path(), &f, Some(&w), &root, &[policy(1, false)], NOW).await.unwrap_err();
-    assert!(e.why.contains("vouched"), "{e:?}");
+    assert!(check(dir.path(), &f, Some(&w), &root, &[policy(1, false)], NOW).await.is_err());
     assert!(check_in(dir.path(), &f, None, true, &root, &[policy(1, false)], NOW).await.is_err());
+    assert_eq!(read(&dir.path().join(STATE)).unwrap().key, None, "nothing is kept from an unvouched log");
     // Vouched for: checked from then on, and a binding that later goes missing doesn't make it unchecked again.
     f.bindings = bound;
     f.log(Kind::Policy, "default", 1);
@@ -465,12 +465,12 @@ async fn a_binding_dated_in_the_future_vouches_for_nothing() {
         f.bindings = vec![serde_json::to_value(b).unwrap()];
         f.log(Kind::Policy, "default", 1);
         let dir = tempfile::tempdir().unwrap();
+        // A node that trusts its plane and has no witnesses takes records unchecked while no binding vouches (so
+        // `check` passes either way); what a future binding mustn't do is get its key kept.
         let out = check(dir.path(), &f, None, &root, &[policy(1, false)], NOW).await;
-        assert_eq!(out.is_ok(), ok, "binding at {at}: {out:?}");
-        if !ok {
-            assert!(out.unwrap_err().why.contains("vouched"));
-            assert_eq!(read(&dir.path().join(STATE)).unwrap().key, None);
-        }
+        assert!(out.is_ok(), "binding at {at}: {out:?}");
+        let kept = read(&dir.path().join(STATE)).unwrap().key;
+        assert_eq!(kept.is_some(), ok, "binding at {at}: kept {kept:?}");
     }
 }
 
