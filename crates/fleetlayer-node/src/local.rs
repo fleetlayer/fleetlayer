@@ -323,7 +323,7 @@ impl Local {
                     "node/fleet" => (
                         l::method::FLEET,
                         json!({"summaries": p.get("summaries"), "forms": p.get("forms"), "unless": p.get("unless"),
-                            "wait": p.get("wait")}),
+                            "wait": p.get("wait"), "reader": crate::sealed_directory::reader_kid(node)}),
                     ),
                     "node/subscriptions" => (l::method::SUBSCRIPTIONS, json!({})),
                     _ => {

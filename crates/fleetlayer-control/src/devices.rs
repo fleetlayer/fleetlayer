@@ -552,7 +552,7 @@ pub async fn fleet_for(app: &App, device: &Device, reader: Option<&str>) -> anyh
 }
 
 /// Whether a sealed envelope names `kid` among its readers.
-fn sealed_to(entry: Option<&Value>, kid: &str) -> bool {
+pub(crate) fn sealed_to(entry: Option<&Value>, kid: &str) -> bool {
     entry.and_then(|e| e["to"].as_array()).is_some_and(|to| to.iter().any(|k| k.as_str() == Some(kid)))
 }
 

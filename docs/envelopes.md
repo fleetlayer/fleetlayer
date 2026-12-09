@@ -272,7 +272,9 @@ shows those sessions by their IDs), and the admins' devices on a machine the con
 ([summaries](plugins/summaries.md#sealed-summaries)), and sends none of them in the clear, nor the fields that can carry a name or a folder (the session
 manager's open link and resume command). The control plane passes the entry on unread; a node opens it in the fleet it lists
 (`fleetlayer fleet`, the MCP `fleet` tool, and plugins such as the dashboard through it), believing an entry only from
-the node it names and never an older one after a newer (remembered until that node restarts).
+the node it names and never an older one after a newer (remembered until that node restarts). Each reader adds about
+1.6 KB to an entry, so the control plane sends a node only the entries sealed to it: the node names its sealing key in
+`link/fleet` (`reader`), and a fleet read that names none (a start's, a drain's) gets no entries.
 
 - **A session whose entry doesn't open shows no name**, never one in the clear: a node whose fleet seals names drops
   any clear name from the fleet it lists before opening the entries, so a control plane can't put a name of its choosing

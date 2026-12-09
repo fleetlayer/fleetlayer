@@ -171,6 +171,12 @@ fn seal(
     serde_json::to_value(env).map_err(|e| e.to_string())
 }
 
+/// This node's sealing key ID, which `link/fleet` takes as `reader`: the plane then sends only the directory entries
+/// sealed to it, and none to a caller that names no reader (sc-10475).
+pub fn reader_kid(node: &Node) -> Option<String> {
+    fleetlayer_plane::envelope::Reader::trusted(&node.pq_public_key).ok().map(|r| r.kid().to_string())
+}
+
 /// Open the directory entries in a fleet answer (`link/fleet`): each session whose entry opens, from the node it names,
 /// gets its tab, title, folder and workspace from it. An entry that doesn't open is dropped. While this node seals
 /// names, every session's clear names are dropped first, so one whose entry doesn't open shows none: the plane can't

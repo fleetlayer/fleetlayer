@@ -22,7 +22,10 @@ pub async fn for_node(app: &App, tenant: &str, node: &str, p: Value) -> Result<V
     let summaries = !forms && p.get("summaries").and_then(Value::as_bool).unwrap_or(true);
     let unless = p.get("unless").and_then(Value::as_str).map(str::to_string);
     let wait = Duration::from_secs(p.get("wait").and_then(Value::as_u64).unwrap_or(0).min(MAX_WAIT_S));
-    when_changed(app, unless.as_deref(), wait, || view(app, tenant, node, summaries, forms)).await
+    // The node's sealing key ID: a session's sealed directory entry comes only when it's sealed to that key, as a
+    // device's do (sc-10475). Each is about 1.6 KB per reader, and most callers (a start, a drain) open none.
+    let reader = p.get("reader").and_then(Value::as_str).map(str::to_string);
+    when_changed(app, unless.as_deref(), wait, || view(app, tenant, node, summaries, forms, reader.as_deref())).await
 }
 
 /// `GET /v1/fleet` for a reader that isn't a device (the dashboard, as a person; a read token): the fleet they may
@@ -109,12 +112,26 @@ pub(crate) fn etag(fleet: &Value) -> String {
     hex::encode(&Sha256::digest(shown.to_string().as_bytes())[..8])
 }
 
-async fn view(app: &App, tenant: &str, node: &str, summaries: bool, forms: bool) -> Result<Value, RpcError> {
+async fn view(
+    app: &App,
+    tenant: &str,
+    node: &str,
+    summaries: bool,
+    forms: bool,
+    reader: Option<&str>,
+) -> Result<Value, RpcError> {
     // A decision per session, on one view of the policy and directory (sc-11652).
-    crate::authz::consistently(view_now(app, tenant, node, summaries, forms)).await
+    crate::authz::consistently(view_now(app, tenant, node, summaries, forms, reader)).await
 }
 
-async fn view_now(app: &App, tenant: &str, node: &str, summaries: bool, forms: bool) -> Result<Value, RpcError> {
+async fn view_now(
+    app: &App,
+    tenant: &str,
+    node: &str,
+    summaries: bool,
+    forms: bool,
+    reader: Option<&str>,
+) -> Result<Value, RpcError> {
     let mut fleet = crate::api::fleet_with(app, tenant, summaries).await.map_err(RpcError::internal)?;
     let me = format!("-@{node}");
     if let Some(list) = fleet["sessions"].as_array_mut() {
@@ -135,6 +152,9 @@ async fn view_now(app: &App, tenant: &str, node: &str, summaries: bool, forms: b
                     if !theirs && !crate::authz::may_see(app, tenant, &me, &parent).await {
                         s.as_object_mut().map(|o| o.remove("parent"));
                     }
+                }
+                if !reader.is_some_and(|r| crate::devices::sealed_to(s.get("directory"), r)) {
+                    s.as_object_mut().map(|o| o.remove("directory"));
                 }
                 if forms {
                     s = questions_only(s);
@@ -189,6 +209,35 @@ fn questions_only(s: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A node gets a session's sealed directory entry only when it names its sealing key (`reader`) and the entry is
+    /// sealed to that key, as a device does; asking without one, as a start or a drain does, it gets none (sc-10475).
+    #[tokio::test]
+    async fn a_node_gets_only_the_directory_entries_sealed_to_it() {
+        use crate::db::{self, DEFAULT_TENANT};
+        let (app, _, _) = crate::notify::tests::family().await;
+        let live = |id: &str, to: &str| {
+            json!({"sessionId": id, "meta": {"running": true}, "ended": null,
+                   "directory": {"v": 1, "kind": "session.directory", "to": [to], "sealed": "x"}})
+        };
+        let sessions = [live("s1", "LAPTOPKID0000000"), live("s2", "SOMEONEELSE00000")];
+        db::replace_sessions(&app.db, DEFAULT_TENANT, "laptop", &sessions).await.unwrap();
+        let with = |p: Value| {
+            let app = app.clone();
+            async move {
+                let fleet = for_node(&app, DEFAULT_TENANT, "laptop", p).await.unwrap();
+                let list = fleet["sessions"].as_array().unwrap().clone();
+                assert_eq!(list.len(), 2, "every session still comes: {list:?}");
+                list.iter()
+                    .filter(|s| s.get("directory").is_some())
+                    .map(|s| s["sessionId"].as_str().unwrap().to_string())
+                    .collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(with(json!({"reader": "LAPTOPKID0000000"})).await, ["s1"]);
+        assert!(with(json!({})).await.is_empty());
+        assert!(with(json!({"reader": "UNKNOWN000000000"})).await.is_empty());
+    }
 
     #[test]
     fn the_questions_view_keeps_only_who_and_what_is_asked() {
