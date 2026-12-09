@@ -79,6 +79,11 @@ pub struct Link {
     /// Set with the first bump of `sealed_generation`: names are sealed from then on, in memory, even before (or
     /// without) the flag file.
     sealing: std::sync::atomic::AtomicBool,
+    /// The control plane's last welcome said it doesn't seal names. It decides that once, when it starts, so the answer
+    /// holds for that link and until the next welcome, while the plane restarts: a send needn't ask it again (sc-11763).
+    /// A plane that comes back sealing says so in its welcome, and [`Link::began_sealing`] then stops what was worked
+    /// out in the clear (sc-10145).
+    welcomed_unsealed: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug, Clone)]
@@ -191,6 +196,16 @@ impl Link {
     /// Whether the node began sealing names in this run ([`Link::began_sealing`]).
     pub fn sealing(&self) -> bool {
         self.sealing.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Whether the control plane last welcomed this node without sealing names ([`Link::welcomed_unsealed`]'s field).
+    pub(crate) fn welcomed_unsealed(&self) -> bool {
+        self.welcomed_unsealed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_welcomed_unsealed(&self, unsealed: bool) {
+        self.welcomed_unsealed.store(unsealed, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub(crate) fn sealed_generation(&self) -> u64 {
@@ -657,6 +672,7 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
     if welcome.sealed_names {
         crate::sealed_names::start(node);
     }
+    node.link.welcomed_unsealed.store(!welcome.sealed_names, std::sync::atomic::Ordering::SeqCst);
     *node.link.peer.lock().await = Some(peer.clone());
     *node.link.last_error.lock().await = None;
     node.link.key_refused.store(false, std::sync::atomic::Ordering::Relaxed);
