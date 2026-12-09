@@ -124,8 +124,9 @@ own_instructions:
 
 An agent proposes the whole new text with `fleetlayer instructions propose --own claude-global@<node> --file new.md
 --why "…"`. The request shows who proposed it, the file and machine, the agent's reason labelled as its own, the diff
-from the file as it is on disk, and the new text in full. Approve it with Touch ID or Face ID on your Mac or phone: a
-passkey or a click doesn't apply it.
+from the file as it is on disk, and the new text in full. It comes to you, whether or not you're one of the fleet's
+admins, and nobody else is asked: approve it with Touch ID or Face ID on your Mac or phone. A passkey or a click
+doesn't apply it.
 
 The machine that holds the file trusts nobody else's word for that approval. Before writing it checks:
 
