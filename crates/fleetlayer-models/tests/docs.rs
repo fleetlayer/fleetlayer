@@ -31,8 +31,13 @@ fn the_internals_page_shows_the_models() {
     let run = fleetlayer_models::shortest(&model, NO_WRITE_IS_LOST).expect("a lost write");
 
     // the shortest runs in which a question's answer is taken for the wrong version, by two devices, or arrives twice
-    let asked =
-        Questions { answers_name_their_version: true, written_before_taken: true, delivery_id_is_the_question: true };
+    let asked = Questions {
+        answers_name_their_version: true,
+        written_before_taken: true,
+        delivery_id_is_the_question: true,
+        questions_outlive_sessions: true,
+        answer_resumes_ended: true,
+    };
     let any_version =
         fleetlayer_models::shortest(&Questions { answers_name_their_version: false, ..asked }, RIGHT_VERSION)
             .expect("an answer to an old version");
