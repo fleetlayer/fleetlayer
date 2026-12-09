@@ -86,6 +86,8 @@ jobs:
           # A lapsed sign-in: the page goes through sign-in and back with the answer kept (fails the job if not). First, while the demo
           # is as it starts: take.mjs answers questions in it, so afterwards the Questions count behind the notice varied.
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/signin-return.mjs http://127.0.0.1:7690 screenshots
+          # Needs you keeps the person's place across focus, tab switches and live refreshes (fails the job if not).
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/needs-you-place.mjs http://127.0.0.1:7690
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/take.mjs http://127.0.0.1:7690 screenshots
           target/debug/fleetlayer-dashboard demo --frozen --browser-keys --listen 127.0.0.1:7691 &
           for _ in $(seq 1 50); do curl -sf http://127.0.0.1:7691/healthz >/dev/null && break; sleep 0.2; done

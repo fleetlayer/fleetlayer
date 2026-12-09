@@ -41,7 +41,7 @@ fn everything_waiting_is_one_list_in_asked_order_with_the_chosen_one_open() {
         "verb": "start", "to": "deploy@edge", "createdAt": at("2026-12-08T09:00:00Z"), "mayDecide": true}))
     .unwrap();
     let approvals = vec![&a];
-    let all = entries(&waiting, &approvals);
+    let all = entries(&waiting, &approvals, &[]);
     assert_eq!(all.iter().map(Entry::key).collect::<Vec<_>>()[0], "approval/a1", "the older one first");
     let none = |_: &str| None;
     let c = Ctx { can_act: true, csrf: "tok", now: at("2026-12-08T11:00:00Z"), stepup: &none, here: "/needs-you" };
@@ -54,11 +54,38 @@ fn everything_waiting_is_one_list_in_asked_order_with_the_chosen_one_open() {
     assert!(!o.contains("ago") && !o.contains("<time"), "no times on rows: {o}");
     assert!(o.contains(r#"href="/needs-you?item=approval%2Fa1" aria-current="true""#), "the first is open: {o}");
     let k = all[1].key();
+    // Deciding the request comes back on the next one, never the first (Nathan, 9 Dec).
+    assert!(o.contains(&format!(r#"name="back" value="/needs-you?item={}""#, esc(&enc(&k)))), "{o}");
     let o = page(&all, Some(&k), Ok(()), &c);
     assert!(o.contains(r#"class="todo has-sel""#) && o.contains("q-form"), "the chosen form is open: {o}");
     let o = page(&all, Some("gone"), Ok(()), &c);
     assert!(o.contains(r#"class="todo""#), "one that's gone falls back to the first: {o}");
     assert!(page(&[], None, Ok(()), &c).contains("quiet-empty"), "a quiet line with nothing waiting");
+}
+
+/// Every item has a box to write to its agent (Nathan, 9 Dec): a request from one of the fleet's sessions gets a
+/// message box to that session; a request from outside the fleet has no one to write to.
+#[test]
+fn a_request_has_a_box_to_write_to_the_session_that_asked() {
+    let mut x = crate::model::Session { session_id: "s7".into(), node: "studio".into(), ..Default::default() };
+    x.meta.tab = Some("release".into());
+    let sessions = vec![x];
+    let a: Approval = serde_json::from_value(json!({"id": "a1", "status": "pending", "from": "release@studio",
+        "verb": "start", "to": "deploy@edge", "createdAt": 1, "mayDecide": true}))
+    .unwrap();
+    let approvals = vec![&a];
+    let none = |_: &str| None;
+    let c = Ctx { can_act: true, csrf: "tok", now: 2, stepup: &none, here: "/needs-you" };
+    let o = page(&entries(&[], &approvals, &sessions), None, Ok(()), &c);
+    assert!(
+        o.contains(r#"<form class="todo-say" data-keep="todo-approval-a1-say" method="post" action="/_/sessions/studio/s7/say">"#)
+            && o.contains(r#"placeholder="Write to the agent""#),
+        "{o}"
+    );
+    let o = page(&entries(&[], &approvals, &[]), None, Ok(()), &c);
+    assert!(!o.contains("todo-say"), "no session to write to: {o}");
+    let o = page(&entries(&[], &approvals, &sessions), None, Err("read-only"), &c);
+    assert!(!o.contains("todo-say"), "not when they can't write: {o}");
 }
 
 fn chrono_ms(s: &str) -> i64 {

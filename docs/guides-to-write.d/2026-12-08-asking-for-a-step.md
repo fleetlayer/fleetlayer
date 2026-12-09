@@ -5,7 +5,8 @@
   a question with no options is a yes or no. The person got "Yes / No / your own answer" radio buttons for "Create
   the API key and paste it into …": "Yes" says nothing, and "No" reads as refusing.
 - **How it was solved** (sc-10984): a question kind of its own, `done`: one Done button, pressed once the step is
-  done, and "Can't do it yet", which opens a box for a note ("the console is down"). The first version had a Done
+  done, with a box beside it for anything else ("the console is down"; at first behind a "Can't do it yet" button,
+  which the person never pressed: the box is always there now, on every question). The first version had a Done
   checkbox and Send, as first asked; the design review asked for one click, and the person chose it. `fleetlayer ask --done "<the steps>"`. The agent's message says `→ Done`, or `→ not done yet; in their own
   words: …`, so words alone never read as done. Apps from before the kind show it
   as a single choice of Done, which still gives an answer the kind takes. The skills now say a step is `--done`.

@@ -775,21 +775,26 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 .prompt-preview { margin-top: var(--space-2xs); }
 .prompt-words summary { list-style: none; }
 .prompt-words summary::-webkit-details-marker { display: none; }
-.prompt-words[open] summary { border-color: var(--color-accent); }
-.prompt-words textarea, .prompt-other input, .prompt-other textarea {
+/* Always open (Nathan, 9 Dec: every item has a box to write in), so the option names the box and doesn't fold it. */
+.prompt-words summary { pointer-events: none; }
+.prompt-words textarea, .prompt-other input, .prompt-other textarea, .todo-say textarea {
   width: 100%; margin-top: var(--space-2xs); padding: var(--space-xs) var(--space-sm); border: 1px solid var(--color-rule-2);
   border-radius: var(--radius-md); background: var(--color-paper); color: var(--color-ink); font: inherit; resize: vertical;
 }
 .prompt-other input { margin-top: 0; }
 .prompt-other textarea { margin-top: 0; }
-.prompt-words textarea:focus, .prompt-other input:focus, .prompt-other textarea:focus { outline: none; border-color: var(--color-accent); box-shadow: 0 0 0 3px var(--color-accent-soft); }
+.prompt-words textarea:focus, .prompt-other input:focus, .prompt-other textarea:focus, .todo-say textarea:focus { outline: none; border-color: var(--color-accent); box-shadow: 0 0 0 3px var(--color-accent-soft); }
 .prompt-send { display: flex; justify-content: flex-end; margin-top: var(--space-2xs); }
 .q-step { gap: var(--space-2xs); align-items: center; }
-.q-step-note { display: grid; gap: var(--space-2xs); }
-.q-step-label { display: block; margin-bottom: var(--space-3xs); font-size: var(--text-sm); color: var(--color-ink-3); }
 .prompt-note { min-height: 0; margin: 0; font-size: var(--text-xs); color: var(--color-ink-2); }
 .prompt-note:empty { display: none; }
 .prompt-note.is-bad { color: var(--color-bad); }
+/* Needs you's box for anything else to tell the agent, under a request or a prompt that has none of its own. */
+.todo-say { display: grid; gap: var(--space-2xs); margin-top: var(--space-sm); }
+.todo-say textarea { margin-top: 0; }
+.todo-say-note { margin: 0; font-size: var(--text-xs); color: var(--color-ink-2); }
+.todo-say-note:empty { display: none; }
+.todo-say-note.is-bad { color: var(--color-bad); }
 .prompt-off { margin: 0; }
 
 /* Questions agents ask without stopping (sc-10503): a card of their own tint, as on the phone, since the session

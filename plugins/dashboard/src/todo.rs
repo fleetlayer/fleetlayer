@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use fleetlayer_protocol::forms::{Form, FormKind};
 
 use crate::icons::icon;
-use crate::model::Approval;
+use crate::model::{Approval, Session};
 use crate::names::{asker_title, session_title};
 use crate::questions::{Item, Waiting, form_card};
 use crate::views::{self, Ctx, enc, esc};
@@ -19,7 +19,8 @@ use crate::views::{self, Ctx, enc, esc};
 /// One thing waiting on the person.
 pub enum Entry<'a, 'b> {
     Asked(&'b Waiting<'a>),
-    Approval(&'b Approval),
+    /// A request, with the session that asked when it's one of the fleet's (for the box that writes to it).
+    Approval(&'b Approval, Option<&'a Session>),
 }
 
 impl Entry<'_, '_> {
@@ -27,7 +28,7 @@ impl Entry<'_, '_> {
     pub fn key(&self) -> String {
         match self {
             Entry::Asked(w) => w.key(),
-            Entry::Approval(a) => format!("approval/{}", a.id),
+            Entry::Approval(a, _) => format!("approval/{}", a.id),
         }
     }
 
@@ -35,7 +36,7 @@ impl Entry<'_, '_> {
     fn at(&self) -> i64 {
         match self {
             Entry::Asked(w) => w.at,
-            Entry::Approval(a) => a.created_at,
+            Entry::Approval(a, _) => a.created_at,
         }
     }
 
@@ -49,7 +50,7 @@ impl Entry<'_, '_> {
                 Item::Prompt(_) if w.session.prompt_kind() == Some("permission") => views::tile("hand-stop", "warn"),
                 Item::Prompt(_) => views::tile("help-circle", "warn"),
             },
-            Entry::Approval(_) => views::tile("key", "accent"),
+            Entry::Approval(..) => views::tile("key", "accent"),
         }
     }
 
@@ -60,7 +61,7 @@ impl Entry<'_, '_> {
                 Item::Form(f) => esc(&form_title(f)),
                 Item::Prompt(_) => esc(&w.session.prompt_line().unwrap_or_else(|| "It's stopped for you".into())),
             },
-            Entry::Approval(a) => ask_title(a),
+            Entry::Approval(a, _) => ask_title(a),
         }
     }
 
@@ -68,7 +69,7 @@ impl Entry<'_, '_> {
     fn who(&self) -> String {
         match self {
             Entry::Asked(w) => session_title(w.session),
-            Entry::Approval(a) => asker_title(&a.from),
+            Entry::Approval(a, _) => asker_title(&a.from),
         }
     }
 }
@@ -119,10 +120,15 @@ fn cut(s: &str) -> String {
     o
 }
 
-/// Everything waiting, in the order it was asked.
-pub fn entries<'a, 'b>(waiting: &'b [Waiting<'a>], approvals: &'b [&'b Approval]) -> Vec<Entry<'a, 'b>> {
+/// Everything waiting, in the order it was asked. `sessions` are the fleet's, to find the one behind each request.
+pub fn entries<'a, 'b>(
+    waiting: &'b [Waiting<'a>],
+    approvals: &'b [&'b Approval],
+    sessions: &'a [Session],
+) -> Vec<Entry<'a, 'b>> {
+    let asker = |a: &Approval| sessions.iter().find(|x| x.address() == a.from);
     let mut all: Vec<Entry> =
-        waiting.iter().map(Entry::Asked).chain(approvals.iter().map(|a| Entry::Approval(a))).collect();
+        waiting.iter().map(Entry::Asked).chain(approvals.iter().map(|a| Entry::Approval(a, asker(a)))).collect();
     all.sort_by_key(|e| e.at());
     all
 }
@@ -159,13 +165,22 @@ pub fn page(entries: &[Entry<'_, '_>], selected: Option<&str>, can: Result<(), &
         o,
         r#"<div class="todo-pane"><a class="todo-back" href="/needs-you">{}Needs you</a>{}</div></div>"#,
         icon("chevron-right"),
-        detail(&entries[sel], can, c)
+        detail(&entries[sel], next_after(entries, sel).as_deref(), can, c)
     );
     o
 }
 
-/// The selected entry in full: who asked, then the card that answers it.
-fn detail(e: &Entry<'_, '_>, can: Result<(), &str>, c: &Ctx) -> String {
+/// The selected entry in full: who asked, then the card that answers it, and always a box to write to the agent
+/// (Nathan, 9 Dec: it's how he redirects one, and without it the page "isn't going to work at all"). A question's
+/// card has its own (its words are the answer); a prompt's takes the agent's own "tell it what to do instead" where
+/// there is one; anything else gets a message box beside it. DESIGN.md, "Needs you".
+/// Where Needs you goes once `sel` is answered (Nathan, 9 Dec): the one below it, else the one above; None when it
+/// was the last.
+fn next_after(entries: &[Entry<'_, '_>], sel: usize) -> Option<String> {
+    entries.get(sel + 1).or_else(|| sel.checked_sub(1).and_then(|i| entries.get(i))).map(Entry::key)
+}
+
+fn detail(e: &Entry<'_, '_>, next: Option<&str>, can: Result<(), &str>, c: &Ctx) -> String {
     match e {
         Entry::Asked(w) => {
             let x = w.session;
@@ -175,10 +190,12 @@ fn detail(e: &Entry<'_, '_>, can: Result<(), &str>, c: &Ctx) -> String {
                 Item::Prompt(_) => {
                     let base = format!("/_/sessions/{}/{}", enc(&x.node), enc(&x.session_id));
                     let dom = format!("todo-{}", crate::questions::dom_id(&w.key()));
+                    let card = crate::prompt::card_as(x, &base, c.csrf, can, &dom);
+                    let has_box = card.contains("<textarea") || card.contains(r#"<input type="text""#);
                     format!(
-                        r#"<div data-keep="{}">{}</div>"#,
+                        r#"<div data-keep="{}">{card}</div>{}"#,
                         esc(&w.key()),
-                        crate::prompt::card_as(x, &base, c.csrf, can, &dom)
+                        if has_box { String::new() } else { say_box(x, &dom, can, c) }
                     )
                 }
             };
@@ -187,24 +204,48 @@ fn detail(e: &Entry<'_, '_>, can: Result<(), &str>, c: &Ctx) -> String {
                 session_title(x),
             )
         }
-        Entry::Approval(a) => format!(
-            r#"<section class="todo-approval"><h2>{}</h2><div class="todo-from"><span>{}</span></div><div class="todo-ask">{}{}</div>{}<div class="todo-actions">{}</div></section>"#,
-            ask_title(a),
-            asker_title(&a.from),
-            a.detail
-                .as_deref()
-                .filter(|d| !d.trim().is_empty())
-                .map(|d| if d.trim_end().contains('\n') {
-                    views::detail_block(d)
-                } else {
-                    format!("<p>{}</p>", esc(&views::sentence(d)))
-                })
-                .unwrap_or_default(),
-            a.expires_at.map(|t| format!(" Expires {}.", esc(&views::until(t, c.now)))).unwrap_or_default(),
-            views::agent_words(a),
-            views::approval_buttons(&a.id, &a.verb, a.strong, a.may_decide, c),
-        ),
+        Entry::Approval(a, asker) => {
+            // Deciding comes back on the next one, never the first.
+            let back = next.map(|k| format!("/needs-you?item={}", enc(k))).unwrap_or_else(|| "/needs-you".into());
+            let c = &Ctx { can_act: c.can_act, csrf: c.csrf, now: c.now, stepup: c.stepup, here: &back };
+            format!(
+                r#"<section class="todo-approval"><h2>{}</h2><div class="todo-from"><span>{}</span></div><div class="todo-ask">{}{}</div>{}<div class="todo-actions">{}</div>{}</section>"#,
+                ask_title(a),
+                asker_title(&a.from),
+                a.detail
+                    .as_deref()
+                    .filter(|d| !d.trim().is_empty())
+                    .map(|d| if d.trim_end().contains('\n') {
+                        views::detail_block(d)
+                    } else {
+                        format!("<p>{}</p>", esc(&views::sentence(d)))
+                    })
+                    .unwrap_or_default(),
+                a.expires_at.map(|t| format!(" Expires {}.", esc(&views::until(t, c.now)))).unwrap_or_default(),
+                views::agent_words(a),
+                views::approval_buttons(&a.id, &a.verb, a.strong, a.may_decide, c),
+                asker
+                    .map(|x| say_box(x, &format!("todo-{}", crate::questions::dom_id(&e.key())), can, c))
+                    .unwrap_or_default(),
+            )
+        }
     }
+}
+
+/// A box to write to the session behind an entry, sent as a message it reads next; the entry stays until it's
+/// answered. Kept across live updates while it has words in it (`data-keep`). Nothing when the person can't write to
+/// it from here.
+fn say_box(x: &Session, dom: &str, can: Result<(), &str>, c: &Ctx) -> String {
+    if can.is_err() {
+        return String::new();
+    }
+    format!(
+        r#"<form class="todo-say" data-keep="{dom}-say" method="post" action="/_/sessions/{}/{}/say"><input type="hidden" name="csrf" value="{}"><label class="sr-only" for="{dom}-say">Message {}</label><textarea id="{dom}-say" name="text" rows="2" maxlength="100000" placeholder="Write to the agent" required></textarea><div class="prompt-send"><button type="submit" class="btn btn-sm">Send</button></div><p class="todo-say-note" role="status" aria-live="polite"></p></form>"#,
+        esc(&enc(&x.node)),
+        esc(&enc(&x.session_id)),
+        esc(c.csrf),
+        esc(&x.name()),
+    )
 }
 
 #[cfg(test)]

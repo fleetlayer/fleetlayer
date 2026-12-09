@@ -13,7 +13,6 @@ fn ship() -> Ask {
                 kind: FormKind::YesNo,
                 options: vec![],
                 recommended: None,
-                other: true,
             },
             FormQuestion {
                 header: "Region".into(),
@@ -21,7 +20,6 @@ fn ship() -> Ask {
                 kind: FormKind::One,
                 options: ["eu", "us"].map(|l| FormOption { label: l.into(), description: None, preview: None }).into(),
                 recommended: Some(0),
-                other: true,
             },
         ],
         ..Default::default()
@@ -293,7 +291,6 @@ fn a_step_reads_as_done_their_words_or_both() {
             kind: FormKind::Done,
             options: vec![],
             recommended: None,
-            other: true,
         }],
         ..Default::default()
     };

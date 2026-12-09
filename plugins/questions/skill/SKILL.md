@@ -37,15 +37,15 @@ fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: a
   fields (`question`, `options`, `many`, `text`, `recommend`, …, or `form` as an object); `status` and `cancel` stay in
   the CLI.
 - **A step for the person to do** (create a token, sign in somewhere, paste a key into 1Password, press a button only
-  they may press) is `--done`: one "Done" button they press when it's done, or "Can't do it yet" and a note. Never a
+  they may press) is `--done`: one "Done" button they press when it's done, or their own words instead. Never a
   yes-or-no question: "Yes" to "Can you create the token?" says nothing. For more than one step, put a lead line first
   and each step on a line of its own (up to three): the dashboard numbers them. The answer reads `→ Done`, `→ Done; in
   their own words: …`, or `→ not done yet; in their own words: …` when they wrote instead (something's in the
   way: read it and act on it). In a form it's `"kind": "done"`, with no options.
 - Options are short labels; `--recommend` takes the option's number from 1. In a form (`--form`, the MCP tool's
   `form`), mark the option itself: `{"label": "eu", "recommended": true}`. A numbered `recommended` on the question is
-  refused. The person may also answer in their own
-  words unless you pass `--no-other`.
+  refused. The person may always answer in their own
+  words instead (a box every question has): read what they wrote and act on it, as a redirect.
 - The CLI refuses a question that's one word with no "?" (`fleetlayer ask ls`): that's a mistyped subcommand, and
   nothing is asked. Ask in a full sentence; `ask list` is `ask status`.
 - `--to <handle>` when only one person may answer (on a fleet shared by several people).

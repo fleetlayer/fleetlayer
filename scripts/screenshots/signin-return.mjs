@@ -59,7 +59,7 @@ const open = async (skip = []) => {
   fail("no question card with a text box on /needs-you");
 };
 
-// Answers every question of the card with a text box (not a lone step: its note box is behind "Can't do it yet"), the text box with `words`; returns the card's action.
+// Answers every question of the card with a text box (not a lone step, whose Send and Done this doesn't cover), the text box with `words`; returns the card's action.
 const fill = async (words, skip = []) => {
   const action = await page.evaluate(({ words, skip }) => {
     const f = [...document.querySelectorAll("form.q-answer")].find((x) => x.querySelector("textarea") && !x.querySelector("[data-step-done]") && !skip.includes(x.getAttribute("action")));

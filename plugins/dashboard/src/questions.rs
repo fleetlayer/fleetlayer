@@ -171,8 +171,8 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
         let _ = write!(o, r#"<p class="prompt-head" id="{dom}-head">{}</p>"#, linked(t));
     }
     let answerable = can.is_ok();
-    // One step and nothing else is answered in one click: Done, or "Can't do it yet" and a note (Nathan, 8 Dec, q_37).
-    // In a form of several, a step's Done is a box to tick like any other.
+    // One step and nothing else is answered in one click: Done (Nathan, 8 Dec, q_37), with the box for anything else
+    // beside it. In a form of several, a step's Done is a box to tick like any other.
     let one_click = answerable && f.questions.len() == 1 && f.questions[0].kind == FormKind::Done;
     if answerable {
         let _ = write!(
@@ -212,11 +212,8 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
             }
             o.push_str("</ol>");
         }
-        if one_click {
-            o.push_str("</fieldset>");
-            continue;
-        }
-        for (n, opt) in q.options.iter().enumerate() {
+        // A lone step's Done is its button (below), not a box to tick.
+        for (n, opt) in q.options.iter().enumerate().filter(|_| !one_click) {
             let recommended = q.recommended == Some(n as u32);
             let mut body = format!(r#"<span class="prompt-label">{}</span>"#, esc(&opt.label));
             if recommended {
@@ -239,17 +236,21 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
                 let _ = write!(o, r#"<div class="prompt-option is-off">{body}</div>"#);
             }
         }
-        if answerable && (q.kind == FormKind::Text || q.other) {
+        // Every question takes the person's own words, whatever the asker allowed: it's how they redirect an agent
+        // (Nathan, 9 Dec: without it the page "isn't going to work at all"). DESIGN.md, "Needs you".
+        if answerable {
             let text = q.kind == FormKind::Text;
             let _ = write!(
                 o,
                 r#"<label class="prompt-other"><span class="sr-only">Your own answer to question {}</span><textarea name="t{i}" rows="{}" maxlength="8000" placeholder="{}"></textarea></label>"#,
                 i + 1,
-                if text { 3 } else { 1 },
+                if text || one_click { 3 } else { 1 },
                 if text {
                     "Your answer"
+                } else if one_click {
+                    "Write to the agent"
                 } else if step {
-                    "Add a note, or say what's in the way"
+                    "Add a note"
                 } else {
                     "Or write your own"
                 }
@@ -258,21 +259,8 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
         o.push_str("</fieldset>");
     }
     if one_click {
-        o.push_str(r#"<div class="prompt-send q-step">"#);
-        if f.questions[0].other {
-            let _ = write!(
-                o,
-                r#"<button type="button" class="btn btn-sm btn-ghost" data-step-note aria-expanded="false" aria-controls="{dom}-note">Can't do it yet</button>"#
-            );
-        }
-        o.push_str(r#"<button type="submit" class="btn btn-sm q-dismiss" name="dismiss" value="1" title="End this question without answering it: its agent is told">Dismiss</button><button type="submit" name="q0" value="0" class="btn btn-sm btn-primary" data-step-done>Done</button></div>"#);
-        if f.questions[0].other {
-            let _ = write!(
-                o,
-                r#"<div class="q-step-note" id="{dom}-note" hidden><label class="prompt-other"><span class="q-step-label">Can't do it yet: tell the agent why</span><textarea name="t0" rows="2" maxlength="8000" placeholder="What's in the way?"></textarea></label><div class="prompt-send"><button type="submit" class="btn btn-sm" data-step-send>Send note</button></div></div>"#
-            );
-        }
-        o.push_str("</form>");
+        // Send gives their words alone; Done marks it done, with their words when they wrote some.
+        o.push_str(r#"<div class="prompt-send q-step"><button type="submit" class="btn btn-sm btn-primary" name="q0" value="0" data-step-done>Done</button><button type="submit" class="btn btn-sm" data-step-send>Send</button><button type="submit" class="btn btn-sm q-dismiss" name="dismiss" value="1" title="End this question without answering it: its agent is told">Dismiss</button></div></form>"#);
     } else if answerable {
         o.push_str(r#"<div class="prompt-send q-send"><button type="submit" class="btn btn-sm btn-primary">Send</button><button type="submit" class="btn btn-sm q-dismiss" name="dismiss" value="1" title="End this question without answering it: its agent is told">Dismiss</button></div></form>"#);
     } else if let Err(why) = can {
@@ -347,7 +335,7 @@ pub fn answers(f: &Form, fields: &[(String, String)]) -> Result<Vec<QuestionAnsw
             .iter()
             .find(|(k, _)| *k == format!("t{i}"))
             .map(|(_, v)| v.replace("\r\n", "\n").trim().to_string())
-            .filter(|t| !t.is_empty() && (q.kind == FormKind::Text || q.other));
+            .filter(|t| !t.is_empty());
         let a = match q.kind {
             FormKind::Text => QuestionAnswer { chosen: vec![], text },
             // Words written in place of a choice are the answer: the option chosen to start with stays ticked.

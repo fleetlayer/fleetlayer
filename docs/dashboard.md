@@ -92,11 +92,13 @@ own address as before:
   [fleetlayer-questions](plugins/questions.md)), sessions stopped on a harness question or permission prompt, and
   requests waiting for your approval ([Approvals](approvals.md)). Each row is a title and who asked; the selected one
   opens beside the list (on a phone, on its own) with the card that answers it: pick an option or write your own words
-  (Cmd+Enter, or Ctrl+Enter, sends), or Approve and Deny. A step for you to do
-  (`fleetlayer ask --done`) shows its steps numbered and one **Done** that answers at once, with **Can't do it yet**
-  for a note instead. Only what's for you is listed (a question `--to` someone
+  (Cmd+Enter, or Ctrl+Enter, sends), or Approve and Deny. Every item has a box for anything else you want to tell
+  its agent: a question's words are its answer, a prompt's go as "what to do instead", and under a request they go to
+  the session that asked as a message it reads next. A step for you to do (`fleetlayer ask --done`) shows its steps
+  numbered and one **Done** that answers at once, with the box beside it. Only what's for you is listed (a question `--to` someone
   else isn't), and an answer goes as you, checked by the control plane and the asking node like the phone's. Answered
-  ones leave the list and the next one opens. A session's page shows its questions at the end of its conversation
+  ones leave the list and the next one below opens. Your place stays put: coming back to the tab, a live update or one
+  answered elsewhere never jumps you back to the first, and what you've typed stays in its box. A session's page shows its questions at the end of its conversation
   too, and Sessions marks a session that has one. `/questions` and `/approvals` lead here.
 
   A question outlives its session: when the session ends, closes or its machine restarts, the question stays on the

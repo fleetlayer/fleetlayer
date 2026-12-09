@@ -16,9 +16,9 @@ dashboard. If you spend your day in Claude Code's terminal, it shows there too: 
 ```
 
 - **This session's question** is a card: the agent's title and question, its options on number keys (a digit typed
-  into an empty prompt picks one), and a box for your own words, unless the agent asked for options only. A form of
+  into an empty prompt picks one), and a box for your own words. A form of
   several questions goes one at a time ("1 of 2"); "any of these" questions tick options and send with `s`. A step to do is one key: `d` for
-  Done, or `n` ("Can't do it yet") and a note.
+  Done, with the box for anything else beside it.
 - **`x` dismisses the question** shown in the card, for everyone: it leaves every screen and the asking session is
   told who dismissed it. The first press asks ("Dismiss it for everyone? Press x again"), the second sends.
 - **A question outlives its session.** When the asking session has ended (closed, or its machine restarted), its

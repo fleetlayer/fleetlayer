@@ -469,15 +469,15 @@
     "name": "lease_list"
   },
   {
-    "description": "Ask the person something without stopping (instead of a question tool that blocks): one question from the fields, or up to four as form {questions: [{question, kind (one, many, text, yesNo, done), options: [{label, description?, preview?, recommended?: true on the one you recommend}], other?, header?}], title?, priority?, to?, replaces?}. Answers at once with the question's ID; carry on or end your turn, and the answer arrives as a message.",
+    "description": "Ask the person something without stopping (instead of a question tool that blocks): one question from the fields, or up to four as form {questions: [{question, kind (one, many, text, yesNo, done), options: [{label, description?, preview?, recommended?: true on the one you recommend}], header?}], title?, priority?, to?, replaces?}. Answers at once with the question's ID; carry on or end your turn, and the answer arrives as a message.",
     "inputSchema": {
       "properties": {
         "done": {
-          "description": "A step for them to do (create a token, sign in somewhere): one \"Done\" button they press when it's done, or a note saying what's in the way. Use it for \"do this and tell me\", never a yes-or-no question",
+          "description": "A step for them to do (create a token, sign in somewhere): one \"Done\" button they press when it's done, or their own words instead. Use it for \"do this and tell me\", never a yes-or-no question",
           "type": "boolean"
         },
         "form": {
-          "description": "The whole question as JSON (`-` reads stdin): {questions: [{question, kind, options: [{label, description?, recommended?: true}], other, header}], title?, priority?, to?, replaces?}",
+          "description": "The whole question as JSON (`-` reads stdin): {questions: [{question, kind, options: [{label, description?, recommended?: true}], header}], title?, priority?, to?, replaces?}",
           "type": "object"
         },
         "header": {
@@ -486,10 +486,6 @@
         },
         "many": {
           "description": "Any number of the options may be chosen",
-          "type": "boolean"
-        },
-        "no_other": {
-          "description": "They choose an option, with no answer in their own words",
           "type": "boolean"
         },
         "options": {

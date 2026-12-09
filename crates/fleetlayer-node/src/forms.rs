@@ -180,7 +180,6 @@ mod tests {
                     FormOption { label: "No".into(), description: None, preview: None },
                 ],
                 recommended: None,
-                other: true,
             }],
             asked_at: jiff::Timestamp::from_second(at).unwrap(),
             expires_at: None,

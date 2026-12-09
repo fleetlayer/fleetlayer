@@ -991,6 +991,10 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     let path = NAV.iter().find(|(p, _, _)| *p == which).map(|(_, h, _)| *h).unwrap_or("/");
     let mut here = path.to_string();
     let mut refresh = format!("{path}?fragment=1");
+    // Needs you's open item, kept by its live view: a refresh never moves the person's place (Nathan, 9 Dec).
+    if let Some(item) = q.item.as_deref().filter(|_| which == Page::Todo) {
+        refresh = format!("{path}?fragment=1&item={}", enc(item));
+    }
     // The Sessions page's filters, kept by the address it comes back to and by its live view.
     let mut filters = vec![];
     if let Some(m) = q.manager.as_deref().filter(|_| which == Page::Sessions) {
@@ -1114,7 +1118,12 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         ),
         Page::Todo => {
             let pending = snap.pending_approvals();
-            crate::todo::page(&crate::todo::entries(&waiting, &pending), q.item.as_deref(), can_say(&app, &v), &c)
+            crate::todo::page(
+                &crate::todo::entries(&waiting, &pending, &snap.sessions),
+                q.item.as_deref(),
+                can_say(&app, &v),
+                &c,
+            )
         }
         Page::Managers => crate::managers::page(&snap, &c),
         Page::Events => views::events(&snap, &c),
@@ -2272,8 +2281,16 @@ struct CsrfForm {
 
 /// Where to go back to after an action: the page the form was on, when that's a page here, else Approvals.
 fn back(headers: &HeaderMap, from: Option<&str>, msg: &str) -> Response {
-    let from = from.and_then(|f| NAV.iter().find(|(_, h, _)| *h == f).map(|(_, h, _)| *h)).unwrap_or("/needs-you");
-    Redirect::to(&format!("{from}?{}", flash_qs(headers, "msg", msg))).into_response()
+    // Needs you comes back on the item it names (`?item=`: the next one, after deciding one), any other page bare.
+    let (path, item) = match from.and_then(|f| f.split_once('?')) {
+        Some((p, q)) => (Some(p), form_urlencoded::parse(q.as_bytes()).find(|(k, _)| k == "item").map(|(_, v)| v)),
+        None => (from, None),
+    };
+    let named = path.and_then(|f| NAV.iter().find(|(_, h, _)| *h == f).map(|(_, h, _)| *h));
+    let item =
+        item.filter(|_| named == Some("/needs-you")).map(|i| format!("item={}&", views::enc(&i))).unwrap_or_default();
+    let path = named.unwrap_or("/needs-you");
+    Redirect::to(&format!("{path}?{item}{}", flash_qs(headers, "msg", msg))).into_response()
 }
 
 // ------------------------------------------------------------------ notices after an action
@@ -3364,6 +3381,37 @@ mod tests {
         let page = get_page(&app, "/sessions/laptop/s1", &cookie).await;
         assert!(page.contains("sign in with your passkey"), "{page}");
         assert!(!seen.lock().unwrap().iter().any(|(what, _)| what.starts_with("timeline")), "nothing read");
+    }
+
+    /// Deciding a request on Needs you comes back on the item the form names (the next one), any other page bare, and
+    /// never somewhere off the dashboard.
+    #[test]
+    fn deciding_comes_back_on_the_next_item() {
+        let to = |from: &str| {
+            let r = back(&HeaderMap::new(), Some(from), "Denied.");
+            r.headers()[header::LOCATION].to_str().unwrap().to_string()
+        };
+        assert!(to("/needs-you?item=laptop/s1/q_2/1").starts_with("/needs-you?item=laptop%2Fs1%2Fq_2%2F1&"));
+        assert!(to("/needs-you").starts_with("/needs-you?msg="), "{}", to("/needs-you"));
+        assert!(to("/access?item=x").starts_with("/access?msg="), "only Needs you keeps an item");
+        assert!(to("https://elsewhere.example/?item=x").starts_with("/needs-you?msg="), "never off the dashboard");
+    }
+
+    /// Needs you's live view asks for the item that's open, so a refresh (focus, a tab switch, a live update) never
+    /// moves the person's place (Nathan, 9 Dec: "absolutely never ever let that happen").
+    #[tokio::test]
+    async fn needs_you_refreshes_the_item_that_is_open() {
+        let app = demo();
+        let (status, _, body) = get(&app, "/needs-you?item=approval%2Fap_7d21", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains(r#"data-refresh="/needs-you?fragment=1&amp;item=approval%2Fap_7d21""#), "{body}");
+        let (_, _, fragment) = get(&app, "/needs-you?fragment=1&item=approval%2Fap_7d21", None).await;
+        assert!(
+            fragment.contains(r#"href="/needs-you?item=approval%2Fap_7d21" aria-current="true""#),
+            "the same item is open after a refresh: {fragment}"
+        );
+        let (_, _, body) = get(&app, "/needs-you", None).await;
+        assert!(body.contains(r#"data-refresh="/needs-you?fragment=1""#), "{body}");
     }
 
     #[tokio::test]

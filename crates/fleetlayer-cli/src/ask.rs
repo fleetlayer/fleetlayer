@@ -26,16 +26,13 @@ pub struct AskArgs {
     /// Asks for their own words, with no options.
     #[arg(long, conflicts_with_all = ["options", "many"])]
     text: bool,
-    /// A step for them to do (create a token, sign in somewhere): one "Done" button they press when it's done, or a
-    /// note saying what's in the way. Use it for "do this and tell me", never a yes-or-no question.
+    /// A step for them to do (create a token, sign in somewhere): one "Done" button they press when it's done, or
+    /// their own words instead. Use it for "do this and tell me", never a yes-or-no question.
     #[arg(long, conflicts_with_all = ["options", "many", "text", "recommend"])]
     done: bool,
     /// The option you recommend, by its number from 1.
     #[arg(long)]
     recommend: Option<u32>,
-    /// They choose an option, with no answer in their own words.
-    #[arg(long)]
-    no_other: bool,
     /// A short label for the question (up to 24 characters).
     #[arg(long)]
     header: Option<String>,
@@ -52,8 +49,8 @@ pub struct AskArgs {
     #[arg(long)]
     replaces: Option<String>,
     /// The whole question as JSON (`-` reads stdin): {questions: [{question, kind, options: [{label, description?,
-    /// recommended?: true}], other, header}], title?, priority?, to?, replaces?}.
-    #[arg(long, conflicts_with_all = ["question", "options", "many", "text", "done", "recommend", "no_other", "header", "title", "priority", "to", "replaces"])]
+    /// recommended?: true}], header}], title?, priority?, to?, replaces?}.
+    #[arg(long, conflicts_with_all = ["question", "options", "many", "text", "done", "recommend", "header", "title", "priority", "to", "replaces"])]
     form: Option<String>,
 }
 
@@ -199,7 +196,6 @@ fn form(a: &AskArgs) -> anyhow::Result<Value> {
         text: a.text,
         done: a.done,
         recommend: a.recommend.map(u64::from),
-        no_other: a.no_other,
         header: a.header.clone(),
         title: a.title.clone(),
         priority: a.priority.clone(),

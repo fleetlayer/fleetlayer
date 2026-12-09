@@ -128,7 +128,7 @@ One of each. A new variant needs a reason in its commit, and an entry here.
   wide, with the headline at section-title size.
 - **Loading is a skeleton of the real rows**, never a spinner over a blank panel.
 - **An error says what happened and the one thing to do**, with Retry where retrying makes sense.
-- **Nothing waiting is one quiet line** ("Nothing waiting for you"), not an empty card.
+- **Nothing waiting is one quiet line** ("All caught up"), not an empty card.
 - **Every state is in the VisualCI suites** next to the full demo, at 1440 and 390, light and dark.
 
 ## Feedback, honesty and trust
@@ -140,13 +140,25 @@ One of each. A new variant needs a reason in its commit, and an entry here.
   "Not sent", with the reason and Retry. A toast never says "Done" for something that was only queued.
 - **Missing data shows how to get it.** A blank or "—" alone is a dead end: name the one action or command that fills
   it ("No readings yet: they arrive once a session has run").
-- **One place for what needs you.** Questions and approvals collect in one list per surface (the dashboard's
-  Questions and Approvals, the phone's list, the band in a terminal). No second feed, inbox or bell that holds the
-  same things differently.
+- **One place for what needs you.** Questions, steps and approvals collect in one list per surface (the dashboard's
+  Needs you, the phone's Needs you tab, the band in a terminal). No second feed, inbox or bell that holds the same
+  things differently.
+- **Every item that needs you has a box to write in.** A question, a step to do (`--done`), a yes or no, a choice,
+  a prompt or a request: each one, on every surface, takes anything else the person wants to tell its agent, and
+  sends it. It's how they redirect an agent (Nathan, 9 Dec 2026: without it the page "isn't going to work at all"). No
+  asker can turn it off, and it's never folded behind a button. No "Can't do it" button either: the box says it.
 - **One status language in every list.** Working, waiting on you, done and failed look the same in the dashboard, the
   phone and the session manager's tabs: the same state colour, the same glyph, the same word.
 - **What someone typed survives.** A draft outlives a restart, a sign-in that lapsed and a lost connection, and comes
   back where it was written.
+- **A refresh never moves your place.** Coming back to a page (focus, a tab switch, a live update, a re-render) keeps
+  the item that's open, the scroll position and what's typed. The address is the source of truth (`?item=` on Needs
+  you). When the open item goes (answered elsewhere), the next one below it opens, never the first (Nathan, 9 Dec 2026:
+  "absolutely never ever let that happen"). `scripts/screenshots/needs-you-place.mjs` checks it in CI.
+- **Answering moves you on.** Once an item is answered (an answer, Done, Approve, Deny, or words sent to its agent),
+  the next one opens straight away, its box ready to type in: the one below it in the list as filtered, else the one
+  above, never a blank pane and never back to the first. With nothing left, the list's "All caught up". The address
+  follows (`?item=`), and Cmd+Enter does the same as the button (Nathan, 9 Dec 2026).
 - **Trust prompts have one look that only Fleetlayer draws.** Approvals, pairing ("Connect to laptop?") and grants
   show exactly what's being allowed (the command, the machine, the key fingerprint), in Fleetlayer's own words. Text
   from the requester appears inside them only as marked outside data, never as the prompt's title or buttons.
