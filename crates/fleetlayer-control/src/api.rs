@@ -628,21 +628,27 @@ pub async fn get_events(State(app): State<Arc<App>>, headers: HeaderMap, Query(q
                 json!({"events": db::recent_events(&app.db, DEFAULT_TENANT, 100).await.map_err(internal)?}),
             ));
         }
-        // A person's newest 100 they may see, among the last thousand; without where each went (other sessions).
-        let mut seen = vec![];
-        let mut seer = Seer::new(&app, &reader);
-        for mut e in db::recent_events_with_bodies(&app.db, DEFAULT_TENANT, 1000).await.map_err(internal)? {
-            if seer.show(&mut e).await {
-                e.as_object_mut().map(|o| {
-                    o.remove("body");
-                    o.remove("deliveries")
-                });
-                seen.push(e);
-                if seen.len() == 100 {
-                    break;
+        // A person's newest 100 they may see, among the last thousand; without where each went (other sessions). Up
+        // to a thousand decisions, on one view of the policy and directory (sc-11652).
+        let recent = db::recent_events_with_bodies(&app.db, DEFAULT_TENANT, 1000).await.map_err(internal)?;
+        let seen = crate::authz::consistently(async {
+            let mut seen = vec![];
+            let mut seer = Seer::new(&app, &reader);
+            for mut e in recent {
+                if seer.show(&mut e).await {
+                    e.as_object_mut().map(|o| {
+                        o.remove("body");
+                        o.remove("deliveries")
+                    });
+                    seen.push(e);
+                    if seen.len() == 100 {
+                        break;
+                    }
                 }
             }
-        }
+            seen
+        })
+        .await;
         return Ok(Json(json!({"events": seen})));
     };
     // Subscribed before the first read, so an event stored in between still wakes the wait.

@@ -43,3 +43,18 @@ async fn dismiss_goes_as_a_dismissal_and_an_answers_note_is_said() {
     let r = post_form(&app, "/_/questions/laptop/s1/q_1", &sam, format!("csrf={csrf}&version=2&q0=0")).await;
     assert!(r.headers()[header::LOCATION].to_str().unwrap().contains("msg=Its+session+had+ended"), "{:?}", r.headers());
 }
+
+/// Every page says where its time went (Nathan, 9 Dec 2026: Needs you took 5-10 s), the page's own reads and its
+/// drawing apart from the snapshot, so a slow page's log line points at the step that was slow.
+#[tokio::test]
+async fn a_page_says_where_its_time_went() {
+    let app = demo();
+    for path in ["/needs-you", "/", "/needs-you?fragment=1"] {
+        let (status, headers, _) = get(&app, path, None).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let timing = headers.get("server-timing").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        for step in ["auth;dur=", "snapshot;desc=", "reads;dur=", "draw;dur=", "total;dur="] {
+            assert!(timing.contains(step), "{path}: {timing}");
+        }
+    }
+}
