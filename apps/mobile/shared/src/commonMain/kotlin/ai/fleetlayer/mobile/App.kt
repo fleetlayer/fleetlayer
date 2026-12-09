@@ -3,6 +3,7 @@ package ai.fleetlayer.mobile
 import ai.fleetlayer.mobile.app.ConnectLink
 import ai.fleetlayer.mobile.app.Links
 import ai.fleetlayer.mobile.app.Phone
+import ai.fleetlayer.mobile.ui.LoadFaces
 import ai.fleetlayer.mobile.ui.Shell
 import ai.fleetlayer.mobile.ui.Start
 import androidx.compose.runtime.Composable
@@ -20,6 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 fun App(arguments: List<String> = emptyList(), phone: Phone? = null) {
     val started = remember { Started.get(arguments, phone) }
     val options = started.options
+    LoadFaces()
     Shell(
         started.model,
         lock = started.lock,

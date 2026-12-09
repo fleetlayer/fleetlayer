@@ -1069,19 +1069,19 @@ class OutboxesTest {
 
 class ColoursTest {
     @Test
-    fun theWorkingMarkIsAYellowPulseOrDotAndNeverASpinner() {
+    fun theWorkingMarkIsACobaltPulseOrSquareAndNeverASpinner() {
         var s = ViewSettings()
         assertEquals(WorkingStyle.PULSE, s.working)
-        assertEquals("#f2cb62", s.colour(of = StatusMark.WORKING, dark = true).description)
-        assertEquals("#df8e1d", s.colour(of = StatusMark.WORKING, dark = false).description)
+        assertEquals("#4998fe", s.colour(of = StatusMark.WORKING, dark = true).description)
+        assertEquals("#006ce2", s.colour(of = StatusMark.WORKING, dark = false).description)
         s = s.copy(working = WorkingStyle.DOT)
-        assertEquals("#f2cb62", s.colour(of = StatusMark.WORKING, dark = true).description)
+        assertEquals("#4998fe", s.colour(of = StatusMark.WORKING, dark = true).description)
         assertEquals(listOf(WorkingStyle.DOT, WorkingStyle.PULSE), WorkingStyle.entries)
         // Settings saved while a spinner could be chosen load as the pulse.
         val old = readJson("""{"working":"spinner","colours":{"workingSpinner":"#ffffff"}}""") { ViewSettings.fromJson(it) }
         assertEquals(WorkingStyle.PULSE, old.working)
-        assertEquals("#f2cb62", old.colour(of = StatusMark.WORKING, dark = true).description)
-        assertEquals("#ea4350", s.colour(of = StatusMark.NEEDS_YOU, dark = true).description)
+        assertEquals("#4998fe", old.colour(of = StatusMark.WORKING, dark = true).description)
+        assertEquals("#efa831", s.colour(of = StatusMark.NEEDS_YOU, dark = true).description)
         assertEquals(s.colour(of = StatusMark.MUTED_IDLE, dark = true), s.colour(of = StatusMark.STOPPED, dark = true))
     }
 
@@ -1090,7 +1090,7 @@ class ColoursTest {
         var s = ViewSettings()
         s = s.copy(colours = s.colours.withWorking(WorkingStyle.PULSE, HexColour.parse("#94E2D5")))
         s = s.copy(working = WorkingStyle.DOT)
-        assertEquals("#f2cb62", s.colour(of = StatusMark.WORKING, dark = true).description, "the pulse's colour isn't the dot's")
+        assertEquals("#4998fe", s.colour(of = StatusMark.WORKING, dark = true).description, "the pulse's colour isn't the dot's")
         s = s.copy(colours = s.colours.withWorking(WorkingStyle.DOT, HexColour.parse("f80")))
         s = s.copy(working = WorkingStyle.PULSE)
         assertEquals("#94e2d5", s.colour(of = StatusMark.WORKING, dark = true).description)
@@ -1100,7 +1100,7 @@ class ColoursTest {
         val back = Json.decodeFromString(ViewSettings.Serializer, Json.encodeToString(ViewSettings.Serializer, s))
         assertEquals(s, back)
         s = s.copy(colours = s.colours.withWorking(WorkingStyle.DOT, null))
-        assertEquals("#f2cb62", s.colour(of = StatusMark.WORKING, dark = true).description)
+        assertEquals("#4998fe", s.colour(of = StatusMark.WORKING, dark = true).description)
     }
 
     @Test
