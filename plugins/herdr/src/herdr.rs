@@ -249,7 +249,9 @@ pub async fn snapshot(herdr: &str, claude_sessions: &Path, checked: &mut Checked
         let Some(id) = s.session_id.clone() else {
             // herdr couldn't read the ID: a Claude Code session with a config folder of its own (CLAUDE_CONFIG_DIR),
             // whose transcripts herdr doesn't look in. Named from the registry by the process in its foreground, so
-            // it isn't listed twice, once by its ID from its hooks and once as a bare pane (sc-11687).
+            // it isn't listed twice, once by its ID from its hooks and once as a bare pane (sc-11687). Only a session
+            // registered where this plugin reads (`claude_sessions`): its folder's `sessions/` linked to the default
+            // one, as such a folder usually is to share the registry.
             if s.harness == "claude" && !regs.is_empty() {
                 s.session_id = unnamed(herdr, &s.pane, &regs, checked).await;
             }
@@ -291,8 +293,13 @@ async fn unnamed(herdr: &str, pane: &str, regs: &[Registration], checked: &mut C
     {
         return found.clone();
     }
-    let found = own_session(regs, &foreground_pids(herdr, pane).await, "");
-    checked.insert(pane.to_string(), (key, found.clone()));
+    let foreground = foreground_pids(herdr, pane).await;
+    let found = own_session(regs, &foreground, "");
+    // No foreground to go by (herdr restarting, process-info timing out) isn't an answer: asked again next time, not
+    // kept until the registry changes.
+    if !foreground.is_empty() {
+        checked.insert(pane.to_string(), (key, found.clone()));
+    }
     found
 }
 
