@@ -63,4 +63,4 @@ fleetlayer up
 Get started: https://fleetlayer.ai/docs/getting-started/ · Ten-minute walkthrough: https://fleetlayer.ai/docs/walkthrough/ ·
 Every feature: https://fleetlayer.ai/docs/features/
 
-Rather not run a server? Join the Fleetlayer Cloud waitlist at https://app.fleetlayer.ai/ with your email address.
+Rather not run the servers? Join the hosted waitlist at https://fleetlayer.ai/#waitlist with your email address. We're building a hosted Fleetlayer: we run the control plane, and machines for your agents are ready in a click. It stays open source, and you can move to your own machines whenever you like.
