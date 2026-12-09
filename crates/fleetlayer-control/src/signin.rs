@@ -1074,8 +1074,8 @@ mod tests {
         assert!(token_remove(&db, "signin").await.unwrap());
     }
 
-    #[tokio::test]
-    async fn the_signin_service_records_a_passkey_stepup_for_an_admin_and_a_pending_window_request() {
+    /// A control plane with a sign-in token, and that token's headers.
+    async fn signin_app() -> (Arc<App>, HeaderMap) {
         let app = Arc::new(App {
             db: crate::db::open_memory().await.unwrap(),
             links: Default::default(),
@@ -1088,14 +1088,20 @@ mod tests {
         let t = token_add(&app.db, "signin").await.unwrap();
         let mut h = HeaderMap::new();
         h.insert("authorization", format!("Bearer {t}").parse().unwrap());
-        let join = |handle: &'static str, role: &'static str| {
-            let app = app.clone();
-            async move {
-                let i = NewInvite { handle, role, teams: &[], person: None };
-                let code = people::invite(&app.db, "default", i, "admin").await.unwrap();
-                people::invite_redeem(&app.db, &code, Redeemer::New { display_name: handle }).await.unwrap().person
-            }
-        };
+        (app, h)
+    }
+
+    /// `handle` joins the tenant as `role`: their person ID.
+    async fn join(app: &App, handle: &'static str, role: &'static str) -> String {
+        let i = NewInvite { handle, role, teams: &[], person: None };
+        let code = people::invite(&app.db, "default", i, "admin").await.unwrap();
+        people::invite_redeem(&app.db, &code, Redeemer::New { display_name: handle }).await.unwrap().person
+    }
+
+    #[tokio::test]
+    async fn the_signin_service_records_a_passkey_stepup_for_an_admin_and_a_pending_window_request() {
+        let (app, h) = signin_app().await;
+        let join = |handle: &'static str, role: &'static str| join(&app, handle, role);
         let a = join("a", "admin").await;
         let b = join("b", "member").await;
         sqlx::query(
@@ -1206,26 +1212,8 @@ mod tests {
         use base64::Engine;
         use ring::rand::SystemRandom;
         use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
-        let app = Arc::new(App {
-            db: crate::db::open_memory().await.unwrap(),
-            links: Default::default(),
-            hook_limits: Default::default(),
-            admin_token_hash: Default::default(),
-            streams: Default::default(),
-            authz: Default::default(),
-            audit: crate::audit::Audit::new(None),
-        });
-        let t = token_add(&app.db, "signin").await.unwrap();
-        let mut h = HeaderMap::new();
-        h.insert("authorization", format!("Bearer {t}").parse().unwrap());
-        let join = |handle: &'static str, role: &'static str| {
-            let app = app.clone();
-            async move {
-                let i = NewInvite { handle, role, teams: &[], person: None };
-                let code = people::invite(&app.db, "default", i, "admin").await.unwrap();
-                people::invite_redeem(&app.db, &code, Redeemer::New { display_name: handle }).await.unwrap().person
-            }
-        };
+        let (app, h) = signin_app().await;
+        let join = |handle: &'static str, role: &'static str| join(&app, handle, role);
         let (kim, ana) = (join("kim", "member").await, join("ana", "admin").await);
         let rng = SystemRandom::new();
         let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
