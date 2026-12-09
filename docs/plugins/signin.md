@@ -551,7 +551,9 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
   another key on record, or none, or a key trusted for another node already, is listed unticked with why, to compare
   with `fleetlayer identity status` on it. A new key for a node whose key was confirmed before is never ticked: tick it
   only if you gave the node a new key. A name that isn't one of the fleet's nodes isn't listed (anyone can ask in any
-  name), but the page counts those requests, so a list filled with them can't hide that real nodes are refused. The
+  name), nor counted, since on a sign-in service several organisations share a count would tell how many machines
+  wait in the others' fleets. Once the list is three-quarters full, the page says the waiting list is nearly full and new machines may be turned away, so a
+  list filled with such requests can't hide that real nodes are turned away. The
   ticks take the control plane's word for each node's key, so they're there only when the sign-in service trusts it
   (`untrusted_control_plane:` under `workload:`, untrusted by default for a hosted plane): otherwise nothing comes
   ticked and the page shows nothing of the plane's view, so compare each fingerprint and tick the ones that match.
