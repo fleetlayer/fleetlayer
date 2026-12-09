@@ -6,12 +6,23 @@
 //! When one succeeds, the pipeline gets a stand-in run that stays pending until another workflow of the same pipeline
 //! reports: a commit's subscriptions keep waiting their whole `--within` for it, instead of settling on the setup's
 //! result alone.
+//!
+//! A job's result says its workflow is running ([`running`], sc-10706): a workflow rerun or a second pipeline on the
+//! same commit (a watchdog's cloud rerun, "rerun from failed") is waited for from its first job's result, though
+//! CircleCI sends nothing when it starts and the job's success itself isn't passed on. Only a workflow the commit has
+//! already reported once under that name: a job's result can't tell a workflow on hold (an approval job, which can
+//! wait hours) from one still running, and a first workflow settles as it always did.
 
 use fleetlayer_protocol::ext::Event;
 use serde_json::Value;
 
+use std::collections::HashMap;
+
+use axum::http::HeaderMap;
+
 use super::circleci_run_id;
-use crate::db::CommitRun;
+use crate::App;
+use crate::db::{self, CommitRun};
 
 /// Whether a CircleCI workflow's name is a setup workflow's: `setup`, or `setup` with `workflow`, `wf`, `config` or
 /// `dynamic` (`setup-workflow`, `setup_config`, `dynamic-setup`), in any case.
@@ -51,6 +62,64 @@ pub fn continuation(e: &Event) -> Option<CommitRun> {
     })
 }
 
+/// The workflow a CircleCI job's result belongs to, as a run that's going (`in_progress`, keyed by the workflow as its
+/// result will be): its result, when it comes, completes it. None for anything but a job's result.
+pub fn running(e: &Event) -> Option<CommitRun> {
+    if e.kind != "circleci.job-completed" {
+        return None;
+    }
+    let s = |k: &str| e.body.get(k).and_then(Value::as_str);
+    Some(CommitRun {
+        repo: s("project")?.to_string(),
+        sha: s("sha").filter(|h| super::commit_subject(&format!("x@{h}")).is_some())?.to_string(),
+        run_id: circleci_run_id(s("workflowId")?)?,
+        workflow: s("workflow").unwrap_or("workflow").to_string(),
+        attempt: 1,
+        status: "in_progress".into(),
+    })
+}
+
+/// The running workflow of a delivery that's a CircleCI job's result ([`running`]), read before the default filter
+/// drops a job's success. Only from a delivery the endpoint reads as CircleCI's and keeps by its own filters: a
+/// workflow its filters drop never reports, so it mustn't be waited for.
+pub fn job_delivery(
+    endpoint: &db::Endpoint,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+    body: &[u8],
+) -> Option<CommitRun> {
+    if headers.get("circleci-event-type").and_then(|v| v.to_str().ok()) != Some("job-completed")
+        || endpoint.config.reader.is_some_and(|r| r != crate::readers::Reader::Circleci)
+        || !endpoint.config.keeps(serde_json::from_slice::<Value>(body).ok().as_ref())
+    {
+        return None;
+    }
+    crate::readers::circleci_events(&endpoint.channel, headers, query, body)?.iter().find_map(running)
+}
+
+/// Record [`running`]'s run (a CircleCI job's result says its workflow is going, sc-10706) when the commit has reported a workflow of that name before (a rerun, a second pipeline)
+/// and this one isn't known already (going, or done: a late job never reopens it), and give the commit's subscriptions
+/// their whole time again when it's new, as a GitHub run starting does.
+pub async fn record_running(app: &App, tenant: &str, channel: &str, run: Option<&CommitRun>) {
+    let Some(run) = run else { return };
+    let _one_at_a_time = app.hook_limits.commits.lock().await;
+    let commit = format!("{}@{}", run.repo, run.sha);
+    match db::repeats_workflow(&app.db, tenant, channel, run).await {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => return tracing::warn!("reading {commit}'s workflows: {e}"),
+    }
+    match db::seed_run(&app.db, tenant, channel, run).await {
+        Ok(true) => {
+            if let Err(e) = db::extend_commit_deadlines(&app.db, tenant, channel, &commit).await {
+                tracing::warn!("moving on the deadlines of {commit}: {e}");
+            }
+        }
+        Ok(false) => {}
+        Err(e) => tracing::warn!("recording {commit}'s running workflow: {e}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -58,7 +127,8 @@ mod tests {
 
     #[test]
     fn setup_workflows_are_known_by_name() {
-        for n in ["setup", "Setup", "setup-workflow", "setup_workflow", "setup workflow", "dynamic-setup", "setup-config"]
+        for n in
+            ["setup", "Setup", "setup-workflow", "setup_workflow", "setup workflow", "dynamic-setup", "setup-config"]
         {
             assert!(is_setup_workflow(n), "{n}");
         }

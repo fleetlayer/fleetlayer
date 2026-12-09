@@ -83,11 +83,7 @@ async fn a_setup_workflow_waits_for_the_workflows_it_continued_into() {
     let got = taken(&inbox).await;
     let mine: Vec<&str> = got.iter().filter(|g| g.0 == "pusher").map(|g| g.1.as_str()).collect();
     assert_eq!(mine.len(), 1, "{got:?}");
-    assert!(
-        mine[0].contains("ci for example-org/app@4c9e2b7 is done: passed: setup-workflow, main."),
-        "{}",
-        mine[0]
-    );
+    assert!(mine[0].contains("ci for example-org/app@4c9e2b7 is done: passed: setup-workflow, main."), "{}", mine[0]);
     assert!(db::subscriptions(&app.db, "default").await.unwrap().is_empty());
 }
 
@@ -123,4 +119,99 @@ async fn a_failed_setup_workflow_settles_as_before() {
     assert_eq!(got.len(), 1, "a failure at once: {got:?}");
     let (pending, _) = db::commit_state(&app.db, "default", "ci", "example-org/app", SHA).await.unwrap();
     assert!(pending.is_empty(), "{pending:?}");
+}
+
+/// A workflow rerun on the same commit (a watchdog cancelling one and starting another, sc-10706): CircleCI says
+/// nothing when it starts, so its first job's result, though a success isn't passed on, marks it going. The commit's
+/// subscription then waits for it past the settling time, instead of summarising the cancelled workflow alone; a
+/// late job never reopens a workflow that reported.
+#[tokio::test]
+async fn a_rerun_is_waited_for_from_its_first_jobs_result() {
+    let (app, inbox, ep) = fleet().await;
+    let sha = "1dc6aa69429bff4806ad6afe58d3d8f57e25973e";
+    subscribe(&app, "default", &gathering(&format!("example-org/app@{sha}"), "pusher@laptop"), None).await.unwrap();
+    let mut cancelled = fixture("circleci-workflow-completed.json");
+    cancelled["workflow"]["status"] = json!("canceled");
+    deliver(&app, &ep, &cancelled).await;
+    taken(&inbox).await;
+
+    // The rerun: another workflow of the commit, its first job done.
+    let rerun_id = "9b1f0c2d-3e4a-4b5c-8d6e-7f8091a2b3c4";
+    let mut job = fixture("circleci-workflow-completed.json");
+    job["id"] = json!("delivery-job");
+    job["type"] = json!("job-completed");
+    job["workflow"]["id"] = json!(rerun_id);
+    job["workflow"]["status"] = json!("running");
+    job["job"] = json!({"id": "j1", "name": "build", "number": 7, "status": "success"});
+    let run = job_run(&ep, &job).expect("a job names its workflow");
+    assert_eq!(run.status, "in_progress");
+    circleci::record_running(&app, "default", "ci", Some(&run)).await;
+    let (pending, _) = db::commit_state(&app.db, "default", "ci", "example-org/app", sha).await.unwrap();
+    assert_eq!(pending.len(), 1, "the rerun is going: {pending:?}");
+
+    let settled = db::now_ms() + CIRCLECI_SETTLE_SECS * 1000 + 1000;
+    assert_eq!(expire_commit_subscriptions(&app, settled).await.unwrap(), 0);
+    assert!(taken(&inbox).await.is_empty(), "no summary of the cancelled workflow alone");
+    assert_eq!(db::subscriptions(&app.db, "default").await.unwrap().len(), 1, "still waiting");
+
+    // The rerun reports; a job of it arriving late reopens nothing.
+    let mut done = fixture("circleci-workflow-completed.json");
+    done["id"] = json!("delivery-rerun");
+    done["workflow"]["id"] = json!(rerun_id);
+    done["workflow"]["status"] = json!("success");
+    deliver(&app, &ep, &done).await;
+    circleci::record_running(&app, "default", "ci", Some(&run)).await;
+    let (pending, _) = db::commit_state(&app.db, "default", "ci", "example-org/app", sha).await.unwrap();
+    assert!(pending.is_empty(), "{pending:?}");
+    let later = db::now_ms() + CIRCLECI_SETTLE_SECS * 1000 + 1000;
+    assert_eq!(expire_commit_subscriptions(&app, later).await.unwrap(), 0);
+    let got = taken(&inbox).await;
+    assert_eq!(got.len(), 1, "the summary: {got:?}");
+    assert!(got[0].1.contains("ci for example-org/app@1dc6aa6 is done: passed: nightly."), "{}", got[0].1);
+}
+
+/// A CircleCI job's result as a delivery to `ep`, read for the workflow it says is going.
+fn job_run(ep: &db::Endpoint, job: &Value) -> Option<db::CommitRun> {
+    let mut h = HeaderMap::new();
+    h.insert("circleci-event-type", "job-completed".parse().unwrap());
+    circleci::job_delivery(ep, &h, &HashMap::new(), job.to_string().as_bytes())
+}
+
+/// A first workflow's job isn't waited for: it may sit on hold (an approval job) for hours, and CircleCI's job result
+/// can't say so, so the commit settles 15 minutes after its other results as it always did. An endpoint whose filters
+/// drop a delivery, or that reads it as something else, seeds nothing either (its workflow's result would be dropped).
+#[tokio::test]
+async fn a_first_workflows_job_and_a_filtered_one_arent_waited_for() {
+    let (app, inbox, ep) = fleet().await;
+    let sha = "1dc6aa69429bff4806ad6afe58d3d8f57e25973e";
+    subscribe(&app, "default", &gathering(&format!("example-org/app@{sha}"), "pusher@laptop"), None).await.unwrap();
+    let mut build = fixture("circleci-workflow-completed.json");
+    build["workflow"]["name"] = json!("build");
+    build["workflow"]["status"] = json!("success");
+    deliver(&app, &ep, &build).await;
+
+    // The deploy workflow's first job done, then its approval job holds it.
+    let mut job = fixture("circleci-workflow-completed.json");
+    job["id"] = json!("delivery-held-job");
+    job["type"] = json!("job-completed");
+    job["workflow"]["id"] = json!("5d6e7f80-1a2b-4c3d-8e9f-0a1b2c3d4e5f");
+    job["workflow"]["name"] = json!("deploy");
+    job["job"] = json!({"id": "j1", "name": "build", "number": 8, "status": "success"});
+    let run = job_run(&ep, &job).unwrap();
+    circleci::record_running(&app, "default", "ci", Some(&run)).await;
+    let (pending, _) = db::commit_state(&app.db, "default", "ci", "example-org/app", sha).await.unwrap();
+    assert!(pending.is_empty(), "{pending:?}");
+    let settled = db::now_ms() + CIRCLECI_SETTLE_SECS * 1000 + 1000;
+    assert_eq!(expire_commit_subscriptions(&app, settled).await.unwrap(), 0);
+    assert_eq!(taken(&inbox).await.len(), 1, "settled as before");
+
+    let mut filtered = ep.clone();
+    filtered.config.filters = vec!["workflow.name=nightly".into()];
+    assert!(job_run(&filtered, &job).is_none(), "its filters drop the deploy workflow");
+    let mut generic = ep.clone();
+    generic.config.reader = Some(Reader::Generic);
+    assert!(job_run(&generic, &job).is_none());
+    let mut kept = ep.clone();
+    kept.config.filters = vec!["workflow.name=deploy".into()];
+    assert!(job_run(&kept, &job).is_some());
 }

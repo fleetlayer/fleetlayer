@@ -180,10 +180,12 @@ async fn receive(
         }
         return StatusCode::OK;
     }
+    let running = circleci::job_delivery(&endpoint, &headers, &query, &body);
     let events = read(&endpoint, &headers, &query, &body);
     let source = format!("{} webhook", endpoint.label);
     // Deliver in the background, in order: the sender gets its 200 at once.
     tokio::spawn(async move {
+        circleci::record_running(&app, &tenant, &endpoint.channel, running.as_ref()).await;
         for mut event in events {
             // A payload can carry the endpoint's own URL (GitHub's ping has it in hook.config.url): its path holds
             // the secret, which must never reach a session.
