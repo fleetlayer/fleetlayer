@@ -428,7 +428,8 @@ impl App {
         let now = self.problem_now().await;
         let mut outage = self.outage.lock().unwrap_or_else(|e| e.into_inner());
         match now {
-            Some(e) => outage.failed(e),
+            Some((e, true)) => outage.refused(e),
+            Some((e, false)) => outage.failed(e),
             None => outage.ok(),
         }
         outage.problem(fleetlayer_plugin::outage::PROBLEM_AFTER).map(|(e, _)| e.to_string())
@@ -439,8 +440,9 @@ impl App {
         self.outage.lock().unwrap_or_else(|e| e.into_inner()).failed_since_for_test(e, ago);
     }
 
-    /// Why the fleet can't be read with the dashboard's token right now.
-    async fn problem_now(&self) -> Option<String> {
+    /// Why the fleet can't be read with the dashboard's token right now, and whether the control plane refused it
+    /// (rather than being away).
+    async fn problem_now(&self) -> Option<(String, bool)> {
         // A view token reads only as a person, so there's no fleet to read without one: it's healthy while the control
         // plane answers and takes the token.
         self.token_tenant().await;
@@ -452,11 +454,17 @@ impl App {
                     *self.token.write().unwrap_or_else(|e| e.into_inner()) = Some(t);
                     None
                 }
-                Err(e) => Some(format!("the control plane doesn't take the dashboard's token: {e}")),
+                Err(e) => Some((
+                    format!("the control plane doesn't take the dashboard's token: {e}"),
+                    matches!(e, crate::control::Failed::Refused(_)),
+                )),
             };
         }
         let s = self.cache.get(&self.source, None).await;
-        s.errors.get("fleet").map(|e| format!("the dashboard can't read the fleet from the control plane: {e}"))
+        let refused = s.fleet_refused;
+        s.errors
+            .get("fleet")
+            .map(|e| (format!("the dashboard can't read the fleet from the control plane: {e}"), refused))
     }
 }
 

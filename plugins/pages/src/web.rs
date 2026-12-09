@@ -3850,19 +3850,17 @@ pub(crate) mod tests {
         let (app, _d, _seen) = chat_app_with("---\nsession: review@agents\n---\n# T\n\nS.\n", false, vec![]).await;
         let chat = app.chat.clone().unwrap();
         assert!(app.problems().is_empty());
-        chat.fleet_failed_for_test("403 Forbidden: no", Duration::from_secs(30));
+        chat.fleet_failed_for_test("503 Service Unavailable: no", Duration::from_secs(30));
         assert!(app.problems().is_empty(), "a short failure isn't a problem yet");
-        chat.fleet_failed_for_test("403 Forbidden: no", Duration::from_secs(180));
+        chat.fleet_failed_for_test("503 Service Unavailable: no", Duration::from_secs(180));
         let p = app.problems();
-        assert!(p.len() == 1 && p[0].contains("can't read the fleet") && p[0].contains("403"), "{p:?}");
+        assert!(p.len() == 1 && p[0].contains("can't read the fleet") && p[0].contains("503"), "{p:?}");
         chat.read_fleet().await;
         assert!(app.problems().is_empty(), "{:?}", app.problems());
     }
 
-    /// A fleet read that fails (the plane restarting) is tried again in seconds, not at the idle five-minute read, so a
-    /// short restart is over before it's a problem (sc-11863).
-    #[tokio::test]
-    async fn a_failed_fleet_read_is_retried_soon() {
+    /// A chat reading the fleet from the control plane at `url`, with its folder.
+    fn chat_on(url: String) -> (chat::Chat, tempfile::TempDir) {
         let d = tempfile::tempdir().unwrap();
         let tok = d.path().join("token");
         std::fs::write(&tok, "delegate-token").unwrap();
@@ -3871,17 +3869,48 @@ pub(crate) mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&tok, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
+        let control = chat::Control::new(&chat::ControlConfig { url, token_file: tok }, d.path()).unwrap();
+        (chat::Chat::new(control, &d.path().join(".state")).unwrap(), d)
+    }
+
+    /// A fleet read that fails (the plane restarting) is tried again in seconds, not at the idle five-minute read, so a
+    /// short restart is over before it's a problem (sc-11863).
+    #[tokio::test]
+    async fn a_failed_fleet_read_is_retried_soon() {
         // Nothing listens there: a plane that's down.
         let down = format!("http://127.0.0.1:{}", {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
         });
-        let control = chat::Control::new(&chat::ControlConfig { url: down, token_file: tok }, d.path()).unwrap();
-        let chat = chat::Chat::new(control, &d.path().join(".state")).unwrap();
+        let (chat, _d) = chat_on(down);
         assert_eq!(chat.idle_read_after_for_test(), Duration::from_secs(300));
         chat.read_fleet().await;
         assert_eq!(chat.idle_read_after_for_test(), Duration::from_secs(5));
         assert!(chat.fleet_problem().is_none(), "not a problem while a restart may be going on");
+    }
+
+    /// A plane that refuses the token (403) is up and won't change its mind: a problem at once (sc-11879).
+    #[tokio::test]
+    async fn a_refused_fleet_read_is_a_problem_at_once() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = c.read(&mut buf).await;
+                let body = r#"{"code":"forbidden","message":"this token can't read the fleet"}"#;
+                let answer = format!(
+                    "HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = c.write_all(answer.as_bytes()).await;
+            }
+        });
+        let (chat, _d) = chat_on(url);
+        chat.read_fleet().await;
+        let p = chat.fleet_problem().expect("a refusal is a problem at once");
+        assert!(p.contains("403") && p.contains("can't read the fleet"), "{p}");
     }
 
     #[tokio::test]

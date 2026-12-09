@@ -303,7 +303,7 @@ async fn next_stays_on_the_dashboard_each_address_is_limited_and_signing_out_sti
 
 /// A view token reads only as a person, so the health check asks whether the control plane takes the token, not for the
 /// fleet (which it refuses a view token without a person): ready while it answers, and not ready once it hasn't for
-/// longer than a restart takes (sc-11863).
+/// longer than a restart takes (sc-11863), or at once when it refuses the token (sc-11879).
 #[tokio::test]
 async fn a_view_token_dashboard_is_healthy_while_the_control_plane_takes_its_token() {
     let f = fake().await;
@@ -315,6 +315,15 @@ async fn a_view_token_dashboard_is_healthy_while_the_control_plane_takes_its_tok
     down.failing_since_for_test("no answer", std::time::Duration::from_secs(180));
     let (status, _, _) = send(&down, get_with("/healthz", None)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    // A plane that's up and refuses the token won't change its mind: not ready at once (sc-11879).
+    let refusing =
+        axum::Router::new().fallback(|| async { (StatusCode::UNAUTHORIZED, "that token was revoked").into_response() });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, refusing).await });
+    let (status, _, body) = send(&app_on(&url), get_with("/healthz", None)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
 }
 
 /// An older question's "yes" arriving after a newer one's "no" doesn't undo it, nor keep a session started in between
