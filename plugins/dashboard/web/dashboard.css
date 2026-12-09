@@ -888,7 +888,8 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
   .todo-list, .todo-pane { min-height: 0; max-height: 100%; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
   .todo-pane { position: static; padding: 2px; margin: -2px; }
 }
-.todo-approval { display: grid; gap: var(--space-sm); padding: var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-lg); background: var(--color-surface); }
+/* A section, but the pane's first thing: none of the page sections' space above it, so its top meets the list's. */
+.todo-approval { margin-top: 0; display: grid; gap: var(--space-sm); padding: var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-lg); background: var(--color-surface); }
 .todo-approval h2 { margin: 0; font-size: var(--text-lg); }
 .todo-ask p { margin: 0; color: var(--color-ink-2); }
 .todo-actions { display: flex; justify-content: flex-end; }

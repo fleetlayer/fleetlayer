@@ -42,7 +42,7 @@ acts checks its signature itself: a change to your own instruction file, and pro
 ## What a request shows
 
 ```
-infra on mac-agents wants to call “reveal”, a tool of the 1password plugin on secrets
+infra on mac-agents wants a secret from 1Password
   op://internal-infra/db/password
   op://terraform/aws-deploy/secret-key
 to run: ansible-playbook site.yml

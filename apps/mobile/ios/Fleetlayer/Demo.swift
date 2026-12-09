@@ -90,12 +90,11 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
     /// The fleet an approver key decides for (sc-8761), as the control plane gives it with enrolment and every request:
     /// a v2 decision is bound to it, so without it the phone signs nothing.
     private static let approverFleet: [String: String] = ["id": "t1", "name": "Sam's fleet"]
-    private static let approvalLine = "release on studio wants to call “reveal/deploy”, a tool of the 1password plugin on secrets"
+    private static let approvalLine = "release on studio wants a secret from 1Password"
     /// The same line in pieces, as the control plane sends it with each request.
     private static let approvalParts: [[String: String]] = [
         ["t": "name", "s": "release"], ["t": "text", "s": " on "], ["t": "machine", "s": "studio"],
-        ["t": "text", "s": " wants to call "], ["t": "code", "s": "“reveal/deploy”"], ["t": "text", "s": ", a tool of the "],
-        ["t": "name", "s": "1password"], ["t": "text", "s": " plugin on "], ["t": "machine", "s": "secrets"],
+        ["t": "text", "s": " wants a secret from 1Password"],
     ]
     private static let step: UInt64 = 1000
     private var stopped = false
