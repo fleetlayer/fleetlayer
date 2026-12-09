@@ -3757,7 +3757,10 @@ mod tests {
         // No token approves an enrolment, sam's own and the admin token included: only sam's passkey on the sign-in
         // page, with the fingerprints confirmed (`signin::post_enrol_confirm`).
         crate::stepup::record(db, DEFAULT_TENANT, &e.request, &sam, "signin", 0).await.unwrap();
-        for h in [with(&lee), with(&sam), bearer("admin-token")] {
+        // Another admin isn't even asked: the enrolment goes to sam (sc-10502).
+        let err = post_approval(State(app.clone()), with(&lee), path(&e.request), body(true)).await.unwrap_err();
+        assert!(err.1.contains("it's person:sam's to decide"), "{}", err.1);
+        for h in [with(&sam), bearer("admin-token")] {
             let err = post_approval(State(app.clone()), h, path(&e.request), body(true)).await.unwrap_err();
             assert!(err.1.contains("only its own person approves it"), "{}", err.1);
         }

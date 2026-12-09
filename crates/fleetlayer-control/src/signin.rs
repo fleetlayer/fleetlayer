@@ -1198,4 +1198,96 @@ mod tests {
         let e = post_enrol_confirm(State(app.clone()), h.clone(), confirm(&a, "apk_3", true)).await.unwrap_err();
         assert_eq!(e.0, StatusCode::CONFLICT, "{}", e.1);
     }
+
+    /// A member enrols her own approver keys the whole way (sc-10502): the enrolment goes to her, so her passkey step-up
+    /// and "These match" activate her first key, her first key vouches for her second, and another admin can't step in.
+    #[tokio::test]
+    async fn a_member_enrols_her_own_keys_through_the_sign_in_page_and_a_vouch() {
+        use base64::Engine;
+        use ring::rand::SystemRandom;
+        use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+        let app = Arc::new(App {
+            db: crate::db::open_memory().await.unwrap(),
+            links: Default::default(),
+            hook_limits: Default::default(),
+            admin_token_hash: Default::default(),
+            streams: Default::default(),
+            authz: Default::default(),
+            audit: crate::audit::Audit::new(None),
+        });
+        let t = token_add(&app.db, "signin").await.unwrap();
+        let mut h = HeaderMap::new();
+        h.insert("authorization", format!("Bearer {t}").parse().unwrap());
+        let join = |handle: &'static str, role: &'static str| {
+            let app = app.clone();
+            async move {
+                let i = NewInvite { handle, role, teams: &[], person: None };
+                let code = people::invite(&app.db, "default", i, "admin").await.unwrap();
+                people::invite_redeem(&app.db, &code, Redeemer::New { display_name: handle }).await.unwrap().person
+            }
+        };
+        let (kim, ana) = (join("kim", "member").await, join("ana", "admin").await);
+        let rng = SystemRandom::new();
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let pair = || {
+            let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, doc.as_ref(), &rng).unwrap()
+        };
+        let enrol = async |name: &str| {
+            let (sign, read) = (pair(), pair());
+            let (sk, rk) = (b64(sign.public_key().as_ref()), b64(read.public_key().as_ref()));
+            let e =
+                crate::approvers::enroll(&app, "default", "person:kim", "device phone", "kim", name, &sk, &rk, None)
+                    .await
+                    .unwrap();
+            (e, sign)
+        };
+        let status = async |id: &str| -> String {
+            sqlx::query_scalar("SELECT status FROM approver_keys WHERE id = ?")
+                .bind(id)
+                .fetch_one(&app.db)
+                .await
+                .unwrap()
+        };
+        let (first, sign) = enrol("Kim's phone").await;
+        let goes_to: Option<String> = sqlx::query_scalar("SELECT goes_to FROM approvals WHERE id = ?")
+            .bind(&first.request)
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+        assert_eq!(goes_to.as_deref(), Some("person:kim"), "her enrolment goes to her, not the admins");
+        let step = |person: &str, approval: &str| {
+            Json(StepupRequest { tenant: "default".into(), person: person.into(), approval: approval.into() })
+        };
+        let confirm = |person: &str, approval: &str| {
+            Json(EnrolConfirm {
+                tenant: "default".into(),
+                person: person.into(),
+                approval: approval.into(),
+                matches: true,
+            })
+        };
+        let e = post_stepup(State(app.clone()), h.clone(), step(&ana, &first.request)).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "an admin doesn't step in: {}", e.1);
+        let Json(own) = post_stepup(State(app.clone()), h.clone(), step(&kim, &first.request)).await.unwrap();
+        assert_eq!(own["confirm"], "enrol");
+        let Json(ok) = post_enrol_confirm(State(app.clone()), h.clone(), confirm(&kim, &first.request)).await.unwrap();
+        assert_eq!(ok["enrolled"], first.id.as_str());
+        assert_eq!(status(&first.id).await, "active");
+        // Her second device: her first key vouches for it, signed over the enrolment request as it stands.
+        let (second, _) = enrol("Kim's Mac").await;
+        let r = crate::approvers::request(&app.db, "default", &second.request).await.unwrap().unwrap();
+        let issuer = crate::api::signin_issuer();
+        let msg = crate::approvers::decision_bytes_v2("default", issuer.as_deref(), &r, true).unwrap();
+        let mut signed = HeaderMap::new();
+        signed.insert(crate::approvers::KEY_HEADER, first.id.parse().unwrap());
+        signed
+            .insert(crate::approvers::SIGNATURE_HEADER, b64(sign.sign(&rng, &msg).unwrap().as_ref()).parse().unwrap());
+        let path = axum::extract::Path(second.request.clone());
+        let Json(v) = crate::api::post_approval(State(app.clone()), signed, path, crate::api::ApprovalBody::new(true))
+            .await
+            .unwrap();
+        assert_eq!(v["vouched"], true, "{v}");
+        assert_eq!(status(&second.id).await, "pending", "the vouch is one half: her passkey is the other");
+    }
 }

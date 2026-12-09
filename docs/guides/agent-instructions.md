@@ -146,7 +146,7 @@ fleet's instructions; keep secrets out of it either way. A machine whose control
 
 What's never changed this way, whatever node.yaml says: `CLAUDE.this-machine.md` (or any `*.this-machine.md`),
 Fleetlayer's own `fleetlayer.md`, any file but Claude Code's `CLAUDE.md` for now, anything outside the home folder, and
-a file reached through a symbolic link. Approving needs an admin's approver device.
+a file reached through a symbolic link. Approving needs your own approver device, on your Mac or phone.
 
 **If you sync `~/.claude` between machines**, grant the file on one machine only, the one whose copy you treat as the
 original: a change written there reaches the others through the sync, and two machines writing it would make sync

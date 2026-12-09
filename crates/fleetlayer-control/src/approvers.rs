@@ -279,10 +279,23 @@ pub async fn enroll(
     if added != 1 {
         return Err(format!("person:{handle} already has {MAX_KEYS} approver keys: remove one first"));
     }
-    let filed =
-        crate::approvals::file_as(app, tenant, &request_id, who, "enroll", &target, crate::policy::ONCE, &detail)
-            .await
-            .map_err(|e| e.to_string())?;
+    // It goes to its own person, not the admins (sc-10502): only they approve it, so only they are asked, and a member,
+    // who decides only what goes to her, can take its passkey step (`signin::post_stepup`) and vouch for it from her
+    // first key.
+    let to = format!("person:{handle}");
+    let filed = crate::approvals::file_as(
+        app,
+        tenant,
+        &request_id,
+        who,
+        "enroll",
+        &target,
+        crate::policy::ONCE,
+        &detail,
+        Some(&to),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     let _ = filed;
     Ok(Enrolled {
         id: id.clone(),
