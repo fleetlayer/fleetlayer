@@ -4,8 +4,8 @@
 //! owner the page showed is recorded, only for a key that's still pinned without one, and only while the control plane
 //! still names the same enrolment: anything else is left for the single confirm (`fleetlayer identity enrol`).
 
-use fleetlayer_web::MESSAGE_SLOT;
 use super::*;
+use fleetlayer_web::MESSAGE_SLOT;
 
 /// The most nodes one batch records.
 const MAX_BATCH: usize = 500;
@@ -176,22 +176,10 @@ pub struct Batch {
 /// `POST /workload/owners` (JSON, from the page above): `{recorded: [node], skipped: [{node, why}]}`.
 pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<Batch>) -> Response {
     let Some(w) = &app.workload else { return off() };
-    if b.nodes.len() > MAX_BATCH {
-        return bad(StatusCode::BAD_REQUEST, format!("at most {MAX_BATCH} at once"));
-    }
-    let Some((session, _)) = vouching(&app, &headers, 0).await else {
-        if let Some(why) = held_note(&app, &headers).await {
-            return bad(StatusCode::FORBIDDEN, why);
-        }
-        return bad(StatusCode::UNAUTHORIZED, "sign in with your passkey again first");
+    let (_, person) = match batch_admin(&app, &headers, &b.tenant, b.nodes.len(), MAX_BATCH).await {
+        Ok(x) => x,
+        Err((status, why)) => return bad(status, why),
     };
-    let person = match app.control.person(&session.person).await {
-        Ok(Some(p)) => p,
-        _ => return bad(StatusCode::SERVICE_UNAVAILABLE, "sign-in can't reach Fleetlayer now"),
-    };
-    if let Err(why) = administers(&app, &person, &b.tenant) {
-        return bad(StatusCode::FORBIDDEN, why);
-    }
     // What the control plane names now, for the pins still waiting: the page's word counts only where it matches.
     let Ok((now_waiting, _)) = waiting(&app, w, &b.tenant).await else {
         return bad(StatusCode::SERVICE_UNAVAILABLE, "sign-in can't reach Fleetlayer now");

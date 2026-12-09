@@ -136,7 +136,11 @@ pub fn anchor_listed(
         return Listed::Settled;
     }
     let Some((b, key)) = binding else {
-        return Listed::Left("no binding for its sealing keys at the sign-in service (is it enrolled?)".into());
+        return Listed::Left(format!(
+            "probably waiting for an admin to confirm its key at {}/workload/confirm. Until then the sign-in service \
+             has no binding for its sealing keys",
+            issuer.trim_end_matches('/')
+        ));
     };
     let anchor = || Anchor { checked: now, binding_at: b.at, issuer: issuer.to_string(), key: key.clone() };
     match existing {

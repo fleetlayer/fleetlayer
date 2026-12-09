@@ -1496,7 +1496,7 @@ control:
     sign-in service, takes a bundle (file sync's skills and settings, 1Password's and the AI auth hub's secrets) only
     signed by an anchored node with its own owner, and takes a node's secret put only from an anchored node, never pinning a key the
     control plane lists on first use. Until a person confirms a node at the sign-in service, nothing secret goes to it or comes
-    from it. A revealed secret (1Password's `reveal`) comes signed by the node that revealed it, and is opened only if
+    from it ([which nodes to confirm](plugins/signin.md#which-nodes-to-confirm): every one with a sign-in service). A revealed secret (1Password's `reveal`) comes signed by the node that revealed it, and is opened only if
     that's the node and the plugin asked, and only if it was read after the ask began (the control plane could otherwise hand
     back an older answer, such as a value from before a rotation).
   - **The control plane's own words:** an event, or a message no other node's session vouched for (a "person" or a service the

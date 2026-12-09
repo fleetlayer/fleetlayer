@@ -34,6 +34,8 @@ struct Seen {
     sids_signed_out: Vec<String>,
     /// The owner the stand-in control plane names for node agents (`person:nathan` unless a test sets one).
     owner: Option<String>,
+    /// The key each node proved on its link, as the stand-in control plane names it (none unless a test sets one).
+    sign_keys: std::collections::HashMap<String, String>,
 }
 
 /// The control plane's `/v1/signin/*`, for one person (A) in one tenant (Acme), where `sign_in` is allowed on
@@ -297,8 +299,9 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                 let owner = s.lock().unwrap().owner.clone().unwrap_or_else(|| "person:nathan".into());
                 // The ID a person's handle resolves to: `p_<handle>` here.
                 let owner_id = owner.strip_prefix("person:").map_or(owner.clone(), |h| format!("p_{h}"));
+                let sign_key = b["node"].as_str().and_then(|n| s.lock().unwrap().sign_keys.get(n).cloned());
                 Json(json!({"allowed": ok, "enrolled": !gone, "reason": reason, "tenantSlug": "acme", "enrolment": enrolment,
-                    "owner": owner, "ownerId": owner_id}))
+                    "owner": owner, "ownerId": owner_id, "signKey": sign_key}))
                 }
             }),
         )
@@ -3662,8 +3665,13 @@ async fn a_waiting_enrolment_survives_a_restart() {
     let aud = crate::workload::Audience { name: "openbao-workload".into(), lifetime_secs: 300 };
     let now = crate::store::now_ms();
     let w = crate::workload::Workload::open(dir.path(), vec![aud.clone()]).unwrap();
-    let code = w.start_enrolment("agents", "pk".into(), "kid1", now).await.ok().unwrap();
-    let gone = w.start_enrolment("old", "pk2".into(), "kid2", now - 16 * 60_000).await.ok().unwrap();
+    let code = w.start_enrolment("agents", "pk".into(), "kid1", now).await.ok().flatten().unwrap();
+    let gone = w.start_enrolment("old", "pk2".into(), "kid2", now - 31 * 60_000).await.ok().flatten().unwrap();
+    // Asking again with the same key keeps the same request waiting (its link still works), from when it first asked.
+    assert_eq!(w.start_enrolment("agents", "pk".into(), "kid1", now + 1_000).await.ok(), Some(None));
+    let listed = w.waiting_enrolments(now + 1_000).await;
+    assert_eq!(listed.len(), 1, "one request per key, and the lapsed one isn't listed");
+    assert_eq!(listed[0].created, now, "it keeps when it first asked");
     let file = std::fs::read_to_string(dir.path().join("workload/enrolling.json")).unwrap();
     assert!(!file.contains(&code), "the file keeps only the code's hash");
     drop(w);
@@ -3691,6 +3699,9 @@ mod links;
 
 #[path = "owner_tests.rs"]
 mod owner;
+
+#[path = "waiting_tests.rs"]
+mod waiting;
 
 #[tokio::test]
 async fn someone_new_from_an_invite_is_welcomed_with_what_fleetlayer_is() {
@@ -3749,4 +3760,14 @@ async fn the_phone_apps_client_is_built_in_and_a_listed_one_takes_its_place() {
         vec!["ai.example.app:/signin".to_string()],
         "the listed one"
     );
+}
+
+/// A hosted plane's address means the sign-in service doesn't take its word for nodes' keys unless set otherwise
+/// (hosted audit, sc-11713); an address it can't read counts as hosted.
+#[test]
+fn a_hosted_planes_address_isnt_trusted_by_default() {
+    assert!(crate::hosted_address("https://acme.fleetlayer.cloud"));
+    assert!(!crate::hosted_address("https://fleet.example.com"));
+    assert!(!crate::hosted_address("http://127.0.0.1:7700"));
+    assert!(crate::hosted_address("not a url"));
 }

@@ -88,9 +88,10 @@ events start a new enrolment:
 | `node rotate-token`, with or without `--print` | kept |
 | `fleetlayer move` | kept |
 
-After a reset the node gets no OpenBao token until an admin confirms its key again: on the node, run `fleetlayer
-identity enrol`, then open the link it prints, sign in with your passkey, check the fingerprint matches `fleetlayer
-identity status`, and confirm. A machine you recreate often should read secrets that don't need OpenBao, or get the
+After a reset the node gets no OpenBao token until an admin confirms its key again. The node asks by itself: open
+the sign-in service's `/workload/confirm`, sign in with your passkey, and confirm it with any others waiting (it's
+ticked when its key matches the one it uses with the control plane; otherwise check the fingerprint against
+`fleetlayer identity status` on it). A machine you recreate often should read secrets that don't need OpenBao, or get the
 confirmation as part of bringing it up.
 
 ## Things to know

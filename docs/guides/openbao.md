@@ -92,7 +92,7 @@ openbao:
 Then, on the node:
 
 ```sh
-fleetlayer identity enrol     # prints a link for an admin
+fleetlayer identity enrol     # asks at once and prints a link for an admin (the node also asks by itself)
 fleetlayer identity status    # the key's fingerprint, to compare, and its owner once confirmed
 ```
 
@@ -243,7 +243,8 @@ work wherever `fleetlayer secrets run` takes one: in the environment, and in `--
 
 What goes wrong, and what the error says:
 
-- **The node's key isn't confirmed:** run `fleetlayer identity enrol` and have an admin confirm it.
+- **The node's key isn't confirmed:** it waits on the sign-in service's `/workload/confirm`, with every other node
+  waiting: have an admin confirm it there.
 - **OpenBao refused the login:** the role doesn't bind this node's token (its subject, audience or `token_use`).
   `fleetlayer secrets openbao-config` prints a matching role.
 - **Permission denied on a path:** the role's policy doesn't grant it.

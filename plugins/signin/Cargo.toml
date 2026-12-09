@@ -12,6 +12,7 @@ fleetlayer-web = { path = "../../crates/fleetlayer-web" }
 fleetlayer-protocol.workspace = true
 fleetlayer-plugin.workspace = true
 fleetlayer-secrets.workspace = true
+fleetlayer-plane = { path = "../../crates/fleetlayer-plane" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

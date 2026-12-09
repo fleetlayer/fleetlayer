@@ -25,7 +25,9 @@ pub enum WorkloadCheck {
     /// (`person:<handle>`, `team:<name>`, `tenant`, or empty for nobody), named only when no audience is asked: a
     /// proposal for the confirm page, recorded once an admin confirms it with their passkey (sc-10322).
     /// `owner_id` is what's recorded: a person by ID (`p_…`), a team or the organisation as `owner` names them.
-    Allowed { slug: String, enrolment: String, owner: String, owner_id: String },
+    /// `sign_key` is the key the node proved it holds on its link to the control plane (empty: none on record), named
+    /// only when no audience is asked: the list of nodes waiting checks each one's key against it (sc-11680).
+    Allowed { slug: String, enrolment: String, owner: String, owner_id: String, sign_key: String },
     /// The node isn't enrolled (removed): its pin goes.
     NotEnrolled(String),
     /// The policy refuses it.
@@ -221,10 +223,15 @@ impl Control {
     /// Relay a put from the put form (`workload::puts`) for `person` in `tenant`: the control plane's answer, which is
     /// the machine's ([`fleetlayer_protocol::link::SecretPutResult`]). Never tried again after it was sent: the machine
     /// would refuse the same put twice anyway.
-    pub async fn secret_put(&self, tenant: &str, person: &str, put: &fleetlayer_protocol::link::SecretPut) -> anyhow::Result<Value> {
-        self.post("/v1/signin/secrets/put", json!({"tenant": tenant, "person": person, "put": put}))
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("the control plane doesn't take puts from the sign-in service yet: upgrade it"))
+    pub async fn secret_put(
+        &self,
+        tenant: &str,
+        person: &str,
+        put: &fleetlayer_protocol::link::SecretPut,
+    ) -> anyhow::Result<Value> {
+        self.post("/v1/signin/secrets/put", json!({"tenant": tenant, "person": person, "put": put})).await?.ok_or_else(
+            || anyhow::anyhow!("the control plane doesn't take puts from the sign-in service yet: upgrade it"),
+        )
     }
 
     pub async fn person(&self, id: &str) -> anyhow::Result<Option<Person>> {
@@ -330,6 +337,7 @@ impl Control {
                 enrolment: s("enrolment"),
                 owner: s("owner"),
                 owner_id: s("ownerId"),
+                sign_key: s("signKey"),
             }
         } else if v["enrolled"] == false {
             WorkloadCheck::NotEnrolled(s("reason"))

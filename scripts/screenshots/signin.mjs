@@ -2,7 +2,7 @@
 // fleet, with a stand-in control plane, on a clock pinned to 1 December 2026, so two runs of the same commit are
 // identical and a changed pixel means changed code. Signing in, an invite, signed in, the welcome after an invite,
 // the person's passkeys, a request waiting for a passkey, a new device asking to approve, and a service the person may
-// not use, in each theme and width.
+// not use, and nodes waiting for their keys to be confirmed, in each theme and width.
 //
 //   node scripts/screenshots/signin.mjs [base URL] [out dir]
 //
@@ -29,6 +29,7 @@ const screens = [
       `&scope=openid&state=s&code_challenge=${challenge}&code_challenge_method=S256`,
     true,
   ],
+  ["confirm", "/workload/confirm", true],
 ];
 const widths = [
   [1440, 900],

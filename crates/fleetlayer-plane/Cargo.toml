@@ -30,7 +30,7 @@ ml-kem = { version = "0.3.4", features = ["zeroize"] }
 ring = "0.17"
 
 # Sealed envelopes: age's hybrid post-quantum recipients (already in the tree, the same pin as the node's).
-age = { version = "=0.13.0", default-features = false, features = ["armor"] }
+age = { version = "=0.13.0", default-features = false, features = ["armor", "legacy"] } # x25519 recipients (chain.rs)
 
 [dev-dependencies]
 # Only to check `sas` bit for bit against the Matrix project's own implementation; never in a build.
