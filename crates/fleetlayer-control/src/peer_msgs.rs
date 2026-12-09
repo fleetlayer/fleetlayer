@@ -83,8 +83,6 @@ pub const LINK_METHODS_CONTAINED: &[&str] = &[
     // Its own statements about what it did (at a lower rate, `node_statements`), and the log's checkpoint.
     l::method::AUDIT_APPEND,
     l::method::AUDIT_CHECKPOINT,
-    // Proofs from the key log for the records it checks (`key_proof`).
-    l::method::KEY_PROOF,
 ];
 
 /// The link methods an interviewer node is served (`role: interviewer`, sc-9183): its hello. An interviewer's reply

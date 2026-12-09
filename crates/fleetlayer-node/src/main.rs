@@ -7,6 +7,7 @@ mod acp_host;
 mod act;
 mod anchoring;
 mod audit;
+mod key_log;
 mod browser_bridge;
 mod browser_guard;
 mod browser_redact;
@@ -514,6 +515,13 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
             audit::NodeAudit::new(key, audit::dir(&config::home()), problem).with_witnesses(witnesses)
         },
     });
+    // Checked when node.yaml was read.
+    let key_log_witnesses = match cfg.key_log.as_ref() {
+        Some(k) => k.witnesses_in("key_log").map_err(|e| anyhow::anyhow!("node.yaml: {e}"))?,
+        None => None,
+    };
+    key_log::configure(key_log_witnesses, hosted::untrusted(&node));
+    key_log::load(&node);
     tracing::info!(node = %node.name, machine = %node.machine, plugins = node.plugins.len(), "fleetlayer-node starting");
     // Before any plugin runs, so no summary goes out readable first.
     if cfg.summaries.sealed {

@@ -513,6 +513,23 @@ enum NodeCommand {
     /// a node with room (or close if it's finished); wait, and report what moved, closed and stayed. --undo lets it
     /// take sessions again.
     Drain(drain::DrainArgs),
+    /// What this node's key transparency log check keeps (docs/access-control.md, "The key transparency log").
+    KeyLog {
+        #[command(subcommand)]
+        command: KeyLogCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum KeyLogCommand {
+    /// Acknowledge the key log check's findings, once you've looked into them. Each is something only a lying or
+    /// broken control plane explains; it leaves the node's health and is kept in its state as acknowledged.
+    Ack {
+        /// Read the key log again from the start. For when the control plane shows another tree than the one this
+        /// node read (it's replaced, or its log was restored from a backup): the leaves this node read are forgotten.
+        #[arg(long)]
+        reset: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -3579,6 +3596,17 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             print_acted(&v, cli.json);
         }
         Command::Node { command: NodeCommand::Drain(a) } => drain::run(&peer, a, caller(), cli.json).await?,
+        Command::Node { command: NodeCommand::KeyLog { command: KeyLogCommand::Ack { reset } } } => {
+            let v: Value = peer.request("node/key_log_ack", &json!({"reset": reset})).await?;
+            if cli.json {
+                println!("{v}");
+            } else {
+                println!("Acknowledged {} key log finding(s).", v["acknowledged"].as_u64().unwrap_or(0));
+                if reset {
+                    println!("The node reads the key log again from the start at its next check.");
+                }
+            }
+        }
         Command::Session { command: SessionCommand::Restart(a) } => restart::run(&peer, a, caller(), cli.json).await?,
         Command::Session { command: SessionCommand::Close { to, discard_draft, why } } => {
             let req = json!({"to": to, "discardDraft": discard_draft, "why": why, "caller": caller()});

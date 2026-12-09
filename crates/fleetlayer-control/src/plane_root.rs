@@ -307,6 +307,7 @@ pub async fn accept_proved(
     }
     // In the key transparency log, with the version: a root version nobody can see logged isn't taken.
     let leaf = fleetlayer_tlog::KeyLeaf {
+        root: state.root.clone(),
         kind: fleetlayer_tlog::key_leaf::Kind::Root,
         subject: state.root.clone(),
         seq: v.draft.version,

@@ -103,8 +103,6 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     // The node's own statements, signed by its own key, and the log's checkpoint (`node_statements`), never by policy.
     (m::AUDIT_APPEND, None),
     (m::AUDIT_CHECKPOINT, None),
-    // Proofs from the key log for records the node checks, never by policy (`key_proof`).
-    (m::KEY_PROOF, None),
     // `share` on `page:<space>/<folder>`, or on the session shared (`shares::from_session`).
     (m::SHARE, Some("share")),
     (m::SESSION_START, Some("start")),
@@ -168,11 +166,15 @@ pub async fn stored(db: &Db, tenant: &str) -> anyhow::Result<Option<String>> {
     // The key log is append-only and records every signed version: one it records that the database no longer holds
     // means the policy table was edited, and deciding with anything else (an older version, the built-in default)
     // would undo what an admin signed. Refuse instead (sc-10981).
-    let logged: Option<i64> =
-        sqlx::query_scalar("SELECT MAX(record_seq) FROM key_log WHERE kind = 'policy' AND subject = ?")
-            .bind(tenant)
-            .fetch_one(db)
-            .await?;
+    // Both versions of the log: version 2 (`key_leaves`) takes every new record, and version 1's rows (`key_log`, kept
+    // as they were) are logged into it again only once at start.
+    let logged: Option<i64> = sqlx::query_scalar(
+        "SELECT MAX(record_seq) FROM (SELECT record_seq FROM key_leaves WHERE kind = 'policy' AND subject = ?1
+         UNION ALL SELECT record_seq FROM key_log WHERE kind = 'policy' AND subject = ?1)",
+    )
+    .bind(tenant)
+    .fetch_one(db)
+    .await?;
     let newest = crate::signed_policy::newest(db, tenant).await?;
     if let Some(v) = logged
         && newest.as_ref().is_none_or(|p| i64::try_from(p.version).unwrap_or(i64::MAX) < v)
@@ -3250,7 +3252,6 @@ mod tests {
             m::INTERVIEW_NOTE,
             m::AUDIT_APPEND,
             m::AUDIT_CHECKPOINT,
-            m::KEY_PROOF,
             m::SHARE,
             m::SESSION_START,
             m::ROOM_CHECK,

@@ -255,6 +255,7 @@ pub async fn take(app: &App, p: &PostLink, at: i64) -> Result<chain::State, Refu
     }
     // In the key transparency log, with the link (sc-9497): a link nobody can see logged isn't taken.
     let leaf = fleetlayer_tlog::KeyLeaf {
+        root: roots.last().expect("roots() refuses an empty root").root.clone(),
         kind: fleetlayer_tlog::key_leaf::Kind::ChainLink,
         subject: s.chain.clone(),
         seq: s.seq,

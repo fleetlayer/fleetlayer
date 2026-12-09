@@ -1,16 +1,16 @@
-//! What nodes check the key transparency log with (sc-9497): proofs that the records they take are logged
-//! (`link/key_proof`), and admins' bindings of the log's key to the plane root (`fleetlayer_plane::key_log`), so a node
-//! takes the log's key from an admin's signature rather than from this plane.
+//! What nodes check the key transparency log with (sc-9497): its checkpoints and leaves, which anyone may read
+//! (`GET /v1/key-log/checkpoint`, `GET /v1/key-log/leaves`: a leaf names its record only by a tag, so they show how big
+//! the log is and how fast it grows, never whose records it holds), and admins' bindings of the log's key to the plane
+//! root (`fleetlayer_plane::key_log`), so a node takes the log's key from an admin's signature rather than from this
+//! plane. A node walks every leaf itself and checks each record it takes is its subject's newest (sc-11064).
 
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use base64::Engine as _;
 use fleetlayer_plane::key_log::Binding;
 use fleetlayer_protocol::link as l;
-use fleetlayer_protocol::rpc::RpcError;
 use serde_json::{Value, json};
 
 use crate::App;
@@ -24,20 +24,115 @@ const MAX_BINDING: usize = 8 * 1024;
 /// Bindings posted per minute from one address, and from all of them: the route takes no token.
 const POSTS_PER_SOURCE: usize = 10;
 const POSTS_PER_MINUTE: usize = 120;
-
-/// Root proofs asked per minute from one address, and from all of them: the route takes no token.
-const ROOT_PROOFS_PER_SOURCE: usize = 30;
-const ROOT_PROOFS_PER_MINUTE: usize = 600;
+/// Reads of the log per minute from one source (an IPv4 address, or an IPv6 /64), and from one IPv6 /48 (a site
+/// that hands out /64s): a node far behind reads a page of 1024 leaves a request. There's no limit on all sources
+/// together, so nobody can use it up to stop every node reading the log (nodes keep trusting what they checked for the
+/// log's lag when a read fails); [`MAX_SOURCES`] bounds what's counted instead.
+const READS_PER_SOURCE: usize = 600;
+const READS_PER_SITE: usize = 6_000;
+/// The most sources whose reads are counted at once: when it's full, counts from earlier minutes go, and then the
+/// tenth of the rest seen least recently (a source dropped so starts its minute again: it takes this many addresses or
+/// /64s at once to do that).
+const MAX_SOURCES: usize = 100_000;
 
 type Recent = std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Vec<i64>>>>;
 /// Binding posts by time, per source address.
 static POSTS: Recent = std::sync::LazyLock::new(Default::default);
-/// Root proofs asked by time, per source address.
-static ROOT_PROOFS: Recent = std::sync::LazyLock::new(Default::default);
+/// Reads this minute, per source.
+static READS: std::sync::LazyLock<std::sync::Mutex<Counts>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Counts::new(MAX_SOURCES)));
 
 /// Whether one more binding post from `source` fits the limits.
 fn may_post(source: &str, now_ms: i64) -> bool {
     may(&POSTS, (POSTS_PER_SOURCE, POSTS_PER_MINUTE), source, now_ms)
+}
+
+/// Whether one more read from `source` fits the limits: those of each of its [`buckets`], no overall limit.
+fn may_read(source: &str, now_ms: i64) -> bool {
+    READS.lock().unwrap_or_else(|e| e.into_inner()).take(&buckets(source), now_ms)
+}
+
+/// What a source's reads are counted under, each with its limit a minute: its IPv4 address; or its IPv6 /64 (one host
+/// gets a whole /64) and /48; or the text as it is when it isn't an address.
+fn buckets(source: &str) -> Vec<(String, usize)> {
+    match source.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V6(v6)) if v6.to_ipv4_mapped().is_none() => {
+            let s = v6.segments();
+            vec![
+                (format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3]), READS_PER_SOURCE),
+                (format!("{:x}:{:x}:{:x}::/48", s[0], s[1], s[2]), READS_PER_SITE),
+            ]
+        }
+        Ok(std::net::IpAddr::V6(v6)) => {
+            vec![(v6.to_ipv4_mapped().map_or_else(|| source.to_string(), |v4| v4.to_string()), READS_PER_SOURCE)]
+        }
+        _ => vec![(source.to_string(), READS_PER_SOURCE)],
+    }
+}
+
+/// Requests counted in fixed one-minute windows, per source: each request costs the same however many are counted.
+struct Counts {
+    max: usize,
+    seen: std::collections::HashMap<String, Count>,
+}
+
+#[derive(Clone, Copy)]
+struct Count {
+    minute: i64,
+    n: usize,
+    last: i64,
+}
+
+impl Counts {
+    fn new(max: usize) -> Counts {
+        Counts { max, seen: std::collections::HashMap::new() }
+    }
+
+    /// Count one request against each of `keys`, when every one of them is under its limit this minute.
+    fn take(&mut self, keys: &[(String, usize)], now_ms: i64) -> bool {
+        let minute = now_ms.div_euclid(60_000);
+        let fresh = keys.iter().filter(|(k, _)| !self.seen.contains_key(k)).count();
+        if self.seen.len() + fresh > self.max {
+            self.make_room(minute, fresh);
+        }
+        let over = |k: &String, limit: usize| self.seen.get(k).is_some_and(|c| c.minute == minute && c.n >= limit);
+        if keys.iter().any(|(k, limit)| over(k, *limit)) {
+            return false;
+        }
+        for (k, _) in keys {
+            let c = self.seen.entry(k.clone()).or_insert(Count { minute, n: 0, last: now_ms });
+            if c.minute != minute {
+                *c = Count { minute, n: 0, last: now_ms };
+            }
+            c.n += 1;
+            c.last = now_ms;
+        }
+        true
+    }
+
+    /// Room for `fresh` more: drop counts from earlier minutes, then the tenth seen least recently.
+    fn make_room(&mut self, minute: i64, fresh: usize) {
+        self.seen.retain(|_, c| c.minute == minute);
+        if self.seen.len() + fresh <= self.max {
+            return;
+        }
+        let mut lasts: Vec<i64> = self.seen.values().map(|c| c.last).collect();
+        let drop = (self.max / 10).max(fresh).min(lasts.len());
+        if drop == 0 {
+            return;
+        }
+        let (_, cut, _) = lasts.select_nth_unstable(drop - 1);
+        let cut = *cut;
+        let mut left = drop;
+        self.seen.retain(|_, c| {
+            if left > 0 && c.last <= cut {
+                left -= 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
 }
 
 /// Whether one more request from `source` fits `per_source` and `overall` a minute, counted in `recent`.
@@ -55,12 +150,14 @@ fn may(recent: &Recent, (per_source, per_minute): (usize, usize), source: &str, 
     true
 }
 
-fn b64() -> base64::engine::GeneralPurpose {
-    base64::engine::general_purpose::STANDARD
+/// A failure on this side, logged here: the routes take no token, so callers get no detail.
+fn internal(e: impl std::fmt::Display) -> Refusal {
+    tracing::error!("key log read: {e}");
+    (StatusCode::INTERNAL_SERVER_ERROR, "the key log couldn't be read here: try again later".into())
 }
 
-fn internal(e: impl std::fmt::Display) -> Refusal {
-    (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+fn bad(why: impl Into<String>) -> Refusal {
+    (StatusCode::BAD_REQUEST, why.into())
 }
 
 /// The key log's key, as nodes see it and admins sign it.
@@ -68,65 +165,93 @@ fn log_key() -> String {
     crate::key_log::log().verifier().to_string()
 }
 
-/// [`prove_on`] the control plane's key log.
-pub async fn prove(db: &Db, req: l::KeyProof) -> Result<l::KeyProofReply, RpcError> {
-    prove_on(crate::key_log::log(), db, req).await
+/// A checkpoint of `log`: the one at `size`, else the latest at least `cosigned` of its witnesses cosigned, else the
+/// latest it signed; with its key and the admins' bindings of it.
+pub async fn checkpoint_on(log: &Log, db: &Db, cosigned: Option<u64>, size: Option<u64>) -> Result<l::KeyCheckpoint, Refusal> {
+    let signed = log.signed_size(db).await.map_err(internal)?.unwrap_or(0);
+    let checkpoint = match (size, cosigned.filter(|c| *c > 0)) {
+        (Some(n), _) if n == 0 || n > signed => return Err(bad(format!("the key log has a checkpoint at sizes 1 to {signed}"))),
+        (Some(n), _) => log.checkpoint(db, n).await.map_err(internal)?,
+        (None, Some(c)) => log.latest_witnessed(db, c, signed).await.map_err(internal)?.map(|(_, note)| note),
+        (None, None) if signed > 0 => log.checkpoint(db, signed).await.map_err(internal)?,
+        (None, None) => None,
+    };
+    let key = log.verifier().to_string();
+    Ok(l::KeyCheckpoint { checkpoint, bindings: bindings_of(db, &key).await.map_err(internal)?, log_key: key })
 }
 
-/// `link/key_proof`: for each record, where it is in the checkpoint asked for (the latest one at least `cosigned` of
-/// the log's witnesses cosigned, or the latest the log signed), with the consistency proof from `since`, the log's key
-/// and its admins' bindings.
-pub async fn prove_on(log: &Log, db: &Db, req: l::KeyProof) -> Result<l::KeyProofReply, RpcError> {
-    if req.records.len() > l::MAX_KEY_RECORDS {
-        return Err(RpcError::refused(format!("at most {} records at once", l::MAX_KEY_RECORDS)));
+/// Leaves `from` to `to - 1` of `log`, as everyone reads them: exactly `to - from` (1 to [`l::MAX_KEY_LEAVES`]), all
+/// within the latest checkpoint it signed.
+pub async fn leaves_on(log: &Log, db: &Db, from: u64, to: u64) -> Result<l::KeyLeaves, Refusal> {
+    if to <= from || to - from > l::MAX_KEY_LEAVES {
+        return Err(bad(format!("ask for 1 to {} leaves: from < to", l::MAX_KEY_LEAVES)));
     }
-    let failed = |e: anyhow::Error| RpcError::internal(format!("the key log: {e}"));
-    let signed = log.signed_size(db).await.map_err(RpcError::internal)?.unwrap_or(0);
-    let (size, checkpoint) = match req.cosigned.filter(|c| *c > 0) {
-        Some(c) => match log.latest_witnessed(db, c, signed).await.map_err(failed)? {
-            Some((size, note)) => (size, Some(note)),
-            None => (0, None),
-        },
-        None if signed > 0 => (signed, log.checkpoint(db, signed).await.map_err(failed)?),
-        None => (0, None),
-    };
-    let consistency = match req.since {
-        Some(old) if old > size => {
-            return Err(RpcError::refused(format!(
-                "the key log's tree you asked for has {size} entries, fewer than the {old} you saw"
-            )));
-        }
-        Some(old) if old > 0 && old < size => log.consistency_proof(db, old, size).await.map_err(failed)?,
-        _ => vec![],
-    };
-    let mut records = Vec::with_capacity(req.records.len());
-    for r in &req.records {
-        let seq: Option<i64> = sqlx::query_scalar(
-            "SELECT seq FROM key_log WHERE kind = ? AND subject = ? AND record_seq = ? AND hash = ?",
-        )
-        .bind(&r.kind)
-        .bind(&r.subject)
-        .bind(i64::try_from(r.seq).unwrap_or(i64::MAX))
-        .bind(&r.hash)
-        .fetch_optional(db)
-        .await
-        .map_err(RpcError::internal)?;
-        let index = seq.and_then(|s| u64::try_from(s).ok()).filter(|s| *s <= size).map(|s| s - 1);
-        let proof = match index {
-            Some(i) => {
-                log.inclusion_proof(db, i, size).await.map_err(failed)?.iter().map(|h| b64().encode(h)).collect()
-            }
-            None => vec![],
-        };
-        records.push(l::KeyInclusion { index, proof });
+    let signed = log.signed_size(db).await.map_err(internal)?.unwrap_or(0);
+    if to > signed {
+        return Err(bad(format!("the key log's latest checkpoint has {signed} leaves")));
     }
-    Ok(l::KeyProofReply {
-        checkpoint,
-        consistency: consistency.iter().map(|h| b64().encode(h)).collect(),
-        records,
-        log_key: log.verifier().to_string(),
-        bindings: bindings_of(db, &log.verifier().to_string()).await.map_err(RpcError::internal)?,
-    })
+    let rows: Vec<(String, String, String, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT root, kind, subject, record_seq, hash FROM {} WHERE seq > ? AND seq <= ? ORDER BY seq",
+        log.tables.rows
+    )))
+    .bind(i64::try_from(from).map_err(internal)?)
+    .bind(i64::try_from(to).map_err(internal)?)
+    .fetch_all(db)
+    .await
+    .map_err(internal)?;
+    if rows.len() as u64 != to - from {
+        return Err(internal(format!("the key log is missing leaves between {from} and {to}")));
+    }
+    let leaves = rows
+        .into_iter()
+        .map(|(root, kind, subject, seq, hash)| {
+            let kind = fleetlayer_tlog::key_leaf::Kind::parse(&kind)?;
+            let leaf = fleetlayer_tlog::KeyLeaf { root, kind, subject, seq: u64::try_from(seq).map_err(|e| e.to_string())?, hash };
+            let o = leaf.opaque()?;
+            Ok(l::KeyLeafWire { tag: o.tag, hash: o.hash })
+        })
+        .collect::<Result<Vec<_>, String>>()
+        .map_err(internal)?;
+    Ok(l::KeyLeaves { leaves })
+}
+
+#[derive(serde::Deserialize)]
+pub struct CheckpointQuery {
+    #[serde(default)]
+    cosigned: Option<u64>,
+    #[serde(default)]
+    size: Option<u64>,
+}
+
+/// `GET /v1/key-log/checkpoint?cosigned=<n>|size=<n>`: [`checkpoint_on`] the plane's key log. Public: checkpoints,
+/// public keys and signatures only.
+pub async fn get_checkpoint(
+    State(app): State<Arc<App>>,
+    parts: axum::http::request::Parts,
+    axum::extract::Query(q): axum::extract::Query<CheckpointQuery>,
+) -> Result<Json<l::KeyCheckpoint>, Refusal> {
+    if !may_read(&crate::node_tokens::source(&parts), crate::db::now_ms()) {
+        return Err((StatusCode::TOO_MANY_REQUESTS, "too many key log reads from here: wait a minute".into()));
+    }
+    checkpoint_on(crate::key_log::log(), &app.db, q.cosigned, q.size).await.map(Json)
+}
+
+#[derive(serde::Deserialize)]
+pub struct LeavesQuery {
+    from: u64,
+    to: u64,
+}
+
+/// `GET /v1/key-log/leaves?from=<a>&to=<b>`: [`leaves_on`] the plane's key log. Public: each leaf is a tag and a hash.
+pub async fn get_leaves(
+    State(app): State<Arc<App>>,
+    parts: axum::http::request::Parts,
+    axum::extract::Query(q): axum::extract::Query<LeavesQuery>,
+) -> Result<Json<l::KeyLeaves>, Refusal> {
+    if !may_read(&crate::node_tokens::source(&parts), crate::db::now_ms()) {
+        return Err((StatusCode::TOO_MANY_REQUESTS, "too many key log reads from here: wait a minute".into()));
+    }
+    leaves_on(crate::key_log::log(), &app.db, q.from, q.to).await.map(Json)
 }
 
 /// Every admin's binding of the key log's current key, oldest signer first.
@@ -135,8 +260,10 @@ pub async fn bindings(db: &Db) -> anyhow::Result<Vec<Value>> {
 }
 
 async fn bindings_of(db: &Db, key: &str) -> anyhow::Result<Vec<Value>> {
-    let rows: Vec<String> = sqlx::query_scalar("SELECT body FROM key_log_bindings WHERE log_key = ? ORDER BY signer")
-        .bind(key)
+    let rows: Vec<String> =
+        sqlx::query_scalar("SELECT body FROM key_log_bindings WHERE log_key = ? ORDER BY signer LIMIT ?")
+            .bind(key)
+            .bind(l::MAX_KEY_BINDINGS as i64)
         .fetch_all(db)
         .await?;
     rows.iter().map(|b| serde_json::from_str(b).map_err(Into::into)).collect()
@@ -197,8 +324,8 @@ pub async fn post(
     if body.len() > MAX_BINDING {
         return Err((StatusCode::PAYLOAD_TOO_LARGE, "a binding is a few kilobytes at most".into()));
     }
-    let b: Binding =
-        serde_json::from_slice(&body).map_err(|e| (StatusCode::BAD_REQUEST, format!("not a key log binding: {e}")))?;
+    let b: Binding = serde_json::from_slice(&body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("not a key log binding: {e}")))?;
     accept(&app.db, &b, jiff::Timestamp::now().as_second()).await?;
     let entry = crate::audit::Entry {
         decision: "changed".into(),
@@ -211,36 +338,6 @@ pub async fn post(
         tracing::warn!("key log binding: stored, but the audit entry wasn't written: {e}");
     }
     Ok(Json(json!({"ok": true})))
-}
-
-/// `POST /v1/key-log/root-proof`: [`prove`] for plane root heads only, for a node checking the root before its link is
-/// up (the root is public, so the route takes no token; tenants' policy heads are proven over the link, which knows
-/// who asks).
-pub async fn root_proof(
-    State(app): State<Arc<App>>,
-    parts: axum::http::request::Parts,
-    Json(req): Json<l::KeyProof>,
-) -> Result<Json<l::KeyProofReply>, Refusal> {
-    if !may(
-        &ROOT_PROOFS,
-        (ROOT_PROOFS_PER_SOURCE, ROOT_PROOFS_PER_MINUTE),
-        &crate::node_tokens::source(&parts),
-        crate::db::now_ms(),
-    ) {
-        return Err((StatusCode::TOO_MANY_REQUESTS, "too many key log proofs asked from here: wait a minute".into()));
-    }
-    let root = fleetlayer_tlog::key_leaf::Kind::Root.name();
-    if req.records.iter().any(|r| r.kind != root) {
-        return Err((StatusCode::BAD_REQUEST, format!("only {root} records are proven here; others over the link")));
-    }
-    prove(&app.db, req).await.map(Json).map_err(|e| {
-        let status = if e.code == fleetlayer_protocol::rpc::code::INTERNAL_ERROR {
-            StatusCode::INTERNAL_SERVER_ERROR
-        } else {
-            StatusCode::BAD_REQUEST
-        };
-        (status, e.message)
-    })
 }
 
 #[cfg(test)]

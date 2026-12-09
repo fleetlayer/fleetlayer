@@ -319,6 +319,13 @@ impl Frontier {
         self.size
     }
 
+    /// The hashes it holds, by stored index: what [`Frontier::resume`] needs to rebuild it (`get` from these).
+    pub fn edge(&self) -> Vec<(u64, Hash)> {
+        let mut out: Vec<(u64, Hash)> = self.pending.iter().map(|(i, h)| (*i, *h)).collect();
+        out.sort_by_key(|(i, _)| *i);
+        out
+    }
+
     /// Append a leaf hash; returns the hashes to store for it, as [`append_hashes`] does.
     pub fn push(&mut self, leaf: Hash) -> Vec<Hash> {
         let n = self.size;

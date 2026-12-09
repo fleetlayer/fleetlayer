@@ -670,6 +670,12 @@ them: tell them, since they check that version with the admin who signed it. If 
 someone who isn't an admin any more, never add `--accept-removed-signers` for them: that's for their own scripts, once
 they've checked those versions with the other admins.
 
+If your node's log or `fleetlayer status` says the key log is missing a version, has a gap, or that its checkpoint
+went stale (the plane's root or policy may have changed without the log showing it), tell the person what it said and
+stop trusting new root or policy versions from that plane until they've looked. `fleetlayer node key-log ack` clears
+that evidence (`--reset` also reads the log again from the start): it's their call, made after they've looked into it,
+never yours.
+
 ## Readings
 
 Nodes publish small figures as readings: Claude usage per account, token health and others.

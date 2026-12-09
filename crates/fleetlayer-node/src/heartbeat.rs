@@ -67,6 +67,8 @@ pub async fn health(node: &Node, has_control: bool) -> Option<String> {
     problems.extend(crate::update::problem());
     // The audit log's receipts: no sign key, a control plane that doesn't take statements, or a log that didn't hold.
     problems.extend(node.audit.problems());
+    // The key transparency log: a proof that didn't hold, no witnesses, or a changed key (`key_log.rs`).
+    problems.extend(crate::key_log::problems());
     // What it refused from a control plane it doesn't trust, in the past day (`hosted.rs`).
     problems.extend(crate::hosted::problems());
     // The pull request check off (gh not signed in) or failing (rate limit, sign-in) (`pr_check.rs`).

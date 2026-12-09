@@ -731,6 +731,12 @@ impl Local {
                 };
                 answer(&crate::act::act(node, &a.to, action, a.why, name, caller_id).await?)
             }
+            // Acknowledge what the key log check saw (`fleetlayer node key-log ack`): kept, as acknowledged.
+            "node/key_log_ack" => {
+                let reset = p["reset"].as_bool().unwrap_or(false);
+                let n = crate::key_log::ack(node, reset).await.map_err(RpcError::internal)?;
+                answer(&json!({"acknowledged": n}))
+            }
             // Drain a node, or undrain it (`fleetlayer node drain`): decided and kept by the control plane.
             "node/drain" => {
                 let caller: Option<Caller> = serde_json::from_value(p["caller"].clone()).ok();

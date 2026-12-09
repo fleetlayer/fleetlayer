@@ -205,6 +205,18 @@ async fn checked_root(node: &Node, places: &[PathBuf]) -> Result<(Vec<State>, re
         root::check_pin((&seen.root, seen.version, &seen.hash), &versions, &s).map_err(bad_root)?;
     }
     let mark = Pin { root: s.root.clone(), version: s.version, hash: s.hash.clone(), url: String::new() };
+    // The root's head only as the key log's newest root version (`crate::key_log`), so this node sees the root everyone
+    // else sees and learns of an admin removed in a version the plane holds back; the versions before it are bound to
+    // it by their hashes. One it took before is checked again each time, and stops counting once a newer one has
+    // been logged for longer than the log's lag.
+    let head = crate::key_log::Record {
+        kind: fleetlayer_tlog::key_leaf::Kind::Root.name().into(),
+        subject: s.root.clone(),
+        seq: s.version,
+        hash: s.hash.clone(),
+        held: seen.as_ref() == Some(&mark),
+    };
+    crate::key_log::prove(node, &s, vec![head]).await.map_err(|why| format!("the fleet key: {why}"))?;
     if seen.as_ref() != Some(&mark) {
         write_json(&seen_path, &mark)?;
     }
@@ -285,7 +297,7 @@ fn address_key(url: &str) -> String {
 
 /// The control plane's address from its link URL, keeping a path it's served under: `wss://h/fleet/v1/link` →
 /// `https://h/fleet`.
-fn base_of(link: &str) -> Option<String> {
+pub(crate) fn base_of(link: &str) -> Option<String> {
     let (scheme, rest) = link.split_once("://")?;
     let scheme = match scheme {
         "wss" | "https" => "https",

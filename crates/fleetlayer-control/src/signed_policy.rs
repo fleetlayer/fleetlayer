@@ -140,6 +140,7 @@ pub async fn accept(db: &Db, p: &SignedPolicy, now: i64) -> Result<(), Refusal> 
     crate::authz::write_policy(&mut tx, &p.tenant, &p.policy).await.map_err(internal)?;
     // In the key transparency log, with the version: a version nobody can see logged isn't taken.
     let leaf = fleetlayer_tlog::KeyLeaf {
+        root: p.root.clone(),
         kind: fleetlayer_tlog::key_leaf::Kind::Policy,
         subject: p.tenant.clone(),
         seq: p.version,
