@@ -582,9 +582,10 @@ impl Demo {
             .filter(|x| x["node"] == "studio" && x["ended"].is_null())
             .map(|x| x["sessionId"].clone())
             .collect();
-        if let Some(current) = on_studio.get(1).or(on_studio.first()) {
-            nodes[1]["restarting"] = json!({"of": on_studio.len().max(2), "done": 1, "current": current, "skipped": [],
-                "stopped": false, "ended": false, "yours": true});
+        // The last of them restarting now, every one before it done.
+        if let Some(current) = on_studio.last() {
+            nodes[1]["restarting"] = json!({"of": on_studio.len(), "done": on_studio.len() - 1, "current": current,
+                "skipped": [], "stopped": false, "ended": false, "yours": true});
         }
         let fleet = json!({"nodes": nodes, "sessions": sessions});
 
