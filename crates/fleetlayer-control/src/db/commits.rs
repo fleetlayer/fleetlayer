@@ -203,24 +203,24 @@ pub async fn newer_commit(
     sha: &str,
     since: i64,
 ) -> anyhow::Result<Option<String>> {
+    // The commits heard on the branch are read from the events of the last hour or so by their subject (a workflow run's
+    // is `<repo>@<branch>`), not by parsing every body of the channel for each commit: that was 2.3 s on a production
+    // copy (265,000 events on `ci`), 0.15 s this way (sc-10629).
     let row = sqlx::query(
         "WITH firsts AS (SELECT sha, MIN(run_id) AS first FROM commit_runs
-           WHERE tenant = ? AND channel = ? AND repo = ? GROUP BY sha)
-         SELECT f.sha FROM firsts f
-         WHERE f.sha != ? AND f.first > COALESCE((SELECT first FROM firsts WHERE sha = ?), 0)
-           AND EXISTS (SELECT 1 FROM events e WHERE e.tenant = ? AND e.channel = ? AND e.kind = 'github.workflow_run'
-             AND json_extract(e.body, '$.repository') = ? AND json_extract(e.body, '$.branch') = ?
-             AND json_extract(e.body, '$.sha') = f.sha AND e.at >= ?)
+           WHERE tenant = ?1 AND channel = ?2 AND repo = ?3 GROUP BY sha),
+         heard AS (SELECT DISTINCT json_extract(e.body, '$.sha') AS sha FROM events e
+           WHERE e.at >= ?6 AND e.tenant = ?1 AND e.channel = ?2 AND e.kind = 'github.workflow_run'
+             AND e.subject = ?3 || '@' || ?5
+             AND json_extract(e.body, '$.repository') = ?3 AND json_extract(e.body, '$.branch') = ?5)
+         SELECT f.sha FROM firsts f JOIN heard h ON h.sha = f.sha
+         WHERE f.sha != ?4 AND f.first > COALESCE((SELECT first FROM firsts WHERE sha = ?4), 0)
          ORDER BY f.first DESC LIMIT 1",
     )
     .bind(tenant)
     .bind(channel)
     .bind(repo)
     .bind(sha)
-    .bind(sha)
-    .bind(tenant)
-    .bind(channel)
-    .bind(repo)
     .bind(branch)
     .bind(since)
     .fetch_optional(db)

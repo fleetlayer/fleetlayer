@@ -2034,6 +2034,9 @@ pub async fn missed_events(
                 json_extract(d.value, '$.ok'), json_extract(d.value, '$.error'), json_extract(d.value, '$.watch')
          FROM events e, json_each(e.deliveries) d
          WHERE e.tenant = ? AND e.id > ? AND e.at > ? AND (? IS NULL OR e.channel = ?)
+           -- A plain search for the target's name first: most events never went to it, and parsing their deliveries
+           -- is the slow part.
+           AND instr(e.deliveries, ?) > 0
            AND json_extract(d.value, '$.target') = ? AND (? OR NOT json_extract(d.value, '$.ok'))
          GROUP BY e.id ORDER BY e.id LIMIT ?",
     )
@@ -2042,6 +2045,7 @@ pub async fn missed_events(
     .bind(now_ms() - MISSED_KEEP_MS)
     .bind(channel)
     .bind(channel)
+    .bind(serde_json::to_string(target)?)
     .bind(target)
     .bind(all)
     .bind(limit)

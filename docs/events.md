@@ -230,6 +230,11 @@ from a file, never a command line, and never shown again ([Credentials](credenti
 (GitHub's `workflow_run`, CircleCI's `workflow-completed`) from its sender, since a commit's subscriptions count the
 commit's runs from them. Give a GitHub organisation's endpoint its secret.
 
+**A busy database.** A delivery is answered at once and read in the background. If the control plane's database is
+too busy to find the endpoint within 5 seconds (well inside GitHub's 10), the sender gets a 503 that says so, with
+`Retry-After`: senders that retry send it again, and a GitHub delivery that failed can be sent again from the
+webhook's Recent Deliveries (or by a job that redelivers failed ones).
+
 ## People: mentions and shares
 
 The control plane tells people of what concerns them on the `people` channel, for notifiers to deliver:

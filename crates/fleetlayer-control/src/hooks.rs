@@ -19,6 +19,7 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use fleetlayer_protocol::ext::Event;
 use fleetlayer_protocol::rpc::RpcError;
@@ -127,19 +128,37 @@ pub fn router(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
+/// How long a delivery waits for the database to find its endpoint: well inside GitHub's 10 s, after which it gives up
+/// and the delivery counts as failed whatever comes back.
+const HOOK_DB_WAIT: std::time::Duration =
+    if cfg!(test) { std::time::Duration::from_millis(200) } else { std::time::Duration::from_secs(5) };
+
+/// The answer to a delivery that couldn't be taken for now: 503, saying why, with a time to try again.
+fn busy(why: &str) -> Response {
+    let text = format!("The control plane couldn't take this delivery now: {why}. Send it again in a minute.\n");
+    (StatusCode::SERVICE_UNAVAILABLE, [(axum::http::header::RETRY_AFTER, "60")], text).into_response()
+}
+
 async fn receive(
     State(app): State<Arc<App>>,
     Path((id, secret)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
     body: Bytes,
-) -> StatusCode {
-    let (tenant, endpoint) = match db::endpoint_for(&app.db, &id, &secret).await {
-        Ok(Some(e)) => e,
-        Ok(None) => return StatusCode::NOT_FOUND,
-        Err(e) => {
+) -> Response {
+    // A database too busy to answer in time is a 503 the sender sees, with why, not an empty error or a 200 that loses
+    // the delivery: senders that retry do so, and GitHub's failed deliveries are sent again (sc-10629: a 10.5 s wait for
+    // a connection, past GitHub's own 10 s, came back as empty 500s).
+    let (tenant, endpoint) = match tokio::time::timeout(HOOK_DB_WAIT, db::endpoint_for(&app.db, &id, &secret)).await {
+        Ok(Ok(Some(e))) => e,
+        Ok(Ok(None)) => return StatusCode::NOT_FOUND.into_response(),
+        Ok(Err(e)) => {
             tracing::error!("looking up endpoint {id}: {e}");
-            return StatusCode::OK;
+            return busy("its database answered with an error");
+        }
+        Err(_) => {
+            tracing::warn!("looking up endpoint {id}: no database connection within {}s", HOOK_DB_WAIT.as_secs());
+            return busy("its database was too busy to answer in time");
         }
     };
     // An endpoint with a signing secret takes only deliveries signed with it, by the sender its reader reads.
@@ -151,7 +170,7 @@ async fn receive(
             "a delivery without a signature that verifies (senders that sign: {}); refused",
             readers::signing_senders()
         );
-        return StatusCode::UNAUTHORIZED;
+        return StatusCode::UNAUTHORIZED.into_response();
     }
     // A signed delivery comes from its sender. A CI run's own event from one is never dropped: a commit's
     // subscriptions count its runs from them, and a lost `requested` ends one early (sc-10651).
@@ -161,15 +180,21 @@ async fn receive(
     let limit = if signed { SIGNED_PER_MINUTE } else { PER_MINUTE };
     if !(signed && run_event) && !app.hook_limits.allow(&id, limit).await {
         tracing::warn!(endpoint = %endpoint.label, "more than {limit} events in a minute; dropping");
-        return StatusCode::OK;
+        return StatusCode::OK.into_response();
     }
-    let _ = db::endpoint_hit(&app.db, &id).await;
+    // Bookkeeping: never what the sender waits for.
+    tokio::spawn({
+        let (db, id) = (app.db.clone(), id.clone());
+        async move {
+            let _ = db::endpoint_hit(&db, &id).await;
+        }
+    });
     // An agent-written parser reads it on its node, after the sender has its answer: a parser may take seconds, and
     // senders give up and retry (GitHub after 10).
     if let Some(parser) = endpoint.config.parser.clone() {
         let json: Option<Value> = serde_json::from_slice(&body).ok();
         if !endpoint.config.keeps(json.as_ref()) {
-            return StatusCode::OK;
+            return StatusCode::OK.into_response();
         }
         let req = parse_request(&endpoint, &headers, &query, &body, json, &secret);
         let repeat_key = generic_event(&endpoint.channel, &headers, &query, &body).dedupe_key;
@@ -178,7 +203,7 @@ async fn receive(
             let why = format!("more than {PARSERS_WAITING} deliveries were waiting for it");
             tokio::spawn(async move { publish_parsed(*job, Err(why)).await });
         }
-        return StatusCode::OK;
+        return StatusCode::OK.into_response();
     }
     let running = circleci::job_delivery(&endpoint, &headers, &query, &body);
     let events = read(&endpoint, &headers, &query, &body);
@@ -193,7 +218,7 @@ async fn receive(
             handle(app.clone(), tenant.clone(), endpoint.clone(), event, source.clone()).await;
         }
     });
-    StatusCode::OK
+    StatusCode::OK.into_response()
 }
 
 /// Read a delivery as events: by the endpoint's reader, or the one its headers and shape call for; only when it passes
@@ -1806,6 +1831,7 @@ mod tests {
                 Bytes::copy_from_slice(body),
             )
             .await
+            .status()
         }
 
         /// The texts delivered by now, waiting a little for the background delivery.
@@ -3050,3 +3076,7 @@ mod circleci_tests;
 #[cfg(test)]
 #[path = "hooks_limit_tests.rs"]
 mod limit_tests;
+
+#[cfg(test)]
+#[path = "hooks_busy_tests.rs"]
+mod busy_tests;

@@ -30,6 +30,7 @@ async fn post(app: &Arc<App>, id: &str, secret: &str, headers: HeaderMap, body: 
         Bytes::copy_from_slice(body),
     )
     .await
+    .status()
 }
 
 /// The endpoint's deliveries counted in the last minute.
@@ -45,7 +46,10 @@ async fn a_busy_signed_endpoint_still_records_every_run() {
 
     // An organisation's webhook past the unsigned limit is still taken.
     for i in 0..PER_MINUTE + 1 {
-        assert_eq!(post(&app, &e.id, &secret, signed("status", &format!("s{i}"), status), status).await, StatusCode::OK);
+        assert_eq!(
+            post(&app, &e.id, &secret, signed("status", &format!("s{i}"), status), status).await,
+            StatusCode::OK
+        );
     }
     assert_eq!(counted(&app, &e.id).await, PER_MINUTE + 1, "none dropped");
 
