@@ -101,8 +101,8 @@ change.
 A built static site (a blog preview from Astro, Hugo, Docusaurus and the like) is an `index.html` page with more
 files: copy the build into the page's folder.
 
-- **Its base path** is the page's address, `/<space>/<folder>/` (Astro's `base`, Hugo's `baseURL`), or its links are
-  relative: a link to `/_astro/a.css` leaves the page.
+- **Set its base path** to the page's address, `/<space>/<folder>/` (Astro's `base`, Hugo's `baseURL`), or use
+  relative links: an absolute link such as `/_astro/a.css` points outside the page.
 - **Its `_` folders** (Astro's `_astro/`) are served when the folder has an empty `.nojekyll` at its top, the file
   GitHub Pages reads for the same reason (Docusaurus writes one). Without it, `_` names stay private, as everywhere
   else. Hidden (`.`) files are never served, `.nojekyll` included.
