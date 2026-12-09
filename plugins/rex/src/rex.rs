@@ -278,7 +278,9 @@ pub fn classify(stderr: &str) -> Failure {
     let code = message.rsplit_once("code=").map(|(_, c)| c.trim_end_matches(')').to_string());
     match code.as_deref() {
         Some("session_not_found" | "not_found") => Failure::NotHere(message),
-        _ if message.starts_with("no Rex server is running") => Failure::NoServer(message),
+        _ if message.starts_with("no Rex server is running") || message.contains("autostart is disabled") => {
+            Failure::NoServer(message)
+        }
         _ => Failure::Other(message),
     }
 }

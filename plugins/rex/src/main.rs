@@ -137,8 +137,10 @@ impl Plugin {
     }
 
     /// Every agent in Rex, or none while Rex is closed: a person quitting Rex.app (with the plugin's autostart off) isn't
-    /// a failing plugin, so the node stays healthy (sc-11780). The events loop notices Rex opening again and has the
-    /// node list once more.
+    /// a failing plugin, so the node stays healthy (sc-11780). While it's closed, `rex events` exits at once, so the
+    /// events loop has the node list again every backoff (at most 30 s): one cheap call, and how Rex opening is noticed.
+    /// Rex on another machine (`server:`) is a service there: its server missing still fails the list, so the node
+    /// keeps its sessions as last known instead of reading them as ended.
     async fn snapshot(&self) -> Result<Vec<Agent>, RpcError> {
         let s = self.settings().await?;
         let agents = match s.rex.snapshot(&s.claude_sessions).await {
@@ -148,6 +150,9 @@ impl Plugin {
             }
             Err(Failure::NoServer(m)) => {
                 self.rex_is(false, &m).await;
+                if s.rex.server.is_some() {
+                    return Err(failure(Failure::NoServer(m)));
+                }
                 vec![]
             }
             Err(e) => return Err(failure(e)),
@@ -649,13 +654,13 @@ mod tests {
     }
 
     /// A fake `rex` that fails every call with `stderr`, as Rex does.
-    fn failing_rex(dir: &std::path::Path, stderr: &str) -> Plugin {
+    fn failing_rex(dir: &std::path::Path, stderr: &str, server: Option<&str>) -> Plugin {
         use std::os::unix::fs::PermissionsExt;
         let program = dir.join("rex");
         std::fs::write(&program, format!("#!/bin/sh\nprintf '%s\\n' '{stderr}' >&2\nexit 1\n")).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let settings = Settings {
-            rex: Rex { program: program.display().to_string(), server: None },
+            rex: Rex { program: program.display().to_string(), server: server.map(str::to_string) },
             claude_sessions: dir.join("sessions"),
         };
         let plugin = Plugin::default();
@@ -671,6 +676,7 @@ mod tests {
         let closed = failing_rex(
             dir.path(),
             "Error: no Rex server is running at /tmp/rex/server.sock, and autostart is disabled",
+            None,
         );
         assert!(closed.snapshot().await.unwrap().is_empty());
         let e = closed.locate("@b1").await.unwrap_err();
@@ -683,8 +689,19 @@ mod tests {
         assert_eq!(status_report(true, None).problem, None);
 
         let other = tempfile::tempdir().unwrap();
-        let broken = failing_rex(other.path(), "Error: connecting to /tmp/rex/server.sock: Connection refused");
+        let broken = failing_rex(other.path(), "Error: connecting to /tmp/rex/server.sock: Connection refused", None);
         let e = broken.snapshot().await.unwrap_err();
         assert!(e.message.contains("Connection refused"), "{}", e.message);
+
+        // Rex on another machine runs as a service: its server missing fails the list, so the node keeps the sessions
+        // it knew rather than reading them as ended.
+        let third = tempfile::tempdir().unwrap();
+        let remote = failing_rex(
+            third.path(),
+            "Error: no Rex server is running at /srv/rex/server.sock, and autostart is disabled",
+            Some("ssh://build"),
+        );
+        assert!(remote.snapshot().await.is_err());
+        assert_eq!(*remote.rex_open.lock().await, Some(false), "and its status says so");
     }
 }
