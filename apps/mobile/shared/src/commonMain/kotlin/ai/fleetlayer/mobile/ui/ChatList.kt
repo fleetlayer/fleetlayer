@@ -1,5 +1,7 @@
 package ai.fleetlayer.mobile.ui
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.semantics.selected
 import ai.fleetlayer.mobile.app.ChatEntry
 import ai.fleetlayer.mobile.app.ANSWER_UNREACHED
 import ai.fleetlayer.mobile.app.Chats
@@ -292,21 +294,25 @@ private fun androidx.compose.ui.text.TextStyle.leading(points: Float) =
 
 private val prose = Type.body.leading(22f)
 
-/** A bubble for what a person said: the same whether it's a message just sent from here or the session's copy. */
+/**
+ * A bubble for what a person said: the same whether it's a message just sent from here or the session's copy. Theirs is
+ * solid blue with white words (links underlined, as colour can't mark them there); a peer's is quiet grey.
+ */
 @Composable
 private fun Bubble(text: String, from: String? = null, quiet: Boolean = false) {
     Column(Modifier.fillMaxWidth().padding(start = 44.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         if (from != null) Txt(from, Type.caption, colours.secondary)
-        val accent = colours.accent
-        val annotated = remember(text, accent) { Markdown.links(text).annotated(accent) }
+        val ink = if (quiet) colours.label else Color.White
+        val link = if (quiet) colours.accent else Color.White
+        val annotated = remember(text, link, quiet) { Markdown.links(text).annotated(link, underlined = !quiet) }
         SelectableText(text) {
             BasicText(
                 annotated,
                 Modifier
-                    .background(if (quiet) colours.fillTertiary else colours.accent.copy(alpha = 0.18f), RoundedCornerShape(17.dp))
-                    .padding(horizontal = 13.dp, vertical = 9.dp)
+                    .background(if (quiet) colours.fillTertiary else colours.accentFill, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 14.dp, vertical = 9.dp)
                     .noOrphan(annotated, prose),
-                style = prose.copy(color = colours.label),
+                style = prose.copy(color = ink),
             )
         }
     }
@@ -781,7 +787,10 @@ private fun StepLink(title: String, tap: () -> Unit) {
     )
 }
 
-/** One option of a prompt, a card of its own so a few lines of description stay left-aligned; its preview below. */
+/**
+ * One option of a prompt, a card of its own so a few lines of description stay left-aligned; its preview below. A
+ * single choice has a radio circle, a multiple choice a box to tick, and the picked one is outlined in the accent.
+ */
 @Composable
 private fun OptionCard(
     option: BlockedPrompt.Option,
@@ -791,36 +800,36 @@ private fun OptionCard(
     recommended: Boolean = false,
     tap: () -> Unit,
 ) {
+    val shape = RoundedCornerShape(14.dp)
     Column(
         Modifier
             .fillMaxWidth()
             .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
-            .background(if (picked) colours.accent.copy(alpha = 0.15f) else colours.fillTertiary, RoundedCornerShape(12.dp))
+            .background(if (picked) colours.accentWash else colours.card, shape)
+            .border(if (picked) 2.dp else 1.dp, if (picked) colours.accent else colours.separator, shape)
             .clickable(remember { MutableInteractionSource() }, indication = null, enabled = enabled, onClick = tap)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .semantics { selected = picked }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (multi) {
-                Box(
-                    Modifier
-                        .size(20.dp)
-                        .background(if (picked) colours.accentFill else Color.Transparent, RoundedCornerShape(5.dp))
-                        .border(1.5.dp, if (picked) colours.accent else colours.tertiary, RoundedCornerShape(5.dp)),
-                    contentAlignment = Alignment.Center,
-                ) { if (picked) Symbol(Symbols.checkmark, Color.White, 12.dp) }
-                Spacer(Modifier.width(10.dp))
-            }
+        Row {
+            Box(Modifier.padding(top = 1.dp)) { if (multi) TickBox(picked) else Radio(picked) }
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Txt(option.label, Type.subheadline.weight(FontWeight.SemiBold), modifier = Modifier.weight(1f, fill = false))
-                    if (recommended) Txt("Recommended", Type.caption2.weight(FontWeight.SemiBold), colours.accent, maxLines = 1)
+                Txt(option.label, Type.body.weight(FontWeight.SemiBold))
+                if (recommended) {
+                    Txt(
+                        "Recommended",
+                        Type.caption.weight(FontWeight.SemiBold),
+                        colours.accent,
+                        Modifier
+                            .padding(vertical = 2.dp)
+                            .border(1.dp, colours.accent.copy(alpha = 0.4f), RoundedCornerShape(50))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        maxLines = 1,
+                    )
                 }
-                option.description?.let { Txt(it, Type.footnote, colours.secondary) }
-            }
-            if (picked && !multi) {
-                Spacer(Modifier.width(8.dp))
-                Symbol(Symbols.checkmark, colours.accent, 14.dp)
+                option.description?.let { Txt(it, Type.subheadline, colours.secondary) }
             }
         }
         option.preview?.let { preview ->
@@ -926,13 +935,37 @@ internal fun rememberGlow(reveal: Pair<String, Int>?): Pair<String, Float>? {
     return lit?.let { it to glow.value }
 }
 
+/** A single choice's radio circle: a ring, filled in the accent when picked. */
+@Composable
+private fun Radio(picked: Boolean) {
+    val ring = if (picked) colours.accent else colours.tertiary
+    val dot = colours.accentFill
+    Canvas(Modifier.size(22.dp)) {
+        val r = size.minDimension / 2
+        drawCircle(ring, r - (if (picked) 2.dp else 1.5.dp).toPx() / 2, style = Stroke((if (picked) 2.dp else 1.5.dp).toPx()))
+        if (picked) drawCircle(dot, 5.5.dp.toPx())
+    }
+}
+
+/** A multiple choice's box to tick. */
+@Composable
+private fun TickBox(picked: Boolean) {
+    Box(
+        Modifier
+            .size(22.dp)
+            .background(if (picked) colours.accentFill else Color.Transparent, RoundedCornerShape(6.dp))
+            .border(1.5.dp, if (picked) colours.accentFill else colours.tertiary, RoundedCornerShape(6.dp)),
+        contentAlignment = Alignment.Center,
+    ) { if (picked) Symbol(Symbols.checkmark, Color.White, 12.dp) }
+}
+
 /** A question's words: its links open, and a long press selects or copies them (sc-10509). */
 @Composable
 internal fun QuestionText(text: String) {
     val accent = colours.accent
     val annotated = remember(text, accent) { Markdown.spans(text).annotated(accent) }
     SelectableText(annotated.text) {
-        BasicText(annotated, Modifier.fillMaxWidth(), style = Type.subheadline.weight(FontWeight.SemiBold).copy(color = colours.label))
+        BasicText(annotated, Modifier.fillMaxWidth(), style = Type.headline.copy(fontFamily = Faces.display, color = colours.label))
     }
 }
 
