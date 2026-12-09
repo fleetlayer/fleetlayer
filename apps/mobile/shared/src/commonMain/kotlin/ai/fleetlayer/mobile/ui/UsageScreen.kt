@@ -6,7 +6,6 @@ import ai.fleetlayer.mobile.core.UsageTrend
 import ai.fleetlayer.mobile.core.UsageWindow
 import ai.fleetlayer.mobile.core.dollars
 import ai.fleetlayer.mobile.core.hoursInWords
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,11 +29,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.unit.Dp
+import kotlin.time.Instant
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -43,7 +45,10 @@ import kotlin.math.roundToLong
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
-/** Each account's usage: how much of its allowances is used and when they start again, with each harness's pool. */
+/**
+ * How much Claude is left: one big number (the share left this week), a meter, and one line if it runs out before the
+ * week does; then each account as a card, with a thin meter for each limit that turns amber close to its end.
+ */
 @Composable
 fun UsageScreen() {
     val model = LocalModel.current
@@ -63,42 +68,20 @@ fun UsageScreen() {
     Column(Modifier.fillMaxSize().background(colours.background).statusBarsPadding()) {
         TopTitle("Usage")
         FormScroll {
-            var first = true
-            var footed = false
-            // The first section close under the title; one after a footnote closer than after a card.
-            fun gap(footer: Boolean = false): androidx.compose.ui.unit.Dp {
-                val gap = if (first) 4.dp else if (footed) SECTION_GAP - 10.dp else SECTION_GAP
-                first = false
-                footed = footer
-                return gap
-            }
             trend?.let { t ->
-                val pools = t.pools
-                for (one in pools) {
-                    val paced = one.pool.ratePerHour != null || one.pool.avgPerHour != null
-                    PoolSection(if (pools.size > 1) one.name.replaceFirstChar { it.uppercase() } else null, one.pool, gap(footer = paced))
-                }
+                val pools = t.pools.filter { it.pool.percentLeft != null }
+                for (one in pools) Pool(if (pools.size > 1) one.name.replaceFirstChar { it.uppercase() } else null, one.pool)
             }
+            Spacer(Modifier.height(8.dp))
             val list = accounts
             when {
                 list != null -> {
-                    if (list.isEmpty()) FormSection(gap = gap()) { row { FormRow(it) { Txt("No usage reported yet", Type.body, colours.secondary) } } }
-                    for (account in list) {
-                        val now = DisplayClock.now
-                        // Only when it's old enough to matter: a hub that's asleep stops reporting.
-                        val read = if ((now - account.at).inWholeSeconds > 3600) "Read ${inWords(account.at, now)}" else null
-                        FormSection(
-                            header = account.email ?: account.number?.let { "Account $it" } ?: "Account",
-                            footer = read,
-                            gap = gap(footer = read != null),
-                        ) {
-                            account.fiveHour?.let { five -> row { UsageBar(it, "5 hours", five, trend?.window(account.id, "5h")?.runsOut) } }
-                            account.sevenDay?.let { seven -> row { UsageBar(it, "7 days", seven, trend?.window(account.id, "7d")?.runsOut) } }
-                            for (m in account.models) row { UsageBar(it, m.name, m.window, trend?.window(account.id, m.name)?.runsOut) }
-                        }
+                    if (list.isEmpty()) FormSection(gap = 4.dp) { row { FormRow(it) { Txt("No usage reported yet", Type.body, colours.secondary) } } }
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        for (account in list) AccountCard(account, trend)
                     }
                 }
-                failed -> FormSection(gap = gap()) {
+                failed -> FormSection(gap = 4.dp) {
                     row { ButtonRow(it, "Couldn't reach the fleet. Try again.") { scope.launch { load() } } }
                 }
                 else -> Box(Modifier.fillMaxWidth().padding(top = 20.dp), contentAlignment = Alignment.Center) { Spinner() }
@@ -107,83 +90,51 @@ fun UsageScreen() {
     }
 }
 
-private val title2 = Type.headline.copy(fontSize = 22.sp, lineHeight = 26.2.sp, letterSpacing = (-0.26f / 22f).em)
-
-/** All of one harness's accounts together: what's left, how fast it goes, and when it runs dry. */
+/**
+ * All of one harness's accounts together, on the page rather than a card: the share left in the big number, a meter,
+ * when it runs out if that's before the week ends, and how fast it's going in one quiet line.
+ */
 @Composable
-private fun PoolSection(name: String?, pool: UsageTrend.Pool, gap: androidx.compose.ui.unit.Dp) {
-    val paced = pool.ratePerHour != null || pool.avgPerHour != null
-    FormSection(header = name, footer = if (paced) "Pace is in percent of one account's week." else null, gap = gap) {
-        row { place ->
-            FormRow(place) {
-                Column(Modifier.weight(1f).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row {
-                        pool.percentLeft?.let { left ->
-                            Txt("${left.roundToLong()}% left", title2.copy(fontFeatureSettings = "tnum"), modifier = Modifier.alignBy(FirstBaseline))
-                        }
-                        Spacer(Modifier.weight(1f))
-                        pool.accounts?.let { n ->
-                            Txt("$n account${if (n == 1) "" else "s"}", Type.footnote, colours.secondary, Modifier.alignBy(FirstBaseline))
-                        }
-                    }
-                    val history = pool.history
-                    val capacity = pool.capacity
-                    if (history.size > 2 && capacity != null && capacity > 0) Chart(history, capacity)
-                    pool.outlook?.let { outlook ->
-                        val soon = (outlook.dry - DisplayClock.now).inWholeSeconds < 6 * 3600
-                        val ink = if (soon) colours.red else colours.warnInk
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Symbol(Symbols.exclamationTriangleFill, ink, 18.dp, Modifier.padding(top = 1.dp))
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Txt("Runs dry ${clockTime(outlook.dry, weekday = true)}", Type.body, ink)
-                                Txt(away(outlook), Type.footnote, colours.secondary)
-                            }
-                        }
-                    }
-                }
+private fun Pool(name: String?, pool: UsageTrend.Pool) {
+    val left = pool.percentLeft ?: return
+    Column(Modifier.fillMaxWidth().padding(horizontal = Measure.cardSide + 4.dp).padding(top = 6.dp, bottom = 10.dp)) {
+        if (name != null) Txt(name, Type.group, colours.secondary, maxLines = 1)
+        Row {
+            Txt("${left.roundToLong()}%", Type.bigNumber.copy(fontFeatureSettings = "tnum"), modifier = Modifier.alignBy(FirstBaseline), maxLines = 1)
+            // Half the big number's em, so the words sit apart from it as a word space at its size would.
+            Spacer(Modifier.width(12.dp))
+            Txt("left this week", Type.title.copy(fontWeight = FontWeight.Medium), colours.secondary, Modifier.alignBy(FirstBaseline), maxLines = 1)
+        }
+        Spacer(Modifier.height(12.dp))
+        Meter(left, colours.accentFill, 8.dp)
+        pool.outlook?.let { outlook ->
+            val soon = (outlook.dry - DisplayClock.now).inWholeSeconds < 6 * 3600
+            Spacer(Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(10.dp).background(if (soon) colours.red else colours.orange, RoundedCornerShape(3.dp)))
+                Spacer(Modifier.width(9.dp))
+                Txt(runsOut(outlook), Type.callout.weight(FontWeight.Medium), if (soon) colours.red else colours.warnInk)
             }
         }
-        pool.ratePerHour?.let { rate -> row { ValueRow(it, "Now", pace(rate)) } }
-        pool.avgPerHour?.let { average -> row { ValueRow(it, "Last day", pace(average)) } }
-        (pool.costPerHour ?: pool.avgCostPerHour)?.takeIf { it > 0 }?.let { cost -> row { ValueRow(it, "On the API", "${dollars(cost)} an hour") } }
-    }
-}
-
-/** What's left over time: a line with the area under it in the accent, from empty at the bottom to full at the top. */
-@Composable
-private fun Chart(history: List<UsageTrend.Level>, capacity: Double) {
-    val accent = colours.accent
-    Canvas(Modifier.fillMaxWidth().height(56.dp)) {
-        val start = history.first().at
-        val span = (history.last().at - start).inWholeMilliseconds.coerceAtLeast(1)
-        fun point(level: UsageTrend.Level) = Offset(
-            size.width * (level.at - start).inWholeMilliseconds / span,
-            size.height * (1 - (level.left / capacity).coerceIn(0.0, 1.0)).toFloat(),
+        val pace = listOfNotNull(
+            pool.ratePerHour?.let { "${oneDecimal(it)}% an hour now" },
+            pool.avgPerHour?.let { "${oneDecimal(it)}% over the last day" },
+            (pool.costPerHour ?: pool.avgCostPerHour)?.takeIf { it > 0 }?.let { "${dollars(it)} an hour on the API" },
         )
-        val line = Path().apply {
-            history.forEachIndexed { i, level -> point(level).let { if (i == 0) moveTo(it.x, it.y) else lineTo(it.x, it.y) } }
+        if (pace.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            // Balanced, so a wrapped line never leaves a word or two alone.
+            Txt(pace.joinToString(" · "), Type.footnote.copy(lineBreak = LineBreak.Heading), colours.secondary)
         }
-        val area = Path().apply {
-            addPath(line)
-            lineTo(size.width, size.height)
-            lineTo(0f, size.height)
-            close()
-        }
-        drawPath(area, accent.copy(alpha = 0.15f))
-        drawPath(line, accent, style = Stroke(1.5.dp.toPx(), join = StrokeJoin.Round))
     }
 }
 
-/** How long there'd be nothing, and which pace says so. */
-private fun away(outlook: UsageTrend.Outlook): String {
-    val parts = buildList {
-        outlook.gapHours?.takeIf { it > 0 }?.let { add("Back ${hoursInWords(it)} later") }
-        if (outlook.atAverage) add("at the last day's pace")
-    }
-    return parts.joinToString(", ").replaceFirstChar { it.uppercase() }
+/** "Runs out Wed 5:41 AM, 3 days early", and "at the last day's pace" when that's the pace that says so. */
+private fun runsOut(outlook: UsageTrend.Outlook): String = buildString {
+    append("Runs out ${clockTime(outlook.dry, weekday = true)}")
+    outlook.gapHours?.takeIf { it > 0 }?.let { append(", ${hoursInWords(it)} early") }
+    if (outlook.atAverage) append(" at the last day's pace")
 }
-
-private fun pace(rate: Double): String = "${oneDecimal(rate)}% an hour"
 
 /** A number with one decimal place, halves away from zero ("3.1"). */
 internal fun oneDecimal(x: Double): String {
@@ -191,40 +142,69 @@ internal fun oneDecimal(x: Double): String {
     return (if (x < 0 && tenths > 0) "-" else "") + "${tenths / 10}.${tenths % 10}"
 }
 
-/** One allowance: its name, when it starts again (or runs out first), how much is used, and a bar. */
+/** One account's card: its address, then a row for each of its limits. */
 @Composable
-private fun UsageBar(place: Place, name: String, window: UsageWindow, runsOut: kotlin.time.Instant?) {
-    val percent = window.percent
-    val colour = if (percent >= 90) colours.red else if (percent >= 70) colours.orange else colours.accent
+private fun AccountCard(account: AccountUsage, trend: UsageTrend?) {
     val now = DisplayClock.now
-    FormRow(place) {
-        Column(Modifier.weight(1f).padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row {
-                Txt(name, Type.body, modifier = Modifier.weight(1f).alignBy(FirstBaseline), maxLines = 1)
-                val resets = window.resets
-                if (runsOut != null && runsOut > now) {
-                    Txt("runs out ${inWords(runsOut, now)}", Type.footnote, colours.warnInk, Modifier.alignBy(FirstBaseline), maxLines = 1)
-                } else if (resets != null) {
-                    Txt("resets ${inWords(resets, now)}", Type.footnote, colours.secondary, Modifier.alignBy(FirstBaseline), maxLines = 1)
-                }
-                Spacer(Modifier.width(8.dp))
-                Txt(
-                    "${percent.roundToLong()}%",
-                    Type.body.copy(fontFeatureSettings = "tnum"),
-                    if (percent >= 90) colours.red else colours.label,
-                    Modifier.alignBy(FirstBaseline),
-                )
+    val limits = buildList {
+        account.fiveHour?.let { add(Triple("5 hours", it, trend?.window(account.id, "5h")?.runsOut)) }
+        account.sevenDay?.let { add(Triple("7 days", it, trend?.window(account.id, "7d")?.runsOut)) }
+        for (m in account.models) add(Triple(m.name, m.window, trend?.window(account.id, m.name)?.runsOut))
+    }
+    CardRow(Place(first = true, last = true), padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
+        Column(Modifier.weight(1f)) {
+            Txt(account.email ?: account.number?.let { "Account $it" } ?: "Account", Type.headline, maxLines = 1)
+            limits.forEachIndexed { i, (name, window, runsOut) ->
+                if (i > 0) Box(Modifier.padding(top = 14.dp).fillMaxWidth().height(1.dp).background(colours.separator))
+                Limit(name, window, runsOut, now)
             }
-            Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)).background(colours.fillTertiary)) {
-                if (percent > 0) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth((percent / 100).toFloat().coerceIn(0f, 1f))
-                            .height(6.dp)
-                            .background(colour, RoundedCornerShape(50)),
-                    )
-                }
+            // Only when it's old enough to matter: a hub that's asleep stops reporting.
+            if ((now - account.at).inWholeSeconds > 3600) {
+                Txt("Read ${inWords(account.at, now)}", Type.footnote, colours.secondary, Modifier.padding(top = 12.dp))
             }
+        }
+    }
+}
+
+/** One limit: its name, when it starts again (or runs out first), how much is used, and a thin meter. */
+@Composable
+private fun Limit(name: String, window: UsageWindow, runsOut: Instant?, now: Instant) {
+    val percent = window.percent
+    val out = runsOut != null && runsOut > now
+    // Amber close to its end or when it runs out before it resets; red only once it's used up.
+    val ink = when {
+        percent >= 100 -> colours.red
+        percent >= 90 || out -> colours.warnInk
+        else -> colours.label
+    }
+    val fill = when {
+        percent >= 100 -> colours.red
+        percent >= 90 || out -> colours.orange
+        else -> colours.accentFill
+    }
+    Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Row {
+            Txt(name, Type.body.weight(FontWeight.SemiBold), modifier = Modifier.alignBy(FirstBaseline), maxLines = 1)
+            Spacer(Modifier.width(8.dp))
+            val resets = window.resets
+            val note = when {
+                out -> "runs out ${inWords(runsOut!!, now)}"
+                resets != null -> "resets ${inWords(resets, now)}"
+                else -> ""
+            }
+            Txt(note, Type.subheadline, if (out) colours.warnInk else colours.secondary, Modifier.weight(1f).alignBy(FirstBaseline), maxLines = 1)
+            Txt("${percent.roundToLong()}%", Type.headline.copy(fontFamily = Faces.display, fontFeatureSettings = "tnum"), ink, Modifier.alignBy(FirstBaseline))
+        }
+        Meter(percent, fill, 6.dp)
+    }
+}
+
+/** A rounded meter, `percent` of it filled. */
+@Composable
+private fun Meter(percent: Double, fill: Color, height: Dp) {
+    Box(Modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(50)).background(colours.fillTertiary)) {
+        if (percent > 0) {
+            Box(Modifier.fillMaxWidth((percent / 100).toFloat().coerceIn(0f, 1f)).height(height).background(fill, RoundedCornerShape(50)))
         }
     }
 }

@@ -1,0 +1,1 @@
+- **The phone's Usage tab opens on one big number,** the share left this week, with a meter and an amber line when it runs out early ("Runs out Wed 5:41 AM, 3 days early"). How fast it's going is one quiet line under it, the chart is gone, and each account is a card with a thin meter per limit that turns amber close to its end.
