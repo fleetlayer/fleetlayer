@@ -69,7 +69,7 @@ struct Config {
     login_hint: Option<String>,
     #[serde(default)]
     heartbeat: Option<Heartbeat>,
-    /// Chat with a page's agent from the page: the control plane and this service's delegate token
+    /// Chat with a page's agent from the page: the control plane and this service's speak token
     /// (`docs/plugins/pages.md`, "Chat"). No chat when absent.
     #[serde(default)]
     control: Option<chat::ControlConfig>,
@@ -489,11 +489,14 @@ impl Handler for Shared {
                 answer(&InitializeResponse {
                     protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
                     agent_capabilities: Capabilities {
-                        meta: Some(ext::meta_with(meta_key::PLUGIN, &PluginMeta::new(Roles {
-                            // `session.status` only updates a page's chat.
-                            events_informational: true,
-                            ..Roles::default()
-                        }))),
+                        meta: Some(ext::meta_with(
+                            meta_key::PLUGIN,
+                            &PluginMeta::new(Roles {
+                                // `session.status` only updates a page's chat.
+                                events_informational: true,
+                                ..Roles::default()
+                            }),
+                        )),
                         ..Default::default()
                     },
                     agent_info: Some(Implementation {

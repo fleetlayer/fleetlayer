@@ -1,14 +1,15 @@
 # The phone app
 
-Fleetlayer's phone app is moving to one Kotlin Multiplatform project with shared Compose Multiplatform screens, for
-iOS and Android alike (sc-9048). Until it's at parity, the apps people use are the older ones beside it.
+Fleetlayer's phone app is one Kotlin Multiplatform project with shared Compose Multiplatform screens, for iOS and
+Android alike (sc-9048). Since 0.2.0 it's the app in the App Store; the older apps beside it are kept until they're
+removed.
 
 | Folder | What it is |
 | --- | --- |
 | `shared/` | The Kotlin Multiplatform module: the core and every screen, for Android, iOS and the JVM. |
 | `androidApp/` | Android's host: an activity that shows the shared app. |
-| `iosApp/` | iOS's host: an Xcode project (`xcodegen generate` there) whose build compiles `shared` into `Shared.framework`. Bundle ID `ai.fleetlayer.app.next` until it replaces `ios/`. |
-| `ios/`, `core/` | The SwiftUI iPhone app and its Swift core, the one in the App Store. |
+| `iosApp/` | iOS's host: an Xcode project (`xcodegen generate` there) whose build compiles `shared` into `Shared.framework`. The App Store build (bundle ID `ai.fleetlayer.app`, passed as `APP_ID`; `ai.fleetlayer.app.next` by default). |
+| `ios/`, `core/` | The older SwiftUI iPhone app and its Swift core, no longer the one in the App Store. |
 | `android/`, `android-core/` | The first Android app, on the Swift core compiled for Android. |
 
 ## Building

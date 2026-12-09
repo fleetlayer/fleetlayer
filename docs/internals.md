@@ -749,13 +749,77 @@ last loaded, and the control plane may pass the same answer on twice. The plugin
 version, writes it to `questions.json` before it tells the device "taken", and sends it to the session with the
 question's ID as its delivery ID, so the node hands it over once.
 
+<!-- generated: questions-states -->
+```mermaid
+stateDiagram-v2
+    state "open" as Open
+    state "answered, not sent yet" as Answered
+    state "answered and sent" as Sent
+    state "withdrawn" as Withdrawn
+    Answered --> Sent: sent to the session, its ID the delivery ID
+    Open --> Answered: the first answer to the open version, written to disk
+    Open --> Withdrawn: the agent withdraws it
+    Sent --> Answered: the plugin restarts
+    [*] --> Open
+```
+<!-- end generated -->
+
+  left: None
+ right: Some("stateDiagram-v2\n    state \"open\" as Open\n    state \"answered, not sent yet\" as Answered\n    state \"answered and sent\" as Sent\n    state \"withdrawn\" as Withdrawn\n    Answered --> Sent: sent to the session, its ID the delivery ID\n    Open --> Answered: the first answer to the open version, written to disk\n    Open --> Withdrawn: the agent withdraws it\n    Sent --> Answered: the plugin restarts\n    [*] --> Open")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
 **The model** (`crates/fleetlayer-models/src/questions.rs`) has one question, two devices, an agent that may replace
 the question once or withdraw it, and a plugin that may restart once, keeping only what it wrote to disk. The rules:
 **at most one device is told its answer was taken**, **a question a device was told it answered never opens again**,
 **an answer is taken only for the version it answers**, and **the session receives the answer at most once**. Each of
-the three checks is needed: without the version check an answer to a replaced question is taken, without the write
-first a restart lets a second device's answer in, and without the question's ID as the delivery ID the session can get
-the answer twice. The model leaves out a question's several parts, who may answer it (`to`), and the notifications
+the three checks is needed:
+
+- **Without the version check**, an answer to a replaced question is taken:
+
+<!-- generated: questions-any-version -->
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant P as Questions plugin
+    participant D0 as Phone
+    participant D1 as Laptop
+    A ->> P: replaces the question (version 2)
+    D0 ->> P: answers version 1: taken
+```
+<!-- end generated -->
+
+- **Without the write first**, a restart lets a second device's answer in:
+
+<!-- generated: questions-unwritten -->
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant P as Questions plugin
+    participant D0 as Phone
+    participant D1 as Laptop
+    D0 ->> P: answers version 1: taken
+    Note over P: restarts, with what's on disk
+    D1 ->> P: answers version 1: taken
+```
+<!-- end generated -->
+
+- **Without the question's ID as the delivery ID**, the session can get the answer twice:
+
+<!-- generated: questions-no-id -->
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant P as Questions plugin
+    participant D0 as Phone
+    participant D1 as Laptop
+    D0 ->> P: answers version 1: taken
+    P ->> A: the answer, as a message
+    Note over P: restarts, with what's on disk
+    P ->> A: the answer, as a message
+```
+<!-- end generated -->
+
+The model leaves out a question's several parts, who may answer it (`to`), and the notifications
 that tell people it's waiting.
 
 ## Sealed names: the control plane never reads a session's name

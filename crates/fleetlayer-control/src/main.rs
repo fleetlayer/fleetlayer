@@ -826,9 +826,9 @@ enum TenantCommand {
 #[derive(Subcommand)]
 enum PersonCommand {
     List,
-    /// Add someone who never signs in, for a test rig or an automation: a member (role member) with no way to sign
-    /// in at all, acted as only through a device token you issue (`device add <handle>`), with the rights the access
-    /// policy gives that person.
+    /// Add someone who never signs in, for a test rig or an automation: role `automation`, in no team, with no way
+    /// to sign in at all, acted as only through a device token you issue (`device add <handle>`), and given only what
+    /// rules naming `person:<handle>` give them.
     Add {
         handle: String,
         /// Their display name. Default: the handle.

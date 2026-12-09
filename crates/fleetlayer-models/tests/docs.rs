@@ -5,6 +5,7 @@ use fleetlayer_models::leases::{self, Guard, Leases, NO_STALE_WRITE};
 use fleetlayer_models::local_send::{self, Ids, LocalSend, RECEIVED_AT_MOST_ONCE};
 use fleetlayer_models::peer_link::{self, NO_FORK_PINNED, PeerLink};
 use fleetlayer_models::peer_send::{self, DELIVERED_AT_MOST_ONCE, LAST_WORD_TRUE, PeerSend};
+use fleetlayer_models::questions::{self, ONCE, ONE_ANSWER, Questions, RIGHT_VERSION};
 use fleetlayer_models::sync_folder::{Fixes, NO_WRITE_IS_LOST, SyncFolder, sequence_diagram, step_diagram};
 
 /// The Mermaid block named `name` in `page`.
@@ -28,6 +29,17 @@ fn the_internals_page_shows_the_models() {
         first_link: false,
     };
     let run = fleetlayer_models::shortest(&model, NO_WRITE_IS_LOST).expect("a lost write");
+
+    // the shortest runs in which a question's answer is taken for the wrong version, by two devices, or arrives twice
+    let asked =
+        Questions { answers_name_their_version: true, written_before_taken: true, delivery_id_is_the_question: true };
+    let any_version =
+        fleetlayer_models::shortest(&Questions { answers_name_their_version: false, ..asked }, RIGHT_VERSION)
+            .expect("an answer to an old version");
+    let unwritten = fleetlayer_models::shortest(&Questions { written_before_taken: false, ..asked }, ONE_ANSWER)
+        .expect("two answers taken");
+    let no_id = fleetlayer_models::shortest(&Questions { delivery_id_is_the_question: false, ..asked }, ONCE)
+        .expect("the answer twice");
 
     // the shortest run in which a check before the write lets an ended lease's write land
     let stale = fleetlayer_models::shortest(&Leases { guard: Guard::Check, clock_may_lag: false }, NO_STALE_WRITE)
@@ -248,6 +260,10 @@ fn the_internals_page_shows_the_models() {
         ("handoff-switch-note-deleted", handoff_switch::sequence_diagram(note_deleted)),
         ("handoff-switch-two-in-tab", handoff_switch::sequence_diagram(two_in_tab)),
         ("handoff-switch-forgotten", handoff_switch::sequence_diagram(forgotten)),
+        ("questions-states", questions::state_diagram()),
+        ("questions-any-version", questions::sequence_diagram(any_version)),
+        ("questions-unwritten", questions::sequence_diagram(unwritten)),
+        ("questions-no-id", questions::sequence_diagram(no_id)),
     ];
     for (name, diagram) in diagrams {
         assert_eq!(

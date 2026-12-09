@@ -8,8 +8,8 @@ options:
     iOS: "17.0"
 settings:
   base:
-    # The app's ID, and its share extension's under it (`<APP_ID>.share`). Until it replaces the SwiftUI app
-    # (apps/mobile/ios), its own, so both can be on one phone; the builds that reach people pass APP_ID=ai.fleetlayer.app.
+    # The app's ID, and its share extension's under it (`<APP_ID>.share`). The App Store build (since 0.2.0, in place of
+    # the SwiftUI app in apps/mobile/ios) passes APP_ID=ai.fleetlayer.app; this default keeps a development build apart.
     APP_ID: ai.fleetlayer.app.next
     # The App Group the app shares with its share extension: the sessions to offer (share.json) and a copy of each
     # device token in the Keychain. App Group IDs are unique across all teams: a build under another team needs its own.
