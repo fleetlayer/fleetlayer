@@ -96,7 +96,7 @@ data class DemoOptions(
     val prompt: String? = null,
     /**
      * With `-demoExtras`, what `docs` asks without stopping (`-demoForm step`): `step`, one step for the person to do
-     * (a Done button, or "Can't do it yet" and a note). Without it, a choice with a recommendation, and words.
+     * (a box to write in, Send and Done). Without it, a choice with a recommendation, and words.
      */
     val form: String? = null,
     /**

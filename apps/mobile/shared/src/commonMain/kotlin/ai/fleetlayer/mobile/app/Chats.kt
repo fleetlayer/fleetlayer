@@ -931,7 +931,8 @@ class Chats(
 
     // Saying
 
-    fun say(text: String, to: Session, images: List<String> = emptyList(), files: List<OutboxFile> = emptyList()) {
+    /** Says something to a session through the outbox; the message's ID, to follow it there. */
+    fun say(text: String, to: Session, images: List<String> = emptyList(), files: List<OutboxFile> = emptyList()): String {
         val message = OutboxMessage(
             id = OutboxMessage.newID(), to = to.address, text = Sayable.normal(text), createdAt = clock(), ifStatusChangedAt = null,
             images = images.ifEmpty { null }, files = files.ifEmpty { null },
@@ -943,6 +944,7 @@ class Chats(
         val after = conversation(to).timeline.items.lastOrNull()?.id
         keepSent(sent + SentMessage(message.id, message.to, message.text, after = after, at = message.createdAt, images = message.images, files = message.files))
         change { it.enqueue(message) }
+        return message.id
     }
 
     /** A change to the outbox: on screen at once, then made by the sender, which saves it, and sending carries on. */

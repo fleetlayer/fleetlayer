@@ -57,6 +57,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -92,7 +93,6 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -715,16 +715,15 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
                         answers.tap(q, option.n)
                     }
                 }
-                if (question.takesWords) {
-                    val placeholder = when (question.kind) {
-                        SessionForm.Kind.TEXT -> "Your answer"
-                        SessionForm.Kind.DONE -> "Add a note, or say what's in the way"
-                        else -> "Or write your own"
-                    }
-                    // Return starts a new line: the answer reaches the agent as a message, line breaks and all. (A
-                    // blocked session's menu keeps one line: its own box would take a line break as Enter.)
-                    WordsField(placeholder, answers.typed(q), answers.typing(q), open, lines = WORDS_LINES) { answers.type(q, it) }
+                // Every question has a box to write in (Nathan, 9 Dec). Return starts a new line: the answer reaches the
+                // agent as a message, line breaks and all. (A blocked session's menu keeps one line: its own box would
+                // take a line break as Enter.)
+                val placeholder = when (question.kind) {
+                    SessionForm.Kind.TEXT -> "Your answer"
+                    SessionForm.Kind.DONE -> "Write to the agent"
+                    else -> "Or write your own"
                 }
+                WordsField(placeholder, answers.typed(q), answers.typing(q), open, lines = WORDS_LINES) { answers.type(q, it) }
             }
         }
         SendButton("Send", answers.complete && open, busy) {
@@ -751,31 +750,24 @@ private fun FormProblem(state: Chats.FormState, drop: (() -> Unit)? = null) {
 }
 
 /**
- * A step for the person (Nathan, 8 Dec, q_37): one tap on Done answers it; "Can't do it yet" opens a box for a note,
- * sent on its own.
+ * A step for the person (Nathan, 8 Dec, q_37), with a box to write in always open (Nathan, 9 Dec): its arrow sends the
+ * words alone, for when it isn't done; Done answers it, with the words or without.
  */
 @Composable
 private fun StepView(form: SessionForm, open: Boolean, busy: Boolean, go: (List<FormAnswer>) -> Unit, dismiss: () -> Unit) {
-    var noting by remember(form.id, form.version) { mutableStateOf(false) }
     var note by remember(form.id, form.version) { mutableStateOf("") }
+    // Which went, so the spinner stays on the one pressed until the fleet takes the answer.
+    var sentDone by remember(form.id, form.version) { mutableStateOf(true) }
     QuestionText(form.questions[0].question)
-    when {
-        noting -> {
-            // The placeholder goes once there are words, so the box says what it's for above it (as the dashboard does).
-            Txt("Can't do it yet: tell the agent why", Type.caption, colours.secondary)
-            // Opened to write in: the box takes the keyboard at once, as the dashboard's does.
-            val focus = remember { FocusRequester() }
-            WordsField("What's in the way?", note, true, open, lines = WORDS_LINES, focus = focus) { note = it }
-            LaunchedEffect(Unit) { focus.requestFocus() }
-            SendButton("Send note", open && note.isNotBlank(), busy) { go(form.stepAnswers(note)) }
-            StepLink("Never mind") { noting = false }
-        }
-        else -> {
-            SendButton("Done", open, busy) { go(form.stepAnswers()) }
-            StepLink("Can't do it yet") { noting = true }
-            DismissButton(open, dismiss)
-        }
+    WordsField("Write to the agent", note, note.isNotEmpty(), open, lines = WORDS_LINES, sending = busy && !sentDone, send = {
+        sentDone = false
+        go(form.stepAnswers(note, done = false))
+    }) { note = it }
+    SendButton("Done", open, busy && sentDone) {
+        sentDone = true
+        go(form.stepAnswers(note))
     }
+    if (open) StepLink("Dismiss", dismiss)
 }
 
 @Composable
@@ -840,31 +832,55 @@ private fun OptionCard(
 
 /** A field for a prompt's typed answer, lit while it's the one chosen. */
 @Composable
-private fun WordsField(
+internal fun WordsField(
     placeholder: String,
     text: String,
     chosen: Boolean,
     enabled: Boolean,
     lines: Int = 1,
-    focus: FocusRequester? = null,
+    corner: Dp = 12.dp,
+    sending: Boolean = false,
+    send: (() -> Unit)? = null,
     change: (String) -> Unit,
 ) {
-    Box(
+    Row(
         Modifier
             .fillMaxWidth()
-            .background(if (chosen && text.isNotBlank()) colours.accent.copy(alpha = 0.15f) else colours.fillTertiary, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .background(if (chosen && text.isNotBlank()) colours.accent.copy(alpha = 0.15f) else colours.fillTertiary, RoundedCornerShape(corner))
+            .padding(start = 12.dp, end = if (send != null) 6.dp else 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.Bottom,
     ) {
-        Field(placeholder, text, { if (enabled) change(it) }, FieldKind.MESSAGE, focus = focus, style = Type.subheadline, lines = lines)
+        Field(placeholder, text, { if (enabled) change(it) }, FieldKind.MESSAGE, Modifier.weight(1f).padding(vertical = 6.dp), style = Type.subheadline, lines = lines)
+        // With a way to send, the message bar's round arrow sits at the right edge, and only once there are words.
+        if (send != null && (sending || text.isNotBlank())) {
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier
+                    .size(30.dp)
+                    .background(colours.accent, CircleShape)
+                    .clickable(remember { MutableInteractionSource() }, indication = null, enabled = enabled && !sending, onClick = send)
+                    .semantics { contentDescription = "Send" },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (sending) Spinner(Modifier.semantics { contentDescription = "Sending" }, size = 16.dp, colour = Color.White) else Symbol(Symbols.arrowUp, Color.White, 16.dp)
+            }
+        }
     }
 }
 
 /** How many lines a question's own-words box grows to before it scrolls. */
-private const val WORDS_LINES = 8
+internal const val WORDS_LINES = 8
 
 @Composable
-private fun SendButton(title: String, enabled: Boolean, busy: Boolean = false, go: () -> Unit) {
-    BigButton(enabled = enabled && !busy, prominent = true, modifier = Modifier.fillMaxWidth(), height = 42.dp, go = go) { ink ->
+private fun SendButton(
+    title: String,
+    enabled: Boolean,
+    busy: Boolean = false,
+    prominent: Boolean = true,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+    go: () -> Unit,
+) {
+    BigButton(enabled = enabled && !busy, prominent = prominent, modifier = modifier, height = 42.dp, go = go) { ink ->
         // While it goes: a spinner in place of the words, so the button keeps its size.
         if (busy) Spinner(Modifier.semantics { contentDescription = "Sending your answer" }, size = 18.dp, colour = ink) else Txt(title, Type.subheadline.weight(FontWeight.SemiBold), ink)
     }

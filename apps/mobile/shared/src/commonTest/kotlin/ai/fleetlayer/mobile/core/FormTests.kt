@@ -20,7 +20,7 @@ class FormTests {
                "questions":[
                  {"header":"Lead with","question":"Which setup first?","kind":"one","recommended":1,
                   "options":[{"label":"Mac","description":"Five minutes"},{"label":"Server","preview":"fleetlayer up"}]},
-                 {"question":"Which ones?","kind":"many","other":false,"options":[{"label":"A"},{"label":"B"}]},
+                 {"question":"Which ones?","kind":"many","options":[{"label":"A"},{"label":"B"}]},
                  {"question":"Ship it?","kind":"yesNo"},
                  {"question":"Anything else?","kind":"text"},
                  {"question":"Create the key","kind":"done","options":[{"label":"Done"}]}]},
@@ -37,10 +37,6 @@ class FormTests {
         assertEquals(listOf("Done"), f.questions[4].choices.map { it.label })
         assertEquals(1, f.questions[0].recommended)
         assertEquals("fleetlayer up", f.questions[0].options[1].preview)
-        // Words are on unless the form says otherwise; a text question always takes them.
-        assertTrue(f.questions[0].takesWords)
-        assertFalse(f.questions[1].takesWords)
-        assertTrue(f.questions[3].takesWords)
         // A yes-or-no question with no options listed offers Yes and No; a text question offers none.
         assertEquals(listOf("Yes", "No"), f.questions[2].choices.map { it.label })
         assertEquals(emptyList(), f.questions[3].choices)
@@ -63,7 +59,7 @@ class FormTests {
             "f-1", 3,
             questions = listOf(
                 SessionForm.Question(question = "One", options = listOf(SessionForm.Option("a"), SessionForm.Option("b"))),
-                SessionForm.Question(question = "Many", kind = SessionForm.Kind.MANY, other = false, options = listOf(SessionForm.Option("a"), SessionForm.Option("b"))),
+                SessionForm.Question(question = "Many", kind = SessionForm.Kind.MANY, options = listOf(SessionForm.Option("a"), SessionForm.Option("b"))),
                 SessionForm.Question(question = "Words", kind = SessionForm.Kind.TEXT),
             ),
         )
@@ -73,7 +69,7 @@ class FormTests {
         assertEquals(listOf(0, 1), prompt.questions[0].options.map { it.n })
         assertEquals(SessionForm.WORDS, prompt.questions[0].other)
         assertEquals(true, prompt.questions[1].multiSelect)
-        assertNull(prompt.questions[1].other)
+        assertEquals(SessionForm.WORDS, prompt.questions[1].other, "every question takes words (Nathan, 9 Dec)")
         assertEquals(SessionForm.WORDS, prompt.questions[2].other)
 
         val answers = f.answers(listOf(PromptAnswer(pick = 1), PromptAnswer(picks = listOf(0, 1)), PromptAnswer(text = "  Keep it short ")))
@@ -145,14 +141,15 @@ class FormTests {
         assertNull(formSessionMark(running))
     }
 
-    /** A lone step is answered in one tap (Nathan, 8 Dec, q_37): Done, or only a note saying what's in the way. */
+    /** A lone step is answered in one tap (Nathan, 8 Dec, q_37): Done with words or without, or Send with words alone. */
     @Test
-    fun aLoneStepIsAnsweredWithDoneOrANote() {
+    fun aLoneStepIsAnsweredWithDoneOrWords() {
         val step = SessionForm("q_7", 1, questions = listOf(SessionForm.Question(question = "Create the key", kind = SessionForm.Kind.DONE)))
         assertTrue(step.oneClick)
         assertEquals(listOf(FormAnswer(chosen = listOf(0))), step.stepAnswers())
-        assertEquals(listOf(FormAnswer(text = "the console is down")), step.stepAnswers("  the console is down "))
-        assertEquals(listOf(FormAnswer(chosen = listOf(0))), step.stepAnswers("   "), "a blank note is Done")
+        assertEquals(listOf(FormAnswer(chosen = listOf(0), text = "made it in staging")), step.stepAnswers("  made it in staging "))
+        assertEquals(listOf(FormAnswer(text = "the console is down")), step.stepAnswers("  the console is down ", done = false))
+        assertEquals(listOf(FormAnswer(chosen = listOf(0))), step.stepAnswers("   ", done = false), "blank words are Done")
         val two = SessionForm("q_8", 1, questions = step.questions + SessionForm.Question(question = "Anything else?", kind = SessionForm.Kind.TEXT))
         assertFalse(two.oneClick, "in a form of several, Done is a box to tick")
     }

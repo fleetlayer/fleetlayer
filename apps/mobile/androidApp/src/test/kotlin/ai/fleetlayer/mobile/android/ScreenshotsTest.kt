@@ -65,9 +65,9 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "usage" to Screen(listOf("-place.tab", "4"), "Usage"),
             "settings" to Screen(listOf("-place.tab", "3"), "Settings"),
             // The question before the system's own about notifications (sc-11101).
-            // A lone step's "Can't do it yet" opened and a note typed (sc-11467): the box takes the keyboard as it opens.
-            "step-note" to Screen(listOf("-demoExtras", "-demoForm", "step", "-place.sessions", "docs-1@server"), "Can't do it yet") {
-                onNodeWithText("Can't do it yet").performClick()
+            // A lone step with words typed in its box, which is always open (Nathan, 9 Dec): Send and Done beside it.
+            "step-note" to Screen(listOf("-demoExtras", "-demoForm", "step", "-place.sessions", "docs-1@server"), "Write to the agent") {
+                onNodeWithText("Write to the agent").performClick()
                 waitForIdle()
                 onNode(isFocused()).performTextInput("The hosting console is down for maintenance until noon.")
             },

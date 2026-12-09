@@ -46,8 +46,6 @@ data class SessionForm(
         val options: List<Option> = emptyList(),
         /** The option the agent recommends, by its place in [options]. */
         val recommended: Int? = null,
-        /** Whether the person may write their own words in place of choosing. */
-        val other: Boolean = true,
     ) {
         /** What's offered to choose from: a yes-or-no question's Yes and No when the form didn't list them; a step's Done. */
         val choices: List<Option>
@@ -57,20 +55,22 @@ data class SessionForm(
                 kind == Kind.DONE -> listOf(Option("Done"))
                 else -> options
             }
-
-        /** Whether it takes typed words: always for a text question, else when the form lets the person write their own. */
-        val takesWords: Boolean get() = kind == Kind.TEXT || other
     }
 
     /**
-     * One step for the person and nothing else (Nathan, 8 Dec, q_37): answered with one tap on Done, or with a note
-     * saying why it can't be done yet. A form of several questions ticks a step's Done like any other box.
+     * One step for the person and nothing else (Nathan, 8 Dec, q_37): answered with one tap on Done, with words or
+     * without, or with words alone. A form of several questions ticks a step's Done like any other box.
      */
     val oneClick: Boolean get() = questions.size == 1 && questions[0].kind == Kind.DONE
 
-    /** A one-click step's answers: Done, or only the person's note. */
-    fun stepAnswers(note: String? = null): List<FormAnswer> =
-        listOf(note?.trim()?.ifEmpty { null }?.let { FormAnswer(text = it) } ?: FormAnswer(chosen = listOf(0)))
+    /**
+     * A one-click step's answers: Done, with the person's words when they wrote any, or (Send, [done] false) their
+     * words alone. Blank words are no words, so Send with none is Done.
+     */
+    fun stepAnswers(note: String? = null, done: Boolean = true): List<FormAnswer> {
+        val words = note?.trim()?.ifEmpty { null }
+        return listOf(FormAnswer(chosen = if (done || words == null) listOf(0) else null, text = words))
+    }
 
     /** Whether this person may answer it: it names nobody, or names them. */
     fun forPerson(handle: String?): Boolean = to == null || handle == null || to == handle
@@ -89,7 +89,8 @@ data class SessionForm(
                 // A step's Done is a box to tick, then send, with words beside it: a pick-any of one.
                 multiSelect = q.kind == Kind.MANY || q.kind == Kind.DONE,
                 options = q.choices.mapIndexed { i, o -> BlockedPrompt.Option(i, o.label, o.description, o.preview) },
-                other = if (q.takesWords) WORDS else null,
+                // Every question takes words (Nathan, 9 Dec): they're how the person redirects the agent.
+                other = WORDS,
             )
         },
     )
@@ -136,7 +137,6 @@ data class SessionForm(
                     }
                 } ?: emptyList(),
                 recommended = lenient { o.optional("recommended") { it.asInt() } },
-                other = lenient { o.optional("other") { it.asBoolean() } } ?: true,
             )
         }
     }
