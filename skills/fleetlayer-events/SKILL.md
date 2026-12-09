@@ -67,7 +67,8 @@ fleetlayer unsubscribe infrastructure-alerts
   starts it (resumes its newest session in that folder, or starts a fresh one there) with the event as its first
   prompt (marked as outside data), at most once in ten minutes; it then reads the rest with `fleetlayer events`. Give it a `--subject`, or a
   busy channel brings it back every ten minutes. Closing it doesn't stop that: `fleetlayer unsubscribe … --target <tab>@<node>` does
-  (`fleetlayer session close` prints the command).
+  (`fleetlayer session close` prints the command). Before removing a closed session's folder (its worktree), hand its
+  subscriptions to whoever owns the work now or unsubscribe them: a start that finds no folder turns starting off.
 - **CI and pull requests: subscribe, never poll.** After a push, `fleetlayer subscribe ci --commit` and carry on;
   a failure wakes you at once, and one summary when every workflow has finished (on CircleCI with dynamic config,
   the workflows the setup workflow continued into too: don't poll CircleCI after the setup's result). A workflow the summary lists as

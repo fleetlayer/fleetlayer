@@ -1338,6 +1338,37 @@ pub async fn failed_starts(db: &Db, since: i64) -> anyhow::Result<Vec<(String, S
         .collect())
 }
 
+/// Subscription `id` no longer starts its session (its folder is gone, sc-10725): it stays, delivering to the session
+/// while it runs, and its last start's error stays as why.
+pub async fn stop_starting(db: &Db, id: i64) -> anyhow::Result<()> {
+    sqlx::query("UPDATE subscriptions SET start = 0 WHERE id = ?").bind(id).execute(db).await?;
+    Ok(())
+}
+
+/// Subscriptions that stopped starting their session since `since` ([`stop_starting`]), every tenant:
+/// `(tenant, subscription, why)`.
+pub async fn stopped_starts(db: &Db, since: i64) -> anyhow::Result<Vec<(String, Subscription, String)>> {
+    let rows = sqlx::query(
+        "SELECT tenant, channel, subject, target, last_start_error FROM subscriptions
+         WHERE start = 0 AND last_start_error IS NOT NULL AND last_start_error_at >= ?",
+    )
+    .bind(since)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let s = Subscription {
+                channel: r.get("channel"),
+                subject: r.get("subject"),
+                target: r.get("target"),
+                ..Default::default()
+            };
+            (r.get("tenant"), s, r.get("last_start_error"))
+        })
+        .collect())
+}
+
 pub async fn unsubscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Result<bool> {
     // Its own subscriptions by its tab, or by the session that made them (a renamed session's).
     let session = session_subject(db, tenant, &s.target).await;

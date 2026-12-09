@@ -2512,7 +2512,6 @@ pub async fn healthz(
         degraded.extend(crate::windows::problems(&app.db).await);
         degraded.extend(crate::hooks::parser_problems(&app.db).await);
         degraded.extend(crate::hooks::delivery_problems(&app.db).await);
-        degraded.extend(crate::starts::problems(&app.db).await);
         degraded.extend(crate::pausing::problems(&app.db).await);
         degraded.extend(crate::approvers::problems(&app.db).await);
         degraded.extend(crate::session_rules::problems(&app).await);
@@ -2555,6 +2554,8 @@ pub async fn healthz(
     warnings.extend(crate::key_log::warnings());
     if db_free {
         warnings.extend(crate::link_alerts::refused_warnings(&app).await);
+        // One subscription's session that can't start is its owner's to fix, not the plane's health (sc-10725).
+        warnings.extend(crate::starts::problems(&app.db).await);
     }
     let status = if !ok && q.contains_key("strict") { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };
     // The plane's ID (public anyway, on its card) and whether its owner made the root: what a hosted cell's manager

@@ -1046,7 +1046,12 @@ fn check_dir(cwd: &str, home: &std::path::Path) -> Result<String, RpcError> {
     if !cwd.starts_with('/') {
         return Err(RpcError::invalid_params(format!("{cwd} isn't an absolute folder")));
     }
-    let real = std::fs::canonicalize(cwd).map_err(|_| RpcError::refused(format!("there's no folder {cwd}")))?;
+    let real = std::fs::canonicalize(cwd).map_err(|_| {
+        // `reason` tells a control plane starting it for a subscription that this won't pass by itself (sc-10725).
+        let mut e = RpcError::refused(format!("there's no folder {cwd}"));
+        e.data = Some(serde_json::json!({"reason": "no_folder"}));
+        e
+    })?;
     if !real.is_dir() {
         return Err(RpcError::refused(format!("{cwd} isn't a folder")));
     }

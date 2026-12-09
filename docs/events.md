@@ -79,7 +79,12 @@ fleetlayer subscriptions                                                     # "
   that stops it (`fleetlayer unsubscribe … --target <tab>@<node>`), and so does the deck's close. Subscribing again
   without `--start` keeps the subscription but turns starting off.
 - **When it can't:** the subscription keeps its last error (`fleetlayer subscriptions`), the event's delivery result says
-  so, and the control plane's `/healthz` reports degraded while a subscription's last start failed within the hour.
+  so, and the control plane's `/healthz` lists it among its warnings while a subscription's last start failed within
+  the hour. One session's setup never turns the plane's strict health check red, so it can't hide a real failure.
+- **When its folder is gone** (a worktree removed after its session closed), the first start that finds no folder
+  turns starting off: the subscription stays, delivering to the session while it runs, and `/healthz` warns for a day
+  that it stopped. Subscribe again with `--start` once the folder is back, or unsubscribe it. Before removing a closed
+  session's folder, hand its subscriptions to whoever owns the work now, or unsubscribe them.
 
 ## Events nobody hears
 

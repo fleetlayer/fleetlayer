@@ -324,8 +324,21 @@ async fn make(app: &App, id: i64) {
             deliver_there(p.sub.target.clone()).await;
             ended(None).await
         }
+        // Its folder is gone (a worktree removed after its session closed): no later event would start it either, so
+        // the subscription stops starting it, rather than failing at every event (sc-10725).
+        Err(e) if no_folder(&e) => {
+            ended(Some(format!("{}: it no longer starts its session", e.message))).await;
+            if let Err(err) = db::stop_starting(&app.db, id).await {
+                tracing::warn!("stopping a subscription's starts: {err}");
+            }
+        }
         Err(e) => ended(Some(e.message)).await,
     }
+}
+
+/// Whether a start failed because the session's folder is gone.
+fn no_folder(e: &RpcError) -> bool {
+    e.data.as_ref().is_some_and(|d| d["reason"] == "no_folder")
 }
 
 /// The subject of `target`'s first start subscription on `channel` the event's `subjects` match (None: the whole
@@ -491,21 +504,33 @@ fn resume_gone(e: &RpcError) -> bool {
     matches!(e.code, code::NO_SUCH | code::UNKNOWN_SESSION)
 }
 
-/// Subscriptions whose last start failed within the hour, for `/healthz`.
+/// Subscriptions whose last start failed within the hour, and those that stopped starting their session within the
+/// day (its folder gone), for `/healthz`'s warnings: one session's setup, never the control plane's health, so they
+/// don't turn a strict check red and hide a real failure behind them (sc-10725).
 pub async fn problems(db: &db::Db) -> Vec<String> {
-    let since = db::now_ms() - 3600 * 1000;
-    let Ok(failed) = db::failed_starts(db, since).await else { return vec![] };
-    failed
-        .into_iter()
-        .map(|(_, s)| {
-            let on = match &s.subject {
-                Some(subj) => format!("{} (subject {subj})", s.channel),
-                None => s.channel.clone(),
-            };
-            let err = s.start.and_then(|w| w.last_start_error).unwrap_or_default();
-            format!("{}'s subscription to {on} couldn't start its session within the last hour: {err}", s.target)
-        })
-        .collect()
+    let now = db::now_ms();
+    let on = |s: &db::Subscription| match &s.subject {
+        Some(subj) => format!("{} (subject {subj})", s.channel),
+        None => s.channel.clone(),
+    };
+    let mut out = vec![];
+    if let Ok(failed) = db::failed_starts(db, now - 3600 * 1000).await {
+        out.extend(failed.into_iter().map(|(_, s)| {
+            let err = s.start.as_ref().and_then(|w| w.last_start_error.clone()).unwrap_or_default();
+            format!("{}'s subscription to {} couldn't start its session within the last hour: {err}", s.target, on(&s))
+        }));
+    }
+    if let Ok(stopped) = db::stopped_starts(db, now - 24 * 3600 * 1000).await {
+        out.extend(stopped.into_iter().map(|(_, s, err)| {
+            format!(
+                "{}'s subscription to {} stopped starting its session ({err}): subscribe it again with --start once \
+                 its folder is back, or unsubscribe it",
+                s.target,
+                on(&s)
+            )
+        }));
+    }
+    out
 }
 
 /// The note `fleetlayer session close` gives when the closed session has subscriptions that start it again.
@@ -551,6 +576,8 @@ mod tests {
         /// Tabs that run, which take deliveries; and what they got.
         running: AsyncMutex<Vec<String>>,
         delivered: AsyncMutex<Vec<String>>,
+        /// Folders that are gone: a start in one is refused as the node does (`no_folder`).
+        missing: AsyncMutex<Vec<String>>,
     }
 
     #[async_trait]
@@ -561,6 +588,13 @@ mod tests {
                     && self.gone.lock().await.iter().any(|g| g == id)
                 {
                     return Err(RpcError::no_such(&format!("no session {id} to resume"), vec![]));
+                }
+                if let Some(cwd) = p["cwd"].as_str()
+                    && self.missing.lock().await.iter().any(|m| m == cwd)
+                {
+                    let mut e = RpcError::refused(format!("there's no folder {cwd}"));
+                    e.data = Some(json!({"reason": "no_folder"}));
+                    return Err(e);
                 }
                 self.starts.lock().await.push(p.clone());
                 let tab = p["tab"].as_str().unwrap_or("x").to_string();
@@ -843,6 +877,37 @@ mod tests {
         }
         assert!(starts(&node, 1).await.is_empty());
         assert!(record(&app).await.last_start_error.unwrap().contains("may not start"));
+    }
+
+    /// A subscription whose session's folder is gone stops starting it at the first refusal, and says so among the
+    /// health warnings for a day, never as a problem with the plane (sc-10725).
+    #[tokio::test]
+    async fn a_subscription_whose_folder_is_gone_stops_starting_its_session() {
+        let (app, node) = fleet(AUTONOMOUS).await;
+        node.missing.lock().await.push("/srv/gone".into());
+        db::subscribe(&app.db, "default", &subscription(Some("/srv/gone"))).await.unwrap();
+        publish(&app, 1).await;
+        let mut subs = vec![];
+        for _ in 0..100 {
+            subs = db::subscriptions(&app.db, "default").await.unwrap();
+            if subs[0].start.is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(subs[0].start.is_none(), "it no longer starts the session");
+        assert_eq!(subs.len(), 1, "the subscription stays");
+        let p = problems(&app.db).await;
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].starts_with("sentry-errors@infra's subscription to errors (subject talira) stopped starting"),
+            "{p:?}"
+        );
+        assert!(p[0].contains("there's no folder /srv/gone"), "{p:?}");
+        assert!(close_note(&app, "default", "sentry-errors@infra").await.is_none());
+        // Another event starts nothing.
+        publish(&app, 2).await;
+        assert!(starts(&node, 1).await.is_empty());
     }
 
     #[tokio::test]
