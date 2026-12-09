@@ -212,6 +212,12 @@ On `SIGTERM` the control plane stops within a few seconds: it stops taking reque
 "restarting" (WebSocket close code 1012), so the nodes reconnect as soon as the new pod listens, and closes the
 database cleanly. Upgrades then cost nodes a few seconds of reconnecting.
 
+With `Recreate`, the plane is down from the moment the old pod stops until the new one is ready, and everything that
+runs before the new pod listens adds to that. An init container that downloads the binary did so on one deploy: about
+25 of its 30 seconds down. Put the binary in the image (or on a volume filled before the old pod stops), so the gap is
+only the restart itself. Plugins that read the plane on a timer retry within seconds after a failed read and report a
+problem only after 90 seconds of failures, so a short gap doesn't fail their health checks.
+
 After an upgrade, check it from outside before you call it done, and roll back if the check fails:
 `scripts/smoke https://fleet.example.com --hooks https://hooks.example.com --commit <sha>` (from the Fleetlayer repo;
 it needs curl and jq) waits up to a minute for `/healthz` to answer healthy, checks that `/version` reports the commit

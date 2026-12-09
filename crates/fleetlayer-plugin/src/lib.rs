@@ -19,6 +19,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 pub use fleetlayer_protocol as protocol;
 
 pub mod claude;
+pub mod outage;
 pub mod relay;
 
 /// Answers what the other side sends. Each request and notification runs in its own task, so a slow one never holds
@@ -393,7 +394,6 @@ pub async fn serve_stdio<H: Handler>(handler: Arc<H>) {
     let (_peer, task) = connect(tokio::io::stdin(), tokio::io::stdout(), handler);
     let _ = task.await;
 }
-
 
 /// Tell the node a session's details changed (`session/update` with a session-info update): what session-manager
 /// plugins send when an agent's status, or its title, changes.

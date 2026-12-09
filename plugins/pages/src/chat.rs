@@ -737,11 +737,9 @@ pub struct Chat {
     kick: tokio::sync::Notify,
     last_fleet: std::sync::Mutex<Option<Instant>>,
     /// Why reading the fleet failed, and since when; cleared by a read that works.
-    fleet_error: std::sync::Mutex<Option<(String, Instant)>>,
+    /// Whether reading the fleet fails: retried soon, a problem only past a plane's restart (sc-11863).
+    fleet_error: std::sync::Mutex<fleetlayer_plugin::outage::Outage>,
 }
-
-/// How long the fleet may stay unreadable before the service reports it as a problem.
-const FLEET_PROBLEM_AFTER: Duration = Duration::from_secs(120);
 
 impl Chat {
     pub fn new(control: Control, state: &Path) -> anyhow::Result<Chat> {
@@ -1061,15 +1059,19 @@ impl Chat {
     /// every session as offline, though messages still go through.
     pub fn fleet_problem(&self) -> Option<String> {
         let err = self.fleet_error.lock().unwrap_or_else(|e| e.into_inner());
-        err.as_ref()
-            .filter(|(_, since)| since.elapsed() >= FLEET_PROBLEM_AFTER)
+        err.problem(fleetlayer_plugin::outage::PROBLEM_AFTER)
             .map(|(e, _)| format!("page chats can't read the fleet from the control plane: {e}"))
+    }
+
+    /// How soon the fleet is read again after a read, when nothing waits and no chat is open.
+    #[cfg(test)]
+    pub fn idle_read_after_for_test(&self) -> Duration {
+        self.fleet_error.lock().unwrap_or_else(|e| e.into_inner()).next_read(Duration::from_secs(300))
     }
 
     #[cfg(test)]
     pub fn fleet_failed_for_test(&self, e: &str, ago: Duration) {
-        let since = Instant::now().checked_sub(ago).unwrap_or_else(Instant::now);
-        *self.fleet_error.lock().unwrap_or_else(|e| e.into_inner()) = Some((e.to_string(), since));
+        self.fleet_error.lock().unwrap_or_else(|e| e.into_inner()).failed_since_for_test(e, ago);
     }
 
     pub fn seen(&self, address: &str) -> Option<Seen> {
@@ -1157,14 +1159,12 @@ impl Chat {
         *self.last_fleet.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         let v = match self.control.fleet().await {
             Ok(v) => {
-                *self.fleet_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                self.fleet_error.lock().unwrap_or_else(|e| e.into_inner()).ok();
                 v
             }
             Err(e) => {
                 tracing::warn!("reading the fleet for page chats: {e}");
-                let mut err = self.fleet_error.lock().unwrap_or_else(|e| e.into_inner());
-                let since = err.as_ref().map_or_else(Instant::now, |(_, t)| *t);
-                *err = Some((e, since));
+                self.fleet_error.lock().unwrap_or_else(|e| e.into_inner()).failed(e);
                 return;
             }
         };
@@ -1403,10 +1403,10 @@ impl Chat {
         loop {
             let busy =
                 !self.waiting.lock().unwrap_or_else(|e| e.into_inner()).is_empty() || self.updates.receiver_count() > 0;
-            let due =
-                self.last_fleet.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|t| {
-                    t.elapsed() >= if busy { Duration::from_secs(10) } else { Duration::from_secs(300) }
-                });
+            // Soon again after a failed read, so a plane's restart is over by the next heartbeat (sc-11863).
+            let every = if busy { Duration::from_secs(10) } else { Duration::from_secs(300) };
+            let every = self.fleet_error.lock().unwrap_or_else(|e| e.into_inner()).next_read(every);
+            let due = self.last_fleet.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|t| t.elapsed() >= every);
             if due {
                 self.read_fleet().await;
             }
