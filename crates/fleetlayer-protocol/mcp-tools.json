@@ -345,7 +345,7 @@
           "type": "string"
         },
         "tab": {
-          "description": "The tab's name. Default: the session's old tab, else \"resumed <id>\". With no session ID: the tab whose most recent session to resume (it opens under the same name)",
+          "description": "The tab's name. Default: the session's old tab (kept after it closed), else \"resumed <id>\". With no session ID: the tab whose most recent session to resume (it opens under the same name)",
           "type": "string"
         },
         "wait": {

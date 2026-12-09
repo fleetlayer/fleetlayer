@@ -591,8 +591,8 @@ enum SessionCommand {
         /// The node it's stored on. Default: found from the session ID.
         #[arg(long)]
         on: Option<String>,
-        /// The tab's name. Default: the session's old tab, else "resumed <id>". With no session ID: the tab whose most
-        /// recent session to resume (it opens under the same name).
+        /// The tab's name. Default: the session's old tab (kept after it closed), else "resumed <id>". With no session
+        /// ID: the tab whose most recent session to resume (it opens under the same name).
         #[arg(long)]
         tab: Option<String>,
         /// A different folder than the one it worked in.

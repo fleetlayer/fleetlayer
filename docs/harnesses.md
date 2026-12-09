@@ -137,7 +137,7 @@ again, is on each one's page: [pi](plugins/pi.md), [Codex](plugins/codex.md), [O
 ```sh
 fleetlayer session start --tab review --cwd ~/src/app --harness opencode --model anthropic/claude-sonnet-5-5 --prompt "…"
 fleetlayer session start --tab notes --cwd ~/src/app --harness pi --model sonnet --effort high
-fleetlayer session resume <session-id>      # finds the harness and folder itself
+fleetlayer session resume <session-id>      # finds the harness, folder and old tab name itself
 ```
 
 A start may name only a harness the target node offers (`fleetlayer me` lists them); any other name is refused with

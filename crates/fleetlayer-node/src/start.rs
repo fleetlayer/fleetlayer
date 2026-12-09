@@ -743,10 +743,17 @@ async fn plan(node: &Node, spec: &StartSpec) -> Result<Plan, RpcError> {
                 RpcError::new(code::UNKNOWN_SESSION, format!("{} doesn't know where session {id} worked", node.name))
             })?;
             let harness = spec.harness.clone().or(located.map(|l| l.harness)).unwrap_or_else(|| "claude".into());
+            // Its old tab, from the registry while it remembers the session, else as the node kept it (sc-10739), unless
+            // another session runs under that name now.
+            let old = known
+                .as_ref()
+                .and_then(|s| s.tab().map(str::to_string))
+                .or_else(|| crate::last_tabs::of(node, id))
+                .filter(|t| !running.iter().any(|s| s.tab() == Some(t.as_str())));
             let tab = spec
                 .tab
                 .clone()
-                .or(known.as_ref().and_then(|s| s.tab().map(str::to_string)))
+                .or(old)
                 .unwrap_or_else(|| format!("resumed {}", id.chars().take(8).collect::<String>()));
             (tab, cwd, harness)
         }
