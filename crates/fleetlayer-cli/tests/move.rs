@@ -366,9 +366,10 @@ fn the_control_plane_moves_and_its_nodes_follow() {
 
     // The node followed: it links to the new address with the same token and key (the control plane refuses a
     // changed key), and kept the address in its node.yaml.
-    common::wait_linked(
+    common::wait_linked_showing(
         "the node to link to the moved control plane",
         &[(&f.a.home, &|| f.a.fleetlayer(&["--json", "status"]))],
+        &[&f.b.home],
     );
     assert_eq!(f.a.status().unwrap()["publicKey"], key.as_str());
     let node_yaml = f.a.read(".config/fleetlayer/node.yaml");

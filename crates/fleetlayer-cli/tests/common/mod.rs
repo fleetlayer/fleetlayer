@@ -68,6 +68,13 @@ pub const LINK_SECS: u64 = 60;
 /// nothing about why (sc-9551, sc-11795).
 #[allow(dead_code, reason = "not every test waits for a node to link")]
 pub fn wait_linked(what: &str, nodes: &[Node]) {
+    wait_linked_showing(what, nodes, &[]);
+}
+
+/// [`wait_linked`], with the logs of `also` on a timeout too: a home that runs the control plane but none of `nodes`
+/// (a hub a node joins, the machine a plane moved to), whose plane's log says why a link was refused.
+#[allow(dead_code, reason = "not every test waits for a node to link")]
+pub fn wait_linked_showing(what: &str, nodes: &[Node], also: &[&Path]) {
     let linked = |status: &dyn Fn() -> std::process::Output| {
         serde_json::from_slice::<serde_json::Value>(&status().stdout).is_ok_and(|s| s["control"]["connected"] == true)
     };
@@ -79,14 +86,13 @@ pub fn wait_linked(what: &str, nodes: &[Node]) {
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
     let mut why = String::new();
-    for (home, status) in nodes {
-        let out = status();
-        why.push_str(&format!(
-            "\n=== {}: status {}{}",
-            home.display(),
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        ));
+    let homes = nodes.iter().map(|(home, status)| (*home, Some(status))).chain(also.iter().map(|h| (*h, None)));
+    for (home, status) in homes {
+        let said = status.map_or("(runs no node waited on)".to_string(), |status| {
+            let out = status();
+            format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+        });
+        why.push_str(&format!("\n=== {}: status {said}", home.display()));
         for log in logs(&home.join(".local/state"), 4) {
             let text = String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default()).into_owned();
             let lines: Vec<&str> = text.lines().collect();

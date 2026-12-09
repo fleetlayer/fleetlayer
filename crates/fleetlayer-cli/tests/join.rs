@@ -170,7 +170,11 @@ fn a_fresh_machine_joins_once_and_keeps_a_rotated_token() {
     let build = &f.boxes[0];
     build.node("build", port, &join, "");
     build.service("start", "node");
-    common::wait_linked("the joined node to link", &[(&build.home, &|| build.fleetlayer(&["--json", "status"]))]);
+    common::wait_linked_showing(
+        "the joined node to link",
+        &[(&build.home, &|| build.fleetlayer(&["--json", "status"]))],
+        &[&f.hub.home],
+    );
     let mine = token_of(build);
     assert!(mine.starts_with("fln_"), "the join token was traded for the node's own");
     let mode = std::fs::metadata(build.home.join(".config/fleetlayer/node-token")).unwrap().permissions().mode();
@@ -198,9 +202,10 @@ fn a_fresh_machine_joins_once_and_keeps_a_rotated_token() {
     assert!(!said.contains(&rotated) && !err.contains(&rotated), "never printed");
     build.service("stop", "node");
     build.service("start", "node");
-    common::wait_linked(
+    common::wait_linked_showing(
         "the node to link with its rotated token",
         &[(&build.home, &|| build.fleetlayer(&["--json", "status"]))],
+        &[&f.hub.home],
     );
 
     // --print: the old token stops now, and the output says so.
