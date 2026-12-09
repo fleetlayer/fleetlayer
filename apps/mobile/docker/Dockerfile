@@ -5,8 +5,9 @@ ARG JDK
 FROM eclipse-temurin:${JDK}-jdk-noble
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl unzip \
+# apt tries each download again too (a Debian mirror's failed index download broke main's image build, 9 Dec 2026).
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends curl unzip \
     && rm -rf /var/lib/apt/lists/*
 
 # Each download is tried again when it fails: a build mustn't fall over on one bad answer from a download server.

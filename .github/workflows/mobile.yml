@@ -36,7 +36,8 @@ concurrency:
 jobs:
   jvm-android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Room for the tests' two pauses before a retry (4.5 minutes) on top of a slow run.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,25 +58,32 @@ jobs:
           tags: fleetlayer-kmp
           load: true
           cache-from: type=gha,scope=fleetlayer-kmp
-          cache-to: type=gha,scope=fleetlayer-kmp,mode=max
+          # Saved from main only: a pull request's layers filled the repository's 10 GB of caches, and GitHub then
+          # evicted the Gradle caches below (9 Dec 2026, sc-11825).
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,scope=fleetlayer-kmp,mode=max' || '' }}
       # Gradle's downloads, kept between runs: without them every run fetches everything from Maven Central, which
       # answers a busy runner's address with HTTP 429. A change of versions starts from the last cache, not from nothing.
-      # Gradle's caches, on pushes and pull requests only: no release is built from this job.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restored everywhere, saved from main only (at the end), for the same 10 GB as the layers above: a pull
+      # request's copy (1.2 GB) served only its own reruns, and pushed main's out.
+      - id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             apps/mobile/.gradle-home/caches
             apps/mobile/.gradle-home/wrapper
           key: kmp-gradle-${{ hashFiles('apps/mobile/gradle/libs.versions.toml', 'apps/mobile/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: kmp-gradle-
-      # A failed first try runs once more, refreshing what's cached and with --info, so the log says why (the lines
-      # naming what couldn't be fetched). That's how the 429s above were found.
+      # A failed try runs again after a pause (Maven Central's 429s last a minute or more: 9 Dec 2026), the last time
+      # refreshing what's cached and with --info, so the log says why (the lines naming what couldn't be fetched).
       - name: Shared tests (JVM, Android host)
         run: |
           kmp() { docker run --rm -v "$PWD/apps/mobile:/w" -v "$PWD/plugins/claude-code/fixtures/prompts:/prompt-fixtures:ro" -v "$PWD/crates/fleetlayer-plane/tests/fixtures:/plane-fixtures:ro" -w /w fleetlayer-kmp scripts/kmp.sh "$@"; }
-          kmp test || { echo "::warning::Gradle failed; trying once more with --refresh-dependencies --info"
-            kmp test --refresh-dependencies --info > gradle-retry.log 2>&1 || { grep -iE "could not|refused|status code|timed out|unknown host|ssl" gradle-retry.log | head -40; tail -40 gradle-retry.log; exit 1; }
-            grep -iE "could not|refused|status code|timed out|unknown host" gradle-retry.log | head -20 || true; }
+          kmp test && exit 0
+          echo "::warning::Gradle failed; trying again in 90 s"; sleep 90
+          kmp test && exit 0
+          echo "::warning::Gradle failed again; one last try in 3 minutes, with --refresh-dependencies --info"; sleep 180
+          kmp test --refresh-dependencies --info > gradle-retry.log 2>&1 || { grep -iE "could not|refused|status code|timed out|unknown host|ssl" gradle-retry.log | head -40; tail -40 gradle-retry.log; exit 1; }
+          grep -iE "could not|refused|status code|timed out|unknown host" gradle-retry.log | head -20 || true
       - name: Android debug APK
         run: docker run --rm -v "$PWD/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh android
       # The container writes Gradle's files as root, some readable by root only, and the cache step then can't read
@@ -83,6 +91,13 @@ jobs:
       - name: Gradle's files back to the runner
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" apps/mobile/.gradle-home || true
+      - if: github.event_name == 'push' && steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/mobile/.gradle-home/caches
+            apps/mobile/.gradle-home/wrapper
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
 
   ios:
     runs-on: macos-15
@@ -99,15 +114,28 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restored everywhere, saved from main only, as on Linux.
+      - id: ios-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches
             ~/.konan
           key: kmp-ios-${{ hashFiles('apps/mobile/gradle/libs.versions.toml', 'apps/mobile/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: kmp-ios-
       - name: Shared tests (iOS simulator)
         working-directory: apps/mobile
-        run: ./gradlew --console=plain :shared:iosSimulatorArm64Test
+        run: |
+          ./gradlew --console=plain :shared:iosSimulatorArm64Test && exit 0
+          echo "::warning::Gradle failed; trying again in 90 s"; sleep 90
+          ./gradlew --console=plain :shared:iosSimulatorArm64Test
+      - if: github.event_name == 'push' && steps.ios-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.konan
+          key: ${{ steps.ios-cache.outputs.cache-primary-key }}
       # No cache for the Swift packages or Xcode's compilation cache (sc-10536): restoring them took about as long as
       # they saved (a 56 s restore against a build step that varies from 210 to 360 s from run to run anyway).
       - name: iOS host, for the simulator
