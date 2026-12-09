@@ -1,0 +1,1 @@
+- **In a conversation on the phone, your own messages are solid blue bubbles with white words** (links underlined), so they stand apart from the agent's plain text at a glance. Messages from other people stay grey.

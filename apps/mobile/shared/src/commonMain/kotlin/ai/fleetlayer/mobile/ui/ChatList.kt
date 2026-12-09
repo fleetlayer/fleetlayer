@@ -294,21 +294,25 @@ private fun androidx.compose.ui.text.TextStyle.leading(points: Float) =
 
 private val prose = Type.body.leading(22f)
 
-/** A bubble for what a person said: the same whether it's a message just sent from here or the session's copy. */
+/**
+ * A bubble for what a person said: the same whether it's a message just sent from here or the session's copy. Theirs is
+ * solid blue with white words (links underlined, as colour can't mark them there); a peer's is quiet grey.
+ */
 @Composable
 private fun Bubble(text: String, from: String? = null, quiet: Boolean = false) {
     Column(Modifier.fillMaxWidth().padding(start = 44.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         if (from != null) Txt(from, Type.caption, colours.secondary)
-        val accent = colours.accent
-        val annotated = remember(text, accent) { Markdown.links(text).annotated(accent) }
+        val ink = if (quiet) colours.label else Color.White
+        val link = if (quiet) colours.accent else Color.White
+        val annotated = remember(text, link, quiet) { Markdown.links(text).annotated(link, underlined = !quiet) }
         SelectableText(text) {
             BasicText(
                 annotated,
                 Modifier
-                    .background(if (quiet) colours.fillTertiary else colours.accent.copy(alpha = 0.18f), RoundedCornerShape(17.dp))
-                    .padding(horizontal = 13.dp, vertical = 9.dp)
+                    .background(if (quiet) colours.fillTertiary else colours.accentFill, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 14.dp, vertical = 9.dp)
                     .noOrphan(annotated, prose),
-                style = prose.copy(color = colours.label),
+                style = prose.copy(color = ink),
             )
         }
     }
