@@ -255,7 +255,9 @@ Each session counts by its own newest start (`fleetlayer session start` or `hand
 - **The parent is a session too:** a session that starts another is its parent by its own session ID (its node
   vouches for it), so it keeps its children when it's renamed, a new session in its old tab doesn't inherit them, and
   when two sessions share a tab only the one that started a session has its `children` rights. A shell (`-@<node>`) is the
-  node's own user, so a shell's starts count for every shell on that node.
+  node's own user, so a shell's starts count for every shell on that node. That's why a shell is the parent only of
+  sessions it starts on its own node: one it starts on another node has no parent, and closing or reading it takes a
+  rule of its own.
 
 A `deny` rule still wins over it, and `ask:` rules can use it too. `acl test` cases take `startedBy: <who>` to test
 such rules offline. Previews (`fleetlayer me`'s list of what you may do, `acl explain`) don't work out `children`, so

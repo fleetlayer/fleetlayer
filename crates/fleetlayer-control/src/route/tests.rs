@@ -3245,13 +3245,18 @@ pub(super) mod start {
     }
 
     #[tokio::test]
-    async fn a_shell_is_recorded_but_never_told_and_notify_chooses_when_a_session_is() {
+    async fn a_shell_is_recorded_only_on_its_own_node_never_told_and_notify_chooses_when_a_session_is() {
         let (app, _home) = fleet().await;
         let laptop = link(&app, "laptop").await;
         crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+        // The laptop's shell starting a session on home isn't its parent (sc-11233): a parent may close and read it,
+        // and the shell is any process of the laptop's Unix user.
         start_session(&app, "default", "laptop", req("-", "review")).await.unwrap();
+        assert!(crate::parents::of(&app, "default", "home", "s1", Some("review")).await.is_none());
+        // Home's own shell is: recorded, and never told.
+        start_session(&app, "default", "home", req("-", "review")).await.unwrap();
         let p = crate::parents::of(&app, "default", "home", "s1", Some("review")).await.unwrap();
-        assert_eq!((p.parent.as_str(), p.kind.as_str(), p.notify), ("-@laptop", "shell", l::Notify::Off));
+        assert_eq!((p.parent.as_str(), p.kind.as_str(), p.notify), ("-@home", "shell", l::Notify::Off));
         status(&app, "working").await;
         status(&app, "done").await;
         assert!(deliveries(&laptop).await.is_empty());
