@@ -36,9 +36,10 @@ use crate::db::DEFAULT_TENANT;
 
 /// The relay the Fleetlayer apps in the App Store and Google Play register with.
 pub const DEFAULT_RELAY: &str = "https://push.fleetlayer.ai";
-/// The most bytes a notification's plaintext takes, so the sealed push stays within the relay's limit (and Apple's
-/// 4096 bytes).
-pub const MAX_PLAINTEXT: usize = 900;
+/// The most bytes a notification's plaintext takes, so the sealed push stays within the relay's limit of 3600 base64
+/// characters (and Apple's 4096 bytes) even when age's random grease stanza is at its longest: sealing adds 1,850
+/// bytes at most, so 850 is the ceiling (sc-10945; at 900, one push in a few was refused).
+pub const MAX_PLAINTEXT: usize = 840;
 /// The most notifications waiting to go out; more are dropped (and logged) until the queue drains.
 const QUEUE_MAX: usize = 1000;
 
