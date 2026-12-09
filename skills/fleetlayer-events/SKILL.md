@@ -48,7 +48,9 @@ fleetlayer unsubscribe infrastructure-alerts
   it owns with the filtered command above, without waiting to be asked, and check it with `fleetlayer subscriptions`
   (look for its kinds, actions, failures and "nothing by bots"). If you set it up before `--actions` and
   `--skip-bots` existed, run the command again: it replaces the old filters. A project whose bot pull requests you
-  triage (Dependabot's) drops `--skip-bots` and names the noisy bot with `--skip-author <login>`. Keep `--commit` for
+  triage (Dependabot's) drops `--skip-bots` and names the noisy bot with `--skip-author <login>`. A bot rewriting
+  its own comment (a build status) reaches no subscription by default; add `--bot-edits` only if those edits are what
+  you act on. Keep `--commit` for
   your own pushes: the filtered subscription doesn't bring green runs, so anything that waits for green (a merge step)
   uses `--commit --within` or `fleetlayer watch ci`, never polling. Subscribing again to the same subject replaces all
   its filters.
