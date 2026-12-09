@@ -498,6 +498,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/sessions/{node}/{session}/command", post(session_command))
         .route("/_/sessions/settings", post(act::sessions_settings))
         .route("/_/nodes/{node}/restart", post(node_restart::node_restart))
+        .route("/_/nodes/{node}/restart/stop", post(node_restart::node_restart_stop))
         .route("/_/machines/{machine}/turns", post(turns::set))
         .route("/_/leases/{node}/{id}/end", post(lease_end::lease_end))
         .route("/_/sessions/{node}/{session}/answer", post(session_answer))
@@ -2894,6 +2895,12 @@ mod tests {
         let said = seen.lock().unwrap().clone();
         assert!(said.contains(&("restart node laptop needed=false".into(), Some("p_sam".into()))), "{said:?}");
         assert!(said.contains(&("restart node laptop needed=true".into(), Some("p_sam".into()))), "{said:?}");
+        // Stop (sc-10491): sent as the person, its answer said.
+        let r = post_form(&app, "/_/nodes/laptop/restart/stop", &sam, format!("csrf={csrf}")).await;
+        let to = r.headers()[header::LOCATION].to_str().unwrap().to_string();
+        assert!(get_page(&app, &to, &sam).await.contains("Stopping on laptop: 1 of 3 restarted."), "{to}");
+        let said = seen.lock().unwrap().clone();
+        assert!(said.contains(&("stop restart node=laptop".into(), Some("p_sam".into()))), "{said:?}");
         // A forged form, a node outside the view: nothing reaches the control plane.
         let before = seen.lock().unwrap().len();
         let r = post_form(&app, "/_/nodes/laptop/restart", &sam, "csrf=forged".into()).await;
@@ -3740,6 +3747,13 @@ mod tests {
                             return (StatusCode::CONFLICT, "laptop: its sessions are being restarted already").into_response();
                         }
                         axum::Json(serde_json::json!({"node": "laptop", "sessions": 1})).into_response()
+                    }
+                })
+                .delete({
+                    let s10 = seen.clone();
+                    move |h: HeaderMap, axum::extract::RawQuery(q): axum::extract::RawQuery| async move {
+                        s10.lock().unwrap().push((format!("stop restart {}", q.unwrap_or_default()), person(&h)));
+                        axum::Json(serde_json::json!({"node": "laptop", "done": 1, "of": 3}))
                     }
                 }),
             )

@@ -110,6 +110,18 @@ class ReadingJsonTest {
         assertEquals(rolling, Node.fromJson(rolling.toJson()))
         val stopped = NodeRestart(of = 2, done = 1, failed = "s9", ended = true)
         assertEquals("Restarted 1 of 2, stopped at a session", stopped.words(name))
+        // Stopping it (sc-10491): only whoever started it, while it runs; then it says it was stopped.
+        val mine = readJson(
+            """{"name":"n","restarting":{"of":3,"done":1,"current":"s1","skipped":[],"ended":false,"yours":true}}""",
+        ) { Node.fromJson(it) }.restarting!!
+        assertEquals(true, mine.canStop)
+        assertEquals(mine, NodeRestart.fromJson(mine.toJson()))
+        assertEquals(false, mine.copy(yours = false).canStop)
+        assertEquals("Stopping after this one: 1 of 3: api", mine.copy(stopped = true).words(name))
+        assertEquals(false, mine.copy(stopped = true).canStop)
+        assertEquals("Stopped after 2 of 3", mine.copy(done = 2, stopped = true, ended = true).words(name))
+        val stop = APIRequest.stopNodeRestart("box")
+        assertEquals(Triple("DELETE", "v1/nodes/restart", listOf(QueryItem("node", "box"))), Triple(stop.method, stop.path, stop.query))
         assertEquals(null, readJson("""{"name":"n","restarting":{"of":"3"}}""") { Node.fromJson(it) }.restarting)
         // A prompt, a queue or capabilities that don't read are none; a usage tier in quotes is none.
         val s = readJson(

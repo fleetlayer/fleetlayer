@@ -145,6 +145,10 @@ class APIRequest(
             body = requestBody(jsonObjectOf("node" to node.json, "needed" to needed.json)),
         )
 
+        /** Stops a node's rolling restart this person started: the session under way finishes, no other starts (sc-10491). */
+        fun stopNodeRestart(node: String): APIRequest =
+            APIRequest(method = "DELETE", path = "v1/nodes/restart", query = listOf(QueryItem("node", node)))
+
         /** Takes a message's own text back out of the session's input line, so the next one can go. */
         fun withdraw(to: String, messageId: String): APIRequest = APIRequest(
             method = "POST", path = "v1/sessions/withdraw",
@@ -533,6 +537,12 @@ class Client<T : Transport>(val transport: T) {
     suspend fun restartNode(node: String, needed: Boolean): String = get(APIRequest.restartNode(node, needed)) { json ->
         val n = json.asObject().required("sessions") { it.asInt() }
         "Restarting ${if (n == 1) "1 session" else "$n sessions"} on $node, one at a time"
+    }
+
+    /** Stops a node's rolling restart: how far it got, in words. */
+    suspend fun stopNodeRestart(node: String): String = get(APIRequest.stopNodeRestart(node)) { json ->
+        val o = json.asObject()
+        "Stopping: ${o.required("done") { it.asInt() }} of ${o.required("of") { it.asInt() }} restarted"
     }
 
     /** Restarts a session, or has it restart when its turn ends: what happened, in words. */

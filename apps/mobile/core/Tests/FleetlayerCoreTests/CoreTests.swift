@@ -90,6 +90,19 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         #expect(rolling.restarting?.words(name: name) == "Restarting 1 of 3: api, 1 passed over")
         #expect(NodeRestart(of: 2, done: 1, failed: "s9", ended: true).words(name: name) == "Restarted 1 of 2, stopped at a session")
         #expect(try node(#"{"name":"n","restarting":{"of":"3"}}"#).restarting == nil)
+        // Stopping it (sc-10491): only whoever started it, while it runs; then it says it was stopped.
+        let mine = try node(#"{"name":"n","restarting":{"of":3,"done":1,"current":"s1","skipped":[],"ended":false,"yours":true}}"#).restarting!
+        #expect(mine.canStop)
+        var theirs = mine
+        theirs.yours = false
+        #expect(!theirs.canStop)
+        var stopping = mine
+        stopping.stopped = true
+        #expect(!stopping.canStop)
+        #expect(stopping.words(name: name) == "Stopping after this one: 1 of 3: api")
+        #expect(NodeRestart(of: 3, done: 2, ended: true, stopped: true).words(name: name) == "Stopped after 2 of 3")
+        let stop = APIRequest.stopNodeRestart("box")
+        #expect(stop.method == "DELETE" && stop.path == "v1/nodes/restart" && stop.query == [URLQueryItem(name: "node", value: "box")])
         #expect(try session(#""restartNeeded":["Claude Code 2.1.338 is installed, and it runs 2.1.337"]"#).restartNeeded.count == 1)
         #expect(old.takesMessages && old.canBeStopped && old.queueCanBeEdited && old.promptsCanBeAnswered && old.listsSubagents)
         #expect(old.takesPictures == nil)

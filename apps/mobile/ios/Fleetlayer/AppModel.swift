@@ -405,6 +405,18 @@ final class AppModel {
         }
     }
 
+    /// Stops a node's rolling restart this person started (Stop restarting on its heading): how far it got, in words.
+    func stopNodeRestart(_ node: String) async -> String {
+        guard let client else { return "Not signed in." }
+        do {
+            return try await client.stopNodeRestart(node)
+        } catch {
+            if case .refused(let why) = error { return "Not stopped: \(why)" }
+            if case .conflict(let why) = error { return "Not stopped: \(why)" }
+            return error.isTemporary ? "Couldn't reach the control plane. Try again." : "Not stopped."
+        }
+    }
+
     /// Has a working session read what's queued in it now.
     func sendNow(_ session: Session) async -> String? {
         guard let client else { return nil }

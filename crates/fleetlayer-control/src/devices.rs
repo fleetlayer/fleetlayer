@@ -633,6 +633,7 @@ pub async fn fleet_as(app: &App, who: &str, marks: Option<&HashMap<(String, Stri
         nodes.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     }
     crate::rolling::only_seen(&mut fleet);
+    crate::rolling::mark_yours(&mut fleet, DEFAULT_TENANT, &who);
     Ok(fleet)
 }
 

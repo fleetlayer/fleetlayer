@@ -1,5 +1,5 @@
 //! `POST /v1/sessions/restart`: a person's Restart (sc-10353), and `POST /v1/nodes/restart`, their Restart sessions
-//! on a node (sc-10469), from the dashboard and the phone.
+//! on a node (sc-10469), from the dashboard and the phone, which `DELETE /v1/nodes/restart` stops (sc-10491).
 
 use std::sync::Arc;
 
@@ -80,6 +80,30 @@ pub async fn post_node_restart(
     Ok(Json(serde_json::json!({"node": r.node, "sessions": n})))
 }
 
+/// `DELETE /v1/nodes/restart?node=<node>`: stop a node's Restart sessions under way (sc-10491), for the person who
+/// started it or an admin. The session being restarted finishes, and no other starts; the node's `restarting` then
+/// says `stopped`. Answers `{node, done, of}`: how far it got. Never for a page's chat.
+pub async fn delete_node_restart(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<NodeQuery>,
+) -> ApiResult {
+    let refused = Speak::Refused("a page's chat doesn't stop a node's restart");
+    let (tenant, who, _) = acting_person_by(&app, &headers, "stops a node's restart", &q.node, refused).await?;
+    let handle = who.strip_prefix("person:").unwrap_or_default();
+    let admin = crate::security::admins(&app, &tenant).await.iter().any(|a| a == handle);
+    let (done, of) = crate::rolling::stop(&app, &tenant, &q.node, &who, admin).map_err(|e| {
+        let code = if e.starts_with("someone else") { StatusCode::FORBIDDEN } else { StatusCode::CONFLICT };
+        (code, format!("{}: {e}", q.node))
+    })?;
+    Ok(Json(serde_json::json!({"node": q.node, "done": done, "of": of})))
+}
+
+#[derive(serde::Deserialize)]
+pub struct NodeQuery {
+    node: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::PERSON_HEADER;
@@ -119,7 +143,26 @@ mod tests {
         let speak = as_sam("speak", "pages-chat-2").await;
         let e = post_node_restart(State(app.clone()), speak, node()).await.unwrap_err();
         assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("doesn't restart a node's"), "{}", e.1);
-        let e = post_node_restart(State(app.clone()), dash, node()).await.unwrap_err();
+        let e = post_node_restart(State(app.clone()), dash.clone(), node()).await.unwrap_err();
         assert!(e.0 == StatusCode::CONFLICT && e.1.contains("none of the sessions you may restart"), "{}", e.1);
+
+        // Stopping one (sc-10491): only who started it, or an admin; never from a page's chat.
+        let stop = |h: HeaderMap| {
+            let q = axum::extract::Query(NodeQuery { node: "laptop".into() });
+            delete_node_restart(State(app.clone()), h, q)
+        };
+        let speak = as_sam("speak", "pages-chat-3").await;
+        let e = stop(speak).await.unwrap_err();
+        assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("doesn't stop"), "{}", e.1);
+        let e = stop(dash.clone()).await.unwrap_err();
+        assert!(e.0 == StatusCode::CONFLICT && e.1.contains("no restart"), "nothing under way: {}", e.1);
+        crate::rolling::under_way(DEFAULT_TENANT, "laptop", "person:someone", 4);
+        let e = stop(dash.clone()).await.unwrap_err();
+        assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("only they or an admin"), "{}", e.1);
+        crate::rolling::under_way(DEFAULT_TENANT, "laptop", "person:sam", 4);
+        let Json(ok) = stop(dash.clone()).await.unwrap();
+        assert_eq!(ok, serde_json::json!({"node": "laptop", "done": 0, "of": 4}));
+        let shown = crate::rolling::shown(DEFAULT_TENANT, "laptop").unwrap();
+        assert_eq!(shown["stopped"], true);
     }
 }

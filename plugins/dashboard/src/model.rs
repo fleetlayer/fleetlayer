@@ -37,7 +37,7 @@ pub struct Node {
     /// sessions, full}`, `full` saying why it has no room for another session (the control plane's `room.rs`).
     pub capacity: Option<serde_json::Value>,
     /// Its sessions' rolling restart from Restart sessions (sc-10469), while it runs and a while after: `{of, done,
-    /// current?, skipped, failed?, ended}`.
+    /// current?, skipped, failed?, stopped, ended, yours}`, `yours` when the viewer started it (sc-10491).
     pub restarting: Option<serde_json::Value>,
     #[serde(skip)]
     pub status: Option<NodeStatus>,

@@ -509,7 +509,10 @@ taps the keys, or pastes.
 With sessions grouped by node, a long press on a linked node's heading offers "Restart all N sessions" and, when some
 say they need a restart, "Restart the N that need it". After a confirmation it asks the control plane's `POST
 /v1/nodes/restart`, which restarts them one at a time as the person; the heading says how far it has got from the
-node's `restarting` in the fleet (`NodeRestart`, the same words on both phones).
+node's `restarting` in the fleet (`NodeRestart`, the same words on both phones). While it runs, the person who started
+it (`restarting.yours`) gets "Stop restarting" on the same long press instead, which sends `DELETE
+/v1/nodes/restart?node=<node>`: the session under way finishes, no other starts, and the heading then reads "Stopped
+after 2 of 5".
 
 ## Sealed conversations: every read carries a nonce
 

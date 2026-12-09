@@ -547,7 +547,10 @@ private fun GroupHeader(section: SessionSection, title: String, folded: Boolean,
             .background(if (targeted) colours.accent.copy(alpha = 0.18f) else Color.Transparent, RoundedCornerShape(8.dp))
             .combinedClickable(
                 remember { MutableInteractionSource() }, indication = null, onClick = toggle,
-                onLongClick = { if (node != null && agents.isNotEmpty() && node.restarting?.ended != false) menu = true },
+                onLongClick = {
+                    val roll = node?.restarting
+                    if (node != null && (roll?.canStop == true || (agents.isNotEmpty() && roll?.ended != false))) menu = true
+                },
             )
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -558,11 +561,29 @@ private fun GroupHeader(section: SessionSection, title: String, folded: Boolean,
         Txt(title, Type.headline, colours.secondary, Modifier.weight(1f), maxLines = 1)
         val named = { id: String -> section.sessions.find { it.sessionId == id }?.let { it.tab ?: it.title } }
         (said ?: node?.restarting?.words(named))?.let { Txt(it, Type.footnote, colours.secondary, maxLines = 1) }
+        // Stop restarting (sc-10491): only for whoever started it; the session under way finishes first.
+        val stop = { name: String ->
+            scope.launch {
+                said = try {
+                    model.client?.stopNodeRestart(name)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: APIError) {
+                    "Not stopped: ${e.message ?: "it couldn't be reached"}"
+                }
+                delay(6.seconds)
+                said = null
+            }
+        }
         if (menu) {
             Menu(
                 buildList {
-                    if (needing > 0) add(MenuItem("Restart the $needing that need it", Symbols.arrowClockwise) { asking = true })
-                    add(MenuItem("Restart all ${agents.size} sessions", Symbols.arrowClockwise) { asking = false })
+                    if (node?.restarting?.canStop == true) {
+                        add(MenuItem("Stop restarting", Symbols.stopFill) { stop(title) })
+                    } else {
+                        if (needing > 0) add(MenuItem("Restart the $needing that need it", Symbols.arrowClockwise) { asking = true })
+                        add(MenuItem("Restart all ${agents.size} sessions", Symbols.arrowClockwise) { asking = false })
+                    }
                 },
                 dismiss = { menu = false },
                 place = MenuPlace.BELOW_END,

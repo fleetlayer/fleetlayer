@@ -3,8 +3,10 @@
 //! is), one at a time: the next starts once the plane's own view shows the last one back, as `fleetlayer session
 //! restart --on <node>` does from a terminal. Its progress shows on the node in the fleet (`restarting`) while it runs
 //! and for a while after, as counts and session IDs only: anyone who may see the node sees it, and names each session
-//! only if they may see that session. Who started it and why each was passed over go to the log. It lives in this process: a control plane restarted mid-roll leaves the sessions already
-//! restarted as they are and the rest untouched.
+//! only if they may see that session. Who started it and why each was passed over go to the log; the fleet tells only
+//! them that it's theirs (`yours`), for its Stop button. Whoever started it, or an admin, can stop it (sc-10491): the
+//! session under way finishes, and no other starts. It lives in this process: a control plane restarted mid-roll leaves
+//! the sessions already restarted as they are and the rest untouched.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -34,6 +36,8 @@ struct Roll {
     skipped: Vec<String>,
     /// The session ID it stopped at.
     failed: Option<String>,
+    /// Someone stopped it: no session starts after the one under way.
+    stopped: bool,
     ended: Option<Instant>,
 }
 
@@ -50,7 +54,55 @@ pub fn shown(tenant: &str, node: &str) -> Option<Value> {
     all.retain(|_, r| r.ended.is_none_or(|e| e.elapsed() < SHOWN_AFTER));
     let r = all.get(&(tenant.to_string(), node.to_string()))?;
     Some(json!({"of": r.of, "done": r.done, "current": r.current, "skipped": r.skipped, "failed": r.failed,
-        "ended": r.ended.is_some()}))
+        "stopped": r.stopped, "ended": r.ended.is_some()}))
+}
+
+/// Marks each node's roll in a viewer's fleet `yours` when `who` started it: only they see its Stop button.
+pub fn mark_yours(fleet: &mut Value, tenant: &str, who: &str) {
+    let all = rolls();
+    for n in fleet["nodes"].as_array_mut().into_iter().flatten() {
+        let node = n["name"].as_str().unwrap_or_default().to_string();
+        let Some(r) = n.get_mut("restarting").and_then(Value::as_object_mut) else { continue };
+        let yours = all.get(&(tenant.to_string(), node)).is_some_and(|roll| roll.by == who);
+        r.insert("yours".into(), json!(yours));
+    }
+}
+
+/// Stop `node`'s roll under way, for `who` who started it or for an admin: the session being restarted finishes, no
+/// other starts. Answers how far it got, `(done, of)`.
+pub fn stop(app: &App, tenant: &str, node: &str, who: &str, admin: bool) -> Result<(usize, usize), &'static str> {
+    let answer = {
+        let mut all = rolls();
+        let Some(r) = all.get_mut(&(tenant.to_string(), node.to_string())).filter(|r| r.ended.is_none()) else {
+            return Err("no restart of its sessions is under way");
+        };
+        if r.by != who && !admin {
+            return Err("someone else is restarting its sessions: only they or an admin can stop it");
+        }
+        r.stopped = true;
+        (r.done, r.of)
+    };
+    tracing::info!(%node, by = %who, "a rolling restart stopped");
+    app.links.fleet_touched();
+    Ok(answer)
+}
+
+/// A roll under way on `node`, started by `by`, as if `start` had begun it: for tests.
+#[cfg(test)]
+pub fn under_way(tenant: &str, node: &str, by: &str, of: usize) {
+    rolls().insert((tenant.into(), node.into()), Roll { by: by.into(), of, ..Default::default() });
+}
+
+/// Take session `id` as the roll's next, unless it was stopped: one step, so a stop never lands between the check and
+/// the session starting.
+fn take_next(tenant: &str, node: &str, id: &str) -> bool {
+    let mut all = rolls();
+    let Some(r) = all.get_mut(&(tenant.to_string(), node.to_string())) else { return false };
+    if r.stopped {
+        return false;
+    }
+    r.current = Some(id.to_string());
+    true
 }
 
 /// Each node's roll in a fleet as one viewer reads it (`devices::fleet_as`): the session IDs they may not read (not in
@@ -122,7 +174,10 @@ pub fn start(
     tokio::spawn(async move {
         for s in &sessions {
             let id = s["sessionId"].as_str().unwrap_or_default().to_string();
-            set(&app, &tenant, &node, |r| r.current = Some(id.clone()));
+            if !take_next(&tenant, &node, &id) {
+                break;
+            }
+            app.links.fleet_touched();
             let v = one(&app, &tenant, &who, &node, s, reason.clone()).await;
             tracing::info!(%node, session = %id, result = %v["result"], detail = %v["detail"], by = %who,
                 "a rolling restart's session");
@@ -225,6 +280,22 @@ mod tests {
             f["nodes"][0]["restarting"],
             json!({"of": 3, "done": 1, "current": null, "skipped": ["1"], "failed": "1"})
         );
+    }
+
+    #[test]
+    fn a_stopped_roll_takes_no_next_session_and_says_so() {
+        under_way("t-stop", "box", "person:sam", 3);
+        assert!(take_next("t-stop", "box", "1"), "under way: the first is taken");
+        rolls().get_mut(&("t-stop".into(), "box".into())).unwrap().stopped = true;
+        assert!(!take_next("t-stop", "box", "2"), "stopped: no session after the one under way");
+        let shown = shown("t-stop", "box").unwrap();
+        assert_eq!((shown["stopped"].as_bool(), shown["current"].as_str()), (Some(true), Some("1")));
+        let mut fleet = json!({"nodes": [{"name": "box", "restarting": shown}, {"name": "other"}]});
+        mark_yours(&mut fleet, "t-stop", "person:sam");
+        assert_eq!(fleet["nodes"][0]["restarting"]["yours"], true);
+        assert!(fleet["nodes"][1].get("restarting").is_none(), "a node with no roll gets nothing");
+        mark_yours(&mut fleet, "t-stop", "person:lee");
+        assert_eq!(fleet["nodes"][0]["restarting"]["yours"], false, "only who started it");
     }
 
     #[test]
