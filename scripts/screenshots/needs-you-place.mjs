@@ -176,6 +176,27 @@ const spun = () => page.evaluate(() => {
   const a = b?.getAnimations({ subtree: true }).find((x) => x.animationName === "btn-spin");
   return a ? Number(a.currentTime) : null;
 });
+// How fast it really turns: the angle of the drawn ring, every frame for a second, in turns a second (Nathan, 9 Dec:
+// "insanely fast"; the CSS asks for one turn in 1.4 s).
+const turnsPerSecond = () => page.evaluate(async () => {
+  const b = document.querySelector(".todo-item:not([hidden]) .is-busy");
+  const angle = () => {
+    const m = getComputedStyle(b, "::after").transform.match(/matrix\(([^,]+),([^,]+)/);
+    return m ? Math.atan2(Number(m[2]), Number(m[1])) * 180 / Math.PI : null;
+  };
+  let prev = angle(), total = 0;
+  const start = performance.now();
+  await new Promise((done) => {
+    const step = () => {
+      const a = angle();
+      if (a !== null && prev !== null) total += ((a - prev + 540) % 360) - 180;
+      prev = a;
+      if (performance.now() - start < 1000) requestAnimationFrame(step); else done();
+    };
+    requestAnimationFrame(step);
+  });
+  return total / 360 / ((performance.now() - start) / 1000);
+});
 await answerAll("go with the smaller one");
 let sent = posts;
 await page.keyboard.press("Control+Enter");
@@ -184,6 +205,9 @@ await page.waitForTimeout(150);
 let turn = await spun();
 check(turn !== null, "the pressed button shows a spinner while the answer goes");
 check(await page.evaluate(() => document.querySelectorAll(".is-busy").length) === 1, "one spinner, not two");
+const speed = await turnsPerSecond();
+check(speed > 0.5 && speed < 0.9, `the spinner turns calmly, about 0.7 turns a second (${speed.toFixed(2)})`);
+turn = await spun();
 await page.evaluate(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); });
 for (let i = 0; i < 8; i++) {
   await page.waitForTimeout(120);
