@@ -145,6 +145,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Add a device to your chain by comparing a short code on both, so the control plane can't slip in a key of its own](device-chains.md#add-a-device)
 - [An access policy signed version by version by your own devices, each naming the one before it](access-control.md#signed-policy)
 - [A key transparency log: every change to who holds admin keys, in a witnessed log the control plane can't quietly rewrite, and nodes that take a fleet key or policy only once it's the log's newest](access-control.md#the-key-transparency-log)
+- [A monitor for that log, run by its owner on a schedule: it reads every leaf and reports a rewritten history, a hidden newest record, a gap or a leaf nobody can explain, and the device's health warns if it stops running](access-control.md#the-key-logs-monitor)
 - [Agents that read strangers' text, kept in a Unix user of their own](guides/untrusted-input.md)
 - [Secrets per role from 1Password, scrubbed from what leaves a machine](credentials.md)
 - [Hand an agent a key without pasting it into the chat: encrypted on your machine, your phone or any browser (signed with your passkey), kept only on the agent's](credentials.md#handing-a-secret-to-a-session)

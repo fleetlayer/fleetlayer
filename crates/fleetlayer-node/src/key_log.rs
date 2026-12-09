@@ -406,7 +406,6 @@ fn write(dir: &Path, k: &Kept) -> Result<(), String> {
     sync_dir(dir)
 }
 
-
 fn append_leaves(dir: &Path, from: u64, leaves: &[(Bytes32, Bytes32)]) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join(LEAVES);
@@ -442,7 +441,6 @@ fn keep_edge(k: &mut Kept, f: &Frontier) {
     k.edge = f.edge().into_iter().map(|(i, h)| (i, b64().encode(h))).collect();
 }
 
-
 /// Where the node reads the log: what it needs from the plane.
 pub trait Source: Send + Sync {
     /// A checkpoint: the latest at least `cosigned` witnesses cosigned, the latest signed, or the one at `size`. `None`
@@ -473,10 +471,15 @@ impl Http {
     }
 
     /// `None` for a 404: a plane that doesn't serve the route.
-    async fn get<T: serde::de::DeserializeOwned>(&self, path: &str, query: &[(&str, String)]) -> Result<Option<T>, String> {
+    async fn get<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<Option<T>, String> {
         // Only numbers and words of our own go in a query, so they need no escaping.
         let q: Vec<String> = query.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        let url = if q.is_empty() { format!("{}{path}", self.base) } else { format!("{}{path}?{}", self.base, q.join("&")) };
+        let url =
+            if q.is_empty() { format!("{}{path}", self.base) } else { format!("{}{path}?{}", self.base, q.join("&")) };
         let mut r = self.client.get(&url).send().await.map_err(|e| format!("{url}: {e}"))?;
         let status = r.status();
         let mut body = vec![];
@@ -515,7 +518,6 @@ impl Source for Http {
             .ok_or_else(|| "the control plane doesn't serve the key log's leaves".to_string())
     }
 }
-
 
 /// `page`, read from `from` to `to`, checked: exactly as many leaves as asked for, each well formed, no tag twice
 /// (here or among those read before), and pushed onto the tree `f` they must give `root`. The leaves to keep.
@@ -604,13 +606,11 @@ fn root_at(dir: &Path, size: u64) -> Result<tree::Hash, String> {
     let mut f = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut fr = Frontier::new();
     let mut bad = None;
-    each_leaf(&mut f, size, |_, t, h| {
-        match (Opaque { tag: hex::encode(t), hash: hex::encode(h) }).leaf_hash() {
-            Ok(leaf) => {
-                fr.push(leaf);
-            }
-            Err(e) => bad = Some(e),
+    each_leaf(&mut f, size, |_, t, h| match (Opaque { tag: hex::encode(t), hash: hex::encode(h) }).leaf_hash() {
+        Ok(leaf) => {
+            fr.push(leaf);
         }
+        Err(e) => bad = Some(e),
     })
     .map_err(|e| format!("{}: {e}", path.display()))?;
     match bad {
@@ -620,14 +620,9 @@ fn root_at(dir: &Path, size: u64) -> Result<tree::Hash, String> {
 }
 
 /// The admins' newest binding of `key` that checks out against the root now and isn't dated ahead of this node's
-/// clock: its `at`.
+/// clock: its `at` (`fleetlayer_plane::key_log::vouched`, which the owner's monitor uses too).
 fn vouched(key: &str, bindings: &[serde_json::Value], root: &Root, now: i64) -> Option<i64> {
-    bindings
-        .iter()
-        .filter_map(|b| serde_json::from_value::<fleetlayer_plane::key_log::Binding>(b.clone()).ok())
-        .filter(|b| b.key == key && b.at <= now.saturating_add(SKEW) && b.check(root).is_ok())
-        .map(|b| b.at)
-        .max()
+    fleetlayer_plane::key_log::vouched(key, bindings, root, now, SKEW)
 }
 
 /// What a checkpoint the plane served gives, once checked.
@@ -644,7 +639,13 @@ pub struct Checked {
 
 /// Check the plane's checkpoint `reply` from what this node kept: its key vouched for by an admin of `root` now, the
 /// log's signature, and with witnesses `w` their quorum's cosignatures, fresh.
-pub fn check_checkpoint(kept: &Kept, w: Option<&Witnesses>, root: &Root, reply: &l::KeyCheckpoint, now: i64) -> Result<Checked, Refused> {
+pub fn check_checkpoint(
+    kept: &Kept,
+    w: Option<&Witnesses>,
+    root: &Root,
+    reply: &l::KeyCheckpoint,
+    now: i64,
+) -> Result<Checked, Refused> {
     if reply.bindings.len() > l::MAX_KEY_BINDINGS {
         return Err(not_yet(format!("the control plane sent more than {} key log bindings", l::MAX_KEY_BINDINGS)));
     }
@@ -778,7 +779,10 @@ pub fn standing(m: &Mirror, plane_root: &str, r: &Record, limit: u64) -> Result<
     let t = |seq: u64| tag(plane_root, kind, &r.subject, seq).map_err(not_yet);
     let Some((at, h)) = m.get(&t(r.seq)?) else { return Ok(Standing::Missing) };
     if unhex(&r.hash) != Some(h) {
-        return Err(evidence(format!("{} {} version {} is in the key log with another hash", r.kind, r.subject, r.seq)));
+        return Err(evidence(format!(
+            "{} {} version {} is in the key log with another hash",
+            r.kind, r.subject, r.seq
+        )));
     }
     let mut newest = r.seq;
     while m.get(&t(newest + 1)?).is_some() {
@@ -812,7 +816,14 @@ fn catching_up(read: u64, size: u64) -> Refused {
 /// reading at most [`MAX_WALK`] leaves from `src` into `dir`. Each page is checked against the log's own signed
 /// checkpoint at its end, and kept before the next is read; the state is locked only to keep it. `Ok(true)` once
 /// it's there.
-async fn walk(dir: &Path, src: &impl Source, home: &Home, staged: bool, cp: &Checkpoint, log: &NoteVerifier) -> Result<bool, Refused> {
+async fn walk(
+    dir: &Path,
+    src: &impl Source,
+    home: &Home,
+    staged: bool,
+    cp: &Checkpoint,
+    log: &NoteVerifier,
+) -> Result<bool, Refused> {
     let mut f = {
         let st = lock(home);
         let k = if staged { st.staged.as_ref().map(|s| &s.kept) } else { Some(&st.kept) };
@@ -835,15 +846,25 @@ async fn walk(dir: &Path, src: &impl Source, home: &Home, staged: bool, cp: &Che
         let root = if to == cp.size {
             cp.root
         } else {
-            let at = src.checkpoint(None, Some(to)).await.map_err(|e| not_yet(format!("the key log's checkpoint at {to}: {e}")))?;
-            let note = at.and_then(|a| a.checkpoint).ok_or_else(|| not_yet(format!("the control plane has no key log checkpoint at {to}")))?;
-            let (c, _) = Checkpoint::open(&note, log).map_err(|e| evidence(format!("the key log's checkpoint at {to}: {e}")))?;
+            let at = src
+                .checkpoint(None, Some(to))
+                .await
+                .map_err(|e| not_yet(format!("the key log's checkpoint at {to}: {e}")))?;
+            let note = at
+                .and_then(|a| a.checkpoint)
+                .ok_or_else(|| not_yet(format!("the control plane has no key log checkpoint at {to}")))?;
+            let (c, _) =
+                Checkpoint::open(&note, log).map_err(|e| evidence(format!("the key log's checkpoint at {to}: {e}")))?;
             if c.size != to {
-                return Err(evidence(format!("the control plane sent the key log's checkpoint at {} for {to}", c.size)));
+                return Err(evidence(format!(
+                    "the control plane sent the key log's checkpoint at {} for {to}",
+                    c.size
+                )));
             }
             c.root
         };
-        let page = src.leaves(from, to).await.map_err(|e| not_yet(format!("the key log's leaves {from} to {to}: {e}")))?;
+        let page =
+            src.leaves(from, to).await.map_err(|e| not_yet(format!("the key log's leaves {from} to {to}: {e}")))?;
         let mut next = f.clone();
         {
             let mut st = lock(home);
@@ -873,12 +894,21 @@ async fn walk(dir: &Path, src: &impl Source, home: &Home, staged: bool, cp: &Che
 fn due(home: &Home, root: &Root, now: i64, need: bool) -> bool {
     let st = lock(home);
     let every = if need { ASK_AGAIN } else { REUSE };
-    st.kept.plane_root.as_deref() != Some(root.root.as_str()) || st.asked.is_none_or(|a| !(0..every).contains(&(now - a)))
+    st.kept.plane_root.as_deref() != Some(root.root.as_str())
+        || st.asked.is_none_or(|a| !(0..every).contains(&(now - a)))
 }
 
 /// Ask the plane for its newest checkpoint and read the leaves since, one refresh at a time per home; what it saw
 /// that only a lying plane explains is kept as evidence. A notice when the log's key changed.
-async fn refresh(dir: &Path, home: &Home, src: &impl Source, w: Option<&Witnesses>, hosted: bool, root: &Root, now: i64) -> Result<Option<String>, Refused> {
+async fn refresh(
+    dir: &Path,
+    home: &Home,
+    src: &impl Source,
+    w: Option<&Witnesses>,
+    hosted: bool,
+    root: &Root,
+    now: i64,
+) -> Result<Option<String>, Refused> {
     let _one = home.walking.lock().await;
     {
         let mut st = lock(home);
@@ -939,7 +969,15 @@ fn keep_state(dir: &Path, st: &mut Loaded, k: Kept) {
     }
 }
 
-async fn refresh_from(dir: &Path, home: &Home, src: &impl Source, w: Option<&Witnesses>, hosted: bool, root: &Root, now: i64) -> Result<Option<String>, Refused> {
+async fn refresh_from(
+    dir: &Path,
+    home: &Home,
+    src: &impl Source,
+    w: Option<&Witnesses>,
+    hosted: bool,
+    root: &Root,
+    now: i64,
+) -> Result<Option<String>, Refused> {
     let served = src
         .checkpoint(w.map(|w| w.quorum as u64), None)
         .await
@@ -981,7 +1019,13 @@ async fn refresh_from(dir: &Path, home: &Home, src: &impl Source, w: Option<&Wit
     clear_notice_if("no admin has vouched");
     let Checked { next, cp, log, changed, anchored } = check_checkpoint(&kept, w, root, &reply, now)?;
     // The plane root's own version: a new key is kept only once its log shows it as newest.
-    let head = Record { kind: Kind::Root.name().into(), subject: root.root.clone(), seq: root.version, hash: root.hash.clone(), held: true };
+    let head = Record {
+        kind: Kind::Root.name().into(),
+        subject: root.root.clone(),
+        seq: root.version,
+        hash: root.hash.clone(),
+        held: true,
+    };
     let unrooted = |s: Result<Standing, Refused>| match s {
         Err(e) => Some(e),
         Ok(Standing::Missing) => Some(not_yet(format!(
@@ -1029,7 +1073,8 @@ async fn refresh_from(dir: &Path, home: &Home, src: &impl Source, w: Option<&Wit
         };
         // No key and no leaves first, so a node cut short here never reads the new leaves under the old key; only the
         // new binding's moment, so it takes no older key meanwhile.
-        let between = Kept { key: None, size: 0, edge: vec![], checked_at: 0, checked_size: 0, covered: vec![], ..k.clone() };
+        let between =
+            Kept { key: None, size: 0, edge: vec![], checked_at: 0, checked_size: 0, covered: vec![], ..k.clone() };
         write(dir, &between).map_err(not_yet)?;
         append_leaves(dir, 0, &s.leaves).map_err(not_yet)?;
         write(dir, &k).map_err(not_yet)?;
@@ -1073,7 +1118,14 @@ enum Answer {
 }
 
 /// Answer `records` from what `home` read, without asking the plane.
-fn evaluate(dir: &Path, home: &Home, root: &Root, records: &[Record], (w, hosted): (Option<&Witnesses>, bool), now: i64) -> Answer {
+fn evaluate(
+    dir: &Path,
+    home: &Home,
+    root: &Root,
+    records: &[Record],
+    (w, hosted): (Option<&Witnesses>, bool),
+    now: i64,
+) -> Answer {
     let lag = lag(w);
     let mut st = lock(home);
     if st.kept.plane_root.as_deref() != Some(root.root.as_str()) {
@@ -1086,7 +1138,11 @@ fn evaluate(dir: &Path, home: &Home, root: &Root, records: &[Record], (w, hosted
         return Answer::Refused(e.clone());
     }
     if let Some(u) = &st.kept.unresolved {
-        return Answer::NotReady(format!("the key log's last refresh found: {} (seen {}): a refresh must pass first", u.why, when(u.at)));
+        return Answer::NotReady(format!(
+            "the key log's last refresh found: {} (seen {}): a refresh must pass first",
+            u.why,
+            when(u.at)
+        ));
     }
     if st.unserved && w.is_none() && !hosted {
         return Answer::Taken;
@@ -1125,7 +1181,10 @@ fn evaluate(dir: &Path, home: &Home, root: &Root, records: &[Record], (w, hosted
                 });
             }
             Ok(Standing::Older { newest, next_at }) => {
-                let why = format!("the key log holds {} {} version {newest}, but the control plane sent version {}", r.kind, r.subject, r.seq);
+                let why = format!(
+                    "the key log holds {} {} version {newest}, but the control plane sent version {}",
+                    r.kind, r.subject, r.seq
+                );
                 // Held: trusted for the lag from the first good check that covered the next version; one no check
                 // covered yet (read, not checked) stays trusted until one does.
                 let since = st.kept.covered_since(next_at);
@@ -1154,7 +1213,15 @@ fn evaluate(dir: &Path, home: &Home, root: &Root, records: &[Record], (w, hosted
 /// read can't answer or is due a refresh, and waiting for that refresh: what [`prove`] does, without its background
 /// task and time limit, for tests. Answers a notice when the log's key changed.
 #[cfg(test)]
-pub async fn check_in(dir: &Path, src: &impl Source, w: Option<&Witnesses>, hosted: bool, root: &Root, records: &[Record], now: i64) -> Result<Option<String>, Refused> {
+pub async fn check_in(
+    dir: &Path,
+    src: &impl Source,
+    w: Option<&Witnesses>,
+    hosted: bool,
+    root: &Root,
+    records: &[Record],
+    now: i64,
+) -> Result<Option<String>, Refused> {
     let home = home(dir).map_err(not_yet)?;
     let first = evaluate(dir, &home, root, records, (w, hosted), now);
     let need = match first {
@@ -1182,7 +1249,9 @@ fn keep_evidence_in(dir: &Path, st: &mut Loaded, why: &str, now: i64) {
         return;
     }
     if st.kept.evidence.len() >= MAX_EVIDENCE {
-        tracing::warn!("the key log: {MAX_EVIDENCE} findings wait to be acknowledged already, so this one isn't kept: {why}");
+        tracing::warn!(
+            "the key log: {MAX_EVIDENCE} findings wait to be acknowledged already, so this one isn't kept: {why}"
+        );
         return;
     }
     let mut k = st.kept.clone();
@@ -1282,9 +1351,11 @@ pub async fn prove(node: &Node, root: &Root, records: Vec<Record>) -> Result<(),
     let w = witnesses();
     let hosted = crate::hosted::untrusted(node);
     if hosted && w.is_none() {
-        return Err("this node doesn't trust its control plane and has no key_log witnesses in node.yaml, so it takes \
+        return Err(
+            "this node doesn't trust its control plane and has no key_log witnesses in node.yaml, so it takes \
                     no signed record from it (docs/access-control.md, \"The key transparency log\")"
-            .into());
+                .into(),
+        );
     }
     let dir = crate::sync::state_dir(node);
     let h = home(&dir)?;
@@ -1301,7 +1372,8 @@ pub async fn prove(node: &Node, root: &Root, records: Vec<Record>) -> Result<(),
         // One refresh at a time: one already running is waited for rather than joined by another.
         if !h.refreshing.load(Ordering::SeqCst) {
             // The address node.yaml names, never one the plane moved the node to.
-            let base = crate::seal_devices::base_of(&control.url).ok_or("its control plane's address isn't one to ask")?;
+            let base =
+                crate::seal_devices::base_of(&control.url).ok_or("its control plane's address isn't one to ask")?;
             spawn_refresh(&h, dir.clone(), Http::new(base)?, (w, hosted), root.clone(), now);
         }
         if need {

@@ -39,6 +39,7 @@ ciborium = "0.2.2"
 age = { version = "=0.13.0", default-features = false, features = ["armor", "legacy"] } # x25519 recipients (chain.rs)
 
 [dev-dependencies]
+tempfile = "3.27.0"
 # Only to check `sas` bit for bit against the Matrix project's own implementation; never in a build.
 vodozemac = "0.11.2"
 # The points of small order, to check the apps' list of weak keys is complete (the same version ed25519-dalek uses).

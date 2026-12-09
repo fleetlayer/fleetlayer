@@ -21,6 +21,37 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 #[derive(Subcommand)]
+pub enum KeyLogCommand {
+    /// Check the key transparency log as its owner's monitor (docs/access-control.md, "The key log's monitor"): its
+    /// checkpoint vouched for, cosigned by the witnesses you pin and grown from the last one this device checked; every
+    /// subject's newest record logged with nothing after it and no unexplained gap; every leaf the control plane says
+    /// it logged late or again; no leaf it can't explain. Run it on a fleet-key admin's device, on a schedule. Writes
+    /// nothing to the control plane. Exits 0 when clean, 1 on a finding, 2 when it couldn't check.
+    Check {
+        #[arg(long)]
+        url: String,
+        /// The control plane's admin token file: it lists every subject the log holds.
+        #[arg(long, value_name = "FILE")]
+        admin_token_file: PathBuf,
+        /// A witness that must cosign. `<name>+<id>+<key>`, repeatable, pinned on the first run.
+        #[arg(long = "witness", value_name = "KEY")]
+        witnesses: Vec<String>,
+        /// How many of the witnesses must cosign (all of them when not given).
+        #[arg(long)]
+        quorum: Option<usize>,
+        /// Replace the pinned witnesses.
+        #[arg(long)]
+        rewitness: bool,
+        /// A saved checkpoint to start from. The first run checks the log against it.
+        #[arg(long, value_name = "FILE")]
+        checkpoint: Option<PathBuf>,
+        /// How often you run it, in hours: the device's health warns when no clean run is twice as old.
+        #[arg(long, default_value_t = 24)]
+        every: u32,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum RootCommand {
     /// For the control plane's operator: a one-time setup code for making the fleet key (30 minutes, used once), asked
     /// for with the control plane's admin token. Give it to the person who makes the fleet key.
@@ -93,9 +124,12 @@ pub enum RootCommand {
     /// Vouch for the control plane's key log key. This admin device signs it, and nodes then check records against
     /// that key transparency log. It's sent after `init` and `recover`; run it again when the control plane's key log key
     /// changes or the admin who vouched for it leaves the fleet key's admins. Asks for the device's passphrase.
+    #[command(args_conflicts_with_subcommands = true)]
     KeyLog {
         #[arg(long)]
-        url: String,
+        url: Option<String>,
+        #[command(subcommand)]
+        action: Option<KeyLogCommand>,
     },
     /// Sign the access policy (`--policy`, the whole file) as the tenant's next version, on top of the version this
     /// device signed last there, or the one `--on` names by hash after you've checked it with the admin who signed it
@@ -955,7 +989,25 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 Sent::Refused(e) | Sent::Unknown(e) => return Err(e),
             }
         }
-        RootCommand::KeyLog { url } => {
+        RootCommand::KeyLog {
+            action:
+                Some(KeyLogCommand::Check { url, admin_token_file, witnesses, quorum, rewitness, checkpoint, every }),
+            ..
+        } => {
+            let ask = crate::key_log_check::Ask {
+                url,
+                admin_token_file,
+                witnesses,
+                quorum,
+                rewitness,
+                checkpoint,
+                every: i64::from(every) * 3600,
+            };
+            let o = crate::key_log_check::check(&dir, &crate::up::state_dir(), &ask, now()).await?;
+            std::process::exit(crate::key_log_check::show(&o, json_out));
+        }
+        RootCommand::KeyLog { url, action: None } => {
+            let url = url.ok_or_else(|| anyhow!("--url is needed"))?;
             let base = base_url(&url)?;
             let pins = read_pins(&dir)?;
             let (id, versions, s, _) = fetch_for(&client, &base, &pins, None, false, None).await?;
@@ -974,7 +1026,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             let key = bind_key_log(&client, &base, &s.root, &keys).await?;
             println!("Vouched for the control plane's key log key ({key}).");
         }
-                RootCommand::SignPolicy { url, policy, tenant, on, out, accept_removed_signers } => {
+        RootCommand::SignPolicy { url, policy, tenant, on, out, accept_removed_signers } => {
             use crate::plane_policy::{Kept, Pending, PlaneHead, base, keep, kept};
             let base_url = base_url(&url)?;
             let pins = read_pins(&dir)?;

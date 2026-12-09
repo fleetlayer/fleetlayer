@@ -20,6 +20,7 @@ mod drain;
 mod help;
 mod identity;
 mod join_pin;
+mod key_log_check;
 mod lease;
 mod machines;
 mod mcp_bridge;

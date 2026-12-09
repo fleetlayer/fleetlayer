@@ -24,7 +24,11 @@ async fn a_node_reads_the_checkpoint_it_asks_for_and_every_leaf_as_a_tag() {
     let wkey = CosignerKey::from_seed("witness.example/w1", &[6; 32]).unwrap();
     let log = crate::key_log::new(Some(b"secret"))
         .with_witnesses(vec![Witness { url: "http://127.0.0.1:9/".into(), key: wkey.cosigner() }]);
-    let leaves = [leaf(Kind::Root, "fr_x", 1, 'a'), leaf(Kind::Policy, "default", 1, 'b'), leaf(Kind::Policy, "default", 2, 'c')];
+    let leaves = [
+        leaf(Kind::Root, "fr_x", 1, 'a'),
+        leaf(Kind::Policy, "default", 1, 'b'),
+        leaf(Kind::Policy, "default", 2, 'c'),
+    ];
     for l in &leaves[..2] {
         let mut tx = db.begin().await.unwrap();
         crate::key_log::append_to(&log, &mut tx, l).await.unwrap();
@@ -128,7 +132,10 @@ fn reads_are_limited_per_address_on_their_own() {
 #[test]
 fn ipv6_reads_are_counted_per_64_and_per_48() {
     let b = buckets("2001:db8:1:2:aaaa::1");
-    assert_eq!(b, vec![("2001:db8:1:2::/64".to_string(), READS_PER_SOURCE), ("2001:db8:1::/48".to_string(), READS_PER_SITE)]);
+    assert_eq!(
+        b,
+        vec![("2001:db8:1:2::/64".to_string(), READS_PER_SOURCE), ("2001:db8:1::/48".to_string(), READS_PER_SITE)]
+    );
     assert_eq!(buckets("::ffff:198.51.100.9"), vec![("198.51.100.9".to_string(), READS_PER_SOURCE)]);
     // One /48: each /64 to its limit, the /48 to its own.
     let mut c = Counts::new(1_000);
@@ -187,7 +194,10 @@ async fn heads_taken_before_the_log_are_backfilled_once_and_never_after_a_leaf()
         .unwrap();
     // The root was logged when it was made: only the policy head is backfilled, and named in the audit log.
     let done = crate::key_log::backfill(&app).await.unwrap();
-    assert_eq!(done, vec![KeyLeaf { root: root.clone(), kind: Kind::Policy, subject: "default".into(), seq: 1, hash: p.hash() }]);
+    assert_eq!(
+        done,
+        vec![KeyLeaf { root: root.clone(), kind: Kind::Policy, subject: "default".into(), seq: 1, hash: p.hash() }]
+    );
     let audited: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE verb = 'key_log.backfill'")
         .fetch_one(db)
         .await
@@ -198,21 +208,43 @@ async fn heads_taken_before_the_log_are_backfilled_once_and_never_after_a_leaf()
     let page = leaves_on(crate::key_log::log(), db, 0, size).await.unwrap();
     assert!(page.leaves.iter().any(|w| w.tag == done[0].opaque().unwrap().tag));
     assert!(crate::key_log::backfill(&app).await.unwrap().is_empty());
+    // The monitor's list: the heads, and the backfill as the plane explains it, with the leaf it names.
+    let s = crate::key_subjects::subjects(db).await.unwrap();
+    assert_eq!(s["policies"], serde_json::json!([{"subject": "default", "seq": 1, "hash": p.hash()}]));
+    assert_eq!(s["root"]["subject"], root.as_str());
+    let at = page.leaves.iter().position(|w| w.tag == done[0].opaque().unwrap().tag).unwrap();
+    let a = &s["annotations"][0];
+    assert_eq!(
+        (a["what"].as_str(), a["kind"].as_str(), a["subject"].as_str(), a["seq"].as_i64()),
+        (Some("backfill"), Some("policy"), Some("default"), Some(1))
+    );
+    assert_eq!(a["index"].as_u64(), Some(at as u64));
+    // Read with the admin token only: subject names are no one else's to list.
+    let get = |h: axum::http::HeaderMap| crate::key_subjects::get(axum::extract::State(app.clone()), h);
+    assert_eq!(get(Default::default()).await.unwrap_err().0, axum::http::StatusCode::UNAUTHORIZED);
+    let mut h = axum::http::HeaderMap::new();
+    h.insert("authorization", "Bearer not-the-token".parse().unwrap());
+    assert_eq!(get(h).await.unwrap_err().0, axum::http::StatusCode::UNAUTHORIZED);
+    let mut h = axum::http::HeaderMap::new();
+    h.insert("authorization", "Bearer admin-token".parse().unwrap());
+    assert_eq!(get(h).await.unwrap().0, s);
 }
 
 /// A plane from before the key log's version 2: its version 1 rows, not logged again yet.
 async fn version_1(db: &sqlx::SqlitePool, rows: &[(i64, &str, &str, i64, char)]) {
     sqlx::query("DELETE FROM key_log_rebuilt").execute(db).await.unwrap();
     for (seq, kind, subject, rseq, c) in rows {
-        sqlx::query("INSERT INTO key_log (seq, kind, subject, record_seq, hash, at, sig) VALUES (?, ?, ?, ?, ?, 0, x'00')")
-            .bind(seq)
-            .bind(kind)
-            .bind(subject)
-            .bind(rseq)
-            .bind(c.to_string().repeat(64))
-            .execute(db)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO key_log (seq, kind, subject, record_seq, hash, at, sig) VALUES (?, ?, ?, ?, ?, 0, x'00')",
+        )
+        .bind(seq)
+        .bind(kind)
+        .bind(subject)
+        .bind(rseq)
+        .bind(c.to_string().repeat(64))
+        .execute(db)
+        .await
+        .unwrap();
     }
 }
 
@@ -232,14 +264,20 @@ async fn version_1s_leaves_are_logged_again_once_in_order_and_never_twice() {
     let (app, root) = planted().await;
     let db = &app.db;
     let before = crate::key_log::log().signed_size(db).await.unwrap().unwrap_or(0);
-    version_1(db, &[(1, "chain-link", "fc_y", 1, 'a'), (2, "policy", "default", 1, 'b'), (3, "chain-link", "fc_y", 2, 'c')]).await;
+    version_1(
+        db,
+        &[(1, "chain-link", "fc_y", 1, 'a'), (2, "policy", "default", 1, 'b'), (3, "chain-link", "fc_y", 2, 'c')],
+    )
+    .await;
     // A run cut short after the first: it goes on from there.
-    let first = KeyLeaf { root: root.clone(), kind: Kind::ChainLink, subject: "fc_y".into(), seq: 1, hash: "a".repeat(64) };
+    let first =
+        KeyLeaf { root: root.clone(), kind: Kind::ChainLink, subject: "fc_y".into(), seq: 1, hash: "a".repeat(64) };
     append_with(db, first, true).await.unwrap();
     assert_eq!(crate::key_log::rebuild(&app).await.unwrap(), 2);
     let size = crate::key_log::log().signed_size(db).await.unwrap().unwrap();
     assert_eq!(size, before + 3);
-    let tags: Vec<String> = leaves_on(crate::key_log::log(), db, before, size).await.unwrap().leaves.into_iter().map(|w| w.tag).collect();
+    let tags: Vec<String> =
+        leaves_on(crate::key_log::log(), db, before, size).await.unwrap().leaves.into_iter().map(|w| w.tag).collect();
     let want: Vec<String> = [(Kind::ChainLink, "fc_y", 1), (Kind::Policy, "default", 1), (Kind::ChainLink, "fc_y", 2)]
         .iter()
         .map(|(k, s, n)| fleetlayer_tlog::key_leaf::tag(&root, *k, s, *n).unwrap())
@@ -264,7 +302,12 @@ async fn nothing_is_logged_until_version_1_is_and_a_cut_short_rebuild_leaves_no_
     let db = &app.db;
     version_1(
         db,
-        &[(1, "policy", "default", 1, 'a'), (2, "policy", "default", 2, 'b'), (3, "policy", "default", 3, 'c'), (4, "chain-link", "fc_z", 1, 'd')],
+        &[
+            (1, "policy", "default", 1, 'a'),
+            (2, "policy", "default", 2, 'b'),
+            (3, "policy", "default", 3, 'c'),
+            (4, "chain-link", "fc_z", 1, 'd'),
+        ],
     )
     .await;
     let leaf = |subject: &str, kind: Kind, seq: u64, c: char| KeyLeaf {
@@ -297,10 +340,12 @@ async fn nothing_is_logged_until_version_1_is_and_a_cut_short_rebuild_leaves_no_
         .unwrap();
     // Policy 2 and 3 and fc_z 1 are logged; it's done.
     assert_eq!(crate::key_log::rebuild(&app).await.unwrap(), 3);
-    let audited: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE verb = 'key_log.rebuild' AND target = 'chain-link:fc_z:1'")
-        .fetch_one(db)
-        .await
-        .unwrap();
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_log WHERE verb = 'key_log.rebuild' AND target = 'chain-link:fc_z:1'",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap();
     assert_eq!(audited, 1);
     let done: Option<i64> = sqlx::query_scalar("SELECT rows FROM key_log_rebuilt").fetch_optional(db).await.unwrap();
     assert_eq!(done, Some(4));

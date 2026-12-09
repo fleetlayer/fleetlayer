@@ -41,6 +41,7 @@ mod instructions;
 mod interviews;
 mod key_log;
 mod key_proof;
+mod key_subjects;
 mod link;
 mod link_alerts;
 mod me;
@@ -2965,6 +2966,7 @@ async fn serve(
         .route("/v1/key-log/bindings", axum::routing::post(key_proof::post))
         .route("/v1/key-log/checkpoint", get(key_proof::get_checkpoint))
         .route("/v1/key-log/leaves", get(key_proof::get_leaves))
+        .route("/v1/key-log/subjects", get(key_subjects::get))
         .route(
             "/v1/chains",
             get(chains::get_by_owner).post(chains::post).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)),
