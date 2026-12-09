@@ -23,6 +23,7 @@ use crate::waiting::{Counts, with_counts};
 mod act;
 mod sections;
 mod signin;
+mod timing;
 pub(crate) use signin::safe_next;
 use signin::*;
 mod public;
@@ -396,8 +397,13 @@ impl App {
     /// plane answered them for them, and the machines nobody owns only for the dashboard's admins (the login key's
     /// holder, or a person with `admin` on the service).
     pub async fn snapshot(&self, v: &Viewer) -> std::sync::Arc<crate::model::Snapshot> {
-        let snap = self.cache.get(&self.source, person_id(v)).await;
-        self.as_seen_by(v, snap).await
+        self.snapshot_found(v).await.0
+    }
+
+    /// [`App::snapshot`], and how the cache found it (for a page's `Server-Timing`).
+    pub async fn snapshot_found(&self, v: &Viewer) -> (std::sync::Arc<crate::model::Snapshot>, crate::model::Found) {
+        let (snap, found) = self.cache.get_found(&self.source, person_id(v)).await;
+        (self.as_seen_by(v, snap).await, found)
     }
 
     pub(super) async fn as_seen_by(
@@ -989,6 +995,7 @@ async fn page_readings(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
 }
 
 async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, which: Page) -> Response {
+    let started = std::time::Instant::now();
     let path = NAV.iter().find(|(p, _, _)| *p == which).map(|(_, h, _)| *h).unwrap_or("/");
     let mut here = path.to_string();
     let mut refresh = format!("{path}?fragment=1");
@@ -1061,7 +1068,9 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         }
     };
     let powers = app.powers(&v).await;
-    let snap = app.snapshot(&v).await;
+    let signed_in = started.elapsed();
+    let (snap, found) = app.snapshot_found(&v).await;
+    let read = started.elapsed() - signed_in;
     let (snap, hidden) = if matches!(which, Page::Capacity | Page::Leases | Page::Usage | Page::Readings) || models_tab
     {
         app.readings_for(&v, snap).await
@@ -1187,9 +1196,12 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         }
         let mut r = Html(main).into_response();
         counts.headers(&mut r);
+        timing::server_timing(&mut r, signed_in, found, read, started.elapsed());
         return r;
     }
-    Html(with_counts(shell(which, &v, &app, &refresh, &main), counts)).into_response()
+    let mut r = Html(with_counts(shell(which, &v, &app, &refresh, &main), counts)).into_response();
+    timing::server_timing(&mut r, signed_in, found, read, started.elapsed());
+    r
 }
 
 #[derive(Deserialize)]
@@ -2459,6 +2471,7 @@ async fn decide(
         Source::Control(c) => match c.decide(&id, approve, app.acting_as(&v)).await {
             Ok(_) => {
                 tracing::info!(who = %v.label(), id, approve, "decided a request from the dashboard");
+                app.cache.decided(&id, approve);
                 format!("{} the request.", if approve { "Approved" } else { "Denied" })
             }
             Err(e) => failed_words(&e),
