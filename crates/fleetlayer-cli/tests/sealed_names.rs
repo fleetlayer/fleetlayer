@@ -63,9 +63,13 @@ fn fingerprint(sign_key: &str) -> String {
     fleetlayer_secrets::workload::fingerprint(&raw)
 }
 
-/// A stand-in sign-in service that answers `POST /workload/owner` for any node: pinned, owned by one person. The rest
-/// (a node posting its binding) gets an empty answer.
-fn owner_service() -> u16 {
+/// The workload key the stand-in sign-in service has pinned for each node, by name, as the test anchors them.
+type Kids = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>;
+
+/// A stand-in sign-in service that answers `POST /workload/owner` for any node: pinned, owned by one person, for the
+/// key in `kids` (a node takes another's owner only for the key it anchored, sc-10404). The rest (a node posting its
+/// binding) gets an empty answer.
+fn owner_service(kids: Kids) -> u16 {
     use base64::Engine;
     use std::io::{BufRead, BufReader, Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -95,8 +99,13 @@ fn owner_service() -> u16 {
                     .ok()
                     .and_then(|b| serde_json::from_slice(&b).ok())
                     .unwrap_or_default();
-                // Asked about itself, a node gets its own key's pin, which the answer names.
-                let kid = if req["aud"] == req["node"] { req["kid"].clone() } else { Value::Null };
+                // Asked about itself, a node gets its own key's pin, which the answer names; about another, that node's.
+                let kid = if req["aud"] == req["node"] {
+                    req["kid"].clone()
+                } else {
+                    let kids = kids.lock().unwrap_or_else(|e| e.into_inner());
+                    req["aud"].as_str().and_then(|n| kids.get(n)).map_or(Value::Null, |k| json!(k))
+                };
                 json!({"node": req["aud"], "kid": kid, "pinned": true, "owner": "p_one", "ownerAt": 1})
             } else {
                 json!({})
@@ -163,7 +172,8 @@ fn with_names_sealed_the_plane_holds_no_session_names() {
 
     // The nodes, each asking the stand-in sign-in service for owners. Beta also runs a private tmux whose `claude` is
     // the fake.
-    let issuer = format!("http://127.0.0.1:{}", owner_service());
+    let kids = Kids::default();
+    let issuer = format!("http://127.0.0.1:{}", owner_service(kids.clone()));
     let tmux_socket = format!("fl-seal-{}", std::process::id());
     for m in [&alpha, &beta] {
         let name = m.instance.trim_start_matches("sealed-");
@@ -222,6 +232,9 @@ fn with_names_sealed_the_plane_holds_no_session_names() {
         keys.len() == 2
     });
     let now = jiff::Timestamp::now().as_second();
+    for (name, n) in &keys {
+        kids.lock().unwrap().insert(name.clone(), fingerprint(n["signKey"].as_str().unwrap()));
+    }
     for (m, me) in [(&alpha, "alpha"), (&beta, "beta")] {
         let mut pins = serde_json::Map::new();
         for (name, n) in keys.iter().filter(|(name, _)| name != me) {
