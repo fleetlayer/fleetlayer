@@ -105,6 +105,19 @@ pub fn ed25519_public(seed: &[u8; 32]) -> [u8; 32] {
     SigningKey::from_bytes(seed).verifying_key().to_bytes()
 }
 
+/// A log's signing key derived from `domain` and `secret`. Its name, the checkpoints' origin, is `origin_prefix`
+/// followed by the first 16 lowercase hex digits of its public key's SHA-256, so two logs never share an origin. Anyone
+/// holding the secret derives the same key, name and verifier line, before the log has signed anything.
+pub fn derived_signer(domain: &[u8], origin_prefix: &str, secret: &[u8]) -> NoteSigner {
+    let mut h = Sha256::new();
+    h.update(domain);
+    h.update(secret);
+    let seed: [u8; 32] = h.finalize().into();
+    let digest = Sha256::digest(ed25519_public(&seed));
+    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    NoteSigner::from_seed(&format!("{origin_prefix}{hex}"), &seed).expect("a valid key name")
+}
+
 /// A key that signs notes.
 pub struct NoteSigner {
     pub name: String,

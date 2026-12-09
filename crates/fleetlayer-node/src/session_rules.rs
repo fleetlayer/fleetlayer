@@ -245,11 +245,28 @@ where
                 return Err(gap(&signed.tenant, h.version));
             }
             match advance(&signed.tenant, kept.as_ref(), &between, &signed, &roots, now / 1000) {
-                Ok(Step::Same) => {}
-                Ok(Step::Newer) => {
-                    rules_of(&signed)?;
-                    held.insert(signed.tenant.clone(), signed.clone());
-                    changed = true;
+                Ok(step) => {
+                    if step == Step::Newer {
+                        rules_of(&signed)?;
+                    }
+                    // Only as the key log's newest version of the tenant's policy (`crate::key_log`): the version
+                    // everyone else is shown, and none newer held back. One held already is checked again too, and
+                    // stops counting once a newer one has been logged for longer than the log's lag. The versions
+                    // between are bound to it by their hashes.
+                    let head = crate::key_log::Record {
+                        kind: fleetlayer_tlog::key_leaf::Kind::Policy.name().into(),
+                        subject: signed.tenant.clone(),
+                        seq: signed.version,
+                        hash: signed.hash(),
+                        held: step == Step::Same,
+                    };
+                    crate::key_log::prove(node, state, vec![head]).await.map_err(|why| {
+                        RpcError::refused(format!("the tenant's policy that came with the message can't be taken: {why}"))
+                    })?;
+                    if step == Step::Newer {
+                        held.insert(signed.tenant.clone(), signed.clone());
+                        changed = true;
+                    }
                 }
                 Err(why) => {
                     tracing::error!(tenant = %signed.tenant, version = signed.version, "a signed policy refused: {why}");

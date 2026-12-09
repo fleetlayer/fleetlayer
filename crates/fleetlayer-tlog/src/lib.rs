@@ -16,6 +16,6 @@ pub mod tree;
 
 pub use cosign::{Cosigner, CosignerKey};
 pub use entry::{Actor, AuditEntry, Receipt};
-pub use key_leaf::KeyLeaf;
+pub use key_leaf::{KeyLeaf, Opaque};
 pub use note::{Checkpoint, Note, NoteSigner, NoteVerifier};
 pub use tree::{Frontier, Hash, MemoryTree};

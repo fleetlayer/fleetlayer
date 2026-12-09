@@ -140,6 +140,10 @@ pub struct NodeConfig {
     /// The witnesses this node holds the audit log to (`crate::audit`): their keys, a quorum and how late they may be.
     #[serde(default)]
     pub audit: Option<crate::audit::AuditConfig>,
+    /// The witnesses this node holds the key transparency log to (`crate::key_log`), in the same shape as `audit`:
+    /// their keys, a quorum and how old their cosignatures may be. Required on a node that doesn't trust its plane.
+    #[serde(default)]
+    pub key_log: Option<crate::audit::AuditConfig>,
     /// OpenBao, for `bao://` references in `fleetlayer secrets run` (`crate::openbao`). Needs `identity`.
     #[serde(default)]
     pub openbao: Option<OpenBaoConfig>,
@@ -452,6 +456,9 @@ impl NodeConfig {
                 c.capacity.limits().map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
                 if let Some(a) = &c.audit {
                     a.witnesses().map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+                }
+                if let Some(k) = &c.key_log {
+                    k.witnesses_in("key_log").map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
                 }
                 for p in c.identity.iter().flat_map(|i| &i.put_secrets_from) {
                     anyhow::ensure!(

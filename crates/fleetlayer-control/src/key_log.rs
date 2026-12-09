@@ -21,19 +21,16 @@ use sqlx::SqliteConnection;
 use crate::db::now_ms;
 use crate::tlog::{Log, Tables};
 
-/// The key log's tables (migration `key_log`).
-pub const TABLES: Tables = Tables { rows: "key_log", hashes: "key_hashes", cosignatures: "key_cosignatures" };
-/// What the key log's key is derived from, with the key file's secret: not the audit log's domain, so one secret
-/// gives the two logs different keys.
-const DOMAIN: &[u8] = b"fleetlayer-key-log-key/1\0";
+/// The key log's tables (migration `key_log_v2`; version 1's `key_log` tables are only read, by [`rebuild`]).
+pub const TABLES: Tables = Tables { rows: "key_leaves", hashes: "key_leaf_hashes", cosignatures: "key_leaf_cosignatures" };
 /// Its checkpoints' origin starts with this, then 16 hex digits of its public key's SHA-256.
-pub const ORIGIN_PREFIX: &str = "fleetlayer-keys/";
+pub const ORIGIN_PREFIX: &str = fleetlayer_tlog::key_leaf::ORIGIN_PREFIX;
 /// What the key is derived from when no key file is given: public, so anyone could sign such checkpoints.
 const UNKEYED: &[u8] = b"fleetlayer-key-log-unkeyed";
 
 /// The key log's signer, from the secret in `key_log_key_file` (or none).
 pub fn signer(key: Option<&[u8]>) -> NoteSigner {
-    crate::tlog::log_signer(DOMAIN, ORIGIN_PREFIX, UNKEYED, key)
+    crate::tlog::log_signer(fleetlayer_tlog::key_leaf::KEY_DOMAIN, ORIGIN_PREFIX, UNKEYED, key)
 }
 
 /// A key log with the key derived from `key`.
@@ -42,8 +39,8 @@ pub fn new(key: Option<&[u8]>) -> Log {
 }
 
 static LOG: OnceLock<Log> = OnceLock::new();
-/// Wakes [`run`] when a leaf is appended, so the witnesses cosign it within seconds rather than at the next minute:
-/// nodes take a record only once a witnessed checkpoint holds it.
+/// Wakes [`run`] when a leaf is appended, so the witnesses cosign it within seconds (or a minute after the last round,
+/// at most) rather than at the next tick: nodes take a record only once a witnessed checkpoint holds it.
 static APPENDED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 /// How long [`run`] waits after a wake for the record's transaction to commit and for others to land with it.
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
@@ -59,15 +56,54 @@ pub fn log() -> &'static Log {
 }
 
 /// Log `leaf` in the transaction `conn` holds, which takes the record it stands for, and return the receipt that
-/// proves it's in the log: refused when the stored tree no longer matches what the log signed, and when the log
-/// already has a leaf for that record (one record, one leaf: a second would be a fork).
+/// proves it's in the log: refused when the stored tree no longer matches what the log signed, when the log already
+/// has a leaf for that record (one record, one leaf: a second would be a fork), and when its subject has leaves and
+/// this one isn't the next (nodes take a record only as its subject's newest, and read a gap as the plane hiding one).
+///
+/// Nothing is taken until version 1's rows are all logged again ([`rebuild`], at start, before the plane serves; a
+/// plane that never had them is marked so by its migration): a record taken meanwhile would go in ahead of its
+/// subject's older rows and leave a gap for good.
 pub async fn append(conn: &mut SqliteConnection, leaf: &KeyLeaf) -> anyhow::Result<Receipt> {
     append_to(log(), conn, leaf).await
 }
 
 /// [`append`] to `log`.
 pub async fn append_to(log: &Log, conn: &mut SqliteConnection, leaf: &KeyLeaf) -> anyhow::Result<Receipt> {
+    if !rebuilt(&mut *conn).await? {
+        anyhow::bail!(
+            "the key log is still logging version 1's leaves again (or that failed at start: see the control plane's \
+             log), so it takes no new record yet"
+        );
+    }
+    put(log, conn, leaf, false).await
+}
+
+/// Log one of version 1's rows again ([`rebuild`]): as [`append_to`], but before the log is marked rebuilt, and
+/// taking a subject's record past a gap version 1 left (never one at or below its newest).
+pub(crate) async fn append_rebuilt(conn: &mut SqliteConnection, leaf: &KeyLeaf) -> anyhow::Result<Receipt> {
+    put(log(), conn, leaf, true).await
+}
+
+async fn put(log: &Log, conn: &mut SqliteConnection, leaf: &KeyLeaf, rebuilding: bool) -> anyhow::Result<Receipt> {
     let bytes = leaf.encode().map_err(|e| anyhow::anyhow!(e))?;
+    let last: Option<i64> =
+        sqlx::query_scalar("SELECT MAX(record_seq) FROM key_leaves WHERE kind = ? AND subject = ?")
+            .bind(leaf.kind.name())
+            .bind(&leaf.subject)
+            .fetch_one(&mut *conn)
+            .await?;
+    let seq = i64::try_from(leaf.seq).ok();
+    if let Some(last) = last
+        && (if rebuilding { seq.is_none_or(|s| s <= last) } else { seq != last.checked_add(1) })
+    {
+        anyhow::bail!(
+            "the key log's newest {} {} is {last}, so it takes {} next, not {}",
+            leaf.kind.name(),
+            leaf.subject,
+            last + 1,
+            leaf.seq
+        );
+    }
     let appended = log.append_leaf(conn, fleetlayer_tlog::tree::leaf_hash(&bytes)).await?;
     if let Some(row) = appended.mismatch {
         anyhow::bail!(
@@ -76,8 +112,11 @@ pub async fn append_to(log: &Log, conn: &mut SqliteConnection, leaf: &KeyLeaf) -
         );
     }
     let size = appended.index + 1;
-    sqlx::query("INSERT INTO key_log (seq, kind, subject, record_seq, hash, at, sig) VALUES (?, ?, ?, ?, ?, ?, ?)")
-        .bind(size as i64)
+    sqlx::query(
+        "INSERT INTO key_leaves (seq, root, kind, subject, record_seq, hash, at, sig) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(size as i64)
+        .bind(&leaf.root)
         .bind(leaf.kind.name())
         .bind(&leaf.subject)
         .bind(leaf.seq as i64)
@@ -98,6 +137,151 @@ pub async fn append_to(log: &Log, conn: &mut SqliteConnection, leaf: &KeyLeaf) -
     let proof = log.inclusion_proof(&mut *conn, appended.index, size).await?;
     APPENDED.notify_one();
     Ok(Receipt::new(appended.index, note.to_string(), &proof))
+}
+
+/// Whether `kind`'s `subject` has a leaf: any, or the one for record `seq`.
+async fn has_leaf<'e>(db: impl sqlx::SqliteExecutor<'e>, kind: &str, subject: &str, seq: Option<i64>) -> sqlx::Result<bool> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT seq FROM key_leaves WHERE kind = ? AND subject = ? AND (? IS NULL OR record_seq = ?) LIMIT 1",
+    )
+    .bind(kind)
+    .bind(subject)
+    .bind(seq)
+    .bind(seq)
+    .fetch_optional(db)
+    .await?;
+    Ok(found.is_some())
+}
+
+/// Whether version 1's rows have all been logged again (`rebuild`).
+async fn rebuilt<'e>(db: impl sqlx::SqliteExecutor<'e>) -> sqlx::Result<bool> {
+    let done: Option<i64> = sqlx::query_scalar("SELECT rows FROM key_log_rebuilt").fetch_optional(db).await?;
+    Ok(done.is_some())
+}
+
+/// Whether the audit log names `verb` on `target` already: a run cut short between the entry and its leaf wrote it.
+async fn audited(db: &crate::db::Db, verb: &str, target: &str) -> sqlx::Result<bool> {
+    let found: Option<i64> = sqlx::query_scalar("SELECT seq FROM audit_log WHERE verb = ? AND target = ? LIMIT 1")
+        .bind(verb)
+        .bind(target)
+        .fetch_optional(db)
+        .await?;
+    Ok(found.is_some())
+}
+
+/// Give a leaf, once, to each chain head taken before the key log existed: the plane root's newest version and each
+/// tenant's newest signed policy version, when that root or tenant has no leaf at all. Nodes prove only heads (a
+/// head's hash binds every version before it), so a plane from before the log gets provable heads without a gap. A
+/// subject that has any leaf is never backfilled, so nothing goes in later than it was taken once logging began. Each
+/// is named in the audit log (`key_log.backfill`), so the owner's monitor reports it as backfilled, not as taken.
+pub async fn backfill(app: &crate::App) -> anyhow::Result<Vec<KeyLeaf>> {
+    use fleetlayer_tlog::key_leaf::Kind;
+    let mut heads = vec![];
+    if let Some(s) = crate::plane_root::state(&app.db).await.map_err(|e| anyhow::anyhow!(e))? {
+        heads.push(KeyLeaf { root: s.root.clone(), kind: Kind::Root, subject: s.root.clone(), seq: s.version, hash: s.hash.clone() });
+    }
+    let tenants: Vec<String> = sqlx::query_scalar("SELECT DISTINCT tenant FROM signed_policies ORDER BY tenant")
+        .fetch_all(&app.db)
+        .await?;
+    for t in tenants {
+        if let Some(p) = crate::signed_policy::newest(&app.db, &t).await? {
+            heads.push(KeyLeaf { root: p.root.clone(), kind: Kind::Policy, subject: t, seq: p.version, hash: p.hash() });
+        }
+    }
+    let mut done = vec![];
+    for leaf in heads {
+        if has_leaf(&app.db, leaf.kind.name(), &leaf.subject, None).await? {
+            continue;
+        }
+        // The audit entry first, and the leaf only once it's written: an entry whose leaf a crash kept out is seen as
+        // such, whereas a backfilled leaf without its entry would pass for one logged as it was taken.
+        let entry = crate::audit::Entry {
+            decision: "changed".into(),
+            subject: "control-plane".into(),
+            verb: "key_log.backfill".into(),
+            target: format!("{}:{}:{}", leaf.kind.name(), leaf.subject, leaf.seq),
+            reason: format!("logged at start, taken before the key log existed (hash {})", leaf.hash),
+        };
+        if !audited(&app.db, &entry.verb, &entry.target).await? {
+            app.audit
+                .record(&app.db, crate::db::DEFAULT_TENANT, entry)
+                .await
+                .map_err(|e| anyhow::anyhow!("key log backfill: the audit entry wasn't written, so nothing was backfilled: {e}"))?;
+        }
+        let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+        if has_leaf(&mut *tx, leaf.kind.name(), &leaf.subject, None).await? {
+            continue;
+        }
+        append(&mut tx, &leaf).await?;
+        tx.commit().await?;
+        tracing::warn!(kind = leaf.kind.name(), subject = %leaf.subject, seq = leaf.seq, "key log: backfilled a head taken before the log existed");
+        done.push(leaf);
+    }
+    Ok(done)
+}
+
+/// Log version 1's rows (`key_log`, whose leaves named their records in the clear) into this log, once, in their
+/// order, with the root's ID now as their salt (sc-11064). Each is named in the audit log (`key_log.rebuild`) before
+/// its leaf is written (once: a run cut short between the two doesn't write it again), and a row that has its leaf
+/// already is skipped, so a run cut short goes on where it stopped; nothing else is logged until it's done
+/// ([`append_to`]). A gap version 1 left between a subject's rows is kept as it was. `key_log_rebuilt` marks it done,
+/// after which it never runs again. Waits while the plane has no root and
+/// version 1 has rows: nothing to salt them with yet.
+pub async fn rebuild(app: &crate::App) -> anyhow::Result<u64> {
+    use fleetlayer_tlog::key_leaf::Kind;
+    let done: Option<i64> = sqlx::query_scalar("SELECT rows FROM key_log_rebuilt").fetch_optional(&app.db).await?;
+    if done.is_some() {
+        return Ok(0);
+    }
+    let rows: Vec<(i64, String, String, i64, String)> =
+        sqlx::query_as("SELECT seq, kind, subject, record_seq, hash FROM key_log ORDER BY seq").fetch_all(&app.db).await?;
+    let root = crate::plane_root::state(&app.db).await.map_err(|e| anyhow::anyhow!(e))?.map(|s| s.root);
+    let Some(root) = root.or_else(|| rows.is_empty().then(String::new)) else {
+        tracing::info!("key log: version 1's leaves wait for the plane root before they're logged again");
+        return Ok(0);
+    };
+    let mut logged = 0;
+    for (old, kind, subject, seq, hash) in &rows {
+        let leaf = KeyLeaf {
+            root: root.clone(),
+            kind: Kind::parse(kind).map_err(|e| anyhow::anyhow!(e))?,
+            subject: subject.clone(),
+            seq: u64::try_from(*seq)?,
+            hash: hash.clone(),
+        };
+        if has_leaf(&app.db, kind, subject, Some(*seq)).await? {
+            continue;
+        }
+        let entry = crate::audit::Entry {
+            decision: "changed".into(),
+            subject: "control-plane".into(),
+            verb: "key_log.rebuild".into(),
+            target: format!("{kind}:{subject}:{seq}"),
+            reason: format!("version 1's leaf {old} logged again with its subject hidden (hash {hash})"),
+        };
+        if !audited(&app.db, &entry.verb, &entry.target).await? {
+            app.audit
+                .record(&app.db, crate::db::DEFAULT_TENANT, entry)
+                .await
+                .map_err(|e| anyhow::anyhow!("key log rebuild: the audit entry wasn't written, so it stopped: {e}"))?;
+        }
+        let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+        if has_leaf(&mut *tx, kind, subject, Some(*seq)).await? {
+            continue;
+        }
+        append_rebuilt(&mut tx, &leaf).await?;
+        tx.commit().await?;
+        logged += 1;
+    }
+    sqlx::query("INSERT INTO key_log_rebuilt (one, rows, at) VALUES (1, ?, ?) ON CONFLICT DO NOTHING")
+        .bind(rows.len() as i64)
+        .bind(now_ms())
+        .execute(&app.db)
+        .await?;
+    if !rows.is_empty() {
+        tracing::warn!(rows = rows.len(), logged, "key log: version 1's leaves logged again, with their subjects hidden");
+    }
+    Ok(logged)
 }
 
 /// Configure the key log from `control.yaml` (its key, read from `key_log_key_file`, anchors and witnesses) and start
@@ -133,18 +317,28 @@ fn check_key(
     Ok(())
 }
 
+/// The least time between two cosigning rounds: the published witness list promises at most one checkpoint a minute
+/// (`qpd` 1440), and witnesses may refuse a log that sends more.
+const MIN_GAP: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Have the witnesses cosign the key log's newest checkpoint and publish it to its anchor folder: every minute, and a
-/// moment after each append ([`APPENDED`]).
+/// moment after each append ([`APPENDED`]), but never twice within [`MIN_GAP`].
 pub async fn run(db: crate::db::Db) {
     let client = crate::tlog::witness_client();
-    let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+    let mut tick = tokio::time::interval(MIN_GAP);
+    let mut last: Option<tokio::time::Instant> = None;
     loop {
         tokio::select! {
             _ = tick.tick() => {}
             () = APPENDED.notified() => tokio::time::sleep(SETTLE).await,
         }
+        if let Some(wait) = last.map(|at| at + MIN_GAP).filter(|next| *next > tokio::time::Instant::now()) {
+            tokio::time::sleep_until(wait).await;
+        }
+        last = Some(tokio::time::Instant::now());
         let l = log();
         l.witness_and_publish(&db, &client, l.anchors(), async |dir| l.publish(&db, dir).await).await;
+        tick.reset();
     }
 }
 
@@ -154,8 +348,18 @@ mod tests {
 
     use super::*;
 
+    /// A cell's provisioner derives the key log's verifier from the secret with fleetlayer-tlog alone, before the
+    /// control plane exists: it must be the key the control plane then signs with.
+    #[test]
+    fn the_shared_derivation_is_the_key_the_plane_signs_with() {
+        let ours = signer(Some(b"a cell's secret")).verifier();
+        let shared = fleetlayer_tlog::key_leaf::log_signer(b"a cell's secret").verifier();
+        assert_eq!(ours.to_string(), shared.to_string());
+        assert!(ours.name.starts_with(ORIGIN_PREFIX), "{}", ours.name);
+    }
+
     fn leaf(kind: Kind, subject: &str, seq: u64, c: char) -> KeyLeaf {
-        KeyLeaf { kind, subject: subject.into(), seq, hash: c.to_string().repeat(64) }
+        KeyLeaf { root: "fr_x".into(), kind, subject: subject.into(), seq, hash: c.to_string().repeat(64) }
     }
 
     #[tokio::test]
@@ -189,7 +393,17 @@ mod tests {
         // One record, one leaf: a second hash for policy default 1 is refused.
         let mut tx = db.begin().await.unwrap();
         let e = append_to(&log, &mut tx, &leaf(Kind::Policy, "default", 1, 'e')).await.unwrap_err().to_string();
-        assert!(e.contains("already"), "{e}");
+        assert!(e.contains("takes 2 next"), "{e}");
+        drop(tx);
+
+        // A subject's records go in one after another: no gap, never one twice.
+        let mut tx = db.begin().await.unwrap();
+        let e = append_to(&log, &mut tx, &leaf(Kind::Policy, "default", 3, 'f')).await.unwrap_err().to_string();
+        assert!(e.contains("takes 2 next, not 3"), "{e}");
+        append_to(&log, &mut tx, &leaf(Kind::Policy, "default", 2, 'f')).await.unwrap();
+        // A subject's first leaf may be any record (a head taken before the log, backfilled).
+        append_to(&log, &mut tx, &leaf(Kind::Policy, "other", 7, '7')).await.unwrap();
+        tx.commit().await.unwrap();
     }
 
     #[tokio::test]
@@ -200,8 +414,8 @@ mod tests {
         append_to(&log, &mut tx, &leaf(Kind::Root, "fr_x", 1, 'a')).await.unwrap();
         tx.commit().await.unwrap();
         // Written past the log, as someone with the database file could: a different hash for the leaf.
-        sqlx::query("DROP TRIGGER key_hashes_no_update").execute(&db).await.unwrap();
-        sqlx::query("UPDATE key_hashes SET hash = zeroblob(32) WHERE idx = 0").execute(&db).await.unwrap();
+        sqlx::query("DROP TRIGGER key_leaf_hashes_no_update").execute(&db).await.unwrap();
+        sqlx::query("UPDATE key_leaf_hashes SET hash = zeroblob(32) WHERE idx = 0").execute(&db).await.unwrap();
         let mut tx = db.begin().await.unwrap();
         let e = append_to(&log, &mut tx, &leaf(Kind::Root, "fr_x", 2, 'b')).await.unwrap_err().to_string();
         assert!(e.contains("doesn't match"), "{e}");

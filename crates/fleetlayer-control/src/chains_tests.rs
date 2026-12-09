@@ -101,7 +101,7 @@ async fn every_link_taken_is_in_the_key_log() {
     let second = signed(d, 1, Some(2));
     let s2 = take(&app, &post(second, None), at()).await.unwrap();
     let rows: Vec<(String, i64, String)> =
-        sqlx::query_as("SELECT subject, record_seq, hash FROM key_log WHERE kind = 'chain-link' ORDER BY record_seq")
+        sqlx::query_as("SELECT subject, record_seq, hash FROM key_leaves WHERE kind = 'chain-link' ORDER BY record_seq")
             .fetch_all(&app.db)
             .await
             .unwrap();

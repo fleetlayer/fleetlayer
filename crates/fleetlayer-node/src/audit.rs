@@ -84,34 +84,39 @@ pub struct AuditConfig {
 /// The witnesses, read and checked.
 #[derive(Debug, Clone)]
 pub struct Witnesses {
-    keys: Vec<Cosigner>,
-    quorum: usize,
-    max_lag: u64,
+    pub(crate) keys: Vec<Cosigner>,
+    pub(crate) quorum: usize,
+    pub(crate) max_lag: u64,
 }
 
 impl AuditConfig {
     /// None when it names no witnesses.
     pub fn witnesses(&self) -> Result<Option<Witnesses>, String> {
+        self.witnesses_in("audit")
+    }
+
+    /// [`Self::witnesses`], for the node.yaml section `section` (`audit`, `key_log`), named in what's wrong.
+    pub fn witnesses_in(&self, section: &str) -> Result<Option<Witnesses>, String> {
         if self.witnesses.is_empty() {
             return Ok(None);
         }
         let keys = self
             .witnesses
             .iter()
-            .map(|k| Cosigner::parse(k).map_err(|e| format!("audit.witnesses: {k}: {e}")))
+            .map(|k| Cosigner::parse(k).map_err(|e| format!("{section}.witnesses: {k}: {e}")))
             .collect::<Result<Vec<_>, _>>()?;
         for (i, k) in keys.iter().enumerate() {
             if keys[..i].iter().any(|o| o.key == k.key || (o.name == k.name && o.id == k.id)) {
-                return Err(format!("audit.witnesses lists {} twice", k.name));
+                return Err(format!("{section}.witnesses lists {} twice", k.name));
             }
         }
         let quorum = self.quorum.unwrap_or(keys.len());
         if quorum == 0 || quorum > keys.len() {
-            return Err(format!("audit.quorum is 1 to {} (the witnesses listed)", keys.len()));
+            return Err(format!("{section}.quorum is 1 to {} (the witnesses listed)", keys.len()));
         }
         let max_lag = self.max_lag.unwrap_or(MAX_LAG);
         if !(60..=MAX_LAG_LIMIT).contains(&max_lag) {
-            return Err(format!("audit.max_lag is 60 to {MAX_LAG_LIMIT} seconds"));
+            return Err(format!("{section}.max_lag is 60 to {MAX_LAG_LIMIT} seconds"));
         }
         Ok(Some(Witnesses { keys, quorum, max_lag }))
     }

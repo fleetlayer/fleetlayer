@@ -1208,6 +1208,14 @@ async fn main() -> anyhow::Result<()> {
             }
             tokio::spawn(audit::run(app.clone(), audit_anchor_dir));
             key_log::start(read_key(settings.key_log_key_file.as_deref())?, &settings, app.db.clone())?;
+            // Version 1's leaves first, so a head they hold isn't backfilled as one taken before the log.
+            if let Err(e) = key_log::rebuild(&app).await {
+                tracing::error!("key log: logging version 1's leaves again: {e:#}");
+                key_log::log().failed(format!("logging version 1's key log leaves again: {e:#}"));
+            } else if let Err(e) = key_log::backfill(&app).await {
+                tracing::error!("key log: backfilling heads taken before it existed: {e:#}");
+                key_log::log().failed(format!("backfilling heads taken before the key log existed: {e:#}"));
+            }
             tokio::spawn(starts::run(app.clone()));
             // Every node's sessions are listed as reconnecting until it links: a client waiting hears when they go.
             reconnecting::touch_at(&app, db::now_ms() + reconnecting::grace());
@@ -2914,7 +2922,8 @@ async fn serve(
         .route("/v1/seal-keys", get(plane_root::get_seal_keys).post(plane_root::post_seal_key))
         .route("/.well-known/fleetlayer-key-log", get(key_proof::get))
         .route("/v1/key-log/bindings", axum::routing::post(key_proof::post))
-        .route("/v1/key-log/root-proof", axum::routing::post(key_proof::root_proof))
+        .route("/v1/key-log/checkpoint", get(key_proof::get_checkpoint))
+        .route("/v1/key-log/leaves", get(key_proof::get_leaves))
         .route(
             "/v1/chains",
             get(chains::get_by_owner).post(chains::post).layer(axum::extract::DefaultBodyLimit::max(chains::MAX_BODY)),

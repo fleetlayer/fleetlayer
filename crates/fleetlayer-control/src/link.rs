@@ -1580,7 +1580,6 @@ impl Handler for FromNode {
             l::method::AUDIT_APPEND => {
                 answer(&crate::node_statements::append(&app.db, &app.audit, tenant, &self.node, params(p)?).await?)
             }
-            l::method::KEY_PROOF => answer(&crate::key_proof::prove(&app.db, params(p)?).await?),
             l::method::AUDIT_CHECKPOINT => {
                 answer(&crate::node_statements::checkpoint(&app.db, &app.audit, params(p)?).await?)
             }

@@ -1084,11 +1084,14 @@ under one tree, and witnesses cosign only one history, so a client that checks a
 checkpoint sees the record everyone else sees. Clients checking it come next; for now the control plane keeps and publishes
 the log.
 
-- **A leaf per record.** Each leaf names the record's kind (`root`, `policy`, `chain-link`), whose it is (the fleet key's
-  ID, the tenant, the chain's ID), which one (its version or link number) and the record's own hash. The record
-  itself stays where its own API serves it. A leaf is written in the transaction that takes its record, so a record
-  is taken only if it's logged, and the log takes one leaf per record: a second version 3 of one fleet key, or of one
-  tenant's policy, is refused.
+- **A leaf per record, whose record hidden.** Each leaf holds a tag and the record's own hash. The tag is a hash of
+  the fleet key's ID, the record's kind (`root`, `policy`, `chain-link`), whose it is (the fleet key's ID, the tenant,
+  the chain's ID) and which one (its version or link number), so anyone can read every leaf without learning which
+  tenants or chains a control plane has or how many versions each has, while whoever knows a record can find it.
+  Fleet key IDs aren't secret, so someone who knows one and a tenant's ID can test for that tenant's versions, and the
+  number of leaves and how fast it grows are public. The record itself stays where its own API serves it. A leaf is
+  written in the transaction that takes its record, so a record is taken only if it's logged, and each subject's
+  records go in one after another: a second version 3 of one fleet key, or a version 5 after version 3, is refused.
 - **Its own key, tables and witnesses.** The settings mirror the audit log's:
 
   ```yaml
@@ -1104,7 +1107,7 @@ the log.
   or the other. [Hosted cells](cells.md) do, from their provisioner.
 
   Its key comes from a different derivation than the audit log's, so even one secret in both files gives two keys,
-  and its checkpoints' origin starts `fleetlayer-keys/`: neither log's checkpoint can pass for the other's. Witnesses
+  and its checkpoints' origin starts `fleetlayer-keys-v2/`: neither log's checkpoint can pass for the other's. Witnesses
   need `key_log_key_file`, as they need `audit_key_file`. Without a key file the control plane starts with a warning,
   since its checkpoints are then signed with a key anyone could derive; `key_log_required: true` makes it refuse to
   start instead, and every [hosted cell](cells.md) sets it.
@@ -1113,14 +1116,75 @@ the log.
   (`{key, bindings}`) and taken at `POST /v1/key-log/bindings` from an admin of the root now, for this plane's key
   only (no token: 10 posts a minute per address). A binding counts only while its signer is an admin: once they leave the root, an admin signs one again. So a
   node never takes the log's key from the plane's word.
-- **Proofs for nodes.** `link/key_proof` ([link](link.md)) answers, for each record a node asks about (at most 256),
-  its leaf index and inclusion proof in the checkpoint the node checks against: the latest one its quorum of the
-  log's witnesses cosigned, or the latest the log signed. With it come the consistency proof from the tree the node
-  last saw, the log's key and the admins' bindings. A record logged after that checkpoint has no proof yet. Root
-  heads, which are public, are also proven at `POST /v1/key-log/root-proof` (same request and answer, root records
-  only, no token: 30 a minute per address), for a node checking the root before its link is up. The plane
-  asks its witnesses to cosign a few seconds after each record it logs, rather than at the next minute, so a new
-  record is provable soon after it's taken. Nodes checking these proofs come next.
+- **Anyone can read it.** `GET /v1/key-log/checkpoint` answers a checkpoint (`?cosigned=<n>`: the latest at least
+  `n` of the log's witnesses cosigned; `?size=<n>`: the log's own signed one at that size; neither: the latest it
+  signed), with the log's key and the admins' bindings (at most 64), and `GET /v1/key-log/leaves?from=<a>&to=<b>`
+  answers leaves `a` to `b - 1` (at most 1024, each a tag and a hash). Neither takes a token: they allow 600 requests
+  a minute per IPv4 address or IPv6 /64 (and 6,000 per IPv6 /48), with no limit on all of them together, so nobody
+  can use the limit up to stop every node reading the log (a node that can't read it falls back on what it checked,
+  below). Up to 100,000 sources are counted at once; when that's full, the counts seen least recently go. The plane asks its witnesses to cosign a few seconds after each record it logs, rather than at the
+  next minute, so a new record shows in a witnessed checkpoint soon after it's taken.
+- **Nodes take a record only as its subject's newest.** A node reads every leaf of the log itself, from the address
+  in its node.yaml (never one the plane sends it to), and hashes them onto the tree it keeps: they must give the
+  root of the checkpoint it checks against, so it knows every leaf of that checkpoint and relies on no proof the plane
+  picks. It reads in the background, at most every 30 seconds (sooner when a version it's sent isn't there yet), one
+  read at a time, and answers from what it read. Before it takes a new plane root version or a tenant's new policy
+  version, and each time it uses one it holds, it looks for that version's tag:
+  - the version must be logged with the hash the node has, the next version must not be logged, and no version in
+    the 64 after that either (one logged after a gap means one was left out);
+  - a version sent as new while a newer one is logged is refused for now; a version the node holds that the log
+    shows a newer one of stays trusted for `max_lag` (an hour without witnesses) from the first good check that covered
+    that newer version, across restarts, then counts no more: the node can't tell what the newer version changed,
+    such as removing an admin, so it fails closed;
+  - what it read answers for `max_lag` after the moment its last good check is anchored to (the witnesses'
+    cosignatures, or its own clock without witnesses; one dated ahead of the node's clock counts as stale). A plane
+    that stops answering, or someone using up the read
+    limits, only makes the node fall back on that check; once it's older than `max_lag`, the node refuses new and
+    held versions alike and says why;
+  - it takes the log's key only from a binding by an admin of the root it pins, now, dated no more than 5 minutes
+    ahead of its clock, and keeps the key with the newest binding it took: another key needs a newer binding, and is
+    kept only once the node has read its whole log and it shows the root's version the node holds as newest. Until
+    then the key and log it kept stand. A key an admin rotated this way shows as a notice on the node's health;
+  - it checks the witnesses' cosignatures with the keys in its own node.yaml and counts its own quorum (the plane
+    only picks which checkpoint to send), dated within `max_lag` and no more than 5 minutes ahead of its clock. A
+    witnessed checkpoint smaller than what the node read (its witnesses behind, or added since) must match its own
+    leaves at that size, and only the leaves within it count.
+
+  ```yaml
+  key_log:
+    witnesses: [witness.example+1234abcd+BO…]   # the key log's witnesses (the plane's key_log_witnesses)
+    quorum: 1          # how many must cosign (all of them when absent)
+    max_lag: 3600      # how old their newest cosignatures may be, in seconds (60 to a week)
+  ```
+
+  The node keeps its place (`key-log.json` and `key-log-leaves.bin`, 64 bytes a leaf, in its state folder), checking
+  each page of leaves against the log's own signed checkpoint at exactly that size before it keeps it, and reads at
+  most 65,536 leaves a read: a node new to a big log, or far behind, gets there over a few reads and takes nothing
+  meanwhile. It reads a log of up to 1,000,000 leaves (64 MB on disk, about 100 MB in memory) and refuses a bigger
+  one plainly. What it keeps belongs to the plane root: after its user re-pins the plane to another root, it starts
+  again, findings included. Leaves that don't give the signed root, a tree that shrank or forked, a version past a
+  gap and a record logged with another hash are kept as findings on the node's health, across restarts, each once and
+  at most 32 waiting, until a person looks into them and runs `fleetlayer node key-log ack` (they're kept, as
+  acknowledged). A tree other than the one the node read (one that shrank, forked, or whose leaves don't give the
+  root the plane signed) stops it taking or trusting any root or policy version until a person runs `fleetlayer node
+  key-log ack`, across restarts; `--reset` also forgets the leaves it read and reads the log again from the start,
+  for a tree the plane replaced. Any other finding stops it until a read passes, across restarts too. A key change
+  never rolls the root back: a new key whose log shows an older root version than the old log did is refused. Without `key_log` witnesses a node reads the latest checkpoint the log
+  signed: that catches a plane rolling this node back, or serving it a version the log shows a newer one of, never
+  one showing other nodes another history or keeping a newer version out of the log altogether, and the node's log
+  says so when it starts checking. A node that doesn't trust its plane (a hosted cell's) takes no new root or policy
+  version until node.yaml lists witnesses.
+- **Version 1 of the log.** The log's first version named records in its leaves. A plane started on this version
+  logs that version's leaves again, once and in order, under the new origin, naming each in the audit log
+  (`key_log.rebuild`) before its leaf is written; the old tables stay as they were. A run cut short goes on where it
+  stopped, without naming a leaf twice or logging a row twice, and until it's done the log takes no new record (no
+  new root version), so no gap opens between a subject's old rows and its new ones; if it fails at start, `/healthz`
+  reports the key log degraded and it stays that way until a restart gets it done. Witnesses and anchors start the
+  new origin from nothing.
+- **Heads from before the log.** A plane started on this version gives a leaf, once, to its root's newest version
+  and each tenant's newest policy version when that root or tenant has none yet, and names each in the audit log
+  (`key_log.backfill`), so the owner's monitor reports them as backfilled. A root or tenant with any leaf is never
+  backfilled.
 - **It stops rather than writes past tampering.** The audit log reports a stored tree that no longer matches what it
   signed and keeps recording decisions. The key log refuses: while its tree doesn't match, it takes no record (no
   new root version), and `/healthz` reports it degraded.

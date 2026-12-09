@@ -22,7 +22,6 @@ use fleetlayer_tlog::note::NoteSignature;
 use fleetlayer_tlog::tiles::{self, Tile};
 use fleetlayer_tlog::tree::{self, Hash};
 use fleetlayer_tlog::{Checkpoint, Frontier, Note, NoteSigner, NoteVerifier};
-use sha2::{Digest, Sha256};
 use sqlx::Row;
 
 use crate::db::{Db, now_ms};
@@ -59,13 +58,7 @@ pub const AUDIT: Tables = Tables { rows: "audit_log", hashes: "audit_hashes", co
 /// A log's signing key: derived from `domain` and the secret `key` (or `unkeyed`, public, when there's none). Its
 /// name, the checkpoints' origin, is `origin_prefix` and a digest of its public key, so two logs never share one.
 pub fn log_signer(domain: &[u8], origin_prefix: &str, unkeyed: &[u8], key: Option<&[u8]>) -> NoteSigner {
-    let mut h = Sha256::new();
-    h.update(domain);
-    h.update(key.unwrap_or(unkeyed));
-    let seed: [u8; 32] = h.finalize().into();
-    let public = fleetlayer_tlog::note::ed25519_public(&seed);
-    let name = format!("{origin_prefix}{}", &hex::encode(Sha256::digest(public))[..16]);
-    NoteSigner::from_seed(&name, &seed).expect("a valid key name")
+    fleetlayer_tlog::note::derived_signer(domain, origin_prefix, key.unwrap_or(unkeyed))
 }
 
 /// The client for witnesses: a timeout, and no redirects (a witness mustn't send the plane elsewhere).
@@ -141,7 +134,7 @@ pub struct Appended {
 pub struct Log {
     /// What its messages call it (`audit`: "the audit log", "audit row 3", `audit verify`).
     name: &'static str,
-    tables: Tables,
+    pub(crate) tables: Tables,
     signer: NoteSigner,
     /// Where checkpoints and tiles are published.
     anchors: Option<PathBuf>,
