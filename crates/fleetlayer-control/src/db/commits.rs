@@ -42,10 +42,11 @@ pub async fn record_run(db: &Db, tenant: &str, channel: &str, r: &CommitRun, eve
     Ok(())
 }
 
-/// A run a node read from GitHub's own record as not finished, which no webhook delivery told of (sc-11846): recorded as
-/// pending unless the run is known already, so what a webhook said always wins.
-pub async fn seed_run(db: &Db, tenant: &str, channel: &str, r: &CommitRun) -> anyhow::Result<()> {
-    sqlx::query(
+/// A run known to be going that no run event told of: one a node read from GitHub's own record as not finished
+/// (sc-11846), or a CircleCI workflow a job's result belongs to (sc-10706). Recorded as pending unless the run is known
+/// already, so what a run's own event said always wins. Whether it was new.
+pub async fn seed_run(db: &Db, tenant: &str, channel: &str, r: &CommitRun) -> anyhow::Result<bool> {
+    let done = sqlx::query(
         "INSERT INTO commit_runs (tenant, channel, repo, sha, run_id, workflow, attempt, status, event_id, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
          ON CONFLICT (tenant, channel, repo, run_id) DO NOTHING",
@@ -61,7 +62,7 @@ pub async fn seed_run(db: &Db, tenant: &str, channel: &str, r: &CommitRun) -> an
     .bind(now_ms())
     .execute(db)
     .await?;
-    Ok(())
+    Ok(done.rows_affected() > 0)
 }
 
 /// A commit's runs: the workflows still pending, and the stored events of those completed (oldest first).

@@ -180,10 +180,15 @@ async fn receive(
         }
         return StatusCode::OK;
     }
+    // A CircleCI job's result says its workflow is going, whether or not it's passed on (sc-10706).
+    let running = circleci::job_delivery(&endpoint.channel, &headers, &query, &body);
     let events = read(&endpoint, &headers, &query, &body);
     let source = format!("{} webhook", endpoint.label);
     // Deliver in the background, in order: the sender gets its 200 at once.
     tokio::spawn(async move {
+        if let Some(run) = running {
+            circleci::record_running(&app, &tenant, &endpoint.channel, &run).await;
+        }
         for mut event in events {
             // A payload can carry the endpoint's own URL (GitHub's ping has it in hook.config.url): its path holds
             // the secret, which must never reach a session.
