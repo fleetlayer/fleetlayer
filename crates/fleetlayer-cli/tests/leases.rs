@@ -17,10 +17,6 @@ fn bin_dir() -> PathBuf {
     common::bin_dir(&["fleetlayer-control", "fleetlayer-node", "fleetlayer-leases"])
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < until {
@@ -118,7 +114,7 @@ impl Machine {
             ".config/fleetlayer/control.yaml",
             &format!(
                 "db: {h}/.local/state/fleetlayer/control/control.db\nlisten: 127.0.0.1:{port}\nhooks_listen: 127.0.0.1:{}\nadmin_token_file: {h}/.local/state/fleetlayer/control/admin-token\naudit_key_file: {h}/.local/state/fleetlayer/control/audit-key\n",
-                free_port()
+                common::free_port()
             ),
         );
     }
@@ -182,7 +178,7 @@ fn kill9(c: &std::process::Child) {
 fn a_dead_waiter_leaves_the_line_and_a_waiter_keeps_its_place_through_a_restart() {
     let root = tempfile::Builder::new().prefix("flleases").tempdir().unwrap();
     let mut f = Fleet { hub: Machine::new(root.path(), "hub"), children: vec![], _root: root };
-    let port = free_port();
+    let port = common::free_port();
     f.hub.control(port);
     let o = f.hub.control_cli(&["node", "add", "hub", "--no-owner"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
@@ -318,7 +314,7 @@ fn node_fds(m: &Machine) -> std::collections::BTreeMap<String, usize> {
 fn the_node_keeps_no_files_open_after_its_calls() {
     let root = tempfile::Builder::new().prefix("flfds").tempdir().unwrap();
     let f = Fleet { hub: Machine::new(root.path(), "hub"), children: vec![], _root: root };
-    let port = free_port();
+    let port = common::free_port();
     f.hub.control(port);
     let o = f.hub.control_cli(&["node", "add", "hub", "--no-owner"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
@@ -373,7 +369,7 @@ fn the_node_keeps_no_files_open_after_its_calls() {
 fn one_slot_fleet(prefix: &str) -> Fleet {
     let root = tempfile::Builder::new().prefix(prefix).tempdir().unwrap();
     let f = Fleet { hub: Machine::new(root.path(), "hub"), children: vec![], _root: root };
-    let port = free_port();
+    let port = common::free_port();
     f.hub.control(port);
     let o = f.hub.control_cli(&["node", "add", "hub", "--no-owner"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));

@@ -17,10 +17,6 @@ fn bin_dir() -> PathBuf {
     common::bin_dir(&["fleetlayer-control", "fleetlayer-node"])
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < until {
@@ -108,7 +104,7 @@ impl Machine {
             ".config/fleetlayer/control.yaml",
             &format!(
                 "db: {h}/.local/state/fleetlayer/control/control.db\nlisten: 127.0.0.1:{port}\nhooks_listen: 127.0.0.1:{}\nadmin_token_file: {h}/.local/state/fleetlayer/control/admin-token\naudit_key_file: {h}/.local/state/fleetlayer/control/audit-key\n",
-                free_port()
+                common::free_port()
             ),
         );
     }
@@ -157,7 +153,7 @@ fn a_fresh_machine_joins_once_and_keeps_a_rotated_token() {
         boxes: vec![Machine::new(root.path(), "build"), Machine::new(root.path(), "copy")],
         _root: root,
     };
-    let port = free_port();
+    let port = common::free_port();
     f.hub.control(port);
     let o = f.hub.control_cli(&["node", "add", "build", "--no-owner", "--join-token", "--for", "10m"]);
     let (join, err) = out(&o);

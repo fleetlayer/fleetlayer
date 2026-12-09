@@ -18,10 +18,6 @@ fn bin_dir() -> PathBuf {
     common::bin_dir(&["fleetlayer-control", "fleetlayer-node", "fleetlayer-presence"])
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < until {
@@ -105,7 +101,7 @@ impl Machine {
             ".config/fleetlayer/control.yaml",
             &format!(
                 "db: {h}/.local/state/fleetlayer/control/control.db\nlisten: 127.0.0.1:{port}\nhooks_listen: 127.0.0.1:{}\nadmin_token_file: {h}/.local/state/fleetlayer/control/admin-token\naudit_key_file: {h}/.local/state/fleetlayer/control/audit-key\n",
-                free_port()
+                common::free_port()
             ),
         );
     }
@@ -198,7 +194,7 @@ fn text(o: &Output) -> (String, String) {
 fn a_desk_reports_to_the_authority_and_agents_read_and_set_presence() {
     let root = tempfile::Builder::new().prefix("flpres").tempdir().unwrap();
     let f = Fleet { hub: Machine::new(root.path(), "hub"), laptop: Machine::new(root.path(), "laptop"), _root: root };
-    let port = free_port();
+    let port = common::free_port();
     f.hub.control(port);
     let enrol = |name: &str| {
         let out = f.hub.control_cli(&["node", "add", name]);
