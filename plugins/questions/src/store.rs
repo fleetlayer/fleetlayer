@@ -101,6 +101,15 @@ pub struct Ask {
     /// The ID of an open question of this session's that this one replaces (its version goes up).
     #[serde(default)]
     pub replaces: Option<String>,
+    /// Where the person can do it: `anywhere`, `desk` or `machine:<node>`.
+    #[serde(rename = "where", default)]
+    pub place: Option<String>,
+    /// A page to look at, `<space>/<folder>`.
+    #[serde(default)]
+    pub page: Option<String>,
+    /// What doing it takes: `touch-id`, `1password`, `passkey`, `browser`.
+    #[serde(default)]
+    pub needs: Vec<String>,
 }
 
 pub struct Store {
@@ -192,6 +201,9 @@ impl Store {
             questions: a.questions,
             asked_at,
             expires_at: None,
+            place: a.place,
+            page: a.page,
+            needs: a.needs,
         };
         if let Some(problem) = form.problem() {
             return Err(problem);

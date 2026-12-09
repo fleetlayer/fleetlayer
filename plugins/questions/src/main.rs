@@ -575,7 +575,10 @@ fn tools() -> Value {
                 "topic": {"type": "string"},
                 "priority": {"type": "string", "enum": ["low", "normal", "high"]},
                 "to": {"type": "string", "description": "The handle of the one person who may answer."},
-                "replaces": {"type": "string", "description": "The id of an open question of yours this one replaces."}
+                "replaces": {"type": "string", "description": "The id of an open question of yours this one replaces."},
+                "where": {"type": "string", "description": "Where they can do it: anywhere, desk (their computer, not the phone) or machine:<node>. Left out, it's read from needs and the words (Touch ID or the Mac's browser mean desk; 1Password and passkeys work on the phone too)."},
+                "page": {"type": "string", "description": "A page for them to look at, <space>/<folder>: ask a done step (\"Review the onboarding screens\"), ticked once they've looked."},
+                "needs": {"type": "array", "items": {"type": "string", "enum": ["touch-id", "1password", "passkey", "browser"]}, "description": "What doing it takes. Left out, it's read from the words."}
             }, "required": ["questions"]}
         },
         {

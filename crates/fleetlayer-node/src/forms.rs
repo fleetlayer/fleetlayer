@@ -183,6 +183,9 @@ mod tests {
             }],
             asked_at: jiff::Timestamp::from_second(at).unwrap(),
             expires_at: None,
+            place: None,
+            page: None,
+            needs: vec![],
         }
     }
 

@@ -477,7 +477,7 @@
           "type": "boolean"
         },
         "form": {
-          "description": "The whole question as JSON (`-` reads stdin): {questions: [{question, kind, options: [{label, description?, recommended?: true}], header}], title?, priority?, to?, replaces?}",
+          "description": "The whole question as JSON (`-` reads stdin): {questions: [{question, kind, options: [{label, description?, recommended?: true}], header}], title?, priority?, to?, replaces?, where?, page?, needs?}",
           "type": "object"
         },
         "header": {
@@ -510,6 +510,21 @@
         "replaces": {
           "description": "The ID of an open question of this session's that this one replaces",
           "type": "string"
+        },
+        "where": {
+          "description": "Where they can do it: anywhere, desk (their computer, not the phone) or machine:<node>. Left out, it's read from --needs and the text (Touch ID or the Mac's browser mean desk; 1Password and passkeys work on the phone too)",
+          "type": "string"
+        },
+        "page": {
+          "description": "A page for them to look at, <space>/<folder>: the question becomes a step ticked Done once they've looked",
+          "type": "string"
+        },
+        "needs": {
+          "description": "What doing it takes, comma-separated: touch-id, 1password, passkey, browser. Left out, it's read from the text",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "text": {
           "description": "Asks for their own words, with no options",

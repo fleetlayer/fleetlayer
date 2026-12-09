@@ -100,7 +100,7 @@ pub fn forms_only(mut fleet: Value) -> Value {
 }
 
 /// A short digest of what the view shows, without what changes every few seconds (a node's `lastSeenAt`).
-fn etag(fleet: &Value) -> String {
+pub(crate) fn etag(fleet: &Value) -> String {
     use sha2::{Digest, Sha256};
     let mut shown = fleet.clone();
     for n in shown["nodes"].as_array_mut().into_iter().flatten() {

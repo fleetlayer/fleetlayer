@@ -420,6 +420,9 @@ fn plan(name: &str, a: &Args, caller: &Value) -> Result<Plan, String> {
                 priority: a.s("priority"),
                 to: a.s("to"),
                 replaces: a.s("replaces"),
+                place: a.s("where"),
+                page: a.s("page"),
+                needs: a.list("needs"),
             };
             let form = match a.get("form") {
                 Value::Null => fleetlayer_protocol::forms::ask_form(&flags)?,

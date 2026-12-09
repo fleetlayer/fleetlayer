@@ -948,7 +948,10 @@ pub(super) mod start {
         start_session(&app, "default", "laptop", r.clone()).await.unwrap();
         // Planning is its parent again, to be told once more when it's done; the resumer isn't.
         let p = crate::parents::of(&app, "default", "home", "s1", Some("old")).await.unwrap();
-        assert_eq!((p.parent.as_str(), p.via.as_str(), p.notified_at, p.worked), ("planning@laptop", "resume", None, false));
+        assert_eq!(
+            (p.parent.as_str(), p.via.as_str(), p.notified_at, p.worked),
+            ("planning@laptop", "resume", None, false)
+        );
         assert_eq!(crate::parents::started_by_id(&app, "default", "home", "s1").await.as_deref(), Some("p1@laptop"));
         // Planning gone: the next resume leaves it with no parent.
         crate::db::replace_sessions(&app.db, "default", "laptop", &lap(false)).await.unwrap();

@@ -26,6 +26,8 @@ fleetlayer ask "Which region first?" --option eu --option us --recommend 1
 fleetlayer ask "Which checks?" --option lint --option tests --option e2e --many
 fleetlayer ask "What should the banner say?" --text
 fleetlayer ask --done "Create the deploy key in the hosting console and paste it into …"   # a step for them to do
+fleetlayer ask --done --where desk "Approve the signing key with Touch ID"                 # only at their computer
+fleetlayer ask --page design/onboarding "Review the onboarding screens"                    # a page to look at
 fleetlayer ask --form - < question.json                          # up to four questions at once
 fleetlayer ask status                                            # your questions: open, answered, withdrawn, dismissed (or ask list)
 fleetlayer ask cancel q_3                                        # you don't need it any more
@@ -51,6 +53,13 @@ fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: a
 - `--to <handle>` when only one person may answer (on a fleet shared by several people).
 - `--title` names the whole form, and `--priority high` for something that holds up real work. Each question
   notifies the person's phone; `--priority low` doesn't (it waits in their apps), for things that can wait.
+- **Where they can do it.** The person's Needs you list (phone and dashboard) folds the items that need their computer into
+  one row while they're away from it, and filters by what an item needs. Pass `--where desk` for anything that needs
+  their computer (Touch ID, their Mac's browser, a terminal), `--where anywhere` for what a phone can do (1Password and
+  passkeys work there), or `--where machine:<node>` for one machine, and `--needs touch-id,1password,passkey,browser`
+  for what it takes. Left out, both are read from your words.
+- **A page to look at** is `--page <space>/<folder>` (a page you made with the `pages` skill) with a line saying what
+  to look at: a Done step they tick once they've looked, with their words if they have any.
 - At most eight open questions per session. Withdraw the ones you no longer need, so the person isn't asked for nothing.
 
 ## Your questions outlive you
@@ -63,6 +72,8 @@ fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: a
 - Withdraw (`fleetlayer ask cancel`) anything you no longer need before you finish: nothing else takes it away.
 - The person may dismiss a question instead of answering: you get "Your question q_3 … was dismissed by alice from
   iPhone: they won't answer it." Go on without it, or ask again differently if you still need it.
+- They may also send you a note on a question without answering it ("A note on your question q_3 (…): …"): their
+  words, deciding nothing yet. Reply or adjust; the question stays open.
 - `fleetlayer ask status` shows an answer that couldn't resume its session ("couldn't be resumed (…): the answer is
   kept") and when a resume carried one.
 - Never ask for a password, a token or a key: answers are stored and shown on every device. For a secret the person must paste

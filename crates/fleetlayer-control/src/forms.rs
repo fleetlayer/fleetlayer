@@ -27,16 +27,16 @@ use crate::api::ApiResult;
 #[serde(rename_all = "camelCase")]
 pub struct PostFormAnswer {
     /// The session: `<tab or session ID>@<node>`.
-    to: String,
-    form_id: String,
+    pub(crate) to: String,
+    pub(crate) form_id: String,
     /// The version of the form the person answered (the `version` they were shown).
-    version: u32,
+    pub(crate) version: u32,
     /// One per question; left out to dismiss.
     #[serde(default)]
-    answers: Vec<QuestionAnswer>,
+    pub(crate) answers: Vec<QuestionAnswer>,
     /// Dismiss the question instead of answering it: it leaves every screen and its asker is told.
     #[serde(default)]
-    dismiss: bool,
+    pub(crate) dismiss: bool,
 }
 
 pub async fn post_form_answer(
@@ -44,6 +44,18 @@ pub async fn post_form_answer(
     headers: HeaderMap,
     Json(a): Json<PostFormAnswer>,
 ) -> ApiResult {
+    let done = answer_as(&app, &headers, a).await?;
+    Ok(Json(serde_json::to_value(done).unwrap_or_default()))
+}
+
+/// A person's answer to a form (or its dismissal), as [`post_form_answer`] takes it: Needs you's Done comes here
+/// too.
+pub(crate) async fn answer_as(
+    app: &Arc<App>,
+    headers: &HeaderMap,
+    a: PostFormAnswer,
+) -> Result<l::SessionActed, (StatusCode, String)> {
+    let (app, headers) = (app.clone(), headers.clone());
     let started = std::time::Instant::now();
     let page =
         crate::api::Speak::Refused("a page's chat doesn't answer questions: answer it in the app or the dashboard");
@@ -68,8 +80,7 @@ pub async fn post_form_answer(
         to = %a.to, ok = done.is_ok(), check_ms = checked.as_millis() as u64,
         total_ms = started.elapsed().as_millis() as u64, "a question's answer went to its node"
     );
-    let done = done.map_err(crate::api::rpc_status)?;
-    Ok(Json(serde_json::to_value(done).unwrap_or_default()))
+    done.map_err(crate::api::rpc_status)
 }
 
 /// What the person answered from: their device's name, or the service's token name (the dashboard).

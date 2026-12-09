@@ -66,17 +66,22 @@ pub async fn routes_for(db: &Db, tenant: &str, person: &str, event_kind: &str) -
 
 /// The person the request is from (their ID): their device's token, or a delegate token naming them.
 pub(crate) async fn person(app: &App, headers: &HeaderMap) -> Result<String, (StatusCode, String)> {
+    acting_for(
+        app,
+        headers,
+        "notification settings are read and changed as their person: a device's token, or a delegate token naming them \
+         in Fleetlayer-Person",
+    )
+    .await
+}
+
+/// The person a request acts for (their ID): their device's token, or a delegate token naming them in
+/// Fleetlayer-Person. Anything else is refused with `refusal`.
+pub(crate) async fn acting_for(app: &App, headers: &HeaderMap, refusal: &str) -> Result<String, (StatusCode, String)> {
     if let Some(d) = crate::devices::of(app, headers).await? {
         return Ok(d.person);
     }
-    let refused = || {
-        (
-            StatusCode::UNAUTHORIZED,
-            "notification settings are read and changed as their person: a device's token, or a delegate token naming \
-             them in Fleetlayer-Person"
-                .to_string(),
-        )
-    };
+    let refused = || (StatusCode::UNAUTHORIZED, refusal.to_string());
     if crate::api::scope_of(app, headers).await != Some(crate::api::Scope::Delegate) {
         return Err(refused());
     }
@@ -185,10 +190,10 @@ pub async fn put(State(app): State<Arc<App>>, headers: HeaderMap, Json(body): Js
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    async fn app() -> Arc<App> {
+    pub(crate) async fn app() -> Arc<App> {
         Arc::new(App {
             db: crate::db::open_memory().await.unwrap(),
             links: Default::default(),
@@ -200,7 +205,7 @@ mod tests {
         })
     }
 
-    async fn join(app: &App, handle: &'static str) -> String {
+    pub(crate) async fn join(app: &App, handle: &'static str) -> String {
         let i = crate::people::NewInvite { handle, role: "member", teams: &[], person: None };
         let code = crate::people::invite(&app.db, DEFAULT_TENANT, i, "admin").await.unwrap();
         crate::people::invite_redeem(&app.db, &code, crate::people::Redeemer::New { display_name: handle })
@@ -209,7 +214,7 @@ mod tests {
             .person
     }
 
-    fn bearer(t: &str) -> HeaderMap {
+    pub(crate) fn bearer(t: &str) -> HeaderMap {
         let mut h = HeaderMap::new();
         h.insert("authorization", format!("Bearer {t}").parse().unwrap());
         h

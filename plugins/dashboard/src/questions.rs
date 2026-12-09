@@ -48,7 +48,7 @@ pub struct Waiting<'a> {
 }
 
 pub enum Item {
-    Form(Form),
+    Form(Box<Form>),
     /// The session's prompt (the card reads it off the session).
     Prompt(String),
 }
@@ -101,7 +101,7 @@ pub fn waiting<'a>(s: &'a Snapshot, handle: Option<&str>, answered: &[Answered],
         for f in forms_for(x, handle, answered) {
             let at = f.asked_at.as_millisecond();
             let first = f.priority.as_deref() == Some("high");
-            out.push(Waiting { session: x, item: Item::Form(f), at, first });
+            out.push(Waiting { session: x, item: Item::Form(Box::new(f)), at, first });
         }
     }
     out.sort_by_key(|w| (!w.first, w.at));

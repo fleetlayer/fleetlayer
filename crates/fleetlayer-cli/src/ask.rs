@@ -48,9 +48,19 @@ pub struct AskArgs {
     /// The ID of an open question of this session's that this one replaces.
     #[arg(long)]
     replaces: Option<String>,
+    /// Where they can do it: anywhere, desk (their computer, not the phone) or machine:<node>. Left out, it's read from
+    /// --needs and the text (Touch ID or the Mac's browser mean desk; 1Password and passkeys work on the phone too).
+    #[arg(long = "where", id = "where", value_name = "WHERE")]
+    place: Option<String>,
+    /// What doing it takes, comma-separated: touch-id, 1password, passkey, browser. Left out, it's read from the text.
+    #[arg(long, value_delimiter = ',')]
+    needs: Vec<String>,
+    /// A page for them to look at, <space>/<folder>: the question becomes a step ticked Done once they've looked.
+    #[arg(long)]
+    page: Option<String>,
     /// The whole question as JSON (`-` reads stdin): {questions: [{question, kind, options: [{label, description?,
-    /// recommended?: true}], header}], title?, priority?, to?, replaces?}.
-    #[arg(long, conflicts_with_all = ["question", "options", "many", "text", "done", "recommend", "header", "title", "priority", "to", "replaces"])]
+    /// recommended?: true}], header}], title?, priority?, to?, replaces?, where?, page?, needs?}.
+    #[arg(long, conflicts_with_all = ["question", "options", "many", "text", "done", "recommend", "header", "title", "priority", "to", "replaces", "where", "page", "needs"])]
     form: Option<String>,
 }
 
@@ -201,6 +211,9 @@ fn form(a: &AskArgs) -> anyhow::Result<Value> {
         priority: a.priority.clone(),
         to: a.to.clone(),
         replaces: a.replaces.clone(),
+        place: a.place.clone(),
+        page: a.page.clone(),
+        needs: a.needs.clone(),
     };
     fleetlayer_protocol::forms::ask_form(&flags).map_err(|e| anyhow::anyhow!("{e}"))
 }

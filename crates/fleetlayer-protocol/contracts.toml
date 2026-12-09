@@ -103,6 +103,9 @@ capabilities = [
   # POST /v1/sessions/model (a person moves a running session to another model) and POST /v1/sessions/command (a
   # person runs one of the session's `capabilities.commandList`): an app offers them only on a plane that lists this.
   { name = "set-model", since = 1 },
+  # GET /v1/todo and POST /v1/todo/<id>/{snooze,note,done} (sc-11405): an app shows Needs you only on a plane that
+  # lists this.
+  { name = "todo", since = 1 },
 ]
 
 [contract.push-relay]
