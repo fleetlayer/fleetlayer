@@ -345,6 +345,7 @@ async fn pinned_ca(app: &App, tenant: &str) -> Result<[u8; 32], Refusal> {
                 &ca_target(&key_b64),
                 crate::policy::ONCE,
                 &detail.to_string(),
+                None,
             )
             .await
             .map_err(internal)?;
@@ -1315,6 +1316,7 @@ mod tests {
             &ca_target("A"),
             crate::policy::ONCE,
             "{}",
+            None,
         )
         .await
         .unwrap();

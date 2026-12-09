@@ -96,7 +96,8 @@ pub async fn ask(app: &App, keys: &dyn PlaneKeys, tenant: &str, name: &str, by: 
     .map_err(|e| e.to_string())?;
     // The device shows exactly the signer's text: the control plane adds nothing to it.
     if let Err(e) =
-        crate::approvals::file_strong(app, tenant, &approval, by, "promote", &target, crate::policy::ONCE, &text).await
+        crate::approvals::file_strong(app, tenant, &approval, by, "promote", &target, crate::policy::ONCE, &text, None)
+            .await
     {
         let _ = sqlx::query("DELETE FROM guest_promotions WHERE tenant = ? AND id = ?")
             .bind(tenant)

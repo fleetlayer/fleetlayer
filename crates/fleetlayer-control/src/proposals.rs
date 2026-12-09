@@ -265,6 +265,18 @@ pub async fn propose(app: &App, tenant: &str, node: &str, p: l::InstructionsProp
         Some(f) => Some(read_own(app, tenant, f).await?),
         None => None,
     };
+    // A person's own file is theirs to decide, admin or not (sc-11684): its node writes it only with their own device's
+    // signature, so a request that went to the admins could be approved by nobody whose approval counts.
+    let goes_to = match &file {
+        Some(f) => {
+            let fleet = app.authz.fleet(db).await.map_err(internal)?;
+            let handle = fleet.tenant(tenant).and_then(|t| t.handles.get(&f.person).cloned()).ok_or_else(|| {
+                refused(format!("{} belongs to {}, who isn't a member of this fleet", f.name, f.person))
+            })?;
+            Some(format!("person:{handle}"))
+        }
+        None => None,
+    };
     if let Some(f) = &file {
         // The node takes only a short, plain reason and a plain name (no padding that could pass for a block).
         for (what, v, max) in
@@ -408,8 +420,18 @@ pub async fn propose(app: &App, tenant: &str, node: &str, p: l::InstructionsProp
         }
         _ => (detail(&who, &p.part, base, &current, text, why, &outside), format!("instructions:{}#{id}", p.part)),
     };
-    if let Err(e) =
-        crate::approvals::file_strong(app, tenant, &approval, &who, "set", &target, crate::policy::ONCE, &shown).await
+    if let Err(e) = crate::approvals::file_strong(
+        app,
+        tenant,
+        &approval,
+        &who,
+        "set",
+        &target,
+        crate::policy::ONCE,
+        &shown,
+        goes_to.as_deref(),
+    )
+    .await
     {
         let _ = sqlx::query("DELETE FROM instruction_proposals WHERE tenant = ? AND id = ?")
             .bind(tenant)
@@ -817,6 +839,8 @@ mod tests {
     #[derive(Default)]
     struct OwnNode {
         applied: tokio::sync::Mutex<Vec<Value>>,
+        /// Whose file it is: a person ID.
+        person: String,
     }
 
     #[async_trait::async_trait]
@@ -824,7 +848,7 @@ mod tests {
         async fn request(&self, _p: &fleetlayer_plugin::Peer, method: &str, v: Value) -> Result<Value, RpcError> {
             match method {
                 l::method::OWN_FILE_READ if v["name"] == "claude-global" => Ok(json!({"name": "claude-global",
-                    "path": "/home/sam/.claude/CLAUDE.md", "person": "p_sam", "text": "# Rules\nbe kind\n"})),
+                    "path": "/home/kim/.claude/CLAUDE.md", "person": self.person, "text": "# Rules\nbe kind\n"})),
                 l::method::OWN_FILE_READ => Err(RpcError::refused("laptop has no own instruction file called that")),
                 l::method::OWN_FILE_APPLY => {
                     self.applied.lock().await.push(v);
@@ -844,15 +868,19 @@ mod tests {
     }
 
     /// A person's own file (sc-8682): the detail is built from the file as its node read it, exactly as the node will
-    /// rebuild it; only an approver device's approval is handed to the node, which decides; a node that isn't there
-    /// or doesn't grant the file refuses at once.
+    /// rebuild it; it goes to that person, a member here, not the admins (sc-11684); only an approver device's approval
+    /// is handed to the node, which decides; a node that isn't there or doesn't grant the file refuses at once.
     #[tokio::test]
     async fn a_change_to_a_persons_own_file_goes_to_its_node_with_the_signed_approval() {
         use fleetlayer_secrets::own_file as of;
         let app = app(POLICY).await;
+        let fleet = app.authz.fleet(&app.db).await.unwrap();
+        let ids = &fleet.tenant("default").unwrap().handles;
+        let id_of = |h: &str| ids.iter().find(|(_, handle)| handle.as_str() == h).map(|(id, _)| id.clone()).unwrap();
+        let (kim, sam) = (id_of("kim"), id_of("sam"));
         let (a_tx, a_rx) = tokio::sync::mpsc::channel(16);
         let (b_tx, b_rx) = tokio::sync::mpsc::channel(16);
-        let node = Arc::new(OwnNode::default());
+        let node = Arc::new(OwnNode { person: kim.clone(), ..Default::default() });
         let (control_side, _) = fleetlayer_plugin::connect_frames(a_rx, b_tx, Arc::new(Nothing));
         let (_node_side, _) = fleetlayer_plugin::connect_frames(b_rx, a_tx, node.clone());
         app.links
@@ -872,21 +900,27 @@ mod tests {
 
         let v = propose(&app, "default", "server", req("planning", "own:claude-global@laptop", new)).await.unwrap();
         let ap = v["approval"].as_str().unwrap();
-        let r = sqlx::query("SELECT verb, target, strong, detail FROM approvals WHERE id = ?")
+        let r = sqlx::query("SELECT verb, target, strong, detail, goes_to FROM approvals WHERE id = ?")
             .bind(ap)
             .fetch_one(&app.db)
             .await
             .unwrap();
         let (verb, target, strong, detail): (String, String, i64, String) = (r.get(0), r.get(1), r.get(2), r.get(3));
         assert_eq!((verb.as_str(), strong), (of::VERB, 1));
+        // Kim's to decide, member as she is: her key may, and an admin's may not (the node would refuse its signature).
+        assert_eq!(r.get::<Option<String>, _>(4).as_deref(), Some("person:kim"));
+        let route = crate::stepup::route_of_request(&app.db, "default", ap).await.unwrap();
+        assert!(crate::stepup::person_may_decide(&fleet, "default", &kim, Some(&route)).is_ok());
+        let e = crate::stepup::person_may_decide(&fleet, "default", &sam, Some(&route)).unwrap_err();
+        assert!(e.contains("it's person:kim's to decide"), "{e}");
         assert_eq!(target, of::target("claude-global", "laptop", v["proposal"].as_str().unwrap()));
-        let line = of::from_line("planning@server", "p_sam", "claude-global", "/home/sam/.claude/CLAUDE.md", "laptop");
+        let line = of::from_line("planning@server", &kim, "claude-global", "/home/kim/.claude/CLAUDE.md", "laptop");
         let change = of::change("claude-global", "# Rules\nbe kind\n", new);
         assert_eq!(detail, of::detail(&line, "Agents keep pushing to main", &[], &change));
         assert!(of::proposes(&detail, &line, &change));
 
         // Approved without an approver device (a passkey, a click): refused here, never sent.
-        approve(&app, &v, "person:sam (passkey)").await;
+        approve(&app, &v, "person:kim (passkey)").await;
         let (st, outcome) = status(&app, v["proposal"].as_str().unwrap()).await;
         assert_eq!(st, "refused");
         assert!(outcome.unwrap().contains("Touch ID"));
@@ -895,7 +929,7 @@ mod tests {
         // With a device's signature: handed to the node with the approval as stored, which the node checks.
         let v = propose(&app, "default", "server", req("planning", "own:claude-global@laptop", new)).await.unwrap();
         let ap = v["approval"].as_str().unwrap();
-        crate::approvals::decide(&app.db, "default", ap, true, None, "person:sam (approver key Mac, apk_1)")
+        crate::approvals::decide(&app.db, "default", ap, true, None, "person:kim (approver key Mac, apk_1)")
             .await
             .unwrap()
             .unwrap();
@@ -913,6 +947,28 @@ mod tests {
             (sent[0]["approval"]["decisionKey"].as_str(), sent[0]["approval"]["detail"].as_str()),
             (Some("apk_1"), Some(detail.as_str()))
         );
+    }
+
+    /// A file whose node names someone outside the fleet is nobody's to approve here: refused at once (sc-11684).
+    #[tokio::test]
+    async fn a_file_of_someone_outside_the_fleet_is_refused() {
+        let app = app(POLICY).await;
+        let (a_tx, a_rx) = tokio::sync::mpsc::channel(16);
+        let (b_tx, b_rx) = tokio::sync::mpsc::channel(16);
+        let node = Arc::new(OwnNode { person: "p_stranger".into(), ..Default::default() });
+        let (control_side, _) = fleetlayer_plugin::connect_frames(a_rx, b_tx, Arc::new(Nothing));
+        let (_node_side, _) = fleetlayer_plugin::connect_frames(b_rx, a_tx, node);
+        app.links
+            .nodes
+            .lock()
+            .await
+            .insert(("default".into(), "laptop".into()), crate::link::NodeConn { peer: control_side, conn: 0 });
+        let e = propose(&app, "default", "server", req("planning", "own:claude-global@laptop", "# Rules\nbe new\n"))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("p_stranger, who isn't a member of this fleet"), "{}", e.message);
+        let filed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM approvals").fetch_one(&app.db).await.unwrap();
+        assert_eq!(filed, 0, "no request filed");
     }
 
     #[tokio::test]

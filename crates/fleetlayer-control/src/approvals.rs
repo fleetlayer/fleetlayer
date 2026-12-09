@@ -183,7 +183,7 @@ async fn file(
 
 /// File request `id` that only the person's Touch ID, Face ID or passkey approves (`strong`), whatever the policy says,
 /// with `detail` as what they're shown: written by Fleetlayer itself (`detail_by`), built from what it stored, which the
-/// apps show as Fleetlayer's words rather than the agent's.
+/// apps show as Fleetlayer's words rather than the agent's. It goes to `goes_to` (None for the tenant's admins).
 pub async fn file_strong(
     app: &App,
     tenant: &str,
@@ -193,8 +193,9 @@ pub async fn file_strong(
     target: &str,
     hold_ms: i64,
     detail: &str,
+    goes_to: Option<&str>,
 ) -> anyhow::Result<()> {
-    let filing = Filing { strong: true, detail_by: Some("fleetlayer"), ..Default::default() };
+    let filing = Filing { strong: true, detail_by: Some("fleetlayer"), goes_to, ..Default::default() };
     match file_with_id(app, tenant, id, who, verb, target, hold_ms, Some(detail), filing).await? {
         Status::Pending(_) => Ok(()),
         _ => anyhow::bail!("a new request wasn't filed as pending"),

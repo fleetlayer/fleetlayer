@@ -41,7 +41,7 @@ pub async fn file(app: &App, tenant: &str, node: &str, ask: Ask) -> Result<Value
     let id = format!("ap_{}", new_id());
     let target = ask.target(tenant, node);
     let detail = ask.detail(tenant, node);
-    crate::approvals::file_strong(app, tenant, &id, &who, "read", &target, crate::policy::ONCE, &detail)
+    crate::approvals::file_strong(app, tenant, &id, &who, "read", &target, crate::policy::ONCE, &detail, None)
         .await
         .map_err(internal)?;
     Ok(json!({"approval": id, "target": target}))
