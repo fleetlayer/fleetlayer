@@ -73,17 +73,12 @@ jobs:
             apps/mobile/.gradle-home/wrapper
           key: kmp-gradle-${{ hashFiles('apps/mobile/gradle/libs.versions.toml', 'apps/mobile/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: kmp-gradle-
-      # A failed try runs again after a pause (Maven Central's 429s last a minute or more: 9 Dec 2026), the last time
-      # refreshing what's cached and with --info, so the log says why (the lines naming what couldn't be fetched).
+      # A try that failed to download runs again after a pause, twice (Maven Central's 429s last a minute or more:
+      # 9 Dec 2026); a failing test is reported at once (scripts/ci/retry-downloads).
       - name: Shared tests (JVM, Android host)
         run: |
-          kmp() { docker run --rm -v "$PWD/apps/mobile:/w" -v "$PWD/plugins/claude-code/fixtures/prompts:/prompt-fixtures:ro" -v "$PWD/crates/fleetlayer-plane/tests/fixtures:/plane-fixtures:ro" -w /w fleetlayer-kmp scripts/kmp.sh "$@"; }
-          kmp test && exit 0
-          echo "::warning::Gradle failed; trying again in 90 s"; sleep 90
-          kmp test && exit 0
-          echo "::warning::Gradle failed again; one last try in 3 minutes, with --refresh-dependencies --info"; sleep 180
-          kmp test --refresh-dependencies --info > gradle-retry.log 2>&1 || { grep -iE "could not|refused|status code|timed out|unknown host|ssl" gradle-retry.log | head -40; tail -40 gradle-retry.log; exit 1; }
-          grep -iE "could not|refused|status code|timed out|unknown host" gradle-retry.log | head -20 || true
+          scripts/ci/retry-downloads docker run --rm -v "$PWD/apps/mobile:/w" -v "$PWD/plugins/claude-code/fixtures/prompts:/prompt-fixtures:ro" \
+            -v "$PWD/crates/fleetlayer-plane/tests/fixtures:/plane-fixtures:ro" -w /w fleetlayer-kmp scripts/kmp.sh test
       - name: Android debug APK
         run: docker run --rm -v "$PWD/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh android
       # The container writes Gradle's files as root, some readable by root only, and the cache step then can't read
@@ -91,7 +86,8 @@ jobs:
       - name: Gradle's files back to the runner
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" apps/mobile/.gradle-home || true
-      - if: github.event_name == 'push' && steps.gradle-cache.outputs.cache-hit != 'true'
+      # Saved when the tests fail too: Gradle has downloaded everything by then.
+      - if: ${{ !cancelled() && github.event_name == 'push' && steps.gradle-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Runs a build command, and runs it again (after 90 s, then 3 minutes) only when it failed to download something:
+# Maven Central refusing a busy runner (status 429) can last more than a minute (9 Dec 2026). Any other failure, a
+# test that fails or code that doesn't compile, is reported at once rather than run three times.
+#
+#   scripts/ci/retry-downloads <command> [args...]
+set -uo pipefail
+
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+# Gradle's and the JDK's words for a download that didn't happen, not a test's.
+pattern='Could not (resolve|GET|HEAD|download)|Received status code|status code 429|Connection (refused|reset)|(Read|connect) timed out|UnknownHostException|SSLException|SocketException'
+
+for wait in 0 90 180; do
+  if [ "$wait" -gt 0 ]; then
+    echo "::warning::A download failed; trying again in $wait s"
+    sleep "$wait"
+  fi
+  "$@" 2>&1 | tee "$log"
+  status=${PIPESTATUS[0]}
+  [ "$status" -eq 0 ] && exit 0
+  grep -qE "$pattern" "$log" || exit "$status"
+done
+echo "::error::Downloads still failed after three tries"
+exit "$status"
