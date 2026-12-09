@@ -222,7 +222,7 @@ section + .strip { margin-top: 2.5rem; }
    mono only for code. In a row's title the name keeps the title's weight and the computer doesn't. */
 .named { font: inherit; }
 /* In a table cell, a name and its machine each stay whole: the line breaks only before "on" (craftsman, 9 Dec: "api-" over "refactor" read as two things). */
-td .named .nm, td .named .mach { white-space: nowrap; }
+td .named .nm, td .named .mach, td .named .on { white-space: nowrap; }
 .named .mach, .named .on { color: var(--color-ink-3); }
 a .named .mach, a .named .on { color: inherit; }
 .named code { font-family: var(--font-mono); font-size: 0.86em; letter-spacing: -0.02em; }
