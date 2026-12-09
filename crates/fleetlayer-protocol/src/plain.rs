@@ -212,6 +212,18 @@ pub fn principal(p: &str) -> String {
     plain_text(&principal_parts(p))
 }
 
+/// The agent asking, named in Fleetlayer's words as [`principal`] names it, except that one agent is never "every
+/// session": a tab named `*` shows quoted (sc-11881).
+pub fn caller(p: &str) -> String {
+    use crate::copy::session;
+    match p.rsplit_once('@') {
+        Some(("*", node)) if checked(node) => {
+            plain_text(&fill(session::ON_MACHINE, &[("name", nm("*")), ("machine", machine(node))]))
+        }
+        _ => principal(p),
+    }
+}
+
 /// What a request to do `verb` to `to` asks, without who's asking, worded by the copy deck's `[approval]`: "wants to use
 /// laptop's browser".
 fn ask(verb: &str, to: &str) -> Vec<Part> {
@@ -414,6 +426,15 @@ mod tests {
             principal("a \u{201D} said `ok`@server"),
             "\u{201C}a <U+201D> said <U+0060>ok<U+0060>\u{201D} on server"
         );
+    }
+
+    /// One agent asking is never every session there, nor the machine's shell (sc-11881).
+    #[test]
+    fn a_caller_is_one_agent() {
+        assert_eq!(caller("docs@server"), "docs on server");
+        assert_eq!(caller("*@server"), "\u{201C}*\u{201D} on server");
+        assert_eq!(principal("*@server"), "every session on server");
+        assert_eq!(caller("-@server"), "server");
     }
 
     #[test]

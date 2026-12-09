@@ -71,9 +71,10 @@ impl Session {
     pub fn tab(&self) -> Option<&str> {
         self.meta.tab.as_deref()
     }
-    /// Its tab, or its session ID when the tab is reserved, before the ID itself is checked.
+    /// Its tab, or its session ID when the tab is reserved or names more than one session (`*`, every session on the
+    /// node, and `-`, its shell: sc-11881), before the ID itself is checked.
     fn unchecked_name(&self) -> &str {
-        self.tab().filter(|t| !fleetlayer_protocol::ext::reserved_tab(t)).unwrap_or(&self.session_id)
+        self.tab().filter(|t| !fleetlayer_protocol::ext::reserved_session_tab(t)).unwrap_or(&self.session_id)
     }
 
     /// The name it acts under (`<name>@<node>`): its tab, or its session ID when it has none or the tab reads like
@@ -81,19 +82,21 @@ impl Session {
     /// a terminal tab chooses that name.
     ///
     /// An ID that itself reads like a reserved name (a harness that let a session choose its ID) goes as
-    /// `session-<ID>` with its colons as dashes, which names nothing the policy knows.
+    /// `session-<ID>` with its colons as dashes and a `*` as `star`, which names nothing the policy knows and globs nothing.
     pub fn name(&self) -> std::borrow::Cow<'_, str> {
-        use fleetlayer_protocol::ext::reserved_tab;
+        use fleetlayer_protocol::ext::reserved_session_tab;
         match self.unchecked_name() {
-            n if !reserved_tab(n) => n.into(),
-            id => format!("session-{}", id.replace(':', "-")).into(),
+            n if !reserved_session_tab(n) => n.into(),
+            id => format!("session-{}", id.replace(':', "-").replace('*', "star")).into(),
         }
     }
     /// The caller to send the control plane when it acts: its name, or `-` when it has no tab or nothing it could
     /// safely act under (an ID that itself reads like a reserved name; the control plane leaves such a session out).
     pub fn caller(session: Option<&Session>) -> std::borrow::Cow<'_, str> {
         match session {
-            Some(s) if s.tab().is_some() && !fleetlayer_protocol::ext::reserved_tab(s.unchecked_name()) => s.name(),
+            Some(s) if s.tab().is_some() && !fleetlayer_protocol::ext::reserved_session_tab(s.unchecked_name()) => {
+                s.name()
+            }
             _ => "-".into(),
         }
     }
@@ -1599,6 +1602,9 @@ mod tests {
             ("s3", "Person:nathan"),
             ("s4", " team:ops"),
             ("plugin:x", "plugin:y"),
+            ("s6", "*"),
+            ("s7", "-"),
+            ("*", "-"),
         ];
         r.replace("herdr", Role::Manager, tabs.iter().map(|(id, t)| info(id, t, json!({}))).collect()).await;
         let name = |id: &'static str| {
@@ -1609,6 +1615,10 @@ mod tests {
         assert_eq!(name("s2").await, "s2");
         assert_eq!(name("s3").await, "s3");
         assert_eq!(name("s4").await, "s4");
+        // Nor every session there, nor the node's shell (sc-11881)
+        assert_eq!(name("s6").await, "s6");
+        assert_eq!(name("s7").await, "s7");
+        assert_eq!(name("*").await, "session-star", "no glob in a name the node picks");
         // An ID that itself reads like a reserved name (sc-10071): escaped, so it names nothing the policy knows
         assert_eq!(name("plugin:x").await, "session-plugin-x");
         assert!(!fleetlayer_protocol::ext::reserved_tab(&name("plugin:x").await));

@@ -537,7 +537,7 @@ pub fn detail(who: &str, part: &str, base: i64, current: &str, text: &str, why: 
          version {base} of that part.\n\n{WHY_LABEL}\n{}\n\n",
         // As the approval's own line names it ("docs on server"), an agent-chosen tab quoted, so a tab can't read as
         // part of Fleetlayer's sentence (sc-11871).
-        fleetlayer_protocol::plain::principal(who),
+        fleetlayer_protocol::plain::caller(who),
         fleetlayer_protocol::plain::one_line(why)
     ));
     let diff = similar::TextDiff::from_lines(ensure_nl(current), ensure_nl(text))

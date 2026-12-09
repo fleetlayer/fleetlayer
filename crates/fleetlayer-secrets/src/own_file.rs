@@ -96,7 +96,7 @@ pub fn from_line(who: &str, person: &str, name: &str, path: &str, node: &str) ->
         "FROM FLEETLAYER: {} proposes a change to {}'s own instruction file `{name}` ({path}) on {node}, which every \
          Claude Code session they start there reads.",
         // "docs on server", an agent-chosen tab quoted (sc-11871).
-        fleetlayer_protocol::plain::principal(who),
+        fleetlayer_protocol::plain::caller(who),
         fleetlayer_protocol::plain::one_line(person),
     )
 }

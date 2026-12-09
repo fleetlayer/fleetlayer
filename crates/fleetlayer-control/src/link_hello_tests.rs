@@ -198,7 +198,8 @@ async fn a_join_forgets_that_the_node_proved_its_key() {
     node.request(&peer, l::method::HELLO, hello_with(&key, Some(&c))).await.unwrap();
     assert_eq!(crate::db::node_sign_key(&app.db, t, "build").await.unwrap(), Some(key.public()));
     assert!(crate::db::sign_key_proven(&app.db, t, "build").await.unwrap());
-    let join = crate::node_tokens::join_token(&app.db, t, "build", crate::node_tokens::JOIN_MIN_MS, "op").await.unwrap();
+    let join =
+        crate::node_tokens::join_token(&app.db, t, "build", crate::node_tokens::JOIN_MIN_MS, "op").await.unwrap();
     let joined = crate::node_tokens::redeem(&app.db, &join, X, "1.2.3.4").await.unwrap().expect("joined");
     assert!(!crate::db::sign_key_proven(&app.db, t, "build").await.unwrap());
     let node = another_link(&app, 2, &joined.token);
@@ -264,9 +265,10 @@ async fn a_refused_node_is_a_healthz_warning_and_an_access_event() {
     use fleetlayer_secrets::workload::NodeKey;
     let (app, node, peer, token) = link_of_build(1).await;
     let health = || async {
-        let (_, axum::Json(v)) = crate::api::healthz(axum::extract::State(app.clone()), axum::extract::Query(Default::default()))
-            .await
-            .unwrap();
+        let (_, axum::Json(v)) =
+            crate::api::healthz(axum::extract::State(app.clone()), axum::extract::Query(Default::default()))
+                .await
+                .unwrap();
         v
     };
     let c = challenge(&node, &peer).await;

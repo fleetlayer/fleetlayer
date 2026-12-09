@@ -1632,6 +1632,13 @@ pub fn reserved_tab(tab: &str) -> bool {
     reserved_name(tab) || tab.trim().to_ascii_lowercase().starts_with("plugin:")
 }
 
+/// Whether a session's tab (or ID) mustn't name it: [`reserved_tab`], or `*` or `-`, which in `<name>@<node>` mean
+/// every session on the node and its shell (sc-11881). A rule may still say `*@node` and `-@node`: only a session
+/// can't be named so.
+pub fn reserved_session_tab(tab: &str) -> bool {
+    reserved_tab(tab) || matches!(tab.trim(), "*" | "-")
+}
+
 /// A name that's shown to agents as Fleetlayer's own words (a sender, a node, a channel): no control characters or
 /// line breaks, and at most [`MAX_NAME`] characters (sc-9161).
 pub fn check_name(what: &str, s: &str) -> Result<(), String> {
