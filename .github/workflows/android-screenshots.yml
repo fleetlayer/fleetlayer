@@ -126,16 +126,14 @@ jobs:
         if: env.VISUALCI_TOKEN != ''
         timeout-minutes: 2
         run: echo "VISUALCI_BUILD_ID=$(visualci build create --name android)" >> "$GITHUB_ENV"
-      # A failed try (Maven Central refusing a busy runner) runs again after a pause, twice: its 429s can last more than
-      # a minute (9 Dec 2026, both tries a minute apart refused).
+      # A try that failed to download (Maven Central refusing a busy runner) runs again after a pause, twice
+      # (scripts/ci/retry-downloads); any other failure is reported at once.
       - name: Draw the pictures
         id: draw
         timeout-minutes: 35
         run: |
-          shots() { docker run --rm -v "$PWD/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh screenshots; }
           status=0
-          shots || { echo "::warning::Gradle failed; trying again in 90 s"; sleep 90; shots; } \
-            || { echo "::warning::Gradle failed again; one last try in 3 minutes"; sleep 180; shots; } || status=$?
+          scripts/ci/retry-downloads docker run --rm -v "$PWD/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh screenshots || status=$?
           # The container writes Gradle's files as root; the cache step saves them only once they're the runner's.
           sudo chown -R "$(id -u):$(id -g)" apps/mobile/out apps/mobile/.gradle-home || true
           exit $status
