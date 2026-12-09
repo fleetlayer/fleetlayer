@@ -246,13 +246,14 @@ pub fn visualci_events(
     let event = header(headers, "x-visualci-event").or_else(|| j.get("event").and_then(Value::as_str))?;
     let build = j.get("build")?;
     let s = |v: &Value, p: &str| v.get(p).and_then(Value::as_str).map(str::to_string);
-    let project = s(&j, "project");
-    let branch = s(build, "branch");
+    // Capped like CircleCI's workflow names: a sender's text, one line each.
+    let project = s(&j, "project").map(|v| one_line(&v, 100));
+    let branch = s(build, "branch").map(|v| one_line(&v, 100));
     let number = build.get("number").and_then(Value::as_u64);
     let pr = build.get("pr_number").and_then(Value::as_u64).or_else(|| build.get("queued_pr").and_then(Value::as_u64));
     let url = web_url(s(build, "url").as_deref()).map(str::to_string);
-    let conclusion = s(build, "conclusion");
-    let review = s(build, "review_state");
+    let conclusion = s(build, "conclusion").map(|v| one_line(&v, 30));
+    let review = s(build, "review_state").map(|v| one_line(&v, 30));
     let subject = match (&project, &branch) {
         (Some(p), Some(b)) => Some(format!("{p}@{b}")),
         (Some(p), None) => Some(p.clone()),
@@ -293,7 +294,13 @@ pub fn visualci_events(
         "build.waiting" | "build.completed" => format!("visualci.{event}"),
         _ => "visualci.event".to_string(),
     };
-    let at = s(&j, "at").and_then(|t| t.parse::<jiff::Timestamp>().ok()).unwrap_or_else(jiff::Timestamp::now);
+    // When it was queued (it orders a retry), but never in the future nor more than a day back: a sender's clock
+    // mustn't make an event sort as the newest or hide it from `events --since`.
+    let now = jiff::Timestamp::now();
+    let at = s(&j, "at")
+        .and_then(|t| t.parse::<jiff::Timestamp>().ok())
+        .filter(|t| *t <= now && now.duration_since(*t) < jiff::SignedDuration::from_hours(24))
+        .unwrap_or(now);
     Some(vec![Event {
         channel: channel.into(),
         kind,
@@ -823,6 +830,7 @@ mod tests {
         assert!(!signature_ok("vci-secret", Some(Reader::Visualci), &unsigned, body), "no signature is refused");
         let bare = headers(&[("x-visualci-signature-256", &sign("vci-secret", body))]);
         assert!(!signature_ok("vci-secret", Some(Reader::Visualci), &bare, body), "it needs the sha256= prefix");
+        assert!(!signature_ok("vci-secret", Some(Reader::Github), &h, body), "pinned to another reader, it's refused");
         assert!(Reader::Visualci.signs());
         assert_eq!(Reader::parse("visualci"), Some(Reader::Visualci));
     }
@@ -840,7 +848,7 @@ mod tests {
         );
         assert_eq!(e.body["pr"], 554);
         assert_eq!(e.body["reviewState"], "pending");
-        assert_eq!(e.at.to_string(), "2026-12-08T23:40:12.345678Z");
+        assert!(e.at <= jiff::Timestamp::now(), "a time in the future or over a day old becomes now");
     }
 
     #[test]
