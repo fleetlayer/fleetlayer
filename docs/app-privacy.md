@@ -31,6 +31,9 @@ Nothing else: the app has no analytics, no advertising, no tracking and no accou
   names, conversations, the messages and pictures you send, and usage readings travel between your phone and those
   servers over HTTPS. Whoever runs the fleet (usually you) holds that data. So does what the phone's keys sign, with
   their public halves and the phone's name when it joins your device chain; the keys themselves never leave the phone.
+- **The relay.** If you connect through the relay, the relay service at `<name>.fleetlayer.link` sees your phone's IP
+  address and your control plane's relay name, but not what passes through it: the connection is encrypted end to end.
+  The fleetlayer.ai/connect page you open from a pairing link runs in your browser and sends nothing to us.
 - **Icons.** If you ask the app to fetch a website's icon for a session, it requests that icon from the website you
   name.
 - **The demo fleet.** "Look around a demo fleet" is made-up data inside the app. Nothing leaves the phone.
