@@ -34,7 +34,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.Dp
 import kotlin.time.Instant
 import androidx.compose.ui.unit.dp
@@ -123,8 +122,8 @@ private fun Pool(name: String?, pool: UsageTrend.Pool) {
         )
         if (pace.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
-            // Balanced, so a wrapped line never leaves a word or two alone.
-            Txt(pace.joinToString(" · "), Type.footnote.copy(lineBreak = LineBreak.Heading), colours.secondary)
+            // Each rate holds together (no-break spaces inside it), so a line breaks only between them.
+            Txt(pace.joinToString(" · ") { it.replace(' ', '\u00A0') }, Type.footnote, colours.secondary)
         }
     }
 }
