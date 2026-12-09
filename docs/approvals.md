@@ -19,8 +19,8 @@ You answer in whichever place you see it first:
 
 The first answer wins, and the others close. Every request and every answer goes into the audit log.
 
-While a request waits, the agent that asked is told its ID, who decides it, and where they can: the app's Approvals
-tab, and the passkey page on a control plane with a sign-in service. When nobody who decides it has a device that can approve
+While a request waits, the agent that asked is told its ID, who decides it, and where they can: Needs you in the
+app, and the passkey page on a control plane with a sign-in service. When nobody who decides it has a device that can approve
 yet, it's told that too, and passes it on.
 
 A request goes to whoever owns what it's about: the person or team that owns its target, or the fleet's admins for
