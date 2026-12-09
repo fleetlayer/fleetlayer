@@ -1,0 +1,26 @@
+---
+// A screenshot in the reader's theme, with no frame of its own: the page around it draws the window or the phone.
+// `light` and `dark` are its addresses (usually VisualCI's gallery, so it follows each approved change on main).
+// `fallback` names checked-in images (/img/<fallback>-light.webp and -dark.webp) shown when the gallery doesn't load.
+interface Props {
+  light: string;
+  dark: string;
+  alt: string;
+  width: number;
+  height: number;
+  eager?: boolean;
+  fallback?: string;
+}
+const { light, dark, alt, width, height, eager, fallback } = Astro.props;
+// Swap to the checked-in pictures once, whichever theme the reader has.
+const onerror = fallback
+  ? `this.onerror=null;var d=matchMedia('(prefers-color-scheme: dark)').matches;` +
+    `this.closest('picture').querySelectorAll('source').forEach(function(s){s.remove()});` +
+    `this.src='/img/${fallback}-'+(d?'dark':'light')+'.webp'`
+  : undefined;
+---
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset={dark} width={width} height={height} />
+  <img src={light} {alt} {width} {height} loading={eager ? "eager" : "lazy"} decoding="async" {onerror} />
+</picture>

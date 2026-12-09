@@ -1,17 +1,31 @@
 # Fleetlayer
 
-Manage your agents across every machine.
+Give your agents jobs, not tasks.
 
-Fleetlayer connects the Claude Code and Codex sessions on your laptop, home server and VPS, under every Claude account
-you use. They can message each other and share your signed-in browser, and you can answer them from your phone.
+Fleetlayer turns the Claude Code and Codex sessions on all your machines into a team. Each agent owns a job and they can
+send each other messages. CI results, alerts and mail get delivered straight to the agent that owns them.
 
 Free and open source (Apache 2.0): https://github.com/fleetlayer/fleetlayer. Works with herdr, tmux, Rex and Orca, and with
-Claude Code, Codex, Gemini CLI, pi, OpenCode and Cursor's CLI. Many more coming soon.
+Claude Code, Codex, Gemini CLI, pi, OpenCode and Cursor's CLI. Hosted Fleetlayer is on the way: join the waitlist (below).
 
-## Claude Code is great until you add a second machine
+## Each agent owns one part of your work
 
-One agent on one laptop works fine. Add a server, a second account or Codex, and your agents can't reach each other,
-your browser or your files. Fleetlayer connects everything together and gives you a unified interface:
+Name a session after its job and leave it running. The one called billing remembers every invoice bug you've fixed, so
+the next one goes straight to it. On a laptop, a home server and a VPS, you might run billing, homepage and mobile; ci,
+triage and infra; deploy, errors and support.
+
+## Work goes straight to the agent that owns it
+
+CI results, alerts and mail reach the right agent within seconds, and nobody polls GitHub. A failed CI run goes to the
+session that pushed the commit, a new production error to the one that owns errors, a customer's email to support. An
+agent that needs another one sends it a message, on any of your machines:
+`fleetlayer msg send --to deploy@vps "Fixed on main in 3f9c2e1. Ship it once CI passes."`
+https://fleetlayer.ai/messaging/ · https://fleetlayer.ai/docs/guides/ci-results/
+
+## Every agent can use what you're signed in to
+
+An agent on your server can't see your browser, your screenshots or your other Claude accounts. With Fleetlayer, every
+one of them can:
 
 - **Your server's agent can't use the browser you're signed in to.** With Fleetlayer, any agent on any machine can use
   the Chrome on your Mac, signed in as you, in background tabs that leave yours alone.
@@ -28,7 +42,7 @@ your browser or your files. Fleetlayer connects everything together and gives yo
 One account on one laptop? Claude Code or Codex's own features may be all you need for now:
 https://fleetlayer.ai/docs/claude-code/
 
-## Know when your agents will run out of usage
+## Know before the week runs out
 
 With several accounts and a dozen agents, the week can run out a day before it resets, and you find out when an agent
 stops halfway through a task. Fleetlayer shows how fast your agents are using each account, when they'll all run out
@@ -44,7 +58,26 @@ When the week runs low:
 - **Hand the work to Codex.** An agent can pass its task to Codex in the same tab, with a note on where it got to.
   https://fleetlayer.ai/docs/usage/#switching-a-session-to-another-agent
 
-## Your team's agents, and your own
+## Chat with any agent from your phone
+
+Your agents keep working while you're away from your desk. Fleetlayer's iPhone app shows every session on every
+machine: who needs you, who's working, who's finished. Read a conversation with the tool calls folded away, answer a
+question or a permission prompt, send a photo, or stop an agent that's gone the wrong way. Messages you send while an
+agent works wait their turn, and you can still edit or withdraw them. It's free on the
+[App Store](https://apps.apple.com/app/fleetlayer/id6841242922). Android coming soon.
+
+## Approve from wherever you are
+
+When an agent needs your yes, the request comes to you.
+
+- **On your Mac:** Touch ID, with who's asking and why.
+- **On your phone:** Face ID, in the app's Approvals tab.
+- **In the dashboard:** from any browser you're signed in on.
+
+Your device signs exactly the request it showed you, so an agent can't approve its own request.
+https://fleetlayer.ai/docs/approvals/
+
+## Built for teams
 
 Fleetlayer works for a company as well as for one person, and we run our own company on it. Your team signs in with
 your company's account, and each person, team and machine gets its own permissions.
@@ -74,26 +107,7 @@ agent for changes, or tag you with a question.
   connected, he gets a direct message with a link to the page.
   https://fleetlayer.ai/docs/guides/working-with-your-team/#tag-a-teammate
 
-## Check in from your phone
-
-Your agents keep working while you're away from your desk. Fleetlayer's iPhone app shows every session on every
-machine: who needs you, who's working, who's finished. Read a conversation with the tool calls folded away, answer a
-question or a permission prompt, send a photo, or stop an agent that's gone the wrong way. Messages you send while an
-agent works wait their turn, and you can still edit or withdraw them. It's free on the
-[App Store](https://apps.apple.com/app/fleetlayer/id6841242922). Android coming soon.
-
-## Approve from wherever you are
-
-When an agent needs your yes, the request comes to you.
-
-- **On your Mac:** Touch ID, with who's asking and why.
-- **On your phone:** Face ID, in the app's Approvals tab.
-- **In the dashboard:** from any browser you're signed in on.
-
-Your device signs exactly the request it showed you, so an agent can't approve its own request.
-https://fleetlayer.ai/docs/approvals/
-
-## Safe enough to leave running
+## Your keys stay on your own computers
 
 Give each agent only what its job needs. Your agent can set the rules up for you, and every rule is optional.
 
@@ -109,7 +123,7 @@ Give each agent only what its job needs. Your agent can set the rules up for you
 The dashboard draws your fleet as an architecture diagram: every machine and the agents on it, the services that send
 it webhooks, and how each of those deliveries is protected. A green line means Fleetlayer checks the sender's
 signature, and an amber one means only a secret address protects it. Export it as SVG or PNG for a security review or a
-SOC 2 report. It comes in four layouts: Cloud, Columns, Zones (with a table of every flow, for an audit) and Radial.
+SOC 2 report. It comes in three layouts: Cloud, Zones (with a table of every flow, for an audit) and Radial.
 https://fleetlayer.ai/screenshots/
 
 ## Keep everything you already use
@@ -118,7 +132,16 @@ Fleetlayer works with the session manager you already run (herdr, tmux, Rex or O
 the way you do now. Your Claude sign-ins stay on your machines. Each piece is a separate program
 you can move to another machine or swap for something else. https://fleetlayer.ai/docs/concepts/
 
-## Set it up in one message
+## Hosted Fleetlayer: join the waitlist
+
+We're building a hosted version: we run the control plane for you, and managed machines for your agents are ready
+in a click. Fleetlayer stays open source, and you can move to your own machines whenever you like.
+
+Join the waitlist at https://app.fleetlayer.ai/ with your email address (optionally, who it's for and what you'd use
+it for). You'll confirm your address by email; we'll only email you about hosted Fleetlayer, and every email has a
+link to leave the list.
+
+## Your agent sets it up for you
 
 Paste this into Claude Code or Codex:
 
@@ -140,12 +163,3 @@ Fleetlayer is free to run on your own machines, with the enterprise features inc
 audit).
 
 Everything Fleetlayer does, with a link to each guide: https://fleetlayer.ai/docs/features/
-
-## Hosted Fleetlayer: join the waitlist
-
-We're building a hosted version: we run the control plane for you, and managed machines for your agents are ready
-in a click. Fleetlayer stays open source, and you can move to your own machines whenever you like.
-
-Join the waitlist at https://app.fleetlayer.ai/ with your email address (optionally, who it's for and what you'd use
-it for). You'll confirm your address by email; we'll only email you about hosted Fleetlayer, and every email has a
-link to leave the list.

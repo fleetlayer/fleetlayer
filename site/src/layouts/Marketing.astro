@@ -16,8 +16,10 @@ interface Props {
   // A page whose address carries something private in its fragment (/connect's pairing code): no analytics script,
   // which would read the whole address, and kept out of search.
   private?: boolean;
+  // The homepage: the nav lies over the page's top (no bar, no hairline), so the hero's art runs up behind it.
+  over?: boolean;
 }
-const { title, description, path, markdown, image, published, private: unlisted } = Astro.props;
+const { title, description, path, markdown, image, published, private: unlisted, over } = Astro.props;
 // The footer links the blog, and the head names its feed, only once a post is published.
 const hasBlog = (await loadPosts()).length > 0;
 const links = [
@@ -76,7 +78,7 @@ const products = [
   </head>
   <body>
     <a class="skip" href="#main">Skip to content</a>
-    <header class="nav">
+    <header class:list={["nav", over && "nav--over"]}>
       <div class="nav__inner">
         <a class="wordmark" href="/" aria-label="Fleetlayer home">
           <span class="wordmark__mark" set:html={mark} />

@@ -1,0 +1,1084 @@
+/* Hallmark · genre: modern-minimal · macrostructure: one metaphor (each square is an agent) carried from the hero's
+ * field through every section · theme: Cobalt (tokens.css) · enrichment: real screenshots in a window and a phone,
+ * HTML pictures of the product at work · nav: N1b over the field · footer: Ft2 (the layout's)
+ * Hallmark · pre-emit critique: P5 H5 E4 S5 R4 V5
+ * The homepage, scoped to .front so none of it reaches the product pages. Colours and fonts come from tokens.css,
+ * under the short names below. */
+
+.front {
+  --paper: var(--color-paper);
+  --paper-2: var(--color-paper-2);
+  --ink: var(--color-ink);
+  --ink-2: var(--color-ink-2);
+  --muted: var(--color-muted);
+  --rule: var(--color-rule);
+  --accent: var(--color-accent);
+  --accent-ink: var(--color-accent-ink);
+  --button: var(--color-accent-fill);
+  --accent-wash: var(--color-accent-wash);
+  --graphite: var(--color-graphite);
+  --graphite-2: var(--color-graphite-2);
+  --graphite-rule: var(--color-graphite-rule);
+  --on-graphite: var(--color-on-graphite);
+  --on-graphite-muted: var(--color-on-graphite-muted);
+  --window-ring: color-mix(in oklch, var(--color-ink) 9%, transparent);
+  --shadow-window: 0 0 0 1px var(--window-ring), 0 40px 80px -24px oklch(20% 0.05 260 / 0.35),
+    0 12px 24px -12px oklch(20% 0.05 260 / 0.2);
+  /* The squares' four states, the same in both themes: they're the logo's colours. */
+  --sq-work: var(--color-accent-fill);
+  --sq-wait: oklch(76% 0.15 75);
+  --sq-done: oklch(66% 0.14 150);
+  --sq-idle: var(--color-rule);
+  --wait-ink: oklch(58% 0.14 70);
+  /* The layout's nav sits over the hero here, so the field of squares runs up behind it. */
+  --nav-h: 3.75rem;
+  color: var(--ink);
+}
+
+.front h1 {
+  font: 600 clamp(2.5rem, 5.4vw, 4.25rem) / 1.02 var(--font-display);
+  letter-spacing: -0.035em;
+}
+.front h2 {
+  font: 600 clamp(2rem, 3.6vw, 2.9rem) / 1.08 var(--font-display);
+  letter-spacing: -0.03em;
+}
+.front a {
+  text-decoration: none;
+}
+.front ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.front figure {
+  margin: 0;
+}
+.front img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.front .btn {
+  font-size: 0.9375rem;
+  font-weight: 550;
+}
+
+.front .sub {
+  font-size: clamp(1.05rem, 1.6vw, 1.25rem);
+  line-height: 1.5;
+  color: var(--ink-2);
+  max-width: 30rem;
+}
+.front .ctas {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.front .proof {
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+.front .proof a {
+  color: var(--accent);
+  font-weight: 550;
+}
+.front .more,
+.front .links {
+  font: 550 0.9375rem var(--font-body);
+}
+.front .more a,
+.front .links a,
+.front .note a {
+  color: var(--accent);
+  font-weight: 550;
+}
+.front .proof a:hover,
+.front .more a:hover,
+.front .links a:hover,
+.front .note a:hover {
+  text-decoration: underline;
+}
+
+/* The squares: each one an agent, in its state's colour. */
+.front .sq {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2.5px;
+  flex: none;
+}
+.front .sq--work {
+  background: var(--sq-work);
+}
+.front .sq--wait {
+  background: var(--sq-wait);
+}
+.front .sq--done {
+  background: var(--sq-done);
+}
+.front .sq--idle {
+  background: var(--sq-idle);
+}
+
+/* A screenshot in a window: one hairline ring and one soft lift. */
+.front .window {
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--paper);
+  box-shadow: var(--shadow-window);
+}
+/* A thin black bezel and a hairline titanium edge, as the phone looks from the front. */
+.front .handset {
+  border-radius: 16% / 7.4%;
+  background: var(--color-bezel);
+  padding: 7px;
+  box-shadow:
+    0 0 0 1.5px oklch(62% 0.01 255),
+    0 0 0 2.5px oklch(30% 0.01 255),
+    0 50px 80px -24px oklch(15% 0.05 260 / 0.5);
+}
+.front .handset__screen {
+  border-radius: 13% / 6%;
+  overflow: hidden;
+  background: black;
+}
+
+/* Hero: the promise, the two ways in, then the product, over a field of agents. */
+/* Clipped only at the sides, so the glow under the product fades out below the hero instead of stopping at its edge. */
+.front .top {
+  position: relative;
+  overflow-x: clip;
+}
+.front .field {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  -webkit-mask: linear-gradient(black 40%, transparent 72%);
+  mask: linear-gradient(black 40%, transparent 72%);
+}
+.front .field canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.front .intro {
+  position: relative;
+  padding: calc(var(--nav-h) + 44px) 24px 0;
+  text-align: center;
+}
+.front .intro__words {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  justify-items: center;
+  gap: 18px;
+}
+.front .intro h1 {
+  max-width: 12ch;
+}
+.front .intro .ctas {
+  margin-top: 6px;
+}
+.front .intro .proof {
+  margin-top: 2px;
+}
+.front .showcase {
+  position: relative;
+  z-index: 2;
+  width: min(1160px, 100%);
+  margin: 48px auto 0;
+  padding-bottom: 72px;
+}
+.front .showcase .window {
+  width: 88%;
+  aspect-ratio: 1440 / 860;
+}
+.front .showcase .window img {
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+.front .showcase .handset {
+  position: absolute;
+  right: 1%;
+  top: 14%;
+  width: 21%;
+}
+.front .showcase::before {
+  content: "";
+  position: absolute;
+  inset: 18% -10% -22%;
+  z-index: -1;
+  background: radial-gradient(50% 55% at 50% 50%, oklch(62% 0.2 258 / 0.28), transparent 75%);
+  filter: blur(40px);
+}
+.front .showcase .links {
+  display: flex;
+  justify-content: center;
+  gap: 24px;
+  margin-top: 28px;
+}
+
+/* The sections: one idea each, no two laid out the same. */
+/* Above the hero's glow, which runs down behind the first section. */
+.front .sec {
+  position: relative;
+  z-index: 3;
+  padding: 120px 24px;
+}
+.front .wrap {
+  max-width: 1120px;
+  margin: 0 auto;
+}
+.front .head {
+  max-width: 40rem;
+  display: grid;
+  gap: 16px;
+}
+.front .head--center {
+  margin: 0 auto;
+  text-align: center;
+  justify-items: center;
+}
+.front .head p {
+  font-size: 1.125rem;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+.front .head .more,
+.front .head .proof {
+  font-size: 0.9375rem;
+}
+.front .head .proof {
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+.front .kicker {
+  font: 500 0.8125rem var(--font-body);
+  letter-spacing: 0.02em;
+  color: var(--accent);
+}
+
+/* Jobs: your machines, each with the agents that live on it. */
+.front .team {
+  margin-top: 56px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+.front .machine {
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  padding: 18px;
+  background: color-mix(in oklch, var(--paper-2) 60%, var(--paper));
+}
+.front .machine__name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font: 600 0.9375rem var(--font-body);
+  margin-bottom: 14px;
+}
+.front .machine__name span {
+  font-weight: 400;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+.front .agent {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: 0 0 0 1px var(--window-ring), 0 1px 2px oklch(20% 0.03 260 / 0.05);
+}
+.front .agent + .agent {
+  margin-top: 8px;
+}
+.front .agent__name {
+  font: 600 0.9375rem var(--font-body);
+}
+.front .agent__job {
+  grid-column: 2 / 4;
+  font-size: 0.84rem;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.front .agent__state {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.front .agent__state--wait {
+  color: var(--wait-ink);
+  font-weight: 550;
+}
+
+/* Routing: what happens, and the agent it reaches. */
+.front .sec--route {
+  padding-top: 40px;
+}
+.front .route {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 72px;
+  align-items: center;
+}
+.front .flow {
+  display: grid;
+  gap: 14px;
+}
+.front .hop {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 40px minmax(0, 0.8fr);
+  align-items: center;
+}
+.front .event {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+.front .event b {
+  display: block;
+  font-weight: 600;
+}
+.front .event small {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.front .event__icon {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--paper-2);
+  font: 600 0.8125rem var(--font-body);
+  color: var(--ink-2);
+}
+.front .event__icon--fail {
+  background: color-mix(in oklch, var(--color-fail) 14%, var(--paper));
+  color: var(--color-fail);
+}
+.front .pointer {
+  position: relative;
+  height: 1px;
+  margin: 0 6px;
+  background: linear-gradient(90deg, var(--rule), var(--accent));
+}
+/* The head's tip is the line's end: no transparent border past it, so the line can't poke out in front. */
+.front .pointer::after {
+  content: "";
+  position: absolute;
+  right: -2px;
+  top: -3px;
+  border: 3.5px solid transparent;
+  border-right: 0;
+  border-left: 6px solid var(--accent);
+}
+.front .to {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--accent-wash);
+  font: 600 0.875rem var(--font-body);
+}
+.front .to small {
+  font-weight: 400;
+  color: var(--muted);
+}
+.front .msg {
+  margin-top: 10px;
+  padding: 16px 18px;
+  border-radius: 12px;
+  background: var(--graphite);
+  color: var(--on-graphite);
+  font: 0.84rem / 1.6 var(--font-mono);
+}
+.front .msg span {
+  color: var(--on-graphite-muted);
+}
+
+/* What you're signed in to: four big panels, each a picture of the thing at a size you can read. */
+.front .feats {
+  margin-top: 56px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.front .feat {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  border-radius: 20px;
+  border: 1px solid var(--rule);
+  background: var(--paper-2);
+  color: var(--ink);
+  overflow: hidden;
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
+.front .feat:hover {
+  border-color: color-mix(in oklch, var(--accent) 50%, var(--rule));
+}
+.front .feat__words {
+  padding: 28px 28px 0;
+  display: grid;
+  gap: 6px;
+}
+.front .feat__words b {
+  font: 600 1.1875rem var(--font-display);
+  letter-spacing: -0.01em;
+}
+.front .feat__words p {
+  font-size: 0.9375rem;
+  line-height: 1.55;
+  color: var(--muted);
+  max-width: 30rem;
+}
+/* The picture sits low in the panel and runs off its bottom and right edges. */
+.front .feat__pic {
+  position: relative;
+  height: 220px;
+  margin: 28px 0 0 28px;
+  border-radius: 12px 0 0 0;
+  background: var(--paper);
+  box-shadow: 0 0 0 1px var(--window-ring), 0 20px 40px -20px oklch(20% 0.05 260 / 0.25);
+  overflow: hidden;
+}
+.front .feat__pic--shot {
+  height: 300px;
+}
+.front .feat__pic--shot img {
+  position: absolute;
+  max-width: none;
+}
+/* The accounts page as a phone lays it out, at full size: each account with its sign-in and how much is used. */
+.front .feat__pic--accounts img {
+  width: 390px;
+  left: calc(50% - 195px);
+  top: -130px;
+}
+/* The page's chat at full size, held to the right edge: the conversation, with the page beside it. */
+.front .feat__pic--chat img {
+  width: 1440px;
+  right: 0;
+  top: -52px;
+}
+.front .talk {
+  display: grid;
+  gap: 10px;
+  padding: 20px 22px;
+  align-content: start;
+  font-size: 0.906rem;
+  line-height: 1.5;
+}
+.front .talk__who {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+.front .talk__who small {
+  font-weight: 400;
+  color: var(--muted);
+}
+.front .talk__tool {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--paper-2);
+  font: 0.8125rem / 1.4 var(--font-mono);
+  color: var(--ink-2);
+}
+.front .talk__tool span {
+  flex: none;
+  font: 600 0.72rem var(--font-body);
+  color: var(--accent);
+}
+.front .talk__said {
+  color: var(--ink);
+}
+/* White on the blue, in both themes. */
+.front .talk__me {
+  justify-self: end;
+  max-width: 85%;
+  padding: 9px 14px;
+  border-radius: 14px;
+  background: var(--button);
+  color: var(--accent-ink);
+}
+.front .note {
+  margin-top: 28px;
+  font-size: 0.906rem;
+  color: var(--muted);
+}
+
+/* Usage: the words left, the real page right. */
+.front .forecast {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  gap: 64px;
+  align-items: center;
+}
+.front .ifs {
+  display: grid;
+  gap: 12px;
+  margin: 8px 0 4px;
+}
+.front .ifs li {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  font-size: 0.97rem;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+.front .ifs b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.front .window--crop {
+  aspect-ratio: 4 / 3;
+}
+.front .window--crop img {
+  height: 100%;
+  object-fit: cover;
+  object-position: top left;
+}
+
+/* Phone: three real screens, fanned, then the three places to approve. */
+.front .sec--phone {
+  overflow: hidden;
+  background: linear-gradient(var(--paper), color-mix(in oklch, var(--accent-wash) 70%, var(--paper)) 70%, var(--paper));
+}
+.front .sec--phone .ctas {
+  margin-top: 8px;
+}
+.front .trio {
+  position: relative;
+  margin: 64px auto 24px;
+  height: 680px;
+  max-width: 900px;
+}
+.front .trio .handset {
+  position: absolute;
+  left: 50%;
+  width: 260px;
+  top: 70px;
+}
+.front .trio .handset:nth-child(1) {
+  transform: translateX(-150%) rotate(-6deg);
+}
+.front .trio .handset:nth-child(2) {
+  transform: translateX(-50%);
+  top: 0;
+  z-index: 2;
+}
+.front .trio .handset:nth-child(3) {
+  transform: translateX(50%) rotate(6deg);
+}
+.front .yes {
+  margin: 8px auto 0;
+  max-width: 860px;
+  text-align: center;
+  display: grid;
+  gap: 20px;
+  justify-items: center;
+}
+.front .yes__title {
+  font: 600 1.125rem var(--font-body);
+}
+.front .yes__row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  width: 100%;
+}
+.front .yes__row p {
+  display: grid;
+  gap: 4px;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+.front .yes__row b {
+  color: var(--ink);
+  font-size: 0.9375rem;
+}
+
+/* Teams: a shared conversation beside what teams get. */
+.front .together {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 64px;
+  align-items: center;
+}
+.front .list {
+  display: grid;
+  gap: 14px;
+  margin-top: 8px;
+}
+.front .list li {
+  font-size: 0.9375rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.front .list b {
+  display: block;
+  font-weight: 600;
+}
+.front .list b a {
+  color: var(--ink);
+}
+.front .list b a:hover {
+  color: var(--accent);
+}
+.front .convo {
+  display: grid;
+  gap: 10px;
+  padding: 22px;
+  border-radius: 18px;
+  background: var(--paper-2);
+  border: 1px solid var(--rule);
+}
+.front .convo__who {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font: 600 0.9375rem var(--font-body);
+  margin-bottom: 6px;
+}
+.front .convo__who small {
+  font-weight: 400;
+  color: var(--muted);
+}
+.front .said {
+  max-width: 85%;
+  padding: 10px 14px;
+  border-radius: 14px;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+}
+.front .said small {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 600;
+  opacity: 0.8;
+  margin-bottom: 2px;
+}
+.front .said--them {
+  justify-self: end;
+  background: var(--button);
+  color: var(--accent-ink);
+}
+.front .said--agent {
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 0 0 1px var(--window-ring);
+}
+.front .convo__log {
+  font-size: 0.8125rem;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+/* Safety: the one dark band. */
+.front .sec--safe {
+  background: var(--graphite);
+  color: var(--on-graphite);
+}
+.front .sec--safe h2 {
+  color: var(--on-graphite);
+}
+.front .sec--safe .head p {
+  color: var(--on-graphite-muted);
+}
+.front .promises {
+  margin-top: 56px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--graphite-rule);
+  border-radius: 16px;
+  overflow: hidden;
+}
+.front .promise {
+  background: var(--graphite-2);
+  padding: 28px;
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+.front .promise b {
+  font: 600 1.0625rem var(--font-body);
+  color: var(--on-graphite);
+}
+.front .promise p {
+  font-size: 0.906rem;
+  line-height: 1.55;
+  color: var(--on-graphite-muted);
+}
+.front .promise .sq {
+  width: 12px;
+  height: 12px;
+}
+.front .safe__more {
+  margin-top: 28px;
+  font-size: 0.906rem;
+  color: var(--on-graphite-muted);
+}
+.front .safe__more a {
+  color: var(--on-graphite);
+  font-weight: 550;
+  text-decoration: underline;
+}
+
+/* Architecture: the layouts as tabs, one diagram at a time. */
+.front .layouts__tabs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin: 40px 0 24px;
+}
+.front .layouts__tabs button {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  color: var(--ink-2);
+  font: 550 0.875rem var(--font-body);
+  cursor: pointer;
+}
+.front .layouts__tabs button:hover {
+  border-color: var(--muted);
+}
+.front .layouts__tabs button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.front .layouts__tabs button[aria-selected="true"] {
+  background: var(--ink);
+  color: var(--paper);
+  border-color: var(--ink);
+}
+
+/* Start: the one message to paste, with the squares rising from the bottom. */
+.front .sec--start {
+  position: relative;
+  overflow: hidden;
+  text-align: center;
+  padding-bottom: 160px;
+}
+.front .sec--start .field {
+  -webkit-mask: linear-gradient(transparent 30%, black 100%);
+  mask: linear-gradient(transparent 30%, black 100%);
+}
+.front .sec--start > :not(.field) {
+  position: relative;
+  z-index: 2;
+}
+.front .prompt {
+  margin: 36px auto 0;
+  max-width: 640px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 10px 20px;
+  border-radius: 14px;
+  background: var(--graphite);
+  color: var(--on-graphite);
+  text-align: left;
+  font: 0.875rem / 1.5 var(--font-mono);
+  box-shadow: 0 30px 60px -24px oklch(20% 0.05 260 / 0.4);
+}
+/* Not the site's inline code chip: the prompt is the whole dark box. */
+.front .prompt code {
+  flex: 1;
+  font-size: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+.front .copy {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 0;
+  background: var(--graphite-rule);
+  color: var(--on-graphite);
+  font: 550 0.8125rem var(--font-body);
+  cursor: pointer;
+}
+.front .copy:hover {
+  background: color-mix(in oklch, var(--graphite-rule) 80%, white);
+}
+.front .copy:focus-visible {
+  outline: 2px solid var(--color-accent-on-graphite);
+  outline-offset: 2px;
+}
+.front .or {
+  margin-top: 18px;
+  font-size: 0.906rem;
+  color: var(--muted);
+}
+.front .fits {
+  margin: 48px auto 0;
+  max-width: 760px;
+  display: grid;
+  gap: 12px;
+  text-align: left;
+}
+.front .fits > div {
+  display: grid;
+  grid-template-columns: 150px 1fr;
+  gap: 12px;
+  align-items: baseline;
+}
+.front .fits dt {
+  font-size: 0.84rem;
+  color: var(--muted);
+}
+.front .fits dd {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.front .fits span {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  font-size: 0.84rem;
+}
+.front .sec--start .links {
+  display: flex;
+  justify-content: center;
+  gap: 24px;
+  margin-top: 32px;
+}
+
+/* The hosted waitlist: the words left, a short form right that continues on app.fleetlayer.ai. */
+.front .sec--wait {
+  background: var(--paper-2);
+  border-block: 1px solid var(--rule);
+}
+.front .signup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 64px;
+  align-items: start;
+}
+.front .wform {
+  display: grid;
+  gap: 14px;
+  padding: 28px;
+  border-radius: 18px;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+}
+.front .wform > label {
+  font: 600 0.875rem var(--font-body);
+}
+.front .wform__row {
+  display: flex;
+  gap: 10px;
+}
+.front .wform input[type="email"] {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid var(--color-rule-2);
+  background: var(--paper);
+  color: var(--ink);
+  font: 0.9375rem var(--font-body);
+}
+.front .wform input[type="email"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.front .wform fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  gap: 20px;
+  flex-wrap: wrap;
+  font-size: 0.906rem;
+}
+.front .wform legend {
+  font: 600 0.875rem var(--font-body);
+  margin-bottom: 8px;
+  padding: 0;
+  width: 100%;
+}
+.front .wform legend span {
+  font-weight: 400;
+  color: var(--muted);
+}
+.front .wform fieldset label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.front .wform input[type="radio"] {
+  accent-color: var(--accent);
+}
+.front .wform__note {
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+@media (prefers-color-scheme: dark) {
+  .front .showcase::before {
+    background: radial-gradient(50% 55% at 50% 50%, oklch(62% 0.2 258 / 0.38), transparent 75%);
+  }
+  .front .agent__state--wait {
+    color: var(--sq-wait);
+  }
+}
+
+@media (max-width: 47.99rem) {
+  .front .sec {
+    padding: 80px 20px;
+  }
+  .front .intro {
+    padding-top: calc(var(--nav-h) + 40px);
+  }
+  .front .field {
+    -webkit-mask: linear-gradient(black 0, transparent 112px);
+    mask: linear-gradient(black 0, transparent 112px);
+  }
+  .front .showcase {
+    margin-top: 44px;
+    padding-bottom: 56px;
+  }
+  /* The dashboard runs off the right edge behind the phone. */
+  .front .showcase .window {
+    width: 115%;
+    margin-left: 18%;
+    margin-bottom: 30%;
+  }
+  .front .showcase .handset {
+    width: 44%;
+    left: 2%;
+    right: auto;
+    top: 10%;
+  }
+  .front .handset {
+    padding: 4px;
+    box-shadow:
+      0 0 0 1px oklch(62% 0.01 255),
+      0 0 0 1.5px oklch(30% 0.01 255),
+      0 30px 50px -18px oklch(15% 0.05 260 / 0.5);
+  }
+  .front .showcase .links {
+    margin-top: 20px;
+  }
+  .front .team,
+  .front .promises,
+  .front .feats,
+  .front .yes__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .front .route,
+  .front .forecast,
+  .front .together,
+  .front .signup {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 40px;
+  }
+  .front .hop {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .front .pointer {
+    width: 1px;
+    height: 18px;
+    margin: 0 0 0 24px;
+    background: linear-gradient(var(--rule), var(--accent));
+  }
+  .front .pointer::after {
+    right: auto;
+    left: -3px;
+    top: auto;
+    bottom: -2px;
+    border: 3.5px solid transparent;
+    border-bottom: 0;
+    border-top: 6px solid var(--accent);
+  }
+  .front .feat__words {
+    padding: 22px 22px 0;
+  }
+  .front .feat__pic {
+    margin: 22px 0 0 22px;
+    height: auto;
+    padding-bottom: 6px;
+  }
+  .front .feat__pic--shot {
+    height: 260px;
+  }
+  /* The chat's own column, from its left edge. */
+  .front .feat__pic--chat img {
+    right: auto;
+    left: -1060px;
+  }
+  .front .trio {
+    height: 530px;
+  }
+  .front .trio .handset {
+    width: 190px;
+  }
+  .front .trio .handset:nth-child(1) {
+    transform: translateX(-118%) rotate(-6deg);
+  }
+  .front .trio .handset:nth-child(3) {
+    transform: translateX(18%) rotate(6deg);
+  }
+  .front .prompt {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 16px;
+  }
+  .front .fits > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .front .wform__row {
+    flex-direction: column;
+  }
+  .front .sec--start .links {
+    flex-direction: column;
+    gap: 12px;
+    align-items: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .front .feat {
+    transition: none;
+  }
+}

@@ -1,509 +1,486 @@
 ---
 // The homepage. Its Markdown twin for agents is src/homepage.md (served as /index.md and at the top of
-// /llms-full.txt): change both together. It sells; the full list of features is docs/features.md.
+// /llms-full.txt): change both together. It sells; the full list of features is docs/features.md. Its styles are
+// styles/front.css, scoped to .front.
 import Marketing from "../layouts/Marketing.astro";
-import Shot from "../components/Shot.astro";
+import Picture from "../components/Picture.astro";
 import { visualci } from "../gallery";
 import { site, appStore } from "../../site.config.mjs";
+import "../styles/front.css";
 
 const title = "Fleetlayer: manage your AI agents across every machine";
+
+// Each machine with the agents that live on it: the squares are their states.
+const machines = [
+  { name: "laptop", kind: "MacBook Pro", agents: [
+    ["work", "billing", "Working", "Invoices, refunds and the Stripe webhooks"],
+    ["wait", "homepage", "Needs you", "The marketing site and its copy"],
+    ["done", "mobile", "Done", "The iPhone and Android apps"],
+  ] },
+  { name: "home server", kind: "Linux", agents: [
+    ["work", "ci", "Working", "Keeps main green and fixes what breaks"],
+    ["work", "triage", "Working", "Reads your inbox and hands mail on"],
+    ["idle", "infra", "Idle", "The servers, DNS and backups"],
+  ] },
+  { name: "vps", kind: "Hetzner", agents: [
+    ["work", "deploy", "Working", "Ships main once CI passes"],
+    ["idle", "errors", "Idle", "Answers every new error in production"],
+    ["done", "support", "Done", "Drafts replies to customers"],
+  ] },
+];
+
+// What happens, and the agent it reaches.
+const hops = [
+  { icon: "✕", fail: true, what: "CI failed on a1b2c3d", detail: "2 tests in invoices_test.rb", to: "billing", on: "laptop" },
+  { icon: "!", what: "New error in production", detail: "TimeoutError in /api/exports", to: "errors", on: "vps" },
+  { icon: "@", what: "Mail from a customer", detail: "“Our export is missing a column”", to: "support", on: "vps" },
+];
+
+// The phone section's three screens, from VisualCI (ios/*), with checked-in copies if the gallery doesn't load.
+const screens = [
+  { shot: "conversation", fallback: "app-conversation", alt: "A conversation with an agent in the iPhone app." },
+  { shot: "sessions", fallback: "app-sessions", alt: "Every session on every machine in the iPhone app." },
+  { shot: "approval", fallback: "app-approval", alt: "An agent's request waiting for approval in the iPhone app." },
+];
+
 // The Architecture section's layouts, from VisualCI's gallery (the architecture/* shots).
 const archLayouts = [
-  { key: "cloud", name: "Cloud", about: "Nested like a cloud provider's diagram", height: 712,
+  { key: "cloud", name: "Cloud", height: 878,
     alt: "An architecture diagram of a demo fleet: GitHub, Sentry and CircleCI posting to the control plane on green lines with locks, Alertmanager and Gatus on amber ones, six machines with their nodes and plugins, and the outside services the nodes call." },
-  { key: "columns", name: "Columns", about: "In the order a delivery travels", height: 842,
-    alt: "The Columns layout: senders, the control plane, machines with a tile per node, and the services they call, left to right." },
-  { key: "zones", name: "Zones", about: "Trust zones, with a table of every flow", height: 1144,
+  { key: "zones", name: "Zones", height: 1233,
     alt: "The Zones layout: the internet, the control plane and the machines as trust zones, each flow numbered, and a table of every flow with how it's protected." },
-  { key: "radial", name: "Radial", about: "Everything at a glance", height: 1052,
+  { key: "radial", name: "Radial", height: 1052,
     alt: "The Radial layout: the control plane in the middle, machines on an inner ring and outside services on an outer ring." },
 ];
 ---
 
-<Marketing title={title} description={site.summary} path="/" markdown="/index.md">
-  <section class="hero" aria-labelledby="hero-title">
-    <div class="hero__copy">
-      <p class="badge"><span class="dot" aria-hidden="true"></span> Free and open source</p>
-      <h1 id="hero-title">Manage your agents across every machine.</h1>
-      <!-- An uptime check looks for "Fleetlayer connects the Claude Code and Codex sessions" (the lede) on this page:
-           tell the homeserver pve session before changing it. -->
-      <p class="lede">
-        Fleetlayer connects the Claude Code and Codex sessions on your laptop, home server and VPS, under every Claude
-        account you use. They can message each other and share your signed-in browser, and you can answer them from
-        your phone.
-      </p>
-      <div class="actions">
-        <a class="btn btn--primary" href="#start">Set it up with your agent</a>
-        <a class="btn btn--quiet" href="/phone/">Get the iPhone app</a>
+<Marketing title={title} description={site.summary} path="/" markdown="/index.md" over>
+  <div class="front">
+    <div class="top">
+      <div class="field" aria-hidden="true"><canvas data-field="top"></canvas></div>
+      <section class="intro" aria-labelledby="hero-title">
+        <div class="intro__words">
+          <h1 id="hero-title">Give your agents jobs, not tasks.</h1>
+          <!-- An uptime check looks for "Fleetlayer connects the Claude Code and Codex sessions", which this page
+               carries in its meta description (site.summary): tell the homeserver pve session before changing it. -->
+          <p class="sub">Fleetlayer turns the Claude Code and Codex sessions on all your machines into a team.</p>
+          <div class="ctas">
+            <a class="btn btn--primary" href="#start">Set it up with your agent</a>
+            <a class="btn btn--quiet" href="/phone/">Get the iPhone app</a>
+          </div>
+          <p class="proof">
+            Free and open source · Works with herdr, tmux, Rex and Orca ·{" "}
+            <a href="#waitlist">Hosted Fleetlayer: join the waitlist <span aria-hidden="true">→</span></a>
+          </p>
+        </div>
+        <div class="showcase">
+          <!-- From VisualCI: the dashboard's Overview and the phone's sessions as last approved on main. -->
+          <figure class="window">
+            <Picture light={visualci("overview-light-1440")} dark={visualci("overview-dark-1440")} fallback="dashboard"
+              width={1440} height={2194} eager
+              alt="The Fleetlayer dashboard: machines online, sessions and what's waiting on you, a card per machine with its sessions, and a live feed of events." />
+          </figure>
+          <figure class="handset"><div class="handset__screen">
+            <Picture light={visualci("ios/sessions-light")} dark={visualci("ios/sessions-dark")} fallback="app-sessions"
+              width={1206} height={2622} eager
+              alt="Fleetlayer's iPhone app: every session on every machine, with what each agent is doing." />
+          </div></figure>
+          <p class="links">
+            <a href="https://demo.fleetlayer.ai/">Try the live demo <span aria-hidden="true">→</span></a>
+            <a href="/screenshots/">View screenshots</a>
+          </p>
+        </div>
+      </section>
+    </div>
+
+    <section class="sec" aria-labelledby="jobs-title">
+      <div class="wrap">
+        <div class="head">
+          <h2 id="jobs-title">Each agent owns one part of your work.</h2>
+          <p>
+            Name a session after its job and leave it running. The one called billing remembers every invoice bug
+            you've fixed, so the next one goes straight to it.
+          </p>
+        </div>
+        <div class="team">
+          {machines.map((m) => (
+            <div class="machine">
+              <p class="machine__name">{m.name} <span>{m.kind}</span></p>
+              {m.agents.map(([state, name, label, job]) => (
+                <div class="agent">
+                  <span class={`sq sq--${state}`}></span>
+                  <span class="agent__name">{name}</span>
+                  <span class:list={["agent__state", state === "wait" && "agent__state--wait"]}>{label}</span>
+                  <span class="agent__job">{job}</span>
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
       </div>
-      <p class="hero__hosted"><a href="#waitlist">Hosted Fleetlayer is on the way: join the waitlist <span aria-hidden="true">→</span></a></p>
-      <p class="works">
-        Works with <strong>herdr</strong>, <strong>tmux</strong>, <strong>Rex</strong> and <strong>Orca</strong>, and with Claude Code, Codex,
-        Gemini CLI, pi, OpenCode and Cursor's CLI. Many more coming soon.
-      </p>
-    </div>
-    <div class="stage">
-      <!-- From VisualCI: the dashboard's Overview as last approved on main, so it never goes stale. -->
-      <Shot class="stage__desk" name="dashboard" width={1440} height={900} crop eager
-        light={visualci("overview-light-1440")} dark={visualci("overview-dark-1440")} fallback="dashboard"
-        alt="The Fleetlayer dashboard: machines online, sessions and what's waiting on you, a card per machine with its sessions, and a live feed of events." />
-      <p class="stage__more">
-        <a class="pill pill--accent" href="https://demo.fleetlayer.ai/">Try the live demo <span aria-hidden="true">→</span></a>
-        <a class="pill" href="/screenshots/">View screenshots</a>
-      </p>
-      <Shot device class="stage__phone" name="app-sessions" width={720} height={1564} eager
-        alt="Fleetlayer's iPhone app: every session on every machine, grouped, with what each agent is doing." />
-    </div>
-  </section>
+    </section>
 
-  <section class="gaps" aria-labelledby="gaps-title">
-    <header class="section-head">
-      <h2 id="gaps-title">Claude Code is great until you add a second machine</h2>
-      <p>
-        One agent on one laptop works fine. Add a server, a second account or Codex, and your agents can't reach each
-        other, your browser or your files. Fleetlayer connects everything together and gives you a unified interface.
-      </p>
-    </header>
-
-    <ul class="cards">
-      <li>
-        <div class="card">
-          <div class="vignette vignette--msg" aria-hidden="true">
-            <div class="v-chip"><span class="v-dot v-dot--busy"></span>Claude Code</div>
-            <div class="v-line"></div>
-            <div class="v-chip"><span class="v-dot"></span>Codex</div>
-            <p class="v-bubble">Can you review my migration before I merge it?</p>
-          </div>
-          <h3><a href="/messaging/">Agents can message each other</a></h3>
-          <p>Claude Code on your laptop can ask Codex on your server to review its work. Any agent can message any other, on any machine.</p>
+    <section class="sec sec--route" aria-labelledby="route-title">
+      <div class="wrap route">
+        <div class="head">
+          <h2 id="route-title">Work goes straight to the agent that owns it.</h2>
+          <p>
+            CI results, alerts and mail reach the right agent within seconds, and nobody polls GitHub. An agent that
+            needs another one sends it a message, on any of your machines.
+          </p>
+          <p class="more"><a href="/messaging/">How messages and events work <span aria-hidden="true">→</span></a></p>
         </div>
-      </li>
-      <li>
-        <div class="card">
-          <div class="vignette vignette--ci" aria-hidden="true">
-            <p class="v-run"><span class="v-x">✕</span> CI failed on <code>9f3e2a1</code></p>
-            <p class="v-arrow">to the session that pushed it</p>
-            <p class="v-chip"><span class="v-dot v-dot--busy"></span>api@laptop <span class="v-state">fixing</span></p>
-          </div>
-          <h3><a href="/messaging/#events">CI results find their agent</a></h3>
-          <p>Point your CI's webhook at Fleetlayer, and a failed run can go straight to the agent that pushed the code, instead of to your inbox.</p>
-        </div>
-      </li>
-      <li>
-        <div class="card">
-          <div class="vignette vignette--page" aria-hidden="true">
-            <div class="v-doc">
-              <p class="v-doc__title">Release QA</p>
-              <span class="v-doc__line"></span><span class="v-doc__line v-doc__line--short"></span>
+        <div class="flow">
+          {hops.map((h) => (
+            <div class="hop">
+              <div class="event">
+                <span class:list={["event__icon", h.fail && "event__icon--fail"]} aria-hidden="true">{h.icon}</span>
+                <div><b>{h.what}</b><small>{h.detail}</small></div>
+              </div>
+              <span class="pointer" aria-hidden="true"></span>
+              <div class="to"><span class="sq sq--work"></span>{h.to} <small>on {h.on}</small></div>
             </div>
-            <div class="v-chat">
-              <p class="v-chat__me">Add dark mode too.</p>
-              <p class="v-chat__agent">Done.</p>
-            </div>
-          </div>
-          <h3><a href="/pages/">Pages you can chat with</a></h3>
-          <p>Agents can publish reports and screenshots as web pages. Select a line and ask the agent for a change right there.</p>
+          ))}
+          <p class="msg"><span>billing on laptop → deploy on vps</span><br />Fixed on main in 3f9c2e1. Ship it once CI passes.</p>
         </div>
-      </li>
-      <li>
-        <div class="card">
-          <div class="vignette vignette--usage" aria-hidden="true">
-            <p class="v-meter"><span>work</span><span class="v-bar"><span style="--fill: 82%"></span></span><span>82%</span></p>
-            <p class="v-meter"><span>personal</span><span class="v-bar"><span style="--fill: 35%"></span></span><span>35%</span></p>
-            <p class="v-meter"><span>spare</span><span class="v-bar"><span style="--fill: 6%"></span></span><span>6%</span></p>
-          </div>
-          <h3><a href="/accounts/#claude-accounts">Use all your Claude accounts</a></h3>
-          <p>Sign into an account once, and agents on every machine can use it. You can see how much each account has left.</p>
-        </div>
-      </li>
-      <li>
-        <div class="card">
-          <div class="vignette vignette--msg" aria-hidden="true">
-            <div class="v-chip"><span class="v-dot v-dot--busy"></span>infra@server</div>
-            <div class="v-line"></div>
-            <div class="v-chip"><span class="v-dot"></span>your Chrome</div>
-            <p class="v-bubble v-bubble--plain">Signed in as you, in its own tabs.</p>
-          </div>
-          <h3><a href="/accounts/#browser">Let agents use your browser</a></h3>
-          <p>An agent on your server can check a dashboard or fill in a form in the Chrome on your Mac, already signed in as you.</p>
-        </div>
-      </li>
-      <li>
-        <div class="card">
-          <div class="vignette vignette--files" aria-hidden="true">
-            <p class="v-cmd">laptop <span class="v-dim">· ~/Screenshots</span></p>
-            <p class="v-file"><span>Screenshot 14.02.11.png</span><span class="v-dim">just now</span></p>
-            <p class="v-file"><span>Screenshot 13.47.50.png</span><span class="v-dim">14 min</span></p>
-          </div>
-          <h3><a href="/accounts/#folders">Show an agent your screenshot</a></h3>
-          <p>Take a screenshot on your Mac, then ask an agent on any machine to look at it.</p>
-        </div>
-      </li>
-    </ul>
-    <p class="gaps__note">
-      One account on one laptop? Claude Code or Codex's own features may be all you need for now.{" "}
-      <a href="/docs/claude-code/">What Fleetlayer adds beyond Claude Code</a>
-    </p>
-  </section>
+      </div>
+    </section>
 
-  <section class="usage" aria-labelledby="usage-title">
-    <header class="section-head">
-      <h2 id="usage-title">Know when your agents will run out of usage</h2>
-      <p>
-        With several accounts and a dozen agents, the week can run out a day before it resets, and you find out when an
-        agent stops halfway through a task. Fleetlayer shows how fast your agents are using each account, when they'll
-        all run out and when the first one comes back, and what the same work would cost at API prices. When the week
-        won't last, it warns you once, ahead of time.
-      </p>
-    </header>
-    <Shot class="usage__shot" name="usage-burn" width={2384} height={1575}
-      narrow="usage-burn-phone" narrowWidth={764} narrowHeight={1826}
-      alt="The dashboard's Usage page: 13% of the week left across three Claude accounts, a warning that they all run out in 17 hours and the first is back in 20, and a week of charts of the burn rate and tokens an hour, with the day's average dashed." />
-    <h3 class="usage__low">When the week runs low</h3>
-    <ul class="ways usage__ways">
-      <li>
-        <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 6v12 M15 6v12" /></svg></span>
-        <div><h3>Optional agents pause</h3><p>Give an agent a tier and it pauses itself when the week runs low, then carries on after the reset.</p></div>
-      </li>
-      <li>
-        <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7h18v10H3z M12 10v4 M10 12h4" /></svg></span>
-        <div><h3>An overflow account takes over</h3><p>Pick one account with extra usage. Agents move to it only once every other account is spent, and you see what it spends.</p></div>
-      </li>
-      <li>
-        <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 8h14 M15 5l3 3-3 3 M20 16H6 M9 13l-3 3 3 3" /></svg></span>
-        <div><h3>Hand the work to Codex</h3><p>An agent can pass its task to Codex in the same tab, with a note on where it got to.</p></div>
-      </li>
-    </ul>
-    <p class="section-more"><a href="/docs/usage/">How the forecast works <span aria-hidden="true">→</span></a></p>
-  </section>
-
-  <section class="teams" aria-labelledby="teams-title">
-    <header class="section-head">
-      <h2 id="teams-title">Your team's agents, and your own</h2>
-      <p>
-        Fleetlayer works for a company as well as for one person, and we run our own company on it. Your team signs in
-        with your company's account, and each person, team and machine gets its own permissions.
-      </p>
-    </header>
-    <ul class="cards">
-      <li>
-        <div class="card">
-          <div class="vignette vignette--signin" aria-hidden="true">
-            <p class="v-doc__title">Sign in to Fleetlayer</p>
-            <p class="v-button">Continue with your company account</p>
-            <p class="v-teams"><span class="v-chip">Engineering</span><span class="v-chip">Support</span></p>
-          </div>
-          <h3><a href="/docs/guides/sign-in/">Sign in with your company's account</a></h3>
-          <p>Your team signs in with Google Workspace, Okta, or any OpenID Connect provider. Add people to teams, and decide what each team's agents may do.</p>
+    <section class="sec" aria-labelledby="tools-title">
+      <div class="wrap">
+        <div class="head">
+          <h2 id="tools-title">Every agent can use what you're signed in to.</h2>
+          <p>
+            An agent on your server can't see your browser, your screenshots or your other Claude accounts. With
+            Fleetlayer, every one of them can.
+          </p>
         </div>
-      </li>
-      <li>
-        <div class="card">
-          <div class="vignette vignette--audit" aria-hidden="true">
-            <p class="v-chip"><span class="v-dot v-dot--busy"></span>release@build <span class="v-state">engineering</span></p>
-            <p class="v-file"><span>David typed into release</span><span class="v-dim">10:42</span></p>
-            <p class="v-file"><span>Sam typed into release</span><span class="v-dim">10:51</span></p>
-          </div>
-          <h3><a href="/docs/access-control/">Agents your whole team can use</a></h3>
-          <p>Run agents on your team's machines. Anyone you allow can type into their sessions, and the audit log records who typed what.</p>
-        </div>
-      </li>
-      <li>
-        <div class="card">
-          <div class="vignette vignette--orgs" aria-hidden="true">
-            <div class="v-org"><p class="v-cmd">Your company</p><p class="v-chip"><span class="v-dot"></span>billing</p><p class="v-chip"><span class="v-dot"></span>support</p></div>
-            <div class="v-org"><p class="v-cmd">Your home</p><p class="v-chip"><span class="v-dot"></span>errands</p><p class="v-chip"><span class="v-dot"></span>email</p></div>
-          </div>
-          <h3><a href="/docs/sso/">Work and home, kept apart</a></h3>
-          <p>You can belong to your company and to your own household at the same time. Each has its own agents and rules, and you choose which agents may work in both.</p>
-        </div>
-      </li>
-    </ul>
-    <p class="teams__next">Your company's control plane can also <a href="/docs/connected-fleets/">connect to the one you run at home</a>, so the agents you pair on each side can message each other.</p>
-  </section>
-
-  <section class="teams multiplayer" aria-labelledby="multiplayer-title">
-    <header class="section-head">
-      <h2 id="multiplayer-title">Multiplayer AI agents</h2>
-      <p>
-        Share an agent with your team and everyone you allow can chat with it. Share a page with a teammate and they can
-        ask its agent for changes, or tag you with a question.
-      </p>
-    </header>
-    <ul class="cards">
-      <li>
-        <div class="card">
-          <div class="vignette vignette--team-chat" aria-hidden="true">
-            <p class="v-chip"><span class="v-dot v-dot--busy"></span>ci@team-server</p>
-            <div class="v-chat">
-              <p class="v-chat__me">From David: can you rerun the flaky spec?</p>
-              <p class="v-chat__agent">Rerunning it now, David.</p>
+        <div class="feats">
+          <a class="feat" href="/accounts/#browser">
+            <div class="feat__words"><b>Your browser</b><p>An agent on your server checks a dashboard or fills in a form in the Chrome on your Mac, already signed in as you.</p></div>
+            <div class="feat__pic"><div class="talk">
+              <p class="talk__who"><span class="sq sq--work"></span>billing <small>on home server</small></p>
+              <p class="talk__tool"><span>browser on laptop</span> Opened dashboard.stripe.com/refunds</p>
+              <p class="talk__tool"><span>browser on laptop</span> Clicked Refund on INV-2041</p>
+              <p class="talk__said">Refunded INV-2041 in Stripe, in your signed-in Chrome. The customer gets the email now.</p>
+            </div></div>
+          </a>
+          <a class="feat" href="/accounts/#folders">
+            <div class="feat__words"><b>Your screenshots</b><p>Take a screenshot on your Mac, then ask an agent on any machine to look at it.</p></div>
+            <div class="feat__pic"><div class="talk">
+              <p class="talk__me">Look at my latest screenshot.</p>
+              <p class="talk__tool"><span>screenshots on laptop</span> Screenshot 14.02.11.png · just now</p>
+              <p class="talk__said">The export dialog has no Currency column. It's hidden when the account has one currency, so I'll show it always.</p>
+            </div></div>
+          </a>
+          <a class="feat" href="/accounts/#claude-accounts">
+            <div class="feat__words"><b>All your Claude accounts</b><p>Sign in to each account once. Every machine can use it, and you see how much each has left.</p></div>
+            <div class="feat__pic feat__pic--shot feat__pic--accounts">
+              <Picture light={visualci("hub-accounts-light-390")} dark={visualci("hub-accounts-dark-390")} width={390} height={1519}
+                alt="Fleetlayer's accounts page: four Claude accounts, each with its sign-in, its setup token and how much of its 5-hour and weekly limits is used." />
             </div>
-          </div>
-          <h3><a href="/docs/guides/working-with-your-team/">Chat with your team's agents</a></h3>
-          <p>Put an agent on your team's machine and anyone you allow can chat with it, from the dashboard or their phone. Each message tells the agent who sent it, so it knows whether David or Sam is asking.</p>
-        </div>
-      </li>
-      <li>
-        <div class="card">
-          <div class="vignette vignette--page" aria-hidden="true">
-            <div class="v-doc">
-              <p class="v-doc__title">Signing flow: QA</p>
-              <span class="v-doc__line"></span>
-              <span class="v-doc__line v-doc__line--short"></span>
-              <span class="v-doc__img"></span>
+          </a>
+          <a class="feat" href="/pages/">
+            <div class="feat__words"><b>Pages you can chat with</b><p>Agents publish reports and screenshots as pages. Ask for a change in the page's chat, and the agent that wrote it answers.</p></div>
+            <div class="feat__pic feat__pic--shot feat__pic--chat">
+              <Picture light={visualci("pages-chat-light-1440")} dark={visualci("pages-chat-dark-1440")} width={1440} height={900}
+                alt="A page's chat: you report that the signature box clips on your phone, with a picture attached, and the agent answers with the fix." />
             </div>
-            <div class="v-chat">
-              <p class="v-chat__me">Make the button bigger.</p>
-              <p class="v-chat__agent">Done.</p>
-            </div>
-          </div>
-          <h3><a href="/docs/guides/working-with-your-team/#share-a-page-with-a-teammate">Share a page with a teammate</a></h3>
-          <p>Pages your agents write are private to you until you share one. Share it with David and he can read it, and if you let him, ask the agent that wrote it for changes in the page's chat.</p>
+          </a>
         </div>
-      </li>
-      <li>
-        <div class="card">
-          <div class="vignette vignette--mention" aria-hidden="true">
-            <p class="v-bubble">@nathan can you check this line?</p>
-            <p class="v-file"><span>Slack: David mentioned you</span><span class="v-dim">10:42</span></p>
-          </div>
-          <h3><a href="/docs/guides/working-with-your-team/#tag-a-teammate">Tag a teammate</a></h3>
-          <p>Start a message in a page's chat with @nathan and it goes to Nathan, not the agent. With Slack connected, he gets a direct message with a link to the page.</p>
-        </div>
-      </li>
-    </ul>
-  </section>
-
-  <section class="phone-band" aria-labelledby="phone-title">
-    <div class="phone-band__inner">
-      <div class="phone-band__copy">
-        <h2 id="phone-title">Check in from your phone</h2>
-        <p>
-          Your agents keep working while you're away from your desk. Fleetlayer's iPhone app shows every session on
-          every machine: who needs you, who's working, who's finished. Read a conversation with the tool calls folded
-          away, answer a question or a permission prompt, send a photo, or stop an agent that's gone the wrong way.
+        <p class="note">
+          One account on one laptop? Claude Code or Codex on its own may be all you need for now.
+          <a href="/docs/claude-code/">What Fleetlayer adds beyond Claude Code</a>
         </p>
-        <p>Messages you send while an agent works wait their turn, and you can still edit or withdraw them.</p>
-        <div class="actions">
-          <a class="btn btn--light" href={appStore}>Get it on the App Store</a>
-          <a class="btn btn--ghost" href="/phone/">More about the app</a>
-        </div>
-        <p class="phone-band__note">Free. It connects to your own Fleetlayer.</p>
-        <p class="phone-band__note phone-band__note--next">Android coming soon.</p>
       </div>
-      <div class="fan">
-        <Shot device class="fan__shot" name="app-conversation" width={720} height={1564}
-          alt="A session's conversation in the app, with its tool calls folded away." />
-        <Shot device class="fan__shot" name="app-sessions" width={720} height={1564}
-          alt="Every session on every machine, grouped, with what each agent is doing." />
-        <Shot device class="fan__shot" name="app-usage" width={720} height={1564}
-          alt="How much of each Claude account is used, in the app." />
-      </div>
-    </div>
-  </section>
-  <section class="approve" aria-labelledby="approve-title">
-    <div class="row row--phone">
-      <div class="row__copy">
-        <h2 id="approve-title">Approve from wherever you are</h2>
-        <p>When an agent needs your yes, the request comes to you.</p>
-        <ul class="ways">
-          <li>
-            <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 6h16v10H4z M2 19h20" /></svg></span>
-            <div><h3>On your Mac</h3><p>Touch ID, with who's asking and why.</p></div>
-          </li>
-          <li>
-            <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 3h8v18H8z M11 18h2" /></svg></span>
-            <div><h3>On your phone</h3><p>Face ID, in the app's Approvals tab.</p></div>
-          </li>
-          <li>
-            <span class="glyph" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 5h18v14H3z M3 9h18" /></svg></span>
-            <div><h3>In the dashboard</h3><p>From any browser you're signed in on.</p></div>
-          </li>
-        </ul>
-        <p class="ways__note">Your device signs exactly the request it showed you, so an agent can't approve its own request.</p>
-        <p class="section-more"><a href="/docs/approvals/">How approvals work <span aria-hidden="true">→</span></a></p>
-      </div>
-      <div class="row__pic row__pic--phone row__pic--whole">
-        <Shot device name="app-approval" width={720} height={1564}
-          alt="An approval request in the Fleetlayer app: who's asking, what for and why, to approve with Face ID." />
-      </div>
-    </div>
-  </section>
+    </section>
 
-  <section class="safety" aria-labelledby="safety-title">
-    <header class="section-head">
-      <h2 id="safety-title">Safe enough to leave running</h2>
-      <p>Give each agent only what its job needs. Your agent can set the rules up for you, and every rule is optional.</p>
-    </header>
-    <ul class="cards cards--safety">
-      <li>
-        <div class="card">
-          <span class="glyph" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M4 6h16v12H4z M4 7l8 6 8-6" /></svg>
-          </span>
-          <h3>Keep an agent that reads email away from the others' rights</h3>
-          <p>Run it as its own Unix user. Whatever it passes on arrives marked as outside data.</p>
+    <section class="sec" aria-labelledby="usage-title">
+      <div class="wrap forecast">
+        <div class="head">
+          <h2 id="usage-title">Know before the week runs out.</h2>
+          <p>
+            With several accounts and a dozen agents, the week can run out a day before it resets. Fleetlayer shows how
+            fast your agents are using each account and when they'll all run out, and warns you once, ahead of time.
+          </p>
+          <ul class="ifs">
+            <li><span class="sq sq--idle"></span><div><b>Optional agents pause</b> and carry on after the reset.</div></li>
+            <li><span class="sq sq--wait"></span><div><b>An overflow account takes over</b> once every other one is spent.</div></li>
+            <li><span class="sq sq--work"></span><div><b>Codex picks up the task</b> in the same tab, with a note on where it got to.</div></li>
+          </ul>
+          <p class="more"><a href="/docs/usage/">How the forecast works <span aria-hidden="true">→</span></a></p>
         </div>
-      </li>
-      <li>
-        <div class="card">
-          <span class="glyph" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M5 12l4 4 10-10" /></svg>
-          </span>
-          <h3>Make risky steps wait for your yes</h3>
-          <p>Access rules decide which agent may message, start or type into which session, and an audit log records who did what.</p>
+        <figure class="window window--crop">
+          <Picture light={visualci("usage-light-1440")} dark={visualci("usage-dark-1440")} fallback="usage-burn"
+            width={1440} height={1762}
+            alt="The dashboard's Usage page: how much of the week is left across every Claude account, when they run out, and a week of burn rate." />
+        </figure>
+      </div>
+    </section>
+
+    <section class="sec sec--phone" aria-labelledby="phone-title">
+      <div class="wrap">
+        <div class="head head--center">
+          <h2 id="phone-title">Chat with any agent from your phone.</h2>
+          <p>
+            Read every conversation and reply from anywhere. When an agent has a question, it reaches your phone.
+          </p>
+          <div class="ctas">
+            <a class="btn btn--primary" href={appStore}>Get it on the App Store</a>
+            <a class="btn btn--quiet" href="/phone/">More about the app</a>
+          </div>
+          <p class="proof">Free. It connects to your own Fleetlayer. Android is coming soon.</p>
         </div>
-      </li>
-      <li>
-        <div class="card">
-          <span class="glyph" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M7 11V8a5 5 0 0 1 10 0v3 M5 11h14v9H5z" /></svg>
-          </span>
-          <h3>Secrets stay on your machines</h3>
-          <p>1Password items reach only the roles you grant them to, and the control plane never stores them. Mark one "ask each time" and every run that needs it waits for your Touch ID or Face ID.</p>
+        <div class="trio">
+          {screens.map((s) => (
+            <figure class="handset"><div class="handset__screen">
+              <Picture light={visualci(`ios/${s.shot}-light`)} dark={visualci(`ios/${s.shot}-dark`)} fallback={s.fallback}
+                width={1206} height={2622} alt={s.alt} />
+            </div></figure>
+          ))}
         </div>
-      </li>
-    </ul>
-    <p class="section-more"><a href="/safety/">How Fleetlayer keeps agents in their lane <span aria-hidden="true">→</span></a></p>
-  </section>
-  <section class="arch" aria-labelledby="arch-title">
-    <header class="section-head">
-      <h2 id="arch-title">See how your fleet fits together</h2>
-      <p>
-        The dashboard draws your fleet as an architecture diagram: every machine and the agents on it, the services that
-        send it webhooks, and how each of those deliveries is protected. A green line means Fleetlayer checks the
-        sender's signature, and an amber one means only a secret address protects it. Export it as SVG or PNG for a
-        security review or a SOC 2 report.
+        <div class="yes">
+          <p class="yes__title">When an agent needs your yes, approve it wherever you are</p>
+          <div class="yes__row">
+            <p><b>On your Mac</b>Touch ID, with who's asking and why.</p>
+            <p><b>On your phone</b>Face ID, in the app.</p>
+            <p><b>In the dashboard</b>From any browser you're signed in on.</p>
+          </div>
+          <p class="more"><a href="/docs/approvals/">How approvals work <span aria-hidden="true">→</span></a></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="sec" aria-labelledby="teams-title">
+      <div class="wrap together">
+        <div class="head">
+          <h2 id="teams-title">Built for teams.</h2>
+          <p>
+            Fleetlayer works for a company as well as for one person, and we run our own company on it. Share an agent
+            and everyone you allow can chat with it. Each message tells the agent who sent it.
+          </p>
+          <ul class="list">
+            <li><b><a href="/docs/guides/sign-in/">Sign in with your company's account</a></b> Google Workspace, Okta or any OpenID Connect provider, with teams and permissions.</li>
+            <li><b><a href="/docs/guides/working-with-your-team/#share-a-page-with-a-teammate">Share a page with a teammate</a></b> They can read it, and ask its agent for changes in the page's chat.</li>
+            <li><b><a href="/docs/guides/working-with-your-team/#tag-a-teammate">Tag a teammate</a></b> Start a message with @david and it goes to David, by Slack too.</li>
+            <li><b><a href="/docs/sso/">Work and home, kept apart</a></b> Belong to your company and your household at once, each with its own agents and rules.</li>
+          </ul>
+        </div>
+        <div class="convo" aria-label="A shared session's conversation">
+          <p class="convo__who"><span class="sq sq--work"></span>ci <small>on team-server · shared with Engineering</small></p>
+          <p class="said said--them"><small>David</small>Can you rerun the flaky spec?</p>
+          <p class="said said--agent">Rerunning it now, David. It passed twice in a row, so I've marked it flaky in the tracker.</p>
+          <p class="said said--them"><small>Sam</small>Thanks. Ship it once it's green.</p>
+          <p class="convo__log">The audit log records who typed what.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="sec sec--safe" aria-labelledby="safe-title">
+      <div class="wrap">
+        <div class="head">
+          <h2 id="safe-title">Your keys stay on your own computers.</h2>
+          <p>
+            Most people run Claude Code with every token in their shell and hope nothing goes wrong. Fleetlayer never
+            sees your Claude sign-ins or your secrets. Give each agent only what its job needs: your agent sets the
+            rules up for you, and every rule is optional.
+          </p>
+        </div>
+        <div class="promises">
+          <div class="promise"><span class="sq sq--work"></span><b>Secrets reach only the roles you grant</b><p>1Password items never touch the control plane. Mark one "ask each time" and every run waits for your Face ID.</p></div>
+          <div class="promise"><span class="sq sq--wait"></span><b>Risky steps wait for your yes</b><p>Rules decide which agent may message, start or type into which session, and an audit log records it.</p></div>
+          <div class="promise"><span class="sq sq--done"></span><b>The agent that reads your email is kept apart</b><p>It runs as its own Unix user, and whatever it passes on arrives marked as outside data.</p></div>
+        </div>
+        <p class="safe__more">
+          Messages between your machines and your phone are end-to-end encrypted, and everything is open source under
+          Apache 2.0. Everything a company needs is there too: single sign-on, teams, separate organisations and audit.
+          <a href="/safety/">How Fleetlayer keeps agents in their lane <span aria-hidden="true">→</span></a>
+        </p>
+      </div>
+    </section>
+
+    <section class="sec" aria-labelledby="arch-title">
+      <div class="wrap">
+        <div class="head head--center">
+          <h2 id="arch-title">See how your fleet fits together.</h2>
+          <p>
+            The dashboard draws every machine, the agents on it and the services that send it webhooks. Green lines are
+            checked signatures. Export it as SVG or PNG for a security review.
+          </p>
+        </div>
+        <div class="layouts__tabs" role="tablist" aria-label="Diagram layout">
+          {archLayouts.map((l, i) => (
+            <button type="button" role="tab" id={`arch-tab-${l.key}`} aria-controls={`arch-panel-${l.key}`}
+              aria-selected={i === 0 ? "true" : "false"} tabindex={i === 0 ? 0 : -1}>{l.name}</button>
+          ))}
+        </div>
+        {archLayouts.map((l, i) => (
+          <figure class="window" id={`arch-panel-${l.key}`} role="tabpanel" aria-labelledby={`arch-tab-${l.key}`} hidden={i > 0}>
+            <Picture light={visualci(`architecture/${l.key}-light-1440`)} dark={visualci(`architecture/${l.key}-dark-1440`)}
+              width={1440} height={l.height} alt={l.alt} />
+          </figure>
+        ))}
+      </div>
+    </section>
+
+    <section class="sec sec--wait" id="waitlist" aria-labelledby="waitlist-title">
+      <div class="wrap signup">
+        <div class="head">
+          <p class="kicker">Hosted Fleetlayer</p>
+          <h2 id="waitlist-title">Join the waitlist.</h2>
+          <p>
+            We're building a hosted version: we run the control plane for you, and machines for your agents are ready
+            in a click. Fleetlayer stays open source, and you can move to your own machines whenever you like.
+          </p>
+        </div>
+        <form class="wform" method="get" action="https://app.fleetlayer.ai/">
+          <label for="waitlist-email">Email</label>
+          <div class="wform__row">
+            <input id="waitlist-email" name="email" type="email" autocomplete="email" required maxlength="254"
+              placeholder="you@example.com" />
+            <button type="submit" class="btn btn--primary">Join the waitlist</button>
+          </div>
+          <fieldset>
+            <legend>Who's it for? <span>Optional</span></legend>
+            <label><input type="radio" name="for" value="own" /> My own agents</label>
+            <label><input type="radio" name="for" value="team" /> My team's agents</label>
+          </fieldset>
+          <p class="wform__note">
+            Next you can tell us what you'd use it for, then confirm your address by email. We'll only email you about
+            hosted Fleetlayer, and every email has a link to leave the list.
+          </p>
+        </form>
+      </div>
+    </section>
+    <section class="sec sec--start" id="start" aria-labelledby="start-title">
+      <div class="field" aria-hidden="true"><canvas data-field="bottom"></canvas></div>
+      <div class="head head--center">
+        <h2 id="start-title">Your agent sets it up for you.</h2>
+        <p>
+          Paste this into Claude Code or Codex on your laptop. It installs Fleetlayer and walks you through the rest.
+          Start with everything on your laptop, and move any piece to a server later with one command.
+        </p>
+      </div>
+      <div class="prompt">
+        <code id="ask">Set up Fleetlayer on this machine. The docs are at https://fleetlayer.ai/llms.txt</code>
+        <button type="button" class="copy" data-copy="ask">Copy</button>
+      </div>
+      <p class="or">Or run it yourself: <code>curl -fsSL https://fleetlayer.ai/install | sh</code> then <code>fleetlayer up</code></p>
+      <dl class="fits">
+        <div><dt>Session managers</dt><dd><span>herdr</span><span>tmux</span><span>Rex</span><span>Orca</span></dd></div>
+        <div><dt>Agents</dt><dd><span>Claude Code</span><span>Codex</span><span>Gemini CLI</span><span>pi</span><span>OpenCode</span><span>Cursor CLI</span></dd></div>
+        <div><dt>Where it runs</dt><dd><span>macOS</span><span>Linux</span><span>a home server</span><span>a VPS</span></dd></div>
+      </dl>
+      <p class="links">
+        <a href="/docs/getting-started/">Getting started</a>
+        <a href="/docs/walkthrough/">Ten-minute walkthrough</a>
+        <a href="/docs/features/">Every feature</a>
       </p>
-    </header>
-    <div class="arch__views">
-      {archLayouts.map((l, i) => (
-        <div class="arch__view" id={`arch-panel-${l.key}`} role="tabpanel" aria-labelledby={`arch-tab-${l.key}`} hidden={i > 0}>
-          <Shot name={`architecture-${l.key}`} width={1440} height={l.height}
-            light={visualci(`architecture/${l.key}-light-1440`)} dark={visualci(`architecture/${l.key}-dark-1440`)}
-            alt={l.alt} />
-        </div>
-      ))}
-    </div>
-    <div class="arch__tabs" role="tablist" aria-label="Diagram layout">
-      {archLayouts.map((l, i) => (
-        <button type="button" role="tab" id={`arch-tab-${l.key}`} aria-controls={`arch-panel-${l.key}`}
-          aria-selected={i === 0 ? "true" : "false"} tabindex={i === 0 ? 0 : -1}>
-          <span class="arch__tab-name">{l.name}</span>
-          <span class="arch__tab-about">{l.about}</span>
-        </button>
-      ))}
-    </div>
-    <script>
-      // The layout tabs under the diagram: click or arrow keys to show another layout.
-      const tabs = [...document.querySelectorAll<HTMLButtonElement>(".arch__tabs [role=tab]")];
-      const show = (tab: HTMLButtonElement) => {
-        for (const t of tabs) {
-          const on = t === tab;
-          t.setAttribute("aria-selected", String(on));
-          t.tabIndex = on ? 0 : -1;
-          document.getElementById(t.getAttribute("aria-controls")!)!.hidden = !on;
-        }
+    </section>
+
+  </div>
+
+  <script>
+    // The fields of squares behind the hero and the start section. Each square is an agent: mostly idle (faint), some
+    // working (blue), a few waiting for you (amber). Seeded, so every visit draws the same picture.
+    const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+    const colours: Record<string, string> = dark
+      ? { idle: "oklch(30% 0.03 260)", work: "oklch(66% 0.19 258)", soft: "oklch(42% 0.08 258)", wait: "oklch(78% 0.15 75)" }
+      : { idle: "oklch(92% 0.02 255)", work: "oklch(55% 0.2 256)", soft: "oklch(84% 0.06 256)", wait: "oklch(76% 0.15 75)" };
+
+    type Square = { x: number; y: number; kind: string; near: number; skip?: boolean };
+    type Box = { l: number; t: number; r: number; b: number };
+
+    function field(canvas: HTMLCanvasElement, fromBottom: boolean, seed: number) {
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const rect = canvas.getBoundingClientRect();
+      const ratio = devicePixelRatio || 1;
+      canvas.width = rect.width * ratio;
+      canvas.height = rect.height * ratio;
+      ctx.scale(ratio, ratio);
+      const W = rect.width, H = rect.height, small = W < 700;
+      const size = small ? 6 : 9, gap = small ? 7 : 8, step = size + gap;
+      const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+      const box = (el: Element | null): Box | null => {
+        if (!el) return null;
+        const e = el.getBoundingClientRect();
+        if (!e.width) return null;
+        return { l: e.left - rect.left, t: e.top - rect.top, r: e.right - rect.left, b: e.bottom - rect.top };
       };
-      tabs.forEach((tab, i) => {
-        tab.addEventListener("click", () => show(tab));
-        tab.addEventListener("keydown", (e) => {
-          const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-          if (!step) return;
-          const next = tabs[(i + step + tabs.length) % tabs.length];
-          show(next);
-          next.focus();
-        });
+      // No square under the nav's button: one poked out from behind its corner.
+      const button = fromBottom ? null : box(document.querySelector(".nav__cta"));
+      const squares: Square[] = [];
+      for (let y = 4; y < H; y += step) {
+        for (let x = 4; x < W; x += step) {
+          // How close to a corner, 0 to 1: squares thin out towards the middle, where the words are.
+          const dx = Math.min(x, W - x) / (W * 0.5);
+          const dy = fromBottom ? (H - y) / (H * 0.8) : y / (H * 0.7);
+          const near = Math.max(0, 1 - Math.hypot(dx * (fromBottom ? 1.1 : 1.15), dy * 0.9));
+          if (rnd() > near * near * (small && !fromBottom ? 2.2 : 1.6)) continue;
+          const v = rnd();
+          if (button && x + size > button.l - 3 && x < button.r + 3 && y + size > button.t - 3 && y < button.b + 3) continue;
+          const kind = small
+            ? v < 0.6 ? "idle" : v < 0.88 ? "soft" : v < 0.975 ? "work" : "wait"
+            : v < 0.55 ? "idle" : v < 0.8 ? "soft" : v < 0.96 ? "work" : "wait";
+          squares.push({ x, y, kind, near });
+        }
+      }
+      if (!fromBottom && !small) {
+        // The three amber squares nearest the logo go: they pulled the eye away from it.
+        const logo = box(document.querySelector(".nav .wordmark"));
+        if (logo) {
+          const cx = (logo.l + logo.r) / 2, cy = (logo.t + logo.b) / 2;
+          squares
+            .filter((q) => q.kind === "wait")
+            .sort((p, q) => Math.hypot(p.x - cx, p.y - cy) - Math.hypot(q.x - cx, q.y - cy))
+            .slice(0, 3)
+            .forEach((q) => (q.skip = true));
+        }
+      }
+      // A column of three amber squares reads as a stripe: keep the top one of any such stack.
+      const at = new Map(squares.map((q) => [`${q.x},${q.y}`, q]));
+      const amber = (x: number, y: number) => at.get(`${x},${y}`)?.kind === "wait";
+      for (const q of squares) {
+        if (q.kind !== "wait" || amber(q.x, q.y - step)) continue;
+        let n = 1;
+        while (amber(q.x, q.y + n * step)) n++;
+        if (n >= 3) for (let i = 1; i < n; i++) at.get(`${q.x},${q.y + i * step}`)!.skip = true;
+      }
+      for (const q of squares) {
+        if (q.skip) continue;
+        ctx.globalAlpha = small && !fromBottom ? 0.18 + q.near * 0.5 : 0.3 + q.near * 0.6;
+        ctx.fillStyle = colours[q.kind];
+        ctx.beginPath();
+        ctx.roundRect(q.x, q.y, size, size, 2);
+        ctx.fill();
+      }
+    }
+
+    const top = document.querySelector<HTMLCanvasElement>("[data-field=top]");
+    const bottom = document.querySelector<HTMLCanvasElement>("[data-field=bottom]");
+    if (top) field(top, false, 11);
+    if (bottom) field(bottom, true, 23);
+
+    // The layout tabs above the diagram: click or arrow keys to show another layout.
+    const tabs = [...document.querySelectorAll<HTMLButtonElement>(".layouts__tabs [role=tab]")];
+    const show = (tab: HTMLButtonElement) => {
+      for (const t of tabs) {
+        const on = t === tab;
+        t.setAttribute("aria-selected", String(on));
+        t.tabIndex = on ? 0 : -1;
+        document.getElementById(t.getAttribute("aria-controls")!)!.hidden = !on;
+      }
+    };
+    tabs.forEach((tab, i) => {
+      tab.addEventListener("click", () => show(tab));
+      tab.addEventListener("keydown", (e) => {
+        const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+        if (!step) return;
+        const next = tabs[(i + step + tabs.length) % tabs.length];
+        show(next);
+        next.focus();
       });
-    </script>
-    <p class="section-more"><a href="/screenshots/">Every layout, light and dark <span aria-hidden="true">→</span></a></p>
-  </section>
-
-  <section class="keep" aria-labelledby="keep-title">
-    <div class="keep__copy">
-      <h2 id="keep-title">Keep everything you already use</h2>
-      <p>
-        Fleetlayer works with the session manager you already run, and you keep using your terminal the way you do
-        now. Your Claude sign-ins stay on your machines. Each piece is a separate program you can
-        move to another machine or swap for something else.
-      </p>
-      <p class="section-more"><a href="/docs/concepts/">How the pieces fit together <span aria-hidden="true">→</span></a></p>
-    </div>
-    <dl class="chips">
-      <div>
-        <dt>Session managers</dt>
-        <dd><span>herdr</span><span>tmux</span><span>Rex</span><span>Orca</span></dd>
-      </div>
-      <div>
-        <dt>Agents</dt>
-        <dd><span>Claude Code</span><span>Codex</span><span>Gemini CLI</span><span>pi</span><span>OpenCode</span><span>Cursor CLI</span></dd>
-      </div>
-      <div>
-        <dt>Where it runs</dt>
-        <dd><span>your laptop</span><span>a home server</span><span>a VPS</span><span>macOS</span><span>Linux</span></dd>
-      </div>
-    </dl>
-  </section>
-
-  <section class="start" id="start" aria-labelledby="start-title">
-    <div class="start__inner">
-      <div class="start__copy">
-        <h2 id="start-title">Set it up in one message</h2>
-        <p>
-          Start with everything on your laptop. When you add a server, move any piece there with one command.
-        </p>
-        <ul class="facts">
-          <li><span>Free to run on your own machines</span></li>
-          <li><span>Open source, Apache 2.0</span></li>
-          <li><span>macOS and Linux</span></li>
-          <li><span>Enterprise features included</span></li>
-        </ul>
-      </div>
-      <div class="start__code">
-        <div class="code">
-          <div class="code__head"><span>Paste into Claude Code or Codex</span><button type="button" class="code__copy" data-copy="ask">Copy</button></div>
-          <pre id="ask"><code>Set up Fleetlayer on this machine. The docs are at https://fleetlayer.ai/llms.txt</code></pre>
-        </div>
-        <div class="code">
-          <div class="code__head"><span>Or run it yourself</span><button type="button" class="code__copy" data-copy="run">Copy</button></div>
-          <pre id="run" class="code--shell"><code><span class="t-prompt">$ </span>curl -fsSL https://fleetlayer.ai/install | sh
-<span class="t-prompt">$ </span>fleetlayer up</code></pre>
-        </div>
-        <p class="start__links">
-          <a href="/docs/getting-started/">Getting started</a>
-          <a href="/docs/walkthrough/">Ten-minute walkthrough</a>
-          <a href="/docs/features/">Every feature</a>
-        </p>
-      </div>
-    </div>
-  </section>
-
-  <section class="waitlist" id="waitlist" aria-labelledby="waitlist-title">
-    <div class="waitlist__copy">
-      <p class="waitlist__eyebrow">Hosted Fleetlayer</p>
-      <h2 id="waitlist-title">Join the waitlist</h2>
-      <p>
-        We're building a hosted version: we run the control plane for you, and managed machines for your agents are
-        ready in a click. Fleetlayer stays open source, and you can move to your own machines whenever you like.
-      </p>
-    </div>
-    <form class="waitlist__form" method="get" action="https://app.fleetlayer.ai/">
-      <label for="waitlist-email">Email</label>
-      <div class="waitlist__row">
-        <input id="waitlist-email" name="email" type="email" autocomplete="email" required maxlength="254"
-          placeholder="you@example.com" />
-        <button type="submit" class="btn btn--primary">Join the waitlist</button>
-      </div>
-      <fieldset>
-        <legend>Who's it for? <span>Optional</span></legend>
-        <label><input type="radio" name="for" value="own" /> My own agents</label>
-        <label><input type="radio" name="for" value="team" /> My team's agents</label>
-      </fieldset>
-      <p class="waitlist__note">
-        Next you can tell us what you'd use it for, then confirm your address by email. We'll only email you about
-        hosted Fleetlayer, and every email has a link to leave the list.
-      </p>
-    </form>
-  </section>
+    });
+  </script>
 </Marketing>
