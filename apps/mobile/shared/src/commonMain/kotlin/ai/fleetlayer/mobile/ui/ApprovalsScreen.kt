@@ -164,9 +164,9 @@ fun ApprovalScreen(id: String, back: () -> Unit) {
                             Txt(fleet.name, Type.footnote, colours.secondary, maxLines = 1)
                         }
                     }
-                    ApprovalContent(shown, Modifier.padding(horizontal = DETAIL_SIDE, vertical = 16.dp))
+                    ApprovalContent(shown, Modifier.padding(horizontal = DETAIL_SIDE).padding(top = 16.dp, bottom = 12.dp))
                     // Words for the agent that asked, deciding nothing (Nathan, 9 Dec): how he redirects it.
-                    SayBox(shown.request.from, Modifier.padding(horizontal = DETAIL_SIDE).padding(top = 8.dp))
+                    SayBox(shown.request.from, Modifier.padding(horizontal = DETAIL_SIDE))
                 } else if (detail.problem == null) {
                     Box(Modifier.fillMaxWidth().padding(top = 60.dp), contentAlignment = Alignment.Center) { Spinner() }
                 }

@@ -57,6 +57,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -749,27 +750,24 @@ private fun FormProblem(state: Chats.FormState, drop: (() -> Unit)? = null) {
 }
 
 /**
- * A step for the person (Nathan, 8 Dec, q_37), with a box to write in always open (Nathan, 9 Dec): Done answers it,
- * with the words or without; Send gives the words alone, for when it isn't done.
+ * A step for the person (Nathan, 8 Dec, q_37), with a box to write in always open (Nathan, 9 Dec): its arrow sends the
+ * words alone, for when it isn't done; Done answers it, with the words or without.
  */
 @Composable
 private fun StepView(form: SessionForm, open: Boolean, busy: Boolean, go: (List<FormAnswer>) -> Unit, dismiss: () -> Unit) {
     var note by remember(form.id, form.version) { mutableStateOf("") }
-    // Which button went, so the spinner stays on the one pressed until the fleet takes the answer.
+    // Which went, so the spinner stays on the one pressed until the fleet takes the answer.
     var sentDone by remember(form.id, form.version) { mutableStateOf(true) }
     QuestionText(form.questions[0].question)
-    WordsField("Write to the agent", note, note.isNotEmpty(), open, lines = WORDS_LINES) { note = it }
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        SendButton("Send", open && note.isNotBlank(), busy && !sentDone, prominent = false, modifier = Modifier.weight(1f)) {
-            sentDone = false
-            go(form.stepAnswers(note, done = false))
-        }
-        SendButton("Done", open, busy && sentDone, modifier = Modifier.weight(1f)) {
-            sentDone = true
-            go(form.stepAnswers(note))
-        }
+    WordsField("Write to the agent", note, note.isNotEmpty(), open, lines = WORDS_LINES, sending = busy && !sentDone, send = {
+        sentDone = false
+        go(form.stepAnswers(note, done = false))
+    }) { note = it }
+    SendButton("Done", open, busy && sentDone) {
+        sentDone = true
+        go(form.stepAnswers(note))
     }
-    DismissButton(open, dismiss)
+    if (open) StepLink("Dismiss", dismiss)
 }
 
 @Composable
@@ -840,15 +838,33 @@ internal fun WordsField(
     chosen: Boolean,
     enabled: Boolean,
     lines: Int = 1,
+    corner: Dp = 12.dp,
+    sending: Boolean = false,
+    send: (() -> Unit)? = null,
     change: (String) -> Unit,
 ) {
-    Box(
+    Row(
         Modifier
             .fillMaxWidth()
-            .background(if (chosen && text.isNotBlank()) colours.accent.copy(alpha = 0.15f) else colours.fillTertiary, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .background(if (chosen && text.isNotBlank()) colours.accent.copy(alpha = 0.15f) else colours.fillTertiary, RoundedCornerShape(corner))
+            .padding(start = 12.dp, end = if (send != null) 6.dp else 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.Bottom,
     ) {
-        Field(placeholder, text, { if (enabled) change(it) }, FieldKind.MESSAGE, style = Type.subheadline, lines = lines)
+        Field(placeholder, text, { if (enabled) change(it) }, FieldKind.MESSAGE, Modifier.weight(1f).padding(vertical = 6.dp), style = Type.subheadline, lines = lines)
+        // With a way to send, the message bar's round arrow sits at the right edge, and only once there are words.
+        if (send != null && (sending || text.isNotBlank())) {
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier
+                    .size(30.dp)
+                    .background(colours.accent, CircleShape)
+                    .clickable(remember { MutableInteractionSource() }, indication = null, enabled = enabled && !sending, onClick = send)
+                    .semantics { contentDescription = "Send" },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (sending) Spinner(Modifier.semantics { contentDescription = "Sending" }, size = 16.dp, colour = Color.White) else Symbol(Symbols.arrowUp, Color.White, 16.dp)
+            }
+        }
     }
 }
 

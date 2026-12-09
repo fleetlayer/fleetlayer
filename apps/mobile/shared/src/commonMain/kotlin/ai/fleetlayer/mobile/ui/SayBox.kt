@@ -12,9 +12,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 /**
@@ -42,20 +39,14 @@ internal fun SayBox(address: String, modifier: Modifier = Modifier) {
         }
     }
     val busy = sending != null && failed == null
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        WordsField("Write to the agent", text, text.isNotEmpty(), enabled = !busy, lines = WORDS_LINES) {
-            text = it
-            went = false
-        }
-        BigButton(enabled = !busy && text.isNotBlank(), prominent = false, modifier = Modifier.fillMaxWidth(), height = 42.dp, go = {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // The corners of the request's detail block, which it sits under.
+        WordsField("Write to the agent", text, text.isNotEmpty(), enabled = !busy, lines = WORDS_LINES, corner = 8.dp, sending = busy, send = {
             went = false
             sending = chats.say(text.trim(), session)
-        }) { ink ->
-            if (busy) {
-                Spinner(Modifier.semantics { contentDescription = "Sending" }, size = 18.dp, colour = ink)
-            } else {
-                Txt("Send", Type.subheadline.weight(FontWeight.SemiBold), ink)
-            }
+        }) {
+            text = it
+            went = false
         }
         when {
             failed != null -> Notice(NoticeKind.ERROR, failed)
