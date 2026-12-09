@@ -280,7 +280,8 @@ fn holder_link(s: &Snapshot, holder: &str) -> String {
                 crate::names::session_title(x)
             )
         }
-        None => addr(holder),
+        // A session that isn't running any more reads the same way, without the link.
+        None => crate::names::asker_title(holder),
     }
 }
 
