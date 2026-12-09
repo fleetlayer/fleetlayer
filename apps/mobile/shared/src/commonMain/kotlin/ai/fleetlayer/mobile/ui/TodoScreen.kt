@@ -211,6 +211,7 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                 Txt(item.title, Type.headline.copy(fontFamily = Faces.display))
                 Txt(item.from.words, Type.subheadline, colours.secondary, maxLines = 1)
                 if (item.ended) Txt(FORM_ENDED_MARK, Type.footnote, colours.secondary)
+                item.snooze?.let { Txt(snoozedLine(it, DisplayClock.now), Type.footnote, colours.secondary) }
                 // What the fleet said about the answer just given (the next item opens in its place).
                 todos.freshNote()?.let { Notice(NoticeKind.INFO, it.line) }
                 when {
@@ -281,15 +282,19 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                     }) { ink -> ButtonLabel("Done", ink, doneSpins, "Sending") }
                 }
                 Box {
-                    BigButton(enabled = !busy, prominent = false, modifier = Modifier.fillMaxWidth(), go = { snoozing = true }) { ink ->
+                    // Snoozed already: the line under who asked says until when, and this takes it back.
+                    val snoozed = item.snooze != null
+                    BigButton(enabled = !busy, prominent = false, modifier = Modifier.fillMaxWidth(), go = {
+                        if (snoozed) act(TodoAction.Unsnooze(id), leaves = false) else snoozing = true
+                    }) { ink ->
                         if (snoozeSpins) {
-                            Spinner(Modifier.semantics { contentDescription = "Snoozing" }, size = 18.dp, colour = ink)
+                            Spinner(Modifier.semantics { contentDescription = if (snoozed) "Unsnoozing" else "Snoozing" }, size = 18.dp, colour = ink)
                         } else {
-                            Txt(if (item.snooze != null) "Snoozed" else "Snooze", Type.body, ink, maxLines = 1)
+                            Txt(if (snoozed) "Unsnooze" else "Snooze", Type.body, ink, maxLines = 1)
                         }
                     }
                     if (snoozing) {
-                        Menu(snoozeChoices(id, item.snooze != null, DisplayClock.now) { act(it, leaves = it !is TodoAction.Unsnooze) }, dismiss = { snoozing = false }, place = MenuPlace.ABOVE)
+                        Menu(snoozeChoices(id, DisplayClock.now) { act(it, leaves = true) }, dismiss = { snoozing = false }, place = MenuPlace.ABOVE)
                     }
                 }
                 if (isQuestion && form != null) {
@@ -372,12 +377,17 @@ private fun TextLink(title: String, enabled: Boolean, go: () -> Unit) {
 }
 
 /** The snooze menu's choices: until the desk, an hour, this evening (while it's still to come), tomorrow morning. */
-internal fun snoozeChoices(id: String, snoozed: Boolean, now: Instant, act: (TodoAction) -> Unit): List<MenuItem> = buildList {
+internal fun snoozeChoices(id: String, now: Instant, act: (TodoAction) -> Unit): List<MenuItem> = buildList {
     add(MenuItem("Until I'm at my desk") { act(TodoAction.SnoozeForDesk(id)) })
     add(MenuItem("For an hour") { act(TodoAction.SnoozeUntil(id, now.toEpochMilliseconds() + 3_600_000)) })
     if (localHour(now) < EVENING - 1) add(MenuItem("Until this evening") { act(TodoAction.SnoozeUntil(id, atLocalHour(now, 0, EVENING).toEpochMilliseconds())) })
     add(MenuItem("Until tomorrow morning") { act(TodoAction.SnoozeUntil(id, atLocalHour(now, 1, MORNING).toEpochMilliseconds())) })
-    if (snoozed) add(MenuItem("Not snoozed") { act(TodoAction.Unsnooze(id)) })
+}
+
+/** "Snoozed until 6:00 PM", with the weekday when it isn't today, or "Snoozed until you're at your desk". */
+internal fun snoozedLine(snooze: TodoItem.Snooze, now: Instant): String = when (snooze) {
+    TodoItem.Snooze.Desk -> "Snoozed until you're at your desk"
+    is TodoItem.Snooze.Until -> Instant.fromEpochMilliseconds(snooze.ms).let { "Snoozed until ${clockTime(it, weekday = !sameDay(it, now))}" }
 }
 
 private const val EVENING = 18

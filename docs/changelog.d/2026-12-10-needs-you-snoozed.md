@@ -1,0 +1,1 @@
+- **A snoozed item on the phone says until when.** Under who asked, it reads "Snoozed until 6:00 PM" or "Snoozed until you're at your desk", and its button is Unsnooze. The button used to say "Snoozed".
