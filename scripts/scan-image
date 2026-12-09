@@ -3,11 +3,20 @@
 # exceptions in .trivyignore.yaml. Fails on any finding. Reads the image from its registry, so no Docker is needed.
 #
 #   scripts/scan-image ghcr.io/fleetlayer/fleetlayer-push@sha256:…
+#
+# The vulnerability database is fetched first (Trivy tries its two registries in turn), with retries: a failed download
+# (mirror.gcr.io refused one on 9 Dec 2026) is a blip, not a finding, and shouldn't fail a publishing run.
 set -euo pipefail
 [ $# -ge 1 ] || { echo "usage: scripts/scan-image <image reference>..." >&2; exit 2; }
 cd "$(git rev-parse --show-toplevel)"
 if command -v mise > /dev/null; then eval "$(mise env -s bash)"; fi
+for attempt in 1 2 3; do
+  if trivy image --quiet --download-db-only; then break; fi
+  [ "$attempt" -lt 3 ] || { echo "scan-image: couldn't download Trivy's vulnerability database" >&2; exit 1; }
+  echo "scan-image: the vulnerability database didn't download (attempt $attempt); trying again in $((attempt * 30))s" >&2
+  sleep $((attempt * 30))
+done
 for image in "$@"; do
-  trivy image --quiet --image-src remote --scanners vuln --ignore-unfixed --severity HIGH,CRITICAL \
+  trivy image --quiet --skip-db-update --image-src remote --scanners vuln --ignore-unfixed --severity HIGH,CRITICAL \
     --ignorefile .trivyignore.yaml --exit-code 1 "$image"
 done
