@@ -5,3 +5,5 @@
 - **No admin can vouch for the key log key of a control plane with no `key_log_key_file`.** That key is derived from
   a public value, so `fleetlayer plane root key-log` refuses it and nodes ignore a binding for it. Give the control
   plane a key file first.
+- **A control plane with no `key_log_key_file` says so on its health,** as a warning: no admin can vouch for its key
+  log key, so nodes don't check signed records against the log until it has one.

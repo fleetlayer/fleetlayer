@@ -285,6 +285,17 @@ pub async fn rebuild(app: &crate::App) -> anyhow::Result<u64> {
     Ok(logged)
 }
 
+/// Said at start and on health when the control plane has no `key_log_key_file`.
+const UNKEYED_WARNING: &str = "no key_log_key_file: the key log's checkpoints are signed with a key anyone can derive, \
+                               so no admin can vouch for it and nodes don't check signed records against the log: give \
+                               the control plane a key_log_key_file (docs/access-control.md, \"The key transparency log\")";
+static UNKEYED_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For the control plane's health warnings: it started with no key file of its own for the key log.
+pub fn warnings() -> Vec<String> {
+    if UNKEYED_STARTED.load(std::sync::atomic::Ordering::Relaxed) { vec![UNKEYED_WARNING.into()] } else { vec![] }
+}
+
 /// Configure the key log from `control.yaml` (its key, read from `key_log_key_file`, anchors and witnesses) and start
 /// its loop: refused with witnesses but no key file, since without its own key anyone could sign checkpoints for this
 /// log and send witnesses another history first, and with no key file when `key_log_required` is set (hosted cells).
@@ -292,7 +303,8 @@ pub fn start(key: Option<Vec<u8>>, settings: &crate::settings::Settings, db: cra
     let witnesses = settings.key_log_witnesses()?;
     check_key(key.is_some(), settings, &witnesses)?;
     if key.is_none() {
-        tracing::warn!("no key_log_key_file: the key log's checkpoints are signed with a public key, not a secret one");
+        tracing::warn!("{UNKEYED_WARNING}");
+        UNKEYED_STARTED.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     configure(new(key.as_deref()).with_anchors(settings.key_log_anchor_dir.clone()).with_witnesses(witnesses))?;
     tokio::spawn(run(db));

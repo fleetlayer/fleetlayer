@@ -1112,7 +1112,8 @@ the log.
   since its checkpoints are then signed with a key anyone could derive; `key_log_required: true` makes it refuse to
   start instead, and every [hosted cell](cells.md) sets it. No admin can vouch for that key: `fleetlayer plane root
   key-log` refuses it and nodes ignore a binding for it, so a node that trusts its control plane takes records unchecked
-  against the log until the control plane has a key file and an admin vouches for its key.
+  against the log until the control plane has a key file and an admin vouches for its key. Its health warns of it
+  meanwhile.
 - **Its key, vouched for by an admin.** An admin device signs a binding of the key log's key to the plane root
   (`fleetlayer plane root key-log`, also run by `init` and `recover`), served at `GET /.well-known/fleetlayer-key-log`
   (`{key, bindings}`) and taken at `POST /v1/key-log/bindings` from an admin of the root now, for this plane's key
