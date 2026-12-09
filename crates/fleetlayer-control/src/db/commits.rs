@@ -65,6 +65,24 @@ pub async fn seed_run(db: &Db, tenant: &str, channel: &str, r: &CommitRun) -> an
     Ok(done.rows_affected() > 0)
 }
 
+/// Whether the commit has a completed run of the same workflow other than `r` (a CircleCI rerun's earlier attempt,
+/// or the same workflow of another pipeline on the commit).
+pub async fn repeats_workflow(db: &Db, tenant: &str, channel: &str, r: &CommitRun) -> anyhow::Result<bool> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM commit_runs WHERE tenant = ? AND channel = ? AND repo = ? AND sha = ? AND workflow = ?
+           AND run_id != ? AND status = 'completed'",
+    )
+    .bind(tenant)
+    .bind(channel)
+    .bind(&r.repo)
+    .bind(&r.sha)
+    .bind(&r.workflow)
+    .bind(r.run_id)
+    .fetch_one(db)
+    .await?;
+    Ok(n > 0)
+}
+
 /// A commit's runs: the workflows still pending, and the stored events of those completed (oldest first).
 pub async fn commit_state(
     db: &Db,

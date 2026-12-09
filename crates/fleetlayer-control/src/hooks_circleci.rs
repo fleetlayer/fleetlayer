@@ -9,7 +9,9 @@
 //!
 //! A job's result says its workflow is running ([`running`], sc-10706): a workflow rerun or a second pipeline on the
 //! same commit (a watchdog's cloud rerun, "rerun from failed") is waited for from its first job's result, though
-//! CircleCI sends nothing when it starts and the job's success itself isn't passed on.
+//! CircleCI sends nothing when it starts and the job's success itself isn't passed on. Only a workflow the commit has
+//! already reported once under that name: a job's result can't tell a workflow on hold (an approval job, which can
+//! wait hours) from one still running, and a first workflow settles as it always did.
 
 use fleetlayer_protocol::ext::Event;
 use serde_json::Value;
@@ -77,25 +79,35 @@ pub fn running(e: &Event) -> Option<CommitRun> {
     })
 }
 
-/// The running workflow of a delivery that's a CircleCI job's result ([`running`]), read before the endpoint's filters
-/// decide whether the result itself is passed on (a success isn't, by default).
+/// The running workflow of a delivery that's a CircleCI job's result ([`running`]), read before the default filter
+/// drops a job's success. Only from a delivery the endpoint reads as CircleCI's and keeps by its own filters: a
+/// workflow its filters drop never reports, so it mustn't be waited for.
 pub fn job_delivery(
-    channel: &str,
+    endpoint: &db::Endpoint,
     headers: &HeaderMap,
     query: &HashMap<String, String>,
     body: &[u8],
 ) -> Option<CommitRun> {
-    if headers.get("circleci-event-type").and_then(|v| v.to_str().ok()) != Some("job-completed") {
+    if headers.get("circleci-event-type").and_then(|v| v.to_str().ok()) != Some("job-completed")
+        || endpoint.config.reader.is_some_and(|r| r != crate::readers::Reader::Circleci)
+        || !endpoint.config.keeps(serde_json::from_slice::<Value>(body).ok().as_ref())
+    {
         return None;
     }
-    crate::readers::circleci_events(channel, headers, query, body)?.iter().find_map(running)
+    crate::readers::circleci_events(&endpoint.channel, headers, query, body)?.iter().find_map(running)
 }
 
-/// Record [`running`]'s run, unless its workflow is known already (going, or done: a late job never reopens it), and
-/// give the commit's subscriptions their whole time again when it's new, as a GitHub run starting does.
+/// Record [`running`]'s run when the commit has reported a workflow of that name before (a rerun, a second pipeline)
+/// and this one isn't known already (going, or done: a late job never reopens it), and give the commit's subscriptions
+/// their whole time again when it's new, as a GitHub run starting does.
 pub async fn record_running(app: &App, tenant: &str, channel: &str, run: &CommitRun) {
     let _one_at_a_time = app.hook_limits.commits.lock().await;
     let commit = format!("{}@{}", run.repo, run.sha);
+    match db::repeats_workflow(&app.db, tenant, channel, run).await {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(e) => return tracing::warn!("reading {commit}'s workflows: {e}"),
+    }
     match db::seed_run(&app.db, tenant, channel, run).await {
         Ok(true) => {
             if let Err(e) = db::extend_commit_deadlines(&app.db, tenant, channel, &commit).await {

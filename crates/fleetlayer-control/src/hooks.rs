@@ -181,7 +181,7 @@ async fn receive(
         return StatusCode::OK;
     }
     // A CircleCI job's result says its workflow is going, whether or not it's passed on (sc-10706).
-    let running = circleci::job_delivery(&endpoint.channel, &headers, &query, &body);
+    let running = circleci::job_delivery(&endpoint, &headers, &query, &body);
     let events = read(&endpoint, &headers, &query, &body);
     let source = format!("{} webhook", endpoint.label);
     // Deliver in the background, in order: the sender gets its 200 at once.

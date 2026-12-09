@@ -307,7 +307,9 @@ the rest in the commit's summary. CircleCI says nothing when a workflow starts, 
 are coming: after a workflow's result it waits 15 minutes for the pipeline's others, then sends the summary and ends. A
 job is passed on only when it fails, but every job's result counts: it says its workflow is running, so a workflow
 rerun or a second pipeline on the same commit (rerun from failed, a watchdog that cancels and restarts one) is waited
-for from its first job's result, its subscriptions getting their whole time again, and the summary names its result.
+for from its first job's result when the commit has already reported a workflow of that name, its subscriptions
+getting their whole time again. A first workflow isn't, since a job's result can't say whether its workflow is held by
+an approval job.
 
 A project with dynamic config starts each pipeline with a setup workflow, which generates the real config and continues
 the pipeline into it. CircleCI's webhooks don't mark a setup workflow, so Fleetlayer knows one by its name: `setup`, or
