@@ -1061,13 +1061,21 @@ private fun TickBox(picked: Boolean) {
     ) { if (picked) Symbol(Symbols.checkmark, Color.White, 12.dp) }
 }
 
-/** A question's words: its links open, and a long press selects or copies them (sc-10509). */
+/**
+ * A question's words: its links open, and a long press selects or copies them (sc-10509). The first line is in the
+ * display face; what follows it (a step's numbered list) is body text, so four lines don't read as one shout.
+ */
 @Composable
 internal fun QuestionText(text: String) {
     val accent = colours.accent
-    val annotated = remember(text, accent) { Markdown.spans(text).annotated(accent) }
-    SelectableText(annotated.text) {
-        BasicText(annotated, Modifier.fillMaxWidth(), style = Type.headline.copy(fontFamily = Faces.display, color = colours.label))
+    val (head, rest) = titleParts(text)
+    val annotated = remember(head, accent) { Markdown.spans(head).annotated(accent) }
+    val more = remember(rest, accent) { rest?.let { Markdown.spans(it).annotated(accent) } }
+    SelectableText(text) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            BasicText(annotated, Modifier.fillMaxWidth(), style = Type.headline.copy(fontFamily = Faces.display, color = colours.label))
+            more?.let { BasicText(it, Modifier.fillMaxWidth(), style = Type.body.copy(color = colours.label)) }
+        }
     }
 }
 
