@@ -173,7 +173,9 @@ async fn check(app: &App, w: &Workload, f: &AddForm, session: &crate::store::Ses
         return Err("this phone is someone else's: sign in as its owner".into());
     }
     let now = now_ms();
-    if a.at > now + CLOCK_SKEW_MS || session.verified_at < a.at - CLOCK_SKEW_MS || session.verified_at - a.at > ADD_FRESH_MS
+    if a.at > now + CLOCK_SKEW_MS
+        || session.verified_at < a.at - CLOCK_SKEW_MS
+        || session.verified_at - a.at > ADD_FRESH_MS
     {
         return Err("this link is too old: add the device from the app again".into());
     }
@@ -192,14 +194,23 @@ async fn check(app: &App, w: &Workload, f: &AddForm, session: &crate::store::Ses
 pub async fn add_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(f): Query<AddForm>) -> Response {
     let Some(w) = &app.workload else { return off() };
     let Some(cancel) = callback(w, &f.callback, "cancelled") else {
-        return page(StatusCode::BAD_REQUEST, "Not from the app", "<p>This link doesn't come from the Fleetlayer app.</p>");
+        return page(
+            StatusCode::BAD_REQUEST,
+            "Not from the app",
+            "<p>This link doesn't come from the Fleetlayer app.</p>",
+        );
     };
     let cancel_link = format!("<a class=\"btn btn-block\" href=\"{}\">Cancel</a>", esc(&cancel));
     let Some((session, _)) = vouching(&app, &headers, confirm_after(&f)).await else {
         if let Some(why) = held_note(&app, &headers).await {
-            return page(StatusCode::FORBIDDEN, "Your passkey isn't approved yet", &format!("<p>{}</p>{cancel_link}", esc(&why)));
+            return page(
+                StatusCode::FORBIDDEN,
+                "Your passkey isn't approved yet",
+                &format!("<p>{}</p>{cancel_link}", esc(&why)),
+            );
         }
-        let here = format!("/account/devices/add?body={}&sig={}&callback={}", enc(&f.body), enc(&f.sig), enc(&f.callback));
+        let here =
+            format!("/account/devices/add?body={}&sig={}&callback={}", enc(&f.body), enc(&f.sig), enc(&f.callback));
         let login = format!("/login?return={}", enc(&here));
         return page(
             StatusCode::OK,
@@ -213,7 +224,13 @@ pub async fn add_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(f):
     };
     let a = match check(&app, w, &f, &session).await {
         Ok(a) => a,
-        Err(why) => return page(StatusCode::FORBIDDEN, "This phone can't be added", &format!("<p>{}</p>{cancel_link}", esc(&why))),
+        Err(why) => {
+            return page(
+                StatusCode::FORBIDDEN,
+                "This phone can't be added",
+                &format!("<p>{}</p>{cancel_link}", esc(&why)),
+            );
+        }
     };
     let have = w.devices.of(&a.tenant, &a.person).await;
     let replaces = have.devices.get(&a.approver_key).map(|d| d.name.clone());
@@ -255,7 +272,12 @@ pub async fn add_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(f):
 }
 
 /// `POST /account/devices/add` (JSON, from the page above): `{redirect}` back to the app.
-pub async fn add(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): Json<AddForm>) -> Response {
+pub async fn add(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    peer: crate::workload::Peer,
+    Json(f): Json<AddForm>,
+) -> Response {
     let Some(w) = &app.workload else { return off() };
     if !crate::passkeys::same_origin(&app, &headers) {
         return bad(StatusCode::FORBIDDEN, "not from this sign-in service's page");
@@ -275,7 +297,7 @@ pub async fn add(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): Json<
     }
     // On her security channel too: her other devices and her email hear of it.
     let detail = format!("{} key {} ({})", a.name, fingerprint(&a.recipient), a.approver_key);
-    app.control.event_from(&a.tenant, &a.person, "seal_key_added", None, &detail, &app.seen(&headers)).await;
+    app.control.event_from(&a.tenant, &a.person, "seal_key_added", None, &detail, &app.seen(&headers, peer)).await;
     tracing::info!(tenant = %a.tenant, person = %a.person, "a device was added as a reader");
     Json(json!({"redirect": done})).into_response()
 }
@@ -322,7 +344,9 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
             body.push_str(&format!("<h2>{}</h2>", esc(&m.name)));
         }
         if rows.is_empty() {
-            body.push_str("<p>No phones read what your machines seal for you here. Add one from the Fleetlayer app.</p>");
+            body.push_str(
+                "<p>No phones read what your machines seal for you here. Add one from the Fleetlayer app.</p>",
+            );
         } else {
             body.push_str(&format!("<ul>{rows}</ul>"));
         }
@@ -356,7 +380,12 @@ pub struct RemoveBody {
 
 /// `POST /account/devices/remove {tenant, person, approverKey}`: her own, or anyone's in a fleet she's an admin of,
 /// with her passkey used in the last ten minutes.
-pub async fn remove(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<RemoveBody>) -> Response {
+pub async fn remove(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    peer: crate::workload::Peer,
+    Json(b): Json<RemoveBody>,
+) -> Response {
     let Some(w) = &app.workload else { return off() };
     if !crate::passkeys::same_origin(&app, &headers) {
         return bad(StatusCode::FORBIDDEN, "not from this sign-in service's page");
@@ -380,7 +409,9 @@ pub async fn remove(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Js
             let by = if own { String::new() } else { format!(", by {}", me.id) };
             let detail = format!("{} key {} ({}){by}", gone.name, fingerprint(&gone.recipient), b.approver_key);
             // Recorded as hers, so she hears of it however it went.
-            app.control.event_from(&b.tenant, &b.person, "seal_key_removed", None, &detail, &app.seen(&headers)).await;
+            app.control
+                .event_from(&b.tenant, &b.person, "seal_key_removed", None, &detail, &app.seen(&headers, peer))
+                .await;
             Json(json!({"removed": true})).into_response()
         }
         Ok(None) => bad(StatusCode::NOT_FOUND, "no such device"),
@@ -416,7 +447,11 @@ pub async fn query(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Respon
             // Unpinned for good (the control plane said it was removed), or pinned for someone else.
             Ok(_) => {
                 if let Ok(Some(gone)) = w.devices.remove(&me.tenant, &person, kid).await {
-                    let detail = format!("{} key {} ({kid}): its approver key no longer counts", gone.name, fingerprint(&gone.recipient));
+                    let detail = format!(
+                        "{} key {} ({kid}): its approver key no longer counts",
+                        gone.name,
+                        fingerprint(&gone.recipient)
+                    );
                     app.control.event(&me.tenant, &person, "seal_key_removed", None, &detail).await;
                 }
             }

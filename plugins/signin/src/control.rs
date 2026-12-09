@@ -530,8 +530,8 @@ pub struct Seen {
 }
 
 impl Seen {
-    pub fn from(headers: &axum::http::HeaderMap, trusted_proxies: usize) -> Seen {
-        let ip = crate::workload::source(headers, None, trusted_proxies);
+    pub fn from(headers: &axum::http::HeaderMap, peer: Option<std::net::SocketAddr>, trusted_proxies: usize) -> Seen {
+        let ip = crate::workload::source(headers, peer, trusted_proxies);
         let ip = ip.parse::<std::net::IpAddr>().ok().map(|a| a.to_string());
         let ua = headers.get(axum::http::header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or_default();
         Seen { ip, device: device_of(ua) }
@@ -591,10 +591,16 @@ mod seen_tests {
         let mut h = axum::http::HeaderMap::new();
         h.insert("x-forwarded-for", "6.6.6.6, 203.0.113.9".parse().unwrap());
         h.insert(axum::http::header::USER_AGENT, mac.parse().unwrap());
+        let peer = Some("10.0.0.2:443".parse().unwrap());
         assert_eq!(
-            Seen::from(&h, 1),
+            Seen::from(&h, peer, 1),
             Seen { ip: Some("203.0.113.9".into()), device: Some("Safari on macOS".into()) },
             "the address the trusted proxy added, not what the client wrote"
+        );
+        assert_eq!(
+            Seen::from(&h, peer, 0).ip.as_deref(),
+            Some("10.0.0.2"),
+            "no proxy: the connection's own (sc-11826)"
         );
     }
 }

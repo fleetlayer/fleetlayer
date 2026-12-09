@@ -368,6 +368,8 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                     s.events.push(format!("{} {}", b["kind"].as_str().unwrap_or(""), b["client"].as_str().unwrap_or("-")));
                     // The detail beside it, for tests that check what an event says.
                     s.events.push(format!("detail:{} {}", b["kind"].as_str().unwrap_or(""), b["detail"].as_str().unwrap_or("")));
+                    // And the address it names, for tests of where a request came from.
+                    s.events.push(format!("ip:{} {}", b["kind"].as_str().unwrap_or(""), b["ip"].as_str().unwrap_or("-")));
                     Json(json!({}))
                 }
             }),
@@ -418,6 +420,7 @@ fn app_with(dir: &std::path::Path, control: &str, backchannel: Option<String>) -
         stepup_return_origins: vec![],
         dashboard: Some("https://dashboard.example.com".into()),
         fleet: Some("https://control.example.com".into()),
+        trusted_proxies: 0,
         clients: vec![
             client("hub"),
             client("vault"),
@@ -1137,6 +1140,7 @@ async fn on_plain_http_localhost_the_cookie_isnt_secure_and_everywhere_else_it_i
         stepup_return_origins: vec![],
         dashboard: None,
         fleet: None,
+        trusted_proxies: 0,
         clients: vec![],
     };
     let local = Arc::new(web::App::new(settings, store, keys, crate::control::Control::new(&control, "t")).unwrap());
@@ -1164,6 +1168,7 @@ async fn with_upstream(
         stepup_return_origins: vec![],
         dashboard: None,
         fleet: None,
+        trusted_proxies: 0,
         clients: vec![web::Client {
             name: "hub".into(),
             redirect_uris: vec!["https://hub.example.com/cb".into()],
@@ -2630,26 +2635,6 @@ async fn enrolment_limits_count_only_signed_requests() {
     assert_eq!(enrol("n-last", &keys[10], false).await, StatusCode::TOO_MANY_REQUESTS);
 }
 
-/// The per-address limit takes the address the trusted proxy appended, never one the client wrote: rotating the
-/// leftmost X-Forwarded-For entry gets no new budget.
-#[test]
-fn the_source_is_what_the_trusted_proxy_appended() {
-    use axum::http::HeaderMap;
-    let peer: Option<std::net::SocketAddr> = Some("10.0.0.9:5000".parse().unwrap());
-    let h = |xff: &str| {
-        let mut m = HeaderMap::new();
-        m.insert("x-forwarded-for", xff.parse().unwrap());
-        m
-    };
-    let s = crate::workload::source;
-    assert_eq!(s(&h("1.1.1.1, 203.0.113.7"), peer, 1), "203.0.113.7");
-    assert_eq!(s(&h("9.9.9.9, 203.0.113.7"), peer, 1), "203.0.113.7", "a rotated leftmost entry is the same source");
-    assert_eq!(s(&h("1.1.1.1, 203.0.113.7, 10.1.1.1"), peer, 2), "203.0.113.7", "two proxies");
-    assert_eq!(s(&h("203.0.113.7"), peer, 2), "10.0.0.9", "fewer hops than proxies: the connection");
-    assert_eq!(s(&h("1.1.1.1"), peer, 0), "10.0.0.9", "no proxy: the connection, whatever the header says");
-    assert_eq!(s(&HeaderMap::new(), None, 1), "unknown");
-}
-
 /// The device approving `ap_ask_dev` in the stand-in control plane: its key ID and its signature
 /// (and of `ap_ask_old`, asked for and decided long ago).
 static DEVICE: std::sync::OnceLock<(String, String, String)> = std::sync::OnceLock::new();
@@ -3699,6 +3684,9 @@ mod links;
 
 #[path = "owner_tests.rs"]
 mod owner;
+
+#[path = "proxy_tests.rs"]
+mod proxy;
 
 #[path = "waiting_tests.rs"]
 mod waiting;

@@ -221,6 +221,11 @@ struct Config {
     #[serde(default)]
     fleet: Option<String>,
     control_plane: String,
+    /// How many proxies in front of the sign-in service add to X-Forwarded-For: the client's address is the one that
+    /// many from the right, for the per-address limits and the address security events record. 0, the default: nothing
+    /// in front, each connection's own address, since the header is then whatever the client wrote (sc-11826).
+    #[serde(default)]
+    trusted_proxies: usize,
     /// The sign-in token (`fleetlayer admin signin token`).
     token_file: PathBuf,
     listen: SocketAddr,
@@ -239,10 +244,6 @@ struct Config {
 #[serde(deny_unknown_fields)]
 struct WorkloadConfig {
     audiences: Vec<AudienceConfig>,
-    /// How many proxies in front of the sign-in service add to X-Forwarded-For (default 1): the client's address is
-    /// the one that many from the right. 0 when nothing is in front: each connection's own address.
-    #[serde(default)]
-    trusted_proxies: Option<usize>,
     /// Workload admins the operator sets here (configuration management), beside those in `workload/admins.json`
     /// (`admins.rs`): on the list while they're in this file.
     #[serde(default)]
@@ -434,6 +435,7 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
         );
         previous_issuers.push(host);
     }
+    anyhow::ensure!(cfg.trusted_proxies <= 5, "trusted_proxies: 0 to 5");
     let forward = cfg.forward_auth.map(|f| forward_settings(f, &issuer)).transpose()?;
     let mut origin = issuer.clone();
     origin.set_path("");
@@ -446,6 +448,7 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
         previous_issuers,
         forward,
         stepup_return_origins: stepup::origins(&cfg.stepup_return_origins)?,
+        trusted_proxies: cfg.trusted_proxies,
         dashboard: match cfg.dashboard.as_deref().map(|d| d.trim_end_matches('/')) {
             Some(d)
                 if d.starts_with("https://")
@@ -536,11 +539,9 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
     let workload = match cfg.workload {
         None => None,
         Some(w) => {
-            let w_trusted = w.trusted_proxies;
             let w_admins = w.admins;
             let w_callbacks = w.device_callbacks;
             let w_untrusted = w.untrusted_control_plane;
-            anyhow::ensure!(w_trusted.unwrap_or(1) <= 5, "workload.trusted_proxies: 0 to 5");
             let mut audiences = vec![];
             for a in w.audiences {
                 anyhow::ensure!(
@@ -565,7 +566,7 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
                 audiences.push(workload::Audience { name: a.name, lifetime_secs: lifetime });
             }
             let mut w = workload::Workload::open(&dir, audiences)?;
-            w.trusted_proxies = w_trusted.unwrap_or(1);
+            w.trusted_proxies = cfg.trusted_proxies;
             w.untrusted_control_plane = w_untrusted.unwrap_or_else(|| hosted_address(&cfg.control_plane));
             if let Some(schemes) = w_callbacks {
                 for s in &schemes {

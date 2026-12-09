@@ -71,6 +71,8 @@ pub struct Settings {
     pub dashboard: Option<String>,
     /// The fleet's address people type into the phone app, for the signed-in page's next step.
     pub fleet: Option<String>,
+    /// Proxies in front that add to X-Forwarded-For (`workload::source`): 0, the default, believes none of it.
+    pub trusted_proxies: usize,
 }
 
 struct Code {
@@ -258,9 +260,10 @@ impl App {
         }
     }
 
-    /// Where a request came from, for the security events (the workload settings' trusted proxies, else one).
-    pub fn seen(&self, headers: &HeaderMap) -> crate::control::Seen {
-        crate::control::Seen::from(headers, self.workload.as_ref().map(|w| w.trusted_proxies).unwrap_or(1))
+    /// Where a request came from, for the security events: its connection's address, or what the trusted proxies in
+    /// front say (sc-11826).
+    pub fn seen(&self, headers: &HeaderMap, peer: crate::workload::Peer) -> crate::control::Seen {
+        crate::control::Seen::from(headers, peer.0, self.settings.trusted_proxies)
     }
 
     /// A session after a passkey check (signing in, or a passkey made with an invite): the control plane is told, for
@@ -646,6 +649,7 @@ fn client_error_url(redirect_uri: &str, error: &str, state: Option<&str>) -> Str
 async fn authorize(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
+    peer: crate::workload::Peer,
     uri: axum::http::Uri,
     Query(q): Query<AuthorizeQuery>,
 ) -> Response {
@@ -904,7 +908,7 @@ async fn authorize(
             },
         );
     }
-    let seen = app.seen(&headers);
+    let seen = app.seen(&headers, peer);
     app.control.event_from(&m.tenant, &person.id, "signed_in", Some(&to), "passkey", &seen).await;
     let mut u = match Url::parse(redirect_uri) {
         Ok(u) => u,
@@ -1260,7 +1264,7 @@ async fn logout(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query
 }
 
 /// "Sign out everywhere": every session this person has, on every browser, and the services each signed in to.
-async fn logout_everywhere(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+async fn logout_everywhere(State(app): State<Arc<App>>, headers: HeaderMap, peer: crate::workload::Peer) -> Response {
     let Some(person) = app.signed_in(&headers).await else { return Redirect::to("/login").into_response() };
     if let Err(e) = app.sign_out_everywhere(&person, now_ms()).await {
         tracing::error!("signing {person} out everywhere: {e:#}");
@@ -1268,7 +1272,9 @@ async fn logout_everywhere(State(app): State<Arc<App>>, headers: HeaderMap) -> R
     }
     if let Ok(Some(view)) = app.control.person(&person).await {
         for m in &view.tenants {
-            app.control.event_from(&m.tenant, &person, "signed_out", None, "everywhere", &app.seen(&headers)).await;
+            app.control
+                .event_from(&m.tenant, &person, "signed_out", None, "everywhere", &app.seen(&headers, peer))
+                .await;
         }
     }
     let mut resp = page_with(
@@ -1377,12 +1383,17 @@ pub struct JoinForm {
 }
 
 /// Someone signed in already accepts an invite with their account.
-async fn invite_join(State(app): State<Arc<App>>, headers: HeaderMap, Form(f): Form<JoinForm>) -> Response {
+async fn invite_join(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    peer: crate::workload::Peer,
+    Form(f): Form<JoinForm>,
+) -> Response {
     let Some(person) = app.signed_in(&headers).await else { return Redirect::to("/login").into_response() };
     match app.control.redeem(&f.code, None, Some(&person)).await {
         Ok(r) => {
             app.control
-                .event_from(&r.tenant, &person, "signed_in", None, "joined with an invite", &app.seen(&headers))
+                .event_from(&r.tenant, &person, "signed_in", None, "joined with an invite", &app.seen(&headers, peer))
                 .await;
             page_with(
                 StatusCode::OK,
@@ -1537,7 +1548,12 @@ pub struct RegisterFinish {
     credential: RegisterPublicKeyCredential,
 }
 
-async fn register_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): Json<RegisterFinish>) -> Response {
+async fn register_finish(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    peer: crate::workload::Peer,
+    Json(f): Json<RegisterFinish>,
+) -> Response {
     let Some(reg) = app.pending.lock().await.registering.remove(&f.id) else {
         return bad(StatusCode::BAD_REQUEST, "that took too long; try again");
     };
@@ -1600,7 +1616,7 @@ async fn register_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f
     let how = if redeemed.recovery { "recovered with an invite" } else { "joined with an invite" };
     let detail = self_device_name(&headers).map_or_else(|| how.to_string(), |d| format!("{d}, {how}"));
     app.control
-        .event_from(&redeemed.tenant, &redeemed.person, "passkey_added", None, &detail, &app.seen(&headers))
+        .event_from(&redeemed.tenant, &redeemed.person, "passkey_added", None, &detail, &app.seen(&headers, peer))
         .await;
     match app.start_session(&redeemed.person, held_now, &used).await {
         Ok((_, cookie)) => {

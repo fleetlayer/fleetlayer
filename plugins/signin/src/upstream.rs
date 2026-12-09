@@ -154,6 +154,7 @@ pub async fn callback(
     State(app): State<Arc<App>>,
     Path(name): Path<String>,
     headers: HeaderMap,
+    peer: crate::workload::Peer,
     Query(q): Query<CallbackQuery>,
 ) -> Response {
     let Some(u) = app.upstreams.iter().find(|u| u.name == name) else {
@@ -198,7 +199,7 @@ pub async fn callback(
     let verified_email = email.clone().filter(|_| claims.get("email_verified").and_then(Value::as_bool) == Some(true));
     // Linking from the account page (sc-10092): to the person signed in here, never a sign-in.
     if let Some(token) = next["link"].as_str() {
-        let done = crate::links::finish(&app, u, &headers, token, (&iss, &sub, verified_email)).await;
+        let done = crate::links::finish(&app, u, &headers, peer, token, (&iss, &sub, verified_email)).await;
         let mut r = match done {
             Ok(body) => page(StatusCode::OK, &format!("{} account linked", u.label), &body),
             Err((status, msg)) => {
@@ -299,7 +300,7 @@ pub async fn callback(
         );
     };
     app.teams_at_sign_in(u, &person, &tenant_id, &sub, &claims).await;
-    app.control.event_from(&tenant_id, &person, "signed_in", None, &u.name, &app.seen(&headers)).await;
+    app.control.event_from(&tenant_id, &person, "signed_in", None, &u.name, &app.seen(&headers, peer)).await;
     match app.start_session_via(&person, Some(&tenant_id)).await {
         Ok((_, c)) => {
             // A page, so the session cookie set here comes with the next request (fleetlayer_web::continue_page).

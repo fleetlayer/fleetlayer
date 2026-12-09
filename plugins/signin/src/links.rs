@@ -265,6 +265,7 @@ pub(crate) async fn finish(
     app: &App,
     u: &Upstream,
     headers: &HeaderMap,
+    peer: crate::workload::Peer,
     token: &str,
     (iss, sub, email): (&str, &str, Option<String>),
 ) -> Result<String, (StatusCode, String)> {
@@ -324,7 +325,7 @@ pub(crate) async fn finish(
             return refused(StatusCode::INTERNAL_SERVER_ERROR, "The link couldn't be saved. Try again.".into());
         }
     }
-    events(app, headers, &l.person, "upstream_linked", &u.label).await;
+    events(app, headers, peer, &l.person, "upstream_linked", &u.label).await;
     Ok(format!(
         "<p>Your {0} account is linked. \"Continue with {0}\" signs you in from now on, as well as your passkeys.</p>\
          <p><a class=\"btn\" href=\"/account/links\">Your linked accounts</a></p>",
@@ -334,7 +335,12 @@ pub(crate) async fn finish(
 
 /// `POST /account/links/unlink {id, credential}`: with a confirmation made for unlinking that account, unlink it (never
 /// the last way in), and end the sessions that came through its provider.
-pub async fn unlink(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<Confirmed>) -> Response {
+pub async fn unlink(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    peer: crate::workload::Peer,
+    Json(b): Json<Confirmed>,
+) -> Response {
     if !same_origin(&app, &headers) {
         return bad(StatusCode::FORBIDDEN, "not from this service's own page");
     }
@@ -372,7 +378,7 @@ pub async fn unlink(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Js
         && let Err(e) = app.drop_teams(u, &person, tenant).await
     {
         tracing::error!("dropping the teams of an unlinked account: {e:#}");
-        events(&app, &headers, &person, "upstream_unlinked", &name).await;
+        events(&app, &headers, peer, &person, "upstream_unlinked", &name).await;
         return bad(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the account is unlinked, but the teams it gave you couldn't be taken away: ask an admin to check them",
@@ -380,12 +386,12 @@ pub async fn unlink(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Js
     }
     if let Err(e) = app.end_sessions_via(&person, tenant.as_deref()).await {
         tracing::error!("ending the sessions of an unlinked account: {e:#}");
-        events(&app, &headers, &person, "upstream_unlinked", &name).await;
+        events(&app, &headers, peer, &person, "upstream_unlinked", &name).await;
         return bad(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the account is unlinked, but its browsers couldn't all be signed out: use Sign out everywhere",
         );
     }
-    events(&app, &headers, &person, "upstream_unlinked", &name).await;
+    events(&app, &headers, peer, &person, "upstream_unlinked", &name).await;
     Json(json!({"unlinked": true, "redirect": "/account/links"})).into_response()
 }
