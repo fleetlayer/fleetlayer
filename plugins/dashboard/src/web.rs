@@ -365,7 +365,7 @@ impl App {
                 let t = enc(&target);
                 let shares = match c.get_for(&format!("/v1/shares?target={t}"), Some(person)).await {
                     Ok(s) => s,
-                    Err(Failed::Refused(_) | Failed::Missing(_)) => return None,
+                    Err(Failed::Refused(_) | Failed::Unauthorized(_) | Failed::Missing(_)) => return None,
                     Err(e) => {
                         tracing::warn!(who = %v.label(), "reading a session's shares: {e}");
                         return None;
@@ -428,7 +428,8 @@ impl App {
         let now = self.problem_now().await;
         let mut outage = self.outage.lock().unwrap_or_else(|e| e.into_inner());
         match now {
-            Some(e) => outage.failed(e),
+            Some((e, true)) => outage.refused(e),
+            Some((e, false)) => outage.failed(e),
             None => outage.ok(),
         }
         outage.problem(fleetlayer_plugin::outage::PROBLEM_AFTER).map(|(e, _)| e.to_string())
@@ -439,8 +440,9 @@ impl App {
         self.outage.lock().unwrap_or_else(|e| e.into_inner()).failed_since_for_test(e, ago);
     }
 
-    /// Why the fleet can't be read with the dashboard's token right now.
-    async fn problem_now(&self) -> Option<String> {
+    /// Why the fleet can't be read with the dashboard's token right now, and whether the control plane refused it
+    /// (rather than being away).
+    async fn problem_now(&self) -> Option<(String, bool)> {
         // A view token reads only as a person, so there's no fleet to read without one: it's healthy while the control
         // plane answers and takes the token.
         self.token_tenant().await;
@@ -452,11 +454,17 @@ impl App {
                     *self.token.write().unwrap_or_else(|e| e.into_inner()) = Some(t);
                     None
                 }
-                Err(e) => Some(format!("the control plane doesn't take the dashboard's token: {e}")),
+                Err(e) => Some((
+                    format!("the control plane doesn't take the dashboard's token: {e}"),
+                    matches!(e, crate::control::Failed::Unauthorized(_)),
+                )),
             };
         }
         let s = self.cache.get(&self.source, None).await;
-        s.errors.get("fleet").map(|e| format!("the dashboard can't read the fleet from the control plane: {e}"))
+        let refused = s.fleet_refused;
+        s.errors
+            .get("fleet")
+            .map(|e| (format!("the dashboard can't read the fleet from the control plane: {e}"), refused))
     }
 }
 
@@ -1744,7 +1752,7 @@ async fn session_image(
                 let piece = match c.get_for(&path, Some(person)).await {
                     Ok(p) => p,
                     Err(Failed::Missing(_)) => return StatusCode::NOT_FOUND.into_response(),
-                    Err(Failed::Refused(_)) => return StatusCode::FORBIDDEN.into_response(),
+                    Err(Failed::Refused(_) | Failed::Unauthorized(_)) => return StatusCode::FORBIDDEN.into_response(),
                     Err(Failed::Down(_)) => return StatusCode::BAD_GATEWAY.into_response(),
                 };
                 use base64::Engine as _;
@@ -2140,7 +2148,7 @@ async fn admin_page(
     };
     let data = match got {
         Ok(d) => d,
-        Err(Failed::Refused(why)) => return crate::admin::refused(title, &why),
+        Err(Failed::Refused(why) | Failed::Unauthorized(why)) => return crate::admin::refused(title, &why),
         Err(e) => return crate::admin::refused(title, &format!("The control plane didn't answer: {e}.")),
     };
     let f = crate::admin::Forms { csrf: &v.csrf, here };
@@ -2452,7 +2460,7 @@ pub(crate) fn auth_eq(a: &str, b: &str) -> bool {
 
 fn failed_words(e: &Failed) -> String {
     match e {
-        Failed::Refused(m) => format!("The control plane refused: {m}."),
+        Failed::Refused(m) | Failed::Unauthorized(m) => format!("The control plane refused: {m}."),
         Failed::Missing(m) => format!("Nothing to do: {m}."),
         Failed::Down(m) => format!("That didn't go through: {m}."),
     }

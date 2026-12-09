@@ -601,18 +601,23 @@ impl Control {
     }
 
     /// Every node's sessions (`GET /v1/fleet`).
-    pub async fn fleet(&self) -> Result<Value, String> {
+    /// The fleet, or why not, and whether the plane refused the token (401, 403) rather than failing.
+    pub async fn fleet(&self) -> Result<Value, (String, bool)> {
         let res = self
             .http
             .get(format!("{}/v1/fleet", self.url))
             .bearer_auth(&self.token)
             .send()
             .await
-            .map_err(|e| e.to_string())?;
-        if !res.status().is_success() {
-            return Err(format!("{}: {}", res.status(), error_text(&res.text().await.unwrap_or_default())));
+            .map_err(|e| (e.to_string(), false))?;
+        let status = res.status();
+        if !status.is_success() {
+            // Taken as the plane's own answer: Fleetlayer's deploys put nothing in front of it that answers these (an
+            // access proxy that did while the plane was down would read as a refusal too).
+            let refused = matches!(status.as_u16(), 401 | 403);
+            return Err((format!("{status}: {}", error_text(&res.text().await.unwrap_or_default())), refused));
         }
-        res.json().await.map_err(|e| e.to_string())
+        res.json().await.map_err(|e| (e.to_string(), false))
     }
 }
 
@@ -1162,9 +1167,14 @@ impl Chat {
                 self.fleet_error.lock().unwrap_or_else(|e| e.into_inner()).ok();
                 v
             }
-            Err(e) => {
+            Err((e, refused)) => {
                 tracing::warn!("reading the fleet for page chats: {e}");
-                self.fleet_error.lock().unwrap_or_else(|e| e.into_inner()).failed(e);
+                let mut outage = self.fleet_error.lock().unwrap_or_else(|e| e.into_inner());
+                if refused {
+                    outage.refused(e)
+                } else {
+                    outage.failed(e)
+                }
                 return;
             }
         };

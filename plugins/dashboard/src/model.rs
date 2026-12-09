@@ -510,6 +510,9 @@ pub struct Service {
 /// Everything the pages show, read at one moment.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
+    /// The control plane refused the fleet read (the token turned down), rather than failing or being away: a problem
+    /// at once for the health check, where a restart waits its grace (sc-11879).
+    pub fleet_refused: bool,
     pub nodes: Vec<Node>,
     pub sessions: Vec<Session>,
     pub events: Vec<Event>,
@@ -806,6 +809,7 @@ impl Snapshot {
                 }
             }
         }
+        s.fleet_refused = matches!(fleet, Err(Failed::Unauthorized(_)));
         let e = &mut s.errors;
         s.nodes = take(e, "fleet", &fleet, "nodes");
         // A shared session's node is no machine of theirs: its sessions show as shared, not under it.

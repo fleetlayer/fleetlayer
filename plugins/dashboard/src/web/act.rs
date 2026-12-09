@@ -215,7 +215,9 @@ fn act_words(done: &str) -> &'static str {
 /// Why the control plane didn't do it, in its own words.
 fn act_refused(e: &Failed) -> String {
     match e {
-        Failed::Refused(m) | Failed::Missing(m) => format!("Not sent: {}", m.trim_end_matches('.')) + ".",
+        Failed::Refused(m) | Failed::Unauthorized(m) | Failed::Missing(m) => {
+            format!("Not sent: {}", m.trim_end_matches('.')) + "."
+        }
         Failed::Down(m) => format!("That didn't go through: {m}. Try again."),
     }
 }
@@ -420,7 +422,9 @@ pub(super) async fn sessions_settings(
                     _ => moved += 1,
                 }
             }
-            Err(Failed::Refused(m) | Failed::Missing(m) | Failed::Down(m)) => failed.push((who, m)),
+            Err(Failed::Refused(m) | Failed::Unauthorized(m) | Failed::Missing(m) | Failed::Down(m)) => {
+                failed.push((who, m))
+            }
         }
     }
     failed.sort();

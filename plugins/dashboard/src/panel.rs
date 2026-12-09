@@ -345,7 +345,9 @@ pub async fn invite_send(
     };
     if let Err(e) = sent {
         let words = match e {
-            crate::control::Failed::Refused(m) | crate::control::Failed::Missing(m) => {
+            crate::control::Failed::Refused(m)
+            | crate::control::Failed::Unauthorized(m)
+            | crate::control::Failed::Missing(m) => {
                 format!("Not invited: {}.", m.trim_end_matches('.'))
             }
             crate::control::Failed::Down(m) => format!("That didn't go through: {m}. Try again."),

@@ -47,7 +47,7 @@ pub(crate) async fn node_restart(
             );
             back(true, &words)
         }
-        Err(Failed::Refused(m) | Failed::Missing(m)) => {
+        Err(Failed::Refused(m) | Failed::Unauthorized(m) | Failed::Missing(m)) => {
             back(false, &format!("Not restarted: {}.", m.trim_end_matches('.')))
         }
         Err(Failed::Down(m)) => back(false, &format!("That didn't go through: {m}. Try again.")),
@@ -84,7 +84,7 @@ pub(crate) async fn node_restart_stop(
             app.cache.forget().await;
             back(true, &format!("Stopping on {node} after the session it's restarting now."))
         }
-        Err(Failed::Refused(m) | Failed::Missing(m)) => {
+        Err(Failed::Refused(m) | Failed::Unauthorized(m) | Failed::Missing(m)) => {
             back(false, &format!("Not stopped: {}.", m.trim_end_matches('.')))
         }
         Err(Failed::Down(m)) => back(false, &format!("That didn't go through: {m}. Try again.")),

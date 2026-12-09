@@ -216,7 +216,8 @@ With `Recreate`, the plane is down from the moment the old pod stops until the n
 runs before the new pod listens adds to that. An init container that downloads the binary did so on one deploy: about
 25 of its 30 seconds down. Put the binary in the image (or on a volume filled before the old pod stops), so the gap is
 only the restart itself. Plugins that read the plane on a timer retry within seconds after a failed read and report a
-problem only after 90 seconds of failures, so a short gap doesn't fail their health checks.
+problem only after 90 seconds of failures, so a short gap doesn't fail their health checks. A token the plane
+refuses (401, 403) is a problem at once: the plane is up, and waiting won't change its answer.
 
 After an upgrade, check it from outside before you call it done, and roll back if the check fails:
 `scripts/smoke https://fleet.example.com --hooks https://hooks.example.com --commit <sha>` (from the Fleetlayer repo;

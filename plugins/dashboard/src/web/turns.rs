@@ -135,7 +135,7 @@ pub(crate) async fn set(
                 back(true, &format!("Builds on {machine} no longer take turns."))
             }
         }
-        Err(Failed::Refused(m) | Failed::Missing(m)) => {
+        Err(Failed::Refused(m) | Failed::Unauthorized(m) | Failed::Missing(m)) => {
             back(false, &format!("Not changed: {}.", m.trim_end_matches('.')))
         }
         Err(e) => back(false, &failed_words(&e)),
