@@ -46,26 +46,29 @@ pub fn parse(v: &Value) -> Vec<Done> {
         v.as_array().or_else(|| v["items"].as_array()).or_else(|| v["done"].as_array()).cloned().unwrap_or_default();
     let ms = |x: &Value| x.as_i64().or_else(|| x.as_str().and_then(crate::capacity::iso_ms)).unwrap_or(0);
     let s = |x: &Value| x.as_str().unwrap_or_default().to_string();
-    let mut o: Vec<Done> = rows
-        .iter()
-        .filter(|r| r["id"].is_string())
-        .map(|r| Done {
-            id: s(&r["id"]),
-            kind: s(&r["kind"]),
-            title: r["title"].as_str().map(str::to_string),
-            asked: r["asked"].clone(),
-            answer: r["answer"].clone(),
-            answer_text: r["answerText"].as_str().map(str::to_string),
-            asked_at: ms(&r["askedAt"]),
-            done_at: ms(&r["doneAt"]),
-            via: s(&r["via"]),
-            sealed: r["sealed"] == true,
-            node: s(&r["session"]["node"]),
-            session_id: s(&r["session"]["sessionId"]),
-            session_name: s(&r["session"]["name"]),
-            ended: r["session"]["ended"] == true,
-        })
-        .collect();
+    let mut o: Vec<Done> =
+        rows.iter()
+            .filter(|r| r["id"].is_string())
+            .map(|r| Done {
+                id: s(&r["id"]),
+                kind: s(&r["kind"]),
+                title: r["title"].as_str().map(str::to_string),
+                asked: r["asked"].clone(),
+                answer: r["answer"].clone(),
+                answer_text: r["answerText"].as_str().map(str::to_string),
+                asked_at: ms(&r["askedAt"]),
+                done_at: ms(&r["doneAt"]),
+                via: s(&r["via"]),
+                sealed: r["sealed"] == true,
+                node: s(&r["session"]["node"]),
+                session_id: s(&r["session"]["sessionId"]),
+                // A sealed row has no name (a tab is a name, and a sealing plane keeps none): its session's short ID.
+                session_name: r["session"]["name"].as_str().map(str::to_string).unwrap_or_else(|| {
+                    r["session"]["sessionId"].as_str().unwrap_or_default().chars().take(8).collect()
+                }),
+                ended: r["session"]["ended"] == true,
+            })
+            .collect();
     o.sort_by_key(|d| std::cmp::Reverse(d.done_at));
     o
 }

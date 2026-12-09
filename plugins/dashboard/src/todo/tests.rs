@@ -183,7 +183,7 @@ fn done_shows_what_was_asked_and_answered() {
          "askedAt": 1000, "doneAt": 2000, "via": "phone",
          "session": {"node": "w", "sessionId": "a1", "name": "api", "ended": false}},
         {"id": "d_2", "item": "ap_1", "kind": "approval", "sealed": true, "askedAt": 3000, "doneAt": "1970-01-01T00:00:04Z",
-         "answer": null, "via": "dashboard", "session": {"node": "w", "sessionId": "b2", "name": "docs", "ended": true}}
+         "answer": null, "via": "dashboard", "session": {"node": "w", "sessionId": "b2c3d4e5f6", "name": null, "ended": true}}
     ]}));
     assert_eq!(done.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["d_2", "d_1"], "newest first");
     assert_eq!((done[0].done_at, done[0].filter_kind()), (4000, Kind::Approvals));
@@ -197,9 +197,9 @@ fn done_shows_what_was_asked_and_answered() {
     // Done: the newest open, its card sealed; the other's card has the question, his choice, his words and when.
     let o = page(&[], Some(&done), None, Filter { done: true, ..Filter::default() }, Ok(()), &c);
     assert!(o.contains(r#"data-view="done" aria-current="true">"#), "{o}");
-    assert!(o.contains("Request from docs"), "a sealed row is its kind and who asked: {o}");
+    assert!(o.contains("Request from b2c3d4e5"), "a sealed row is its kind and its session's short ID: {o}");
     assert!(o.contains("Its words are sealed to your devices."), "{o}");
-    assert!(!o.contains(r#"href="/sessions/w/b2""#), "no Open session for one that has ended: {o}");
+    assert!(!o.contains(r#"href="/sessions/w/b2c3d4e5f6""#), "no Open session for one that has ended: {o}");
     assert!(o.contains("Follow up: it picks up where it left off"), "{o}");
     assert!(
         o.contains(
