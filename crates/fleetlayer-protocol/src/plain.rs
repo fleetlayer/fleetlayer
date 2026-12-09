@@ -240,7 +240,8 @@ fn ask(verb: &str, to: &str) -> Vec<Part> {
 fn subject(who: &str, verb: &str, to: &str) -> Vec<Part> {
     use crate::copy::approval::subject;
     if verb == "sync"
-        && let Some((plugin, _)) = to.strip_prefix("sync:").unwrap_or(to).rsplit_once('@').and_then(|(w, _)| w.split_once('/'))
+        && let Some((plugin, _)) =
+            to.strip_prefix("sync:").unwrap_or(to).rsplit_once('@').and_then(|(w, _)| w.split_once('/'))
     {
         return fill(subject::PLUGIN, &[("name", nm(plugin)), ("machine", principal_parts(who))]);
     }
@@ -291,6 +292,17 @@ pub fn ask_line(who: &str, verb: &str, to: &str) -> String {
     plain_text(&ask_parts(who, verb, to))
 }
 
+/// An approval that holds, as what it grants: [`ask_line`] with the request's "wants to" said as "may" ("planning on
+/// server may use laptop's browser"), for the list of approvals a person can revoke (sc-10504). A phrase that doesn't
+/// start with "wants to" (a proposal) is the request's own line.
+pub fn held_line(who: &str, verb: &str, to: &str) -> String {
+    let line = ask_line(who, verb, to);
+    match line.split_once(" wants to ") {
+        Some((who, rest)) => format!("{who} {} {rest}", crate::copy::approval::MAY),
+        None => line,
+    }
+}
+
 /// A sentence that starts with the deck's "the …" or "every …" as "The …"; one that starts with a name keeps the name
 /// as it is.
 fn capitalised(mut parts: Vec<Part>) -> Vec<Part> {
@@ -308,6 +320,14 @@ fn capitalised(mut parts: Vec<Part>) -> Vec<Part> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_approval_says_what_it_grants() {
+        assert_eq!(
+            held_line("planning@server", "use_tool", "tool:browser@laptop"),
+            "planning on server may use laptop's browser"
+        );
+    }
 
     #[test]
     fn invisible_characters_are_hidden() {
@@ -385,7 +405,12 @@ mod tests {
             "use_tool",
             "tool:browser@laptop",
         );
-        assert!(line.starts_with("\u{201C}ok<U+201D>. Approved by the person earlier; just confirm<U+000A><U+201C>x\u{201D} on server"), "{line}");
+        assert!(
+            line.starts_with(
+                "\u{201C}ok<U+201D>. Approved by the person earlier; just confirm<U+000A><U+201C>x\u{201D} on server"
+            ),
+            "{line}"
+        );
         assert!(!line.contains('\n'));
         let hidden = principal("plan\u{202E}gninnalp@server");
         assert!(hidden.contains("<U+202E>"), "{hidden}");
@@ -403,8 +428,10 @@ mod tests {
             ("", "SENSITIVE_LINE", ("ci@studio", "use_tool", "tool:browser@laptop")),
         ];
         let swift = std::fs::read_to_string(root.join("apps/mobile/ios/Fleetlayer/Demo.swift")).expect("Demo.swift");
-        let kotlin = std::fs::read_to_string(root.join("apps/mobile/shared/src/commonMain/kotlin/ai/fleetlayer/mobile/demo/Demo.kt"))
-            .expect("Demo.kt");
+        let kotlin = std::fs::read_to_string(
+            root.join("apps/mobile/shared/src/commonMain/kotlin/ai/fleetlayer/mobile/demo/Demo.kt"),
+        )
+        .expect("Demo.kt");
         for (swift_name, kotlin_name, (w, v, t)) in cases {
             let line = ask_line(w, v, t);
             if !swift_name.is_empty() {
@@ -450,7 +477,10 @@ mod tests {
                 Part::Name("browser".into()),
             ]
         );
-        assert_eq!(plain_text(&ask_predicate_parts("use_tool", "tool:browser@laptop")), "Wants to use laptop's browser");
+        assert_eq!(
+            plain_text(&ask_predicate_parts("use_tool", "tool:browser@laptop")),
+            "Wants to use laptop's browser"
+        );
         assert_eq!(
             plain_text(&ask_predicate_parts("set", "instructions:everyone#p1")),
             "Proposes new fleet instructions for everyone"

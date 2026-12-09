@@ -48,6 +48,9 @@ approved = "Approved: {line}. ({id})"
 denied = "Denied: {line}. ({id})"
 # Taking back an approval that holds for a while, before it runs out (sc-10504).
 revoke = "Revoke"
+# An approval that holds, said as what it grants: "docs-site on workers may use laptop's folders" (sc-10504). It takes
+# the place of the "wants to" every request's phrase starts with.
+may = "may"
 revoked = "Revoked: {line}. ({id})"
 # Before the agent's own words in `fleetlayer admin approvals list`.
 written_by = "written by {who}"

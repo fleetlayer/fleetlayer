@@ -10,6 +10,7 @@ public enum Copy {
         public static func denied(line: String, id: String) -> String { "Denied: \(line). (\(id))" }
         public static let deny = "Deny"
         public static let everyone = "everyone"
+        public static let may = "may"
         public static func message(whom: String) -> String { "wants to message \(whom)" }
         public static func openWindow(name: String) -> String { "wants to open the \(name) window" }
         public static func other(verb: String, what: String) -> String { "wants to \(verb) \(what)" }

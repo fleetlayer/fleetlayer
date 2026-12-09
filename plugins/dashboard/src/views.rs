@@ -1316,32 +1316,9 @@ pub fn access(s: &Snapshot, c: &Ctx) -> String {
     }
     o.push_str("</div></section>");
 
-    if !s.window_history.is_empty() {
-        o.push_str(r#"<section aria-labelledby="hist-h">"#);
-        o.push_str(&sec_head("hist-h", "Recent windows", None, None));
-        o.push_str(r#"<div class="list"><div class="table-wrap"><table><thead><tr><th>Role</th><th>Asked by</th><th>Opened</th><th>Ended</th></tr></thead><tbody>"#);
-        for w in s.window_history.iter().take(20) {
-            let ended = match (w.closed_at, &w.closed_by) {
-                (Some(t), Some(by)) => format!("{} by {}", ago(t, now), by),
-                (Some(t), None) => ago(t, now),
-                (None, _) if w.ends_at > now => format!("open, closes {}", until(w.ends_at, now)),
-                (None, _) => ago(w.ends_at, now),
-            };
-            let _ = write!(
-                o,
-                r#"<tr><td>{}</td><td>{}</td><td>{}</td><td>{}{}</td></tr>"#,
-                addr(&w.role),
-                addr(&w.requested_by),
-                time_tag(w.opened_at, now),
-                esc(&ended),
-                w.problem
-                    .as_deref()
-                    .map(|p| format!(r#" <span class="tag is-warn">{}</span>"#, esc(p)))
-                    .unwrap_or_default()
-            );
-        }
-        o.push_str("</tbody></table></div></div></section>");
-    }
+    // What holds now before the history (the craftsman, sc-10504).
+    o.push_str(&held_approvals(s, c));
+    o.push_str(&recent_windows(s, now));
     o
 }
 
@@ -1718,9 +1695,9 @@ fn w_base(w: &crate::chat::Where) -> String {
     format!("/_/sessions/{}/{}", enc(w.node), enc(w.id))
 }
 
-#[path = "views_held.rs"]
-mod held;
-pub use held::held_approvals;
+#[path = "views_access.rs"]
+mod access_parts;
+use access_parts::{held_approvals, recent_windows};
 
 #[cfg(test)]
 mod tests {

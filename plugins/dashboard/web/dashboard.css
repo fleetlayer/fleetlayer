@@ -944,3 +944,8 @@ button.link:focus-visible { outline: 2px solid var(--color-focus); outline-offse
 .invite-tab { margin: 0; display: grid; gap: 0.25rem; overflow-wrap: anywhere; }
 .invite-tab-host { color: var(--color-ink-3); }
 .invite-form { display: grid; gap: var(--space-sm); }
+
+/* Recent windows on the Access page: a table on a wide screen, a row each on a phone, where its four columns ran off
+   the edge (the craftsman, sc-10504). */
+@media (max-width: 48rem) { .win-table { display: none; } }
+@media not (max-width: 48rem) { .win-rows { display: none; } }

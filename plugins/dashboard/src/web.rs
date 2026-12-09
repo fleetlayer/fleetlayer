@@ -1119,9 +1119,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         }
         Page::Managers => crate::managers::page(&snap, &c),
         Page::Events => views::events(&snap, &c),
-        Page::Access => {
-            views::access(&snap, &c) + &views::held_approvals(&snap, &c) + &views::approver_devices(&snap, &c)
-        }
+        Page::Access => views::access(&snap, &c) + &views::approver_devices(&snap, &c),
         Page::Sync => crate::sync::page(&snap, &c),
         Page::Architecture => crate::arch::page(
             &snap,

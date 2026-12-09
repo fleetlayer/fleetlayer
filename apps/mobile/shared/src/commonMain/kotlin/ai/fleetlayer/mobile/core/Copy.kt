@@ -11,6 +11,7 @@ object Copy {
         fun denied(line: String, id: String): String = "Denied: ${line}. (${id})"
         const val deny: String = "Deny"
         const val everyone: String = "everyone"
+        const val may: String = "may"
         fun message(whom: String): String = "wants to message ${whom}"
         fun openWindow(name: String): String = "wants to open the ${name} window"
         fun other(verb: String, what: String): String = "wants to ${verb} ${what}"
