@@ -97,10 +97,11 @@ pub fn job_delivery(
     crate::readers::circleci_events(&endpoint.channel, headers, query, body)?.iter().find_map(running)
 }
 
-/// Record [`running`]'s run when the commit has reported a workflow of that name before (a rerun, a second pipeline)
+/// Record [`running`]'s run (a CircleCI job's result says its workflow is going, sc-10706) when the commit has reported a workflow of that name before (a rerun, a second pipeline)
 /// and this one isn't known already (going, or done: a late job never reopens it), and give the commit's subscriptions
 /// their whole time again when it's new, as a GitHub run starting does.
-pub async fn record_running(app: &App, tenant: &str, channel: &str, run: &CommitRun) {
+pub async fn record_running(app: &App, tenant: &str, channel: &str, run: Option<&CommitRun>) {
+    let Some(run) = run else { return };
     let _one_at_a_time = app.hook_limits.commits.lock().await;
     let commit = format!("{}@{}", run.repo, run.sha);
     match db::repeats_workflow(&app.db, tenant, channel, run).await {

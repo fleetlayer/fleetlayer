@@ -145,7 +145,7 @@ async fn a_rerun_is_waited_for_from_its_first_jobs_result() {
     job["job"] = json!({"id": "j1", "name": "build", "number": 7, "status": "success"});
     let run = job_run(&ep, &job).expect("a job names its workflow");
     assert_eq!(run.status, "in_progress");
-    circleci::record_running(&app, "default", "ci", &run).await;
+    circleci::record_running(&app, "default", "ci", Some(&run)).await;
     let (pending, _) = db::commit_state(&app.db, "default", "ci", "example-org/app", sha).await.unwrap();
     assert_eq!(pending.len(), 1, "the rerun is going: {pending:?}");
 
@@ -160,7 +160,7 @@ async fn a_rerun_is_waited_for_from_its_first_jobs_result() {
     done["workflow"]["id"] = json!(rerun_id);
     done["workflow"]["status"] = json!("success");
     deliver(&app, &ep, &done).await;
-    circleci::record_running(&app, "default", "ci", &run).await;
+    circleci::record_running(&app, "default", "ci", Some(&run)).await;
     let (pending, _) = db::commit_state(&app.db, "default", "ci", "example-org/app", sha).await.unwrap();
     assert!(pending.is_empty(), "{pending:?}");
     let later = db::now_ms() + CIRCLECI_SETTLE_SECS * 1000 + 1000;
@@ -198,7 +198,7 @@ async fn a_first_workflows_job_and_a_filtered_one_arent_waited_for() {
     job["workflow"]["name"] = json!("deploy");
     job["job"] = json!({"id": "j1", "name": "build", "number": 8, "status": "success"});
     let run = job_run(&ep, &job).unwrap();
-    circleci::record_running(&app, "default", "ci", &run).await;
+    circleci::record_running(&app, "default", "ci", Some(&run)).await;
     let (pending, _) = db::commit_state(&app.db, "default", "ci", "example-org/app", sha).await.unwrap();
     assert!(pending.is_empty(), "{pending:?}");
     let settled = db::now_ms() + CIRCLECI_SETTLE_SECS * 1000 + 1000;
