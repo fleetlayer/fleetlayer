@@ -20,7 +20,7 @@
   --sl-color-gray-4: oklch(46% 0.016 258);
   --sl-color-gray-5: oklch(31% 0.016 260);
   --sl-color-gray-6: oklch(22% 0.014 260);
-  --sl-color-black: oklch(17.5% 0.012 260);
+  --sl-color-black: oklch(16% 0.012 262);
 }
 
 :root[data-theme="light"] {

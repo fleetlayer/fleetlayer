@@ -86,12 +86,12 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --color-paper: oklch(17.5% 0.012 260);
-    --color-paper-2: oklch(21% 0.014 260);
+    --color-paper: oklch(16% 0.012 262);
+    --color-paper-2: oklch(19% 0.014 262);
     --color-ink: oklch(95% 0.006 255);
     --color-ink-2: oklch(85% 0.01 256);
     --color-muted: oklch(68% 0.014 257);
-    --color-rule: oklch(29% 0.016 260);
+    --color-rule: oklch(28% 0.016 262);
     --color-rule-2: oklch(36% 0.018 260);
     --color-accent: oklch(72% 0.15 256);
     --color-accent-strong: oklch(80% 0.12 256);
@@ -109,12 +109,12 @@
 }
 
 :root[data-theme="dark"] {
-  --color-paper: oklch(17.5% 0.012 260);
-  --color-paper-2: oklch(21% 0.014 260);
+  --color-paper: oklch(16% 0.012 262);
+  --color-paper-2: oklch(19% 0.014 262);
   --color-ink: oklch(95% 0.006 255);
   --color-ink-2: oklch(85% 0.01 256);
   --color-muted: oklch(68% 0.014 257);
-  --color-rule: oklch(29% 0.016 260);
+  --color-rule: oklch(28% 0.016 262);
   --color-rule-2: oklch(36% 0.018 260);
   --color-accent: oklch(72% 0.15 256);
   --color-accent-strong: oklch(80% 0.12 256);

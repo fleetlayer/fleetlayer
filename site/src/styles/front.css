@@ -31,7 +31,7 @@
   --sq-idle: var(--color-rule);
   --wait-ink: oklch(58% 0.14 70);
   /* The layout's nav sits over the hero here, so the field of squares runs up behind it. */
-  --nav-h: 3.75rem;
+  --nav-h: 4.75rem;
   color: var(--ink);
 }
 
