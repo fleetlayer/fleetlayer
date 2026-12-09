@@ -95,3 +95,12 @@ private fun Breathing(colour: Color, size: Dp, modifier: Modifier) {
     )
     Square(colour, null, size, modifier.graphicsLayer { alpha = breath.value })
 }
+
+/** How many squares a glance shows (the Sessions screen's, a machine's card) before it says how many more. */
+internal const val GLANCE_SQUARES = 12
+
+private val GLANCE_ORDER = listOf(StatusMark.NEEDS_YOU, StatusMark.WORKING, StatusMark.JUST_FINISHED, StatusMark.UNREAD)
+
+/** Marks in a glance's order: what waits on the person first, then what's working, then what's done. */
+internal fun List<StatusMark>.glanceOrder(): List<StatusMark> =
+    sortedBy { GLANCE_ORDER.indexOf(it).let { i -> if (i < 0) GLANCE_ORDER.size else i } }

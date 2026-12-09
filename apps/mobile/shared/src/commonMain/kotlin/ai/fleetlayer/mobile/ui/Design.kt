@@ -196,6 +196,9 @@ object Type {
     /** A count at a glance, as the Sessions screen's three. */
     val count get() = style(26f, 28f, -0.02f, FontWeight.SemiBold, display = true)
 
+    /** A machine's name on its card. */
+    val machine get() = style(20f, 24f, -0.015f, FontWeight.SemiBold, display = true)
+
     /** A group's heading over its rows. */
     val group get() = style(14f, 18f, 0.005f, FontWeight.SemiBold, display = true)
     val headline get() = style(17f, 22f, -0.012f, FontWeight.SemiBold)

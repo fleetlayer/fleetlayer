@@ -1000,7 +1000,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         val nodes = mutableListOf(
             obj("name" to "server", "machine" to "server", "user" to "sam", "version" to "0.4.15", "online" to true),
             obj("name" to "studio", "machine" to "studio", "user" to "sam", "version" to "0.4.13", "online" to true),
-            obj("name" to "laptop", "machine" to "laptop", "user" to "sam", "version" to "0.4.12", "online" to false),
+            obj("name" to "laptop", "machine" to "laptop", "user" to "sam", "version" to "0.4.12", "online" to false, "lastSeenAt" to (launched - 2.hours).toEpochMilliseconds()),
         )
         // With `-demoExtras`, one on Dana's laptop that Dana shared with Sam: of the node, its name is all that's said.
         if (options.extras) {
