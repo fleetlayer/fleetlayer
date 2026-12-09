@@ -6,6 +6,7 @@ mod creds;
 mod deletion;
 mod failover;
 mod init;
+mod key_log_pool;
 mod plan;
 mod policy;
 mod provision;
@@ -93,6 +94,12 @@ enum Cmd {
     /// Run the provisioner: make cells on requests signed by an account service's key (the settings'
     /// `provisioner:`), and renew cells' storage credentials before they run out.
     Provision {
+        #[arg(long, env = "FLEETLAYER_CELLS_CONFIG", default_value = "/etc/fleetlayer-cells/config.yaml")]
+        config: PathBuf,
+    },
+    /// Unfreeze the provisioner's key log pool once the leak that froze it is dealt with: at its next renewal pass it
+    /// starts a fresh set of keys and hands them out again. Run it where the provisioner runs (its volume).
+    KeyLogPoolUnfreeze {
         #[arg(long, env = "FLEETLAYER_CELLS_CONFIG", default_value = "/etc/fleetlayer-cells/config.yaml")]
         config: PathBuf,
     },
@@ -305,6 +312,15 @@ async fn main() -> anyhow::Result<()> {
         Cmd::SignerInit { secret_dir, home, node_config } => init::signer_init(&secret_dir, &home, &node_config),
         Cmd::Provision { config } => provision::serve(Config::load(&config)?).await,
         Cmd::Purge { config, once } => purge::run(Config::load(&config)?, once).await,
+        Cmd::KeyLogPoolUnfreeze { config } => {
+            let c = Config::load(&config)?;
+            let p = c.provisioner.context("the settings have no provisioner: section")?;
+            anyhow::ensure!(p.key_log_pool.is_some(), "the provisioner has no key_log_pool");
+            let dir = std::path::Path::new(&p.log).parent().unwrap_or(std::path::Path::new("/data")).to_path_buf();
+            key_log_pool::ask_unfreeze(&dir)?;
+            println!("the provisioner unfreezes its key log pool at its next renewal pass, with a fresh set of keys");
+            Ok(())
+        }
         Cmd::Request { method, url, key_id, key_file, body } => {
             provision::request(&url, &method.to_ascii_uppercase(), &key_id, &key_file, body).await
         }
@@ -456,8 +472,16 @@ async fn admin(cmd: Cmd) -> anyhow::Result<()> {
             }
             let key = creds::Key::read(&replica_key_id_file, &replica_secret_file)?;
             let sse_key = sse_key(&sse_key_file)?;
-            let new =
-                provision::NewCell { name: name.clone(), release, node, storage, plane: None, standing_code: true };
+            let new = provision::NewCell {
+                name: name.clone(),
+                release,
+                node,
+                storage,
+                plane: None,
+                standing_code: true,
+                key_log_secret: None,
+                key_log_check: None,
+            };
             if config.replica.credentials.renew_hours().is_none() {
                 eprintln!(
                     "note: with static credentials this cell gets the key you gave, which can reach every cell's \
@@ -568,6 +592,7 @@ async fn admin(cmd: Cmd) -> anyhow::Result<()> {
         | Cmd::SignerInit { .. }
         | Cmd::Provision { .. }
         | Cmd::Purge { .. }
+        | Cmd::KeyLogPoolUnfreeze { .. }
         | Cmd::Request { .. }
         | Cmd::NewRequestKey { .. }
         | Cmd::S3Credentials { .. }

@@ -88,6 +88,10 @@ pub struct Settings {
     /// `key_log_witnesses`: `{url, key}` each. A running cell takes a change at its next restart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key_log_witnesses: Vec<crate::witnesses::Witness>,
+    /// Key-log keys made ahead of the cells that use them, listed for the witnesses (`crate::key_log_pool`). Without
+    /// it each cell's key is made with the cell, and no list is served.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_log_pool: Option<crate::key_log_pool::Settings>,
 }
 
 fn default_max_suspensions() -> usize {
@@ -186,6 +190,10 @@ impl Settings {
         ensure!(!self.keys.is_empty(), "provisioner.keys is empty: no request could be accepted");
         self.support.check()?;
         crate::witnesses::check(&self.key_log_witnesses)?;
+        if let Some(p) = &self.key_log_pool {
+            p.check()?;
+            crate::key_log_pool::check_witnesses(&self.key_log_witnesses)?;
+        }
         for k in &self.keys {
             public_key(&k.public_key).with_context(|| format!("provisioner.keys {}", k.id))?;
             ensure!(
@@ -386,6 +394,11 @@ pub struct NewCell {
     /// operator's `create`. The provisioner makes none: the account service asks for a short-lived one when the owner
     /// is ready (`POST /v1/cells/<name>/setup-code`).
     pub standing_code: bool,
+    /// The key log's secret, from the key log pool: without it the cell gets a new one.
+    pub key_log_secret: Option<String>,
+    /// Asked just before the cell's Secret is written with `key_log_secret`: false when the pool withdrew the key (a
+    /// burn), and the create is refused.
+    pub key_log_check: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
 /// How long a setup code from the provisioner works: long enough for the owner to type it into the app.
@@ -507,10 +520,13 @@ pub async fn create_cell(
         .filter(|t| t.starts_with("flt_"))
         .ok_or_else(|| CreateError::Other(anyhow!("the cell's Secret {} holds no token", render::DASHBOARD_SECRET)))?;
     if secrets.get_opt(render::SECRETS).await?.is_none() {
+        if new.key_log_check.as_ref().is_some_and(|still| !still()) {
+            return Err(anyhow!("the key log pool withdrew the cell's key log key: ask again").into());
+        }
         let mut data = json!({
             "admin-token": random(48),
             "audit-key": random(48),
-            render::KEY_LOG_KEY: random(48),
+            render::KEY_LOG_KEY: new.key_log_secret.clone().unwrap_or_else(|| random(48)),
             render::SIGNER_JOIN_HASH_KEY: hex::encode(Sha256::digest(join.as_bytes())),
             render::VIEW_TOKEN_HASH_KEY: hex::encode(Sha256::digest(view_token.as_bytes())),
         });
@@ -584,7 +600,10 @@ pub async fn create_cell(
 
 /// Traefik's IngressRouteTCP, for the cells' routes.
 pub fn route_resource() -> ApiResource {
-    ApiResource::from_gvk_with_plural(&GroupVersionKind::gvk("traefik.io", "v1alpha1", "IngressRouteTCP"), "ingressroutetcps")
+    ApiResource::from_gvk_with_plural(
+        &GroupVersionKind::gvk("traefik.io", "v1alpha1", "IngressRouteTCP"),
+        "ingressroutetcps",
+    )
 }
 
 /// What [`create_cell`] did.
@@ -905,8 +924,11 @@ pub fn state(cell: &Cell, config: &Config, public: &PublicUrls) -> Value {
     let ns = namespace(&cell.name_any());
     // Where the ingress sends the cell's API and its webhooks from outside (GitHub's, Sentry's): with `tls:`, control's
     // own HTTPS, which the ingress passes through; without, plain HTTP the ingress ends TLS for (docs/cells.md).
-    let (api_port, hooks_port) =
-        if config.tls.is_some() { (render::TLS_PORT, render::HOOKS_TLS_PORT) } else { (render::API_PORT, render::HOOKS_PORT) };
+    let (api_port, hooks_port) = if config.tls.is_some() {
+        (render::TLS_PORT, render::HOOKS_TLS_PORT)
+    } else {
+        (render::API_PORT, render::HOOKS_PORT)
+    };
     let address = (state == "ready").then(|| format!("control.{ns}.svc:{api_port}"));
     let hooks_address = (state == "ready").then(|| format!("control.{ns}.svc:{hooks_port}"));
     // Its dashboard, when its release runs one.
@@ -961,6 +983,8 @@ pub struct Server {
     /// `heartbeat.provisioner_url` and its token, and a client to push it with.
     pub heartbeat: Option<(String, Option<String>)>,
     pub http: reqwest::Client,
+    /// The key log pool, when `key_log_pool` is set.
+    pub pool: Option<Arc<Mutex<crate::key_log_pool::Pool>>>,
 }
 
 impl Server {
@@ -1102,6 +1126,14 @@ async fn create(server: &Server, keyid: &str, body: &[u8]) -> Response {
         tracing::error!("writing the log: {e:#}");
         return answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the provisioner can't write its log" }));
     }
+    // The cell's key log key, from the pool when there is one: listed with the witnesses already, and checked unused.
+    let pooled = match crate::key_log_pool::key_for(server, &req.name).await {
+        Ok(k) => k,
+        Err(why) => {
+            tracing::error!("creating {}: {why}", req.name);
+            return answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": why }));
+        }
+    };
     let new = NewCell {
         name: req.name.clone(),
         release,
@@ -1109,9 +1141,30 @@ async fn create(server: &Server, keyid: &str, body: &[u8]) -> Response {
         storage: None,
         plane: Some(req.plane.clone()),
         standing_code: false,
+        key_log_secret: pooled.as_ref().map(|(_, secret)| secret.clone()),
+        key_log_check: match (&pooled, &server.pool) {
+            (Some((origin, _)), Some(pool)) => {
+                let (pool, origin, cell) = (pool.clone(), origin.clone(), req.name.clone());
+                Some(Box::new(move || crate::key_log_pool::still_marked(&pool, &origin, &cell)))
+            }
+            _ => None,
+        },
     };
     match create_cell(&server.client, &server.config, &server.key, &new, Some(sse_key)).await {
         Ok(Created { key_used, setup_code: _ }) => {
+            if let Some((origin, secret)) = &pooled {
+                let secrets: Api<Secret> = Api::namespaced(server.client.clone(), &namespace(&req.name));
+                // Left marked if this fails: the renewal pass finishes it.
+                match secrets.get_opt(render::SECRETS).await {
+                    Ok(Some(s)) => {
+                        let holds = s.data.as_ref().and_then(|d| d.get(render::KEY_LOG_KEY));
+                        let holds = holds.map(|b| String::from_utf8_lossy(&b.0).to_string());
+                        crate::key_log_pool::handed_over(server, origin, holds.as_deref(), secret);
+                    }
+                    Ok(None) => {}
+                    Err(e) => tracing::warn!("reading {}'s Secret after its create: {e}", req.name),
+                }
+            }
             // Which sealed key is the cell's: the one in the create entry just before, or one from an earlier
             // request (this was a retry). No setup code yet: the account service asks for one when the owner is
             // ready, and it lasts 15 minutes.
@@ -1159,6 +1212,21 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
         },
         None => None,
     };
+    let pool = match &settings.key_log_pool {
+        Some(p) => {
+            let dir = Path::new(&settings.log).parent().unwrap_or(Path::new("/data"));
+            let made_before = std::fs::read_to_string(&settings.log)
+                .map(|l| l.contains(&format!("\"event\":\"{}\"", crate::key_log_pool::MADE_EVENT)))
+                .unwrap_or(false);
+            let mut pool = crate::key_log_pool::Pool::open(dir, p.clone(), made_before)?;
+            let made = pool.top_up(jiff::Timestamp::now().as_second())?;
+            if made > 0 {
+                log.append(json!({ "event": crate::key_log_pool::MADE_EVENT, "made": made, "listed": pool.listed() }))?;
+            }
+            Some(Arc::new(Mutex::new(pool)))
+        }
+        None => None,
+    };
     let server = Arc::new(Server {
         client,
         config,
@@ -1169,7 +1237,8 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
         renewed: Mutex::new(None),
         burst: Mutex::new(Burst::default()),
         heartbeat,
-        http: reqwest::Client::builder().build()?,
+        http: reqwest::Client::builder().timeout(Duration::from_secs(10)).build()?,
+        pool,
     });
     let started = std::time::Instant::now();
     let s = server.clone();
@@ -1189,9 +1258,11 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
         }
     };
     let s = server.clone();
+    let list_server = server.clone();
     let app = axum::Router::new()
         .route("/healthz", axum::routing::get(health))
         .route("/livez", axum::routing::get(|| async { "ok" }))
+        .route("/v1/key-logs", axum::routing::get(move || async move { crate::key_log_pool::answer(&list_server) }))
         .fallback(move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
             let s = s.clone();
             async move { handle(s, method, uri, headers, body).await }
@@ -1207,11 +1278,10 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
             // reaches every plane within a pass, and a failure fails the same heartbeat.
             let support = crate::support::sync_all(&s.client, &s.settings.support).await;
             let witnesses = crate::witnesses::sync_all(&s.client, &s.settings.key_log_witnesses).await;
-            let support = match (support, witnesses) {
-                (Ok(_), Ok(_)) => Ok(0),
-                (Err(e), Ok(_)) | (Ok(_), Err(e)) => Err(e),
-                (Err(a), Err(b)) => Err(anyhow!("{a:#}; {b:#}")),
-            };
+            let pool = crate::key_log_pool::renew(&s).await;
+            let errors: Vec<String> =
+                [support.err(), witnesses.err(), pool.err()].into_iter().flatten().map(|e| format!("{e:#}")).collect();
+            let support = if errors.is_empty() { Ok(0) } else { Err(anyhow!("{}", errors.join("; "))) };
             let renewal_error = match (renewal, support) {
                 (Ok(n), Ok(_)) => {
                     if n > 0 {
@@ -1231,6 +1301,12 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
                     (Some(e), _) => e.clone(),
                     (None, true) => burst_problem(s.settings.max_suspensions_per_hour),
                     (None, false) => String::new(),
+                };
+                // A burnt pool fails the heartbeat for a day, so someone looks; it doesn't stop the provisioner.
+                let problem = match crate::key_log_pool::problem(&s) {
+                    Some(p) if problem.is_empty() => p,
+                    Some(p) => format!("{problem}; {p}"),
+                    None => problem,
                 };
                 crate::reconcile::push_with(&s.http, token.as_deref(), url, problem.is_empty(), &problem).await;
             }
