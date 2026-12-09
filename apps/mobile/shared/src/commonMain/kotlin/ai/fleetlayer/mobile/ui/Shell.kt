@@ -98,7 +98,8 @@ sealed interface Route {
     data class Conversation(val session: String) : Route
 
     /** A question, step or page waiting for the person, by its Needs you ID. */
-    data class Todo(val id: String) : Route
+    /** `ready`: opened as the next item after an answer, its box taking the keyboard. */
+    data class Todo(val id: String, val ready: Boolean = false) : Route
 
     /** Settings' pages. */
     data object Marks : Route
@@ -368,7 +369,7 @@ private fun Tabs(model: AppModel, start: Start) {
                             screen = { route ->
                                 when (route) {
                                     is Route.Approval -> ApprovalScreen(route.id, back = { todo.pop() }, next = followOn(route.id, todo))
-                                    is Route.Todo -> TodoItemScreen(route.id, back = { todo.pop() }, next = followOn(route.id, todo))
+                                    is Route.Todo -> TodoItemScreen(route.id, back = { todo.pop() }, next = followOn(route.id, todo), ready = route.ready)
                                     is Route.Conversation -> SessionScreen(route.session, back = { todo.pop() })
                                     else -> {}
                                 }
@@ -537,7 +538,7 @@ private fun followOn(id: String, todo: Navigator<Route>): () -> Unit {
             next == null -> todo.pop()
             next.kind == TodoItem.Kind.APPROVAL -> todo.replace(Route.Approval(next.id))
             next.kind == TodoItem.Kind.PROMPT -> next.sessionId?.let { todo.replace(Route.Conversation(it)) } ?: todo.pop()
-            else -> todo.replace(Route.Todo(next.id))
+            else -> todo.replace(Route.Todo(next.id, ready = true))
         }
     }
 }

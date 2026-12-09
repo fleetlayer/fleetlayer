@@ -140,7 +140,7 @@ private fun kindSymbol(kind: TodoItem.Kind): ImageVector = when (kind) {
  * snoozed.
  */
 @Composable
-fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back) {
+fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready: Boolean = false) {
     // Once only: an answer here and the item's leaving the list both move on.
     val leave = remember(id) {
         var gone = false
@@ -227,7 +227,7 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back) {
                     // The message bar's arrow inside the box sends the words alone and keeps the item; the next one opens.
                     WordsField(
                         "Write to the agent", note, chosen = note.isNotBlank(), enabled = !busy, lines = WORDS_LINES,
-                        sending = noteSpins,
+                        sending = noteSpins, ready = ready,
                         send = {
                             problem = null
                             scope.launch {
