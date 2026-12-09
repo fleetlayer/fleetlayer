@@ -1,0 +1,1 @@
+- **The phone's message box holds its send button.** The box and the round send button are one pill, as in Claude's and ChatGPT's apps; as the words grow, the button stays on the last line. Stop, while the agent works, stays beside it.
