@@ -3,6 +3,7 @@ package ai.fleetlayer.mobile.app
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.TodoAction
+import ai.fleetlayer.mobile.core.TodoActed
 import ai.fleetlayer.mobile.core.TodoItem
 import ai.fleetlayer.mobile.core.TodoList
 import ai.fleetlayer.mobile.core.Transport
@@ -29,6 +30,8 @@ import kotlin.test.assertTrue
 private class Gate(private val inner: Transport) : Transport {
     var offline = false
     var refuse: String? = null
+    /** Answers the Needs you list's actions with this body (200) in place of the made-up control plane's. */
+    var answer: String? = null
     /** Holds the Needs you list's actions until completed, as a slow connection does. */
     var hold: CompletableDeferred<Unit>? = null
     val acted = mutableListOf<String>()
@@ -40,6 +43,7 @@ private class Gate(private val inner: Transport) : Transport {
             hold?.await()
             refuse?.let { return TransportResponse(403, """{"error":"forbidden","message":"$it"}""".encodeToByteArray()) }
             acted += "${request.method} $path"
+            answer?.let { return TransportResponse(200, it.encodeToByteArray()) }
         }
         return inner.send(request)
     }
@@ -174,6 +178,45 @@ class TodosTests {
         assertNotNull(todos.item(step))
         assertEquals(TodoState.Refused("Only Dana may finish this."), todos.state(step))
         assertTrue(todos.queued.isEmpty(), "a refused action isn't tried again")
+    }
+
+    @Test
+    fun anAnswerTheControlPlaneDidntTakeKeepsTheItemWithWhy() = runTest {
+        val server = DemoServer(DemoOptions(frozen = true, numbered = false), backgroundScope)
+        val gate = Gate(DemoTransport(server, DemoOptions.ADDRESS))
+        val todos = Todos(backgroundScope, Client(gate), MemoryStore(), approver = { null }) { 1_796_100_000_000 }
+        todos.refresh()
+        val step = "form:server:billing-1:t-1"
+        val why = "The question changed while you were on it: have another look."
+        gate.answer = """{"ok":false,"words":"$why"}"""
+        assertEquals(why, todos.act(TodoAction.Done(step)))
+        assertNotNull(todos.item(step), "not taken: it stays")
+        assertEquals(TodoState.Refused(why), todos.state(step))
+    }
+
+    @Test
+    fun theFleetsNoteAboutAnAnswerShowsForTenMinutesWithWhoAsked() = runTest {
+        val server = DemoServer(DemoOptions(frozen = true, numbered = false), backgroundScope)
+        val gate = Gate(DemoTransport(server, DemoOptions.ADDRESS))
+        var now = 1_796_100_000_000
+        val todos = Todos(backgroundScope, Client(gate), MemoryStore(), approver = { null }) { now }
+        todos.refresh()
+        val step = "form:server:billing-1:t-1"
+        val from = todos.item(step)!!.from.words
+        gate.answer = """{"ok":true,"note":"Its session had ended, and was resumed."}"""
+        assertNull(todos.act(TodoAction.Done(step)))
+        assertNull(todos.item(step))
+        assertEquals("$from: Its session had ended, and was resumed.", todos.freshNote()?.line)
+        now += 11 * 60 * 1000
+        assertNull(todos.freshNote())
+    }
+
+    @Test
+    fun anActionsAnswerReadsLeniently() {
+        assertEquals(TodoActed(true), TodoActed.from(ByteArray(0)))
+        assertEquals(TodoActed(true), TodoActed.from("""{"ok":true}""".encodeToByteArray()))
+        assertEquals(TodoActed(false, words = "No."), TodoActed.from("""{"ok":false,"words":"No."}""".encodeToByteArray()))
+        assertEquals(TodoActed(true, note = "Resumed."), TodoActed.from("""{"ok":true,"note":"Resumed.","x":1}""".encodeToByteArray()))
     }
 
     @Test

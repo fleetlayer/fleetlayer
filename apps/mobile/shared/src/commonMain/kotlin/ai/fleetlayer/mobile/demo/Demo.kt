@@ -873,14 +873,14 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
     private fun todo(): JsonElement {
         val items = mutableListOf<JsonElement>()
         fun from(tab: String, node: String) = obj("session" to "$tab@$node", "node" to node, "sessionId" to "$tab-1")
-        fun step(id: String, title: String, tab: String, node: String, words: String, where: String = "anywhere", page: String? = null): JsonObject {
+        fun step(id: String, title: String, tab: String, node: String, words: String, where: String = "anywhere", page: String? = null, ended: Boolean = false): JsonObject {
             val form = obj(
                 "id" to id.substringAfterLast(':'), "version" to 1, "plugin" to "questions", "title" to title,
                 "questions" to JsonArray(listOf(obj("question" to words, "kind" to "done", "options" to JsonArray(emptyList())))),
             )
             return obj(
                 "id" to id, "kind" to if (page != null) "page" else "task", "title" to title, "from" to from(tab, node), "where" to where,
-                "askedAt" to 1_796_000_000_000, "done" to if (page != null) "looked" else null, "form" to form,
+                "askedAt" to 1_796_000_000_000, "done" to if (page != null) "looked" else null, "form" to form, "ended" to ended,
                 "page" to page?.let { obj("url" to it, "space" to "sam", "folder" to it.substringAfterLast('/')) },
             )
         }
@@ -923,6 +923,8 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         items += step(
             "form:server:support-1:t-4", "Renew the signing certificate", "support", "server",
             "The certificate runs out on the 20th. Renewing takes your passkey on the provider's site.",
+            // Its session has ended: Done resumes it.
+            ended = true,
         )
         val shown = items.map { it as JsonObject }.filter { (it["id"] as JsonPrimitive).content !in todoFinished }.map { item ->
             val id = (item["id"] as JsonPrimitive).content

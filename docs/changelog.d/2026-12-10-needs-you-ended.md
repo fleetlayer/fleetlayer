@@ -1,0 +1,2 @@
+- **Needs you on the phone says when a session has ended.** An item whose session ended says "This session has ended: answering resumes it.", and its words go with its answer or Done, which resume it. A question can be dismissed. What the fleet says about an answer (its ended session resumed, or not) shows at the top of Needs you for ten minutes.
+- **An answer the control plane doesn't take stays.** Done on a step that changed meanwhile keeps the item, saying why, where the phone used to take it off the list.

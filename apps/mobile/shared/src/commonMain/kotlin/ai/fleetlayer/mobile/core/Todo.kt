@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.core
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
@@ -220,6 +221,22 @@ suspend fun <T : Transport> Client<T>.todo(unless: String? = null, wait: Int? = 
     }
 
 /** Carries out an action. One on an item that's already gone answers as done: a retry is harmless. */
-suspend fun <T : Transport> Client<T>.act(action: TodoAction) {
-    raw(action.request)
+suspend fun <T : Transport> Client<T>.act(action: TodoAction): TodoActed = TodoActed.from(raw(action.request))
+
+/**
+ * What the control plane said about an action it answered: whether it was taken (`ok`; Done on a question that
+ * changed meanwhile isn't), why not (`words`), and its note about it, such as an ended session resumed (`note`).
+ */
+data class TodoActed(val taken: Boolean, val words: String? = null, val note: String? = null) {
+    companion object {
+        fun from(body: ByteArray): TodoActed {
+            // An empty or unreadable body from a 2xx is as good as taken: the action went through.
+            val o = runCatching { Json.parseToJsonElement(body.decodeToString()).asObject() }.getOrNull() ?: return TodoActed(true)
+            return TodoActed(
+                taken = lenient { o.optional("ok") { it.asBoolean() } } ?: true,
+                words = lenient { o.optional("words") { it.asString() } }?.takeIf { it.isNotBlank() },
+                note = lenient { o.optional("note") { it.asString() } }?.takeIf { it.isNotBlank() },
+            )
+        }
+    }
 }

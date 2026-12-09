@@ -261,6 +261,19 @@ class Todos(
         unreached = unreached - id
     }
 
+    /** What the fleet said lately about an answer (its ended session resumed, or not), and whose: for ten minutes. */
+    var note: TodoNote? by mutableStateOf(null)
+        private set
+
+    /** The fleet's note about an answer to `id`, from whoever asked it. */
+    fun noted(id: String, text: String) {
+        val from = list.items.firstOrNull { it.id == id }?.from?.words
+        note = TodoNote(from, text, now())
+    }
+
+    /** The note, while it's fresh. */
+    fun freshNote(): TodoNote? = note?.takeIf { now() - it.at < NOTE_SHOWN_MS }
+
     /** Marks an item finished by another route once that was taken (a question answered): it leaves the list. */
     fun finish(id: String) {
         finished = finished + id
@@ -303,8 +316,15 @@ class Todos(
     }
 
     private suspend fun send(action: TodoAction): Sent = try {
-        client.act(action)
-        Sent.Taken
+        val acted = client.act(action)
+        when {
+            // Answered but not taken (a question that changed meanwhile): it stays, saying why.
+            !acted.taken -> Sent.Refused(acted.words ?: "That didn't go through.")
+            else -> {
+                acted.note?.let { noted(action.item, it) }
+                Sent.Taken
+            }
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (e: APIError) {
@@ -381,3 +401,12 @@ class Todos(
         }
     }
 }
+
+/** What the fleet said about an answer, who it was for, and when (ms). */
+data class TodoNote(val from: String?, val text: String, val at: Long) {
+    /** One line: "docs on server: …". */
+    val line: String get() = if (from != null) "$from: $text" else text
+}
+
+/** How long the fleet's note about an answer stays shown, as a conversation shows it. */
+private const val NOTE_SHOWN_MS = 10 * 60 * 1000L
