@@ -72,7 +72,7 @@ if command -v cosign >/dev/null 2>&1; then
 fi
 tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
 lib="$HOME/.local/lib/fleetlayer"
-binaries="fleetlayer fleetlayer-node fleetlayer-herdr fleetlayer-rex fleetlayer-orca fleetlayer-tmux fleetlayer-claude-code fleetlayer-harness fleetlayer-acp fleetlayer-summaries fleetlayer-file-sync fleetlayer-ai-auth fleetlayer-claude-accounts fleetlayer-pages fleetlayer-control fleetlayer-gateway fleetlayer-signin fleetlayer-shared-folders fleetlayer-scheduler fleetlayer-leases fleetlayer-machines fleetlayer-presence fleetlayer-questions fleetlayer-mail fleetlayer-plane-signer fleetlayer-capacity fleetlayer-spend fleetlayer-cookies fleetlayer-1password fleetlayer-egress fleetlayer-herdr-fleet fleetlayer-dashboard fleetlayer-matrix fleetlayer-slack fleetlayer-approve-mac fleetlayer-sync-server"
+binaries="fleetlayer fleetlayer-node fleetlayer-herdr fleetlayer-rex fleetlayer-orca fleetlayer-tmux fleetlayer-claude-code fleetlayer-harness fleetlayer-acp fleetlayer-summaries fleetlayer-file-sync fleetlayer-ai-auth fleetlayer-claude-accounts fleetlayer-pages fleetlayer-control fleetlayer-gateway fleetlayer-signin fleetlayer-shared-folders fleetlayer-scheduler fleetlayer-leases fleetlayer-machines fleetlayer-presence fleetlayer-questions fleetlayer-mail fleetlayer-plane-signer fleetlayer-capacity fleetlayer-spend fleetlayer-cookies fleetlayer-1password fleetlayer-egress fleetlayer-herdr-fleet fleetlayer-dashboard fleetlayer-matrix fleetlayer-slack fleetlayer-approve-mac fleetlayer-cells fleetlayer-sync-server"
 mkdir -p "$lib/versions" "$HOME/.local/bin"
 # A node's update left half done is replaced by this install: its journal and staged files go, or the node would
 # finish that older update over this one when it next starts.
