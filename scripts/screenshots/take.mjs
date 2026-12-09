@@ -138,6 +138,20 @@ async function sessionWindow(page, theme, width, path = "/sessions/workers/d1f0"
 // Fleetlayer's select open (web/select.js, sc-11036): New session's Machine list, the chosen machine ticked and the
 // pointer on the next one, so the list, its tick and its hover row are in VisualCI too. Shot at 1440 around the field and
 // its list. Options are picked by role: Playwright's selectOption can't reach the drawn list.
+/** Wait until `locator`'s box is the same for five frames running (at most 5 seconds), so a shot clipped to it is taken
+ * after whatever lays out late around it. */
+async function stillBox(page, locator) {
+  let last = "";
+  let same = 0;
+  for (let i = 0; i < 300 && same < 5; i++) {
+    const b = await locator.boundingBox();
+    const key = b ? `${b.x},${b.y},${b.width},${b.height}` : "";
+    same = key && key === last ? same + 1 : 0;
+    last = key;
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => r())));
+  }
+}
+
 async function selectOpen(page, theme) {
   await page.goto(base + "/sessions/new", { waitUntil: "networkidle" });
   await page.evaluate(() => document.fonts.ready);
@@ -261,7 +275,13 @@ try {
         // The Share form on its own: its "For" sits below the fold of the Details panel in session-share (sc-11058).
         await page.goto(base + "/sessions/workers/d1f0?share=1", { waitUntil: "networkidle" });
         await page.evaluate(() => document.fonts.ready);
-        await page.locator(".share-form").screenshot({ path: `${out}/session-share-form-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
+        // The shot is clipped to the form's box as measured just before it's taken. Anything above it that lays out
+        // late (the page's live refresh, the Sharing list) moves the form down after that, and the shot shows the list
+        // above it instead (sc-11058's shot, once, on a branch that didn't touch the dashboard). So wait until the box
+        // is the same over several frames.
+        const form = page.locator(".share-form");
+        await stillBox(page, form);
+        await form.screenshot({ path: `${out}/session-share-form-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
         if (width === 1440) await selectOpen(page, theme);
       }
       if (!browserKeys && !firstRun && width === 390) await stepNote(page, theme, width);
