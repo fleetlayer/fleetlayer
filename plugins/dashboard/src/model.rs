@@ -809,7 +809,7 @@ impl Snapshot {
                 }
             }
         }
-        s.fleet_refused = matches!(fleet, Err(Failed::Refused(_)));
+        s.fleet_refused = matches!(fleet, Err(Failed::Unauthorized(_)));
         let e = &mut s.errors;
         s.nodes = take(e, "fleet", &fleet, "nodes");
         // A shared session's node is no machine of theirs: its sessions show as shared, not under it.

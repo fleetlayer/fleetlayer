@@ -612,6 +612,8 @@ impl Control {
             .map_err(|e| (e.to_string(), false))?;
         let status = res.status();
         if !status.is_success() {
+            // Taken as the plane's own answer: Fleetlayer's deploys put nothing in front of it that answers these (an
+            // access proxy that did while the plane was down would read as a refusal too).
             let refused = matches!(status.as_u16(), 401 | 403);
             return Err((format!("{status}: {}", error_text(&res.text().await.unwrap_or_default())), refused));
         }

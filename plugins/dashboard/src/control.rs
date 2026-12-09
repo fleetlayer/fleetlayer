@@ -16,8 +16,12 @@ pub struct Control {
 /// Why a call failed, in words for the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failed {
-    /// The token doesn't allow it (403), or isn't accepted (401).
+    /// The control plane turned the request down (400, 409, 422, 429): what it asked isn't allowed now.
     Refused(String),
+    /// The token isn't accepted (401) or doesn't allow it (403): answered by the control plane itself, as Fleetlayer's
+    /// own deploys put nothing in front of it that answers these (an access proxy that did, while the plane was down,
+    /// would read as a refusal too). Waiting won't fix it, so the health check reports it at once (sc-11879).
+    Unauthorized(String),
     /// Not there (404): a request already decided, or a path the control plane doesn't have.
     Missing(String),
     /// Couldn't reach it, or it failed.
@@ -27,7 +31,7 @@ pub enum Failed {
 impl std::fmt::Display for Failed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Failed::Refused(m) | Failed::Missing(m) | Failed::Down(m) => f.write_str(m),
+            Failed::Refused(m) | Failed::Unauthorized(m) | Failed::Missing(m) | Failed::Down(m) => f.write_str(m),
         }
     }
 }
@@ -142,7 +146,8 @@ impl Control {
         match status.as_u16() {
             200..=299 => serde_json::from_str(&body).map_err(|e| Failed::Down(format!("{path}: {e}"))),
             // A refusal in the control plane's own words: its JSON error's message, or the plain text it sent.
-            400 | 401 | 403 | 409 | 422 | 429 => Err(Failed::Refused(words(&body))),
+            401 | 403 => Err(Failed::Unauthorized(words(&body))),
+            400 | 409 | 422 | 429 => Err(Failed::Refused(words(&body))),
             404 => Err(Failed::Missing(if body.trim().is_empty() {
                 format!("{path} isn't there")
             } else {

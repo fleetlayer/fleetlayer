@@ -365,7 +365,7 @@ impl App {
                 let t = enc(&target);
                 let shares = match c.get_for(&format!("/v1/shares?target={t}"), Some(person)).await {
                     Ok(s) => s,
-                    Err(Failed::Refused(_) | Failed::Missing(_)) => return None,
+                    Err(Failed::Refused(_) | Failed::Unauthorized(_) | Failed::Missing(_)) => return None,
                     Err(e) => {
                         tracing::warn!(who = %v.label(), "reading a session's shares: {e}");
                         return None;
@@ -456,7 +456,7 @@ impl App {
                 }
                 Err(e) => Some((
                     format!("the control plane doesn't take the dashboard's token: {e}"),
-                    matches!(e, crate::control::Failed::Refused(_)),
+                    matches!(e, crate::control::Failed::Unauthorized(_)),
                 )),
             };
         }
@@ -1752,7 +1752,7 @@ async fn session_image(
                 let piece = match c.get_for(&path, Some(person)).await {
                     Ok(p) => p,
                     Err(Failed::Missing(_)) => return StatusCode::NOT_FOUND.into_response(),
-                    Err(Failed::Refused(_)) => return StatusCode::FORBIDDEN.into_response(),
+                    Err(Failed::Refused(_) | Failed::Unauthorized(_)) => return StatusCode::FORBIDDEN.into_response(),
                     Err(Failed::Down(_)) => return StatusCode::BAD_GATEWAY.into_response(),
                 };
                 use base64::Engine as _;
@@ -2148,7 +2148,7 @@ async fn admin_page(
     };
     let data = match got {
         Ok(d) => d,
-        Err(Failed::Refused(why)) => return crate::admin::refused(title, &why),
+        Err(Failed::Refused(why) | Failed::Unauthorized(why)) => return crate::admin::refused(title, &why),
         Err(e) => return crate::admin::refused(title, &format!("The control plane didn't answer: {e}.")),
     };
     let f = crate::admin::Forms { csrf: &v.csrf, here };
@@ -2460,7 +2460,7 @@ pub(crate) fn auth_eq(a: &str, b: &str) -> bool {
 
 fn failed_words(e: &Failed) -> String {
     match e {
-        Failed::Refused(m) => format!("The control plane refused: {m}."),
+        Failed::Refused(m) | Failed::Unauthorized(m) => format!("The control plane refused: {m}."),
         Failed::Missing(m) => format!("Nothing to do: {m}."),
         Failed::Down(m) => format!("That didn't go through: {m}."),
     }

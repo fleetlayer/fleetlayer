@@ -88,7 +88,7 @@ pub(crate) async fn lease_end(
             app.cache.forget().await;
             back(true, &format!("Ended lease #{id}. Its holder is told."))
         }
-        Err(Failed::Refused(m) | Failed::Missing(m)) => {
+        Err(Failed::Refused(m) | Failed::Unauthorized(m) | Failed::Missing(m)) => {
             back(false, &format!("Not ended: {}.", m.trim_end_matches('.')))
         }
         Err(e) => back(false, &failed_words(&e)),

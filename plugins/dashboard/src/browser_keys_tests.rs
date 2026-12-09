@@ -316,14 +316,22 @@ async fn a_view_token_dashboard_is_healthy_while_the_control_plane_takes_its_tok
     let (status, _, _) = send(&down, get_with("/healthz", None)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 
-    // A plane that's up and refuses the token won't change its mind: not ready at once (sc-11879).
-    let refusing =
-        axum::Router::new().fallback(|| async { (StatusCode::UNAUTHORIZED, "that token was revoked").into_response() });
+    // A plane that's up and refuses the token won't change its mind: not ready at once (sc-11879). One rate-limiting
+    // everyone reconnecting after a restart (429) isn't a bad token: it waits out the grace like a restart.
+    let (status, _, body) = send(&app_on(&answering(StatusCode::UNAUTHORIZED).await), get_with("/healthz", None)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    let busy = answering(StatusCode::TOO_MANY_REQUESTS).await;
+    let (status, _, body) = send(&app_on(&busy), get_with("/healthz", None)).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "ok"));
+}
+
+/// A control plane that answers every request with `status`, at the URL returned.
+async fn answering(status: StatusCode) -> String {
+    let router = axum::Router::new().fallback(move || async move { (status, "no").into_response() });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, refusing).await });
-    let (status, _, body) = send(&app_on(&url), get_with("/healthz", None)).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    url
 }
 
 /// An older question's "yes" arriving after a newer one's "no" doesn't undo it, nor keep a session started in between

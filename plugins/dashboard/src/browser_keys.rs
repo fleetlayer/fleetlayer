@@ -305,7 +305,9 @@ pub async fn challenge(
             StatusCode::OK,
             json!({"challenge": v["challenge"], "plane": v["plane"], "origin": browser.origin, "kid": kid}),
         ),
-        Err(Failed::Refused(_) | Failed::Missing(_)) => answer(StatusCode::FORBIDDEN, json!({"paired": false})),
+        Err(Failed::Refused(_) | Failed::Unauthorized(_) | Failed::Missing(_)) => {
+            answer(StatusCode::FORBIDDEN, json!({"paired": false}))
+        }
         Err(Failed::Down(e)) => {
             tracing::warn!("asking for a browser key challenge: {e}");
             answer(StatusCode::SERVICE_UNAVAILABLE, json!({"error": "the control plane can't be reached"}))
@@ -341,7 +343,7 @@ pub async fn verify(
     let body = json!({"kid": kid, "challenge": r.challenge, "origin": browser.origin, "sig": r.sig});
     let v = match c.post_for("/v1/browser_keys/verify", &body, None).await {
         Ok(v) => v,
-        Err(Failed::Refused(_) | Failed::Missing(_)) => {
+        Err(Failed::Refused(_) | Failed::Unauthorized(_) | Failed::Missing(_)) => {
             return answer(StatusCode::FORBIDDEN, json!({"signedIn": false}));
         }
         Err(Failed::Down(e)) => {
@@ -380,7 +382,7 @@ pub async fn status(app: &App, kid: &str) -> Result<bool, String> {
     let Source::Control(c) = &app.source else { return Ok(false) };
     match c.get(&format!("/v1/browser_keys/{kid}/status")).await {
         Ok(_) => Ok(true),
-        Err(Failed::Refused(_) | Failed::Missing(_)) => Ok(false),
+        Err(Failed::Refused(_) | Failed::Unauthorized(_) | Failed::Missing(_)) => Ok(false),
         Err(Failed::Down(e)) => Err(e),
     }
 }
