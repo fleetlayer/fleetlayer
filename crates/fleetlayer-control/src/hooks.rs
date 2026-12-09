@@ -210,6 +210,7 @@ pub fn read(endpoint: &db::Endpoint, headers: &HeaderMap, query: &HashMap<String
         Reader::Sentry => readers::sentry_events(ch, headers, query, body),
         Reader::Circleci => readers::circleci_events(ch, headers, query, body),
         Reader::Postmark => readers::postmark_events(ch, body),
+        Reader::Visualci => readers::visualci_events(ch, headers, query, body),
         Reader::Github => Some(vec![to_event(ch, headers, query, body)]),
         Reader::Generic => Some(vec![generic_event(ch, headers, query, body)]),
     };

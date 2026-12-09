@@ -98,7 +98,8 @@ fleetlayer unsubscribe infrastructure-alerts
 ## Webhook endpoints: what a sender's deliveries become
 
 Services post webhooks to endpoints the person creates, each feeding one channel. GitHub, Alertmanager, Sentry
-(subject: the project slug) and CircleCI (subject: `<owner/repo>@<branch>`, failures only) are read by built-in
+(subject: the project slug), CircleCI (subject: `<owner/repo>@<branch>`, failures only) and VisualCI (builds waiting
+for review and completed, subject `<project>@<branch>`) are read by built-in
 readers; anything else generically. An endpoint owned by your node (the person ran `fleetlayer admin endpoint
 owner <endpoint> <node>`) is yours to shape, no release needed:
 
@@ -111,7 +112,7 @@ fleetlayer endpoint config uptime --clear
 ```
 
 - Paths read the delivery's JSON body as sent (`pipeline.vcs.branch`; Alertmanager's: each alert, `labels.severity`);
-  filters are `<path>=<a>|<b>` or `<path>!=…`, all must match. `--reader auto|generic|github|alertmanager|sentry|circleci`
+  filters are `<path>=<a>|<b>` or `<path>!=…`, all must match. `--reader auto|generic|github|alertmanager|sentry|circleci|visualci`
   pins the reader. Built-in readers send a short body, not the delivery: the sender's documented payload names the
   paths, or `--reader generic` for a while puts the whole body in each event (`fleetlayer events --all --peek
   --channel <c>`).
