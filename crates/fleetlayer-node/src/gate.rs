@@ -41,7 +41,7 @@ pub struct Gated {
 
 /// Whether a message needs checking, and as what. None for replies to the server, notifications and the methods in
 /// [`UNCHECKED`].
-pub fn gated(text: &str, rules: &BTreeMap<String, Vec<String>>) -> Option<Gated> {
+pub fn gated(text: &str, rules: &BTreeMap<String, Vec<String>>, prefixes: &BTreeMap<String, String>) -> Option<Gated> {
     let v: Value = serde_json::from_str(text).ok()?;
     let method = v.get("method")?.as_str()?;
     if method.starts_with("notifications/") || UNCHECKED.contains(&method) {
@@ -51,7 +51,7 @@ pub fn gated(text: &str, rules: &BTreeMap<String, Vec<String>>) -> Option<Gated>
     if method == "tools/call" {
         let name = v["params"]["name"].as_str().unwrap_or_default().to_string();
         let args = v["params"]["arguments"].clone();
-        return Some(Gated { targets: targets(&name, &args, rules), label: name, args, id });
+        return Some(Gated { targets: targets_with(&name, &args, rules, prefixes), label: name, args, id });
     }
     let label = format!("rpc/{method}");
     let targets = match clean(method, VALUE_CHARS) {
@@ -73,8 +73,23 @@ pub fn reencode(text: &str) -> String {
 /// The targets a call names: its tool name, then, for each argument rule of that tool, `<name>/<value>` for each
 /// value the rule picks out. A rule that picks out nothing, or a value that isn't a short string, refuses the call:
 /// the gate never lets a call through as less than it is.
+#[cfg(test)]
 pub fn targets(name: &str, args: &Value, rules: &BTreeMap<String, Vec<String>>) -> Result<Vec<String>, String> {
+    targets_with(name, args, rules, &BTreeMap::new())
+}
+
+/// The targets a call names, as `targets` does, with each value of a tool in `prefixes` given that prefix where it
+/// lacks it (`target_prefix:`): a server that reads a value with or without a prefix as the same thing (Executor's
+/// `google.gmail.send` and `tools.google.gmail.send`) reaches the policy as one spelling, so a `deny:` or `ask:`
+/// written for one can't be slipped with the other (sc-10696).
+pub fn targets_with(
+    name: &str,
+    args: &Value,
+    rules: &BTreeMap<String, Vec<String>>,
+    prefixes: &BTreeMap<String, String>,
+) -> Result<Vec<String>, String> {
     let name = clean(name, NAME_CHARS).ok_or_else(|| format!("the tool name {name:?} can't be checked"))?;
+    let prefix = prefixes.get(&name).map(String::as_str).unwrap_or_default();
     let Some(pointers) = rules.get(&name) else { return Ok(vec![name]) };
     let mut out = vec![];
     for p in pointers {
@@ -89,6 +104,7 @@ pub fn targets(name: &str, args: &Value, rules: &BTreeMap<String, Vec<String>>) 
                      so the gate can't check it"
                 )
             })?;
+            let s = if s.starts_with(prefix) { s } else { format!("{prefix}{s}") };
             let t = format!("{name}/{s}");
             if !out.contains(&t) {
                 out.push(t);
@@ -413,10 +429,33 @@ mod tests {
         assert!(targets("call", &json!({"calls": {"path": "tools.google.gmail.readThread"}}), &r).is_ok());
     }
 
+    /// A server that reads a path with or without a prefix (Executor: `google.gmail.send` is `tools.google.gmail.send`)
+    /// reaches the policy as one spelling with `target_prefix:`, so a deny written for one can't be slipped with the
+    /// other; a value that has the prefix stays as it is (sc-10696).
+    #[test]
+    fn both_spellings_of_a_path_are_one_target() {
+        let prefixes = BTreeMap::from([("call".to_string(), "tools.".to_string())]);
+        let t = |args: Value| targets_with("call", &args, &executor(), &prefixes).unwrap();
+        assert_eq!(t(json!({"calls": {"path": "google.gmail.send"}})), ["call/tools.google.gmail.send"]);
+        assert_eq!(t(json!({"calls": {"path": "tools.google.gmail.send"}})), ["call/tools.google.gmail.send"]);
+        let both = json!({"calls": [{"path": "google.gmail.send"}, {"path": "tools.google.gmail.send"}]});
+        assert_eq!(t(both), ["call/tools.google.gmail.send"], "the same call once");
+        assert_eq!(
+            targets_with("search", &json!({"query": "x"}), &executor(), &prefixes).unwrap(),
+            ["search"],
+            "a tool with no argument rule is its name"
+        );
+        // Through the gate as a call arrives.
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": "call", "arguments": {"calls": {"path": "google.gmail.send"}}}});
+        let g = gated(&call.to_string(), &executor(), &prefixes).unwrap();
+        assert_eq!(g.targets.unwrap(), ["call/tools.google.gmail.send"]);
+    }
+
     #[test]
     fn every_request_but_setup_and_listing_is_checked() {
         let r = executor();
-        let g = |t: &str| gated(t, &r).map(|g| (g.label, g.targets));
+        let g = |t: &str| gated(t, &r, &BTreeMap::new()).map(|g| (g.label, g.targets));
         assert!(g(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#).is_none());
         assert!(g(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).is_none());
         assert!(g(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
@@ -437,7 +476,7 @@ mod tests {
     #[test]
     fn the_server_gets_the_message_the_checks_read() {
         let dup = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"drop","name":"search"}}"#;
-        let g = gated(dup, &BTreeMap::new()).unwrap();
+        let g = gated(dup, &BTreeMap::new(), &BTreeMap::new()).unwrap();
         assert_eq!(g.label, "search");
         let sent: Value = serde_json::from_str(&reencode(dup)).unwrap();
         assert_eq!(sent["params"]["name"], "search");

@@ -56,6 +56,8 @@ tools:
     check_calls: true                         # check every call with the policy
     call_targets:
       call: ["/calls/*/path"]                 # a call is named by the Executor paths it calls
+    target_prefix:
+      call: "tools."                          # google.gmail.send is checked as tools.google.gmail.send
 ```
 
 The token file must belong to `fleetlayer-gate` with mode 0600 (the node refuses it otherwise), and the address
@@ -107,7 +109,11 @@ whatever its arguments (`acl apply` warns about it).
 
 Apply it (`fleetlayer admin acl apply`, or let the control plane read the file itself), and check it with
 `fleetlayer admin acl explain --from inbox@triage --can call --to tool:executor/call/tools.google.gmail.send@gate`.
-Paths are whatever Executor calls them: `search` lists them. The gate takes paths of ASCII letters, digits and
+Paths are whatever Executor calls them: `search` lists them. Executor also takes a path without its `tools.` prefix
+(`google.gmail.send`), and `target_prefix` above adds the prefix before the policy sees it, so write rules with it.
+Without `target_prefix`, a `deny:` or `ask:` written for one spelling misses the other: rely on `only:` lists then. An
+app whose name has a hyphen is written dotted, `tools.app-name.tool`, as rules name it: Executor's own
+`tools["app-name"].tool` holds brackets and quotes, which the gate refuses. The gate takes paths of ASCII letters, digits and
 `. _ / : -` only, so a path can't be dressed up (a space, a look-alike letter) to slip past a rule. Keep a test file
 (`acl test`) with the calls that matter, so a renamed path shows up in CI rather than in your inbox.
 

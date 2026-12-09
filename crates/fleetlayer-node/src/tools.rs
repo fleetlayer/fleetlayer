@@ -74,6 +74,11 @@ pub struct ToolConfig {
     /// item of a list). Executor: `{call: ["/calls/*/path"]}`, so a call is `call/tools.google.gmail.send`.
     #[serde(default)]
     pub call_targets: std::collections::BTreeMap<String, Vec<String>>,
+    /// For a tool in `call_targets`, a prefix its server reads each value with or without: the gate adds it where it's
+    /// missing, so one spelling reaches the policy (sc-10696). Executor: `{call: "tools."}`, so `google.gmail.send`
+    /// is checked as `call/tools.google.gmail.send`, like the spelling with the prefix.
+    #[serde(default)]
+    pub target_prefix: std::collections::BTreeMap<String, String>,
     /// MCP tools whose every call is put to the person, whatever the policy allows (a `deny:` rule still refuses):
     /// the 1Password plugin's `[reveal]`. Needs `check_calls: true`.
     #[serde(default)]
@@ -248,6 +253,14 @@ impl ToolConfig {
                 return Err(format!("call_targets.{name}: JSON pointers, each starting with /"));
             }
         }
+        for (name, prefix) in &self.target_prefix {
+            if !self.call_targets.contains_key(name) {
+                return Err(format!("target_prefix.{name}: only for a tool in call_targets"));
+            }
+            if prefix.is_empty() || !prefix.chars().all(|c| c.is_ascii_alphanumeric() || "._-/:".contains(c)) {
+                return Err(format!("target_prefix.{name}: letters, digits and . _ / : - only"));
+            }
+        }
         Ok(())
     }
 
@@ -403,8 +416,9 @@ async fn release(
     let answer: Value = serde_json::from_str(&result).map_err(|_| format!("{via} answered: {result}"))?;
     let sealed = answer["sealed"].as_str().ok_or_else(|| format!("{via} answered: {result}"))?;
     let source = via.rsplit_once('@').map(|(_, n)| n);
-    let items =
-        crate::sync::open_reveal(node, sealed, source, "1password").await.map_err(|e| format!("{via}'s answer couldn't be opened: {e}"))?;
+    let items = crate::sync::open_reveal(node, sealed, source, "1password")
+        .await
+        .map_err(|e| format!("{via}'s answer couldn't be opened: {e}"))?;
     let content = zeroize::Zeroizing::new(items.into_iter().next().map(|i| i.content).unwrap_or_default());
     let mut body: Value = serde_json::from_str(&content).map_err(|e| format!("{via}'s answer: {e}"))?;
     // What the source sealed must be what was asked: for this node, this agent and this page.
@@ -1923,7 +1937,8 @@ async fn mcp_pipe<R, W, S>(
     let kept_focus = focus.clone().zip(focus_tx.clone());
     // A browser connection is one a person's phone may see while it runs (sc-9817): what they type there is masked
     // like a filled secret, and the phone hears which of the agent's tools could read the page back.
-    let reads: Vec<String> = FILL_READERS.iter().filter(|t| effective_filter(&config).permits(t)).map(|t| t.to_string()).collect();
+    let reads: Vec<String> =
+        FILL_READERS.iter().filter(|t| effective_filter(&config).permits(t)).map(|t| t.to_string()).collect();
     let at = kept_bridged.as_ref().zip(focus.as_ref()).and_then(|(b, f)| {
         Some(crate::browser_view::BridgeAt { key: b.key.clone(), path: b.view.clone()?, typed: f.typed.clone(), reads })
     });
@@ -2043,7 +2058,11 @@ async fn mcp_pipe<R, W, S>(
             // thing to the gate (which keeps the last) and another to the server.
             // The control plane's call ID is put on an allowed call (below); a caller's own value never passes.
             let line = crate::gate::with_call_id(&format!("{}\n", crate::gate::reencode(&text)), None);
-            let mut gated = if config.check_calls { crate::gate::gated(&text, &config.call_targets) } else { None };
+            let mut gated = if config.check_calls {
+                crate::gate::gated(&text, &config.call_targets, &config.target_prefix)
+            } else {
+                None
+            };
             let inb = inbound(filter.as_ref(), &text, &node_name, &tool);
             if matches!(inb, Inbound::Forward(Some(_))) {
                 last_call = Some(std::time::Instant::now());
@@ -2490,44 +2509,44 @@ async fn run_hold<R, W>(
             tracing::info!(tool = %tool, caller = %caller, "the connection ended and its server's program was replaced: not keeping it");
             None
         } else {
-        node.tool_connections.park(&tool, &caller, Kept { id, attach: attach_tx, resumed });
-        tracing::info!(tool = %tool, caller = %caller, secs = config.reattach_secs,
+            node.tool_connections.park(&tool, &caller, Kept { id, attach: attach_tx, resumed });
+            tracing::info!(tool = %tool, caller = %caller, secs = config.reattach_secs,
             "the connection ended: keeping its server for the caller to come back");
-        let deadline = tokio::time::sleep(Duration::from_secs(config.reattach_secs));
-        tokio::pin!(deadline);
-        // Once taken over (by `take_parked`), its attach is on the way: only that ends the wait.
-        let mut taken = false;
-        loop {
-            tokio::select! {
-                // An attach (taken over), or none: the entry was replaced by a later server of the caller's.
-                a = attach_rx.recv() => break a,
-                l = out.next_line() => match l {
-                    Ok(Some(_)) => {}
-                    _ => {
-                        node.tool_connections.unpark(&tool, &caller, id);
-                        break None;
+            let deadline = tokio::time::sleep(Duration::from_secs(config.reattach_secs));
+            tokio::pin!(deadline);
+            // Once taken over (by `take_parked`), its attach is on the way: only that ends the wait.
+            let mut taken = false;
+            loop {
+                tokio::select! {
+                    // An attach (taken over), or none: the entry was replaced by a later server of the caller's.
+                    a = attach_rx.recv() => break a,
+                    l = out.next_line() => match l {
+                        Ok(Some(_)) => {}
+                        _ => {
+                            node.tool_connections.unpark(&tool, &caller, id);
+                            break None;
+                        }
+                    },
+                    () = &mut deadline, if !taken => {
+                        if node.tool_connections.unpark(&tool, &caller, id) {
+                            break None;
+                        }
+                        // Taken over (its attach is on the way) or replaced (the channel closes): either ends the wait.
+                        taken = true;
                     }
-                },
-                () = &mut deadline, if !taken => {
-                    if node.tool_connections.unpark(&tool, &caller, id) {
-                        break None;
+                    () = keep.stopping(), if !taken => {
+                        if left_to_keeper(&node, &kept) {
+                            node.tool_connections.unpark(&tool, &caller, id);
+                            tracing::info!(tool = %tool, caller = %caller, "the node is stopping: the keeper keeps the server");
+                            return;
+                        }
+                        if node.tool_connections.unpark(&tool, &caller, id) {
+                            break None;
+                        }
+                        taken = true;
                     }
-                    // Taken over (its attach is on the way) or replaced (the channel closes): either ends the wait.
-                    taken = true;
-                }
-                () = keep.stopping(), if !taken => {
-                    if left_to_keeper(&node, &kept) {
-                        node.tool_connections.unpark(&tool, &caller, id);
-                        tracing::info!(tool = %tool, caller = %caller, "the node is stopping: the keeper keeps the server");
-                        return;
-                    }
-                    if node.tool_connections.unpark(&tool, &caller, id) {
-                        break None;
-                    }
-                    taken = true;
                 }
             }
-        }
         };
         if let Some(a) = attached {
             tracing::info!(tool = %tool, caller = %caller, "the caller came back: it takes its server over");
@@ -2915,7 +2934,11 @@ const CALLER_WAIT: Duration = Duration::from_secs(10);
 /// The calling session's tab, or `-` for a shell. A session starts its MCP servers at launch, often before this node's
 /// plugins have listed it (a session herdr resumes after a restart): wait a little for its tab name, which names its
 /// tab group on the other machine.
-pub(crate) async fn caller_name(node: &Node, session_id: Option<&str>, address: Option<&str>) -> Result<String, String> {
+pub(crate) async fn caller_name(
+    node: &Node,
+    session_id: Option<&str>,
+    address: Option<&str>,
+) -> Result<String, String> {
     caller(node, session_id, address).await.map(|(name, _)| name)
 }
 
@@ -3053,6 +3076,7 @@ mod tests {
             bearer_file: None,
             check_calls: false,
             call_targets: Default::default(),
+            target_prefix: Default::default(),
             always_ask: vec![],
             refuse_origins: vec![],
             allow_fleet_pages: false,
@@ -3165,6 +3189,26 @@ mod tests {
         ] {
             let e = t(bad.clone()).check().unwrap_err();
             assert!(e.contains("never share it as a tool"), "{bad}: {e}");
+        }
+    }
+
+    /// `target_prefix:` names a tool `call_targets` has, and a prefix of the characters a target may hold (sc-10696).
+    #[test]
+    fn a_target_prefix_is_for_a_checked_tool() {
+        let t = |prefix: serde_json::Value| -> ToolConfig {
+            serde_json::from_value(serde_json::json!({"name": "executor", "url": "https://executor.example/mcp",
+                "check_calls": true, "call_targets": {"call": ["/calls/*/path"]}, "target_prefix": prefix}))
+            .unwrap()
+        };
+        assert!(t(serde_json::json!({"call": "tools."})).check().is_ok());
+        assert!(
+            t(serde_json::json!({"execute": "tools."}))
+                .check()
+                .unwrap_err()
+                .contains("only for a tool in call_targets")
+        );
+        for bad in ["", "tools. ", "tools@"] {
+            assert!(t(serde_json::json!({"call": bad})).check().is_err(), "{bad:?}");
         }
     }
 

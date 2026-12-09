@@ -1248,6 +1248,8 @@ tools:
     check_calls: true
     call_targets:                            # argument rules: more of the call's name, from its arguments
       call: ["/calls/*/path"]
+    target_prefix:                           # Executor reads a path with or without "tools.": check it as one
+      call: "tools."
     # always_ask: [execute]                  # these calls always go to the person (below)
 ```
 
@@ -1263,7 +1265,13 @@ pointer picks out of the arguments (`*` for each item of a list, or the value it
 `tool:executor/call/tools.google.gmail.send@gate`, and both must be allowed. A call whose arguments lack what a rule
 names, or hold anything there but a short string of ASCII letters, digits and `. _ / : -`, is refused by the node:
 it never passes as less than it is, and nothing reaches the server that it might read as another path (a space, a
-look-alike letter). The server gets the message as the node parsed it, so a duplicate key means the same to both. The caller is the one the control plane recorded when the stream opened, not whatever the node says.
+look-alike letter). The server gets the message as the node parsed it, so a duplicate key means the same to both.
+
+A server may read two spellings of one value as the same thing. Executor calls `tools.google.gmail.send` whether
+it's written with the `tools.` prefix or without, so a `deny:` or `ask:` naming only one spelling misses the other.
+`target_prefix` gives a tool's values that prefix where they lack it, so both reach the policy as
+`call/tools.google.gmail.send`. Without it, write `only:` lists, which refuse a spelling they don't name, or name
+every spelling in a `deny:` or `ask:` rule. The caller is the one the control plane recorded when the stream opened, not whatever the node says.
 
 Each target is decided as verb `call` by the same policy file, so per-role rules are the usual ones (a role is a Unix
 user with its own node, `*@<node>`):
