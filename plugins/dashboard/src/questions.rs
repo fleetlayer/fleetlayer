@@ -24,6 +24,15 @@ use tokio::sync::Mutex;
 use crate::model::{Session, Snapshot};
 use crate::views::{enc, esc};
 
+/// Send, inside a box at its right edge, shown once there are words (DESIGN.md, "Every item that needs you has a box
+/// to write in"; as on the phone). `attrs` go on the button: a name and value, a data hook.
+pub fn send_arrow(attrs: &str) -> String {
+    format!(
+        r#"<button type="submit" class="box-send" aria-label="Send"{attrs}>{}</button>"#,
+        crate::icons::icon("arrow-up")
+    )
+}
+
 /// How many answers each person's "Answered recently" keeps, and for how long.
 const RECENT_MAX: usize = 10;
 const RECENT_MS: i64 = 24 * 60 * 60 * 1000;
@@ -242,7 +251,8 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
             let text = q.kind == FormKind::Text;
             let _ = write!(
                 o,
-                r#"<label class="prompt-other"><span class="sr-only">Your own answer to question {}</span><textarea name="t{i}" rows="{}" maxlength="8000" placeholder="{}"></textarea></label>"#,
+                r#"<label class="prompt-other{}"><span class="sr-only">Your own answer to question {}</span><textarea name="t{i}" rows="{}" maxlength="8000" placeholder="{}"></textarea>{}</label>"#,
+                if one_click { " box" } else { "" },
                 i + 1,
                 if text || one_click { 3 } else { 1 },
                 if text {
@@ -253,14 +263,15 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
                     "Add a note"
                 } else {
                     "Or write your own"
-                }
+                },
+                if one_click { send_arrow(" data-step-send") } else { String::new() },
             );
         }
         o.push_str("</fieldset>");
     }
     if one_click {
         // Send gives their words alone; Done marks it done, with their words when they wrote some.
-        o.push_str(r#"<div class="prompt-send q-step"><button type="submit" class="btn btn-sm btn-primary" name="q0" value="0" data-step-done>Done</button><button type="submit" class="btn btn-sm" data-step-send>Send</button><button type="submit" class="btn btn-sm q-dismiss" name="dismiss" value="1" title="End this question without answering it: its agent is told">Dismiss</button></div></form>"#);
+        o.push_str(r#"<div class="prompt-send q-step"><button type="submit" class="btn btn-sm btn-ghost q-dismiss" name="dismiss" value="1" title="End this question without answering it: its agent is told">Dismiss</button><button type="submit" class="btn btn-sm btn-primary" name="q0" value="0" data-step-done>Done</button></div></form>"#);
     } else if answerable {
         o.push_str(r#"<div class="prompt-send q-send"><button type="submit" class="btn btn-sm btn-primary">Send</button><button type="submit" class="btn btn-sm q-dismiss" name="dismiss" value="1" title="End this question without answering it: its agent is told">Dismiss</button></div></form>"#);
     } else if let Err(why) = can {

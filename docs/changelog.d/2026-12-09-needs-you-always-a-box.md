@@ -10,6 +10,10 @@
   refresh, with the scroll position and anything typed, and when the open item is answered elsewhere (or by you) the
   next one below it opens, never the first. A browser check in CI fails if it ever jumps again.
 - **Answering on Needs you moves straight to the next item.** An answer, Done, Approve, Deny or words sent to the
-  agent open the next one at once, below it in the list, else above, with its box ready to type in. It never sits on
+  agent show a spinner on the button until it's taken, then open the next one, below it in the list, else above, with its box ready to type in. It never sits on
   the answered item or goes back to the first, and Cmd+Enter works the same as the button. With nothing left the list
-  says "All caught up".
+  says "All caught up". A refused answer stays on its item with why and your words. Send is now a round arrow inside
+  the box, shown once there's something to send.
+- **The Send spinner is calm.** It spun frantically because every live update took the card out of the page and put
+  it back, starting the spinner over, and an answer sets off several updates at once. Now the page waits for the
+  answer before it updates, and the spinner is a small, slow quarter arc.

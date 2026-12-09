@@ -85,7 +85,8 @@ Use a token by name. A value that doesn't exist yet goes into the token block fi
 - One easing for things that arrive (`--ease-out`), one for things that leave (`--ease-in`). Durations are
   `--dur-short` and `--dur-med`.
 - Animate transform and opacity only.
-- Spinners turn once every 1.1 s.
+- Spinners turn once every 1.4 s: a quarter arc on a faint ring, small. A spinner never starts over while it shows:
+  nothing re-renders the control it's on (a live update waits until the post is back).
 - Motion explains a change (something moved, arrived or finished). It never only decorates.
 - `prefers-reduced-motion` turns spatial motion into a short crossfade.
 
@@ -147,6 +148,9 @@ One of each. A new variant needs a reason in its commit, and an entry here.
   a prompt or a request: each one, on every surface, takes anything else the person wants to tell its agent, and
   sends it. It's how they redirect an agent (Nathan, 9 Dec 2026: without it the page "isn't going to work at all"). No
   asker can turn it off, and it's never folded behind a button. No "Can't do it" button either: the box says it.
+  Send is a round arrow inside the box at its right edge, shown once there are words, as on the phone; never a
+  separate Send button. Every item reads in one order: what's asked, then the box, then the decision (Done as the
+  primary button with Dismiss quiet beside it; Deny and Approve under the box), so writing comes before deciding.
 - **One status language in every list.** Working, waiting on you, done and failed look the same in the dashboard, the
   phone and the session manager's tabs: the same state colour, the same glyph, the same word.
 - **What someone typed survives.** A draft outlives a restart, a sign-in that lapsed and a lost connection, and comes
@@ -156,9 +160,10 @@ One of each. A new variant needs a reason in its commit, and an entry here.
   you). When the open item goes (answered elsewhere), the next one below it opens, never the first (Nathan, 9 Dec 2026:
   "absolutely never ever let that happen"). `scripts/screenshots/needs-you-place.mjs` checks it in CI.
 - **Answering moves you on.** Once an item is answered (an answer, Done, Approve, Deny, or words sent to its agent),
-  the next one opens straight away, its box ready to type in: the one below it in the list as filtered, else the one
+  the button shows a calm spinner until the answer is taken, so you know it went through; then the next one opens, its box ready to type in: the one below it in the list as filtered, else the one
   above, never a blank pane and never back to the first. With nothing left, the list's "All caught up". The address
-  follows (`?item=`), and Cmd+Enter does the same as the button (Nathan, 9 Dec 2026).
+  follows (`?item=`), and Cmd+Enter does the same as the button (Nathan, 9 Dec 2026). A refused answer stays on its
+  item, says why and keeps the words, with Send ready again. Never moved on before it's taken.
 - **Trust prompts have one look that only Fleetlayer draws.** Approvals, pairing ("Connect to laptop?") and grants
   show exactly what's being allowed (the command, the machine, the key fingerprint), in Fleetlayer's own words. Text
   from the requester appears inside them only as marked outside data, never as the prompt's title or buttons.

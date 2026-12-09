@@ -188,7 +188,11 @@ const todoOnward = (gone) => {
   location.assign(next ? `/needs-you?item=${encodeURIComponent(next)}` : "/needs-you");
 };
 document.addEventListener("submit", (e) => {
-  if (e.target.matches?.(".todo-pane form.row-actions")) sessionStorage.setItem("fleetlayer:todo-ready", "1");
+  if (e.target.matches?.(".todo-pane form.row-actions")) {
+    sessionStorage.setItem("fleetlayer:todo-ready", "1");
+    // Approve or Deny: the same calm spinner until the decision comes back.
+    e.submitter?.classList.add("is-busy");
+  }
 });
 // Arrived from answering one: the next one's box is ready to type in.
 if (location.pathname === "/needs-you" && sessionStorage.getItem("fleetlayer:todo-ready")) {
@@ -384,6 +388,13 @@ const setCounts = (() => {
     if (busy) { if (now) again = true; return; }
     const a = document.activeElement;
     if (!now && main.contains(a) && a.matches("button, input, textarea, a.btn") && !a.closest("[data-keep]")) return;
+    // Something is being sent: the view waits until it's done. Swapping the page around a card takes it out and puts
+    // it back, which starts its spinner over; an answer sets off several changes at once, so the spinner jumped back
+    // again and again and looked frantic (Nathan, 8 and 9 Dec). It looks again, without a request, until it's sent.
+    if (main.querySelector(".is-sending")) {
+      setTimeout(() => tick(true), 300);
+      return;
+    }
     busy = true;
     try {
       // Needs you asks for the item the address has open, whatever the page was first loaded with.
@@ -1121,16 +1132,10 @@ document.addEventListener("submit", (e) => {
 (() => {
   const ready = (f) => {
     if (f.classList.contains("is-sending")) return;
-    // A lone step (sc-10984): Done sends at once; Send waits for words. Once there are words, Send leads and Done steps
-    // back (Done still sends the words with it).
+    // A lone step (sc-10984): Done sends at once, with any words; the box's arrow sends the words alone.
     if (f.matches("[data-one-click]")) {
       const note = f.querySelector("[data-step-send]");
-      const words = Boolean(f.querySelector("textarea")?.value.trim());
-      if (note) {
-        note.disabled = !words;
-        note.classList.toggle("btn-primary", words);
-      }
-      f.querySelector("[data-step-done]")?.classList.toggle("btn-primary", !words);
+      if (note) note.disabled = !f.querySelector("textarea")?.value.trim();
       return;
     }
     const send = f.querySelector(".prompt-send button:not(.q-dismiss)");
@@ -1165,7 +1170,8 @@ document.addEventListener("submit", (e) => {
     const f = e.target.closest?.("form.q-answer, .todo-pane .chat-prompt form, form.todo-say");
     if (!f) return;
     e.preventDefault();
-    const send = f.querySelector('[data-step-send]:not([disabled])') || f.querySelector('button[type="submit"]:not([name="dismiss"]):not([disabled])');
+    // The box's own arrow first: in a prompt, the words go with their option, never the first option.
+    const send = e.target.closest?.(".box")?.querySelector(".box-send:not([disabled])") || f.querySelector('[data-step-send]:not([disabled])') || f.querySelector('button[type="submit"]:not([name="dismiss"]):not([disabled])');
     if (send) f.requestSubmit(send);
   });
 

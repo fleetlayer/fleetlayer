@@ -179,9 +179,12 @@ fn a_lone_step_is_one_click_done_with_a_box_beside_it_and_in_a_form_a_box_to_tic
     assert!(!card.contains("Can't do it"), "{card}");
     assert!(
         card.contains(r#"<textarea name="t0" rows="3" maxlength="8000" placeholder="Write to the agent">"#)
-            && card.contains("data-step-send>Send"),
+            && card.contains(r#"<button type="submit" class="box-send" aria-label="Send" data-step-send>"#),
         "{card}"
     );
+    // The box, then Dismiss quietly, then Done as the one primary button.
+    let (b, d, k) = (card.find("box-send").unwrap(), card.find(">Dismiss<").unwrap(), card.find(">Done<").unwrap());
+    assert!(b < d && d < k && card.contains("btn-ghost q-dismiss"), "{card}");
     assert!(!card.contains(r#"type="checkbox""#) && !card.contains(r#"type="radio""#), "{card}");
     // In a form of several questions, Done is a box to tick, sent with the rest.
     let mut two = step.clone();

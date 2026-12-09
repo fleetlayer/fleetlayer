@@ -79,9 +79,12 @@ fn a_request_has_a_box_to_write_to_the_session_that_asked() {
     let o = page(&entries(&[], &approvals, &sessions), None, Ok(()), &c);
     assert!(
         o.contains(r#"<form class="todo-say" data-keep="todo-approval-a1-say" method="post" action="/_/sessions/studio/s7/say">"#)
-            && o.contains(r#"placeholder="Write to the agent""#),
+            && o.contains(r#"placeholder="Write to the agent""#)
+            && o.contains(r#"class="box-send" aria-label="Send""#),
         "{o}"
     );
+    // Writing comes before deciding.
+    assert!(o.find("todo-say").unwrap() < o.find("todo-actions").unwrap(), "{o}");
     let o = page(&entries(&[], &approvals, &[]), None, Ok(()), &c);
     assert!(!o.contains("todo-say"), "no session to write to: {o}");
     let o = page(&entries(&[], &approvals, &sessions), None, Err("read-only"), &c);

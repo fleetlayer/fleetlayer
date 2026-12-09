@@ -7,8 +7,9 @@
 //    open, the words in the box, and each refresh asks for that item.
 // 2. The open item gone (answered elsewhere): the next one below it opens, never the first.
 // 3. Opened without ?item= (the first shows): that one gone, the next below opens, and the list stays the list.
-// 4. An answer sent with Cmd/Ctrl+Enter: the next one below opens straight away, its box ready to type in; words
-//    written to the agent do the same.
+// 4. An answer sent with Cmd/Ctrl+Enter: the button shows a calm spinner until the post comes back, steady through
+//    live refreshes (never started over); then the next one below opens, its box ready to type in. A refused post
+//    keeps the item, says why and keeps the words (Nathan, 9 Dec: he waits to see it went through).
 //
 // Exits non-zero on the first thing that isn't so.
 const base = process.argv[2] ?? "http://127.0.0.1:7690";
@@ -104,10 +105,14 @@ check(!new URL(page.url()).searchParams.has("item"), `the address is left alone:
 check(!(await page.evaluate(() => document.querySelector(".todo")?.classList.contains("has-sel"))), "the list stays the list");
 await page.unroute("**/needs-you?fragment=1*");
 
-// 4. Answering moves on (Nathan, 9 Dec): the answer's post is played as taken, the item stays in the frozen demo.
-await page.route("**/_/questions/**", (route) => route.request().method() === "POST"
-  ? route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, words: "Answered." }) })
-  : route.continue());
+// 4. Answering moves on once the answer is taken (Nathan, 9 Dec): the post is held, then played as taken or refused.
+let release;
+let verdict = { ok: true, words: "Answered." };
+await page.route("**/_/questions/**", async (route) => {
+  if (route.request().method() !== "POST") return route.continue();
+  await new Promise((r) => { release = r; });
+  return route.fulfill({ status: verdict.ok ? 200 : 422, contentType: "application/json", body: JSON.stringify(verdict) });
+});
 let asking = null;
 for (const href of all.slice(0, -1)) {
   await page.goto(`${base}${href}`);
@@ -115,15 +120,47 @@ for (const href of all.slice(0, -1)) {
 }
 check(asking, "an item answered on a question card, with one below it");
 const after = all[all.indexOf(asking) + 1];
+// The spinner's turn so far, in milliseconds; null when there's none.
+const spun = () => page.evaluate(() => {
+  const b = document.querySelector(".todo-pane .is-busy");
+  const a = b?.getAnimations({ subtree: true }).find((x) => x.animationName === "btn-spin");
+  return a ? Number(a.currentTime) : null;
+});
 await page.locator(".todo-pane form.q-answer textarea").first().fill("go with the smaller one");
-await Promise.all([page.waitForURL((u) => u.searchParams.get("item") === item(after)), page.keyboard.press("Control+Enter")]);
+await page.keyboard.press("Control+Enter");
+await page.waitForTimeout(150);
+let turn = await spun();
+check(turn !== null, "the pressed button shows a spinner while the answer goes");
+check(await page.evaluate(() => document.querySelectorAll(".todo-pane .is-busy").length) === 1, "one spinner, not two");
+// Live updates while it's out: the spinner keeps turning, never starts over, and the item stays.
+await page.evaluate(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); });
+for (let i = 0; i < 8; i++) {
+  await page.waitForTimeout(120);
+  const t = await spun();
+  check(t !== null && t > turn, `the spinner went on turning (${turn} then ${t})`);
+  turn = t;
+}
+check(await open() === asking, "still on the item while its answer is out");
+await Promise.all([page.waitForURL((u) => u.searchParams.get("item") === item(after)), release()]);
 await page.waitForLoadState("load");
-check(await open() === after, `the next one below opens after answering (${after}), not ${await open()}`);
+check(await open() === after, `the next one below opens once the answer is taken (${after}), not ${await open()}`);
 const ready = await page.evaluate(() => {
   const box = document.querySelector(".todo-pane textarea, .todo-pane input[type=text]");
   return !box || document.activeElement === box;
 });
 check(ready, "its box is ready to type in");
+// Refused: the item stays, says why, keeps the words, and Send works again.
+verdict = { ok: false, words: "Someone dismissed that question." };
+await page.goto(`${base}${asking}`);
+await page.locator(".todo-pane form.q-answer textarea").first().fill("kept when refused");
+await page.keyboard.press("Control+Enter");
+await page.waitForTimeout(150);
+release();
+await page.waitForTimeout(400);
+check(await open() === asking && item(page.url()) === item(asking), `a refused answer stays on its item: ${page.url()}`);
+check((await page.locator(".todo-pane .prompt-note").first().textContent()).includes("dismissed"), "it says why");
+check(await page.locator(".todo-pane form.q-answer textarea").first().inputValue() === "kept when refused", "the words are still there");
+check(await page.evaluate(() => !document.querySelector(".todo-pane .is-busy") && !document.querySelector(".todo-pane form.q-answer button[disabled]:not([data-step-send])")), "Send works again");
 await page.unroute("**/_/questions/**");
 
 await browser.close();

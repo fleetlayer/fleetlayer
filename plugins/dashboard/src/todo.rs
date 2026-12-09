@@ -209,7 +209,7 @@ fn detail(e: &Entry<'_, '_>, next: Option<&str>, can: Result<(), &str>, c: &Ctx)
             let back = next.map(|k| format!("/needs-you?item={}", enc(k))).unwrap_or_else(|| "/needs-you".into());
             let c = &Ctx { can_act: c.can_act, csrf: c.csrf, now: c.now, stepup: c.stepup, here: &back };
             format!(
-                r#"<section class="todo-approval"><h2>{}</h2><div class="todo-from"><span>{}</span></div><div class="todo-ask">{}{}</div>{}<div class="todo-actions">{}</div>{}</section>"#,
+                r#"<section class="todo-approval"><h2>{}</h2><div class="todo-from"><span>{}</span></div><div class="todo-ask">{}{}</div>{}{}<div class="todo-actions">{}</div></section>"#,
                 ask_title(a),
                 asker_title(&a.from),
                 a.detail
@@ -223,10 +223,11 @@ fn detail(e: &Entry<'_, '_>, next: Option<&str>, can: Result<(), &str>, c: &Ctx)
                     .unwrap_or_default(),
                 a.expires_at.map(|t| format!(" Expires {}.", esc(&views::until(t, c.now)))).unwrap_or_default(),
                 views::agent_words(a),
-                views::approval_buttons(&a.id, &a.verb, a.strong, a.may_decide, c),
+                // Writing comes before deciding, as on the phone.
                 asker
                     .map(|x| say_box(x, &format!("todo-{}", crate::questions::dom_id(&e.key())), can, c))
                     .unwrap_or_default(),
+                views::approval_buttons(&a.id, &a.verb, a.strong, a.may_decide, c),
             )
         }
     }
@@ -240,11 +241,12 @@ fn say_box(x: &Session, dom: &str, can: Result<(), &str>, c: &Ctx) -> String {
         return String::new();
     }
     format!(
-        r#"<form class="todo-say" data-keep="{dom}-say" method="post" action="/_/sessions/{}/{}/say"><input type="hidden" name="csrf" value="{}"><label class="sr-only" for="{dom}-say">Message {}</label><textarea id="{dom}-say" name="text" rows="2" maxlength="100000" placeholder="Write to the agent" required></textarea><div class="prompt-send"><button type="submit" class="btn btn-sm">Send</button></div><p class="todo-say-note" role="status" aria-live="polite"></p></form>"#,
+        r#"<form class="todo-say" data-keep="{dom}-say" method="post" action="/_/sessions/{}/{}/say"><input type="hidden" name="csrf" value="{}"><label class="sr-only" for="{dom}-say">Message {}</label><div class="box"><textarea id="{dom}-say" name="text" rows="2" maxlength="100000" placeholder="Write to the agent" required></textarea>{}</div><p class="todo-say-note" role="status" aria-live="polite"></p></form>"#,
         esc(&enc(&x.node)),
         esc(&enc(&x.session_id)),
         esc(c.csrf),
         esc(&x.name()),
+        crate::questions::send_arrow(""),
     )
 }
 

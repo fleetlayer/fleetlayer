@@ -784,6 +784,25 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 .prompt-other input { margin-top: 0; }
 .prompt-other textarea { margin-top: 0; }
 .prompt-words textarea:focus, .prompt-other input:focus, .prompt-other textarea:focus, .todo-say textarea:focus { outline: none; border-color: var(--color-accent); box-shadow: 0 0 0 3px var(--color-accent-soft); }
+/* A box to write in, with Send as a round arrow inside it at the right edge, shown once there are words (as on the
+   phone; DESIGN.md, "Every item that needs you has a box to write in"). */
+.box { position: relative; display: block; }
+.box textarea { padding-right: 2.75rem; }
+.box-send {
+  position: absolute; right: 0.4375rem; bottom: 0.5rem; display: grid; place-items: center;
+  width: 1.75rem; height: 1.75rem; padding: 0; border: 0; border-radius: 50%; cursor: pointer;
+  background: var(--color-accent-fill); color: var(--color-on-accent);
+  transition: background-color 120ms ease, transform 120ms ease;
+}
+.box-send svg { width: 1rem; height: 1rem; }
+.box-send:hover { background: var(--color-accent-fill-hover); }
+.box-send:active { transform: scale(0.94); }
+.box-send:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.box textarea:placeholder-shown ~ .box-send { display: none; }
+.box-send.is-busy { cursor: progress; pointer-events: none; }
+.box-send.is-busy svg { visibility: hidden; }
+/* Busy, it stays in view even if the box was emptied. */
+.box textarea:placeholder-shown ~ .box-send.is-busy { display: grid; }
 .prompt-send { display: flex; justify-content: flex-end; margin-top: var(--space-2xs); }
 .q-step { gap: var(--space-2xs); align-items: center; }
 .prompt-note { min-height: 0; margin: 0; font-size: var(--text-xs); color: var(--color-ink-2); }
@@ -814,14 +833,18 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 .q-send { flex-direction: row-reverse; justify-content: flex-start; gap: var(--space-2xs); }
 .q-ended { margin: 0; }
 .btn.is-busy { position: relative; color: transparent; pointer-events: none; }
-.btn.is-busy::after {
-  content: ""; position: absolute; inset: 0; margin: auto; width: 1em; height: 1em; border-radius: 50%;
-  border: 2px solid var(--color-ink-2); border-right-color: transparent; border-bottom-color: transparent;
-  animation: btn-spin 1.1s linear infinite;
+/* A button busy sending: a calm spinner, one quarter arc on a faint ring, a full turn every 1.4s. It never restarts
+   while the post is out: the live view waits for it (dashboard.js, tick). */
+.btn.is-busy::after, .box-send.is-busy::after {
+  content: ""; position: absolute; inset: 0; margin: auto; width: 0.875rem; height: 0.875rem; box-sizing: border-box;
+  border-radius: 50%; border: 2px solid color-mix(in oklab, var(--color-ink-2) 25%, transparent);
+  border-top-color: var(--color-ink-2); animation: btn-spin 1.4s linear infinite;
 }
 @keyframes btn-spin { to { transform: rotate(360deg); } }
-.btn-primary.is-busy::after { border-color: #fff #fff transparent transparent; }
-@media (prefers-reduced-motion: reduce) { .btn.is-busy::after { animation-duration: 2s; } }
+.btn-primary.is-busy::after, .box-send.is-busy::after {
+  border-color: color-mix(in oklab, var(--color-on-accent) 30%, transparent); border-top-color: var(--color-on-accent);
+}
+@media (prefers-reduced-motion: reduce) { .btn.is-busy::after, .box-send.is-busy::after { animation-duration: 2.4s; } }
 /* Needs you (sc-11407): the list, and the selected entry beside it; on a phone, one or the other. */
 .todo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: var(--space-md); align-items: start; }
 .todo-list { border: 1px solid var(--color-rule); border-radius: var(--radius-lg); background: var(--color-surface); overflow: hidden; }

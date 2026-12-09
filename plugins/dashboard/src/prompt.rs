@@ -234,9 +234,10 @@ pub fn card(x: &Session, base: &str, csrf: &str, can: Result<(), &str>) -> Strin
                 } else if words {
                     let _ = write!(
                         o,
-                        r#"<details class="prompt-words" open><summary class="prompt-option">{body}</summary><label class="sr-only" for="words{num}">{}</label><textarea id="words{num}" name="words{num}" rows="2" maxlength="100000" placeholder="{}"></textarea><div class="prompt-send"><button type="submit" class="btn btn-sm btn-primary" name="pick" value="{num}">Send</button></div></details>"#,
+                        r#"<details class="prompt-words" open><summary class="prompt-option">{body}</summary><label class="sr-only" for="words{num}">{}</label><div class="box"><textarea id="words{num}" name="words{num}" rows="2" maxlength="100000" placeholder="{}"></textarea>{}</div></details>"#,
                         esc(label(opt)),
-                        if takes_feedback(opt) { "What to change" } else { "What to do instead" }
+                        if takes_feedback(opt) { "What to change" } else { "What to do instead" },
+                        crate::questions::send_arrow(&format!(r#" name="pick" value="{num}""#)),
                     );
                 } else {
                     let _ = write!(
