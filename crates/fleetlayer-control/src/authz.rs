@@ -67,6 +67,8 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     // Hits only in sessions the caller may read without asking (`route::search_transcripts`).
     (m::TRANSCRIPT_SEARCH, Some("read")),
     (m::TRANSCRIPT_SEARCH_ALL, Some("read")),
+    // Decided by the policy's `act_for_people`, which names the plugin on the asking node, never by a verb.
+    (m::ACT_FOR, None),
     // Only the parts that apply to the asking node, which its agents already read from their files.
     (m::INSTRUCTIONS_SHOW, None),
     // Decided in `proposals::propose`: a session of the asking node, for `everyone` or its own node's part, and one

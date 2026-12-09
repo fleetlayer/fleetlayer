@@ -85,8 +85,8 @@ pub async fn search(peer: &Peer, q: &str, person: &str) -> Got {
 /// The sealed summaries in `fleet` (a person's `GET /v1/fleet` answer), opened by the dashboard's node where they're
 /// sealed to it (sc-10505), in place: only the sessions whose summary is sealed are sent, and each comes back opened, or
 /// "Sealed" with `sealedProblem` when the node isn't one of its readers. A dashboard whose node.yaml entry doesn't grant
-/// `transcript.read`, or a node that doesn't answer, leaves them as the control plane sent them ("Sealed").
-pub async fn open_summaries(peer: &Peer, fleet: &mut Value) {
+/// `transcript.read`, a policy that doesn't name it in `act_for_people`, or a node that doesn't answer, leaves them as the control plane sent them ("Sealed").
+pub async fn open_summaries(peer: &Peer, fleet: &mut Value, person: &str) {
     let Some(list) = fleet.get_mut("sessions").and_then(Value::as_array_mut) else { return };
     let sealed: Vec<usize> = (0..list.len()).filter(|i| list[*i]["summary"].get("sealed").is_some()).collect();
     if sealed.is_empty() {
@@ -96,7 +96,7 @@ pub async fn open_summaries(peer: &Peer, fleet: &mut Value) {
         .iter()
         .map(|i| json!({"node": list[*i]["node"], "sessionId": list[*i]["sessionId"], "summary": list[*i]["summary"]}))
         .collect();
-    let p = json!({"fleet": {"sessions": sessions}});
+    let p = json!({"fleet": {"sessions": sessions}, "forPerson": person});
     let opened = match got(peer.request_within(ext::method::SUMMARIES_OPEN, &p, Duration::from_secs(20)).await) {
         Got::Answer(v) => v,
         Got::NotSetUp => return,

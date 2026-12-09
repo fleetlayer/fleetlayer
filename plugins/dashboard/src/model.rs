@@ -1117,8 +1117,8 @@ impl Cache {
                     tokio::join!(mine, self.shared(c));
                 // A signed-in person's sealed summaries, opened by the dashboard's own node where they're sealed to it
                 // (sc-10505): the control plane answered which sessions they may read, and holds only the envelopes.
-                if let (Ok(f), Some(_), Some(peer)) = (fleet.as_mut(), person, self.node.get()) {
-                    crate::through_node::open_summaries(peer, f).await;
+                if let (Ok(f), Some(person), Some(peer)) = (fleet.as_mut(), person, self.node.get()) {
+                    crate::through_node::open_summaries(peer, f, person).await;
                 }
                 let down = matches!(fleet, Err(Failed::Down(_)));
                 let mut s = Snapshot::from_parts(fleet, events, approvals, windows, readings, shared.tools)
