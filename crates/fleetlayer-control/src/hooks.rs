@@ -2822,6 +2822,33 @@ mod tests {
             assert_eq!(stored.len(), 4, "{stored:?}");
         }
 
+        /// A `--branch --failures` subscription on a pull request's branch hears nothing of a bot keeping its comment
+        /// current, however often it edits it (sc-10948: five identical VisualCI edits woke the coordinator for PR #76),
+        /// and still hears a failed run.
+        #[tokio::test]
+        async fn a_failures_branch_subscription_hears_no_bot_comment_edits() {
+            let (app, inbox, ep) = fleet().await;
+            let failures =
+                Subscription { failures: true, ..subscription("fleetlayer/fleetlayer@fix-login", "brancher@laptop") };
+            subscribe(&app, "default", &failures, None).await.unwrap();
+            // The pull request's own event records its branch, so its comments find their way to fix-login.
+            gh(&app, &ep, "pull_request", "o1", pr_event("opened", false)).await;
+            taken(&inbox).await;
+            let edit = json!({"action": "edited", "repository": {"full_name": "fleetlayer/fleetlayer"},
+                "sender": {"login": "visualci-com[bot]", "type": "Bot"},
+                "issue": {"number": 12, "title": "Fix the login form", "pull_request": {"url": "https://x"}},
+                "comment": {"user": {"login": "visualci-com[bot]", "type": "Bot"}, "body": "Build 41: waiting",
+                    "html_url": "https://github.com/fleetlayer/fleetlayer/pull/12#issuecomment-1"}});
+            for n in 0..5 {
+                gh(&app, &ep, "issue_comment", &format!("e{n}"), edit.clone()).await;
+            }
+            assert!(taken(&inbox).await.is_empty(), "no bot edit wakes it");
+            let mut failed = run("CI", 7, "completed", Some("failure"));
+            failed["workflow_run"]["head_branch"] = json!("fix-login");
+            gh(&app, &ep, "workflow_run", "f1", failed).await;
+            assert_eq!(taken(&inbox).await.len(), 1, "a failure still does");
+        }
+
         /// A green run on a pull request's branch that only a watch hears reaches the watcher, never the channel's
         /// fallback: the fallback takes GitHub's CI only when it failed on a default branch, however the event came to
         /// be published (4 Dec 2026, a coordinator was sent another repository's green run). A failure on main still
