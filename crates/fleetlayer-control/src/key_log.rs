@@ -60,7 +60,7 @@ pub fn log() -> &'static Log {
 /// has a leaf for that record (one record, one leaf: a second would be a fork), and when its subject has leaves and
 /// this one isn't the next (nodes take a record only as its subject's newest, and read a gap as the plane hiding one).
 ///
-/// Nothing is taken until version 1's rows are all logged again ([`rebuild`], at start, before the plane serves; a
+/// Nothing is taken until version 1's rows are all logged again ([`rebuild`], at start, in the background; a
 /// plane that never had them is marked so by its migration): a record taken meanwhile would go in ahead of its
 /// subject's older rows and leave a gap for good.
 pub async fn append(conn: &mut SqliteConnection, leaf: &KeyLeaf) -> anyhow::Result<Receipt> {
