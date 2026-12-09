@@ -8,127 +8,26 @@
 #![cfg(unix)]
 
 mod common;
+#[path = "common/fleet.rs"]
+mod fleet;
 
+use fleet::{Machine, wait_until};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 fn bin_dir() -> PathBuf {
     common::bin_dir(&["fleetlayer-control", "fleetlayer-node", "fleetlayer-leases"])
 }
 
-fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(secs);
-    while Instant::now() < until {
-        if f() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(300));
-    }
-    panic!("timed out waiting for {what}");
-}
-
-struct Machine {
-    home: PathBuf,
-    instance: String,
-}
-
-impl Machine {
-    fn new(root: &Path, name: &str) -> Machine {
-        let home = root.join(name);
-        std::fs::create_dir_all(&home).unwrap();
-        // Unique to this test's folder: tests run side by side, each with a machine called hub, and an instance shared
-        // between them would have node_fds count the other test's node too (it failed so once in a full run).
-        let dir = root.file_name().unwrap_or_default().to_string_lossy();
-        let tag = &dir[dir.len().saturating_sub(6)..];
-        Machine { home, instance: format!("leases-{name}-{tag}") }
-    }
-
-    fn command(&self, program: &str) -> Command {
-        let dir = bin_dir();
-        let mut c = Command::new(dir.join(program));
-        c.env("HOME", &self.home)
-            .env("FLEETLAYER_INSTANCE", &self.instance)
-            .env("FLEETLAYER_MOVE_SERVICES", "process")
-            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
-            .env_remove("XDG_CONFIG_HOME")
-            .env_remove("XDG_RUNTIME_DIR")
-            .env_remove("FLEETLAYER_CONFIG")
-            .env_remove("FLEETLAYER_SOCKET")
-            .env_remove("FLEETLAYER_WHY")
-            .env_remove("FLEETLAYER_PERSON")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("FLEETLAYER_SESSION_ADDRESS")
-            .env_remove("HERDR_PANE_ID")
-            .current_dir(&self.home);
-        c
-    }
-
-    fn fleetlayer(&self, args: &[&str]) -> Output {
-        self.command("fleetlayer").args(args).output().unwrap()
-    }
-
-    fn control_cli(&self, args: &[&str]) -> Output {
-        self.command("fleetlayer-control")
-            .arg("--config")
-            .arg(self.home.join(".config/fleetlayer/control.yaml"))
-            .args(args)
-            .output()
-            .unwrap()
-    }
-
-    fn write(&self, rel: &str, text: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        let p = self.home.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(&p, text).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-
-    /// Start or stop a service. A stop never panics: it runs in `Drop`, where a panic while the test is already
-    /// failing aborts the whole run ("panic in a destructor during cleanup") and hides the test's own message.
-    fn service(&self, verb: &str, component: &str) {
-        let out = self.command("fleetlayer").args(["move-receive", "service", verb, component]).output();
-        if verb == "start" {
-            let out = out.unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        }
-    }
-
-    /// Wait for the node to link, or fail with why: its status (the last error linking) and the end of the node's and
-    /// the control plane's logs (sc-9551: a flaky "timed out waiting for the node to link" said nothing more).
-    fn wait_linked(&self, what: &str) {
-        common::wait_linked(what, &[(&self.home, &|| self.fleetlayer(&["--json", "status"]))]);
-    }
-
-    fn linked(&self) -> bool {
-        let out = self.fleetlayer(&["--json", "status"]);
-        serde_json::from_slice::<serde_json::Value>(&out.stdout).is_ok_and(|s| s["control"]["connected"] == true)
-    }
-
-    fn control(&self, port: u16) {
-        let h = self.home.display();
-        self.write(".local/state/fleetlayer/control/admin-token", &"a".repeat(64));
-        self.write(".local/state/fleetlayer/control/audit-key", &"k".repeat(64));
-        self.write(
-            ".config/fleetlayer/control.yaml",
-            &format!(
-                "db: {h}/.local/state/fleetlayer/control/control.db\nlisten: 127.0.0.1:{port}\nhooks_listen: 127.0.0.1:{}\nadmin_token_file: {h}/.local/state/fleetlayer/control/admin-token\naudit_key_file: {h}/.local/state/fleetlayer/control/audit-key\n",
-                common::free_port()
-            ),
-        );
-    }
-
-    fn node(&self, name: &str, port: u16, token: &str, rest: &str) {
-        let h = self.home.display();
-        self.write(".config/fleetlayer/node-token", token);
-        self.write(
-            ".config/fleetlayer/node.yaml",
-            &format!(
-                "name: {name}\nskills: false\ncontrol:\n  url: \"ws://127.0.0.1:{port}/v1/link\"\n  token_file: {h}/.config/fleetlayer/node-token\n{rest}"
-            ),
-        );
-    }
+/// A machine of this test, its instance unique to this test's folder: tests run side by side, each with a machine
+/// called hub, and an instance shared between them would have node_fds count the other test's node too (it failed so
+/// once in a full run).
+fn machine(root: &Path, name: &str) -> Machine {
+    let mut m = Machine::new(root, name, "leases-", bin_dir());
+    let dir = root.file_name().unwrap_or_default().to_string_lossy();
+    m.instance = format!("leases-{name}-{}", &dir[dir.len().saturating_sub(6)..]);
+    m
 }
 
 const NODE: &str = r#"plugins:
@@ -177,7 +76,7 @@ fn kill9(c: &std::process::Child) {
 #[test]
 fn a_dead_waiter_leaves_the_line_and_a_waiter_keeps_its_place_through_a_restart() {
     let root = tempfile::Builder::new().prefix("flleases").tempdir().unwrap();
-    let mut f = Fleet { hub: Machine::new(root.path(), "hub"), children: vec![], _root: root };
+    let mut f = Fleet { hub: machine(root.path(), "hub"), children: vec![], _root: root };
     let port = common::free_port();
     f.hub.control(port);
     let o = f.hub.control_cli(&["node", "add", "hub", "--no-owner"]);
@@ -312,22 +211,7 @@ fn node_fds(m: &Machine) -> std::collections::BTreeMap<String, usize> {
 /// socket and a held lease.
 #[test]
 fn the_node_keeps_no_files_open_after_its_calls() {
-    let root = tempfile::Builder::new().prefix("flfds").tempdir().unwrap();
-    let f = Fleet { hub: Machine::new(root.path(), "hub"), children: vec![], _root: root };
-    let port = common::free_port();
-    f.hub.control(port);
-    let o = f.hub.control_cli(&["node", "add", "hub", "--no-owner"]);
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let token = String::from_utf8(o.stdout).unwrap().trim().to_string();
-    f.hub.node("hub", port, &token, NODE);
-    f.hub.write(".config/fleetlayer/leases.yaml", "kinds:\n  build:\n    slots: 1\n    ttl: 1h\n");
-    f.hub.write("policy.yaml", "version: 2\ndefault: allow\nask: []\n");
-    let o = f.hub.control_cli(&["acl", "apply", f.hub.home.join("policy.yaml").to_str().unwrap()]);
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    f.hub.service("start", "control");
-    f.hub.service("start", "node");
-    f.hub.wait_linked("the node to link");
-    wait_until("the authority to answer", 60, || line(&f.hub).is_some());
+    let f = one_slot_fleet("flfds");
     let total = |m: &std::collections::BTreeMap<String, usize>| m.values().sum::<usize>();
     // Warm up: whatever is opened once (pools, the first tool process) is open before counting.
     for _ in 0..5 {
@@ -368,7 +252,7 @@ fn the_node_keeps_no_files_open_after_its_calls() {
 /// A fleet with one node running the leases authority, its `build` kind one slot.
 fn one_slot_fleet(prefix: &str) -> Fleet {
     let root = tempfile::Builder::new().prefix(prefix).tempdir().unwrap();
-    let f = Fleet { hub: Machine::new(root.path(), "hub"), children: vec![], _root: root };
+    let f = Fleet { hub: machine(root.path(), "hub"), children: vec![], _root: root };
     let port = common::free_port();
     f.hub.control(port);
     let o = f.hub.control_cli(&["node", "add", "hub", "--no-owner"]);

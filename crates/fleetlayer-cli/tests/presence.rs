@@ -9,113 +9,20 @@
 #![cfg(unix)]
 
 mod common;
+#[path = "common/fleet.rs"]
+mod fleet;
 
+use fleet::{Machine, wait_until};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::time::{Duration, Instant};
 
 fn bin_dir() -> PathBuf {
     common::bin_dir(&["fleetlayer-control", "fleetlayer-node", "fleetlayer-presence"])
 }
 
-fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(secs);
-    while Instant::now() < until {
-        if f() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(300));
-    }
-    panic!("timed out waiting for {what}");
-}
-
-struct Machine {
-    home: PathBuf,
-    instance: String,
-}
-
-impl Machine {
-    fn new(root: &Path, name: &str) -> Machine {
-        let home = root.join(name);
-        std::fs::create_dir_all(&home).unwrap();
-        Machine { home, instance: format!("presence-{name}") }
-    }
-
-    fn command(&self, program: &str) -> Command {
-        let dir = bin_dir();
-        let mut c = Command::new(dir.join(program));
-        c.env("HOME", &self.home)
-            .env("FLEETLAYER_INSTANCE", &self.instance)
-            .env("FLEETLAYER_MOVE_SERVICES", "process")
-            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
-            .env_remove("XDG_CONFIG_HOME")
-            .env_remove("XDG_RUNTIME_DIR")
-            .env_remove("FLEETLAYER_CONFIG")
-            .env_remove("FLEETLAYER_SOCKET")
-            .env_remove("FLEETLAYER_WHY")
-            .env_remove("FLEETLAYER_PERSON")
-            .env_remove("FLEETLAYER_PRESENCE")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("FLEETLAYER_SESSION_ADDRESS")
-            .env_remove("HERDR_PANE_ID")
-            .current_dir(&self.home);
-        c
-    }
-
-    fn fleetlayer(&self, args: &[&str]) -> Output {
-        self.command("fleetlayer").args(args).output().unwrap()
-    }
-
-    fn control_cli(&self, args: &[&str]) -> Output {
-        self.command("fleetlayer-control")
-            .arg("--config")
-            .arg(self.home.join(".config/fleetlayer/control.yaml"))
-            .args(args)
-            .output()
-            .unwrap()
-    }
-
-    fn write(&self, rel: &str, text: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        let p = self.home.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(&p, text).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-
-    /// Start or stop a service. A stop never panics: it runs in `Drop`, where a panic while the test is already
-    /// failing aborts the whole run ("panic in a destructor during cleanup") and hides the test's own message.
-    fn service(&self, verb: &str, component: &str) {
-        let out = self.command("fleetlayer").args(["move-receive", "service", verb, component]).output();
-        if verb == "start" {
-            let out = out.unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        }
-    }
-
-    fn control(&self, port: u16) {
-        let h = self.home.display();
-        self.write(".local/state/fleetlayer/control/admin-token", &"a".repeat(64));
-        self.write(".local/state/fleetlayer/control/audit-key", &"k".repeat(64));
-        self.write(
-            ".config/fleetlayer/control.yaml",
-            &format!(
-                "db: {h}/.local/state/fleetlayer/control/control.db\nlisten: 127.0.0.1:{port}\nhooks_listen: 127.0.0.1:{}\nadmin_token_file: {h}/.local/state/fleetlayer/control/admin-token\naudit_key_file: {h}/.local/state/fleetlayer/control/audit-key\n",
-                common::free_port()
-            ),
-        );
-    }
-
-    fn node(&self, name: &str, port: u16, token: &str, rest: &str) {
-        let h = self.home.display();
-        self.write(".config/fleetlayer/node-token", token);
-        self.write(
-            ".config/fleetlayer/node.yaml",
-            &format!(
-                "name: {name}\nskills: false\ncontrol:\n  url: \"ws://127.0.0.1:{port}/v1/link\"\n  token_file: {h}/.config/fleetlayer/node-token\n{rest}"
-            ),
-        );
-    }
+fn machine(root: &Path, name: &str) -> Machine {
+    Machine::new(root, name, "presence-", bin_dir())
 }
 
 struct Fleet {
@@ -193,7 +100,7 @@ fn text(o: &Output) -> (String, String) {
 #[test]
 fn a_desk_reports_to_the_authority_and_agents_read_and_set_presence() {
     let root = tempfile::Builder::new().prefix("flpres").tempdir().unwrap();
-    let f = Fleet { hub: Machine::new(root.path(), "hub"), laptop: Machine::new(root.path(), "laptop"), _root: root };
+    let f = Fleet { hub: machine(root.path(), "hub"), laptop: machine(root.path(), "laptop"), _root: root };
     let port = common::free_port();
     f.hub.control(port);
     let enrol = |name: &str| {
