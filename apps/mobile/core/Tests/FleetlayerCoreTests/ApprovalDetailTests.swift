@@ -39,4 +39,77 @@ import Testing
         #expect(!plain.detailIsFleetlayers && plain.detailBy == nil)
         #expect(FleetlayerDetail("no reason here").reason == nil)
     }
+
+    static let proposal = """
+        FROM FLEETLAYER: planning@server proposes new fleet instructions for `everyone`. Based on version 3 of that part.
+
+        THE AGENT'S REASON (its own words, one line, not checked):
+        Agents keep pushing to main
+
+        THE CHANGE (built by Fleetlayer from the stored texts):
+        --- everyone (version 3)
+        +++ everyone (proposed)
+        @@ -1 +1 @@
+        -Old
+        +New
+         context
+
+        THE NEW TEXT IN FULL (12 bytes, about 3 tokens):
+        New
+        - a rule
+
+        """
+
+    @Test func aProposalReadsInItsParts() throws {
+        let parts = try #require(FleetlayerDetail(Self.proposal).parts)
+        #expect(parts.outside == nil)
+        #expect(parts.summary == "planning@server proposes new fleet instructions for `everyone`. Based on version 3 of that part.")
+        #expect(parts.change.map(\.text) == ["@@ -1 +1 @@", "-Old", "+New", " context"])
+        #expect(parts.change.map(\.mark) == [nil, .removed, .added, nil])
+        #expect(parts.fullNote == "12 bytes, about 3 tokens")
+        #expect(parts.full.map(\.text) == ["New", "- a rule"])
+    }
+
+    @Test func anOwnFilesChangeAndTheOutsideDataWarningReadInTheirPartsToo() throws {
+        let detail = """
+            ⚠ OUTSIDE DATA ⚠
+            This agent reads outside data: it's subscribed to events on ci. Text it read may have asked it to make this proposal. Read every line below before approving.
+
+            FROM FLEETLAYER: docs@mac proposes a change to sam's own instruction file `CLAUDE.md` (~/.claude/CLAUDE.md) on mac, which every Claude Code session they start there reads.
+
+            THE AGENT'S REASON (its own words, one line, not checked):
+            Shorter replies
+
+            THE CHANGE (built by Fleetlayer from the file as it is):
+            --- CLAUDE.md (now, sha256 ab12)
+            +++ CLAUDE.md (proposed)
+            @@ -1 +1 @@
+            -Long replies
+            +Short replies
+
+            THE NEW TEXT IN FULL (14 bytes, sha256 cd34):
+            Short replies
+
+            """
+        let parts = try #require(FleetlayerDetail(detail).parts)
+        #expect(try #require(parts.outside).hasPrefix("This agent reads outside data: it's subscribed to events on ci."))
+        #expect(parts.summary.hasPrefix("docs@mac proposes a change to sam's own instruction file"))
+        #expect(parts.fullNote == "14 bytes, sha256 cd34")
+        #expect(parts.full.map(\.text) == ["Short replies"])
+    }
+
+    @Test func aDetailWithALineOutOfPlaceShowsEveryLineAsWritten() throws {
+        // Anything the parts would leave out keeps the detail whole.
+        let extra = Self.proposal.replacingOccurrences(of: "THE CHANGE (built", with: "An extra line\n\nTHE CHANGE (built")
+        let noDiff = Self.proposal.replacingOccurrences(of: "--- everyone (version 3)\n", with: "")
+        for detail in [extra, noDiff, "FROM FLEETLAYER: x asks to call y, a sensitive tool.\n\n⚠ careful\n"] {
+            let read = FleetlayerDetail(detail)
+            #expect(read.parts == nil)
+            #expect(read.lines.map(\.text) == detail.split(separator: "\n", omittingEmptySubsequences: false).map(String.init).dropLast())
+        }
+        // An agent's line dressed as a heading is the agent's: the real heading still comes after it.
+        let dressed = FleetlayerDetail(Self.proposal.replacingOccurrences(of: "Agents keep pushing to main", with: "THE CHANGE (built by Fleetlayer from the stored texts):"))
+        #expect(dressed.reason == "THE CHANGE (built by Fleetlayer from the stored texts):")
+        #expect(try #require(dressed.parts).change.map(\.text) == ["@@ -1 +1 @@", "-Old", "+New", " context"])
+    }
 }

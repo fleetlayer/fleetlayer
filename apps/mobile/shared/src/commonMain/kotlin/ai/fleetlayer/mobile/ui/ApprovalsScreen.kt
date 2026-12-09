@@ -294,46 +294,70 @@ fun AgentWords(text: String, style: androidx.compose.ui.text.TextStyle, maxLines
 }
 
 /**
- * A detail the control plane wrote from what it stored (a proposed change: the diff, then the whole new text): the
- * agent's one line on its own, marked as its words, then every line as written, in a box that scrolls.
+ * A detail the control plane wrote from what it stored (a proposed change): read in its parts, the outside-data warning,
+ * who proposes what, the agent's one line marked as its words, the diff, then the whole new text, each box scrolling.
+ * A detail that doesn't read as its parts shows every line as written, under "From Fleetlayer".
  */
 @Composable
 private fun FleetlayersDetail(detail: FleetlayerDetail) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val parts = detail.parts
+        parts?.outside?.let { Notice(NoticeKind.WARNING, it) }
         detail.reason?.takeIf { it.isNotEmpty() }?.let { reason ->
             DetailBox(spacing = 4.dp) {
                 AgentWords(reason, Type.callout, selectable = true)
             }
         }
+        // Everything under this heading is the control plane's own words, built from what it stored.
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Caps("From Fleetlayer")
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 340.dp)
-                    .background(colours.fillQuaternary, RoundedCornerShape(8.dp))
-                    .verticalScroll(rememberScrollState())
-                    .padding(6.dp),
-            ) {
-                SelectionContainer {
-                    Column {
-                        for (line in detail.lines) {
-                            val ink = when (line.mark) {
-                                FleetlayerDetail.Mark.ADDED -> colours.green
-                                FleetlayerDetail.Mark.REMOVED -> colours.red
-                                null -> colours.label
-                            }
-                            Txt(
-                                line.text.ifEmpty { " " },
-                                Type.caption.mono().copy(letterSpacing = 0.05.sp, lineHeight = 16.sp),
-                                ink,
-                                Modifier
-                                    .fillMaxWidth()
-                                    .background(if (line.mark == null) Color.Transparent else ink.copy(alpha = 0.12f))
-                                    .padding(horizontal = 4.dp),
-                            )
-                        }
+            if (parts == null) {
+                CodeBox(detail.lines)
+            } else {
+                Txt(parts.summary, Type.subheadline, colours.secondary)
+                Spacer(Modifier.height(2.dp))
+                Txt("The change", Type.footnote.weight(FontWeight.SemiBold), colours.secondary)
+                CodeBox(parts.change)
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Txt("The new text in full", Type.footnote.weight(FontWeight.SemiBold), colours.secondary)
+                    Spacer(Modifier.width(8.dp))
+                    Txt(parts.fullNote, Type.footnote, colours.tertiary, maxLines = 1)
+                }
+                CodeBox(parts.full.mapIndexed { n, text -> FleetlayerDetail.Line(n, text) })
+            }
+        }
+    }
+}
+
+/** Lines in the code face in a box that scrolls, a diff's added and removed lines tinted. */
+@Composable
+private fun CodeBox(lines: List<FleetlayerDetail.Line>) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(max = 340.dp)
+            .background(colours.fillQuaternary, RoundedCornerShape(8.dp))
+            .verticalScroll(rememberScrollState())
+            .padding(6.dp),
+    ) {
+        SelectionContainer {
+            Column {
+                for (line in lines) {
+                    val ink = when (line.mark) {
+                        FleetlayerDetail.Mark.ADDED -> colours.green
+                        FleetlayerDetail.Mark.REMOVED -> colours.red
+                        null -> colours.label
                     }
+                    Txt(
+                        line.text.ifEmpty { " " },
+                        Type.caption.mono().copy(letterSpacing = 0.05.sp, lineHeight = 16.sp),
+                        ink,
+                        Modifier
+                            .fillMaxWidth()
+                            .background(if (line.mark == null) Color.Transparent else ink.copy(alpha = 0.12f))
+                            .padding(horizontal = 4.dp),
+                    )
                 }
             }
         }

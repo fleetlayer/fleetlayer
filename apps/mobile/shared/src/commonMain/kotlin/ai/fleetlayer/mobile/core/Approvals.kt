@@ -314,10 +314,30 @@ data class FleetlayerDetail(
     val lines: List<Line>,
     /** The agent's one line, when the detail has one. */
     val reason: String?,
+    /** The detail in its parts, when every line of it is one the control plane writes; null shows [lines] as written. */
+    val parts: Parts? = null,
 ) {
     enum class Mark { ADDED, REMOVED }
 
     data class Line(val id: Int, val text: String, val mark: Mark? = null)
+
+    /**
+     * A proposed change read in its parts, so it shows as words, a diff and a text rather than the control plane's
+     * headings. Every line of the detail is in one of them except the headings, the diff's two file lines and the
+     * repeat of the agent's line (shown on its own as [reason]).
+     */
+    data class Parts(
+        /** The outside-data warning's words, when the agent reads outside data. */
+        val outside: String?,
+        /** Who proposes what, for whom: the control plane's first sentence, without "FROM FLEETLAYER: ". */
+        val summary: String,
+        /** The diff's hunks, marked. */
+        val change: List<Line>,
+        /** What the control plane says of the new text (its size), as "139 bytes, about 35 tokens". */
+        val fullNote: String,
+        /** The new text in full, line for line. */
+        val full: List<String>,
+    )
 
     companion object {
         /** The line after which one line is the agent's own, as the control plane writes it. */
@@ -363,7 +383,49 @@ data class FleetlayerDetail(
             }
             // The text ends with a line break: no empty line after it.
             if (lines.lastOrNull()?.text?.isEmpty() == true) lines.removeAt(lines.lastIndex)
-            return FleetlayerDetail(lines, reason)
+            return FleetlayerDetail(lines, reason, parts(lines, reasonLine))
+        }
+
+        private const val OUTSIDE = "⚠ OUTSIDE DATA ⚠"
+        private const val FROM = "FROM FLEETLAYER: "
+        private const val CHANGE = "THE CHANGE (built by Fleetlayer"
+        private const val FULL = "THE NEW TEXT IN FULL ("
+
+        /**
+         * The parts, or null when any line isn't where the control plane writes it: then every line shows as written,
+         * so nothing in a detail it didn't expect is ever left out.
+         */
+        private fun parts(lines: List<Line>, reasonLine: Int?): Parts? {
+            val heading = { i: Int, prefix: String -> i != reasonLine && lines[i].text.startsWithCharacters(prefix) }
+            var i = 0
+            var outside: String? = null
+            if (lines.isNotEmpty() && lines[0].text == OUTSIDE) {
+                i = 1
+                val words = mutableListOf<String>()
+                while (i < lines.size && lines[i].text.isNotEmpty()) words.add(lines[i++].text)
+                if (words.isEmpty()) return null
+                outside = words.joinToString(" ")
+                while (i < lines.size && lines[i].text.isEmpty()) i++
+            }
+            if (i >= lines.size || !heading(i, FROM)) return null
+            val summary = lines[i++].text.removePrefix(FROM)
+            while (i < lines.size && lines[i].text.isEmpty()) i++
+            // The agent's line, under its label: shown on its own, so only its place is checked here.
+            if (i < lines.size && lines[i].text == REASON_LABEL && i != reasonLine) {
+                if (reasonLine != i + 1) return null
+                i += 2
+                while (i < lines.size && lines[i].text.isEmpty()) i++
+            }
+            if (i >= lines.size || !heading(i, CHANGE) || !lines[i].text.endsWith(":")) return null
+            i++
+            val full = (i until lines.size).firstOrNull { heading(it, FULL) } ?: return null
+            // The diff: its two file lines, then hunks only.
+            val diff = lines.subList(i, full).toMutableList()
+            if (diff.size < 2 || !diff[0].text.startsWithCharacters("--- ") || !diff[1].text.startsWithCharacters("+++ ")) return null
+            val change = diff.drop(2).dropLastWhile { it.text.isEmpty() }
+            if (change.isEmpty() || !change[0].text.startsWithCharacters("@@")) return null
+            val note = lines[full].text.removePrefix(FULL).removeSuffix("):").takeIf { lines[full].text.endsWith("):") } ?: return null
+            return Parts(outside, summary, change, note, lines.drop(full + 1).map { it.text })
         }
 
         /** Split at each LF that isn't the end of a CR LF (which a reader sees as one character, not this one). */

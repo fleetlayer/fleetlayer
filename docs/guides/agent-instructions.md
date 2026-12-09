@@ -84,8 +84,10 @@ request shows:
 
 Text with characters that don't show (Unicode tag characters, direction overrides, zero-width characters, a lone
 carriage return) can't be proposed: agents would read what you don't see. `instructions set` warns about them too.
-Everything but the reason is written by Fleetlayer, and the apps and pages say so; a detail of several lines is shown
-line for line, with the change's added and removed lines marked.
+Everything but the reason is written by Fleetlayer, and the apps and pages say so. The phone and Mac apps show it in
+its parts: the banner, the agent's reason marked as its own words, then under "From Fleetlayer" who proposed it, the
+change with its added and removed lines marked, and the new text in full. A detail that doesn't read as those parts is
+shown line for line, so nothing in it is ever left out.
 
 Approving applies exactly that text as the next version, unless the part changed after the agent read it: then nothing
 applies, and the agent is told to propose again against the new text. Only one of the tenant's admins can approve one.
