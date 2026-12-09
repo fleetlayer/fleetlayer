@@ -208,7 +208,8 @@ fn table(s: &Snapshot, c: &Ctx, to: &At, leases: &[&Value], columns: &[String], 
                 }
                 _ => String::new(),
             };
-            let _ = write!(o, "<td>{}</td><td>{}</td>", esc(&since), ends);
+            // "in 3 h 35 min" on one line (craftsman, 9 Dec).
+            let _ = write!(o, r#"<td class="nowrap">{}</td><td class="nowrap">{}</td>"#, esc(&since), ends);
         }
         if can_end {
             o.push_str("<td>");

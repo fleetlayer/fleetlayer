@@ -112,7 +112,16 @@ pub(super) fn wrap(page: Page, key: &str, main: String) -> String {
     if tab_page(page) == page {
         o.push_str(&without_h1(main));
     } else {
-        // A page inside a tab keeps its own name, one level down.
+        // A page inside a tab keeps its own name, one level down, under a way back to the tab, so it reads as a page
+        // you went into (craftsman, 9 Dec: not every lease is room on a machine).
+        let back = s.tabs.iter().find(|t| t.page == tab_page(page)).expect("the tab it's in");
+        let _ = write!(
+            o,
+            r#"<a class="page-back" href="{}">{}{}</a>"#,
+            esc(back.href),
+            crate::icons::icon("chevron-right"),
+            esc(back.label)
+        );
         o.push_str(&main.replacen("<h1>", "<h2>", 1).replacen("</h1>", "</h2>", 1));
     }
     o
@@ -165,6 +174,8 @@ mod tests {
         assert!(o.contains(r#"<a href="/capacity" aria-current="page">Capacity</a>"#), "{o}");
         assert!(!o.contains(r#"href="/leases""#), "not a tab: {o}");
         assert!(o.contains(r#"<div class="page-head"><h2>Leases</h2></div>"#), "{o}");
+        assert!(o.contains(r#"<a class="page-back" href="/capacity">"#), "a way back to Capacity: {o}");
+        assert!(o.find("page-back") < o.find("<h2>Leases"), "above the heading: {o}");
     }
 
     #[test]

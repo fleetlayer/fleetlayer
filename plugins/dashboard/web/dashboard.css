@@ -96,7 +96,10 @@ body.app.framed { display: block; background: var(--color-paper); }
 main.wrap { padding-top: 2.5rem; padding-bottom: 4rem; }
 .page-head { display: grid; justify-items: start; gap: 0.375rem; margin-bottom: var(--space-lg); }
 .page-head h1 { font-size: var(--text-2xl); line-height: 1.15; letter-spacing: -0.02em; }
-/* A page inside a tab (Leases under Capacity) keeps its name one level down. */
+/* A page inside a tab (Leases under Capacity) keeps its name one level down, under a way back to the tab. */
+.page-back { display: inline-flex; align-items: center; gap: 0.25rem; margin-bottom: var(--space-2xs); color: var(--color-accent); font-size: var(--text-sm); font-weight: 500; text-decoration: none; }
+.page-back svg.i { width: 1rem; height: 1rem; transform: rotate(180deg); }
+@media (hover: hover) { .page-back:hover { text-decoration: underline; } }
 .page-head h2 { font-size: var(--text-xl); line-height: 1.2; letter-spacing: -0.01em; }
 .page-head:has(> .summary:only-child:empty) { display: none; }
 
