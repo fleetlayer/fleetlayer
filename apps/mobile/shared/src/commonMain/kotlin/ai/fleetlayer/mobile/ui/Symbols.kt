@@ -632,6 +632,19 @@ object Symbols {
         }
     }
 
+    /** checklist: three ticks, each beside its line (the Needs you tab). */
+    val todo = symbol("todo") {
+        for (row in 0 until 3) {
+            val y = 5.2f + row * 6.8f
+            stroke(2.1f) {
+                moveTo(1.6f, y)
+                lineTo(3.6f, y + 2f)
+                lineTo(7.4f, y - 2.2f)
+            }
+            fill { roundRect(10.4f, y - 1.15f, 22.6f, y + 1.15f, 1.15f) }
+        }
+    }
+
     /** gearshape.fill */
     val settings = symbol("settings") {
         fill(evenOdd = true) {

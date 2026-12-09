@@ -1,0 +1,383 @@
+package ai.fleetlayer.mobile.app
+
+import ai.fleetlayer.mobile.core.APIError
+import ai.fleetlayer.mobile.core.Client
+import ai.fleetlayer.mobile.core.SayBackoff
+import ai.fleetlayer.mobile.core.TodoAction
+import ai.fleetlayer.mobile.core.TodoItem
+import ai.fleetlayer.mobile.core.TodoList
+import ai.fleetlayer.mobile.core.Transport
+import ai.fleetlayer.mobile.core.act
+import ai.fleetlayer.mobile.core.asObject
+import ai.fleetlayer.mobile.core.json
+import ai.fleetlayer.mobile.core.jsonObjectOf
+import ai.fleetlayer.mobile.core.lenient
+import ai.fleetlayer.mobile.core.optional
+import ai.fleetlayer.mobile.core.asLong
+import ai.fleetlayer.mobile.core.asString
+import ai.fleetlayer.mobile.core.required
+import ai.fleetlayer.mobile.core.todo
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+
+/**
+ * The Needs you list as the screen shows it (sc-11406): what's in the list itself, in the order asked, then the folded rows.
+ * At the desk, or with presence unknown, everything is one list. Away from it, what needs the desk or one machine
+ * (and what's snoozed until the desk) folds into one row. What's snoozed until a time is one more row.
+ */
+data class TodoGroups(
+    val list: List<TodoItem>,
+    /** Folded into "N for your desk" while the person is away. */
+    val desk: List<TodoItem>,
+    val snoozed: List<TodoItem>,
+) {
+    val isEmpty: Boolean get() = list.isEmpty() && desk.isEmpty() && snoozed.isEmpty()
+
+    /** Whether the item is listed in any group. */
+    fun has(id: String): Boolean = listOf(list, desk, snoozed).any { group -> group.any { it.id == id } }
+
+    /**
+     * The item to open once `id` is answered (Nathan, 9 Dec): the one below it in its own group, or with none below,
+     * the one above. Null when it was the group's only one, or isn't listed.
+     */
+    fun neighbour(id: String): TodoItem? {
+        val group = listOf(list, desk, snoozed).firstOrNull { g -> g.any { it.id == id } } ?: return null
+        val at = group.indexOfFirst { it.id == id }
+        return group.getOrNull(at + 1) ?: group.getOrNull(at - 1)
+    }
+
+    companion object {
+        fun of(items: List<TodoItem>, presence: TodoList.Presence, now: Long): TodoGroups {
+            val list = ArrayList<TodoItem>()
+            val desk = ArrayList<TodoItem>()
+            val snoozed = ArrayList<TodoItem>()
+            for (item in items) {
+                val snooze = item.snooze
+                when {
+                    snooze is TodoItem.Snooze.Until && snooze.ms > now -> snoozed += item
+                    snooze == TodoItem.Snooze.Desk -> when (presence) {
+                        TodoList.Presence.DESK -> list += item
+                        TodoList.Presence.AWAY -> desk += item
+                        // Nobody knows where they are: it waits with the snoozed ones.
+                        TodoList.Presence.UNKNOWN -> snoozed += item
+                    }
+                    presence == TodoList.Presence.AWAY && item.where.needsDesk -> desk += item
+                    else -> list += item
+                }
+            }
+            return TodoGroups(list, desk, snoozed)
+        }
+    }
+}
+
+/** Where the person's action on an item stands. */
+sealed interface TodoState {
+    /** Nothing on its way. */
+    data object Open : TodoState
+
+    /** Sent, with no answer yet: the item stays, with a spinner on what was pressed. */
+    data object Sending : TodoState
+
+    /** Kept on the phone because the fleet couldn't be reached, and tried again until it's taken or cancelled. */
+    data object Unreached : TodoState
+
+    /** Not taken, and why. */
+    data class Refused(val why: String) : TodoState
+}
+
+/** The line an item shows while what the person did waits for a connection. */
+const val TODO_UNREACHED = "Not sent: your fleet couldn't be reached. Trying again."
+
+/**
+ * The person's Needs you list, read from `GET /v1/todo` and kept current by waiting on it. What the person does is written
+ * to the phone first, then sent from this model's own scope (leaving the screen never cancels it), and the item stays
+ * where it is, with a spinner, until the control plane takes it: only then does it leave the list or move. Without a
+ * connection the action stays kept and is tried again; a refusal leaves the item with the reason.
+ */
+class Todos(
+    private val scope: CoroutineScope,
+    private val client: Client<Transport>,
+    private val store: PhoneStore,
+    /** The approver whose read signature brings approvals into the list, once this phone approves. */
+    private val approver: () -> Approver?,
+    private val now: () -> Long,
+) {
+    var list: TodoList by mutableStateOf(TodoList())
+        private set
+
+    /** Whether the list has been read once: before that, an empty list says nothing. */
+    var loaded: Boolean by mutableStateOf(false)
+        private set
+
+    /** Items the person finished here, hidden until the control plane stops listing them. */
+    private var finished: Set<String> by mutableStateOf(emptySet())
+
+    /** Snoozes set here, shown until the control plane's list agrees. */
+    private var snoozes: Map<String, TodoItem.Snooze?> by mutableStateOf(emptyMap())
+
+    /** Why an action on an item wasn't taken, by the item's ID. */
+    var problems: Map<String, String> by mutableStateOf(emptyMap())
+        private set
+
+    /** Actions sent and not answered yet, by the item's ID. */
+    private var inFlight: Map<String, TodoAction> by mutableStateOf(emptyMap())
+
+    /** Items whose kept action couldn't reach the fleet on its last try. */
+    private var unreached: Set<String> by mutableStateOf(emptySet())
+
+    /** Actions kept on the phone until there's a connection. */
+    var queued: List<TodoAction> by mutableStateOf(emptyList())
+        private set
+
+    private var following: Job? = null
+    private var sending: Job? = null
+
+    init {
+        queued = store.read(QUEUE)?.let { text -> lenient { (Json.parseToJsonElement(text) as JsonArray).mapNotNull { actionFromJson(it) } } }.orEmpty()
+        // Kept from before: nothing shows as done until the control plane takes it.
+        unreached = queued.map { it.item }.toSet()
+        if (queued.isNotEmpty()) sendQueued()
+    }
+
+    /** The items as the person last left them. */
+    val items: List<TodoItem>
+        get() = list.items.filter { it.id !in finished }.map { item ->
+            if (item.id in snoozes) item.copy(snooze = snoozes[item.id]) else item
+        }
+
+    fun groups(): TodoGroups = TodoGroups.of(items, list.presence, now())
+
+    /** The badge: what's waiting, less what was finished or snoozed here and not yet read back. */
+    val count: Int
+        get() {
+            val listed = list.items.associateBy { it.id }
+            var n = list.count
+            for (id in finished) if (id in listed && !isSnoozedNow(listed.getValue(id).snooze)) n--
+            for ((id, snooze) in snoozes) {
+                val item = listed[id] ?: continue
+                if (id in finished) continue
+                val was = isSnoozedNow(item.snooze)
+                val is_ = isSnoozedNow(snooze)
+                if (is_ && !was) n-- else if (was && !is_) n++
+            }
+            return n.coerceAtLeast(0)
+        }
+
+    private fun isSnoozedNow(snooze: TodoItem.Snooze?): Boolean = snooze is TodoItem.Snooze.Until && snooze.ms > now()
+
+    fun item(id: String): TodoItem? = items.firstOrNull { it.id == id }
+
+    fun state(id: String): TodoState = when {
+        id in inFlight -> TodoState.Sending
+        id in unreached -> TodoState.Unreached
+        else -> problems[id]?.let { TodoState.Refused(it) } ?: TodoState.Open
+    }
+
+    /** The action on its way for an item (sent, or kept to send), for showing which button it came from. */
+    fun pending(id: String): TodoAction? = inFlight[id] ?: queued.lastOrNull { it.item == id && it !is TodoAction.Note }
+
+    /** Starts reading and waiting on the list. */
+    fun start() {
+        if (following != null) return
+        following = scope.launch {
+            var backoff = SayBackoff()
+            while (true) {
+                try {
+                    read(wait = loaded)
+                    backoff = SayBackoff()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: APIError) {
+                    // Signed out (this device was removed): asking again can't help.
+                    if (e == APIError.SignedOut) break
+                    delay(backoff.next())
+                } catch (_: Exception) {
+                    // No connection, or a control plane without Needs you yet: what's shown stays.
+                    delay(backoff.next())
+                }
+            }
+            following = null
+        }
+    }
+
+    fun stop() {
+        following?.cancel()
+        following = null
+    }
+
+    /** Reads the list now (a pull to refresh, the app coming back). */
+    suspend fun refresh() {
+        try {
+            read(wait = false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    private suspend fun read(wait: Boolean) {
+        val signature = approver()?.let { runCatching { it.readAll() }.getOrNull() }
+        val got = client.todo(unless = list.rev.takeIf { wait }, wait = WAIT.takeIf { wait }, signature = signature) ?: return
+        val ids = got.items.associateBy { it.id }
+        // What the control plane no longer lists, or now lists as it was set here, needs no local stand-in.
+        finished = finished.filter { it in ids }.toSet()
+        snoozes = snoozes.filter { (id, snooze) -> ids[id]?.let { it.snooze != snooze } == true }
+        list = got
+        loaded = true
+    }
+
+    /**
+     * Does what the person asked, and answers once the control plane has: null when it was taken (the item has left or
+     * moved), [TODO_UNREACHED] when the fleet couldn't be reached (kept, and tried again), else why it wasn't taken.
+     * The action is written to the phone before it's sent, and sent from this model's scope.
+     */
+    suspend fun act(action: TodoAction): String? {
+        problems = problems - action.item
+        keep(queued.filter { !sameSlot(it, action) } + action)
+        inFlight = inFlight + (action.item to action)
+        return scope.async {
+            val sent = try {
+                send(action)
+            } finally {
+                inFlight = inFlight - action.item
+            }
+            settle(action, sent)
+        }.await()
+    }
+
+    /** Stops trying to send what's kept for an item: it stays in the list as it was. */
+    fun cancel(id: String) {
+        keep(queued.filter { it.item != id })
+        unreached = unreached - id
+    }
+
+    /** Marks an item finished by another route once that was taken (a question answered): it leaves the list. */
+    fun finish(id: String) {
+        finished = finished + id
+    }
+
+    private fun settle(action: TodoAction, sent: Sent): String? = when (sent) {
+        Sent.Taken -> {
+            keep(queued.filter { it != action })
+            if (queued.none { it.item == action.item }) unreached = unreached - action.item
+            applyLocally(action)
+            null
+        }
+        Sent.NoConnection -> {
+            unreached = unreached + action.item
+            sendQueued()
+            TODO_UNREACHED
+        }
+        is Sent.Refused -> {
+            keep(queued.filter { it != action })
+            if (queued.none { it.item == action.item }) unreached = unreached - action.item
+            problems = problems + (action.item to sent.why)
+            sent.why
+        }
+    }
+
+    private fun applyLocally(action: TodoAction) {
+        when (action) {
+            is TodoAction.Done -> finished = finished + action.item
+            is TodoAction.SnoozeUntil -> snoozes = snoozes + (action.item to TodoItem.Snooze.Until(action.ms))
+            is TodoAction.SnoozeForDesk -> snoozes = snoozes + (action.item to TodoItem.Snooze.Desk)
+            is TodoAction.Unsnooze -> snoozes = snoozes + (action.item to null)
+            is TodoAction.Note -> {}
+        }
+    }
+
+    private sealed interface Sent {
+        data object Taken : Sent
+        data class Refused(val why: String) : Sent
+        data object NoConnection : Sent
+    }
+
+    private suspend fun send(action: TodoAction): Sent = try {
+        client.act(action)
+        Sent.Taken
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: APIError) {
+        when {
+            // Gone already: someone else finished it, or its session withdrew it. As good as done.
+            e is APIError.NotFound -> Sent.Taken
+            e.isTemporary -> Sent.NoConnection
+            e is APIError.Refused && e.reason.isNotBlank() && e.reason.length < 200 -> Sent.Refused(e.reason)
+            else -> Sent.Refused("That didn't go through.")
+        }
+    }
+
+    /** A later snooze replaces an earlier one on the same item; notes each go. */
+    private fun sameSlot(a: TodoAction, b: TodoAction): Boolean {
+        if (a.item != b.item) return false
+        val snooze = { x: TodoAction -> x is TodoAction.SnoozeUntil || x is TodoAction.SnoozeForDesk || x is TodoAction.Unsnooze }
+        return when {
+            snooze(a) && snooze(b) -> true
+            a is TodoAction.Note && b is TodoAction.Note -> a.key == b.key
+            else -> a::class == b::class
+        }
+    }
+
+    private fun keep(actions: List<TodoAction>) {
+        queued = actions
+        store.write(QUEUE, if (actions.isEmpty()) null else JsonArray(actions.map { actionToJson(it) }).toString())
+    }
+
+    /** Sends the kept actions, trying again after a wait while any is left. */
+    private fun sendQueued() {
+        if (sending != null) return
+        sending = scope.launch {
+            val backoff = SayBackoff()
+            while (queued.isNotEmpty()) {
+                delay(backoff.next())
+                for (action in queued.toList()) {
+                    // Cancelled, or being sent from the screen right now.
+                    if (action !in queued || inFlight[action.item] == action) continue
+                    when (val sent = send(action)) {
+                        Sent.NoConnection -> {}
+                        else -> settle(action, sent)
+                    }
+                }
+            }
+            sending = null
+        }
+    }
+
+    companion object {
+        private const val QUEUE = "todo-actions.json"
+
+        /** Seconds a read waits for a change. */
+        private const val WAIT = 50
+
+        internal fun actionToJson(action: TodoAction): JsonElement = when (action) {
+            is TodoAction.SnoozeUntil -> jsonObjectOf("do" to "snooze".json, "item" to action.item.json, "until" to action.ms.json)
+            is TodoAction.SnoozeForDesk -> jsonObjectOf("do" to "desk".json, "item" to action.item.json)
+            is TodoAction.Unsnooze -> jsonObjectOf("do" to "unsnooze".json, "item" to action.item.json)
+            is TodoAction.Note -> jsonObjectOf("do" to "note".json, "item" to action.item.json, "text" to action.text.json, "key" to action.key.json)
+            is TodoAction.Done -> jsonObjectOf("do" to "done".json, "item" to action.item.json, "text" to action.text.json)
+        }
+
+        internal fun actionFromJson(json: JsonElement): TodoAction? = lenient {
+            val o = json.asObject()
+            val item = o.required("item") { it.asString() }
+            when (o.required("do") { it.asString() }) {
+                "snooze" -> TodoAction.SnoozeUntil(item, o.required("until") { it.asLong() })
+                "desk" -> TodoAction.SnoozeForDesk(item)
+                "unsnooze" -> TodoAction.Unsnooze(item)
+                "note" -> TodoAction.Note(item, o.required("text") { it.asString() }, o.required("key") { it.asString() })
+                "done" -> TodoAction.Done(item, o.optional("text") { it.asString() })
+                else -> null
+            }
+        }
+    }
+}

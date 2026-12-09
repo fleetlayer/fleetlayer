@@ -18,10 +18,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,12 +37,12 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,12 +50,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -64,62 +68,6 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-/** What waits for the person's say-so, read every few seconds while the tab is on screen. */
-@Composable
-fun ApprovalsScreen(open: (String) -> Unit) {
-    val model = LocalModel.current
-    val approvals = model.approvals
-    DisposableEffect(approvals) {
-        approvals?.watching = true
-        onDispose { approvals?.watching = false }
-    }
-    val pending = approvals?.pending.orEmpty()
-    Column(Modifier.fillMaxSize().background(colours.background).statusBarsPadding()) {
-        TopTitle("Approvals")
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            val list = rememberLazyListState()
-            ScrollsToTop(list)
-            LazyColumn(Modifier.headerFade { list.scrolled() }, state = list, contentPadding = PaddingValues(top = 4.dp, bottom = LocalBottomClearance.current)) {
-                itemsIndexed(pending, key = { _, row -> row.id }) { i, row ->
-                    CardRow(
-                        Place.of(i, pending.size),
-                        padding = Measure.rowInsets(false),
-                        minHeight = Measure.rowHeight(false),
-                        onClick = { open(row.id) },
-                    ) {
-                        Column(
-                            Modifier.weight(1f).padding(vertical = Measure.rowPadding(false)),
-                            verticalArrangement = Arrangement.spacedBy(Measure.lineGap(false)),
-                        ) {
-                            // The line names who's asking, so it isn't repeated under it.
-                            LineText(row.parts, row.line, Measure.name(false), maxLines = 3)
-                            row.agentDetail?.takeIf { it.isNotBlank() }?.let { AgentWords(it, Type.footnote, maxLines = 2) }
-                            if (row.strong == true || row.createdAt != null) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (row.strong == true) {
-                                        Symbol(Symbols.lockFill, colours.secondary, 12.dp)
-                                        Spacer(Modifier.width(6.dp))
-                                    }
-                                    row.createdAt?.let { at -> AskedAt(at, Measure.detail(false), colours.secondary) }
-                                }
-                            }
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Chevron()
-                    }
-                }
-            }
-            if (pending.isEmpty()) {
-                if (approvals?.enrolment?.active == false) {
-                    Unavailable("Waiting to be confirmed", Symbols.personBadgeKey)
-                } else {
-                    Empty("All caught up")
-                }
-            }
-        }
-    }
-}
 
 /** When a request was made, kept current while it's on screen. */
 @Composable
@@ -138,19 +86,23 @@ fun AskedAt(ms: Long, style: androidx.compose.ui.text.TextStyle, colour: Color, 
  * value. Nothing but the ID comes in, so nothing whoever opened it passed along can be shown or signed.
  */
 @Composable
-fun ApprovalScreen(id: String, back: () -> Unit) {
+fun ApprovalScreen(id: String, back: () -> Unit, next: () -> Unit = back) {
     val model = LocalModel.current
     val approvals = model.approvals
-    if (approvals == null) {
-        LaunchedEffect(Unit) { back() }
+    // Opened before the fleet has loaded (a tapped notification, a started app): wait for this phone's key, which
+    // decides, rather than leaving at once.
+    if (approvals == null || approvals.decider == null) {
         Blank()
         return
     }
     val scope = rememberCoroutineScope()
     val detail = remember(approvals, id) { ApprovalDetail(approvals, scope, id) }
     LaunchedEffect(detail) { detail.follow() }
-    LaunchedEffect(detail.gone) { if (detail.gone) back() }
+    // Decided, here or elsewhere: the next item opens in its place.
+    LaunchedEffect(detail.gone) { if (detail.gone) next() }
     val shown = detail.shown
+    // Which button was pressed (Approve is true), while its decision is on its way.
+    var pressed by remember(id) { mutableStateOf<Boolean?>(null) }
     Pushed("", back, background = colours.screen) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val scroll = rememberScrollState()
@@ -171,7 +123,16 @@ fun ApprovalScreen(id: String, back: () -> Unit) {
                     Box(Modifier.fillMaxWidth().padding(top = 60.dp), contentAlignment = Alignment.Center) { Spinner() }
                 }
             }
-            DecisionBar(detail, Modifier.align(Alignment.BottomCenter)) { approve -> scope.launch { detail.decide(approve) } }
+            DecisionBar(detail, pressed, Modifier.align(Alignment.BottomCenter)) { approve ->
+                pressed = approve
+                scope.launch {
+                    try {
+                        detail.decide(approve)
+                    } finally {
+                        pressed = null
+                    }
+                }
+            }
         }
     }
 }
@@ -181,7 +142,7 @@ private val DETAIL_SIDE = 20.dp
 
 /** Refuse and Approve, over the tab bar, with what went wrong above them. */
 @Composable
-private fun DecisionBar(detail: ApprovalDetail, modifier: Modifier, decide: (Boolean) -> Unit) {
+private fun DecisionBar(detail: ApprovalDetail, pressed: Boolean?, modifier: Modifier, decide: (Boolean) -> Unit) {
     val shown = detail.shown
     Column(
         modifier
@@ -196,15 +157,23 @@ private fun DecisionBar(detail: ApprovalDetail, modifier: Modifier, decide: (Boo
             // One they see but someone else decides: their agent's that goes to an admin, someone else's browser takeover.
             Txt(Copy.Approval.someoneElseDecides, Type.footnote, colours.secondary, align = TextAlign.Center)
         } else {
-            val enabled = shown != null && !detail.busy
+            val enabled = shown != null && !detail.busy && pressed == null
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 BigButton(enabled = enabled, prominent = false, go = { decide(false) }) { ink ->
-                    Txt(Copy.Approval.deny, Type.body, ink, maxLines = 1)
+                    if (pressed == false) {
+                        Spinner(Modifier.semantics { contentDescription = "Sending" }, size = 18.dp, colour = ink)
+                    } else {
+                        Txt(Copy.Approval.deny, Type.body, ink, maxLines = 1)
+                    }
                 }
                 BigButton(enabled = enabled, prominent = true, modifier = Modifier.weight(1f), go = { decide(true) }) { ink ->
-                    Symbol(Symbols.faceid, ink, 20.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Txt(Copy.Approval.approve, Type.body, ink, maxLines = 1)
+                    if (pressed == true) {
+                        Spinner(Modifier.semantics { contentDescription = "Sending" }, size = 18.dp, colour = ink)
+                    } else {
+                        Symbol(Symbols.faceid, ink, 20.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Txt(Copy.Approval.approve, Type.body, ink, maxLines = 1)
+                    }
                 }
             }
         }

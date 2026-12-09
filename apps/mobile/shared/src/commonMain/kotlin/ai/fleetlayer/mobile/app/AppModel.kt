@@ -39,6 +39,7 @@ import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -239,9 +240,12 @@ class AppModel(
     var approvals: Approvals? by mutableStateOf(null)
         private set
 
-    /** Whether this phone answers for the fleet, so the Approvals tab shows, and how many requests wait. */
+    /** Whether this phone answers for the fleet: approvals come under Needs you then. */
     val approvalsShown: Boolean get() = approvals.let { it != null && (it.enrolment != null || it.chain != null) }
-    val approvalsPending: Int get() = approvals?.pending?.size ?: 0
+
+    /** Everything waiting for the person in the fleet shown: the Needs you tab and its badge. */
+    var todos: Todos? by mutableStateOf(null)
+        private set
 
     /** How many Claude accounts the fleet reads, once asked: the Usage tab shows from the second (sc-11020). */
     var claudeAccounts: Int by mutableStateOf(0)
@@ -465,6 +469,8 @@ class AppModel(
         chats = null
         approvals?.stop()
         approvals = null
+        todos?.stop()
+        todos = null
         pendingView = null
         viewProblem = null
         reach = null
@@ -530,6 +536,14 @@ class AppModel(
             scope, client, signers(account), store, account.address, account.handle, signIn, deviceName, reading,
             chain = chains?.approver(client, account),
         )
+        val approving = approvals
+        val waiting = Todos(scope, client, store, approver = { approving?.approver?.takeIf { approving.enrolment?.active == true } }) {
+            kotlin.time.Clock.System.now().toEpochMilliseconds()
+        }
+        // Needs you starts reading once the fleet has loaded (follow), so a removed device asks nothing more.
+        todos = waiting
+        // The app icon's badge follows Needs you while the app is open; pushes set it while it isn't.
+        watching = watching + scope.launch { snapshotFlow { waiting.count }.collect { push?.badge(it) } }
         // Transcript pages and hits a node sealed to this phone open here, with node keys from the sign-in service.
         val reads = issuerReads?.takeIf { reading != null }
         val approvals = approvals
@@ -669,6 +683,7 @@ class AppModel(
                     if (!loaded) usage()
                     loaded = true
                     chats?.prefetch()
+                    todos?.start()
                 }
                 link = Link.FINE
                 mismatch = null

@@ -196,3 +196,21 @@ async fn presence_says_desk_or_away_only_when_a_fresh_reading_does() {
     put("present", now - PRESENCE_STALE_MS - 1).await;
     assert_eq!(presence(&app, "sam", now).await, "unknown", "a stale reading says nothing");
 }
+
+#[test]
+fn a_pages_address_is_its_space_and_folder_under_the_fleets_pages_service() {
+    let page = json!({"space": "design", "folder": "onboarding"});
+    assert_eq!(
+        page_link("https://pages.example.invalid", &page).as_deref(),
+        Some("https://pages.example.invalid/design/onboarding/")
+    );
+    assert_eq!(
+        page_link("https://pages.example.invalid/", &page).as_deref(),
+        Some("https://pages.example.invalid/design/onboarding/")
+    );
+    assert_eq!(
+        page_link("https://pages.example.invalid", &json!({"space": "design", "folder": ""})).as_deref(),
+        Some("https://pages.example.invalid/design/")
+    );
+    assert_eq!(page_link("https://pages.example.invalid", &json!({"space": "", "folder": "x"})), None);
+}

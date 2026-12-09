@@ -13,6 +13,7 @@ import ai.fleetlayer.mobile.app.AppModel
 import ai.fleetlayer.mobile.app.Lock
 import ai.fleetlayer.mobile.app.OpenLock
 import ai.fleetlayer.mobile.core.StatusMark
+import ai.fleetlayer.mobile.core.TodoItem
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -87,7 +88,7 @@ enum class Tab(val number: Int, val title: String, val symbol: ImageVector, val 
     SESSIONS(1, "Sessions", Symbols.sessions, 29.dp),
     MACHINES(2, "Machines", Symbols.machines, 27.dp),
     USAGE(4, "Usage", Symbols.usage, 26.dp),
-    APPROVALS(5, "Approvals", Symbols.approvals, 26.dp),
+    TODO(5, "Needs you", Symbols.todo, 24.dp),
     SETTINGS(3, "Settings", Symbols.settings, 26.dp),
 }
 
@@ -96,8 +97,9 @@ sealed interface Route {
     /** A session's conversation, by the session's ID in the fleet. */
     data class Conversation(val session: String) : Route
 
-    /** Every question waiting for the person, across the fleet. */
-    data object Questions : Route
+    /** A question, step or page waiting for the person, by its Needs you ID. */
+    /** `ready`: opened as the next item after an answer, its box taking the keyboard. */
+    data class Todo(val id: String, val ready: Boolean = false) : Route
 
     /** Settings' pages. */
     data object Marks : Route
@@ -123,7 +125,7 @@ data class Start(val tab: Int? = null, val search: String? = null, val session: 
             null -> null
             "icon", "view", "view.custom", "groups", "new" -> Tab.SESSIONS.number
             "marks", "mark.working", "icons", "rule", "approver", "addfleet", "planeroot", "planeroot.new", "planeroot.kit", "browsers", "pair" -> Tab.SETTINGS.number
-            else -> if (page.startsWith("ap_")) Tab.APPROVALS.number else null
+            else -> if (page.startsWith("ap_") || page.startsWith("todo")) Tab.TODO.number else null
         }
 
     /** The pages over Settings' first screen for a page. */
@@ -273,30 +275,36 @@ private fun LocksInBackground(lock: Lock, enabled: Boolean) {
 @Composable
 private fun Tabs(model: AppModel, start: Start) {
     BringsUpToDateOnReturn(model)
-    // Only once this phone answers for the fleet, and Usage only once there's a second account to compare: nobody needs
-    // an empty tab (sc-11020).
-    val tabs = Tab.entries.filter { (it != Tab.APPROVALS || model.approvalsShown) && (it != Tab.USAGE || model.usageShown) }
+    // Usage only once there's a second account to compare: nobody needs an empty tab (sc-11020). Needs you is always there.
+    val tabs = Tab.entries.filter { it != Tab.USAGE || model.usageShown }
     val first = start.pageTab ?: start.tab
-    var chosen by rememberSaveable { mutableIntStateOf(first?.takeIf { n -> tabs.any { it.number == n } || n == Tab.APPROVALS.number || n == Tab.USAGE.number } ?: Tab.SESSIONS.number) }
+    var chosen by rememberSaveable { mutableIntStateOf(first?.takeIf { n -> tabs.any { it.number == n } || n == Tab.USAGE.number } ?: Tab.SESSIONS.number) }
     val tab = tabs.firstOrNull { it.number == chosen } ?: Tab.SESSIONS
     val sessions = rememberNavigator<Route>()
     val settings = rememberNavigator<Route>()
-    val approvals = rememberNavigator<Route>()
-    for (navigator in listOf(sessions, settings, approvals)) navigator.still = model.settings.still
-    // A tapped notification: its session's conversation, or its approval, over a cleared stack.
+    val todo = rememberNavigator<Route>()
+    for (navigator in listOf(sessions, settings, todo)) navigator.still = model.settings.still
+    // A tapped notification: its session's conversation, its approval or its Needs you item, over a cleared stack.
     val opening = model.opening
     LaunchedEffect(opening) {
         opening ?: return@LaunchedEffect
         val session = opening.session
-        val approval = opening.approval
-        if (session != null) {
+        val approval = opening.approval ?: opening.todo?.takeIf { it.startsWith("ap_") }
+        val item = opening.todo?.takeUnless { it.startsWith("ap_") }
+        if (item != null) {
+            // A prompt's item is its session's conversation; anything else, the item's own screen.
+            chosen = Tab.TODO.number
+            todo.clear()
+            val prompt = item.takeIf { it.startsWith("prompt:") }?.split(':')?.takeIf { it.size == 3 }
+            todo.push(if (prompt != null) Route.Conversation("${prompt[2]}@${prompt[1]}") else Route.Todo(item))
+        } else if (session != null) {
             chosen = Tab.SESSIONS.number
             sessions.clear()
             sessions.push(Route.Conversation(session))
         } else if (approval != null) {
-            chosen = Tab.APPROVALS.number
-            approvals.clear()
-            approvals.push(Route.Approval(approval))
+            chosen = Tab.TODO.number
+            todo.clear()
+            todo.push(Route.Approval(approval))
         }
         model.opening = null
     }
@@ -304,13 +312,19 @@ private fun Tabs(model: AppModel, start: Start) {
         // The session that was open (`-place.sessions <id>`, as the iPhone app keeps it): open again, without sliding in.
         if (start.session != null && sessions.entries.isEmpty()) sessions.entries += Route.Conversation(start.session)
         if (settings.entries.isEmpty()) settings.entries += start.settingsPages
-        if (start.pageTab == Tab.APPROVALS.number && approvals.entries.isEmpty()) approvals.entries += Route.Approval(start.page!!)
+        if (start.pageTab == Tab.TODO.number && todo.entries.isEmpty() && start.page!!.startsWith("ap_")) todo.entries += Route.Approval(start.page)
+        if (start.pageTab == Tab.TODO.number && todo.entries.isEmpty() && start.page!!.startsWith("todo:")) todo.entries += Route.Todo(start.page.removePrefix("todo:"))
     }
     val saved = rememberSaveableStateHolder()
     val insets = WindowInsets.systemBars.asPaddingValues()
     // The bar floats a little lower than the safe area's edge, as the system's does.
     val barBottom = maxOf(insets.calculateBottomPadding() - 13.dp, 12.dp)
-    val showsBar = tab != Tab.SESSIONS || sessions.entries.isEmpty()
+    // A conversation takes the whole screen, its message box where the bar would be.
+    val showsBar = when (tab) {
+        Tab.SESSIONS -> sessions.entries.isEmpty()
+        Tab.TODO -> todo.entries.lastOrNull() !is Route.Conversation
+        else -> true
+    }
     // What's on screen, recorded once a frame, so the bar can draw it blurred behind its glass.
     val backdrop = rememberGraphicsLayer()
     Box(Modifier.fillMaxSize().background(colours.background)) {
@@ -328,7 +342,6 @@ private fun Tabs(model: AppModel, start: Start) {
                             root = {
                                 SessionsScreen(
                                     open = { sessions.push(Route.Conversation(it)) },
-                                    questions = { sessions.push(Route.Questions) },
                                     startSearch = start.search,
                                     startPage = start.page.takeIf { start.pageTab == Tab.SESSIONS.number },
                                 )
@@ -336,17 +349,31 @@ private fun Tabs(model: AppModel, start: Start) {
                             screen = { route ->
                                 when (route) {
                                     is Route.Conversation -> SessionScreen(route.session, back = { sessions.pop() })
-                                    Route.Questions -> QuestionsScreen(open = { sessions.push(Route.Conversation(it)) }, back = { sessions.pop() })
                                     else -> {}
                                 }
                             },
                         )
                         Tab.MACHINES -> TopTapScope { MachinesScreen() }
                         Tab.USAGE -> TopTapScope { UsageScreen() }
-                        Tab.APPROVALS -> NavigationStack(
-                            approvals,
-                            root = { ApprovalsScreen(open = { approvals.push(Route.Approval(it)) }) },
-                            screen = { route -> if (route is Route.Approval) ApprovalScreen(route.id, back = { approvals.pop() }) },
+                        Tab.TODO -> NavigationStack(
+                            todo,
+                            root = {
+                                TodoScreen(open = { item ->
+                                    when {
+                                        item.kind == TodoItem.Kind.APPROVAL -> todo.push(Route.Approval(item.id))
+                                        item.kind == TodoItem.Kind.PROMPT -> item.sessionId?.let { todo.push(Route.Conversation(it)) }
+                                        else -> todo.push(Route.Todo(item.id))
+                                    }
+                                })
+                            },
+                            screen = { route ->
+                                when (route) {
+                                    is Route.Approval -> ApprovalScreen(route.id, back = { todo.pop() }, next = followOn(route.id, todo))
+                                    is Route.Todo -> TodoItemScreen(route.id, back = { todo.pop() }, next = followOn(route.id, todo), ready = route.ready)
+                                    is Route.Conversation -> SessionScreen(route.session, back = { todo.pop() })
+                                    else -> {}
+                                }
+                            },
                         )
                         Tab.SETTINGS -> NavigationStack(
                             settings,
@@ -372,7 +399,7 @@ private fun Tabs(model: AppModel, start: Start) {
             TabBar(
                 tabs = tabs,
                 chosen = tab,
-                badge = { if (it == Tab.APPROVALS) model.approvalsPending else 0 },
+                badge = { if (it == Tab.TODO) model.todos?.count ?: 0 else 0 },
                 choose = { chosen = it.number },
                 backdrop = backdrop,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = barBottom),
@@ -494,3 +521,24 @@ private fun TabButton(tab: Tab, chosen: Boolean, badge: Int, label: Boolean, cho
 /** Lets the system draw its bars (the status bar's time and battery) for a light or a dark screen. */
 @Composable
 internal expect fun SystemAppearance(dark: Boolean)
+
+/**
+ * What opens once item `id` is answered (Nathan, 9 Dec): the one below it in its group, else the one above, in its
+ * place; back to the list only when it was the last. Its neighbour is kept while it's listed, since an answered item
+ * has left the list by the time this runs.
+ */
+@Composable
+private fun followOn(id: String, todo: Navigator<Route>): () -> Unit {
+    val groups = LocalModel.current.todos?.groups()
+    val beside = remember(id) { arrayOfNulls<TodoItem>(1) }
+    if (groups != null && groups.has(id)) beside[0] = groups.neighbour(id)
+    return {
+        val next = beside[0]
+        when {
+            next == null -> todo.pop()
+            next.kind == TodoItem.Kind.APPROVAL -> todo.replace(Route.Approval(next.id))
+            next.kind == TodoItem.Kind.PROMPT -> next.sessionId?.let { todo.replace(Route.Conversation(it)) } ?: todo.pop()
+            else -> todo.replace(Route.Todo(next.id, ready = true))
+        }
+    }
+}

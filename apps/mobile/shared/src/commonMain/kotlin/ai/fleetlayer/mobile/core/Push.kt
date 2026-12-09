@@ -113,20 +113,25 @@ interface PushPlatform {
      * as [load] knows it) and what it opens (`open` from the control plane, as JSON).
      */
     fun listen(tokenChanged: () -> Unit, tapped: (fleet: String, open: String?) -> Unit) {}
+
+    /** Shows how many things wait under Needs you on the app's icon, where the system has a number badge (iOS). */
+    fun badge(count: Int) {}
 }
 
-/** What a tapped notification opens: a session's conversation (by its ID in the fleet) or an approval. */
-data class PushOpen(val session: String? = null, val approval: String? = null) {
+/** What a tapped notification opens: a session's conversation (by its ID in the fleet), an approval, or a Needs you item. */
+data class PushOpen(val session: String? = null, val approval: String? = null, val todo: String? = null) {
     companion object {
-        /** `{"node": …, "sessionId": …}` or `{"approval": …}`; null for anything else. */
+        /** `{"node": …, "sessionId": …}`, `{"approval": …}` or `{"todo": …}`; null for anything else. */
         fun read(open: String?): PushOpen? = lenient {
             readJson(open ?: return@lenient null) { json ->
                 val o = json.asObject()
                 val approval = o.optional("approval") { it.asString() }
                 val node = o.optional("node") { it.asString() }
                 val id = o.optional("sessionId") { it.asString() }
+                val todo = o.optional("todo") { it.asString() }
                 when {
                     approval != null -> PushOpen(approval = approval)
+                    todo != null -> PushOpen(todo = todo)
                     node != null && id != null -> PushOpen(session = "$id@$node")
                     else -> null
                 }

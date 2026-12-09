@@ -203,9 +203,8 @@ seconds at most) before opening its conversation, or the conversation would open
 ## Questions that don't stop the session
 
 An agent can ask the person something and keep working (a session's `forms`, [protocol](../protocol.md)). The phone
-shows each one as a card in the conversation, under the agent's last words, and marks the session's row with a "?".
-While any waits, a Questions row on Sessions opens them all (`Chats.waitingForms`: high priority first, then the
-oldest), each answered in place. A question's own-words box grows to eight lines and Return starts a new one, as in a
+shows each one as a card in the conversation, under the agent's last words, marks the session's row with a "?", and
+lists it under Needs you (below), where it's answered on a screen of its own. A question's own-words box grows to eight lines and Return starts a new one, as in a
 message (a blocked session's menu keeps one line: Claude Code's own box takes a line break as Enter). A question stays in the list while its answer goes, Send turning into a spinner, and leaves only once its session
 has taken it; a refusal shows why, with what was picked and typed still there (sc-11445). Every answer is written to
 the phone (`form-answers` in the fleet's files) before it's sent, and sent from the app's model, never from the card:
@@ -231,6 +230,34 @@ once. The answer names the version it was given to, so one the agent has since c
 to a different question, and a second answer is told who answered first and from which device. A form addressed to
 one person (`to`) is shown only to them. `shared/.../core/Forms.kt`, `app/Chats.kt` (`forms`, `answerForm`,
 `dismissForm`, `formNote`), `ui/ChatList.kt` (`FormView`).
+
+## Needs you: everything waiting for you, in one tab
+
+Needs you replaces the Approvals tab and the Questions row: approvals, questions, steps an agent left for you
+(`fleetlayer ask --done`), pages to look at and sessions stopped on a prompt, in one list read from `GET /v1/todo`
+([the questions plugin](../plugins/questions.md#needs-you)). The tab is always there, and its badge (and the app icon's)
+is the number waiting.
+
+- **One row per item:** its title and who asked. A tap opens it: an approval's screen (Refuse, or Approve with Face
+  ID), a question's choices and own words then **Send answer**, a step's **Done** and **Snooze**, a page's **Open the
+  page**. A stopped session opens its conversation.
+- **Every item has a box to write in,** always open, because words to the agent are how you redirect it. On a step or
+  a page, the arrow inside the box (shown once there are words) gives the agent your words and keeps the item, and
+  **Done** finishes it, with your words or without.
+  On an approval the box writes to the agent that asked without deciding.
+- **At your desk or away:** while the fleet reads you as away, the items that need your desk or one machine fold into
+  one row ("3 for your desk"). At your desk it's one list in the order they were asked. With no reading, nothing folds.
+- **Snooze is per item:** until you're at your desk, for an hour, until this evening or until tomorrow morning.
+- **Nothing leaves until it's taken:** sending words, Done and Snooze keep the item where it is, with a spinner on the
+  button pressed, until the control plane takes it; only then does it leave the list or move. Each is written to the
+  phone first (`todo-actions.json` in the fleet's files) and sent from the app's own scope, so leaving the screen
+  doesn't cancel it. Without a connection the item says it wasn't sent and that it's trying again, with Cancel; a
+  refusal shows the control plane's reason on the item. Approve and Refuse spin the same way while a note or the
+  decision is on its way.
+- **The next item opens after each answer.** Done, a reply, Approve, Deny or words sent: the item below it opens in its place (the one above when it was the last), and the list comes back only when nothing is left. A refresh never moves you: when the item you have open is answered somewhere else, the next one opens. An empty list says "All caught up".
+- **Pushes:** a tapped notification opens its item (`open.todo`), and the sealed note's `count` sets the icon's badge.
+
+`shared/.../core/Todo.kt`, `app/Todos.kt`, `ui/TodoScreen.kt`. Run it with `-demo -demoApprover -demoPresence away`.
 
 ## Changing a session's model
 

@@ -684,7 +684,7 @@ fn shown(rows: &[sqlx::sqlite::SqliteRow]) -> Vec<serde_json::Value> {
 /// What a caller is told while request `id` waits (sc-10762): who decides it and where they can, on this plane. It
 /// starts "waiting for the person to approve request <id>", which callers match on, and adds the rest in brackets.
 ///
-/// Approver devices answer everywhere (the phone app's Approvals tab). The passkey page is named only when the plane
+/// Approver devices answer everywhere (Needs you in the phone app). The passkey page is named only when the plane
 /// has a sign-in service, which serves it; a hosted cell has none. When nobody who decides has an active approver key,
 /// it says so, and how to add one.
 pub async fn waiting(app: &App, tenant: &str, id: &str) -> String {
@@ -734,8 +734,8 @@ pub async fn waiting(app: &App, tenant: &str, id: &str) -> String {
 /// passkey page when there's one (`passkey`, its link).
 fn where_to(devices: bool, passkey: Option<&str>) -> String {
     match (devices, passkey) {
-        (true, None) => "in the Fleetlayer app's Approvals tab".to_string(),
-        (true, Some(p)) => format!("in the Fleetlayer app's Approvals tab, or with a passkey at {p}"),
+        (true, None) => "under Needs you in the Fleetlayer app".to_string(),
+        (true, Some(p)) => format!("under Needs you in the Fleetlayer app, or with a passkey at {p}"),
         (false, p) => {
             let add = "and nobody who decides it has a device that can approve yet: add one in the Fleetlayer app, \
                        under Settings, Approve from this phone";
@@ -778,7 +778,7 @@ mod tests {
     #[test]
     fn a_waiting_request_names_the_places_this_plane_has() {
         let page = "https://signin.example/stepup?tenant=t&approval=ap_1";
-        assert_eq!(where_to(true, None), "in the Fleetlayer app's Approvals tab", "a hosted cell: the phone alone");
+        assert_eq!(where_to(true, None), "under Needs you in the Fleetlayer app", "a hosted cell: the phone alone");
         assert!(where_to(true, Some(page)).ends_with(&format!("or with a passkey at {page}")));
         let none = where_to(false, None);
         assert!(

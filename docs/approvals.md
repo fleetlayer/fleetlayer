@@ -10,16 +10,17 @@ Each request reaches you wherever you are, with everything you need to decide:
 
 You answer in whichever place you see it first:
 
-- **On your phone:** the Fleetlayer app's Approvals tab. Approve with Face ID, or Deny. The box under the request
-  writes to the agent that asked without deciding, to tell it what to do instead.
+- **On your phone:** under Needs you in the Fleetlayer app, beside the questions and steps your agents left you.
+  Approve with Face ID, or Deny. The box under the request writes to the agent that asked without deciding, to tell it
+  what to do instead.
 - **On your Mac:** a window opens with the request, ready for your fingerprint. Touch to approve ("Touch ID to
   approve"), or press Deny.
 - **In the dashboard:** Needs you, from any browser you're signed in on.
 
 The first answer wins, and the others close. Every request and every answer goes into the audit log.
 
-While a request waits, the agent that asked is told its ID, who decides it, and where they can: the app's Approvals
-tab, and the passkey page on a control plane with a sign-in service. When nobody who decides it has a device that can approve
+While a request waits, the agent that asked is told its ID, who decides it, and where they can: Needs you in the
+app, and the passkey page on a control plane with a sign-in service. When nobody who decides it has a device that can approve
 yet, it's told that too, and passes it on.
 
 A request goes to whoever owns what it's about: the person or team that owns its target, or the fleet's admins for
@@ -81,7 +82,7 @@ Four things make the prompt trustworthy even with agents running as you on the s
   (the dashboard, the sign-in service, the control plane), so an agent driving your signed-in Chrome can't click
   Approve or confirm a step-up as you ([Share your signed-in browser](guides/browser.md#the-fleets-own-pages-are-off-limits)).
 
-The same rule holds everywhere you approve: the phone's Approvals tab, the Mac's window, the dashboard, the sign-in
+The same rule holds everywhere you approve: the phone's Needs you tab, the Mac's window, the dashboard, the sign-in
 service's step-up page, and any place added later. Each one fetches the request by its ID and shows its own details
 next to Approve: the tool or action, its arguments or target, and the session that asked. None of them offers a bare
 yes. A link or ID can reach you through anyone (an agent's message, a chat, an email), and whatever text comes with
@@ -140,7 +141,7 @@ In the Fleetlayer app, open Settings and tap **Set up** under "Approve from this
 shows their fingerprints ("Approves" and "Reads"). Then it opens the sign-in page. Check the page shows the same two
 fingerprints, and tap **They match: confirm with passkey**.
 
-Until then, the Approvals tab says "Waiting for your passkey", and "Confirm with your passkey" opens the page again.
+Until then, "Approve from this phone" asks you to check the fingerprints and confirm with your passkey, and opens the page again.
 The same screen lists your other approving devices, each with when it was last used; swipe one to remove it.
 "Remove from this phone" removes the key later. In the tab, Approve is a button behind Face ID, so a glance at the
 phone never approves anything. Deny needs no Face ID.

@@ -205,6 +205,9 @@ class Approver(
     /** The pending requests, newest first. */
     override suspend fun pending(): List<ListedApproval> = client.approvals(read("*"))
 
+    /** A fresh signature for reading every request, as `GET /v1/todo` takes it too. */
+    suspend fun readAll(): ApproverSignature = read("*")
+
     /** One request, as the control plane holds it now. */
     override suspend fun fetch(id: String): ApprovalAnswer {
         if (!Approval.isID(id)) throw APIError.NotFound
@@ -293,7 +296,7 @@ class Approvals(
 
     private var watchingState by mutableStateOf(false)
 
-    /** True while the Approvals tab is on screen: the list is read every few seconds then, and rarely otherwise. */
+    /** Reads the list every few seconds while set, and rarely otherwise (Needs you reads approvals itself; this keeps the key confirmed). */
     var watching: Boolean
         get() = watchingState
         set(value) {

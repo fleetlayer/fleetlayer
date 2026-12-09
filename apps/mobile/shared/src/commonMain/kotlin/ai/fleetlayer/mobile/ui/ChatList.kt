@@ -2,6 +2,8 @@ package ai.fleetlayer.mobile.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
 import ai.fleetlayer.mobile.app.ChatEntry
 import ai.fleetlayer.mobile.app.ANSWER_UNREACHED
 import ai.fleetlayer.mobile.app.Chats
@@ -883,7 +885,7 @@ private fun StepLink(title: String, tap: () -> Unit) {
  * single choice has a radio circle, a multiple choice a box to tick, and the picked one is outlined in the accent.
  */
 @Composable
-private fun OptionCard(
+internal fun OptionCard(
     option: BlockedPrompt.Option,
     picked: Boolean,
     multi: Boolean,
@@ -942,8 +944,12 @@ internal fun WordsField(
     corner: Dp = 12.dp,
     sending: Boolean = false,
     send: (() -> Unit)? = null,
+    /** Set: the box takes the keyboard as it appears (the next item after an answer, ready to type in). */
+    ready: Boolean = false,
     change: (String) -> Unit,
 ) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(ready) { if (ready) runCatching { focus.requestFocus() } }
     Row(
         Modifier
             .fillMaxWidth()
@@ -951,7 +957,7 @@ internal fun WordsField(
             .padding(start = 12.dp, end = if (send != null) 6.dp else 12.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
-        Field(placeholder, text, { if (enabled) change(it) }, FieldKind.MESSAGE, Modifier.weight(1f).padding(vertical = 6.dp), style = Type.subheadline, lines = lines)
+        Field(placeholder, text, { if (enabled) change(it) }, FieldKind.MESSAGE, Modifier.weight(1f).padding(vertical = 6.dp).focusRequester(focus), style = Type.subheadline, lines = lines)
         // With a way to send, the message bar's round arrow sits at the right edge, and only once there are words.
         if (send != null && (sending || text.isNotBlank())) {
             Spacer(Modifier.width(8.dp))

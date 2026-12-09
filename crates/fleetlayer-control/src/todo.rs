@@ -103,6 +103,16 @@ pub(crate) async fn list(app: &App, headers: &HeaderMap, person: &str) -> Result
         items.extend(shown.iter().filter(|a| a["mayDecide"] == json!(true)).map(approval_item));
     }
     items.sort_by_key(|i| (i["askedAt"].as_i64().unwrap_or(0), i["id"].as_str().map(str::to_string)));
+    // A page's address, where the fleet has a pages service: a phone has no other way to know it.
+    if items.iter().any(|i| i["page"].is_object())
+        && let Some(base) = crate::shares::pages_base(app, DEFAULT_TENANT).await
+    {
+        for i in items.iter_mut().filter(|i| i["page"].is_object()) {
+            if let Some(url) = page_link(&base, &i["page"]) {
+                i["page"]["url"] = json!(url);
+            }
+        }
+    }
     let now = jiff::Timestamp::now().as_millisecond();
     let snoozed = snoozes(app, person, now).await.map_err(internal)?;
     let mut count = 0;
@@ -192,6 +202,14 @@ fn form_item(node: &str, sid: &str, from: &Value, ended: bool, f: &Form, raw: &V
         v["page"] = json!({"space": space, "folder": folder});
     }
     v
+}
+
+/// A page's address under the fleet's pages service: `<base>/<space>/<folder>/`, as share notices link it.
+fn page_link(base: &str, page: &Value) -> Option<String> {
+    let space = page["space"].as_str().filter(|s| !s.is_empty())?;
+    let folder = page["folder"].as_str().unwrap_or_default();
+    let base = base.trim_end_matches('/');
+    Some(if folder.is_empty() { format!("{base}/{space}/") } else { format!("{base}/{space}/{folder}/") })
 }
 
 /// An approval the person may decide, as an item.

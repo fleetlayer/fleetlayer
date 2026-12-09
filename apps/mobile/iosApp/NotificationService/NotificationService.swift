@@ -17,6 +17,8 @@ final class NotificationService: UNNotificationServiceExtension {
             content.title = opened.title
             content.body = opened.body
             content.threadIdentifier = opened.fleet
+            // Everything waiting for the person, as the control plane counted it when it sent this.
+            if let count = opened.count { content.badge = NSNumber(value: count) }
             var info = content.userInfo
             info.removeValue(forKey: "s")
             info["fleet"] = opened.fleet
@@ -36,8 +38,10 @@ final class NotificationService: UNNotificationServiceExtension {
         let fleet: String
         let title: String
         let body: String
-        /// What to open on a tap, as JSON (`{"session": {...}}` or `{"approval": "..."}`).
+        /// What to open on a tap, as JSON (`{"node", "sessionId"}`, `{"approval": "..."}` or `{"todo": "..."}`).
         let open: String?
+        /// The app icon's badge: everything waiting under Needs you.
+        let count: Int?
     }
 
     @available(iOS 26.0, *)
@@ -52,7 +56,8 @@ final class NotificationService: UNNotificationServiceExtension {
             if let o = note["open"], !(o is NSNull), let data = try? JSONSerialization.data(withJSONObject: o) {
                 open = String(data: data, encoding: .utf8)
             }
-            return Opened(fleet: fleet, title: title, body: note["body"] as? String ?? "", open: open)
+            let count = (note["count"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
+            return Opened(fleet: fleet, title: title, body: note["body"] as? String ?? "", open: open, count: count)
         }
         return nil
     }

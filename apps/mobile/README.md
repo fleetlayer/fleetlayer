@@ -59,7 +59,7 @@ removed.
   and with `-demoApprover` a third request (`ap_3`, a sensitive tool's) carries words the agent wrote. `-fresh` opens as just installed, on the sign-in screen
   (only the made-up fleets answer: "Look around a demo fleet", or the device token `demo` at their address);
   `-demoLocked` puts the lock screen over the app, its prompt always cancelled; `-demoApprover` sets the phone up to
-  approve, so the Approvals tab shows with its two made-up requests. `-demoPage <page>` opens on a screen reached by
+  approve, so Needs you lists its two made-up requests beside the questions and steps; `-demoPresence away` (or `desk`) says where the person is, so the steps that need a desk fold away or not. `-demoPage <page>` opens on a screen reached by
   taps: `marks`, `mark.working`, `icons`, `rule`, `approver` and `addfleet` under Settings; `icon` (the planning
   session's icon), `view`, `view.custom`, `groups` (the Custom grouping with one group) and `new` (New Session) over
   Sessions; `ap_1`, `ap_2` and `ap_3` (a request, with `-demoApprover`); `share` (the Share sheet over the conversation `-place.sessions`

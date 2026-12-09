@@ -130,7 +130,7 @@ they were asked. It's the same list on every device, read from `GET /v1/todo`:
 ```
 
 - **kind** is `approval`, `question`, `task` (every question a Done step), `page` or `prompt`. The item carries its
-  `form`, `approval` or `prompt`, and a page its `page` (`{space, folder}`). `done` says what Done does: `answer`
+  `form`, `approval` or `prompt`, and a page its `page` (`{space, folder}`, with its `url` when the fleet has a pages service). `done` says what Done does: `answer`
   (ticks the task's Done) or `looked` (a page), and is null where there's no Done.
 - **where** and **needs** are about doing the thing, not answering: an approval or a prompt is always `anywhere`, with
   no needs, since a phone can decide it.
