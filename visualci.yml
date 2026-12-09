@@ -26,10 +26,6 @@ ignore:
     region: { bottom: 260 }
   - snapshots: "ios/settings*"
     region: { bottom: 260 }
-  - snapshots: "ios/approval*"
-    region: { bottom: 260 }
-  - snapshots: "ios/proposal*"
-    region: { bottom: 260 }
   - snapshots: "ios/first-*"
     region: { bottom: 260 }
 # The iPhone app's (ios/*), from its UI test on a simulator, are a suite of their own (`--name ios`,
