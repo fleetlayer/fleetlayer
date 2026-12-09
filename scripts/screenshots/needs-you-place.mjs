@@ -153,6 +153,12 @@ for (const href of all.slice(0, -1)) {
 }
 check(asking, "an item answered on a question card, with one below it");
 const after = all[all.indexOf(asking) + 1];
+// Writes `words` in every box of the open card's form (a form of several questions sends only once each is answered),
+// and leaves the focus in the first.
+const answerAll = async (words) => {
+  const boxes = page.locator(".todo-item:not([hidden]) form.q-answer textarea");
+  for (let i = (await boxes.count()) - 1; i >= 0; i--) await boxes.nth(i).fill(words);
+};
 // Waits until the answer's post is being held, so `release` lets that one go (not the one before it).
 const held = async (before) => {
   for (let waited = 0; posts === before; waited += 25) {
@@ -166,7 +172,7 @@ const spun = () => page.evaluate(() => {
   const a = b?.getAnimations({ subtree: true }).find((x) => x.animationName === "btn-spin");
   return a ? Number(a.currentTime) : null;
 });
-await page.locator(".todo-item:not([hidden]) form.q-answer textarea").first().fill("go with the smaller one");
+await answerAll("go with the smaller one");
 let sent = posts;
 await page.keyboard.press("Control+Enter");
 await held(sent);
@@ -200,7 +206,7 @@ for (const href of all) {
 }
 if (refusing) {
   verdict = { ok: false, words: "Someone dismissed that question." };
-  await page.locator(".todo-item:not([hidden]) form.q-answer textarea").first().fill("kept when refused");
+  await answerAll("kept when refused");
   sent = posts;
   await page.keyboard.press("Control+Enter");
   await held(sent);
