@@ -357,7 +357,8 @@ struct OneView {
 /// against the database once, not before every decision. A person's `GET /v1/fleet` decides a few hundred times, and
 /// checked each time it made 5,400 statements and took 140 ms on a quiet copy of a 90-session fleet (1-5 s on the busy
 /// plane, sc-11652). A change made meanwhile applies from the next request, as it would had the request come a moment
-/// earlier.
+/// earlier. One request's decisions only: never wrap a loop, a stream or a connection, whose decisions would then
+/// stay on a view that a revoked rule no longer matches.
 pub async fn consistently<F: std::future::Future>(work: F) -> F::Output {
     if ONE_VIEW.try_with(|_| ()).is_ok() {
         return work.await;
