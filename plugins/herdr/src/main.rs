@@ -802,11 +802,21 @@ mod tests {
         }
     }
 
+    /// Puts an executable script at `path`. A child process copies it into place (`install`): a script the test
+    /// process wrote itself can fail to run with "Text file busy" when another test thread forks while its write
+    /// descriptor is open (sc-11915).
+    fn install_script(path: &std::path::Path, body: &str) {
+        let src = path.with_extension("src");
+        std::fs::write(&src, body).unwrap();
+        assert!(
+            std::process::Command::new("install").args(["-m", "755"]).arg(&src).arg(path).status().unwrap().success()
+        );
+    }
+
     /// A herdr that isn't running until `<dir>/up` exists, then answers on `<dir>/herdr.sock`.
     fn fake_herdr(dir: &std::path::Path) -> String {
-        use std::os::unix::fs::PermissionsExt;
         let script = dir.join("herdr");
-        std::fs::write(
+        install_script(
             &script,
             r#"#!/bin/sh
 d=$(dirname "$0")
@@ -820,9 +830,7 @@ case "$1 $2" in
   "tab list") echo '{"id":"x","result":{"tabs":[]}}' ;;
 esac
 "#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         script.to_string_lossy().into_owned()
     }
 
@@ -899,7 +907,6 @@ esac
         // On 7 December 2026 test sessions an agent started from its own shell inherited its pane's HERDR_PANE_ID:
         // herdr named them as the pane's agent, the node took the agent's session as renamed to them, and sends to it
         // failed (sc-11054).
-        use std::os::unix::fs::PermissionsExt;
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
         let dir = std::env::temp_dir().join(format!("flh-nested-{}-{nanos}", std::process::id()));
         let regs = dir.join("sessions");
@@ -907,7 +914,7 @@ esac
         std::fs::write(regs.join("100.json"), r#"{"pid":100,"sessionId":"agent-own","kind":"interactive"}"#).unwrap();
         std::fs::write(regs.join("200.json"), r#"{"pid":200,"sessionId":"scratch","kind":"interactive"}"#).unwrap();
         let script = dir.join("herdr");
-        std::fs::write(
+        install_script(
             &script,
             r#"#!/bin/sh
 d=$(dirname "$0")
@@ -919,9 +926,7 @@ case "$1 $2" in
     "foreground_process_group_id":100,"foreground_processes":[{"name":"claude","pid":100}]}}}' ;;
 esac
 "#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let plugin = Arc::new(Plugin::default());
         *plugin.settings.lock().await = Some(Arc::new(Settings {
             program: script.to_string_lossy().into_owned(),
