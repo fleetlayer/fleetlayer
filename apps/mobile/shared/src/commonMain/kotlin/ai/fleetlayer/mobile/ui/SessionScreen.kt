@@ -738,7 +738,7 @@ private fun HeldBar(session: Session, id: String, chats: Chats) {
         Txt(
             problem ?: "Your earlier message is back in its input box, unsent",
             Type.footnote,
-            if (problem != null) colours.red else colours.orange,
+            if (problem != null) colours.red else colours.warnInk,
             Modifier.weight(1f),
         )
         MiniButton("Clear", enabled = !busy, destructive = true) {
@@ -775,7 +775,7 @@ private fun InputLineBar(session: Session, chats: Chats) {
         Txt(
             problem ?: "Unsent text in its input line is holding up your messages",
             Type.footnote,
-            if (problem != null) colours.red else colours.orange,
+            if (problem != null) colours.red else colours.warnInk,
             Modifier.weight(1f),
         )
         MiniButton("Clear", enabled = !clearing) {

@@ -35,18 +35,18 @@ import androidx.compose.ui.unit.dp
  * plain grey square, so the coloured ones draw the eye.
  */
 @Composable
-fun MarkView(mark: StatusMark, size: Dp = 16.dp, modifier: Modifier = Modifier) {
+fun MarkView(mark: StatusMark, size: Dp = 16.dp, modifier: Modifier = Modifier, glyphs: Boolean = true) {
     val model = LocalModel.current
     // The pictures of the app (`-frozen`) catch every square at the same point.
-    MarkView(mark, model.settings, still = model.settings.still || model.frozen, size, modifier)
+    MarkView(mark, model.settings, still = model.settings.still || model.frozen, size, modifier, glyphs)
 }
 
 /** A mark drawn as `look` has it, with no app around it (the share sheet). */
 @Composable
-fun MarkView(mark: StatusMark, look: ViewSettings, still: Boolean, size: Dp = 16.dp, modifier: Modifier = Modifier) {
+fun MarkView(mark: StatusMark, look: ViewSettings, still: Boolean, size: Dp = 16.dp, modifier: Modifier = Modifier, glyphs: Boolean = true) {
     val colour = Color(look.colour(mark, dark = colours.dark))
-    // Too small for a glyph to read (a badge's corner, a group's heading): colour alone.
-    val glyph = if (size < 12.dp) null else when (mark) {
+    // Too small for a glyph to read (a badge's corner, a group's heading), or one square among many: colour alone.
+    val glyph = if (size < 12.dp || !glyphs) null else when (mark) {
         StatusMark.NEEDS_YOU -> Glyph.HAND
         StatusMark.JUST_FINISHED, StatusMark.UNREAD -> Glyph.TICK
         StatusMark.MUTED_IDLE, StatusMark.STOPPED -> Glyph.PAUSE

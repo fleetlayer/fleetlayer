@@ -80,7 +80,7 @@ private fun Form(form: NewSessionForm) {
                 chosen?.sharedWith?.let { "Shared with $it: they can read and message sessions here." },
                 form.warning?.let { "Full: $it" } ?: chosen?.let { roomWords(it) },
             ).joinToString("\n").ifEmpty { null },
-            footerColour = if (form.warning != null || chosen?.sharedWith != null) colours.orange else null,
+            footerColour = if (form.warning != null || chosen?.sharedWith != null) colours.warnInk else null,
         ) {
             row {
                 MenuRow(

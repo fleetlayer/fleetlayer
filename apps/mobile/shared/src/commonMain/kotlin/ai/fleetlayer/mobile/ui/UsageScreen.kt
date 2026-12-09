@@ -131,7 +131,7 @@ private fun PoolSection(name: String?, pool: UsageTrend.Pool, gap: androidx.comp
                     if (history.size > 2 && capacity != null && capacity > 0) Chart(history, capacity)
                     pool.outlook?.let { outlook ->
                         val soon = (outlook.dry - DisplayClock.now).inWholeSeconds < 6 * 3600
-                        val ink = if (soon) colours.red else colours.orange
+                        val ink = if (soon) colours.red else colours.warnInk
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Symbol(Symbols.exclamationTriangleFill, ink, 18.dp, Modifier.padding(top = 1.dp))
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -203,7 +203,7 @@ private fun UsageBar(place: Place, name: String, window: UsageWindow, runsOut: k
                 Txt(name, Type.body, modifier = Modifier.weight(1f).alignBy(FirstBaseline), maxLines = 1)
                 val resets = window.resets
                 if (runsOut != null && runsOut > now) {
-                    Txt("runs out ${inWords(runsOut, now)}", Type.footnote, colours.orange, Modifier.alignBy(FirstBaseline), maxLines = 1)
+                    Txt("runs out ${inWords(runsOut, now)}", Type.footnote, colours.warnInk, Modifier.alignBy(FirstBaseline), maxLines = 1)
                 } else if (resets != null) {
                     Txt("resets ${inWords(resets, now)}", Type.footnote, colours.secondary, Modifier.alignBy(FirstBaseline), maxLines = 1)
                 }

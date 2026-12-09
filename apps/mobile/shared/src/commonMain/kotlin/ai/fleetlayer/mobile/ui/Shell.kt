@@ -1,5 +1,7 @@
 package ai.fleetlayer.mobile.ui
 
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Arrangement
@@ -430,28 +432,36 @@ private fun TabBar(tabs: List<Tab>, chosen: Tab, badge: (Tab) -> Int, choose: (T
             .border(1.dp / LocalDensity.current.density, colours.barEdge, shape)
             .padding(4.dp),
     ) {
+        val measurer = rememberTextMeasurer()
+        BoxWithConstraints {
+        val inner = constraints.maxWidth
+        // As wide as an even share and a little more, so neighbouring pills overlap as the system's do.
+        val pill = minOf(inner / tabs.size.coerceAtLeast(1) + with(LocalDensity.current) { 6.dp.roundToPx() }, inner)
+        // At large text the labels would run into each other: then every tab shows its icon alone.
+        val room = pill - with(LocalDensity.current) { 10.dp.roundToPx() }
+        val labels = tabs.all { measurer.measure(it.title, TAB_LABEL, maxLines = 1).size.width <= room }
         Layout(
             content = {
                 tabs.forEach { tab ->
-                    TabButton(tab, tab == chosen, badge(tab)) { choose(tab) }
+                    TabButton(tab, tab == chosen, badge(tab), labels) { choose(tab) }
                 }
             },
         ) { measurables, constraints ->
             val n = measurables.size
-            val inner = constraints.maxWidth
-            // As wide as an even share and a little more, so neighbouring pills overlap as the system's do.
-            val pill = minOf(inner / n + 6.dp.roundToPx(), inner)
             val step = if (n > 1) (inner - pill) / (n - 1) else 0
             val placeables = measurables.map { it.measure(constraints.copy(minWidth = pill, maxWidth = pill)) }
             layout(inner, constraints.maxHeight) {
                 placeables.forEachIndexed { i, p -> p.place(i * step, 0) }
             }
         }
+        }
     }
 }
 
+private val TAB_LABEL get() = Type.caption2.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp, lineHeight = 12.sp)
+
 @Composable
-private fun TabButton(tab: Tab, chosen: Boolean, badge: Int, choose: () -> Unit) {
+private fun TabButton(tab: Tab, chosen: Boolean, badge: Int, label: Boolean, choose: () -> Unit) {
     val ink = if (chosen) colours.accent else colours.label
     Box(
         Modifier
@@ -459,23 +469,24 @@ private fun TabButton(tab: Tab, chosen: Boolean, badge: Int, choose: () -> Unit)
             .background(if (chosen) colours.barPill else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(50))
             .clickable(remember { MutableInteractionSource() }, indication = null, onClick = choose),
     ) {
-        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.padding(top = 5.5.dp).height(28.dp), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = if (label) Arrangement.Top else Arrangement.Center,
+        ) {
+            Box(Modifier.padding(top = if (label) 5.5.dp else 0.dp).height(28.dp), contentAlignment = Alignment.Center) {
                 Symbol(tab.symbol, ink, tab.size)
                 if (badge > 0) {
                     Box(
-                        Modifier.align(Alignment.TopEnd).offset(x = 10.dp, y = (-2).dp).size(18.dp).background(colours.red, CircleShape),
+                        Modifier.align(Alignment.TopEnd).offset(x = 10.dp, y = (-2).dp).size(18.dp).background(colours.orange, CircleShape),
                         contentAlignment = Alignment.Center,
-                    ) { Txt("$badge", Type.caption2.copy(fontWeight = FontWeight.SemiBold), androidx.compose.ui.graphics.Color.White) }
+                    ) {
+                        // Amber, as everything that waits on the person, with dark ink that reads on it in both modes.
+                        Txt("$badge", Type.caption2.copy(fontWeight = FontWeight.Bold), androidx.compose.ui.graphics.Color(0xFF3A2600))
+                    }
                 }
             }
-            Txt(
-                tab.title,
-                Type.caption2.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp, lineHeight = 12.sp),
-                ink,
-                Modifier.padding(top = 1.5.dp),
-                maxLines = 1,
-            )
+            if (label) Txt(tab.title, TAB_LABEL, ink, Modifier.padding(top = 1.5.dp), maxLines = 1)
         }
     }
 }

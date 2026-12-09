@@ -359,7 +359,7 @@ final class ChatTests: XCTestCase {
         let send = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Send'")).firstMatch
         XCTAssertTrue(send.waitForExistence(timeout: 5), "Send")
         send.tap()
-        XCTAssertTrue(element(app, containing: "Nothing waiting").waitForExistence(timeout: 15), "the card goes once it's answered")
+        XCTAssertTrue(element(app, containing: "All caught up").waitForExistence(timeout: 15), "the card goes once it's answered")
         shot("13-answered")
         let back = app.descendants(matching: .any)["Back"].firstMatch
         XCTAssertTrue(back.waitForExistence(timeout: 5), "the bar's Back")
