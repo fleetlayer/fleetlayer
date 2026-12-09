@@ -13,7 +13,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// Modified by Fleetlayer (2026): the status names each session's tab group title; the connection of a Fleetlayer session.
+// Modified by Fleetlayer (2026): the status names each session's tab group title; the connection of a Fleetlayer session;
+// which tab is the blank one a client starts in.
 
 
 import { Channel } from './channel';
@@ -105,6 +106,9 @@ export class ConnectionBroker {
         await this._registry.releaseAll(session);
         throw new Error('Client disconnected');
       }
+      // A client given no tab of the person's starts in a blank one, which it can leave unused.
+      if (selection.groupId === undefined && !selection.tabIds?.length)
+        session.blankTabId = tabs[0]?.id;
       session.didInitialize();
       // A connection that fails leaves the tabs that the user picked.
       session.closesTabs = options.closeTabsOnDisconnect;
