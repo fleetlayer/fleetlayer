@@ -119,9 +119,11 @@ pub async fn serve_apply(node: &Node, r: l::OwnFileApply) -> Result<Value, RpcEr
     }
     let current = read(&path)?;
     let detail = s("detail");
-    let from_line = of::from_line(&s("from"), &g.person, &g.name, &path.display().to_string(), &node.name);
+    let (from, shown) = (s("from"), path.display().to_string());
+    let from_line = of::from_line(&from, &g.person, &g.name, &shown, &node.name);
     let change = of::change(&g.name, &current, &r.text);
-    if !of::proposes(&detail, &from_line, &change) {
+    let before = || of::from_line_before_quoting(&from, &g.person, &g.name, &shown, &node.name);
+    if !of::proposes(&detail, &from_line, &change) && !of::proposes(&detail, &before(), &change) {
         // The file changed after the proposal was made (or the approval is for another text): nothing is written.
         return Ok(json!({"applied": false, "outcome": format!(
             "{} changed after the proposal was made, or the approval was for another text: nothing was written. \

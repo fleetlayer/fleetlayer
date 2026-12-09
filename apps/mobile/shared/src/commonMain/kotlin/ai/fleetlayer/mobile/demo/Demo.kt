@@ -1200,7 +1200,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         private fun parts(vararg p: Pair<String, String>) = p.map { obj("t" to it.first, "s" to it.second) }
 
         /** A sensitive tool's request, as the control plane writes its detail: in Fleetlayer's words only. */
-        private const val SENSITIVE = "FROM FLEETLAYER: ci@studio asks to use_tool tool:browser@laptop, a sensitive tool, and isn't its owner's agent.\n\n" +
+        private const val SENSITIVE = "FROM FLEETLAYER: ci on studio asks to use_tool tool:browser@laptop, a sensitive tool, and isn't its owner's agent.\n\n" +
             "⚠ browser@laptop acts as sam: their signed-in sites and files. Only give it to agents you'd trust with that.\n\n" +
             "Approving lets it for 30 minutes, and its connections end then.\n"
 
@@ -1227,7 +1227,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
 
         /** A proposed change to the fleet's instructions, as the control plane writes its detail. */
         private val PROPOSAL = """
-            FROM FLEETLAYER: docs@server proposes new fleet instructions for `everyone`, read by every agent on every machine in every session. Based on version 4 of that part.
+            FROM FLEETLAYER: docs on server proposes new fleet instructions for `everyone`, read by every agent on every machine in every session. Based on version 4 of that part.
 
             THE AGENT'S REASON (its own words, one line, not checked):
             Three sessions this week wrote dates as 12/03, which reads differently in different countries.

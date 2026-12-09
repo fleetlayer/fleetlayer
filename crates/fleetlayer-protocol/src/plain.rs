@@ -51,9 +51,10 @@ fn name(n: &str) -> String {
     if checked(n) { n.to_string() } else { quoted(n) }
 }
 
-/// An agent-chosen name, quoted.
+/// An agent-chosen name, quoted. A backtick is written out too: surfaces show a sentence's `backticked` words as code,
+/// and a name mustn't decide which (sc-11871).
 fn quoted(n: &str) -> String {
-    format!("\u{201C}{}\u{201D}", one_line(n))
+    format!("\u{201C}{}\u{201D}", one_line(n).replace('`', "<U+0060>"))
 }
 
 /// A piece of a sentence for people, so each surface can show it the same way (copy.toml's voice): a name in the
@@ -403,6 +404,17 @@ mod tests {
     }
 
     use super::*;
+
+    /// A tab that isn't a plain word is quoted, with quote marks and backticks written out, so it can't close its quote
+    /// or decide which of a sentence's words show as code (sc-11871).
+    #[test]
+    fn a_tab_reads_as_a_quoted_name() {
+        assert_eq!(principal("docs@server"), "docs on server");
+        assert_eq!(
+            principal("a \u{201D} said `ok`@server"),
+            "\u{201C}a <U+201D> said <U+0060>ok<U+0060>\u{201D} on server"
+        );
+    }
 
     #[test]
     fn a_held_approval_says_what_it_grants() {

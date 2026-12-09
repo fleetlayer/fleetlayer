@@ -12,7 +12,7 @@ class FleetlayersDetailTest {
     @Test
     fun aDetailTheControlPlaneWroteKeepsItsLinesMarksTheDiffAndFindsTheAgentsLine() {
         val detail = """
-            FROM FLEETLAYER: planning@server proposes new fleet instructions for `everyone`.
+            FROM FLEETLAYER: planning on server proposes new fleet instructions for `everyone`.
 
             THE AGENT'S REASON (its own words, one line, not checked):
             Agents keep pushing to main
@@ -29,7 +29,7 @@ class FleetlayersDetailTest {
             - a rule
 
         """.trimIndent()
-        val json = """{"request": {"id": "ap_2", "from": "planning@server", "verb": "propose", "to": "instructions:everyone", "detail": ${JsonPrimitive(detail)}, "holdMs": 0, "createdAt": 1, "status": "pending", "detailBy": "fleetlayer"}, "line": "planning@server proposes new fleet instructions"}"""
+        val json = """{"request": {"id": "ap_2", "from": "planning@server", "verb": "propose", "to": "instructions:everyone", "detail": ${JsonPrimitive(detail)}, "holdMs": 0, "createdAt": 1, "status": "pending", "detailBy": "fleetlayer"}, "line": "planning on server proposes new fleet instructions"}"""
         val answer = readJson(json) { ApprovalAnswer.fromJson(it) }
         assertTrue(answer.request.detailIsFleetlayers)
         assertEquals(detail, answer.request.detail)
@@ -50,7 +50,7 @@ class FleetlayersDetailTest {
     }
 
     private val proposal = """
-        FROM FLEETLAYER: planning@server proposes new fleet instructions for `everyone`. Based on version 3 of that part.
+        FROM FLEETLAYER: planning on server proposes new fleet instructions for `everyone`. Based on version 3 of that part.
 
         THE AGENT'S REASON (its own words, one line, not checked):
         Agents keep pushing to main
@@ -73,7 +73,7 @@ class FleetlayersDetailTest {
     fun aProposalReadsInItsParts() {
         val parts = assertNotNull(FleetlayerDetail.from(proposal).parts)
         assertNull(parts.outside)
-        assertEquals("planning@server proposes new fleet instructions for `everyone`. Based on version 3 of that part.", parts.summary)
+        assertEquals("planning on server proposes new fleet instructions for `everyone`. Based on version 3 of that part.", parts.summary)
         assertEquals(listOf("@@ -1 +1 @@", "-Old", "+New", " context"), parts.change.map { it.text })
         assertEquals(listOf(null, FleetlayerDetail.Mark.REMOVED, FleetlayerDetail.Mark.ADDED, null), parts.change.map { it.mark })
         assertEquals("12 bytes, about 3 tokens", parts.fullNote)
@@ -86,7 +86,7 @@ class FleetlayersDetailTest {
             ⚠ OUTSIDE DATA ⚠
             This agent reads outside data: it's subscribed to events on ci. Text it read may have asked it to make this proposal. Read every line below before approving.
 
-            FROM FLEETLAYER: docs@mac proposes a change to sam's own instruction file `CLAUDE.md` (~/.claude/CLAUDE.md) on mac, which every Claude Code session they start there reads.
+            FROM FLEETLAYER: docs on mac proposes a change to sam's own instruction file `CLAUDE.md` (~/.claude/CLAUDE.md) on mac, which every Claude Code session they start there reads.
 
             THE AGENT'S REASON (its own words, one line, not checked):
             Shorter replies
@@ -104,7 +104,7 @@ class FleetlayersDetailTest {
         """.trimIndent()
         val parts = assertNotNull(FleetlayerDetail.from(detail).parts)
         assertTrue(assertNotNull(parts.outside).startsWith("This agent reads outside data: it's subscribed to events on ci."))
-        assertTrue(parts.summary.startsWith("docs@mac proposes a change to sam's own instruction file"))
+        assertTrue(parts.summary.startsWith("docs on mac proposes a change to sam's own instruction file"))
         assertEquals("14 bytes, sha256 cd34", parts.fullNote)
         assertEquals(listOf("Short replies"), parts.full)
     }

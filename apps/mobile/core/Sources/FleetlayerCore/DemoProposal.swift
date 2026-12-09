@@ -3,7 +3,7 @@
 /// so the two apps' pictures can't drift apart; the shared Kotlin app keeps its own in `demo/Demo.kt`.
 public enum DemoProposal {
     public static let detail = """
-        FROM FLEETLAYER: docs@server proposes new fleet instructions for `everyone`, read by every agent on every machine in every session. Based on version 4 of that part.
+        FROM FLEETLAYER: docs on server proposes new fleet instructions for `everyone`, read by every agent on every machine in every session. Based on version 4 of that part.
 
         THE AGENT'S REASON (its own words, one line, not checked):
         Three sessions this week wrote dates as 12/03, which reads differently in different countries.

@@ -69,8 +69,20 @@ impl Setup {
     /// The approval the control plane would send: the detail it built from `current` and `text`, signed (v2) by
     /// `key`'s device.
     fn approval(&self, current: &str, text: &str, key: &str, id: &str) -> Value {
+        self.approval_with(of::from_line, current, text, key, id)
+    }
+
+    /// [`Self::approval`] with the detail's first line written by `line` (an older control plane's form).
+    fn approval_with(
+        &self,
+        line: fn(&str, &str, &str, &str, &str) -> String,
+        current: &str,
+        text: &str,
+        key: &str,
+        id: &str,
+    ) -> Value {
         let to = of::target(NAME, &self.node.name, "ip_1");
-        let from_line = of::from_line("ops@vm", PERSON, NAME, &self.file.display().to_string(), &self.node.name);
+        let from_line = line("ops@vm", PERSON, NAME, &self.file.display().to_string(), &self.node.name);
         let detail = of::detail(&from_line, "shorter replies", &[], &of::change(NAME, current, text));
         let created = now_ms();
         let msg = fleetlayer_secrets::workload::decision_bytes_v2(
@@ -180,6 +192,20 @@ async fn only_the_change_the_persons_own_device_signed_is_written() {
     assert_eq!(std::fs::read_to_string(&s.file).unwrap(), now);
     restore(&s.node, NAME, None).unwrap();
     assert_eq!(std::fs::read_to_string(&s.file).unwrap(), now, "a second restore doesn't toggle");
+}
+
+/// A proposal a control plane filed before sc-11871 (the proposer as `ops@vm`, not "ops on vm") still applies once the
+/// node has updated, so a deploy doesn't strand an approval that's waiting.
+#[tokio::test]
+async fn an_approval_in_the_earlier_wording_still_applies() {
+    crate::test_watchdog::watch();
+    let s = setup().await;
+    let (now, new) = ("# Rules\nbe kind\n", "# Rules\nbe kind\nbe brief\n");
+    let old = s.approval_with(of::from_line_before_quoting, now, new, "apk_1", "ap_1");
+    assert!(old["detail"].as_str().unwrap().starts_with("FROM FLEETLAYER: ops@vm proposes"), "{old}");
+    let v = s.apply(new, old).await.unwrap();
+    assert_eq!(v["applied"], true, "{v}");
+    assert_eq!(std::fs::read_to_string(&s.file).unwrap(), new);
 }
 
 /// The record of used approvals fails closed: one that can't be read applies nothing, and it's written before the file.
