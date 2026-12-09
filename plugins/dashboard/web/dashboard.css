@@ -884,7 +884,10 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
   .todo { grid-template-columns: minmax(0, 1fr); }
   .todo:not(.has-sel) .todo-pane { display: none; }
   .todo.has-sel .todo-list { display: none; }
-  .page-head:has(+ .todo.has-sel) { display: none; }
+  /* One item open: it takes the screen, without the heading and the filter bar above the list. */
+  .page-head:has(~ .todo.has-sel), .todo-filters:has(+ .todo.has-sel) { display: none; }
+  /* The list alone: no row is marked as chosen, since nothing beside it shows (a lit first row read as unread). */
+  .todo:not(.has-sel) .todo-row[aria-current] { background: none; }
   .todo-pane { position: static; }
   .todo-back { display: inline-flex; align-items: center; gap: 0.25rem; color: var(--color-accent); text-decoration: none; font-weight: 500; }
   .todo-back svg.i { width: 1rem; height: 1rem; transform: rotate(180deg); }
