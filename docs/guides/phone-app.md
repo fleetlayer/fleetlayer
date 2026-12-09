@@ -235,7 +235,7 @@ one person (`to`) is shown only to them. `shared/.../core/Forms.kt`, `app/Chats.
 
 Needs you replaces the Approvals tab and the Questions row: approvals, questions, steps an agent left for you
 (`fleetlayer ask --done`), pages to look at and sessions stopped on a prompt, in one list read from `GET /v1/todo`
-([the questions plugin](../plugins/questions.md#to-do)). The tab is always there, and its badge (and the app icon's)
+([the questions plugin](../plugins/questions.md#needs-you)). The tab is always there, and its badge (and the app icon's)
 is the number waiting.
 
 - **One row per item:** its title and who asked. A tap opens it: an approval's screen (Refuse, or Approve with Face
