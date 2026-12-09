@@ -245,6 +245,7 @@ fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null, startPag
                 }
             }
           }
+            ScrollBar(list, bottom = LocalBottomClearance.current)
             // The dragged row, lifted under the finger.
             lifting.session?.let { session ->
                 val density = LocalDensity.current

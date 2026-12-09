@@ -128,6 +128,7 @@ fun ApprovalScreen(id: String, back: () -> Unit, next: () -> Unit = back) {
                     Box(Modifier.fillMaxWidth().padding(top = 60.dp), contentAlignment = Alignment.Center) { Spinner() }
                 }
             }
+            ScrollBar(scroll, bottom = 140.dp + LocalBottomClearance.current)
             DecisionBar(detail, pressed, Modifier.align(Alignment.BottomCenter)) { approve ->
                 pressed = approve
                 scope.launch {
