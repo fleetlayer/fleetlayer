@@ -47,7 +47,7 @@ Fleetlayer's extensions is still a valid ACP agent to any other ACP client.
   `meta.refusedWhileBlocked` counts the refusals: [When an agent is waiting on you](guides/blocked-sessions.md)),
   and `-32018` "held" (the session is paused for usage, so the message was held by its node and is delivered when it
   carries on; `data` is `{session, until, held}`: [Pausing optional sessions](usage.md#pausing-optional-sessions)).
-  A send's optional `repeatKey` (`SendRequest`, `DeliverRequest`; `repeat_key` in a plugin's `MessageSend`) says which
+  A send's optional `repeatKey` (`SendRequest`, `DeliverRequest`, a plugin's `MessageSend`) says which
   held messages a newer one replaces: the scheduler sets `scheduler:<entry>`, the control plane `event:<channel>:<subject>` and `watch:<id>`.
   A plugin's `MessageSend` may name its own `deliveryId` (1 to 100 letters, digits, `.`, `:`, `_`, `-`), the same on
   every retry: the node keeps it in the plugin's own space and hands a message whose ID it took in the last ten
@@ -1999,7 +1999,7 @@ Numbers, never secrets, flow with readings: account usage and reset times, healt
 
 | Request | What it does |
 |---|---|
-| `_fleetlayer.dev/message/send` `{to, text, untrusted?, subkind?, refuse_if_blocked?, repeat_key?, deliveryId?}` | Send to a session anywhere: `to` is `<name>@<node>`, `<name>` (this node first) or a session ID; `untrusted` marks the text as outside data for the recipient; `subkind` is a finer kind for its harness (`forward`); `refuse_if_blocked` refuses it (`-32017`) while the session waits on its person, as an agent's message is, where otherwise it waits in the session's queue; `repeat_key` and `deliveryId` as in [section 1](#1-transport-and-lifecycle). Fails at once if it isn't running (grant `message.send`) |
+| `_fleetlayer.dev/message/send` `{to, text, untrusted?, subkind?, refuseIfBlocked?, repeatKey?, deliveryId?}` | Send to a session anywhere: `to` is `<name>@<node>`, `<name>` (this node first) or a session ID; `untrusted` marks the text as outside data for the recipient; `subkind` is a finer kind for its harness (`forward`); `refuseIfBlocked` refuses it (`-32017`) while the session waits on its person, as an agent's message is, where otherwise it waits in the session's queue; `repeatKey` and `deliveryId` as in [section 1](#1-transport-and-lifecycle). Fails at once if it isn't running (grant `message.send`) |
 | `_fleetlayer.dev/event/publish` | [Section 6](#6-events-the-event-source-role) (grant `event.publish`) |
 | `_fleetlayer.dev/event/subscribe`, `/unsubscribe`, `/missed` | [Section 6](#receiving-events-plugins-as-subscribers) (grant `event.subscribe`) |
 | `_fleetlayer.dev/sync/publish` | [Section 8](#8-sync-and-sealed-secrets) (grant `sync.publish`) |

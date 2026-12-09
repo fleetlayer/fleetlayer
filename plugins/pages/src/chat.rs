@@ -5,7 +5,7 @@
 //!   agents, so frontmatter alone is only a claim: it's believed when the push record names the same session, when the
 //!   space lists it (`sessions:`), or, in a space not marked `untrusted` that lists none, when the policy lets that
 //!   session write the page without asking.
-//! - **The person's words** go through the control plane's `POST /v1/sessions/say` with this service's delegate token,
+//! - **The person's words** go through the control plane's `POST /v1/sessions/say` with this service's speak token,
 //!   as the signed-in person: the agent takes them as theirs. The line is built here, never by the browser: the quote is
 //!   found in the file on disk and arrives as `[<space>/<folder>, index.md line N, under "…", quoted: "…"] <text>`.
 //! - **Sending:** a message is said at once while the session is idle, or while it works (Claude Code queues it, as it
@@ -47,13 +47,13 @@ const DECISION: Duration = Duration::from_secs(60);
 /// After a Stop, how many seconds a waiting message is tried every second.
 const STOP_KICKS: u32 = 8;
 
-/// `control:` in the pages config: the control plane, and this service's delegate token there.
+/// `control:` in the pages config: the control plane, and this service's speak token there.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ControlConfig {
     /// The control plane's address (`https://control.example`).
     pub url: String,
-    /// A delegate token (`fleetlayer admin token add pages --scope delegate`), in a file only this user reads.
+    /// A speak token (`fleetlayer admin token add pages-chat --scope speak`), in a file only this user reads.
     pub token_file: PathBuf,
 }
 
@@ -445,7 +445,7 @@ pub enum Said {
     Refused(String),
 }
 
-/// The control plane, as this service's delegate token.
+/// The control plane, as this service's speak token.
 pub struct Control {
     http: reqwest::Client,
     url: String,
@@ -476,22 +476,22 @@ impl Control {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&f)
-                .map_err(|e| anyhow::anyhow!("the delegate token file {}: {e}", f.display()))?
+                .map_err(|e| anyhow::anyhow!("the speak token file {}: {e}", f.display()))?
                 .permissions()
                 .mode();
             anyhow::ensure!(
                 mode & 0o077 == 0,
-                "the delegate token file {} can be read by others (mode {:o}): chmod 600 it, under this service's own \
+                "the speak token file {} can be read by others (mode {:o}): chmod 600 it, under this service's own \
                  user",
                 f.display(),
                 mode & 0o777
             );
         }
         let token = std::fs::read_to_string(&f)
-            .map_err(|e| anyhow::anyhow!("reading the delegate token {}: {e}", f.display()))?
+            .map_err(|e| anyhow::anyhow!("reading the speak token {}: {e}", f.display()))?
             .trim()
             .to_string();
-        anyhow::ensure!(!token.is_empty(), "the delegate token file {} is empty", f.display());
+        anyhow::ensure!(!token.is_empty(), "the speak token file {} is empty", f.display());
         let url = cfg.url.trim_end_matches('/').to_string();
         let parsed = reqwest::Url::parse(&url).map_err(|e| anyhow::anyhow!("control.url {url:?}: {e}"))?;
         let local = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]" | "::1"));

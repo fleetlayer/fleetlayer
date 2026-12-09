@@ -248,7 +248,7 @@ pub mod method {
     /// `{applied: version, harnesses: [..]}`.
     pub const INSTRUCTIONS: &str = "link/instructions";
     /// Node → control plane: the fleet instructions that apply to this node, by part, with the version each last
-    /// changed in. `{caller}` → `{version, parts: [{part, text, version}]}`.
+    /// changed in, for the link's own node. `{}` → `{version, parts: [{part, text, version}]}`.
     pub const INSTRUCTIONS_SHOW: &str = "link/instructions_show";
     /// Node → control plane: a session proposes the whole new text of one part; an admin approves it with Touch ID,
     /// Face ID or their passkey. `InstructionsPropose` → `{proposal, approval, part, base}`.

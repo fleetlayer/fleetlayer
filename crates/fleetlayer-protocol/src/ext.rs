@@ -1856,8 +1856,10 @@ pub struct SyncApply {
     pub from: String,
 }
 
-/// `_fleetlayer.dev/message/send`, from a plugin or the CLI.
+/// `_fleetlayer.dev/message/send`, from a plugin or the CLI. camelCase like every other message (sc-10506: until
+/// then `refuse_if_blocked` and `repeat_key` went out in snake_case).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MessageSend {
     /// `<tab>@<node>`, `<tab>` (this node), or a session ID.
     pub to: String,
@@ -1880,7 +1882,7 @@ pub struct MessageSend {
     /// The plugin's own ID for this message, the same on every retry (1 to 100 letters, digits, `.`, `_`, `:`, `-`):
     /// the node hands a message whose ID it took within the last ten minutes over once, answering a retry as it
     /// answered the first (a plugin that restarted before it noted the send; sc-10149's answers).
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "deliveryId")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_id: Option<String>,
 }
 
