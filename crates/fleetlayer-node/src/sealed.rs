@@ -804,7 +804,8 @@ mod tests {
                 let owner = owners.iter().find(|(n, _)| req["aud"] == *n).map(|(_, o)| *o);
                 let named = owner.filter(|o| *o != "-");
                 // Asked about itself, a node gets its own key's pin, which the answer names.
-                let kid = if req["aud"] == req["node"] { req["kid"].clone() } else { Value::Null };
+                // About another node, the key `owned_node` anchors its pins to (`"k"`): an owner counts only for it (sc-10404).
+                let kid = if req["aud"] == req["node"] { req["kid"].clone() } else { json!("k") };
                 axum::Json(
                     json!({"node": req["aud"], "kid": kid, "pinned": owner.is_some(), "owner": named, "ownerAt": 1}),
                 )

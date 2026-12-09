@@ -531,7 +531,8 @@ requests among the admins.
 Sealed summaries follow the same owners, as an admin confirmed them at the [sign-in service](plugins/signin.md): the
 admins' devices read the summaries of the admins' machines, a person's own devices read those of her machines, and
 once the sign-in service shows machines of two people or teams, a machine seals only to other machines with its owner
-([summaries](plugins/summaries.md#sealed-summaries)).
+([summaries](plugins/summaries.md#sealed-summaries)). A machine's owner counts only for the key its sealing keys were
+anchored to, never for another machine pinned later under the same name.
 
 Whoever it goes to sees it (`GET /v1/approvals`, the app, their phone's push) and decides it, with their device, approve
 token or passkey; nobody else does. A person also sees their own agents' requests, without deciding the ones that go to

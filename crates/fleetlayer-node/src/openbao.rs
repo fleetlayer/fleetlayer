@@ -172,6 +172,16 @@ pub async fn owner_of(node: &Node, target: &str, max_age: i64) -> Result<Option<
 async fn ask_owner(node: &Node, target: &str) -> Result<(Option<String>, i64), String> {
     let issuer = issuer(node)?;
     let key = wl::NodeKey::load_or_create(&key_path(node))?;
+    // The key the answer must be about: this node's own, or the workload key this node anchored another's sealing keys
+    // to (sc-10404). A name the sign-in service now pins for another machine must never pass that machine's owner off
+    // onto the keys this node seals to.
+    let expect = if target == node.name {
+        key.fingerprint()
+    } else {
+        anchored_key(node, target).ok_or_else(|| {
+            format!("{target}'s keys aren't anchored on this machine, so no owner can be tied to the keys it seals to")
+        })?
+    };
     let req = wl::Request {
         purpose: "owner".into(),
         node: node.name.clone(),
@@ -195,9 +205,17 @@ async fn ask_owner(node: &Node, target: &str) -> Result<(Option<String>, i64), S
              admin confirm)"
         ));
     }
-    // Its own owner is read off its own key's pin, never another key pinned under the same name.
-    if target == node.name && v["kid"].as_str() != Some(req.kid.as_str()) {
-        return Err("the sign-in service answered for another key than this node's".into());
+    // Its own owner is read off its own key's pin, and another node's off the key this node anchored for it, never
+    // another key pinned under the same name: a name reused for a new machine names the new machine's owner (sc-10404).
+    if v["kid"].as_str() != Some(expect.as_str()) {
+        return Err(if target == node.name {
+            "the sign-in service answered for another key than this node's".into()
+        } else {
+            format!(
+                "the sign-in service's owner for {target} is for another key than the one this machine anchored for it \
+                 (its name reused for another machine?), so it isn't taken"
+            )
+        });
     }
     // Nobody is a null; anything else that isn't a plausible ID is an error, never read as nobody's.
     let owner = match &v["owner"] {
@@ -206,6 +224,18 @@ async fn ask_owner(node: &Node, target: &str) -> Result<(Option<String>, i64), S
         _ => return Err(format!("the sign-in service named no readable owner for {target}")),
     };
     Ok((owner, at))
+}
+
+/// The fingerprint of the workload key that signed the binding `target`'s pin was anchored to (`pq::Anchor::key`), if
+/// this node anchored it and hasn't refused it since. Read without the sync lock: `write_map` replaces the file whole,
+/// and owners are asked while callers may hold it.
+fn anchored_key(node: &Node, target: &str) -> Option<String> {
+    crate::sync::read_map(&crate::sync::state_dir(node).join("known-keys.json"))
+        .get(target)
+        .and_then(crate::pq::Pin::from_value)
+        .filter(|p| p.refused.is_none())
+        .and_then(|p| p.anchored)
+        .map(|a| a.key)
 }
 
 /// `node/identity_enrol`: ask the sign-in service to pin this node's key; a person confirms it on the page it names.
@@ -688,7 +718,8 @@ mod tests {
         let proof = key.sign_view_proof(&t);
         check_node_proof(&key.public_bytes(), &proof, &t).unwrap();
         assert!(check_node_proof(&key.public_bytes(), &proof, &[2u8; 32]).is_err());
-        let as_device = fleetlayer_plane::root::Admin::new(fleetlayer_plane::root::Alg::EdDSA, &key.public_bytes()).unwrap();
+        let as_device =
+            fleetlayer_plane::root::Admin::new(fleetlayer_plane::root::Alg::EdDSA, &key.public_bytes()).unwrap();
         assert!(fleetlayer_plane::view::check_phone_proof(&as_device, &proof, &t).is_err(), "never the phone's side");
     }
 
@@ -731,7 +762,8 @@ mod tests {
     /// A run's bao:// reference: the node signs a token request the sign-in service can check with its key, logs in to
     /// OpenBao as its role with the token, and reads the field; a wrong field or a refused login says what to fix.
     /// What the sign-in service says about a node's owner counts only when it's readable: asked about itself, for its
-    /// own key; nobody as a null, a person as a plausible ID, anything else an error, never nobody (hosted audit).
+    /// own key, and about another node, for the key it anchored for it (sc-10404); nobody as a null, a person as a
+    /// plausible ID, anything else an error, never nobody (hosted audit).
     #[tokio::test]
     async fn an_owner_answer_counts_only_for_this_key_and_as_an_id() {
         crate::test_watchdog::watch();
@@ -750,7 +782,7 @@ mod tests {
                     v["node"] = req["aud"].clone();
                     if v["kid"] == "theirs" {
                         v["kid"] = json!(format!("{}x", req["kid"].as_str().unwrap()));
-                    } else {
+                    } else if v["kid"].is_null() {
                         v["kid"] = req["kid"].clone();
                     }
                     axum::Json(v)
@@ -777,8 +809,38 @@ mod tests {
             let e = ask(json!({"pinned": true, "owner": bad, "ownerAt": 5})).await.unwrap_err();
             assert!(e.contains("no readable owner"), "{e}");
         }
-        assert!(ask(json!({"pinned": true, "owner": "p_a", "ownerAt": 0})).await.unwrap_err().contains("isn't confirmed"));
+        assert!(
+            ask(json!({"pinned": true, "owner": "p_a", "ownerAt": 0})).await.unwrap_err().contains("isn't confirmed")
+        );
         assert!(ask(json!({"pinned": false, "owner": "p_a", "ownerAt": 5})).await.is_err());
+
+        // Another node: its owner counts only for the workload key this node anchored its sealing keys to (sc-10404).
+        // "spare" was anchored to Bob's key; the name, reused, is pinned to Alice's new machine.
+        let other = async |v: Value| {
+            *answer.lock().unwrap() = v;
+            ask_owner(&node, "spare").await
+        };
+        let e =
+            other(json!({"pinned": true, "owner": "p_alice", "ownerAt": 9, "kid": "SHA256:bob"})).await.unwrap_err();
+        assert!(e.contains("aren't anchored"), "nothing anchored for it, nothing asked: {e}");
+        let pins = crate::sync::state_dir(&node).join("known-keys.json");
+        let pin = |refused: bool| {
+            let mut p = json!({"x25519": "age1x", "pq": "age1pq1x", "anchored": {"checked": 1, "binding_at": 1,
+                               "issuer": "https://signin.example", "key": "SHA256:bob"}});
+            if refused {
+                p["refused"] = json!({"at": 2, "why": "swapped"});
+            }
+            std::collections::HashMap::from([("spare".to_string(), p)])
+        };
+        crate::sync::write_map(&pins, &pin(false)).unwrap();
+        let e =
+            other(json!({"pinned": true, "owner": "p_alice", "ownerAt": 9, "kid": "SHA256:alice"})).await.unwrap_err();
+        assert!(e.contains("another key than the one this machine anchored"), "{e}");
+        let got = other(json!({"pinned": true, "owner": "p_bob", "ownerAt": 4, "kid": "SHA256:bob"})).await.unwrap();
+        assert_eq!(got, (Some("p_bob".into()), 4), "the anchored key's owner counts");
+        crate::sync::write_map(&pins, &pin(true)).unwrap();
+        let e = other(json!({"pinned": true, "owner": "p_bob", "ownerAt": 4, "kid": "SHA256:bob"})).await.unwrap_err();
+        assert!(e.contains("aren't anchored"), "a refused pin has no owner: {e}");
     }
 
     #[tokio::test]

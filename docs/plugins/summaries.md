@@ -37,7 +37,9 @@ reads only its own sealed summaries.
 anchored nodes with its own owner (the same person, the same team, the whole organisation, or nobody: the admins'), and
 believes them only from those, so a member's summaries never reach another member's machine or the admins' machines (the
 admins' devices still follow the control plane's `adminDevices`, below). It takes each owner only from the sign-in service, as
-an admin confirmed it there with their passkey, never from the control plane, and asks again every 15 minutes, so a
+an admin confirmed it there with their passkey, never from the control plane. Each owner counts only for the key the
+node anchored that machine's keys to, so a name reused for a new machine never passes the new machine's owner off onto
+the old keys: until the name is anchored afresh, that machine is left out. It asks again every 15 minutes, so a
 machine handed to someone else stops reading within 15 minutes (within the hour while the sign-in service can't be
 reached). A node whose owner isn't confirmed, or can't be checked for over an hour, is left out (and the node logs
 which, and why, asking again a minute later); while its own owner isn't known, a node seals only to itself.
