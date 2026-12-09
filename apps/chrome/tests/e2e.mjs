@@ -37,7 +37,7 @@ writeFileSync(opener, `#!/bin/bash
 args=("$@")
 last=\${#args[@]}
 if [ "$last" -gt 0 ] && [[ "\${args[$last-1]}" == chrome-extension://*connect.html* ]]; then
-  args[$last-1]="\${args[$last-1]}&fleetlayerSession=${encodeURIComponent(ADDRESS)}"
+  args[$last-1]="\${args[$last-1]}&fleetlayerSession=\${TEST_SESSION_ADDRESS:-${encodeURIComponent(ADDRESS)}}"
 fi
 exec "${chromium.executablePath()}" --user-data-dir=${PROFILE} --no-first-run --no-default-browser-check \\
   --no-sandbox --disable-gpu --remote-debugging-port=9222 \\
@@ -119,10 +119,11 @@ await shoot(connect, 'connect');
 await connect.close();
 
 // The MCP server, as the node runs it for one session.
-function startMcp() {
+function startMcp(name = SESSION, address = ADDRESS) {
   const proc = spawn('node', [process.env.TEST_DEPS + '/@playwright/mcp/cli.js', '--extension', '--background',
-    '--session-name', SESSION], {
-    env: { ...process.env, PLAYWRIGHT_MCP_EXECUTABLE_PATH: opener, PLAYWRIGHT_MCP_EXTENSION_TOKEN: token },
+    '--session-name', name], {
+    env: { ...process.env, PLAYWRIGHT_MCP_EXECUTABLE_PATH: opener, PLAYWRIGHT_MCP_EXTENSION_TOKEN: token,
+      TEST_SESSION_ADDRESS: encodeURIComponent(address) },
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   let buffered = '';
@@ -163,6 +164,10 @@ check(JSON.stringify(snapshot.result).includes('Card ending 4242'), 'the agent r
 // The agent's tab is in a tab group named after its session.
 const groups = await manage.evaluate(() => chrome.tabGroups.query({}));
 check(groups.some(g => g.title === SESSION), `its tab group is named "${SESSION}" (${groups.map(g => g.title).join(', ')})`);
+// The agent's first page opens in the tab it was given: its group holds that one tab, and no blank tab is left over.
+const group = groups.find(g => g.title === SESSION);
+const groupTabs = await manage.evaluate(id => chrome.tabs.query({ groupId: id }), group.id);
+check(groupTabs.length === 1, `the agent's first page leaves one tab in its group (${groupTabs.map(t => t.url).join(', ')})`);
 
 await manage.reload();
 await manage.getByText(SESSION, { exact: true }).waitFor();
@@ -309,6 +314,20 @@ if (DASHBOARD) {
   check((await ask(waitingTab.id)).connected, 'the invited tab is the agent\'s again, connected');
   again.proc.kill();
 }
+
+// An agent whose first step opens a new tab (`browser_tabs new`) leaves no blank tab: the one it was given closes.
+const blankTabs = () => manage.evaluate(() => chrome.tabs.query({ url: 'about:blank' }).then(tabs => tabs.length));
+const blanksBefore = await blankTabs();
+const opener_ = startMcp('opener', 'opener@edge');
+await opener_.ready;
+const opened = await opener_.rpc('tools/call', { name: 'browser_tabs', arguments: { action: 'new', url: 'http://127.0.0.1:8123/shop/new' } });
+const openedText = JSON.stringify(opened.result ?? opened.error);
+check(!opened.error && !opened.result?.isError && !openedText.includes('about:blank'),
+    `an agent's first new tab leaves no blank tab in its list (${openedText.slice(0, 200)})`);
+const [newTab] = await manage.evaluate(() => chrome.tabs.query({ url: 'http://127.0.0.1:8123/shop/new' }));
+check(newTab?.groupId >= 0, 'its new tab is in its group');
+check((await blankTabs()) === blanksBefore, `nor in Chrome (${blanksBefore} blank before, ${await blankTabs()} after)`);
+opener_.proc.kill();
 
 await browser.close().catch(() => {});
 try { process.kill(-browserProcess.pid); } catch {}

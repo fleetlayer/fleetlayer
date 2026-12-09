@@ -13,7 +13,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// Modified by Fleetlayer (2026): an agent closing a tab the person gave it lets go of it.
+// Modified by Fleetlayer (2026): an agent closing a tab the person gave it lets go of it; an agent's first new tab
+// closes the blank tab it was given if it never used it.
 
 
 import { checkCdpMethod } from './cdpPolicy';
@@ -56,6 +57,9 @@ export class ClientSession {
 
   // True when the tabs of the session close with it.
   closesTabs = false;
+
+  // Fleetlayer: the blank tab the connect page became, the client's first tab, until it opens a tab of its own.
+  blankTabId: number | undefined;
 
   onClose?: () => void;
 
@@ -155,7 +159,28 @@ export class ClientSession {
     this._registry.claim(tab, this, { announce: false });
     this._attachableTabIds.add(tab.id!);
     const target = await this._attach(tab.id!);
+    await this._closeUnusedBlankTab(tab.id!);
     return { targetId: target.targetInfo.targetId };
+  }
+
+  // Fleetlayer: a client that opens a tab before using the blank one it was given (Playwright MCP's `browser_tabs`
+  // `new`) would leave that blank tab beside its real one, so it closes, after the new tab has joined the group.
+  // Closing the group's last tab would close the group, so this waits (a moment at most) for the new tab to join it.
+  private async _closeUnusedBlankTab(newTabId: number): Promise<void> {
+    const tabId = this.blankTabId;
+    this.blankTabId = undefined;
+    if (tabId === undefined || this._registry.ownedTab(tabId)?.session !== this)
+      return;
+    const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+    if (tab?.url !== 'about:blank' || tab.pendingUrl)
+      return;
+    for (let i = 0; i < 20 && tab.groupId >= 0; i++) {
+      const created = await chrome.tabs.get(newTabId).catch(() => undefined);
+      if (!created || created.groupId === tab.groupId)
+        break;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    await chrome.tabs.remove(tabId).catch(() => {});
   }
 
   private async _closeTarget(targetId: string | undefined): Promise<{ success: boolean }> {
