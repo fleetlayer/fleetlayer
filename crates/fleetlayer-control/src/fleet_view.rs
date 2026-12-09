@@ -110,6 +110,11 @@ fn etag(fleet: &Value) -> String {
 }
 
 async fn view(app: &App, tenant: &str, node: &str, summaries: bool, forms: bool) -> Result<Value, RpcError> {
+    // A decision per session, on one view of the policy and directory (sc-11652).
+    crate::authz::consistently(view_now(app, tenant, node, summaries, forms)).await
+}
+
+async fn view_now(app: &App, tenant: &str, node: &str, summaries: bool, forms: bool) -> Result<Value, RpcError> {
     let mut fleet = crate::api::fleet_with(app, tenant, summaries).await.map_err(RpcError::internal)?;
     let me = format!("-@{node}");
     if let Some(list) = fleet["sessions"].as_array_mut() {

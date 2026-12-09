@@ -576,6 +576,11 @@ pub(crate) async fn fleet_of(app: &App, headers: &HeaderMap) -> Result<Value, (S
 
 /// nothing else about the node (its machine, user, version, keys, whether it's online) is told (sc-9065).
 pub async fn fleet_as(app: &App, who: &str, marks: Option<&HashMap<(String, String), Mark>>) -> anyhow::Result<Value> {
+    // A few hundred decisions, on one view of the policy and directory (sc-11652).
+    crate::authz::consistently(fleet_as_now(app, who, marks)).await
+}
+
+async fn fleet_as_now(app: &App, who: &str, marks: Option<&HashMap<(String, String), Mark>>) -> anyhow::Result<Value> {
     let who = who.to_string();
     let mut fleet = crate::api::fleet(app, DEFAULT_TENANT).await?;
     let mut nodes_ok: HashMap<String, bool> = HashMap::new();
