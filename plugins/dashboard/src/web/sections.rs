@@ -41,17 +41,19 @@ pub(super) static SECTIONS: &[Section] = &[
         ],
     },
     Section { label: "Events", icon: "webhook", tabs: &[tab(Page::Events, "Events", "/events")] },
+    // What the fleet is made of (Nathan, 9 Dec 2026: "Machines" held an odd mix). Six tabs at most: if Fleet grows,
+    // Sync folds into Machines (it's per machine) before a seventh comes.
     Section {
-        label: "Machines",
+        label: "Fleet",
         icon: "server",
         tabs: &[
             tab(Page::Machines, "Machines", "/machines"),
             tab(Page::Capacity, "Capacity", "/capacity"),
-            tab(Page::Leases, "Leases", "/leases"),
             tab(Page::Services, "Services", "/services"),
             tab(Page::Sync, "Sync", "/sync"),
             tab(Page::Architecture, "Architecture", "/architecture"),
-            // Under Machines, not Usage: Usage waits for a second account (sc-11020), and Readings mustn't wait too.
+            // The raw numbers every node publishes: here, not under Usage, which waits for a second account
+            // (sc-11020), and Readings mustn't wait too.
             tab(Page::Readings, "Readings", "/readings"),
         ],
     },
@@ -69,8 +71,18 @@ pub(super) static SECTIONS: &[Section] = &[
     },
 ];
 
+/// The tab a page shows under. Leases is part of Capacity without being a tab (craftsman, 9 Dec 2026): it opens from
+/// Capacity's "Waiting for room", under the Capacity tab, at its own address.
+fn tab_page(page: Page) -> Page {
+    match page {
+        Page::Leases => Page::Capacity,
+        p => p,
+    }
+}
+
 /// The section a page belongs to.
 pub(super) fn of(page: Page) -> &'static Section {
+    let page = tab_page(page);
     SECTIONS.iter().find(|s| s.tabs.iter().any(|t| t.page == page)).unwrap_or(&SECTIONS[0])
 }
 
@@ -87,7 +99,7 @@ pub(super) fn wrap(page: Page, key: &str, main: String) -> String {
         esc(s.label)
     );
     for t in s.tabs {
-        let on = t.page == page && t.key == key;
+        let on = t.page == tab_page(page) && t.key == key;
         let _ = write!(
             o,
             r#"<a href="{}"{}>{}</a>"#,
@@ -97,7 +109,12 @@ pub(super) fn wrap(page: Page, key: &str, main: String) -> String {
         );
     }
     o.push_str("</nav></div>");
-    o.push_str(&without_h1(main));
+    if tab_page(page) == page {
+        o.push_str(&without_h1(main));
+    } else {
+        // A page inside a tab keeps its own name, one level down.
+        o.push_str(&main.replacen("<h1>", "<h2>", 1).replacen("</h1>", "</h2>", 1));
+    }
     o
 }
 
@@ -119,8 +136,9 @@ mod tests {
     #[test]
     fn seven_entries_and_every_page_in_one() {
         assert_eq!(SECTIONS.len(), 7);
+        assert!(SECTIONS.iter().all(|s| s.tabs.len() <= 6), "six tabs at most");
         for (p, _, _) in super::super::NAV {
-            let n = SECTIONS.iter().filter(|s| s.tabs.iter().any(|t| t.page == *p)).count();
+            let n = SECTIONS.iter().filter(|s| s.tabs.iter().any(|t| t.page == tab_page(*p))).count();
             assert_eq!(n, 1, "{}", super::super::NAV.iter().find(|(x, _, _)| x == p).unwrap().1);
         }
     }
@@ -130,13 +148,23 @@ mod tests {
         let main = r#"<div class="page-head"><h1>Capacity</h1><p class="summary">x</p></div><p>body</p>"#.to_string();
         let o = wrap(Page::Capacity, "", main);
         assert!(
-            o.starts_with(r#"<div class="section-head"><h1>Machines</h1><nav class="tabbar" aria-label="Machines">"#),
+            o.starts_with(r#"<div class="section-head"><h1>Fleet</h1><nav class="tabbar" aria-label="Fleet">"#),
             "{o}"
         );
         assert!(o.contains(r#"<a href="/capacity" aria-current="page">Capacity</a>"#), "{o}");
         assert_eq!(o.matches("aria-current").count(), 1, "{o}");
         assert_eq!(o.matches("<h1>").count(), 1, "{o}");
         assert!(o.contains(r#"<div class="page-head"><p class="summary">x</p></div><p>body</p>"#), "{o}");
+    }
+
+    #[test]
+    fn leases_opens_under_the_capacity_tab_with_its_own_name() {
+        let main = r#"<div class="page-head"><h1>Leases</h1></div><p>body</p>"#.to_string();
+        let o = wrap(Page::Leases, "", main);
+        assert!(o.starts_with(r#"<div class="section-head"><h1>Fleet</h1>"#), "{o}");
+        assert!(o.contains(r#"<a href="/capacity" aria-current="page">Capacity</a>"#), "{o}");
+        assert!(!o.contains(r#"href="/leases""#), "not a tab: {o}");
+        assert!(o.contains(r#"<div class="page-head"><h2>Leases</h2></div>"#), "{o}");
     }
 
     #[test]

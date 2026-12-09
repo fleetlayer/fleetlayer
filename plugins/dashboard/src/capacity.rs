@@ -435,11 +435,17 @@ fn queues_section(s: &Snapshot, c: &Ctx) -> String {
     let kinds = newest(s, "lease.kind");
     // Kinds with slots are queues; approval-only kinds (a mail filter) aren't.
     let queues: Vec<&&Reading> = kinds.iter().filter(|r| r.data["slots"].as_u64().is_some()).collect();
-    if queues.is_empty() {
+    if kinds.is_empty() {
         return String::new();
     }
+    // Every lease, approval-only kinds too, is on the Leases page, which opens from here (it's no tab of its own).
     let mut o = String::from(r#"<section aria-labelledby="cap-queues">"#);
-    o.push_str(&sec_head("cap-queues", "Queues now", Some(queues.len()), None));
+    let count = (!queues.is_empty()).then_some(queues.len());
+    o.push_str(&sec_head("cap-queues", "Waiting for room", count, Some(("/leases", "All leases"))));
+    if queues.is_empty() {
+        o.push_str("</section>");
+        return o;
+    }
     o.push_str(r#"<div class="list">"#);
     for r in queues {
         let d = &r.data;
@@ -574,7 +580,7 @@ mod tests {
         assert!(o.contains("<h1>Capacity</h1>"), "{o}");
         assert!(o.contains("short of room: ") && o.contains("build-server"), "{o}");
         assert!(o.contains("Inside: ") && o.contains("LXC container"));
-        assert!(o.contains("Queues now"));
+        assert!(o.contains("Waiting for room"));
         assert!(o.contains("23 waits in the last day, typically 4 min") && o.contains("2.3 agent-hours lost"), "{o}");
         assert!(o.contains("a second build server would cost about 0.45 EUR an hour"));
         // A pool: the own machine first, the rented box only as overflow, paused (down) while it's idle.

@@ -23,7 +23,7 @@ own address as before:
 | Needs you | |
 | Sessions | Sessions, Models, Managers |
 | Events | |
-| Machines | Machines, Capacity, Leases, Services, Sync, Architecture, Readings |
+| Fleet | Machines, Capacity (with Leases, opened from its "Waiting for room"), Services, Sync, Architecture, Readings |
 | Usage | (shows up once a second account does) |
 | People | People, Teams, Guests, Rules, Access |
 
@@ -48,13 +48,13 @@ own address as before:
   take a one-slot lease each, and **Stop** undoes it ([leases](plugins/leases.md#builds-that-take-turns)).
 - **Capacity**: how much room the machines have. Each machine's CPU, memory, swap, fullest disk and pressure, in one
   state (room to spare, busy, strained, critical) with the reasons in words, and the VMs, containers and Unix users
-  inside it (the `capacity.host` reading from [`fleetlayer-capacity`](plugins/capacity.md)); and each lease queue now:
-  slots held, who holds them, and how long the oldest has waited. A machine without the capacity plugin is named at the
+  inside it (the `capacity.host` reading from [`fleetlayer-capacity`](plugins/capacity.md)); and, under "Waiting for
+  room" (with All leases beside it, which opens Leases), each lease queue now: slots held, who holds them, and how long the oldest has waited. A machine without the capacity plugin is named at the
   bottom; figures older than three minutes show as stale, and a machine silent for over a day goes under "Offline
   for over a day" below the rest, folded until you open it. Each machine also says what the last week predicts (a disk
   that will fill, the week's memory peak), and each queue its last day: how many waited, how long, the agent-hours
   lost, and what one more slot would cost when its kind names `extra_capacity`.
-- **Leases**: every lease the [leases plugin](plugins/leases.md) keeps, a tab per kind. The leases held, waiting in
+- **Leases** (opened from Capacity, not a tab of its own): every lease the [leases plugin](plugins/leases.md) keeps, a tab per kind. The leases held, waiting in
   turn and waiting for approval: who holds each one (linked to its session), why, since when and when it runs out; for
   a slot kind, how many slots are in use and how many wait. A claim kind's payload fields are columns (a mail filter's
   account and query), and a kind whose claims a service applies says whether each one is in place: **yes**, **not

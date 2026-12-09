@@ -3621,10 +3621,11 @@ mod tests {
         let side = &side[..side.find("</nav>").unwrap()];
         assert_eq!(side.matches("<li>").count(), 7, "{side}");
         assert!(!side.contains("nav-label"), "no group headings: {side}");
-        // Capacity is a tab of Machines: the Machines entry is the current one.
+        // Capacity is a tab of Fleet: the Fleet entry is the current one.
         assert_eq!(side.matches(r#"aria-current="page""#).count(), 1, "{side}");
         assert!(side.contains(r#"<a href="/machines" aria-current="page">"#), "{side}");
-        assert!(body.contains(r#"<nav class="tabbar" aria-label="Machines">"#), "{body}");
+        assert!(side.contains("<span>Fleet</span>"), "{side}");
+        assert!(body.contains(r#"<nav class="tabbar" aria-label="Fleet">"#), "{body}");
         assert!(body.contains(r#"<a href="/capacity" aria-current="page">Capacity</a>"#), "{body}");
         assert!(body.contains(r#"aria-controls="side" aria-expanded="false""#), "the phone's menu button");
         // Every page is still at its own address, as its section's tab.
@@ -3643,7 +3644,7 @@ mod tests {
             "{body}"
         );
         let (_, _, body) = get(&app, "/capacity", None).await;
-        assert!(!body.contains("Spend this month") && body.contains("Queues now"), "{body}");
+        assert!(!body.contains("Spend this month") && body.contains("Waiting for room"), "{body}");
     }
 
     /// The Leases page's live view stays on its tab (sc-10266; the page itself is tested in leases.rs).
