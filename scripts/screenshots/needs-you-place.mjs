@@ -22,6 +22,8 @@
 //
 // 10. The filter box (Nathan, 10 Dec), with his settings (Reduce Motion, dark): `/` comes to it, words narrow the list
 //     at once with no request, the open item stays open while it still matches, Esc clears it.
+// 11. Done, with his settings: a switch shows what's done with no request, the filter box finds a done one from
+//     Waiting, and a follow-up stays on the one it follows up.
 //
 // Exits non-zero on the first thing that isn't so.
 const base = process.argv[2] ?? "http://127.0.0.1:7690";
@@ -342,6 +344,35 @@ check((await rows()).length === everyRow.length, "Esc clears the filter");
 check(new URL(page.url()).searchParams.get("q") === null, "and the address");
 check(filterAsked === 0, `filtering made no request (${filterAsked})`);
 page.off("request", count);
+
+// 11. Done (Nathan, 10 Dec: answered ones "can't just be completely hidden forever"), still with his settings: the
+// switch shows what's done with no request, the filter box finds a done one from Waiting, and a follow-up stays on it.
+const doneRows = () => page.evaluate(() => [...document.querySelectorAll('a.todo-row[data-view="done"]:not([hidden])')].map((a) => a.getAttribute("href")));
+check((await doneRows()).length === 0, "Waiting shows nothing done");
+page.on("request", count);
+await page.locator('.todo-filters a[data-view="done"]').click();
+const doneList = await doneRows();
+check(doneList.length > 1 && (await rows()).length === doneList.length, `Done shows only what's done (${doneList.length})`);
+check(await open() === doneList[0], "the newest done one opens");
+check(/Answered|Approved|Done|Dismissed/.test(await page.locator(".todo-item:not([hidden]) .todo-done-when").innerText()), "its card says what he did and when");
+check(await page.locator('.todo-filters nav[aria-label="Where you are"]').isHidden(), "where you are says nothing about what's done");
+check(filterAsked === 0, `switching made no request (${filterAsked})`);
+page.off("request", count);
+const doneWord = await page.evaluate(() => {
+  const r = [...document.querySelectorAll('a.todo-row[data-view="done"]')].pop();
+  return r.dataset.find.split(" ").find((w) => w.length > 5 && ![...document.querySelectorAll('a.todo-row:not([data-view="done"])')].some((x) => x.dataset.find.includes(w)));
+});
+await page.locator('.todo-filters a[data-view="waiting"]').click();
+await page.locator(".todo-find input").fill(doneWord);
+check((await doneRows()).length >= 1 && (await rows()).length === (await doneRows()).length, `the filter box finds a done one from Waiting ("${doneWord}")`);
+await page.locator(".todo-find input").fill("");
+await page.locator(".todo-find input").press("Escape");
+await page.locator('.todo-filters a[data-view="done"]').click();
+const following = await open();
+await page.locator(".todo-item:not([hidden]) form.todo-say textarea").fill("one more thing");
+await page.keyboard.press("Control+Enter");
+await page.waitForFunction(() => document.querySelector(".todo-item:not([hidden]) .todo-say-note")?.textContent.startsWith("Sent"));
+check(await open() === following, "a follow-up stays on the one it follows up");
 await page.emulateMedia({ reducedMotion: "no-preference", colorScheme: "light" });
 
 // 7. A phone hides what needs the desk unless chosen otherwise, and says so in the address.

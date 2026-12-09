@@ -542,6 +542,9 @@ pub struct Snapshot {
     /// The access map (`GET /v1/access`), fetched for the Architecture page's Access layout only; None without it (a
     /// viewer who isn't an admin, or a control plane without it).
     pub access: Option<AccessMap>,
+    /// Needs you's Done list (`GET /v1/todo/done`, sc-11953), fetched for Needs you only; None from a control plane
+    /// without it.
+    pub done: Option<Vec<crate::todo::done::Done>>,
 }
 
 impl Snapshot {

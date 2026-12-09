@@ -919,6 +919,16 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 /* A section, but the pane's first thing: none of the page sections' space above it, so its top meets the list's. */
 .todo-approval { margin-top: 0; display: grid; gap: var(--space-sm); padding: var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-lg); background: var(--color-surface); }
 .todo-approval h2 { margin: 0; font-size: var(--text-lg); }
+/* Something done (sc-11953): the request card's frame, what was asked in the ink of a question, his choice in bold
+   and his own words as a quote, then when and from where, quiet. */
+.todo-done { margin-top: 0; display: grid; gap: var(--space-sm); padding: var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-lg); background: var(--color-surface); }
+.todo-done h2 { margin: 0; font-size: var(--text-lg); }
+.todo-done-q { display: grid; gap: var(--space-3xs); }
+.todo-done-q p { margin: 0; color: var(--color-ink-2); }
+.todo-done-q p.todo-done-a { color: var(--color-ink); font-weight: 600; }
+.todo-done-words { margin: 0; padding-left: var(--space-xs); border-left: 2px solid var(--color-rule-2); color: var(--color-ink); white-space: pre-wrap; }
+.todo-done-when, .todo-done-sealed { margin: 0; font-size: var(--text-sm); color: var(--color-ink-3); }
+.todo-row.is-done .tile { color: var(--color-ink-3); }
 .todo-ask p { margin: 0; color: var(--color-ink-2); }
 .todo-actions { display: flex; justify-content: flex-end; }
 @media (max-width: 48rem) {

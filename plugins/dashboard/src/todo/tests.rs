@@ -46,7 +46,7 @@ fn everything_waiting_is_one_list_in_asked_order_with_the_chosen_one_open() {
     assert_eq!(all.iter().map(Entry::key).collect::<Vec<_>>()[0], "approval/a1", "the older one first");
     let none = |_: &str| None;
     let c = Ctx { can_act: true, csrf: "tok", now: at("2026-12-08T11:00:00Z"), stepup: &none, here: "/needs-you" };
-    let o = page(&all, None, Filter::default(), Ok(()), &c);
+    let o = page(&all, None, None, Filter::default(), Ok(()), &c);
     assert!(
         o.contains("<h1>Needs you</h1></div>") && !o.contains("class=\"summary\""),
         "no line under the heading: {o}"
@@ -61,12 +61,12 @@ fn everything_waiting_is_one_list_in_asked_order_with_the_chosen_one_open() {
     let k = all[1].key();
     // Deciding the request comes back on the next one, never the first (Nathan, 9 Dec).
     assert!(o.contains(&format!(r#"name="back" value="/needs-you?item={}""#, esc(&enc(&k)))), "{o}");
-    let o = page(&all, Some(&k), Filter::default(), Ok(()), &c);
+    let o = page(&all, None, Some(&k), Filter::default(), Ok(()), &c);
     assert!(o.contains(r#"class="todo has-sel""#) && o.contains("q-form"), "the chosen form is open: {o}");
-    let o = page(&all, Some("gone"), Filter::default(), Ok(()), &c);
+    let o = page(&all, None, Some("gone"), Filter::default(), Ok(()), &c);
     assert!(o.contains(r#"class="todo""#), "one that's gone falls back to the first: {o}");
     assert!(
-        page(&[], None, Filter::default(), Ok(()), &c).contains("quiet-empty"),
+        page(&[], None, None, Filter::default(), Ok(()), &c).contains("quiet-empty"),
         "a quiet line with nothing waiting"
     );
 }
@@ -84,7 +84,7 @@ fn a_request_has_a_box_to_write_to_the_session_that_asked() {
     let approvals = vec![&a];
     let none = |_: &str| None;
     let c = Ctx { can_act: true, csrf: "tok", now: 2, stepup: &none, here: "/needs-you" };
-    let o = page(&entries(&[], &approvals, &sessions), None, Filter::default(), Ok(()), &c);
+    let o = page(&entries(&[], &approvals, &sessions), None, None, Filter::default(), Ok(()), &c);
     assert!(
         o.contains(r#"<form class="todo-say" data-keep="todo-approval-a1-say" method="post" action="/_/sessions/studio/s7/say">"#)
             && o.contains(r#"placeholder="Write to the agent""#)
@@ -93,9 +93,9 @@ fn a_request_has_a_box_to_write_to_the_session_that_asked() {
     );
     // Writing comes before deciding.
     assert!(o.find("todo-say").unwrap() < o.find("todo-actions").unwrap(), "{o}");
-    let o = page(&entries(&[], &approvals, &[]), None, Filter::default(), Ok(()), &c);
+    let o = page(&entries(&[], &approvals, &[]), None, None, Filter::default(), Ok(()), &c);
     assert!(!o.contains("todo-say"), "no session to write to: {o}");
-    let o = page(&entries(&[], &approvals, &sessions), None, Filter::default(), Err("read-only"), &c);
+    let o = page(&entries(&[], &approvals, &sessions), None, None, Filter::default(), Err("read-only"), &c);
     assert!(!o.contains("todo-say"), "not when they can't write: {o}");
 }
 
@@ -142,7 +142,7 @@ fn every_card_is_in_the_page_and_the_filter_hides_rows() {
     assert!(all[1].needs().is_empty());
     let none = |_: &str| None;
     let c = Ctx { can_act: true, csrf: "tok", now: 3, stepup: &none, here: "/needs-you" };
-    let o = page(&all, None, Filter::default(), Ok(()), &c);
+    let o = page(&all, None, None, Filter::default(), Ok(()), &c);
     assert_eq!(o.matches(r#"<div class="todo-item""#).count(), 2, "every card: {o}");
     assert_eq!(o.matches(r#"<div class="todo-item" data-item"#).count(), 2);
     assert!(o.contains(r#"data-kind="tasks" data-needs="touch-id" aria-current="true">"#), "{o}");
@@ -153,7 +153,7 @@ fn every_card_is_in_the_page_and_the_filter_hides_rows() {
     );
     // Away from the desk: the Touch ID step is hidden, and the question is the one open.
     let away = Filter { place: Where::Away, ..Filter::default() };
-    let o = page(&all, None, away, Ok(()), &c);
+    let o = page(&all, None, None, away, Ok(()), &c);
     assert!(o.contains(r#"data-kind="tasks" data-needs="touch-id" hidden>"#), "{o}");
     assert!(o.contains(r#"data-kind="questions" data-needs="" aria-current="true">"#), "{o}");
     assert!(
@@ -161,12 +161,57 @@ fn every_card_is_in_the_page_and_the_filter_hides_rows() {
         "{o}"
     );
     // A kind with nothing in it says so.
-    let o = page(&all, None, Filter { kind: Some(Kind::Approvals), ..Filter::default() }, Ok(()), &c);
+    let o = page(&all, None, None, Filter { kind: Some(Kind::Approvals), ..Filter::default() }, Ok(()), &c);
     assert!(o.contains(r#"<p class="quiet-empty todo-none">Nothing here</p>"#), "{o}");
     // The filter box (Nathan, 10 Dec): every row carries the words it's found by, its questions and options too, and
     // the box shows what the address asked for; the script does the narrowing.
-    let o = page(&all, None, Filter { q: "Region <eu>", ..Filter::default() }, Ok(()), &c);
+    let o = page(&all, None, None, Filter { q: "Region <eu>", ..Filter::default() }, Ok(()), &c);
     assert!(o.contains(r#"name="q" value="Region &lt;eu&gt;""#), "{o}");
     assert!(o.contains(r#"data-find="s1@laptop which region first? eu us""#), "{o}");
     assert!(o.contains(r#"data-find="s1@laptop approve the login with touch id on your mac done""#), "{o}");
+}
+
+/// The Done list (Nathan, 10 Dec: "They can't just be completely hidden forever"): shown with `?view=done`, newest
+/// first, each card what was asked, his choice and words, when and from where, and a box to follow it up; a sealed
+/// row has no words; nothing of it without a history.
+#[test]
+fn done_shows_what_was_asked_and_answered() {
+    let done = done::parse(&json!({"done": [
+        {"id": "d_1", "item": "form:w:a1:q_1", "kind": "question", "title": "Which region first?",
+         "asked": {"questions": [{"question": "Which region first?", "kind": "one", "options": [{"label": "eu"}, {"label": "us"}]}]},
+         "answer": [{"chosen": [1], "text": "us, <quietly>"}], "answerText": "us. us, quietly",
+         "askedAt": 1000, "doneAt": 2000, "via": "phone",
+         "session": {"node": "w", "sessionId": "a1", "name": "api", "ended": false}},
+        {"id": "d_2", "item": "ap_1", "kind": "approval", "sealed": true, "askedAt": 3000, "doneAt": "1970-01-01T00:00:04Z",
+         "answer": null, "via": "dashboard", "session": {"node": "w", "sessionId": "b2", "name": "docs", "ended": true}}
+    ]}));
+    assert_eq!(done.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["d_2", "d_1"], "newest first");
+    assert_eq!((done[0].done_at, done[0].filter_kind()), (4000, Kind::Approvals));
+    let none = |_: &str| None;
+    let c = Ctx { can_act: true, csrf: "tok", now: 62_000, stepup: &none, here: "/needs-you" };
+    // Waiting: the switch, Done's rows in the page but hidden, so the filter box can look through them.
+    let o = page(&[], Some(&done), None, Filter::default(), Ok(()), &c);
+    assert!(o.contains(r#"<a href="/needs-you" data-view="waiting" aria-current="page">Waiting<span class="seg-count">0</span></a>"#), "{o}");
+    assert!(o.contains(r#"data-view="done" hidden>"#), "{o}");
+    assert!(o.contains(r#"<p class="quiet-empty todo-none">All caught up</p>"#), "{o}");
+    // Done: the newest open, its card sealed; the other's card has the question, his choice, his words and when.
+    let o = page(&[], Some(&done), None, Filter { done: true, ..Filter::default() }, Ok(()), &c);
+    assert!(o.contains(r#"data-view="done" aria-current="true">"#), "{o}");
+    assert!(o.contains("Request from docs"), "a sealed row is its kind and who asked: {o}");
+    assert!(o.contains("Its words are sealed to your devices."), "{o}");
+    assert!(!o.contains(r#"href="/sessions/w/b2""#), "no Open session for one that has ended: {o}");
+    assert!(o.contains("Follow up: it picks up where it left off"), "{o}");
+    assert!(
+        o.contains(
+            r#"<p class="todo-done-a">us</p><blockquote class="todo-done-words">us, &lt;quietly&gt;</blockquote>"#
+        ),
+        "{o}"
+    );
+    assert!(o.contains("Answered from your phone 1 min ago"), "{o}");
+    assert!(o.contains(r#"action="/_/todo/done/d_1/note""#), "{o}");
+    assert!(o.contains(r#"data-find="which region first? api@w which region first? eu us us. us, quietly""#), "{o}");
+    assert!(o.contains(r#"aria-label="Where you are" hidden>"#), "{o}");
+    // No history (a control plane without it): no switch.
+    let o = page(&[], Some(&[]), None, Filter::default(), Ok(()), &c);
+    assert!(!o.contains("data-view"), "{o}");
 }

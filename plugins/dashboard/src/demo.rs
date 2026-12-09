@@ -1008,6 +1008,32 @@ impl Demo {
             "mentioned": {"chosen": false, "routes": ["default"]},
         }, "routes": ["slack", "email"]}))));
         s.usage_trend = Some(trend(now));
+        // Needs you's Done list (sc-11953): one of each kind, newest first, one on a session that has ended.
+        let ago = |min: i64| now - min * 60_000;
+        s.done = Some(crate::todo::done::parse(&json!([
+            {"id": "d_7k2m", "item": "form:workers:a1:q_7k2m", "kind": "question", "title": "Which region goes first?",
+             "asked": {"questions": [{"question": "Which region should the new cache roll out to first?", "kind": "one",
+                "options": [{"label": "eu-west"}, {"label": "us-east"}]}]},
+             "answer": [{"chosen": [0], "text": "Start with eu-west, it has the least traffic before noon."}],
+             "answerText": "eu-west. Start with eu-west, it has the least traffic before noon.",
+             "askedAt": ago(70), "doneAt": ago(42), "via": "phone",
+             "session": {"node": "workers", "sessionId": "a1", "name": "api-refactor", "ended": false}},
+            {"id": "d_3p9x", "item": "ap_51c2", "kind": "approval", "title": "Use the browser on laptop",
+             "asked": {"from": "docs-site@workers", "verb": "use", "to": "browser@laptop", "line": "Use the browser on laptop"},
+             "answer": {"approved": true}, "askedAt": ago(130), "doneAt": ago(128), "via": "dashboard",
+             "session": {"node": "workers", "sessionId": "b2", "name": "docs-site", "ended": false}},
+            {"id": "d_8w1q", "item": "form:workers:c3:q_8w1q", "kind": "task", "title": "Plug in the release signing key",
+             "asked": {"questions": [{"question": "Plug in the YubiKey that signs releases, then press Done.", "kind": "done",
+                "options": [{"label": "Done"}]}]},
+             "answer": [{"chosen": [0]}], "answerText": "Done",
+             "askedAt": ago(300), "doneAt": ago(290), "via": "dashboard",
+             "session": {"node": "workers", "sessionId": "c3", "name": "release-notes", "ended": true}},
+            {"id": "d_2h6r", "item": "form:workers:d4:q_2h6r", "kind": "question", "title": "Keep the old billing webhook?",
+             "asked": {"questions": [{"question": "The old billing webhook still gets a few calls a day. Keep it for now?",
+                "kind": "one", "options": [{"label": "Keep it"}, {"label": "Remove it"}]}]},
+             "answer": {"dismissed": true}, "askedAt": ago(1500), "doneAt": ago(1440), "via": "dashboard",
+             "session": {"node": "workers", "sessionId": "d4", "name": "billing", "ended": true}}
+        ])));
         // Webhook endpoints: three senders that sign their deliveries, two protected by their address alone.
         s.endpoints = serde_json::from_value(json!([
             {"label": "github", "channel": "ci", "eventCount": 1840, "signed": true, "config": {"reader": "github"}},
@@ -1275,7 +1301,7 @@ mod tests {
         assert!(m.contains("1 machine.") && !m.contains("A node is"), "{m}");
         let x = sessions(&s, &c, Default::default());
         assert!(x.contains("Your sessions show up here") && x.contains(r#"href="/sessions/new""#), "{x}");
-        let a = crate::todo::page(&[], None, Default::default(), Ok(()), &c);
+        let a = crate::todo::page(&[], None, None, Default::default(), Ok(()), &c);
         assert!(a.contains("All caught up"), "one quiet line: {a}");
         assert!(crate::views::approver_devices(&s, &c).is_empty(), "no devices to speak of yet");
         assert_eq!(super::Demo::of(super::Fleet::One).start_options()["suggested"], "laptop");
@@ -1310,6 +1336,7 @@ mod tests {
                     let pending = s.pending_approvals();
                     crate::todo::page(
                         &crate::todo::entries(&waiting, &pending, &s.sessions),
+                        s.done.as_deref(),
                         None,
                         Default::default(),
                         Ok(()),

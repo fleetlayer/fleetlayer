@@ -290,6 +290,21 @@ impl App {
         Arc::new(mine)
     }
 
+    /// Needs you's Done list, newest first, as the viewer's own (asked as the person when the dashboard acts for them),
+    /// into the snapshot. A control plane without the history (404) leaves it out; another failure is said on the page.
+    pub async fn with_done(&self, v: &Viewer, snap: Arc<crate::model::Snapshot>) -> Arc<crate::model::Snapshot> {
+        let Source::Control(c) = &self.source else { return snap };
+        let mut mine = (*snap).clone();
+        match c.get_for("/v1/todo/done?limit=100", self.acting_as(v)).await {
+            Ok(d) => mine.done = Some(crate::todo::done::parse(&d)),
+            Err(crate::control::Failed::Missing(_)) => {}
+            Err(e) => {
+                mine.errors.insert("done", e.to_string());
+            }
+        }
+        Arc::new(mine)
+    }
+
     /// The newest events, for Overview and Events only, as the viewer may see them, into the snapshot: the control
     /// plane's events read is its heaviest for a person, so other pages never ask for it. A failure is said on the page.
     pub async fn with_events(&self, v: &Viewer, snap: Arc<crate::model::Snapshot>) -> Arc<crate::model::Snapshot> {
@@ -527,6 +542,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/links", post(link_add))
         .route("/_/links/{name}/remove", post(link_remove))
         .route("/_/sessions/{node}/{session}/say", post(session_say))
+        .route("/_/todo/done/{id}/note", post(act::done_note))
         .route("/_/panel/invited", post(crate::panel::invite_send))
         .route("/_/sessions/{node}/{session}/interrupt", post(session_interrupt))
         .route("/_/sessions/{node}/{session}/send-now", post(session_send_now))
@@ -719,6 +735,9 @@ struct PageQuery {
     /// Needs you's filter box: the words it narrows the list by.
     #[serde(default)]
     q: Option<String>,
+    /// Needs you's list: `done` for what's been answered and done.
+    #[serde(default)]
+    view: Option<String>,
     /// The Usage page's spend, for one tag only (`agents`, `ci`, `production`...).
     #[serde(default)]
     tag: Option<String>,
@@ -1038,10 +1057,11 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     // Needs you's open item and filter, kept by its live view: a refresh never moves the person's place (Nathan, 9
     // Dec). The script asks with the address's own, which a click changes without a request.
     if which == Page::Todo {
-        let kept: Vec<String> = [("item", &q.item), ("kind", &q.kind), ("where", &q.place), ("q", &q.q)]
-            .into_iter()
-            .filter_map(|(k, v)| v.as_deref().map(|v| format!("{k}={}", enc(v))))
-            .collect();
+        let kept: Vec<String> =
+            [("item", &q.item), ("kind", &q.kind), ("where", &q.place), ("q", &q.q), ("view", &q.view)]
+                .into_iter()
+                .filter_map(|(k, v)| v.as_deref().map(|v| format!("{k}={}", enc(v))))
+                .collect();
         if !kept.is_empty() {
             refresh = format!("{path}?fragment=1&{}", kept.join("&"));
         }
@@ -1128,6 +1148,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         return (StatusCode::SERVICE_UNAVAILABLE, "").into_response();
     }
     let snap = if which == Page::Usage { app.with_trend(&v, snap).await } else { snap };
+    let snap = if which == Page::Todo { app.with_done(&v, snap).await } else { snap };
     let snap = if matches!(which, Page::Overview | Page::Events) { app.with_events(&v, snap).await } else { snap };
     let snap = if which == Page::Architecture {
         let access = crate::arch::layout(q.layout.as_deref()) == "access";
@@ -1176,9 +1197,11 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
                 kind: q.kind.as_deref().and_then(crate::todo::Kind::of),
                 place: q.place.as_deref().and_then(crate::todo::Where::of).unwrap_or(crate::todo::Where::All),
                 q: q.q.as_deref().unwrap_or(""),
+                done: q.view.as_deref() == Some("done"),
             };
             crate::todo::page(
                 &crate::todo::entries(&waiting, &pending, &snap.sessions),
+                snap.done.as_deref(),
                 q.item.as_deref(),
                 filter,
                 can_say(&app, &v),

@@ -16,6 +16,9 @@ use crate::names::{asker_title, session_title};
 use crate::questions::{Item, Waiting, form_card};
 use crate::views::{self, Ctx, enc, esc};
 
+pub mod done;
+use done::Done;
+
 /// One thing waiting on the person.
 pub enum Entry<'a, 'b> {
     Asked(&'b Waiting<'a>),
@@ -256,11 +259,13 @@ pub struct Filter<'q> {
     pub place: Where,
     /// The filter box's words (`?q=`): the script narrows the list by them; the page only fills the box.
     pub q: &'q str,
+    /// The Done list instead of what's waiting (`?view=done`).
+    pub done: bool,
 }
 
 impl Default for Filter<'_> {
     fn default() -> Self {
-        Filter { kind: None, place: Where::All, q: "" }
+        Filter { kind: None, place: Where::All, q: "", done: false }
     }
 }
 
@@ -335,24 +340,32 @@ pub fn entries<'a, 'b>(
 /// address's `?item=`; one that's gone (answered elsewhere) falls back to the first.
 pub fn page(
     entries: &[Entry<'_, '_>],
+    done: Option<&[Done]>,
     selected: Option<&str>,
     filter: Filter<'_>,
     can: Result<(), &str>,
     c: &Ctx,
 ) -> String {
     let mut o = String::from(r#"<div class="page-head"><h1>Needs you</h1></div>"#);
-    if entries.is_empty() {
+    if entries.is_empty() && done.is_none_or(<[Done]>::is_empty) {
         o.push_str(&crate::first_run::quiet(crate::first_run::todo::TITLE));
         return o;
     }
-    o.push_str(&filter_bar(entries, filter));
-    let shown: Vec<usize> = (0..entries.len()).filter(|&i| filter.shows(&entries[i])).collect();
+    let done = done.unwrap_or_default();
+    // The Done list only when there's one to show (a control plane with the history).
+    let in_done = filter.done && !done.is_empty();
+    o.push_str(&filter_bar(entries, (!done.is_empty()).then_some(done), filter, in_done));
+    let shown: Vec<usize> = (0..entries.len()).filter(|&i| !in_done && filter.shows(&entries[i])).collect();
+    let done_shown: Vec<usize> =
+        (0..done.len()).filter(|&i| in_done && filter.kind.is_none_or(|k| done[i].filter_kind() == k)).collect();
     let chosen = selected.and_then(|k| entries.iter().position(|e| e.key() == k)).filter(|i| shown.contains(i));
-    let sel = chosen.or_else(|| shown.first().copied());
+    let done_chosen = selected.and_then(|k| done.iter().position(|d| d.key() == k)).filter(|i| done_shown.contains(i));
+    let sel = chosen.or_else(|| if in_done { None } else { shown.first().copied() });
+    let done_sel = done_chosen.or_else(|| if in_done { done_shown.first().copied() } else { None });
     let _ = write!(
         o,
         r#"<div class="todo{}"><div class="todo-list" role="list">"#,
-        if chosen.is_some() { " has-sel" } else { "" }
+        if chosen.is_some() || done_chosen.is_some() { " has-sel" } else { "" }
     );
     for (i, e) in entries.iter().enumerate() {
         let needs = e.needs();
@@ -373,10 +386,14 @@ pub fn page(
             icon("chevron-right"),
         );
     }
+    for (i, d) in done.iter().enumerate() {
+        o.push_str(&d.row(Some(i) == done_sel, done_shown.contains(&i)));
+    }
     let _ = write!(
         o,
-        r#"<p class="quiet-empty todo-none"{}>Nothing here</p></div><div class="todo-pane"><a class="todo-back" href="/needs-you">{}Needs you</a>"#,
-        if shown.is_empty() { "" } else { " hidden" },
+        r#"<p class="quiet-empty todo-none"{}>{}</p></div><div class="todo-pane"><a class="todo-back" href="/needs-you">{}Needs you</a>"#,
+        if shown.is_empty() && done_shown.is_empty() { "" } else { " hidden" },
+        if entries.is_empty() && !in_done { "All caught up" } else { "Nothing here" },
         icon("chevron-right"),
     );
     for (i, e) in entries.iter().enumerate() {
@@ -388,15 +405,27 @@ pub fn page(
             detail(e, next_after(entries, i).as_deref(), can, c)
         );
     }
+    for (i, d) in done.iter().enumerate() {
+        let _ = write!(
+            o,
+            r#"<div class="todo-item" data-item="{}"{}>{}</div>"#,
+            esc(&d.key()),
+            if Some(i) == done_sel { "" } else { " hidden" },
+            d.card(can, c)
+        );
+    }
     o.push_str("</div></div>");
     o
 }
 
 /// The filter bar: every kind, then where the person is, as links the script follows in the page. Each kind says how
 /// many it has where they are.
-fn filter_bar(entries: &[Entry<'_, '_>], f: Filter<'_>) -> String {
+fn filter_bar(entries: &[Entry<'_, '_>], done: Option<&[Done]>, f: Filter<'_>, in_done: bool) -> String {
     let href = |kind: Option<Kind>, place: Where| {
         let mut q = vec![];
+        if in_done {
+            q.push("view=done".to_string());
+        }
         if let Some(k) = kind {
             q.push(format!("kind={}", k.key()));
         }
@@ -405,16 +434,29 @@ fn filter_bar(entries: &[Entry<'_, '_>], f: Filter<'_>) -> String {
         }
         if q.is_empty() { "/needs-you".to_string() } else { format!("/needs-you?{}", q.join("&amp;")) }
     };
-    let count = |kind: Option<Kind>| {
-        entries.iter().filter(|e| kind.is_none_or(|k| e.kind() == k) && f.place.shows(&e.needs())).count()
+    let count = |kind: Option<Kind>| match done.filter(|_| in_done) {
+        Some(done) => done.iter().filter(|d| kind.is_none_or(|k| d.filter_kind() == k)).count(),
+        None => entries.iter().filter(|e| kind.is_none_or(|k| e.kind() == k) && f.place.shows(&e.needs())).count(),
     };
     // The filter box (Nathan, 10 Dec): words narrow the list as they're typed, in the page; `/` comes here, Esc
     // clears it. What's typed is in the address (`?q=`), so a live update or a reload keeps it.
     let mut o = format!(
-        r#"<div class="todo-filters"><label class="todo-find" data-keep="todo-find">{}<input class="input" type="search" name="q" value="{}" placeholder="Filter" aria-label="Filter Needs you" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label><nav class="segmented" aria-label="Kind">"#,
+        r#"<div class="todo-filters"><label class="todo-find" data-keep="todo-find">{}<input class="input" type="search" name="q" value="{}" placeholder="Filter" aria-label="Filter Needs you" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>"#,
         icon("search"),
         esc(f.q),
     );
+    // What's waiting, or what's done (Nathan, 10 Dec: answered ones "can't just be completely hidden forever"), when
+    // there's a history to show.
+    if done.is_some() {
+        let waiting = entries.iter().filter(|e| f.place.shows(&e.needs())).count();
+        let _ = write!(
+            o,
+            r#"<nav class="segmented" aria-label="List"><a href="/needs-you" data-view="waiting"{}>Waiting<span class="seg-count">{waiting}</span></a><a href="/needs-you?view=done" data-view="done"{}>Done</a></nav>"#,
+            if in_done { "" } else { r#" aria-current="page""# },
+            if in_done { r#" aria-current="page""# } else { "" },
+        );
+    }
+    o.push_str(r#"<nav class="segmented" aria-label="Kind">"#);
     for kind in [None].into_iter().chain(Kind::ALL.map(Some)) {
         let _ = write!(
             o,
@@ -426,7 +468,11 @@ fn filter_bar(entries: &[Entry<'_, '_>], f: Filter<'_>) -> String {
             count(kind),
         );
     }
-    o.push_str(r#"</nav><nav class="segmented" aria-label="Where you are">"#);
+    o.push_str(if in_done {
+        r#"</nav><nav class="segmented" aria-label="Where you are" hidden>"#
+    } else {
+        r#"</nav><nav class="segmented" aria-label="Where you are">"#
+    });
     for place in [Where::All, Where::Away, Where::Desk] {
         let _ = write!(
             o,
