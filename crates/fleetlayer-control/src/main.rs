@@ -21,6 +21,7 @@ mod chain_approvals;
 mod chain_cards;
 mod chain_enrolments;
 mod chains;
+mod checkpoint;
 mod commit_summary;
 mod db;
 mod devices;
@@ -1238,6 +1239,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(revocation::run(app.clone()));
             tokio::spawn(revocation::run_admin_reload(app.clone()));
             tokio::spawn(streams::run_recheck(app.clone()));
+            tokio::spawn(checkpoint::run(app.db.clone()));
             tokio::spawn(status::prune_events(app.clone()));
             tokio::spawn(status::resume_pending(app.clone()));
             push::start(app.clone());
@@ -3190,7 +3192,9 @@ async fn serve(
     if drained.is_err() {
         tracing::warn!("node links still open {SHUTDOWN_LINKS:?} after the signal; stopping anyway");
     }
-    // Close the database's connections, so SQLite checkpoints its write-ahead log into the database file.
+    // Close the database's connections, the checkpoints' own first, so SQLite checkpoints its write-ahead log into
+    // the database file as the last one closes.
+    checkpoint::stop().await;
     app.db.close().await;
     tracing::info!("stopped");
     Ok(())

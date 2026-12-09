@@ -34,6 +34,12 @@ pub async fn open(path: &Path) -> anyhow::Result<Db> {
         // ran into "database is locked". The database stays consistent through a power cut; the last commits before
         // one may be lost.
         .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
+        // Commits never checkpoint the WAL themselves: one that did paid for both files' fsyncs, up to 3 s for a
+        // one-row insert (sc-11912). The server checkpoints in the background (`checkpoint::run`); a command's writes
+        // are checkpointed by the server, or when the last connection closes.
+        .pragma("wal_autocheckpoint", "0")
+        // After a checkpoint lets the WAL start over, its file is cut back to this rather than kept at its largest.
+        .pragma("journal_size_limit", "67108864")
         .foreign_keys(true);
     let db = SqlitePoolOptions::new().max_connections(8).connect_with(opts).await?;
     refuse_newer(&db, path).await?;

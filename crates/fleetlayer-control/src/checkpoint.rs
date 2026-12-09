@@ -1,0 +1,180 @@
+//! The database's WAL checkpoints, off the requests' path (sc-11912).
+//!
+//! SQLite's own automatic checkpoint runs inside whichever commit fills the WAL past 1,000 pages: that commit copies
+//! the WAL into the database and syncs both files before it returns. With `synchronous = NORMAL` those are the only
+//! fsyncs left, so they all land on one unlucky request: a one-row insert into `events` or `reading_history` took 1.8
+//! to 3 s on a busy disk while the same statement usually takes well under a millisecond. On a copy of production's
+//! database, the inserts that ran a checkpoint were the slowest 0.1% by a factor of hundreds.
+//!
+//! [`crate::db::open`] turns the automatic checkpoint off, and [`run`] checkpoints every few seconds on a
+//! connection of its own, taken out of the pool so it never holds a request's place. A PASSIVE checkpoint never takes
+//! the write lock and never waits for one, so writers go on appending to the WAL while it copies and syncs.
+//! `/healthz` reports degraded when no checkpoint has finished for [`STALE`] or the WAL has grown past [`WAL_WARN`]
+//! pages (a reader holding an old snapshot keeps a checkpoint from finishing), and a slow checkpoint is logged with its
+//! time, so a busy disk shows up in the logs as itself rather than as slow inserts.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use sqlx::Connection;
+
+use crate::db::Db;
+
+/// How often the WAL is checkpointed.
+pub const EVERY: Duration = Duration::from_secs(5);
+/// A checkpoint that takes longer than this is logged with its time.
+const SLOW: Duration = Duration::from_secs(1);
+/// No finished checkpoint for this long is degraded.
+const STALE: Duration = Duration::from_secs(300);
+/// A WAL this many pages long (4 KiB each: about 200 MiB) is degraded: checkpoints aren't keeping up.
+const WAL_WARN: i64 = 50_000;
+
+#[derive(Default)]
+struct State {
+    started: Option<Instant>,
+    /// When the last checkpoint finished.
+    done: Option<Instant>,
+    /// The WAL's length in pages after the last checkpoint, and how many of them it couldn't copy yet.
+    wal: i64,
+    behind: i64,
+    error: Option<String>,
+}
+
+static STATE: Mutex<State> = Mutex::new(State { started: None, done: None, wal: 0, behind: 0, error: None });
+
+fn state() -> std::sync::MutexGuard<'static, State> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The checkpoints' own connection, taken out of the pool: [`stop`] closes it before the pool closes, so the pool's
+/// last connection is the database's last, and SQLite folds the WAL into the database file as it closes.
+static CONN: tokio::sync::Mutex<Option<sqlx::SqliteConnection>> = tokio::sync::Mutex::const_new(None);
+static STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Checkpoint the WAL every [`EVERY`], on a connection taken out of `db`'s pool, until [`stop`].
+pub async fn run(db: Db) {
+    state().started = Some(Instant::now());
+    loop {
+        {
+            let mut conn = CONN.lock().await;
+            if STOPPED.load(std::sync::atomic::Ordering::SeqCst) || db.is_closed() {
+                return;
+            }
+            if conn.is_none() {
+                match db.acquire().await {
+                    Ok(c) => *conn = Some(c.detach()),
+                    Err(e) => state().error = Some(format!("no connection for checkpoints: {e}")),
+                }
+            }
+            if let Some(c) = conn.as_mut()
+                && let Err(e) = once(c).await
+            {
+                tracing::warn!("checkpointing the database: {e}");
+                state().error = Some(e.to_string());
+                // Replaced on the next turn, in case the connection itself is what broke.
+                if let Some(c) = conn.take() {
+                    let _ = c.close().await;
+                }
+            }
+        }
+        tokio::time::sleep(EVERY).await;
+    }
+}
+
+/// Close the checkpoints' connection for good: at shutdown, before the pool closes.
+pub async fn stop() {
+    let mut conn = CONN.lock().await;
+    STOPPED.store(true, std::sync::atomic::Ordering::SeqCst);
+    if let Some(c) = conn.take() {
+        let _ = c.close().await;
+    }
+}
+
+/// One PASSIVE checkpoint: copies what it can without waiting for anyone. Answers the WAL's length in pages and how
+/// many of them it couldn't copy yet.
+pub async fn once(conn: &mut sqlx::SqliteConnection) -> anyhow::Result<(i64, i64)> {
+    let start = Instant::now();
+    // (busy, pages in the WAL, pages copied into the database). Busy is always 0 for PASSIVE; -1s mean not in WAL mode.
+    let (_, wal, copied): (i64, i64, i64) =
+        sqlx::query_as("PRAGMA wal_checkpoint(PASSIVE)").fetch_one(&mut *conn).await?;
+    let took = start.elapsed();
+    if took >= SLOW {
+        tracing::info!(
+            took_ms = took.as_millis() as u64,
+            wal_pages = wal,
+            copied,
+            "checkpoint: slow, the disk is busy"
+        );
+    }
+    let mut s = state();
+    s.done = Some(Instant::now());
+    s.wal = wal.max(0);
+    s.behind = (wal - copied).max(0);
+    s.error = None;
+    Ok((s.wal, s.behind))
+}
+
+/// `/healthz`'s view: degraded when checkpoints stopped finishing or the WAL keeps growing.
+pub fn problems() -> Vec<String> {
+    judge(&state())
+}
+
+fn judge(s: &State) -> Vec<String> {
+    let Some(started) = s.started else { return vec![] };
+    let since = s.done.unwrap_or(started);
+    let mut out = vec![];
+    if since.elapsed() >= STALE {
+        out.push(format!(
+            "no database checkpoint has finished for {} seconds{}: the WAL grows and reads slow down",
+            since.elapsed().as_secs(),
+            s.error.as_deref().map(|e| format!(" ({e})")).unwrap_or_default()
+        ));
+    }
+    if s.wal >= WAL_WARN {
+        out.push(format!(
+            "the database's WAL is {} pages long and {} of them can't be checkpointed yet: something holds an old \
+             read open (a long query or a backup that copies the file)",
+            s.wal, s.behind
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn writes_wait_for_no_checkpoint_and_the_task_keeps_the_wal_short() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join("control.db")).await.unwrap();
+        let auto: i64 = sqlx::query_scalar("PRAGMA wal_autocheckpoint").fetch_one(&db).await.unwrap();
+        assert_eq!(auto, 0, "commits never run a checkpoint themselves");
+        sqlx::query("CREATE TABLE t (x BLOB)").execute(&db).await.unwrap();
+        // About 1,500 pages: past the 1,000 at which SQLite would have checkpointed inside a commit.
+        for _ in 0..1500 {
+            sqlx::query("INSERT INTO t VALUES (zeroblob(4000))").execute(&db).await.unwrap();
+        }
+        let mut conn = db.acquire().await.unwrap().detach();
+        let (wal, behind) = once(&mut conn).await.unwrap();
+        assert!(wal > 1000, "the WAL held every page until the checkpoint: {wal}");
+        assert_eq!(behind, 0, "and the checkpoint copied them all");
+        // The next write starts the WAL over from its beginning.
+        sqlx::query("INSERT INTO t VALUES (1)").execute(&db).await.unwrap();
+        let (_, wal, _): (i64, i64, i64) =
+            sqlx::query_as("PRAGMA wal_checkpoint(PASSIVE)").fetch_one(&mut conn).await.unwrap();
+        assert!(wal < 10, "{wal}");
+    }
+
+    #[test]
+    fn stale_and_long_wals_are_degraded() {
+        let old = Instant::now() - STALE - Duration::from_secs(1);
+        let s =
+            State { started: Some(old), done: None, wal: WAL_WARN, behind: 7, error: Some("disk I/O error".into()) };
+        let p = judge(&s);
+        assert!(p[0].contains("no database checkpoint") && p[0].contains("disk I/O error"), "{p:?}");
+        assert!(p[1].contains("7 of them"), "{p:?}");
+        assert!(judge(&State { started: Some(old), done: Some(Instant::now()), ..State::default() }).is_empty());
+        assert!(judge(&State::default()).is_empty(), "not running (a command, a test): nothing to say");
+    }
+}

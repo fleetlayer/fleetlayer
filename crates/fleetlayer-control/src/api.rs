@@ -2461,8 +2461,8 @@ pub async fn well_known() -> impl axum::response::IntoResponse {
 /// over a problem a restart won't fix; `ok` is false while something is degraded (an audit write failed within the
 /// last five minutes, a policy file couldn't be applied, the database was busy: no connection free within two
 /// seconds, a webhook parser failed within the hour or dropped every delivery for a day, or a subscription couldn't
-/// start its session within the hour, its memory passed 80% of its cgroup's limit, or a linked node runs a version
-/// older than [`crate::node_floor::NODE_FLOOR`], which this control plane no longer fully supports). `warnings` also
+/// start its session within the hour, its memory passed 80% of its cgroup's limit, the database's checkpoints stopped
+/// finishing or its WAL grew past about 200 MiB, or a linked node runs a version older than [`crate::node_floor::NODE_FLOOR`], which this control plane no longer fully supports). `warnings` also
 /// lists linked nodes older than the control plane itself, and nodes refused at their hello (sc-10344); a node whose
 /// token opens links that don't prove its keys is degraded. With `tls`: `tls` is the certificate's state, degraded
 /// within a week of its end or when an HTTPS listener stopped, a warning while the first certificate takes over a day, degraded after three. `?strict` answers 503 then, for an uptime check that only reads the status. A database busy for over a
@@ -2508,6 +2508,7 @@ pub async fn healthz(
     degraded.extend(crate::revocation::problems(&app));
     degraded.extend(crate::push::problems());
     degraded.extend(crate::streams::problems());
+    degraded.extend(crate::checkpoint::problems());
     if db_free {
         degraded.extend(crate::windows::problems(&app.db).await);
         degraded.extend(crate::hooks::parser_problems(&app.db).await);
