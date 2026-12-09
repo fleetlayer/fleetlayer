@@ -86,7 +86,8 @@ them where.
 - **Close sessions whose work is done** (`fleetlayer session close`), after noting their session IDs
   (`fleetlayer sessions --json`), so they can come back. Close only your own, or ones the person said may go; never
   another agent's to make room, and never a long-running role (it compacts instead). Its open questions stay with the person, and
-  answering one resumes it.
+  answering one resumes it. Close refuses while the session's last message still waits on the person (a question, a
+  request to look or decide, a page), so ask that with `fleetlayer ask` first; `--force` only once they've dealt with it.
 - **When your work is done, stop the noise; close only what was started for that work.** Don't sit answering each
   incoming notice (a push, a CI result) with "nothing to do": unsubscribe from what you no longer need, or hand those
   subscriptions to whoever owns those repositories or channels now (tell them which). Then:
