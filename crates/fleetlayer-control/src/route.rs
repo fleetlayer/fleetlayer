@@ -591,12 +591,11 @@ async fn start_checked(
         }
         return started;
     }
-    // A person who starts a session isn't its parent: nobody is told when it's done. Nor is a node's shell (`-@node`)
-    // that starts one on another node (sc-11233): a parent may close and read its children, and a shell is any
-    // process of its node's Unix user, so a link would give that whole user another node's session.
+    // A person who starts a session isn't its parent: nobody is told when it's done. Nor is a shell (`-@node`, any
+    // process of that node's user) on another node (sc-11233): a parent may close and read its children.
     if let Ok(s) = &started
         && !caller.starts_with("person:")
-        && !shell_elsewhere(&caller, &child_node)
+        && (crate::parents::kind_of(&caller) != "shell" || caller == format!("-@{child_node}"))
         && let Err(e) = crate::parents::record(
             app,
             tenant,
@@ -621,11 +620,6 @@ async fn own_tab(app: &App, tenant: &str, id: &str, node: &str) -> Option<String
     let names = crate::authz::session_names(app, tenant, &format!("{id}@{node}")).await;
     let (tab, _) = names.first()?.rsplit_once('@')?;
     (tab != id && !tab.is_empty()).then(|| tab.to_string())
-}
-
-/// Whether `caller` is a node's shell (`-@node`) and the session it started is on another node.
-fn shell_elsewhere(caller: &str, child_node: &str) -> bool {
-    crate::parents::kind_of(caller) == "shell" && caller.strip_prefix("-@") != Some(child_node)
 }
 
 /// The name a started session goes by for the control plane: its tab, or its session ID when it was started by sealed
