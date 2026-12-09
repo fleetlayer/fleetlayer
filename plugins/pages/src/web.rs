@@ -3843,7 +3843,8 @@ pub(crate) mod tests {
         assert!(app.shares.as_ref().unwrap().for_page("personal", "2026-11-27-qa").is_some());
     }
 
-    /// A fleet the chat can't read for two minutes is a problem on `/healthz`, and a read that works clears it.
+    /// A fleet the chat can't read for longer than a plane's restart is a problem on `/healthz`, and a read that works
+    /// clears it (sc-11863).
     #[tokio::test]
     async fn a_fleet_the_chat_cant_read_shows_on_healthz() {
         let (app, _d, _seen) = chat_app_with("---\nsession: review@agents\n---\n# T\n\nS.\n", false, vec![]).await;
@@ -3856,6 +3857,31 @@ pub(crate) mod tests {
         assert!(p.len() == 1 && p[0].contains("can't read the fleet") && p[0].contains("403"), "{p:?}");
         chat.read_fleet().await;
         assert!(app.problems().is_empty(), "{:?}", app.problems());
+    }
+
+    /// A fleet read that fails (the plane restarting) is tried again in seconds, not at the idle five-minute read, so a
+    /// short restart is over before it's a problem (sc-11863).
+    #[tokio::test]
+    async fn a_failed_fleet_read_is_retried_soon() {
+        let d = tempfile::tempdir().unwrap();
+        let tok = d.path().join("token");
+        std::fs::write(&tok, "delegate-token").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tok, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        // Nothing listens there: a plane that's down.
+        let down = format!("http://127.0.0.1:{}", {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        });
+        let control = chat::Control::new(&chat::ControlConfig { url: down, token_file: tok }, d.path()).unwrap();
+        let chat = chat::Chat::new(control, &d.path().join(".state")).unwrap();
+        assert_eq!(chat.idle_read_after_for_test(), Duration::from_secs(300));
+        chat.read_fleet().await;
+        assert_eq!(chat.idle_read_after_for_test(), Duration::from_secs(5));
+        assert!(chat.fleet_problem().is_none(), "not a problem while a restart may be going on");
     }
 
     #[tokio::test]

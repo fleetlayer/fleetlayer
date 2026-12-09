@@ -48,6 +48,8 @@ pub struct App {
     pub issuer: Option<String>,
     /// What the dashboard's own token is (`GET /v1/token`).
     token: std::sync::RwLock<Option<TokenInfo>>,
+    /// Whether the health check's reads fail: a problem only past a plane's restart (sc-11863).
+    outage: std::sync::Mutex<fleetlayer_plugin::outage::Outage>,
     /// An invite code just made, per session (by its CSRF token), shown once on the People page.
     flashes: tokio::sync::Mutex<std::collections::HashMap<String, (String, std::time::Instant)>>,
     /// The usage trend per viewer (a person, or "" for the dashboard's own token), for a minute: it changes every five.
@@ -105,6 +107,7 @@ impl App {
             cache: Cache::default(),
             issuer: None,
             token: std::sync::RwLock::new(None),
+            outage: Default::default(),
             invites_made: Default::default(),
             flashes: Default::default(),
             trends: Default::default(),
@@ -419,8 +422,25 @@ impl App {
         snap
     }
 
-    /// Why the dashboard can't do its job, if it can't: the fleet can't be read with its token.
+    /// Why the dashboard can't do its job, if it can't: the fleet can't be read with its token, for longer than the
+    /// control plane takes to restart (each check reads again, so a restart is over by the next one).
     pub async fn problem(&self) -> Option<String> {
+        let now = self.problem_now().await;
+        let mut outage = self.outage.lock().unwrap_or_else(|e| e.into_inner());
+        match now {
+            Some(e) => outage.failed(e),
+            None => outage.ok(),
+        }
+        outage.problem(fleetlayer_plugin::outage::PROBLEM_AFTER).map(|(e, _)| e.to_string())
+    }
+
+    #[cfg(test)]
+    pub fn failing_since_for_test(&self, e: &str, ago: std::time::Duration) {
+        self.outage.lock().unwrap_or_else(|e| e.into_inner()).failed_since_for_test(e, ago);
+    }
+
+    /// Why the fleet can't be read with the dashboard's token right now.
+    async fn problem_now(&self) -> Option<String> {
         // A view token reads only as a person, so there's no fleet to read without one: it's healthy while the control
         // plane answers and takes the token.
         self.token_tenant().await;
@@ -2480,9 +2500,11 @@ async fn decide_now(app: &App, v: &Viewer, id: &str, approve: bool) -> Result<St
             return Err("That request isn't waiting any more.".into());
         };
         if a.verb == "activate" && !app.powers(v).await.windows {
-            return Err("Opening a role window is approved with your passkey: sign in to the dashboard as yourself, or \
+            return Err(
+                "Opening a role window is approved with your passkey: sign in to the dashboard as yourself, or \
                         approve it from your deck."
-                .into());
+                    .into(),
+            );
         }
     }
     let msg = match &app.source {
