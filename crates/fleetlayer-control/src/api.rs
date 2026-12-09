@@ -1340,9 +1340,15 @@ pub async fn get_tools(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiRe
 #[derive(serde::Deserialize, Default)]
 pub struct ApprovalsQuery {
     /// The approvals that hold now, which `POST /v1/approvals/<id>/revoke` takes back (sc-10504), in place of the
-    /// requests waiting.
-    #[serde(default)]
+    /// requests waiting. `1` or `true`: serde_urlencoded's own bool takes only `true` and `false`.
+    #[serde(default, deserialize_with = "flag")]
     held: bool,
+}
+
+/// A query flag: `1` or `true` is set, anything else isn't.
+fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let s: String = serde::Deserialize::deserialize(d)?;
+    Ok(matches!(s.as_str(), "1" | "true"))
 }
 
 /// `GET /v1/approvals` (`?held=1`: the approvals holding now): each with `mayDecide`, whether this reader decides it,

@@ -547,14 +547,17 @@ pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<serde_
 }
 
 /// The approvals that hold for a while now (sc-10504): approved, not yet run out, and not for one use only (that one
-/// is used or lapses within the hour) nor a role's window (which closes on its own, from the Access page or
-/// `role deactivate`). These are what [`revoke`] takes back. Soonest to run out first.
+/// is used or lapses within the hour), a role's window (which closes on its own, from the Access page or
+/// `role deactivate`) nor anything of support access (a window closes with `POST /v1/support/windows/<id>/close`). These
+/// are what [`revoke`] takes back. The longest-lasting first, as those are the ones worth taking back, and the cap is
+/// well past what any fleet holds, so the per-reader filter after it doesn't lose any.
 pub async fn held(db: &Db, tenant: &str) -> anyhow::Result<Vec<serde_json::Value>> {
     let rows = sqlx::query(
         "SELECT id, subject, verb, target, status, created_at, expires_at, detail, hold_ms, strong, detail_by, owner,
          agent_detail, goes_to FROM approvals
          WHERE tenant = ? AND status = 'approved' AND expires_at > ? AND hold_ms != ? AND verb != 'activate'
-         ORDER BY expires_at LIMIT 200",
+           AND NOT ((verb = 'open' AND target LIKE 'support-window:%') OR (verb = 'trust' AND target LIKE 'support-ca:%'))
+         ORDER BY expires_at DESC LIMIT 2000",
     )
     .bind(tenant)
     .bind(now_ms())
@@ -575,7 +578,12 @@ pub async fn revoke_refusal(db: &Db, tenant: &str, id: &str) -> anyhow::Result<O
             .await?;
     let Some(r) = row else { return Ok(None) };
     let (verb, target, hold): (String, String, i64) = (r.get(0), r.get(1), r.get(2));
-    Ok(if verb == "activate" {
+    Ok(if crate::support::is_support(&verb, &target) {
+        Some(format!(
+            "{id} is support access: close a support window instead (`POST /v1/support/windows/<id>/close`), so its \
+             record shows it opened and closed"
+        ))
+    } else if verb == "activate" {
         let role = target.strip_prefix("window:").unwrap_or(&target);
         Some(format!(
             "{id} opened the {role} window: close the window instead (Close now on the dashboard's Access page, or \
@@ -597,6 +605,17 @@ pub async fn revoke_refusal(db: &Db, tenant: &str, id: &str) -> anyhow::Result<O
 /// It's kept as a refusal that has run out (`denied`, expiring now, `decided_by` "revoked by …"): the table's statuses
 /// are pending, approved and denied, every reader already treats it as over, and a refusal run out asks again.
 pub async fn revoke(db: &Db, tenant: &str, id: &str, by: &str) -> anyhow::Result<Option<Decided>> {
+    let mut c = db.acquire().await?;
+    revoke_in(&mut c, tenant, id, by).await
+}
+
+/// [`revoke`] on a connection or in a transaction, so the command line commits it with its audit entry.
+pub async fn revoke_in(
+    db: &mut sqlx::SqliteConnection,
+    tenant: &str,
+    id: &str,
+    by: &str,
+) -> anyhow::Result<Option<Decided>> {
     let now = now_ms();
     let r = sqlx::query(
         "SELECT subject, verb, target, owner, goes_to FROM approvals
@@ -605,20 +624,23 @@ pub async fn revoke(db: &Db, tenant: &str, id: &str, by: &str) -> anyhow::Result
     .bind(tenant)
     .bind(id)
     .bind(now)
-    .fetch_optional(db)
+    .fetch_optional(&mut *db)
     .await?;
     let Some(r) = r else { return Ok(None) };
     let decided = Decided { subject: r.get(0), verb: r.get(1), target: r.get(2), owner: r.get(3), goes_to: r.get(4) };
     // One conditional write, so a use renewing it at the same moment can't undo it (renewals need 'approved').
     let done = sqlx::query(
         "UPDATE approvals SET status = 'denied', expires_at = ?1, decided_by = ?4
-         WHERE tenant = ?2 AND id = ?3 AND status = 'approved' AND expires_at > ?1",
+         WHERE tenant = ?2 AND id = ?3 AND status = 'approved' AND expires_at > ?1
+           AND verb != 'activate' AND hold_ms != ?5
+           AND NOT ((verb = 'open' AND target LIKE 'support-window:%') OR (verb = 'trust' AND target LIKE 'support-ca:%'))",
     )
     .bind(now)
     .bind(tenant)
     .bind(id)
     .bind(format!("revoked by {by}"))
-    .execute(db)
+    .bind(crate::policy::ONCE)
+    .execute(&mut *db)
     .await?
     .rows_affected();
     Ok((done == 1).then_some(decided))

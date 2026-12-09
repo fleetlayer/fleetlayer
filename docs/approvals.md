@@ -182,10 +182,12 @@ never been approved. Whatever it did while it held stays done, and a connection 
 session approved with Touch ID) keeps going until it closes, at most a day.
 
 Whoever may decide a request may revoke its approval, with the same tokens. You don't need Touch ID or a passkey,
-since revoking only takes rights away. The list leaves out two kinds, which end on their own: a role's window, which you
-close from the same page (or `fleetlayer admin role deactivate <role>`), and an approval for a single use, which is used
-or lapses within the hour. Each revoke goes into the audit log and is announced as `access.revoked` on the `access`
-channel. To refuse something for good, add a `deny:` rule to your [access policy](access-control.md).
+since revoking only takes rights away. The list leaves out three kinds, which end their own way: a role's window, which
+you close from the same page (or `fleetlayer admin role deactivate <role>`), a support window, which you close so its
+record shows it opened and closed, and an approval for a single use, which is used or lapses within the hour. Each
+revoke goes into the audit log. One from the dashboard or the API is also announced as `access.revoked` on the
+`access` channel; one from the command line isn't, since only the running control plane publishes events. To refuse
+something for good, add a `deny:` rule to your [access policy](access-control.md).
 
 ## For plugins and actions: asking the person
 

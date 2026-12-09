@@ -1912,12 +1912,24 @@ async fn main() -> anyhow::Result<()> {
                     if let Some(why) = approvals::revoke_refusal(&db, &pt, &id).await? {
                         anyhow::bail!("{why}");
                     }
-                    let d = approvals::revoke(&db, &pt, &id, &cli.actor).await?.ok_or_else(|| {
+                    // The revoke and its audit entry commit together; the running control plane chains the entry into
+                    // the audit log, as with membership changes. It isn't announced as `access.revoked`: only the
+                    // control plane publishes events.
+                    let mut tx = db.begin().await?;
+                    let d = approvals::revoke_in(&mut tx, &pt, &id, &cli.actor).await?.ok_or_else(|| {
                         anyhow::anyhow!("no approval {id} holds now (`approvals list --held` shows those that do)")
                     })?;
                     let line = fleetlayer_protocol::plain::ask_line(&d.subject, &d.verb, &d.target);
-                    // Queued for the running control plane to chain into the audit log, like membership changes.
-                    peers::log(&db, &pt, &cli.actor, "revoked", "revoke", &id, &format!("{line}: taken back")).await;
+                    people::log(
+                        &mut *tx,
+                        &pt,
+                        &cli.actor,
+                        "revoke",
+                        &id,
+                        &format!("{line}: taken back before it ran out"),
+                    )
+                    .await?;
+                    tx.commit().await?;
                     println!("{}", fleetlayer_protocol::copy::approval::revoked(&line, &id));
                     Ok(())
                 }

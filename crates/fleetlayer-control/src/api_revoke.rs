@@ -12,7 +12,7 @@ pub async fn post_approval_revoke(
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> ApiResult {
     let route = crate::stepup::route_of_request(&app.db, DEFAULT_TENANT, &id).await.map_err(internal)?;
-    let Approver { by, .. } = approver(&app, &headers, "revoking an approval", &id, &route).await?;
+    let Approver { by, as_admin, .. } = approver(&app, &headers, "revoking an approval", &id, &route).await?;
     if let Some(why) = crate::approvals::revoke_refusal(&app.db, DEFAULT_TENANT, &id).await.map_err(internal)? {
         return Err((StatusCode::CONFLICT, why));
     }
@@ -33,20 +33,27 @@ pub async fn post_approval_revoke(
         subject: by.clone(),
         verb: "revoke".into(),
         target: id.clone(),
-        reason: format!("{line}: taken back before it ran out"),
+        reason: format!(
+            "{line}: taken back before it ran out{}",
+            if as_admin { "; as one of the tenant's admins, though it was someone else's to decide" } else { "" }
+        ),
     };
     app.audit.record(&app.db, DEFAULT_TENANT, entry).await.map_err(|e| {
         tracing::error!(id, "the audit log can't be written, so refusing to revoke an approval: {e}");
         (StatusCode::SERVICE_UNAVAILABLE, "the control plane's audit log can't be written now".to_string())
     })?;
     let Some(d) = crate::approvals::revoke(&app.db, DEFAULT_TENANT, &id, &by).await.map_err(internal)? else {
-        audit_refusal(
-            &app,
-            &by,
-            &id,
-            format!("approval {id} wasn't holding (run out or revoked already): nothing changed"),
-        )
-        .await;
+        // Lost a race (it ran out, or was revoked already): the entry above didn't take effect, and this one says so.
+        let entry = crate::audit::Entry {
+            decision: "denied".into(),
+            subject: by.clone(),
+            verb: "revoke".into(),
+            target: id.clone(),
+            reason: format!("approval {id} wasn't holding any more: this revoke changed nothing"),
+        };
+        if let Err(e) = app.audit.record(&app.db, DEFAULT_TENANT, entry).await {
+            tracing::error!(id, "a revoke that changed nothing couldn't be recorded: {e}");
+        }
         return Err(gone());
     };
     crate::approvals::announce_revoked(&app, DEFAULT_TENANT, &id, &d, &by).await;
@@ -140,6 +147,29 @@ mod tests {
         approve(&app, "ap_o", crate::policy::ONCE).await;
         assert_eq!(revoke(&app, admin(), "ap_o").await.unwrap_err().0, StatusCode::CONFLICT);
         assert!(crate::approvals::held(&app.db, DEFAULT_TENANT).await.unwrap().is_empty(), "neither is listed");
+    }
+
+    /// Parsed as the router parses it: the dashboard asks with `held=1`.
+    #[test]
+    fn held_is_read_from_the_query_as_1_or_true() {
+        let q = |uri: &str| Query::<ApprovalsQuery>::try_from_uri(&uri.parse().unwrap()).map(|q| q.0.held);
+        assert!(q("http://x/v1/approvals?held=1").unwrap());
+        assert!(q("http://x/v1/approvals?held=true").unwrap());
+        assert!(!q("http://x/v1/approvals").unwrap());
+        assert!(!q("http://x/v1/approvals?held=0").unwrap());
+    }
+
+    #[tokio::test]
+    async fn support_access_isnt_revoked_here() {
+        let app = app().await;
+        pending(&app, "ap_s", "open", "support-window:sw_1").await;
+        approve(&app, "ap_s", 3_600_000).await;
+        let (code, why) = revoke(&app, admin(), "ap_s").await.unwrap_err();
+        assert_eq!(code, StatusCode::CONFLICT);
+        assert!(why.contains("support"), "{why}");
+        assert!(crate::approvals::held(&app.db, DEFAULT_TENANT).await.unwrap().is_empty());
+        // Nor through the write itself, should it be reached.
+        assert!(crate::approvals::revoke(&app.db, DEFAULT_TENANT, "ap_s", "x").await.unwrap().is_none());
     }
 
     #[tokio::test]
