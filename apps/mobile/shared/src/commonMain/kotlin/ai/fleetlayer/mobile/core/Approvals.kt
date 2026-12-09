@@ -196,7 +196,7 @@ data class ApprovalAnswer(
     val parts: List<LinePart>? = null,
     /** The fleet the control plane says the request is in. Only compared with the device's own saved fleet, never signed from. */
     val fleet: ApproverFleet? = null,
-    /** Whether this person may decide it: only the fleet's admins do. Anyone else sees their own requests, read-only. */
+    /** Whether this person may decide it: the fleet's admins and whoever it goes to. Others see their own, read-only. */
     val mayDecide: Boolean? = null,
     /**
      * Whether the plane takes decisions only from people's chain devices (hosted planes, sc-10981): approver keys are
@@ -278,7 +278,7 @@ data class ListedApproval(
     val strong: Boolean? = null,
     /** `"fleetlayer"` when the control plane wrote the request's detail. */
     val detailBy: String? = null,
-    /** Whether this person may decide it (only the fleet's admins do); null from a control plane that doesn't say. */
+    /** Whether this person may decide it (the admins and whoever it goes to); null from a control plane that doesn't say. */
     val mayDecide: Boolean? = null,
     /** What the agent wrote on a sensitive tool's request, apart from Fleetlayer's words (see [Approval.agentDetail]). */
     val agentDetail: String? = null,

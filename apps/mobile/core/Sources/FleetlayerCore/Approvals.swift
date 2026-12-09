@@ -128,7 +128,7 @@ public struct ApprovalAnswer: Decodable, Equatable, Sendable {
     /// The fleet the control plane says the request is in. Only compared with the device's own saved fleet, never
     /// signed from.
     public var fleet: ApproverFleet?
-    /// Whether this person may decide it: only the fleet's admins do. Anyone else sees their own requests, read-only.
+    /// Whether this person may decide it: the fleet's admins and whoever it goes to. Others see their own, read-only.
     public var mayDecide: Bool?
 
     /// Whether to offer Approve and Refuse (a control plane that doesn't say: yes, as before).
@@ -161,7 +161,7 @@ public struct ListedApproval: Decodable, Equatable, Sendable, Identifiable {
     public var strong: Bool?
     /// `"fleetlayer"` when the control plane wrote the request's detail.
     public var detailBy: String?
-    /// Whether this person may decide it (only the fleet's admins do); nil from a control plane that doesn't say.
+    /// Whether this person may decide it (the admins and whoever it goes to); nil from a control plane that doesn't say.
     public var mayDecide: Bool?
 }
 

@@ -168,7 +168,8 @@ key is removed (or, while the Mac is still signing in, nothing is added), and so
 was made, and when it was last used.
 `DELETE /v1/approver_keys/<id>` removes one for good. The phone app does both from Settings. A key whose person leaves
 the tenant stops working at once, and one whose person is no longer an admin decides only the requests that go to
-them. Enrolling a new key takes one of the tenant's admins.
+them. Anyone in the fleet enrols a key for themselves, not only an admin: a member's key decides the requests that
+go to them (their own agents' requests, under the default rules), and nothing else.
 
 ## Taking an approval back
 
