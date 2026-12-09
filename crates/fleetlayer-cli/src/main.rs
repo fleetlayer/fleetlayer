@@ -522,11 +522,11 @@ enum NodeCommand {
 
 #[derive(Subcommand)]
 enum KeyLogCommand {
-    /// Acknowledge what the check saw that only a lying or broken control plane explains, once you've looked into
-    /// it: it leaves the node's health and is kept in its state as acknowledged.
+    /// Acknowledge the key log check's findings, once you've looked into them. Each is something only a lying or
+    /// broken control plane explains; it leaves the node's health and is kept in its state as acknowledged.
     Ack {
-        /// Also forget the leaves this node read, and read the key log again from the start: for when the plane
-        /// shows another tree than the one this node read (it's replaced, or its log was restored from a backup).
+        /// Read the key log again from the start. For when the control plane shows another tree than the one this
+        /// node read (it's replaced, or its log was restored from a backup): the leaves this node read are forgotten.
         #[arg(long)]
         reset: bool,
     },
