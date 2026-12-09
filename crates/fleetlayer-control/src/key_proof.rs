@@ -148,14 +148,14 @@ pub async fn accept(db: &Db, b: &Binding, now: i64) -> Result<(), Refusal> {
     let s = crate::plane_root::state(db)
         .await
         .map_err(internal)?
-        .ok_or((StatusCode::CONFLICT, "this plane has no root yet".to_string()))?;
+        .ok_or((StatusCode::CONFLICT, "this control plane has no fleet key yet".to_string()))?;
     if !s.admins.contains(&b.signer) {
         return Err((StatusCode::FORBIDDEN, format!("{} isn't one of the root's admins", b.signer.kid)));
     }
     b.check(&s).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let key = log_key();
     if b.key != key {
-        return Err((StatusCode::BAD_REQUEST, format!("that's not this plane's key log key, which is {key}")));
+        return Err((StatusCode::BAD_REQUEST, format!("that's not this control plane's key log key, which is {key}")));
     }
     if b.at > now + fleetlayer_plane::root::SKEW_SECS {
         return Err((StatusCode::BAD_REQUEST, "that binding is dated in the future".into()));

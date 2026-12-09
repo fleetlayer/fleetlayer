@@ -90,9 +90,9 @@ pub enum RootCommand {
         #[arg(long)]
         url: String,
     },
-    /// Vouch for the control plane's key transparency log key as this admin device, so nodes check records against that log
-    /// (it's sent after `init` and `recover`; run it again when the control plane's key log key changes or the admin who
-    /// vouched for it leaves the root). Asks for the device's passphrase.
+    /// Vouch for the control plane's key transparency log key as this admin device, so nodes check records against
+    /// that log (it's sent after `init` and `recover`; run it again when the control plane's key log key changes or the
+    /// admin who vouched for it leaves the fleet key's admins). Asks for the device's passphrase.
     KeyLog {
         #[arg(long)]
         url: String,
