@@ -234,7 +234,7 @@ fun Toggle(on: Boolean, change: (Boolean) -> Unit, enabled: Boolean = true) {
         Modifier
             .size(63.dp, 28.dp)
             .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
-            .background(if (on) colours.green else off, CircleShape)
+            .background(if (on) colours.accentFill else off, CircleShape)
             .clickable(remember { MutableInteractionSource() }, indication = null, enabled = enabled) { change(!on) },
     ) {
         Box(
