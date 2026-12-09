@@ -1386,6 +1386,7 @@ fn signing_the_policy_never_takes_the_passphrase_from_the_environment() {
         tenant: "default".into(),
         on: None,
         out: None,
+        accept_removed_signers: false,
     };
     assert!(!env_passphrase_unlocks(&sign), "signing the policy widens what agents may do");
     assert!(env_passphrase_unlocks(&RootCommand::Show { url, root: None, repin: false }));
