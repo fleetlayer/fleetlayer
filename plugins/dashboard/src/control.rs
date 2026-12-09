@@ -153,7 +153,8 @@ impl Control {
             } else {
                 body.trim().into()
             })),
-            _ => Err(Failed::Down(format!("{path} answered {status}: {}", body.trim()))),
+            // The node's words, not its JSON (a say that timed out: "didn't answer within 35s").
+            _ => Err(Failed::Down(format!("{path} answered {status}: {}", words(&body)))),
         }
     }
 
