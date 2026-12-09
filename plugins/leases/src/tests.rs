@@ -1788,6 +1788,42 @@ fn a_pool_request_takes_the_lowest_free_member_that_is_up_at_once() {
     assert!(started(&e.tick(&s, None, t0() + SignedDuration::from_mins(10))).is_empty());
 }
 
+/// sc-11580 (8 Dec 2026, 22:45 UTC): tier 0 full, a tier-1 member with one of its two slots free, the rest of
+/// tier 1 full and a tier-2 member down. Walking the members lowest tier first, the request waits in tier 0's lines and
+/// the full tier-1 ones, then starts on the free one at once. (The reported request had no place there: its checkout's
+/// own .dev-host had no line for that box, so on-dev left it out and asked again; scripts/on-dev now falls back to the
+/// shared dev-hosts line.)
+#[test]
+fn a_pool_request_takes_a_free_tier_one_member_while_tier_zero_is_full() {
+    let s = settings::parse(
+        "kinds:\n  dev:\n    slots: 1\n  box5:\n    slots: 1\n  box1:\n    slots: 1\n  box6:\n    slots: 2\n  box3:\n    slots: 1\npools:\n  build:\n    members:\n      - {kind: dev, tier: 0}\n      - {kind: box5, tier: 0}\n      - {kind: box1, tier: 1}\n      - {kind: box6, tier: 1}\n      - {kind: box3, tier: 2}\n    overflow_after: 5m\n",
+    )
+    .unwrap();
+    let mut e = Engine::new(State::default(), t0());
+    e.state.down.insert("box3".into(), Down { since: t0(), by: "infra@n".into(), reason: "paused: idle".into() });
+    let req = |holder: &str, kind: &str| Request {
+        kind: kind.into(),
+        reason: "cargo test".into(),
+        holder: holder.into(),
+        wait: true,
+        pool: Some("build".into()),
+        request_key: Some(format!("{holder}-build")),
+        ..Default::default()
+    };
+    // dev, box5 and box1 full; box6 one of two held.
+    for (h, k) in [("a@n", "dev"), ("b@n", "box5"), ("c@n", "box1"), ("d@n", "box6")] {
+        let (id, ch) = e.acquire(&s, req(h, k), t0()).unwrap();
+        assert_eq!(started(&ch), vec![id], "{k} starts for {h}");
+    }
+    // The runner's walk: a place in each member's line, lowest tier first, stopping at the first that starts.
+    for k in ["dev", "box5", "box1"] {
+        let (_, ch) = e.acquire(&s, req("x@n", k), t0()).unwrap();
+        assert!(started(&ch).is_empty(), "{k} is full");
+    }
+    let (x6, ch) = e.acquire(&s, req("x@n", "box6"), t0()).unwrap();
+    assert_eq!(started(&ch), vec![x6], "box6 has a free slot: it starts at once, not after a wait");
+}
+
 /// A request that leaves a member out (`--exclude`) doesn't wait for it (7 Dec 2026: builds that left out the two
 /// lowest-tier machines waited 25 minutes in a free box's line, because those two were free).
 #[test]

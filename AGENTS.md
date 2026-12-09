@@ -112,7 +112,7 @@ Rust builds, tests and clippy run on a build server, never on a laptop or the sm
 `scripts/on-dev check|clippy|test|build|format` (cargo arguments after the command), and `scripts/on-dev lock -p <crate>` after
 changing dependencies. The mobile app's core Swift package (`apps/mobile/core`, no Apple UI) tests there too, in a
 container: `scripts/on-dev swift-test`. `scripts/on-dev coverage` runs the tests with line coverage (cargo-llvm-cov); the daily
-Coverage workflow fails under its floor (80% of lines; main had 81.34% on 6 Dec 2026), so new code comes with tests. The server's SSH host goes in `.dev-host` (gitignored) or `$FLEETLAYER_DEV_HOST`. The CLI's end-to-end tests start the real
+Coverage workflow fails under its floor (80% of lines; main had 81.34% on 6 Dec 2026), so new code comes with tests. The build hosts are listed once per machine in `~/.config/fleetlayer/dev-hosts`; don't copy it into a checkout's `.dev-host` (gitignored), which overrides it and goes stale as the pool grows (sc-11580), and use `$FLEETLAYER_DEV_HOST` to pin one host. The CLI's end-to-end tests start the real
 binaries, which `cargo test` doesn't rebuild: `scripts/on-dev test` (which always tests the whole workspace) builds them
 all first. Run with cargo directly, build them yourself (`cargo build --workspace --bins`), or the tests stop with
 "isn't built next to fleetlayer" or "is older than its sources"; `--exclude fleetlayer-cli` skips them for a quick run.

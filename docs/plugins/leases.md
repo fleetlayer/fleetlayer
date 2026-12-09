@@ -520,7 +520,8 @@ pools:
       wakeable: false   # only the memory gate that marks it down marks it up
   ```
 - `--exclude <member>` (repeat for more) leaves members out of one request: `scripts/on-dev` does it for a member
-  its `.dev-host` has no line for, and asks the pool again. A name that isn't a member is ignored, so one list serves
+  that neither its checkout's `.dev-host` nor the shared `~/.config/fleetlayer/dev-hosts` has a line for, and asks
+  the pool again (a checkout's own copy made before the pool grew falls back to the shared line). A name that isn't a member is ignored, so one list serves
   a pool and its light twin. Leaving out every member is refused. A member left out never holds the request up:
   it takes the lowest free tier among the members it did ask for.
 - Members keep everything of their own: slots, `admit`, `idle`, alerts and signals. Members can't need approval or

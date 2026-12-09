@@ -78,6 +78,12 @@ line=$(printf '%s\n' "$candidates" | sed -n "${pick}p")
 if [ -n "$pool" ] && [ -n "${FLEETLAYER_LEASE_POOL:-}" ] && [ -n "${FLEETLAYER_LEASE_KIND:-}" ]; then
   got=${FLEETLAYER_LEASE_KIND%-light}
   line=$(printf '%s\n' "$candidates" | awk -v k="$got" '$2 == k {print; exit}')
+  # A checkout's own .dev-host copied before the pool grew has no line for a newer member: take the shared list's
+  # (sc-11580: a stale copy left out agents-build-6, the one member with a free slot, and the build queued instead).
+  if [ -z "$line" ] && [ "$hosts_from" != "$shared_hosts" ] && [ -f "$shared_hosts" ]; then
+    line=$(grep -v '^[[:space:]]*\(#\|$\)' "$shared_hosts" | awk -v class="$class" -v k="$got" '$2 == k && (class == "light" || $3 != "-") {print; exit}')
+    [ -n "$line" ] && echo "on-dev: $hosts_from has no line for $got; using the one in $shared_hosts (delete $hosts_from to use that list for everything)." >&2
+  fi
   # A line with words this script doesn't know (one written for a newer copy of it) counts as missing too.
   if [ -n "$line" ] && printf '%s\n' "$line" | awk '{for (i = 5; i <= NF; i++) if ($i !~ /^(slice=|cpus=|os=(linux|macos)$)/) bad = 1} END {exit !bad}'; then
     echo "on-dev: the line for $got in $hosts_from has words this script doesn't know (only slice=, cpus= and os=linux|macos after the memory); asking the pool again without it." >&2
