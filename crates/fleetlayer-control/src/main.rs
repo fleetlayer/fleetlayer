@@ -1212,14 +1212,21 @@ async fn main() -> anyhow::Result<()> {
             }
             tokio::spawn(audit::run(app.clone(), audit_anchor_dir));
             key_log::start(read_key(settings.key_log_key_file.as_deref())?, &settings, app.db.clone())?;
-            // Version 1's leaves first, so a head they hold isn't backfilled as one taken before the log.
-            if let Err(e) = key_log::rebuild(&app).await {
-                tracing::error!("key log: logging version 1's leaves again: {e:#}");
-                key_log::log().failed(format!("logging version 1's key log leaves again: {e:#}"));
-            } else if let Err(e) = key_log::backfill(&app).await {
-                tracing::error!("key log: backfilling heads taken before it existed: {e:#}");
-                key_log::log().failed(format!("backfilling heads taken before the key log existed: {e:#}"));
-            }
+            // Version 1's leaves first, so a head they hold isn't backfilled as one taken before the log. In the
+            // background: the plane answers meanwhile, and the log takes no new record until it's done
+            // (`key_log::append_to`).
+            tokio::spawn({
+                let app = app.clone();
+                async move {
+                    if let Err(e) = key_log::rebuild(&app).await {
+                        tracing::error!("key log: logging version 1's leaves again: {e:#}");
+                        key_log::log().failed(format!("logging version 1's key log leaves again: {e:#}"));
+                    } else if let Err(e) = key_log::backfill(&app).await {
+                        tracing::error!("key log: backfilling heads taken before it existed: {e:#}");
+                        key_log::log().failed(format!("backfilling heads taken before the key log existed: {e:#}"));
+                    }
+                }
+            });
             tokio::spawn(starts::run(app.clone()));
             // Every node's sessions are listed as reconnecting until it links: a client waiting hears when they go.
             reconnecting::touch_at(&app, db::now_ms() + reconnecting::grace());

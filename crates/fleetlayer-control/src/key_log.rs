@@ -50,9 +50,10 @@ pub fn configure(log: Log) -> anyhow::Result<()> {
     LOG.set(log).map_err(|_| anyhow::anyhow!("the key log is configured already"))
 }
 
-/// The control plane's key log: the one [`configure`] set, or an unkeyed one with no witnesses (tests, tools).
+/// The control plane's key log: the one [`configure`] set, or an unkeyed one with no witnesses (tools). Tests get a
+/// keyed one, as a configured plane has: no admin can vouch for the unkeyed key.
 pub fn log() -> &'static Log {
-    LOG.get_or_init(|| new(None))
+    LOG.get_or_init(|| new(cfg!(test).then_some(b"a test plane's key log key".as_slice())))
 }
 
 /// Log `leaf` in the transaction `conn` holds, which takes the record it stands for, and return the receipt that
@@ -60,7 +61,7 @@ pub fn log() -> &'static Log {
 /// has a leaf for that record (one record, one leaf: a second would be a fork), and when its subject has leaves and
 /// this one isn't the next (nodes take a record only as its subject's newest, and read a gap as the plane hiding one).
 ///
-/// Nothing is taken until version 1's rows are all logged again ([`rebuild`], at start, before the plane serves; a
+/// Nothing is taken until version 1's rows are all logged again ([`rebuild`], at start, in the background; a
 /// plane that never had them is marked so by its migration): a record taken meanwhile would go in ahead of its
 /// subject's older rows and leave a gap for good.
 pub async fn append(conn: &mut SqliteConnection, leaf: &KeyLeaf) -> anyhow::Result<Receipt> {
@@ -284,6 +285,17 @@ pub async fn rebuild(app: &crate::App) -> anyhow::Result<u64> {
     Ok(logged)
 }
 
+/// Said at start and on health when the control plane has no `key_log_key_file`.
+const UNKEYED_WARNING: &str = "no key_log_key_file: the key log's checkpoints are signed with a key anyone can derive, \
+                               so no admin can vouch for it and nodes don't check signed records against the log: give \
+                               the control plane a key_log_key_file (docs/access-control.md, \"The key transparency log\")";
+static UNKEYED_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For the control plane's health warnings: it started with no key file of its own for the key log.
+pub fn warnings() -> Vec<String> {
+    if UNKEYED_STARTED.load(std::sync::atomic::Ordering::Relaxed) { vec![UNKEYED_WARNING.into()] } else { vec![] }
+}
+
 /// Configure the key log from `control.yaml` (its key, read from `key_log_key_file`, anchors and witnesses) and start
 /// its loop: refused with witnesses but no key file, since without its own key anyone could sign checkpoints for this
 /// log and send witnesses another history first, and with no key file when `key_log_required` is set (hosted cells).
@@ -291,7 +303,8 @@ pub fn start(key: Option<Vec<u8>>, settings: &crate::settings::Settings, db: cra
     let witnesses = settings.key_log_witnesses()?;
     check_key(key.is_some(), settings, &witnesses)?;
     if key.is_none() {
-        tracing::warn!("no key_log_key_file: the key log's checkpoints are signed with a public key, not a secret one");
+        tracing::warn!("{UNKEYED_WARNING}");
+        UNKEYED_STARTED.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     configure(new(key.as_deref()).with_anchors(settings.key_log_anchor_dir.clone()).with_witnesses(witnesses))?;
     tokio::spawn(run(db));
@@ -350,6 +363,13 @@ mod tests {
 
     /// A cell's provisioner derives the key log's verifier from the secret with fleetlayer-tlog alone, before the
     /// control plane exists: it must be the key the control plane then signs with.
+    /// A control plane with no key_log_key_file signs with a key derived from a public value: no binding vouches
+    /// for it.
+    #[test]
+    fn the_unkeyed_log_key_is_the_one_no_binding_vouches_for() {
+        assert_eq!(signer(None).verifier().to_string(), fleetlayer_plane::key_log::UNKEYED_KEY);
+    }
+
     #[test]
     fn the_shared_derivation_is_the_key_the_plane_signs_with() {
         let ours = signer(Some(b"a cell's secret")).verifier();

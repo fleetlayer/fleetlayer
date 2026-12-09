@@ -2515,6 +2515,7 @@ pub async fn healthz(
     // Linked nodes older than this control plane but still supported: worth knowing, not a problem.
     warnings.extend(older);
     warnings.extend(tls_warnings);
+    warnings.extend(crate::key_log::warnings());
     if db_free {
         warnings.extend(crate::link_alerts::refused_warnings(&app).await);
     }
