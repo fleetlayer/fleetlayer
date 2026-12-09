@@ -555,7 +555,7 @@ what was last read and reads again in the background, one read at a time. Only a
 dashboard starts waits for a read, and the first page after an action waits up to six seconds for the read that
 shows it (a request decided there shows decided at once). When the control plane can't be reached (a restart), pages
 keep showing the last good read for 30 seconds before they say the control plane can't be reached. Every page answers with a `Server-Timing` header (sign-in, the read and
-whether it was `fresh`, `stale` or `read` for this page, and the total), which a browser's developer tools show; a
+whether it was `fresh`, `stale` or `read` for this page, the page's own reads, drawing it, and the total), which a browser's developer tools show; a
 page slower than half a second is logged with it.
 
 The calls:

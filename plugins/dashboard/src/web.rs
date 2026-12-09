@@ -998,7 +998,7 @@ async fn page_readings(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
 }
 
 async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, which: Page) -> Response {
-    let started = std::time::Instant::now();
+    let mut timing = timing::Timing::start();
     let path = NAV.iter().find(|(p, _, _)| *p == which).map(|(_, h, _)| *h).unwrap_or("/");
     let mut here = path.to_string();
     let mut refresh = format!("{path}?fragment=1");
@@ -1078,9 +1078,9 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         }
     };
     let powers = app.powers(&v).await;
-    let signed_in = started.elapsed();
+    timing.signed_in = timing.since_last();
     let (snap, found) = app.snapshot_found(&v).await;
-    let read = started.elapsed() - signed_in;
+    (timing.snapshot, timing.found) = (timing.since_last(), Some(found));
     let (snap, hidden) = if matches!(which, Page::Capacity | Page::Leases | Page::Usage | Page::Readings) || models_tab
     {
         app.readings_for(&v, snap).await
@@ -1106,6 +1106,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     let claims = if which == Page::Leases { lease_end::claims(&app, &v, &snap).await } else { None };
     // Before the context below, which can't be held over an await.
     let answered = answered_of(&app, &v, views::now_ms()).await;
+    timing.reads = timing.since_last();
     let stepup = |id: &str| if powers.windows { app.stepup_url(&v, id) } else { None };
     let c = Ctx { can_act: powers.act, csrf: &v.csrf, now: views::now_ms(), stepup: &stepup, here: path };
     let waiting = crate::questions::waiting(&snap, handle(&v), &answered, c.now);
@@ -1211,11 +1212,11 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         }
         let mut r = Html(main).into_response();
         counts.headers(&mut r);
-        timing::server_timing(&mut r, signed_in, found, read, started.elapsed());
+        timing.finish(&mut r, path);
         return r;
     }
     let mut r = Html(with_counts(shell(which, &v, &app, &refresh, &main), counts)).into_response();
-    timing::server_timing(&mut r, signed_in, found, read, started.elapsed());
+    timing.finish(&mut r, path);
     r
 }
 
