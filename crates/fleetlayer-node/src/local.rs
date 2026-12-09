@@ -350,6 +350,15 @@ impl Local {
                 };
                 // Each is safe to ask twice: a read, or a subscription kept once per channel, subject and target.
                 let mut v: Value = node.link.ask_again(&node.name, m, &p).await?;
+                // Nothing pending though results are in: GitHub may have runs the control plane never heard start
+                // (sc-11846). Asked once; the subscription is made again with them, so it waits for them too.
+                if m == l::method::SUBSCRIBE
+                    && let Some(running) = crate::ci_check::missed(&v).await
+                {
+                    let mut again = p.clone();
+                    again["running"] = json!(running);
+                    v = node.link.ask_again(&node.name, m, &again).await?;
+                }
                 if m == l::method::SUBSCRIBE || m == l::method::UNSUBSCRIBE {
                     // The node's own subscription for its pull request check follows its sessions' (`pr_check.rs`).
                     crate::pr_check::changed(self.node.clone());

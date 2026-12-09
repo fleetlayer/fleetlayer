@@ -47,6 +47,64 @@ pub fn describe(runs: &Value) -> String {
     format!("GitHub's own record, checked just now: {}.", parts.join(", "))
 }
 
+/// The commit's runs GitHub hasn't finished (newest attempt of each workflow), as the control plane's subscribe takes
+/// them (`running`: `{runId, workflow, attempt, status}`).
+pub fn unfinished(runs: &Value) -> Vec<Value> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = vec![];
+    for r in runs["workflow_runs"].as_array().into_iter().flatten() {
+        let Some(name) = r["name"].as_str() else { continue };
+        // The API lists newest first: the first of each name is its latest run.
+        if !seen.insert(name.to_string()) {
+            continue;
+        }
+        let (Some(id), Some(status)) = (r["id"].as_i64(), r["status"].as_str()) else { continue };
+        if status != "completed" {
+            let workflow: String = fleetlayer_protocol::ext::one_line(name).chars().take(100).collect();
+            out.push(serde_json::json!({"runId": id, "workflow": workflow,
+                "attempt": r["run_attempt"].as_i64().unwrap_or(1), "status": status}));
+        }
+    }
+    out
+}
+
+/// Runs the control plane never heard start (sc-11846: GitHub sends each run's "requested" once, and a delivery that
+/// fails, as every one did while the control plane restarted, isn't sent again; a run queued behind another of its
+/// workflow then says nothing until it starts). A commit subscription told nothing is pending, though some results
+/// are in, asks GitHub once here; the runs it still has going are what to subscribe again with, so the subscription
+/// waits for them. None when there's nothing to add or GitHub couldn't be asked.
+pub async fn missed(answer: &Value) -> Option<Vec<Value>> {
+    let c = &answer["commit"];
+    let nothing_pending = c["pending"].as_array().is_some_and(Vec::is_empty);
+    if !nothing_pending || c["rerunGrace"].as_bool() != Some(true) {
+        return None;
+    }
+    let (repo, sha) = commit_of(&format!("subscription:-:{}", c["subject"].as_str()?))?;
+    let runs = tokio::time::timeout(WITHIN, runs(&repo, &sha)).await.ok()?.ok()?;
+    Some(unfinished(&runs)).filter(|u| !u.is_empty())
+}
+
+/// A commit subscription's summary of its results, told what GitHub still has going for the commit: the runs that
+/// weren't waited for (their start never reached the control plane, or they started after the others finished) and
+/// how to wait for them. Nothing when GitHub has none going, or couldn't be asked: the summary stands as it is.
+pub async fn still_running(channel: &str, repo: &str, sha: &str) -> Option<String> {
+    let runs = tokio::time::timeout(WITHIN, runs(repo, sha)).await.ok()?.ok()?;
+    let going: Vec<String> = unfinished(&runs)
+        .iter()
+        .map(|r| {
+            let status = r["status"].as_str().unwrap_or_default().replace('_', " ");
+            format!("{} ({status})", r["workflow"].as_str().unwrap_or_default())
+        })
+        .collect();
+    (!going.is_empty()).then(|| {
+        format!(
+            "GitHub still has {} going for this commit, which this subscription didn't wait for: wait for them with \
+             fleetlayer subscribe {channel} --commit {sha}",
+            going.join(", ")
+        )
+    })
+}
+
 /// What GitHub says of `repo`'s runs for `sha`: a line to add to the message, or why it couldn't be asked.
 pub async fn summary(repo: &str, sha: &str) -> String {
     match tokio::time::timeout(WITHIN, runs(repo, sha)).await {
@@ -102,6 +160,27 @@ async fn gh(path: &str) -> Option<Value> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The runs GitHub hasn't finished, newest attempt of each workflow, in the shape the control plane takes
+    /// (sc-11846). An older run of a workflow (superseded, then re-run as a new run) doesn't count.
+    #[test]
+    fn only_each_workflows_newest_run_counts_and_only_when_unfinished() {
+        let runs = json!({"workflow_runs": [
+            {"id": 9, "name": "CI", "status": "queued", "run_attempt": 1},
+            {"id": 8, "name": "main macOS build", "status": "pending"},
+            {"id": 7, "name": "Lint", "status": "completed", "conclusion": "success"},
+            {"id": 3, "name": "Lint", "status": "in_progress", "run_attempt": 2},
+            {"id": 2, "name": "CI", "status": "completed", "conclusion": "cancelled"},
+        ]});
+        assert_eq!(
+            unfinished(&runs),
+            vec![
+                json!({"runId": 9, "workflow": "CI", "attempt": 1, "status": "queued"}),
+                json!({"runId": 8, "workflow": "main macOS build", "attempt": 1, "status": "pending"}),
+            ]
+        );
+        assert!(unfinished(&json!({"workflow_runs": []})).is_empty());
+    }
 
     #[test]
     fn a_commit_subscriptions_key_names_its_repository_and_commit_and_nothing_else_passes() {

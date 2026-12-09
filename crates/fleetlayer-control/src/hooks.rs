@@ -653,11 +653,46 @@ pub const COMMIT_WITHIN_MAX_SECS: u64 = 24 * 3600;
 /// then subscribe: GitHub's event for the new attempt may come a moment after).
 pub const RERUN_GRACE_SECS: u64 = 5 * 60;
 
+/// [`subscribe_seeing`] with no runs read from GitHub: the tests' shorthand.
+#[cfg(test)]
+pub async fn subscribe(app: &App, tenant: &str, s: &Subscription, within: Option<u64>) -> Result<Value, RpcError> {
+    subscribe_seeing(app, tenant, s, within, &[]).await
+}
+
+/// A run of the commit GitHub's own record has as not finished, which the subscribing node read there because nothing
+/// was pending here (sc-11846: the run's start was a delivery that failed). `{runId, workflow, attempt, status}`.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Running {
+    pub run_id: i64,
+    pub workflow: String,
+    #[serde(default = "first_attempt")]
+    pub attempt: i64,
+    pub status: String,
+}
+
+fn first_attempt() -> i64 {
+    1
+}
+
+/// At most this many runs from one subscribe.
+pub const RUNNING_MAX: usize = 50;
+
 /// Subscribe. A subscription to a commit is sent the results its runs already have, and lasts `within` seconds
 /// (default [`COMMIT_WITHIN_SECS`]) from the last time one of its runs started; when none is pending it still hears a
 /// re-run for [`RERUN_GRACE_SECS`]. The answer says what it found: `{commit: {subject, pending: [workflow],
 /// delivered: [{summary, ok}], ended: false, waitSecs, rerunGrace}}`.
-pub async fn subscribe(app: &App, tenant: &str, s: &Subscription, within: Option<u64>) -> Result<Value, RpcError> {
+///
+/// `running` are the runs GitHub still has going for the commit ([`Running`]): each recorded as pending unless a webhook
+/// already told of it, so the subscription waits for them. A node may name runs that aren't real; the most that does is
+/// keep the commit's subscriptions waiting until their deadline, which then says no result came.
+pub async fn subscribe_seeing(
+    app: &App,
+    tenant: &str,
+    s: &Subscription,
+    within: Option<u64>,
+    running: &[Running],
+) -> Result<Value, RpcError> {
     let kind_ok =
         |k: &str| !k.is_empty() && k.len() <= 100 && k.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c));
     if s.kinds.len() > db::SUBSCRIPTION_KINDS_MAX || s.kinds.iter().any(|k| !kind_ok(k)) {
@@ -698,8 +733,33 @@ pub async fn subscribe(app: &App, tenant: &str, s: &Subscription, within: Option
         db::subscribe(&app.db, tenant, s).await.map_err(RpcError::internal)?;
         return Ok(json!({}));
     };
+    let ok = |r: &Running| {
+        r.run_id > 0
+            && (1..=100).contains(&r.attempt)
+            && !r.workflow.is_empty()
+            && r.workflow.chars().count() <= 100
+            && !r.workflow.chars().any(char::is_control)
+            && ["requested", "queued", "pending", "waiting", "in_progress"].contains(&r.status.as_str())
+    };
+    if running.len() > RUNNING_MAX || !running.iter().all(ok) {
+        return Err(RpcError::invalid_params(format!(
+            "running: at most {RUNNING_MAX} runs, each {{runId, workflow (1 to 100 characters), attempt, status: \
+             requested, queued, pending, waiting or in_progress}}"
+        )));
+    }
     let _one_at_a_time = app.hook_limits.commits.lock().await;
     db::subscribe(&app.db, tenant, s).await.map_err(RpcError::internal)?;
+    for r in running {
+        let run = db::CommitRun {
+            repo: repo.to_string(),
+            sha: sha.to_string(),
+            run_id: r.run_id,
+            workflow: r.workflow.clone(),
+            attempt: r.attempt,
+            status: r.status.clone(),
+        };
+        db::seed_run(&app.db, tenant, &s.channel, &run).await.map_err(RpcError::internal)?;
+    }
     let (pending, done) = db::commit_state(&app.db, tenant, &s.channel, repo, sha).await.map_err(RpcError::internal)?;
     let mut delivered = vec![];
     // One that gathers its results isn't sent the ones it missed: its answer shows them (sc-10358).
@@ -2230,6 +2290,49 @@ mod tests {
             assert_eq!(expire_commit_subscriptions(&app, later).await.unwrap(), 0, "nothing to tell");
             assert!(taken(&inbox).await.is_empty());
             assert!(db::subscriptions(&app.db, "default").await.unwrap().is_empty());
+        }
+
+        /// A run whose start never reached the control plane (its delivery failed while it restarted) and which is
+        /// queued behind another of its workflow says nothing until it starts: a subscription told nothing was
+        /// pending would end without it. The runs GitHub still has going, read by the node, are waited for too, and
+        /// what a webhook said of a run always wins over them (sc-11846).
+        #[tokio::test]
+        async fn runs_github_still_has_going_are_waited_for_though_their_start_was_never_heard() {
+            let (app, inbox, ep) = fleet().await;
+            hook(&app, &ep, "d1", run("Lint", 2, "requested", None)).await;
+            hook(&app, &ep, "d2", run("Lint", 2, "completed", Some("success"))).await;
+            let lost = |workflow: &str, id: i64, status: &str| Running {
+                run_id: id,
+                workflow: workflow.into(),
+                attempt: 1,
+                status: status.into(),
+            };
+            let r = subscribe(&app, "default", &sub("pusher@laptop"), None).await.unwrap();
+            assert_eq!(r["commit"]["rerunGrace"], true, "nothing known pending: {r}");
+            taken(&inbox).await;
+
+            // The node asks GitHub, which has CI queued and Lint (a stale read) not finished: CI is pending, and Lint
+            // stays the completed run the webhook said it was.
+            let seen = [lost("CI", 1, "queued"), lost("Lint", 2, "in_progress")];
+            let r = subscribe_seeing(&app, "default", &sub("pusher@laptop"), None, &seen).await.unwrap();
+            assert_eq!(r["commit"]["pending"], json!(["CI"]), "{r}");
+            assert_eq!(r["commit"]["rerunGrace"], false);
+            assert_eq!(r["commit"]["waitSecs"], COMMIT_WITHIN_SECS);
+
+            // CI's own result, when it comes, ends the subscription as ever.
+            hook(&app, &ep, "d3", run("CI", 1, "completed", Some("success"))).await;
+            let got = taken(&inbox).await;
+            assert!(got.iter().any(|(t, m)| t == "pusher" && m.contains("CI")), "{got:?}");
+
+            // What isn't a run's state, or too many, is refused.
+            for bad in [
+                vec![lost("CI", 1, "completed")],
+                vec![lost("", 1, "queued")],
+                vec![lost("CI", 0, "queued")],
+                vec![lost("CI", 1, "queued"); RUNNING_MAX + 1],
+            ] {
+                assert!(subscribe_seeing(&app, "default", &sub("pusher@laptop"), None, &bad).await.is_err());
+            }
         }
 
         /// Other apps' check suites for the commit completing first (a runner's, a review app's) reach a commit

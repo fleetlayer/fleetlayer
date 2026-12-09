@@ -42,6 +42,28 @@ pub async fn record_run(db: &Db, tenant: &str, channel: &str, r: &CommitRun, eve
     Ok(())
 }
 
+/// A run a node read from GitHub's own record as not finished, which no webhook delivery told of (sc-11846): recorded as
+/// pending unless the run is known already, so what a webhook said always wins.
+pub async fn seed_run(db: &Db, tenant: &str, channel: &str, r: &CommitRun) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO commit_runs (tenant, channel, repo, sha, run_id, workflow, attempt, status, event_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+         ON CONFLICT (tenant, channel, repo, run_id) DO NOTHING",
+    )
+    .bind(tenant)
+    .bind(channel)
+    .bind(&r.repo)
+    .bind(&r.sha)
+    .bind(r.run_id)
+    .bind(&r.workflow)
+    .bind(r.attempt)
+    .bind(&r.status)
+    .bind(now_ms())
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// A commit's runs: the workflows still pending, and the stored events of those completed (oldest first).
 pub async fn commit_state(
     db: &Db,

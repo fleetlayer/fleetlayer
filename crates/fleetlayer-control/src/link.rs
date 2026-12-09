@@ -1068,6 +1068,12 @@ impl Handler for FromNode {
             l::method::SUBSCRIBE => {
                 // A commit subscription's wait (`--within`), in seconds.
                 let within = p.get("within").and_then(Value::as_u64);
+                // Runs GitHub still has going that no delivery told of, read by the node (sc-11846).
+                let running: Vec<crate::hooks::Running> = match p.get("running") {
+                    Some(r) if !r.is_null() => serde_json::from_value(r.clone())
+                        .map_err(|e| RpcError::invalid_params(format!("running: {e}")))?,
+                    _ => vec![],
+                };
                 let mut s: Subscription = params(p)?;
                 self.own(&s.target)?;
                 crate::starts::check(&s)?;
@@ -1077,7 +1083,7 @@ impl Handler for FromNode {
                 }
                 crate::mentions::may_subscribe(app, tenant, &s.target, &s.channel).await?;
                 crate::authz::check(app, tenant, &s.target, "subscribe", &format!("channel:{}", s.channel)).await?;
-                crate::hooks::subscribe(app, tenant, &s, within).await
+                crate::hooks::subscribe_seeing(app, tenant, &s, within, &running).await
             }
             l::method::UNSUBSCRIBE => {
                 let s: Subscription = params(p)?;

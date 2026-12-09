@@ -17,7 +17,9 @@ subscribed to them, as outside data:
 fleetlayer subscribe infrastructure-alerts                  # every event on the channel
 fleetlayer subscribe infrastructure-alerts --subject backup  # only those about one subject (a service you own)
 fleetlayer subscribe ci --commit                             # your own commit's CI: a failure at once, the rest
-                                                             # as one summary when all finished (ends by itself)
+                                                             # as one summary when all finished (ends by itself;
+                                                             # a summary saying GitHub still has runs going: run
+                                                             # the command it gives to wait for those too)
 fleetlayer subscribe ci --commit --each                      # ...each result as a message of its own
 fleetlayer subscribe ci --commit --within 20m                # ...and tells you if none has come in 20 minutes,
                                                              # with GitHub's own record of the commit's runs

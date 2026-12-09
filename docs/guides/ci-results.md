@@ -113,10 +113,24 @@ public repository, or with that machine's own `gh` sign-in for a private one (th
 so it can't). Without either, it says GitHub couldn't be asked. It's one request per subscription, never a loop.
 
 That covers every way a result goes missing before it reaches Fleetlayer: a delivery GitHub sent while the control
-control plane was restarting (GitHub gets an error and never retries), a webhook that was switched off, a workflow that never
+plane was restarting (GitHub gets an error and never retries), a webhook that was switched off, a workflow that never
 reports. A result Fleetlayer has but couldn't hand to the agent (its machine's link was down for a moment, or the
 control plane was restarting) is tried again every minute for as long as the subscription would have waited, and the
 subscription ends only once the commit's last result, or its summary, has reached the agent.
+
+A run's start can go missing as well, and then no deadline is waiting on it. GitHub tells of each run's start once, so
+a run that started while the control plane was restarting, and then waits in line behind another run of its workflow,
+says nothing until it starts, perhaps after every other run of the commit has finished. So when a commit subscription
+finds nothing pending though some results are in, and when its summary is about to go out, the agent's node asks
+GitHub once which of the commit's runs are still going. A new subscription waits for those too; a summary ends with a
+line naming them:
+
+```
+GitHub still has CI (queued), main macOS build (pending) going for this commit, which this subscription didn't wait
+for: wait for them with fleetlayer subscribe ci --commit 1a2b3c4d5e6f…
+```
+
+Subscribing again then waits for them, as it does for any run it heard start.
 
 `--commit` reads the repository from the remote you push to (the branch's `pushRemote`, `remote.pushDefault`, the
 branch's upstream, else `origin`, so a fork's checkout names the fork; `--remote <name>` picks one) and the commit

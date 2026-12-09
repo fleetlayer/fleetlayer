@@ -953,6 +953,18 @@ impl Handler for FromControl {
                     text.push_str("\n\n");
                     text.push_str(&crate::ci_check::summary(&repo, &sha).await);
                 }
+                // A commit's summary: whatever GitHub still has going for it, which the subscription didn't wait for
+                // (sc-11846), and how to.
+                if r.subkind.as_deref() == Some("subscription.summary")
+                    && let Some(key) = r.repeat_key.as_deref()
+                    && let Some((repo, sha)) = crate::ci_check::commit_of(key)
+                    && let Some(channel) =
+                        key.strip_prefix("subscription:").and_then(|k| k.split_once(':')).map(|c| c.0)
+                    && let Some(line) = crate::ci_check::still_running(channel, &repo, &sha).await
+                {
+                    text.push_str("\n\n");
+                    text.push_str(&line);
+                }
                 // A child's notice its control plane couldn't quote the last message in: read here, as the parent. Not
                 // from a plane the node doesn't trust, which names the child: it could have any session's last words
                 // read into the parent's notice without the parent asking (sc-10787). The notice goes without them.
