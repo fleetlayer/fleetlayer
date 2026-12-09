@@ -500,7 +500,7 @@ private fun Actions(id: String, send: String?, chats: Chats) {
 
 /**
  * Shown under the conversation while the agent works: a word with a light passing across it. A small movement, so
- * Reduce Motion leaves it running; the app's own "Disable all animations" and its pictures (`-frozen`) stop it.
+ * Reduce Motion leaves it running; turning off the app's own Animations, and its pictures (`-frozen`), stop it.
  */
 /** Under a finished turn: when it ended, kept current while it's on screen. */
 @Composable

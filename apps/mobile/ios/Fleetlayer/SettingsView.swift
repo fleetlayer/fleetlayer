@@ -66,7 +66,7 @@ struct SettingsView: View {
                             .accessibilityAddTraits(account == model.current ? .isSelected : [])
                             // Not on a full swipe: it forgets what's typed and unsent for that fleet.
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button("Disconnect", role: .destructive) { model.disconnect(account) }
+                                Button("Sign out", role: .destructive) { model.disconnect(account) }
                             }
                         }
                     }
@@ -75,7 +75,7 @@ struct SettingsView: View {
                     if model.accounts.count > 1 { Text("Fleets") }
                 }
                 Section {
-                    Button("Disconnect", role: .destructive) { model.disconnect() }
+                    Button("Sign out", role: .destructive) { model.disconnect() }
                 } footer: {
                     if let c = model.connection { Text("\(c.handle) · \(c.address.host() ?? "")") }
                 }

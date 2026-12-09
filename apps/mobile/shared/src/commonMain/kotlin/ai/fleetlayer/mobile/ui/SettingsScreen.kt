@@ -58,57 +58,38 @@ fun SettingsScreen(push: (Route) -> Unit) {
     Column(Modifier.fillMaxSize().background(colours.background).statusBarsPadding()) {
         TopTitle("Settings")
         FormScroll {
-            FormSection(gap = 4.dp) {
-                row { PushRow(it, "Status marks") { push(Route.Marks) } }
-                row { PushRow(it, "Icons") { push(Route.Icons) } }
-                row {
-                    val themes = listOf("System" to Theme.SYSTEM, "Light" to Theme.LIGHT, "Dark" to Theme.DARK)
-                    MenuRow(
-                        it, "Theme", themes.first { t -> t.second == settings.theme }.first,
-                        themes.map { (title, theme) -> MenuItem(title, chosen = theme == settings.theme) { model.settings = model.settings.copy(theme = theme) } },
-                    )
+            // What people come here for first: approving and being told, on this phone.
+            FormSection(header = "This phone", gap = 4.dp) {
+                row { PushRow(it, "Approve from this phone", lineStart = TILED_LINE, leading = { SettingTile(Symbols.faceid) }) { push(Route.Approver) } }
+                // Notifications the person put off at the app's question, or refused at the system's (sc-11101).
+                when {
+                    model.pushPermission == PushPermission.NOT_ASKED && model.pushLater ->
+                        row { ButtonRow(it, "Turn on notifications", tile = Symbols.bell) { model.allowPush() } }
+                    model.pushPermission == PushPermission.REFUSED ->
+                        row { ButtonRow(it, "Turn on notifications in Settings", tile = Symbols.bell) { model.openPushSettings() } }
+                    else -> Unit
                 }
-                row {
-                    val sizes = listOf("Regular" to RowSize.REGULAR, "Compact" to RowSize.COMPACT)
-                    MenuRow(
-                        it, "Interface size", sizes.first { s -> s.second == settings.size }.first,
-                        sizes.map { (title, size) -> MenuItem(title, chosen = size == settings.size) { model.settings = model.settings.copy(size = size) } },
-                    )
-                }
-                row { ToggleRow(it, "Expand tool calls", settings.expandTools) { on -> model.settings = model.settings.copy(expandTools = on) } }
-                row { ToggleRow(it, "Disable all animations", settings.still) { on -> model.settings = model.settings.copy(still = on) } }
             }
-            FormSection {
-                row { PushRow(it, "Approve from this phone") { push(Route.Approver) } }
-                if (model.planeRoots() != null) row { PushRow(it, "Recovery kit") { push(Route.PlaneRoot) } }
-            }
-            // Notifications the person put off at the app's question, or refused at the system's (sc-11101).
-            when {
-                model.pushPermission == PushPermission.NOT_ASKED && model.pushLater ->
-                    FormSection { row { ButtonRow(it, "Turn on notifications") { model.allowPush() } } }
-                model.pushPermission == PushPermission.REFUSED ->
-                    FormSection { row { ButtonRow(it, "Turn on notifications in Settings") { model.openPushSettings() } } }
-                else -> Unit
-            }
-            FormSection { row { ToggleRow(it, "Show conversation details", settings.debug) { on -> model.settings = model.settings.copy(debug = on) } } }
             model.crashReports?.takeIf { it.available }?.let { reports ->
                 var sending by remember { mutableStateOf(reports.wanted) }
                 FormSection(footer = "Where in the app it crashed, its version, and the phone's model and system version. Never your fleet, your sessions or who you are.") {
                     row {
-                        ToggleRow(it, "Send crash reports", sending) { on ->
+                        ToggleRow(it, "Send crash reports", sending, tile = Symbols.exclamationTriangle) { on ->
                             sending = on
                             reports.set(on)
                         }
                     }
                 }
             }
-            // One fleet needs no list of them.
+            // One fleet needs no list of them: its name is under Sign out.
             val several = model.accounts.size > 1
-            FormSection(header = if (several) "Fleets" else null) {
+            FormSection(header = "Your fleet") {
                 if (several) {
                     for (account in model.accounts) {
                         row { place ->
-                            SwipeRow(place, "Disconnect", { disconnecting = account }, onClick = { model.show(account) }) {
+                            SwipeRow(place, "Sign out", { disconnecting = account }, onClick = { model.show(account) }, lineStart = TILED_LINE) {
+                                SettingTile(Symbols.building)
+                                Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f).padding(vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Txt(account.host, Type.body, maxLines = 1)
                                     Txt(account.handle, Type.footnote, colours.secondary, maxLines = 1)
@@ -125,12 +106,36 @@ fun SettingsScreen(push: (Route) -> Unit) {
                         }
                     }
                 }
-                row { ButtonRow(it, "Add a fleet") { adding = true } }
-                if (model.joinUnavailable == null) row { ButtonRow(it, "Add this phone with a code") { joining = true } }
+                if (model.planeRoots() != null) row { PushRow(it, "Recovery kit", lineStart = TILED_LINE, leading = { SettingTile(Symbols.lockFill) }) { push(Route.PlaneRoot) } }
+                row { ButtonRow(it, "Add a fleet", tile = Symbols.plus) { adding = true } }
+                if (model.joinUnavailable == null) row { ButtonRow(it, "Add this phone with a code", tile = Symbols.arrowLeftArrowRight) { joining = true } }
+            }
+            FormSection(header = "Appearance") {
+                row {
+                    val themes = listOf("System" to Theme.SYSTEM, "Light" to Theme.LIGHT, "Dark" to Theme.DARK)
+                    MenuRow(
+                        it, "Theme", themes.first { t -> t.second == settings.theme }.first,
+                        themes.map { (title, theme) -> MenuItem(title, chosen = theme == settings.theme) { model.settings = model.settings.copy(theme = theme) } },
+                        tile = Symbols.circleLeftHalf,
+                    )
+                }
+                row {
+                    val sizes = listOf("Regular" to RowSize.REGULAR, "Compact" to RowSize.COMPACT)
+                    MenuRow(
+                        it, "Interface size", sizes.first { s -> s.second == settings.size }.first,
+                        sizes.map { (title, size) -> MenuItem(title, chosen = size == settings.size) { model.settings = model.settings.copy(size = size) } },
+                        tile = Symbols.reorder,
+                    )
+                }
+                row { PushRow(it, "Status marks", lineStart = TILED_LINE, leading = { SettingTile(Symbols.squareGrid) }) { push(Route.Marks) } }
+                row { PushRow(it, "Icons", lineStart = TILED_LINE, leading = { SettingTile(Symbols.photoOnRectangle) }) { push(Route.Icons) } }
+                row { ToggleRow(it, "Show tool steps", settings.expandTools, tile = Symbols.terminal) { on -> model.settings = model.settings.copy(expandTools = on) } }
+                // Said the positive way round: on unless the person stopped them.
+                row { ToggleRow(it, "Animations", !settings.still, tile = Symbols.sparkle) { on -> model.settings = model.settings.copy(still = !on) } }
             }
             val current = model.current
             FormSection(footer = current?.let { "${it.handle} · ${it.host}" }) {
-                row { ButtonRow(it, "Disconnect", colours.red) { model.disconnect() } }
+                row { ButtonRow(it, "Sign out", colours.red) { model.disconnect() } }
             }
         }
     }
@@ -156,14 +161,14 @@ fun SettingsScreen(push: (Route) -> Unit) {
     }
     disconnecting?.let { account ->
         // Not on a full swipe: it forgets what's typed and unsent for that fleet.
-        Confirm("Disconnect ${account.host}?", null, "Disconnect", act = { model.disconnect(account) }, dismiss = { disconnecting = null })
+        Confirm("Sign out of ${account.host}?", null, "Sign out", act = { model.disconnect(account) }, dismiss = { disconnecting = null })
     }
 }
 
 /** A row that offers one action when it's swiped from the trailing edge (never on a full swipe). */
 @Composable
-fun SwipeRow(place: Place, action: String, act: () -> Unit, onClick: (() -> Unit)? = null, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
-    EditableRow(place, editing = false, lineStart = Measure.rowSide, action = action, delete = act, onClick = onClick, handle = Modifier, content = content)
+fun SwipeRow(place: Place, action: String, act: () -> Unit, onClick: (() -> Unit)? = null, lineStart: androidx.compose.ui.unit.Dp = Measure.rowSide, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    EditableRow(place, editing = false, lineStart = lineStart, action = action, delete = act, onClick = onClick, handle = Modifier, content = content)
 }
 
 /** How each status mark looks: a row per mark, drawn as it will be in the list. */
