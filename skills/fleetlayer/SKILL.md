@@ -366,6 +366,13 @@ Never judge it from a plain `herdr agent read`: plain text drops the styling, so
 (`--ansi` shows it as `ESC[2m`). `fleetlayer session close` refuses over a draft and quotes it; leave that session
 open, or tell the person. Pass `--discard-draft` only when the person said that text may go.
 
+**"…'s last message is still waiting on the person".** `fleetlayer session close` also refuses while the session's last message
+asks the person something, asks them to look or decide, or hands them a page or a link, and they haven't answered
+since: closing it would take that out of their sight. A session with an open question (`fleetlayer ask`) closes,
+since its questions stay with the person and answering one resumes it. Closing yourself: ask what's left with
+`fleetlayer ask` (`--done` for something to look at), then close. Closing another session: leave it open, or ask its
+session to do that. Pass `--force` only when the person has dealt with it.
+
 Stopping a session's turn (its Esc) or making it read its queued messages now (Claude Code's send-now key) cuts into
 someone else's work: do it only when the person asked you to, never on your own, and never to your own session.
 

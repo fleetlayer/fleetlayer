@@ -124,7 +124,11 @@ impl Switches {
         let stuck = self.stuck.lock().unwrap_or_else(|e| e.into_inner());
         stuck
             .values()
-            .map(|tab| format!("the switch of tab {tab} left it with no session it could find; it tries again every few minutes"))
+            .map(|tab| {
+                format!(
+                    "the switch of tab {tab} left it with no session it could find; it tries again every few minutes"
+                )
+            })
             .collect()
     }
 
@@ -239,7 +243,7 @@ async fn run(
     if let Err(e) = crate::act::act(
         &node,
         &id,
-        SessionAction::Close { discard_draft: false },
+        SessionAction::Close { discard_draft: false, force: true },
         ask.why.clone(),
         caller.clone(),
         None,
@@ -264,8 +268,12 @@ async fn run(
     }
     if !closed_within(&node, &id).await {
         node.switches.done(&id);
-        tell(&node, &id, &format!("The switch to {} didn't happen: this session didn't close within a minute.", ask.harness))
-            .await;
+        tell(
+            &node,
+            &id,
+            &format!("The switch to {} didn't happen: this session didn't close within a minute.", ask.harness),
+        )
+        .await;
         return;
     }
     // In the session manager it ran in: the new agent takes over its tab, not a tab in another manager.

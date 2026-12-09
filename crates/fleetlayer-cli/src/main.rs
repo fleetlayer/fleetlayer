@@ -665,12 +665,17 @@ enum SessionCommand {
         why: Option<String>,
     },
     /// Close a session's tab (asked by default from another node). Refused while its input line holds text someone
-    /// typed and hasn't sent (a draft, `input: draft` in `fleetlayer sessions --json`), naming it.
+    /// typed and hasn't sent (a draft, `input: draft` in `fleetlayer sessions --json`), naming it, and while its last
+    /// message waits on the person (asks them something or hands them a page) with no answer since: have it ask that
+    /// with `fleetlayer ask` first, whose questions stay after it closes.
     Close {
         to: String,
         /// Close it even over an unsent draft, losing that text.
         #[arg(long)]
         discard_draft: bool,
+        /// Close it even though it's waiting on the person.
+        #[arg(long)]
+        force: bool,
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
@@ -3608,8 +3613,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::Session { command: SessionCommand::Restart(a) } => restart::run(&peer, a, caller(), cli.json).await?,
-        Command::Session { command: SessionCommand::Close { to, discard_draft, why } } => {
-            let req = json!({"to": to, "discardDraft": discard_draft, "why": why, "caller": caller()});
+        Command::Session { command: SessionCommand::Close { to, discard_draft, force, why } } => {
+            let req = json!({"to": to, "discardDraft": discard_draft, "force": force, "why": why, "caller": caller()});
             let v: Value = peer.request_within("node/session_close", &req, std::time::Duration::from_secs(60)).await?;
             print_acted(&v, cli.json);
             // A subscription that starts it brings it back with the next event: say so, with how to stop that.

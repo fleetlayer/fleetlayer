@@ -2131,10 +2131,12 @@ pub struct MeCommand {
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum SessionAction {
     /// Close its tab or pane. Refused while its input line holds a draft (text someone typed and hasn't sent),
-    /// unless `discardDraft`.
+    /// unless `discardDraft`, and while its last message waits on the person (reason `waiting`), unless `force`.
     Close {
         #[serde(default, rename = "discardDraft", skip_serializing_if = "std::ops::Not::not")]
         discard_draft: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        force: bool,
     },
     /// Answer its blocked prompt `prompt` (the `id` of the session's `meta.prompt`), one answer per question.
     Answer { prompt: String, answers: Vec<crate::ext::PromptAnswer> },

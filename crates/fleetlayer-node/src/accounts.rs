@@ -122,7 +122,7 @@ async fn move_off(node: Arc<Node>, s: Session, tab: String, cwd: String, limit: 
     }
     let why = format!("its account hit its usage limit ({limit}); moving it to {account}");
     // A draft someone typed is never thrown away: the close refuses, and the session stays where it is.
-    let close = SessionAction::Close { discard_draft: false };
+    let close = SessionAction::Close { discard_draft: false, force: true };
     if let Err(e) = crate::act::act(&node, &id, close, Some(why.clone()), "fleetlayer accounts".into(), None).await {
         tracing::warn!(session = %id, %tab, "a session at its usage limit couldn't be closed to move it: {}", e.message);
         return;

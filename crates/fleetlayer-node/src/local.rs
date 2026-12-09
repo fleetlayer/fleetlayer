@@ -101,6 +101,8 @@ struct SessionAct {
     /// A close that goes ahead over a draft in the session's input line (`--discard-draft`).
     #[serde(default, rename = "discardDraft")]
     discard_draft: bool,
+    #[serde(default)]
+    force: bool,
     why: Option<String>,
     caller: Option<Caller>,
 }
@@ -714,7 +716,7 @@ impl Local {
                 let name = crate::sessions::Session::caller_on(node, caller.as_ref()).await?;
                 let caller_id = caller.as_ref().filter(|_| name != "-").map(|c| c.session_id.clone());
                 let action = match method {
-                    "node/session_close" => l::SessionAction::Close { discard_draft: a.discard_draft },
+                    "node/session_close" => l::SessionAction::Close { discard_draft: a.discard_draft, force: a.force },
                     "node/session_interrupt" => l::SessionAction::Interrupt,
                     "node/session_send_now" => l::SessionAction::SendNow,
                     "node/session_command" => l::SessionAction::Command {

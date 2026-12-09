@@ -768,9 +768,10 @@ impl Handler for FromPlugin {
                     let to = p["to"].as_str().ok_or_else(|| RpcError::invalid_params("to"))?.to_string();
                     let why = p["why"].as_str().map(str::to_string);
                     let action = match method {
-                        ext::method::SESSION_CLOSE => {
-                            SessionAction::Close { discard_draft: p["discardDraft"].as_bool().unwrap_or(false) }
-                        }
+                        ext::method::SESSION_CLOSE => SessionAction::Close {
+                            discard_draft: p["discardDraft"].as_bool().unwrap_or(false),
+                            force: p["force"].as_bool().unwrap_or(false),
+                        },
                         ext::method::SESSION_COMMAND => SessionAction::Command {
                             command: p["command"]
                                 .as_str()

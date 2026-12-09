@@ -24,7 +24,7 @@ pub async fn end(node: &Node, e: InterviewEnd) -> Result<InterviewEnded, RpcErro
         return Err(RpcError::invalid_params("an interview's tab is guest-<name>"));
     }
     // Closed first, so its transcript is whole; nothing running in its tab is fine (it ended, or never started).
-    let close = SessionAction::Close { discard_draft: true };
+    let close = SessionAction::Close { discard_draft: true, force: true };
     match crate::act::here(node, &e.tab, close, "plugin:guests").await {
         Ok(_) => {}
         Err(err) if matches!(err.code, code::NO_SUCH | code::UNKNOWN_SESSION) => {}
@@ -42,7 +42,7 @@ pub async fn end(node: &Node, e: InterviewEnd) -> Result<InterviewEnded, RpcErro
             stay.push(if tab.is_empty() { "a session with no tab".to_string() } else { tab });
             continue;
         }
-        let close = SessionAction::Close { discard_draft: true };
+        let close = SessionAction::Close { discard_draft: true, force: true };
         match crate::act::here(node, &tab, close, "plugin:guests").await {
             Ok(_) => tracing::info!(%tab, "closed a stray guest session before wiping"),
             Err(err) if matches!(err.code, code::NO_SUCH | code::UNKNOWN_SESSION) => {}

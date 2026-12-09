@@ -170,6 +170,10 @@ pub(crate) async fn here(
         _ => Some(hold_keys(node, &session.session_id, name).await?),
     };
     let session = node.registry.get(&session.session_id).await.unwrap_or(session);
+    // A close mustn't take what waits on the person out of their sight (sc-11052).
+    if let SessionAction::Close { force: false, .. } = &action {
+        crate::close_check::check(node, &session, name).await?;
+    }
     // A session its harness plugin runs itself (an ACP agent's host) has no terminal: closing it and taking a message
     // back out of its queue go to the plugin.
     if let Some((peer, role)) = harness_of(node, &session).await.filter(|(_, r)| r.hosts) {
@@ -239,7 +243,7 @@ pub(crate) async fn here(
     // A say that sent an earlier message left in the box first, and a Send anyway's other messages in the box.
     let (mut sent_first, mut sent_with) = (vec![], vec![]);
     let done = match action {
-        SessionAction::Close { discard_draft } => {
+        SessionAction::Close { discard_draft, .. } => {
             // Text someone typed and hasn't sent would go with the tab.
             if !discard_draft {
                 let keys = plugin.roles().await.session_manager.is_some_and(|r| r.keys);
@@ -828,7 +832,7 @@ impl Typed {
 
 /// `e` with the one word an app can act on (`data.reason`): `working`, `prompt`, `menu`, `typing`, `earlier_left`,
 /// `left_gone`, `digit_while_working`, `state_unknown`, `screen_changed`, `deadline`...
-fn why(reason: &str, mut e: RpcError) -> RpcError {
+pub(crate) fn why(reason: &str, mut e: RpcError) -> RpcError {
     let mut data = e.data.take().filter(Value::is_object).unwrap_or_else(|| json!({}));
     data["reason"] = json!(reason);
     e.data = Some(data);

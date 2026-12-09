@@ -305,7 +305,7 @@ impl Job {
         let lost: Vec<BackgroundTask> = s.meta.background.clone().unwrap_or_default();
         let was_working = s.status() == Status::Working;
         self.hold.closing();
-        let close = SessionAction::Close { discard_draft: false };
+        let close = SessionAction::Close { discard_draft: false, force: true };
         if let Err(e) = crate::act::act(&self.node, &id, close, self.ask.why.clone(), self.by.clone(), None).await
             && !closed_within(&self.node, &id).await
         {

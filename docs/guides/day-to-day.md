@@ -95,6 +95,21 @@ with --discard-draft to lose that text
 Send or clear it, or pass `--discard-draft` when the text may go. Every way of closing a session through Fleetlayer
 does the same (a plugin, another node, a service), except a role window's end, which closes its sessions regardless.
 
+It also refuses while the session's last message is still waiting on you: it asks you something, asks you to look or
+decide, or hands you a page or a link, and you haven't answered since. So an agent tidying up never closes a session
+whose report or question you haven't seen:
+
+```text
+taste's last message is still waiting on the person:
+  "Screenshots: https://pages.example.com/taste/"
+Ask it with `fleetlayer ask` before closing: the question stays with them after
+the session closes, and their answer resumes it.
+Or, once they've dealt with it: fleetlayer session close taste@laptop --force
+```
+
+A session that asked with `fleetlayer ask` closes: its questions stay on your list, and answering one resumes it.
+`--force` closes it anyway.
+
 `fleetlayer fleet` shows only what this node may read. The access policy's `read` verb covers the fleet view: a node
 that may read nothing of another node doesn't see it at all. See [access control](../access-control.md).
 
