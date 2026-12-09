@@ -3,7 +3,8 @@
 //! cookie `fleetlayer-signin=demo-session`, with three passkeys; a stand-in control plane, run inside the demo, answers
 //! for the fleet: an invite (`/invite?code=demo-invite`), a request waiting for a passkey
 //! (`/stepup?tenant=home&approval=ap_registry`), a new device asking to approve as Alex
-//! (`/stepup?tenant=home&approval=ap_phone`), and a service Alex may not use (`vault`). The clock is pinned to
+//! (`/stepup?tenant=home&approval=ap_phone`), a service Alex may not use (`vault`), and two nodes waiting for their
+//! keys to be confirmed (`/workload/confirm`). The clock is pinned to
 //! 1 December 2026, so two runs show the same pages pixel for pixel.
 //!
 //! Nothing real: the passkeys are throwaway public keys made by a software authenticator (`demo-passkeys.json`), the
@@ -80,7 +81,17 @@ pub async fn app(dir: &std::path::Path, port: u16) -> anyhow::Result<Arc<web::Ap
     };
     let store = crate::store::Store::open(dir)?;
     let keys = crate::keys::Keys::load_or_make(dir)?;
-    let app = web::App::with_upstreams(settings, store, keys, crate::control::Control::new(&control, "demo"), vec![])?;
+    let mut app =
+        web::App::with_upstreams(settings, store, keys, crate::control::Control::new(&control, "demo"), vec![])?;
+    // Two nodes waiting for their keys to be confirmed (`/workload/confirm`): build-1 asking with the key it uses with
+    // the control plane, laptop with another one. Alex is a workload admin of the fleet.
+    let w = crate::workload::Workload::open(dir, vec![])?;
+    for (node, seed) in [("build-1", 1), ("laptop", 2)] {
+        let k = node_key(seed);
+        let _ = w.start_enrolment(node, k.public(), &k.fingerprint(), FROZEN_AT_MS - 600_000).await;
+    }
+    app.workload = Some(w);
+    crate::admins::add(dir, "t_home", PERSON, "demo")?;
     let passkeys: Vec<Passkey> = serde_json::from_str(include_str!("demo-passkeys.json"))?;
     let at = FROZEN_AT_MS;
     let named = [("MacBook Air", 210, Some(0)), ("Pixel 9", 96, Some(2)), ("Password manager", 30, None)];
@@ -123,6 +134,11 @@ pub async fn app(dir: &std::path::Path, port: u16) -> anyhow::Result<Arc<web::Ap
 fn key(seed: u8) -> String {
     let bytes: Vec<u8> = std::iter::once(4).chain((0..64u8).map(|i| i.wrapping_mul(37).wrapping_add(seed))).collect();
     base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// A made-up node key, the same every run.
+fn node_key(seed: u8) -> fleetlayer_secrets::workload::NodeKey {
+    fleetlayer_secrets::workload::NodeKey::from_seed([seed; 32])
 }
 
 /// The control plane's `/v1/signin/*`, standing in for one fleet, on a port of its own on loopback. Answers its
@@ -190,6 +206,18 @@ async fn control_plane() -> anyhow::Result<String> {
                 }}))
             }),
         )
+        .route(
+            "/v1/signin/workload_check",
+            post(|Json(b): Json<Value>| async move {
+                // build-1 proved the key it asks with; laptop proved another (seed 3).
+                let sign_key = match b["node"].as_str() {
+                    Some("build-1") => node_key(1).public(),
+                    _ => node_key(3).public(),
+                };
+                Json(json!({"allowed": b["tenant"] == "t_home", "enrolled": true, "tenantSlug": "home",
+                    "enrolment": "e1", "owner": "person:alex", "ownerId": PERSON, "signKey": sign_key}))
+            }),
+        )
         .route("/healthz", axum::routing::get(|| async { "ok" }))
         // What the sign-in service reports (events, passkeys used): taken and dropped.
         .route("/v1/signin/event", post(|| async { Json(json!({})) }))
@@ -240,6 +268,7 @@ mod tests {
             ("/stepup?tenant=home&approval=ap_registry", true, 200, "Push the v0.5.0 images"),
             ("/stepup?tenant=home&approval=ap_phone", true, 200, "Is this your device?"),
             (vault.as_str(), true, 403, "You don't have access to <b>vault</b>"),
+            ("/workload/confirm", true, 200, "Confirm 1 node"),
         ] {
             let (got, html) = get(&app, uri, signed_in).await;
             assert_eq!(got, status, "{uri}: {html}");

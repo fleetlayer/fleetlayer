@@ -41,6 +41,9 @@ pub mod waiting;
 /// A pending enrolment waits this long for a person after the node last asked. A node whose key isn't confirmed asks
 /// again every ten minutes (the node's `anchoring` pass), so it stays listed at `/workload/confirm` while it runs.
 const ENROL_MS: i64 = 30 * 60_000;
+/// However often a node asks again, its request lapses this long after it first asked: one source can't hold the
+/// waiting slots for ever (hosted audit, sc-11713). The node's next ask starts a new one.
+const ENROL_LIFE_MS: i64 = 24 * 60 * 60_000;
 /// Confirming needs a passkey used this recently.
 const CONFIRM_FRESH_MS: i64 = 10 * 60_000;
 /// At most this many enrolments wait at once.
@@ -415,8 +418,8 @@ impl Workload {
     ) -> Result<Option<String>, (StatusCode, &'static str)> {
         let mut e = self.enrolling.lock().await;
         e.retain(|_, x| x.expires > now);
-        if let Some(x) = e.values_mut().find(|x| x.node == node && x.kid == kid) {
-            x.expires = now + ENROL_MS;
+        if let Some(x) = e.values_mut().find(|x| x.node == node && x.kid == kid && x.created + ENROL_LIFE_MS > now) {
+            x.expires = (now + ENROL_MS).min(x.created + ENROL_LIFE_MS);
             if let Err(err) = self.save_enrolling(&e) {
                 tracing::error!("saving the waiting enrolments: {err:#}");
                 return Err((StatusCode::INTERNAL_SERVER_ERROR, "the enrolment couldn't be saved: try again"));

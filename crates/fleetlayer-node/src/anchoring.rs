@@ -38,6 +38,9 @@ static FAILING: std::sync::Mutex<Option<HashMap<String, i64>>> = std::sync::Mute
 /// Whether the last pass's lookups were refused because this node's own key isn't confirmed at the sign-in service:
 /// then no lookup can work, and the heartbeat says what to do instead of naming the nodes it looked up.
 static OWN_UNCONFIRMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The sign-in service's last refusal to list this node's unconfirmed key for an admin (a full list answers 429), until
+/// it lists it again: the node's health says so at once, since no admin will see it waiting (hosted audit, sc-11713).
+static ENROL_REFUSED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// Where an admin confirms this node's key: the sign-in service's list of nodes waiting.
 static CONFIRM_AT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// The sign-in service's words when it refuses a node whose key no admin has confirmed (plugins/signin/src/workload.rs;
@@ -142,11 +145,25 @@ async fn pass(node: &Node) -> Result<usize, String> {
     // until someone runs `fleetlayer identity enrol` and opens a link in time (sc-11680). Asking again only keeps the
     // same request waiting.
     if own_unconfirmed {
-        match crate::openbao::enrol(node).await {
-            Ok(v) if v["pinned"] == true => {}
-            Ok(v) => tracing::info!(at = %v["confirmUrl"], "this node's key waits for an admin to confirm it"),
-            Err(e) => tracing::info!("asking the sign-in service to confirm this node's key: {e}"),
-        }
+        let refused = match crate::openbao::enrol(node).await {
+            Ok(v) if v["pinned"] == true => None,
+            Ok(v) => {
+                tracing::info!(at = %v["confirmUrl"], "this node's key waits for an admin to confirm it");
+                None
+            }
+            // Refused (a full list, a rate limit): said in the node's health. Not answering is the pass's own problem.
+            Err(e) if e.contains("refused (") => {
+                tracing::warn!("asking the sign-in service to confirm this node's key: {e}");
+                Some(e)
+            }
+            Err(e) => {
+                tracing::info!("asking the sign-in service to confirm this node's key: {e}");
+                None
+            }
+        };
+        *ENROL_REFUSED.lock().unwrap_or_else(|e| e.into_inner()) = refused;
+    } else {
+        *ENROL_REFUSED.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
     // Every lookup failing means the sign-in service itself isn't answering (unless it's refusing this node's own
     // key): the pass doesn't count, so the heartbeat asks whether the service is reachable instead of naming every node.
@@ -205,6 +222,11 @@ pub fn problem() -> Option<String> {
     if started == 0 {
         return None;
     }
+    if OWN_UNCONFIRMED.load(Ordering::Relaxed)
+        && let Some(e) = ENROL_REFUSED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    {
+        return Some(refused_words(&e));
+    }
     let now = now_s();
     let since = LAST_PASS.load(Ordering::Relaxed).max(started);
     let late = now - since;
@@ -212,8 +234,8 @@ pub fn problem() -> Option<String> {
         return failing_long(now).map(|(names, minutes)| {
             if OWN_UNCONFIRMED.load(Ordering::Relaxed) {
                 return format!(
-                    "this node's key waits for an admin to confirm it at {}, so it can't check other nodes there \
-                     ({minutes} minutes)",
+                    "Waiting {minutes} min for an admin to confirm this node's key at {}. Until then it can't check \
+                     other nodes there.",
                     CONFIRM_AT.get().map_or("the sign-in service", String::as_str)
                 );
             }
@@ -232,6 +254,15 @@ pub fn problem() -> Option<String> {
             late / 60
         )
     })
+}
+
+/// What the node's health says while the sign-in service won't list its key for an admin to confirm.
+fn refused_words(e: &str) -> String {
+    format!(
+        "The sign-in service won't list this node's key for an admin to confirm ({e}), so no admin sees it waiting. \
+         This node asks again on every pass; an admin's list of waiting nodes says how many requests fill it, and each \
+         lapses a day after it was made."
+    )
 }
 
 /// Where one other node stands.
@@ -344,6 +375,13 @@ mod tests {
         assert_eq!(failing_long(1_001 + STALE_AFTER), Some((vec!["b".to_string()], (STALE_AFTER + 1) / 60)));
         note_failures(&[], 1_002 + STALE_AFTER);
         assert_eq!(failing_long(1_003 + STALE_AFTER), None);
+    }
+
+    /// A refused ask to be listed for an admin is the node's health problem at once (hosted audit, sc-11713).
+    #[test]
+    fn a_refused_enrolment_says_so() {
+        let w = refused_words("the sign-in service refused (429 Too Many Requests): too many nodes are waiting");
+        assert!(w.contains("429") && w.contains("no admin sees it waiting"), "{w}");
     }
 
     #[test]

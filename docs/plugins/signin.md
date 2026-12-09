@@ -200,7 +200,7 @@ For Google, the service account, once:
 | `dashboard` | The [dashboard](../dashboard.md)'s address (`https://dashboard.example.com`): the signed-in page sends admins there to manage people, invites and teams. |
 | `fleet` | The fleet's address as people type it into the phone app: the control plane's public `https://` address. With a `device: true` client, the signed-in page (where someone lands after accepting an invite) tells them to install the app, type this address and sign in with the passkey they just made, with an **Open in the Fleetlayer app** button and a QR code that open the app (0.2.1 or later) on this fleet, filled in. Without it, the page says to ask whoever invited them for the address. |
 | `heartbeat` | Pushed every five minutes; it fails when `/healthz` would. |
-| `workload` | `trusted_proxies`: how many proxies in front append to X-Forwarded-For (default 1; 0 when nothing is in front), for the per-address limit on enrolments. `audiences`, each a `name` and a `lifetime` in seconds (30 to 900, default 300): short-lived tokens about a node, for OpenBao's JWT login ([OpenBao with Fleetlayer](../guides/openbao.md)). `admins` (`[{tenant, person}]`) and `device_callbacks`, both below. `untrusted_control_plane: true` for a control plane you don't trust (a hosted one): the list of nodes waiting ticks none by its word. Off when absent. An audience may not be a client's name. |
+| `workload` | `trusted_proxies`: how many proxies in front append to X-Forwarded-For (default 1; 0 when nothing is in front), for the per-address limit on enrolments. `audiences`, each a `name` and a `lifetime` in seconds (30 to 900, default 300): short-lived tokens about a node, for OpenBao's JWT login ([OpenBao with Fleetlayer](../guides/openbao.md)). `admins` (`[{tenant, person}]`) and `device_callbacks`, both below. `untrusted_control_plane`: whether to take the control plane's word for nodes' keys on the list of nodes waiting (below). By default it's untrusted when `control_plane` is a hosted cell's address (under fleetlayer.cloud) or can't be read, and trusted otherwise; set `true` or `false` to choose. An audience may not be a client's name. |
 
 ## For a service
 
@@ -544,16 +544,20 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
   owner). Confirmed keys are kept in `workload/nodes.json`, each bound to the node's enrolment at the control plane:
   enrolled again, or removed, and the key is dropped. An enrolment waiting for its admin is kept in
   `workload/enrolling.json` (by its code's hash, never the code), so a restart or an update doesn't break a confirm
-  link someone is about to open; it lapses 30 minutes after the node last asked.
+  link someone is about to open; it lapses 30 minutes after the node last asked, and a day after it was first made however often the node asks, so nobody can hold the 200 places for good. A node whose request is refused (the list full, too many asks) says so in its health at once, since no admin will see it waiting.
 - `/workload/confirm` with no code: every node waiting in the fleets you administer, to confirm many with one passkey
   sign-in (sc-11680). Nobody compares twenty fingerprints by hand, so each request's key is checked against the key
   the node proved it holds on its link to the control plane, the same key: the ones that match are ticked. One with
   another key on record, or none, or a key trusted for another node already, is listed unticked with why, to compare
-  with `fleetlayer identity status` on it. A name that isn't one of the fleet's nodes isn't listed (anyone can ask in
-  any name). The ticks take the control plane's word for each node's key: with a control plane you don't trust (a
-  hosted one), set `untrusted_control_plane: true` under `workload:`, and nothing comes ticked: compare each
-  fingerprint and tick the ones that match. Confirming the ticked ones checks each again: still waiting, asked before your passkey was used, still the
-  fleet's, and with the owner shown; each is in the audit log as a single confirm is. At most 500 at once.
+  with `fleetlayer identity status` on it. A new key for a node whose key was confirmed before is never ticked: tick it
+  only if you gave the node a new key. A name that isn't one of the fleet's nodes isn't listed (anyone can ask in any
+  name), but the page counts those requests, so a list filled with them can't hide that real nodes are refused. The
+  ticks take the control plane's word for each node's key, so they're there only when the sign-in service trusts it
+  (`untrusted_control_plane:` under `workload:`, untrusted by default for a hosted plane): otherwise nothing comes
+  ticked and the page shows nothing of the plane's view, so compare each fingerprint and tick the ones that match.
+  Confirming the ticked ones checks each again: still waiting, asked before your passkey was used, still the fleet's,
+  and with the owner shown; each is in the audit log as a single confirm is, with whether the page ticked it. At most
+  500 at once.
 - `/workload/owners`: the nodes confirmed before owners were recorded, each with the owner the control plane names
   for it now and a checkbox (an admin unchecks one whose owner is wrong and fixes the policy first), and one button that
   records the checked ones, with the same passkey step as a single confirm. Only the owner the

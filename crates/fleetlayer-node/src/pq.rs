@@ -137,8 +137,8 @@ pub fn anchor_listed(
     }
     let Some((b, key)) = binding else {
         return Listed::Left(format!(
-            "no binding for its sealing keys at the sign-in service: its key may wait for an admin at \
-             {}/workload/confirm",
+            "probably waiting for an admin to confirm its key at {}/workload/confirm. Until then the sign-in service \
+             has no binding for its sealing keys",
             issuer.trim_end_matches('/')
         ));
     };

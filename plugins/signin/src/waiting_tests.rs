@@ -51,6 +51,7 @@ async fn an_admin_confirms_every_waiting_node_with_one_passkey_sign_in() {
         assert!(page.text.contains(&format!("<strong>{n}</strong>")), "{n}: {}", page.text);
     }
     assert!(!page.text.contains("intruder"), "a name that isn't the fleet's isn't listed: {}", page.text);
+    assert!(page.text.contains("1 more request names a node that isn't in your fleet"), "but counted: {}", page.text);
     assert_eq!(page.text.matches("type=\"checkbox\" checked").count(), 1, "only the matching key: {}", page.text);
     assert!(page.text.contains("matches the key it uses with Fleetlayer"), "{}", page.text);
     assert!(page.text.contains("knows this node by another key"), "{}", page.text);
@@ -114,4 +115,64 @@ async fn an_untrusted_control_plane_ticks_nothing() {
     assert!(page.text.contains("<strong>agents</strong>"), "{}", page.text);
     assert!(!page.text.contains(" checked"), "{}", page.text);
     assert!(page.text.contains("compare each fingerprint"), "{}", page.text);
+    assert!(!page.text.contains("matches the key"), "the plane's verdict isn't shown: {}", page.text);
+}
+
+/// A key that replaces one already confirmed for its node is never ticked, even when the control plane vouches for it:
+/// a lying plane could otherwise take over an existing node with an admin's routine click (hosted audit, sc-11713).
+#[tokio::test]
+async fn a_key_that_replaces_a_confirmed_one_isnt_ticked() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let control = control_plane(seen.clone()).await;
+    let mut app = app(dir.path(), &control);
+    Arc::get_mut(&mut app).unwrap().workload = Some(crate::workload::Workload::open(dir.path(), vec![]).unwrap());
+    let (old, new) = (
+        wl::NodeKey::load_or_create(&dir.path().join("key-old")).unwrap(),
+        wl::NodeKey::load_or_create(&dir.path().join("key-new")).unwrap(),
+    );
+    seen.lock().unwrap().sign_keys.insert("agents".into(), old.public());
+    let enrol =
+        |k: &wl::NodeKey| post_form(&app, "/workload/enrol", signed_form(k, "enrol", "agents", "", &wl::nonce()));
+    assert_eq!(enrol(&old).await.status, StatusCode::OK);
+    let mut passkey = SoftPasskey::new(true);
+    let session = register(&app, &mut passkey).await;
+    crate::admins::add(dir.path(), "t_acme", "p_a", "operator").unwrap();
+    let body =
+        json!({"tenant": "t_acme", "nodes": [{"node": "agents", "kid": old.fingerprint(), "owner": "p_nathan"}]});
+    let r = call(
+        &app,
+        "POST",
+        "/workload/confirm_many",
+        Some(&session),
+        Some(Body::from(body.to_string())),
+        "application/json",
+    )
+    .await;
+    assert_eq!(r.body["confirmed"], json!(["agents"]), "{}", r.text);
+    // The plane now names a new key for it, and a request with that key waits.
+    seen.lock().unwrap().sign_keys.insert("agents".into(), new.public());
+    assert_eq!(enrol(&new).await.status, StatusCode::OK);
+    let page = call(&app, "GET", "/workload/confirm", Some(&session), None, "").await;
+    assert!(page.text.contains(&new.fingerprint()), "{}", page.text);
+    assert!(!page.text.contains(" checked"), "{}", page.text);
+    assert!(page.text.contains("It replaces the key"), "{}", page.text);
+}
+
+/// A request kept waiting by asking again lapses a day after it was first made, so one address can't hold the list's
+/// room forever (hosted audit, sc-11713).
+#[tokio::test]
+async fn a_waiting_request_lapses_a_day_after_it_was_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = crate::workload::Workload::open(dir.path(), vec![]).unwrap();
+    let k = wl::NodeKey::load_or_create(&dir.path().join("key")).unwrap();
+    let (day, step) = (24 * 60 * 60_000, 10 * 60_000);
+    assert!(w.start_enrolment("agents", k.public(), &k.fingerprint(), 0).await.unwrap().is_some());
+    let mut now = step;
+    while now < day {
+        assert!(w.start_enrolment("agents", k.public(), &k.fingerprint(), now).await.unwrap().is_none(), "{now}");
+        now += step;
+    }
+    assert!(w.waiting_enrolments(day).await.is_empty(), "lapsed however often it asked");
+    assert!(w.start_enrolment("agents", k.public(), &k.fingerprint(), day).await.unwrap().is_some(), "a new request");
 }

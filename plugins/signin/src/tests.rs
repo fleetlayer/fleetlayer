@@ -3761,3 +3761,13 @@ async fn the_phone_apps_client_is_built_in_and_a_listed_one_takes_its_place() {
         "the listed one"
     );
 }
+
+/// A hosted plane's address means the sign-in service doesn't take its word for nodes' keys unless set otherwise
+/// (hosted audit, sc-11713); an address it can't read counts as hosted.
+#[test]
+fn a_hosted_planes_address_isnt_trusted_by_default() {
+    assert!(crate::hosted_address("https://acme.fleetlayer.cloud"));
+    assert!(!crate::hosted_address("https://fleet.example.com"));
+    assert!(!crate::hosted_address("http://127.0.0.1:7700"));
+    assert!(crate::hosted_address("not a url"));
+}

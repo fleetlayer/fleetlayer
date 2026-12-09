@@ -2602,7 +2602,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 let what = if v["ownerChange"] == true {
                     "Its owner changed: an admin confirms the new one within 30 minutes, signed in with their passkey"
                 } else {
-                    "It waits for an admin to confirm it, signed in with their passkey, on the list of nodes waiting \
+                    "Waiting for an admin to confirm it, signed in with their passkey, on the list of nodes waiting \
                      (the node asks again every ten minutes)"
                 };
                 println!("{what}:\n  {url}");
