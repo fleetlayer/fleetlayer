@@ -99,6 +99,7 @@ One of each. A new variant needs a reason in its commit, and an entry here.
 | Button (`.btn`) | Other actions | Secondary actions beside the primary |
 | Text link (or `.btn-ghost`) | Cancel, Learn how, secondary paths | Never two links that look like buttons. Cancel and Dismiss are never red |
 | Danger button (`.btn-danger`) | Deleting or stopping something | Asks to confirm only when undo isn't possible; otherwise does it and offers Undo |
+| Tab bar (`.tabbar`, sc-11572) | Switch between the pages of one sidebar entry | Under the entry's heading, the same on every page that has one: underlined selected tab, each tab its own address, scrolls sideways on a phone, arrow keys move. Never for in-page choices (that's the segmented control) |
 | Segmented control (`.segmented`, web/segmented.css) | Pick one of up to about 6 options, including filters | Replaces radio rows and chip rows. A "Keep" or "All" choice is a segment, selected by default |
 | Select (designed, sc-11008) | Pick one of more than 6 | The designed select, never a native `<select>`. Past about 15 options (sessions, people), `data-search` adds a search field to its list |
 | Pill (`.pill-*`) | A state: ok, waiting, failed, rented, quiet | Rounded, soft background, sans. A state pill and the row's text never say the same thing |
@@ -108,7 +109,7 @@ One of each. A new variant needs a reason in its commit, and an entry here.
 
 ## Limits
 
-- Navigation: about 7 items at one level. Anything else goes under Settings, or appears once it's in use.
+- Navigation: about 7 items at one level, no group headings. Anything else is a tab inside one of them, or appears once it's in use.
 - The homepage: 5 or 6 sections, one primary call to action.
 - Product screens: the overview fits one 1440x900 screen.
 - Help: `fleetlayer --help` fits one 80x24 screen, in groups (Everyday, Your fleet, Admin).

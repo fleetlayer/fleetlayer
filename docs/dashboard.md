@@ -14,9 +14,18 @@ look around, not the only way in. The same dashboard works with a control plane 
 
 ## The pages
 
-The pages are down the left (on a phone, behind the Menu button), in three groups: what's happening (Overview,
-Sessions, Needs you, Managers, Events), the fleet (Machines, Capacity, Leases, Usage, Services, Sync, Architecture, Readings) and its
-admin (People, Teams, Rules, Access, Guests).
+Seven entries are down the left (on a phone, behind the Menu button), and the rest are tabs inside them, each at its
+own address as before:
+
+| Entry | Tabs |
+|---|---|
+| Overview | |
+| Needs you | |
+| Sessions | Sessions, Models, Managers |
+| Events | |
+| Machines | Machines, Capacity, Leases, Services, Sync, Architecture, Readings |
+| Usage | (shows up once a second account does) |
+| People | People, Teams, Guests, Rules, Access |
 
 - **Overview**: what needs you first (an agent waiting at a prompt, a request to approve, an open admin window, an
   offline machine, a failing plugin), then four numbers (machines online, sessions, what's waiting on you, problems),

@@ -79,14 +79,9 @@ fn meter(name: &str, w: &Window, now: i64) -> String {
     m.replacen("</div>", &format!(r#"<span class="when">{}</span></div>"#, esc(&when)), 1)
 }
 
-/// The Sessions page's head: its title and summary, and the switcher between the list and the Models tab.
-pub(crate) fn head(summary_html: &str, models: bool) -> String {
-    let cur = |on: bool| if on { r#" aria-current="page""# } else { "" };
-    format!(
-        r#"<div class="page-head page-head-row"><div class="page-head-text"><h1>Sessions</h1><p class="summary">{summary_html}</p></div><nav class="segmented" aria-label="Show"><a href="/sessions"{}>Sessions</a><a href="/sessions?tab=models"{}>Models</a></nav></div>"#,
-        cur(!models),
-        cur(models)
-    )
+/// The Sessions page's head: its title (the tab bar replaces it, sc-11572) and summary.
+pub(crate) fn head(summary_html: &str) -> String {
+    format!(r#"<div class="page-head"><h1>Sessions</h1><p class="summary">{summary_html}</p></div>"#)
 }
 
 /// The sessions whose settings can be changed here: live, and their node says what they can be moved to.
@@ -201,7 +196,7 @@ pub(crate) fn panel(s: &Snapshot, c: &Ctx, model: Option<&str>) -> String {
 pub(crate) fn models_page(s: &Snapshot, accounts: &[Account], c: &Ctx, can_change: bool) -> String {
     let groups = groups(s);
     let live = s.live_sessions().count();
-    let mut o = head(&esc(&format!("{} running across the fleet.", crate::capacity::plural(live, "session"))), true);
+    let mut o = head(&esc(&format!("{} running across the fleet.", crate::capacity::plural(live, "session"))));
     if groups.is_empty() {
         o.push_str(r#"<div class="list">"#);
         o.push_str(&crate::views::empty(
@@ -311,7 +306,6 @@ mod tests {
         assert!(n > 1);
         let o = models_page(&s, &accounts, &c, true);
         assert!(o.contains(&format!("{n} sessions running")), "{o}");
-        assert!(o.contains(r#"<a href="/sessions?tab=models" aria-current="page">Models</a>"#), "{o}");
         // The accounts' Opus weeks, never their Fable ones, beside the sessions on Opus; Fable's beside Fable's.
         let (opus, fable) = o.split_once(r#"id="model-fable""#).expect("a group for the session on Fable");
         assert!(opus.contains("92%") && opus.contains("64%") && !opus.contains("71%"), "{o}");
