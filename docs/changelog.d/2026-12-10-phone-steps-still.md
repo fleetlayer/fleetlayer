@@ -1,0 +1,1 @@
+- **Opening a run of tool steps moves nothing sideways.** The panel now reaches out past the run's line instead of pushing it in, so its square, words and chevron stay where they were and only the steps appear.
