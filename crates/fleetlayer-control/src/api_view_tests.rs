@@ -30,7 +30,10 @@ async fn a_view_token_reads_only_as_the_person_it_names() {
     // Naming nobody, or someone who isn't one of the tenant's people: refused, never the token's own rights
     assert_eq!(fleet(bearer(&token)).await.unwrap_err().0, StatusCode::FORBIDDEN);
     assert_eq!(fleet(with("p_stranger")).await.unwrap_err().0, StatusCode::FORBIDDEN);
-    assert_eq!(get_approvals(State(app.clone()), bearer(&token)).await.unwrap_err().0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        get_approvals(State(app.clone()), bearer(&token), Query(Default::default())).await.unwrap_err().0,
+        StatusCode::FORBIDDEN
+    );
     let q = || Query(EventsQuery { after: None, ..Default::default() });
     assert_eq!(get_events(State(app.clone()), bearer(&token), q()).await.unwrap_err().0, StatusCode::FORBIDDEN);
     // As a person: the fleet, events and approvals, as them
@@ -40,7 +43,7 @@ async fn a_view_token_reads_only_as_the_person_it_names() {
     assert!(matches!(reader(&app, &with(&lee)).await.unwrap(), Reader::As { who, .. } if who == "person:lee"));
     assert_eq!(reading_person(&app, &with(&lee)).await.unwrap().as_deref(), Some("person:lee"));
     pending(&app, "ap_tool", "use_tool", "tool:browser@laptop").await;
-    assert!(get_approvals(State(app.clone()), with(&sam)).await.is_ok());
+    assert!(get_approvals(State(app.clone()), with(&sam), Query(Default::default())).await.is_ok());
     assert!(!approvals_view(&app, &with(&sam), "*").await.unwrap().decides(), "an admin's view never decides");
     let Json(t) = get_token(State(app.clone()), with(&sam)).await.unwrap();
     assert_eq!(t["scope"], json!("view"));
@@ -78,7 +81,7 @@ async fn a_view_tokens_approvals_never_say_it_may_decide() {
     for person in [&sam, &lee] {
         let mut h = bearer(&token);
         h.insert(PERSON_HEADER, person.parse().unwrap());
-        let Json(list) = get_approvals(State(app.clone()), h.clone()).await.unwrap();
+        let Json(list) = get_approvals(State(app.clone()), h.clone(), Query(Default::default())).await.unwrap();
         let shown = list["approvals"].as_array().unwrap();
         assert_eq!(shown.len(), 1, "{person} sees it: {list}");
         assert_eq!(shown[0]["mayDecide"], false, "{list}");
@@ -229,11 +232,13 @@ async fn the_dashboard_waits_on_the_questions_view_as_its_person() {
     let app = app().await;
     let (sam, _lee) = people(&app).await;
     crate::authz::store(&app.db, DEFAULT_TENANT, "version: 2\ndefault: allow\n").await.unwrap();
-    sqlx::query("INSERT INTO nodes (tenant, name, token_hash, created_at, owner) VALUES ('default', 'laptop', 'h', 0, ?)")
-        .bind(&sam)
-        .execute(&app.db)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO nodes (tenant, name, token_hash, created_at, owner) VALUES ('default', 'laptop', 'h', 0, ?)",
+    )
+    .bind(&sam)
+    .execute(&app.db)
+    .await
+    .unwrap();
     let token = db::add_token(&app.db, DEFAULT_TENANT, "dashboard-view", "view").await.unwrap();
     let mut h = bearer(&token);
     h.insert(PERSON_HEADER, sam.parse().unwrap());

@@ -568,10 +568,12 @@ enum ProposersCommand {
 
 #[derive(Subcommand)]
 enum ApprovalsCommand {
-    /// Pending requests (--all: decided ones too).
+    /// Pending requests (--all: decided ones too; --held: the approvals that hold now, which `revoke` takes back).
     List {
-        #[arg(long)]
+        #[arg(long, conflicts_with = "held")]
         all: bool,
+        #[arg(long)]
+        held: bool,
     },
     /// Approve a request: the same agent may do the same thing to the same target for its rule's time, or --for
     /// (`10m`, `2h`, `30d`, `once`).
@@ -582,6 +584,8 @@ enum ApprovalsCommand {
     },
     /// Refuse a request (it stands for an hour).
     Deny { id: String },
+    /// Take back an approval before its time runs out (`list --held` shows them): the agent's next use asks again.
+    Revoke { id: String },
 }
 
 #[derive(Subcommand)]
@@ -1839,8 +1843,10 @@ async fn main() -> anyhow::Result<()> {
         Command::Approvals { command } => {
             let pt = people::tenant_or_first(&db, cli.tenant.as_deref()).await?.id;
             match command {
-                ApprovalsCommand::List { all } => {
-                    for a in approvals::list(&db, &pt, all).await? {
+                ApprovalsCommand::List { all, held } => {
+                    let shown =
+                        if held { approvals::held(&db, &pt).await? } else { approvals::list(&db, &pt, all).await? };
+                    for a in shown {
                         println!(
                             "{}  {:<9} {}",
                             a["id"].as_str().unwrap_or("?"),
@@ -1900,6 +1906,19 @@ async fn main() -> anyhow::Result<()> {
                             &id
                         )
                     );
+                    Ok(())
+                }
+                ApprovalsCommand::Revoke { id } => {
+                    if let Some(why) = approvals::revoke_refusal(&db, &pt, &id).await? {
+                        anyhow::bail!("{why}");
+                    }
+                    let d = approvals::revoke(&db, &pt, &id, &cli.actor).await?.ok_or_else(|| {
+                        anyhow::anyhow!("no approval {id} holds now (`approvals list --held` shows those that do)")
+                    })?;
+                    let line = fleetlayer_protocol::plain::ask_line(&d.subject, &d.verb, &d.target);
+                    // Queued for the running control plane to chain into the audit log, like membership changes.
+                    peers::log(&db, &pt, &cli.actor, "revoked", "revoke", &id, &format!("{line}: taken back")).await;
+                    println!("{}", fleetlayer_protocol::copy::approval::revoked(&line, &id));
                     Ok(())
                 }
                 ApprovalsCommand::Deny { id } => {
@@ -3033,6 +3052,7 @@ async fn serve(
         .route("/v1/audit/verify", get(api::get_audit_verify))
         .route("/v1/messages", axum::routing::post(api::post_message))
         .route("/v1/approvals/{id}", get(api::get_approval).post(api::post_approval))
+        .route("/v1/approvals/{id}/revoke", axum::routing::post(api::post_approval_revoke))
         .route("/v1/approver_keys", get(api::get_approver_keys).post(api::post_approver_key))
         .route("/v1/approver_keys/{id}", axum::routing::delete(api::delete_approver_key))
         .route(

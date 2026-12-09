@@ -483,6 +483,7 @@ pub fn router(app: Arc<App>) -> Router {
     // serve them at all: they answer 404 (or 405 where a page of the same path is read).
     let writes = Router::new()
         .route("/_/approvals/{id}", post(decide))
+        .route("/_/approvals/{id}/revoke", post(revoke))
         .route("/_/approvals/{id}/confirm", get(confirm))
         .route("/_/windows/{role}/close", post(close_window))
         .route("/_/approver_keys/{id}/remove", post(approver_key_remove))
@@ -1118,7 +1119,9 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         }
         Page::Managers => crate::managers::page(&snap, &c),
         Page::Events => views::events(&snap, &c),
-        Page::Access => views::access(&snap, &c) + &views::approver_devices(&snap, &c),
+        Page::Access => {
+            views::access(&snap, &c) + &views::held_approvals(&snap, &c) + &views::approver_devices(&snap, &c)
+        }
         Page::Sync => crate::sync::page(&snap, &c),
         Page::Architecture => crate::arch::page(
             &snap,
@@ -2450,6 +2453,27 @@ async fn decide(
     back(&headers, to, &msg)
 }
 
+/// Revoke on the Access page: take back an approval before it runs out (sc-10504). The control plane checks the person
+/// decides such requests.
+async fn revoke(State(app): St, headers: HeaderMap, UrlPath(id): UrlPath<String>, Form(f): Form<CsrfForm>) -> Response {
+    let v = match actor(&app, &headers, &f.csrf).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let msg = match &app.source {
+        Source::Demo(_) => "Demo: the approval would be revoked.".to_string(),
+        Source::Control(c) => match c.revoke(&id, app.acting_as(&v)).await {
+            Ok(r) => {
+                tracing::info!(who = %v.label(), id, "revoked an approval from the dashboard");
+                r["line"].as_str().map(str::to_string).unwrap_or_else(|| "Revoked it.".into())
+            }
+            Err(e) => failed_words(&e),
+        },
+    };
+    app.cache.forget().await;
+    back(&headers, f.back.as_deref(), &msg)
+}
+
 async fn close_window(
     State(app): St,
     headers: HeaderMap,
@@ -2656,6 +2680,7 @@ mod tests {
         );
         for (path, body) in [
             ("/_/approvals/ap_7d21", "csrf=demo&decision=approve"),
+            ("/_/approvals/ap_6c10/revoke", "csrf=demo"),
             ("/_/windows/deploy/close", "csrf=demo"),
             ("/_/notifications", "csrf=demo"),
             ("/_/links", "csrf=demo&name=x&url=https://example.com"),
@@ -2692,6 +2717,7 @@ mod tests {
         let app = Arc::new(app);
         for (path, body) in [
             ("/_/approvals/ap_7d21", "csrf=demo&decision=approve"),
+            ("/_/approvals/ap_6c10/revoke", "csrf=demo"),
             ("/_/windows/deploy/close", "csrf=demo"),
             ("/_/notifications", "csrf=demo"),
             ("/_/links", "csrf=demo&name=x&url=https://example.com"),

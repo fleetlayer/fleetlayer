@@ -1744,7 +1744,9 @@ mod tests {
             v.sort();
             v
         };
-        let approvals = async |h: HeaderMap| crate::api::get_approvals(State(app.clone()), h).await.unwrap().0;
+        let approvals = async |h: HeaderMap| {
+            crate::api::get_approvals(State(app.clone()), h, axum::extract::Query(Default::default())).await.unwrap().0
+        };
 
         // Ada, an admin: every request, and she may decide them.
         let v = approvals(as_person(&ada)).await;
@@ -2194,7 +2196,13 @@ mod tests {
         );
         // Approvals are the phone's Approvals tab: a device of someone who isn't one of the tenant's admins (Sam is a
         // member) reads only their own requests (none here), read-only (sc-8671).
-        assert_eq!(crate::api::get_approvals(State(app.clone()), h.clone()).await.unwrap().0, json!({"approvals": []}));
+        assert_eq!(
+            crate::api::get_approvals(State(app.clone()), h.clone(), axum::extract::Query(Default::default()))
+                .await
+                .unwrap()
+                .0,
+            json!({"approvals": []})
+        );
         // Naming someone else changes nothing: the device is Sam's.
         let alex = person(&app.db, "alex").await;
         let mut named = h.clone();

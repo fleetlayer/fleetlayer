@@ -46,6 +46,9 @@ someone_else_decides = "Someone else decides"
 # The command line's answer once an admin decides: the request's own sentence leads, its ID after.
 approved = "Approved: {line}. ({id})"
 denied = "Denied: {line}. ({id})"
+# Taking back an approval that holds for a while, before it runs out (sc-10504).
+revoke = "Revoke"
+revoked = "Revoked: {line}. ({id})"
 # Before the agent's own words in `fleetlayer admin approvals list`.
 written_by = "written by {who}"
 sentence = "{who} {ask}"

@@ -16,6 +16,8 @@ object Copy {
         fun other(verb: String, what: String): String = "wants to ${verb} ${what}"
         fun proposeInstructions(whom: String): String = "proposes new fleet instructions for ${whom}"
         fun read(what: String): String = "wants to read ${what}"
+        const val revoke: String = "Revoke"
+        fun revoked(line: String, id: String): String = "Revoked: ${line}. (${id})"
         fun run(what: String): String = "wants to run ${what}"
         fun send(what: String, machine: String): String = "wants to send ${what} to ${machine}"
         fun sendSet(set: String, machine: String): String = "wants to send its ${set} set to ${machine}"

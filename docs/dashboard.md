@@ -152,8 +152,9 @@ own address as before:
 - **Events**: the newest hundred events (webhooks, CI results, schedules) and which sessions each reached.
 - **Access**: the signed-in person's [Notifications](#notifications) (Slack, email or both for shares and mentions),
   the windowed roles (`docs/access-control.md`, "Windows"): which are open and until when, with Close now, and the
-  recent windows, and the devices that approve with Touch ID or Face ID, a new one removable while its first ten
-  minutes run.
+  recent windows, the **Standing approvals** (each approval that holds now and until when, with Revoke for whoever
+  decides it: [Taking an approval back](approvals.md#taking-an-approval-back)), and the devices that approve with
+  Touch ID or Face ID, a new one removable while its first ten minutes run.
 - **Sync**: each folder the [file-sync plugin](guides/sync.md) keeps the same on other nodes, from the node that sends
   it: how many files, the version sent and when, files it left out, and each target's state (up to date, offline and
   waiting, waiting for an approval, refused by the access policy or failing, with what to do), from the `file-sync.set`
@@ -560,7 +561,7 @@ while that still shows the session and the same question or prompt, and only oth
 | `GET /v1/shares?target=session:<id>@<node>` | A session's shares and whether the person may share it (`may_share`), as the person named in `Fleetlayer-Person`, for a session's Share pane. `GET /v1/shares/people?to=` whom it may go to (people and teams); `POST /v1/shares` and `POST /v1/shares/<id>/end` share it and stop a share, as them. |
 | `GET /v1/handoffs` | The newest 200 handoffs (with `Fleetlayer-Person`, only those with an end that person may read); `?since=<cursor>` the feed after it, oldest first, with `nextCursor` (`?since=` from the start). `/v1/handoffs/<id>`: one; its note only with the admin token. Handoffs are kept 30 days (`handoff_days:`). |
 | `GET /v1/events` | The newest hundred events and their deliveries. `?after=<id>` is the cursor feed services read events with ([Events](events.md)). |
-| `GET /v1/approvals` | Requests waiting for a person. |
+| `GET /v1/approvals` | Requests waiting for a person; `?held=1` the approvals that hold now, for the Access page. `POST /v1/approvals/<id>/revoke` takes one back, as the person named in `Fleetlayer-Person`. |
 | `GET /v1/fleet?forms=true&unless=&wait=` | For [live updates](#live-updates), as each person with a page open: only the sessions with something waiting on them, answered when that changes (at most 25 seconds). |
 | `GET /v1/events?channel=access&wait=` | For live updates: wakes the watcher when a request is filed or decided. |
 | `GET /v1/windows` | Windowed roles and recent windows. |

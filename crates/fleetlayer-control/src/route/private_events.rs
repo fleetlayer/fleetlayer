@@ -61,8 +61,8 @@ pub async fn may_have(
     {
         return true;
     }
-    // A request, or its answer: also the agents of whoever decides it.
-    if matches!(kind, "access.ask" | "access.decided") {
+    // A request, its answer, or an approval revoked: also the agents of whoever decides it.
+    if matches!(kind, "access.ask" | "access.decided" | "access.revoked") {
         let route = crate::stepup::Route {
             owner: body["owner"].as_str().map(str::to_string),
             goes_to: body["goes_to"].as_str().map(str::to_string),

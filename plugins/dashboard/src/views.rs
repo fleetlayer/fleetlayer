@@ -1718,6 +1718,10 @@ fn w_base(w: &crate::chat::Where) -> String {
     format!("/_/sessions/{}/{}", enc(w.node), enc(w.id))
 }
 
+#[path = "views_held.rs"]
+mod held;
+pub use held::held_approvals;
+
 #[cfg(test)]
 mod tests {
     use super::*;

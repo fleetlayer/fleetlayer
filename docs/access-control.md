@@ -495,7 +495,7 @@ decided by the built-in default (`default: allow` and these asks), which `acl sh
 `justify: []`). An `allow` rule doesn't skip an ask: to stop asking for something, list `ask:` without it (`ask: []`
 turns asking off). An `ask` match refuses the request with a request ID and publishes an `access.ask` event on the `access` channel (for
 an Inbox card, a phone push, or whoever subscribes); once the person approves it, the agent tries again and the same
-agent, verb and target pass without asking again for `for`; `for: once` allows one use, and for a tool call through
+agent, verb and target pass without asking again for `for` (or until someone [revokes it](approvals.md#taking-an-approval-back)); `for: once` allows one use, and for a tool call through
 the MCP gate only with the same arguments. A refusal stands for an hour. A justification is one line of plain text, 16 to 1000 characters, with no
 hidden characters; a request that needs one and has none is refused with a message saying so. Agents give it with
 `--why "…"` on `fleetlayer msg send` and `fleetlayer mcp`, or in `FLEETLAYER_WHY` (handy in an MCP server's

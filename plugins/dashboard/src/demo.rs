@@ -984,6 +984,15 @@ impl Demo {
             Ok(tools),
         )
         .with_links(Ok(links))
+        // Approvals that hold for a while, which the Access page revokes.
+        .with_held(Ok(json!({"approvals": [
+            {"id": "ap_6c10", "from": "docs-site@workers", "verb": "use_tool", "to": "tool:folders@laptop", "status": "approved",
+             "line": fleetlayer_protocol::plain::ask_line("docs-site@workers", "use_tool", "tool:folders@laptop"),
+             "createdAt": now - 2 * day, "expiresAt": now + 28 * day, "once": false, "mayDecide": true},
+            {"id": "ap_5a02", "from": "deploy@edge", "verb": "use_tool", "to": "tool:gpu@build", "status": "approved",
+             "line": fleetlayer_protocol::plain::ask_line("deploy@edge", "use_tool", "tool:gpu@build"),
+             "createdAt": now - 6 * day, "expiresAt": now + 359 * day, "once": false, "mayDecide": true},
+        ]})))
         // The viewer's own notification settings: shares by Slack and email, mentions never chosen.
         .with_notifications(Some(Ok(json!({"kinds": {
             "shared": {"chosen": true, "routes": ["slack", "email"]},
