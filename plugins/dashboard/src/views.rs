@@ -1883,7 +1883,13 @@ mod tests {
 
     /// A request opened on Needs you (`crate::todo`), as the first entry.
     fn approvals(s: &Snapshot, c: &Ctx) -> String {
-        crate::todo::page(&crate::todo::entries(&[], &s.pending_approvals(), &s.sessions), None, Default::default(), Ok(()), c)
+        crate::todo::page(
+            &crate::todo::entries(&[], &s.pending_approvals(), &s.sessions),
+            None,
+            Default::default(),
+            Ok(()),
+            c,
+        )
     }
 
     /// Needs you has the requests; Access keeps the windows and the approving devices, and nothing to decide.
@@ -1944,6 +1950,7 @@ mod tests {
     #[test]
     fn a_window_request_is_not_approved_here() {
         let mut s = crate::demo::Demo::new().snapshot();
+        s.approvals.truncate(1);
         s.approvals[0].verb = "activate".into();
         let o = approvals(&s, &ctx());
         assert!(
