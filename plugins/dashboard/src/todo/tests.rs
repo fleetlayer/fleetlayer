@@ -103,6 +103,25 @@ fn chrono_ms(s: &str) -> i64 {
     s.parse::<jiff::Timestamp>().unwrap().as_millisecond()
 }
 
+/// What an item needs comes from the protocol (sc-11405): what its agent said, the desk when that's the only place, a
+/// passkey that isn't the desk; approvals need nothing.
+#[test]
+fn needs_are_the_protocols() {
+    let x = crate::model::Session { session_id: "s1".into(), node: "laptop".into(), ..Default::default() };
+    let said = form(json!({"id": "q_1", "version": 1, "askedAt": "2026-12-08T10:00:00Z", "where": "desk",
+        "questions": [{"question": "Plug in the key", "kind": "done", "options": [{"label": "Done"}]}]}));
+    let passkey = form(json!({"id": "q_2", "version": 1, "askedAt": "2026-12-08T10:00:00Z", "needs": ["passkey"],
+        "questions": [{"question": "Sign in to the registrar", "kind": "done", "options": [{"label": "Done"}]}]}));
+    let waiting = vec![
+        Waiting { session: &x, item: Item::Form(Box::new(said)), at: 1, first: false },
+        Waiting { session: &x, item: Item::Form(Box::new(passkey)), at: 2, first: false },
+    ];
+    let all = entries(&waiting, &[], &[]);
+    assert_eq!(all[0].needs(), [Need::Desk]);
+    assert_eq!(all[1].needs(), [Need::Passkey]);
+    assert!(!Need::Passkey.at_desk() && !Need::OnePassword.at_desk() && Need::Desk.at_desk());
+}
+
 /// Every card is in the page, only the selected one shown, so a click on a row is instant (Nathan, 9 Dec); the
 /// filter bar's kinds and where-you-are hide rows, and a needs read from an item's words marks its row.
 #[test]
@@ -118,14 +137,15 @@ fn every_card_is_in_the_page_and_the_filter_hides_rows() {
     ];
     let all = entries(&waiting, &[], &[]);
     assert_eq!((all[0].kind(), all[1].kind()), (Kind::Tasks, Kind::Questions));
-    assert_eq!(all[0].needs(), [Need::Desk, Need::TouchId]);
+    // As the control plane reads it (forms::needs_of): Touch ID, which already means the desk.
+    assert_eq!(all[0].needs(), [Need::TouchId]);
     assert!(all[1].needs().is_empty());
     let none = |_: &str| None;
     let c = Ctx { can_act: true, csrf: "tok", now: 3, stepup: &none, here: "/needs-you" };
     let o = page(&all, None, Filter::default(), Ok(()), &c);
     assert_eq!(o.matches(r#"<div class="todo-item""#).count(), 2, "every card: {o}");
     assert_eq!(o.matches(r#"<div class="todo-item" data-item"#).count(), 2);
-    assert!(o.contains(r#"data-kind="tasks" data-needs="desk touch-id" aria-current="true">"#), "{o}");
+    assert!(o.contains(r#"data-kind="tasks" data-needs="touch-id" aria-current="true">"#), "{o}");
     assert!(o.contains(r#"<span class="todo-need">Touch ID</span>"#), "{o}");
     assert!(
         o.contains(r#"<a href="/needs-you?kind=tasks" data-kind="tasks">Tasks<span class="seg-count">1</span></a>"#),
@@ -134,7 +154,7 @@ fn every_card_is_in_the_page_and_the_filter_hides_rows() {
     // Away from the desk: the Touch ID step is hidden, and the question is the one open.
     let away = Filter { kind: None, place: Where::Away };
     let o = page(&all, None, away, Ok(()), &c);
-    assert!(o.contains(r#"data-kind="tasks" data-needs="desk touch-id" hidden>"#), "{o}");
+    assert!(o.contains(r#"data-kind="tasks" data-needs="touch-id" hidden>"#), "{o}");
     assert!(o.contains(r#"data-kind="questions" data-needs="" aria-current="true">"#), "{o}");
     assert!(
         o.contains(r#"<a href="/needs-you?where=away" data-where="away" aria-current="page">Away from desk</a>"#),

@@ -8,7 +8,7 @@
 
 use std::fmt::Write as _;
 
-use fleetlayer_protocol::forms::{Form, FormKind};
+use fleetlayer_protocol::forms::{self, Form, FormKind};
 
 use crate::icons::icon;
 use crate::model::{Approval, Session};
@@ -79,26 +79,18 @@ impl Entry<'_, '_> {
         }
     }
 
-    /// What it needs that the person may not have to hand, read from its words (sc-11405's `place` will say so
-    /// outright; until it does, the words are all there is).
+    /// What it needs that the person may not have to hand: what its agent said, else what its words name, read as the
+    /// control plane and the phone read it (`forms::needs_of`, `forms::place_of`, sc-11405), plus the desk when it can
+    /// only be done there. Approvals and prompts can be answered anywhere, so they need nothing.
     pub fn needs(&self) -> Vec<Need> {
-        let text = match self {
-            Entry::Asked(w) => match &w.item {
-                Item::Form(f) => {
-                    let mut t = f.title.clone().unwrap_or_default();
-                    for q in &f.questions {
-                        t.push('\n');
-                        t.push_str(&q.question);
-                    }
-                    t
-                }
-                Item::Prompt(_) => w.session.prompt_line().unwrap_or_default(),
-            },
-            Entry::Approval(a, _) => {
-                format!("{}\n{}\n{}", a.line, a.detail.as_deref().unwrap_or(""), a.agent_detail.as_deref().unwrap_or(""))
-            }
-        };
-        Need::read(&text)
+        let Entry::Asked(Waiting { item: Item::Form(f), .. }) = self else { return vec![] };
+        let mut o: Vec<Need> = forms::needs_of(f).iter().filter_map(|n| Need::of(n)).collect();
+        // A machine of its own (`machine:<node>`) is somebody's desk too: not a phone's.
+        let place = forms::place_of(f);
+        if (place == "desk" || place.starts_with("machine:")) && !o.iter().any(|n| n.at_desk()) {
+            o.insert(0, Need::Desk);
+        }
+        o
     }
 
     /// Who asked: a session's name with its computer, or whoever sent the request.
@@ -149,6 +141,7 @@ pub enum Need {
     Desk,
     TouchId,
     OnePassword,
+    Passkey,
     Browser,
 }
 
@@ -158,6 +151,7 @@ impl Need {
             Need::Desk => "desk",
             Need::TouchId => "touch-id",
             Need::OnePassword => "1password",
+            Need::Passkey => "passkey",
             Need::Browser => "browser",
         }
     }
@@ -167,33 +161,19 @@ impl Need {
             Need::Desk => "Desk",
             Need::TouchId => "Touch ID",
             Need::OnePassword => "1Password",
+            Need::Passkey => "Passkey",
             Need::Browser => "Browser",
         }
     }
 
-    /// Whether it can only be done at the desk.
+    /// Whether it can only be done at the desk (1Password and passkeys are on the phone too).
     pub fn at_desk(self) -> bool {
-        self != Need::OnePassword
+        matches!(self, Need::Desk | Need::TouchId | Need::Browser)
     }
 
-    /// The needs its words name, case aside.
-    fn read(text: &str) -> Vec<Need> {
-        let t = text.to_lowercase();
-        let any = |words: &[&str]| words.iter().any(|w| t.contains(w));
-        let mut o = vec![];
-        if any(&["at your desk", "at the desk", "on your mac", "on the mac", "your laptop", "the laptop", "terminal", "yubikey", "usb"]) {
-            o.push(Need::Desk);
-        }
-        if any(&["touch id", "touchid"]) {
-            o.push(Need::TouchId);
-        }
-        if any(&["1password", "one password"]) {
-            o.push(Need::OnePassword);
-        }
-        if any(&["browser", "chrome", "safari"]) {
-            o.push(Need::Browser);
-        }
-        o
+    /// The need a protocol name stands for (`forms::NEEDS`).
+    fn of(name: &str) -> Option<Need> {
+        [Need::TouchId, Need::OnePassword, Need::Passkey, Need::Browser].into_iter().find(|n| n.key() == name)
     }
 }
 
@@ -320,7 +300,13 @@ pub fn entries<'a, 'b>(
 /// first the filter shows when none is chosen). Every card is in the page, so a click on a row only shows another
 /// (Nathan, 9 Dec: clicking was "incredibly slow and annoying"); the live view keeps them current. `selected` is the
 /// address's `?item=`; one that's gone (answered elsewhere) falls back to the first.
-pub fn page(entries: &[Entry<'_, '_>], selected: Option<&str>, filter: Filter, can: Result<(), &str>, c: &Ctx) -> String {
+pub fn page(
+    entries: &[Entry<'_, '_>],
+    selected: Option<&str>,
+    filter: Filter,
+    can: Result<(), &str>,
+    c: &Ctx,
+) -> String {
     let mut o = String::from(r#"<div class="page-head"><h1>Needs you</h1></div>"#);
     if entries.is_empty() {
         o.push_str(&crate::first_run::quiet(crate::first_run::todo::TITLE));
