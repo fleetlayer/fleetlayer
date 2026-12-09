@@ -716,6 +716,9 @@ struct PageQuery {
     /// Needs you's second filter: `all`, `away` (from the desk) or `desk`.
     #[serde(default, rename = "where")]
     place: Option<String>,
+    /// Needs you's filter box: the words it narrows the list by.
+    #[serde(default)]
+    q: Option<String>,
     /// The Usage page's spend, for one tag only (`agents`, `ci`, `production`...).
     #[serde(default)]
     tag: Option<String>,
@@ -1035,7 +1038,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     // Needs you's open item and filter, kept by its live view: a refresh never moves the person's place (Nathan, 9
     // Dec). The script asks with the address's own, which a click changes without a request.
     if which == Page::Todo {
-        let kept: Vec<String> = [("item", &q.item), ("kind", &q.kind), ("where", &q.place)]
+        let kept: Vec<String> = [("item", &q.item), ("kind", &q.kind), ("where", &q.place), ("q", &q.q)]
             .into_iter()
             .filter_map(|(k, v)| v.as_deref().map(|v| format!("{k}={}", enc(v))))
             .collect();
@@ -1172,6 +1175,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
             let filter = crate::todo::Filter {
                 kind: q.kind.as_deref().and_then(crate::todo::Kind::of),
                 place: q.place.as_deref().and_then(crate::todo::Where::of).unwrap_or(crate::todo::Where::All),
+                q: q.q.as_deref().unwrap_or(""),
             };
             crate::todo::page(
                 &crate::todo::entries(&waiting, &pending, &snap.sessions),

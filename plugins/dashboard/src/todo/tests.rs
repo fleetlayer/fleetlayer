@@ -152,7 +152,7 @@ fn every_card_is_in_the_page_and_the_filter_hides_rows() {
         "{o}"
     );
     // Away from the desk: the Touch ID step is hidden, and the question is the one open.
-    let away = Filter { kind: None, place: Where::Away };
+    let away = Filter { place: Where::Away, ..Filter::default() };
     let o = page(&all, None, away, Ok(()), &c);
     assert!(o.contains(r#"data-kind="tasks" data-needs="touch-id" hidden>"#), "{o}");
     assert!(o.contains(r#"data-kind="questions" data-needs="" aria-current="true">"#), "{o}");
@@ -161,6 +161,12 @@ fn every_card_is_in_the_page_and_the_filter_hides_rows() {
         "{o}"
     );
     // A kind with nothing in it says so.
-    let o = page(&all, None, Filter { kind: Some(Kind::Approvals), place: Where::All }, Ok(()), &c);
+    let o = page(&all, None, Filter { kind: Some(Kind::Approvals), ..Filter::default() }, Ok(()), &c);
     assert!(o.contains(r#"<p class="quiet-empty todo-none">Nothing here</p>"#), "{o}");
+    // The filter box (Nathan, 10 Dec): every row carries the words it's found by, its questions and options too, and
+    // the box shows what the address asked for; the script does the narrowing.
+    let o = page(&all, None, Filter { q: "Region <eu>", ..Filter::default() }, Ok(()), &c);
+    assert!(o.contains(r#"name="q" value="Region &lt;eu&gt;""#), "{o}");
+    assert!(o.contains(r#"data-find="s1@laptop which region first? eu us""#), "{o}");
+    assert!(o.contains(r#"data-find="s1@laptop approve the login with touch id on your mac done""#), "{o}");
 }

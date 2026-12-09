@@ -200,11 +200,13 @@ const todoGo = (item) => {
 const TODO_DESK = ["desk", "touch-id", "browser"];
 const todoFilter = () => {
   const p = new URLSearchParams(location.search);
-  return { kind: p.get("kind") || "all", where: p.get("where") || "all" };
+  return { kind: p.get("kind") || "all", where: p.get("where") || "all", q: (p.get("q") || "").toLowerCase().split(/\s+/).filter(Boolean) };
 };
 const todoShows = (row, f) => {
   if (todoGoing.has(todoKeyOf(row))) return false;
   if (f.kind !== "all" && row.dataset.kind !== f.kind) return false;
+  // The filter box: every word somewhere in what it asks, who asked or its title.
+  if (f.q?.length && !f.q.every((w) => (row.dataset.find || "").includes(w))) return false;
   const desk = (row.dataset.needs || "").split(" ").some((n) => TODO_DESK.includes(n));
   return f.where === "away" ? !desk : f.where === "desk" ? desk : true;
 };
@@ -229,12 +231,12 @@ const todoApply = () => {
   const none = box.querySelector(".todo-none");
   if (none) {
     none.hidden = shown.length > 0;
-    none.textContent = rows.some((r) => !todoGoing.has(todoKeyOf(r))) ? "Nothing here" : "All caught up";
+    none.textContent = !rows.some((r) => !todoGoing.has(todoKeyOf(r))) ? "All caught up" : f.q.length ? "Nothing matches" : "Nothing here";
   }
   document.querySelectorAll(".todo-filters [data-kind]").forEach((a) => {
     const kind = a.dataset.kind;
     if (kind === f.kind) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
-    const n = rows.filter((r) => todoShows(r, { kind, where: f.where })).length;
+    const n = rows.filter((r) => todoShows(r, { ...f, kind })).length;
     const c = a.querySelector(".seg-count");
     if (c) c.textContent = String(n);
   });
@@ -320,6 +322,29 @@ if (todoOn()) {
       e.preventDefault();
       todoSet({ item: null });
       todoApply();
+    }
+  });
+  // The filter box narrows the list as he types, with no request; the open item stays open while it still matches.
+  document.addEventListener("input", (e) => {
+    if (!e.target.matches?.(".todo-find input")) return;
+    todoSet({ q: e.target.value.trim() || null });
+    todoApply();
+    todoReveal();
+  });
+  document.addEventListener("keydown", (e) => {
+    const box = document.querySelector(".todo-find input");
+    if (!box) return;
+    if (e.target === box && e.key === "Escape") {
+      e.preventDefault();
+      if (box.value) { box.value = ""; todoSet({ q: null }); todoApply(); todoReveal(); } else box.blur();
+      return;
+    }
+    // `/` anywhere but a box he's typing in comes to the filter.
+    const typing = e.target.closest?.("input, textarea, select, [contenteditable]");
+    if (e.key === "/" && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      box.focus();
+      box.select();
     }
   });
 }

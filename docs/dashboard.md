@@ -96,7 +96,7 @@ own address as before:
   desk, from where each question's agent said it can be done and what it needs (Touch ID, 1Password, a passkey, the
   browser; the item marks it), read from its words when the agent didn't say, as the phone reads it. Approvals and
   stopped sessions can be answered anywhere. 1Password and passkeys don't mean the desk. On
-  a phone it starts on Away from desk. The filter is in the page's address, so a link keeps it. In the card: pick an option or write your own words
+  a phone it starts on Away from desk. The filter is in the page's address, so a link keeps it. Type in the filter box above the list (`/` jumps to it, Esc clears it) to narrow it to what has every word you typed, in its title, who asked, or any of its questions and options; the open item stays open while it still matches. In the card: pick an option or write your own words
   (Cmd+Enter, or Ctrl+Enter, sends), or Approve and Deny. Every item has a box for anything else you want to tell
   its agent: a question's words are its answer, a prompt's go as "what to do instead", and under a request they go to
   the session that asked as a message it reads next. A step for you to do (`fleetlayer ask --done`) shows its steps

@@ -20,6 +20,9 @@
 // 9. A card taller than the window: the wheel over it scrolls it to its last question; the list and the page don't
 //    move (Nathan, 9 Dec: the card moved only once the list had scrolled to its end).
 //
+// 10. The filter box (Nathan, 10 Dec), with his settings (Reduce Motion, dark): `/` comes to it, words narrow the list
+//     at once with no request, the open item stays open while it still matches, Esc clears it.
+//
 // Exits non-zero on the first thing that isn't so.
 const base = process.argv[2] ?? "http://127.0.0.1:7690";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
@@ -308,6 +311,38 @@ check(end.seen, "its last question and buttons are in view");
 check(await listTop() === listWas, "the list didn't move");
 check(end.y === 0, `the page itself didn't scroll (${end.y})`);
 await page.unroute("**/_/questions/**");
+
+// 10. The filter box, with Nathan's settings (Reduce Motion, dark): `/` comes to it, words narrow the list at once with
+// no request, the open item stays open while it still matches, and Esc clears it.
+await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+await page.goto(`${base}/needs-you`, { waitUntil: "networkidle" });
+const everyRow = await rows();
+check(everyRow.length > 2, "a few items to filter");
+// A word of the second row's that some other row doesn't have.
+const words = await page.evaluate(() => [...document.querySelectorAll("a.todo-row")].map((r) => r.dataset.find));
+const pick = words[1].split(" ").find((w) => w.length > 3 && words.some((x) => !x.includes(w)));
+check(pick, `a word that narrows the list (${words[1]})`);
+await page.locator(`a.todo-row[href="${everyRow[1]}"]`).click();
+let filterAsked = 0;
+const count = (r) => { if (!r.url().includes("fragment=1")) filterAsked += 1; };
+page.on("request", count);
+await page.evaluate(() => document.activeElement?.blur());
+await page.keyboard.press("/");
+check(await page.evaluate(() => document.activeElement?.matches(".todo-find input")), "/ comes to the filter box");
+await page.keyboard.type(pick);
+const narrowed = await rows();
+check(narrowed.length < everyRow.length && narrowed.includes(everyRow[1]), `the list narrows to what has "${pick}" (${narrowed.length} of ${everyRow.length})`);
+check(await open() === everyRow[1], "the open item stays open while it still matches");
+check(new URL(page.url()).searchParams.get("q") === pick, "the address says what's filtered");
+await page.keyboard.type(" zzqqxx");
+check((await rows()).length === 0, "words nothing has leave the list empty");
+check(await page.locator(".todo-none").innerText() === "Nothing matches", "and it says so");
+await page.keyboard.press("Escape");
+check((await rows()).length === everyRow.length, "Esc clears the filter");
+check(new URL(page.url()).searchParams.get("q") === null, "and the address");
+check(filterAsked === 0, `filtering made no request (${filterAsked})`);
+page.off("request", count);
+await page.emulateMedia({ reducedMotion: "no-preference", colorScheme: "light" });
 
 // 7. A phone hides what needs the desk unless chosen otherwise, and says so in the address.
 const phone = await browser.newPage({ viewport: { width: 390, height: 844 } });
