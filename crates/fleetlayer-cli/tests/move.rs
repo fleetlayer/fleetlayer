@@ -629,6 +629,22 @@ fn a_move_that_cant_finish_puts_everything_back() {
     assert!(f.a.read(".config/fleetlayer/node.yaml").contains(&format!("ws://127.0.0.1:{old}/v1/link")));
 }
 
+#[test]
+fn a_move_undone_says_so_when_it_cant_start_here_again() {
+    let f = Fleet::new();
+    linked_control(&f);
+    // Never healthy there, and started here again its port is taken (sc-11579): the move mustn't say it runs here.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port().to_string();
+    let fail = [("FLEETLAYER_MOVE_TEST_FAIL", "back")];
+    let out = f.a.fleetlayer_with(&fail, &["move", "control", &f.dest(), "--port", &port, "--health-timeout", "5"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("isn't healthy here") && err.contains("it stopped here"), "{err}");
+    assert!(!err.contains("It's running here again"), "{err}");
+    assert!(!f.b.path(".local/state/fleetlayer/control/control.db").exists(), "nothing is left there");
+}
+
 /// A control plane here, linked to by this machine's node: (old port, the node's token).
 fn linked_control(f: &Fleet) -> u16 {
     let old = f.a.control_up();

@@ -384,6 +384,9 @@ struct Journal {
     /// Files written here for the move (the control plane's moved-to and proof), removed if it's undone.
     move_files: Vec<PathBuf>,
     health: HealthRequest,
+    /// Its health here, as it was before the move: checked when it's started here again.
+    #[serde(default)]
+    here_health: HealthRequest,
     keep_old: bool,
 }
 
@@ -507,7 +510,50 @@ fn restart_here(kind: &Kind, here: &Here, j: &Journal) -> anyhow::Result<()> {
     if let Some(text) = &j.node_yaml_before {
         write_keeping_mode(&here.layout.node_yaml(), text)?;
     }
+    test_take_port_here(j);
     services::start(kind)
+}
+
+/// Once it's started here again: wait until it's healthy here (sc-11579: a control plane that couldn't listen again
+/// was reported as running), then have this machine's node link to it at once. An error says why it isn't healthy.
+async fn back_here(kind: &Kind, j: &Journal) -> anyhow::Result<()> {
+    // A journal from before the check names no timeout: undo it as it was undone then, unchecked.
+    let healthy = if j.here_health.timeout_secs == 0 {
+        Ok(())
+    } else {
+        receive::wait_healthy(kind, &j.here_health, "here").await
+    };
+    relink_here().await;
+    healthy
+}
+
+/// The error when a move failed and it didn't come back healthy here either: both, and where to look.
+fn not_back(e: &anyhow::Error, back: &anyhow::Error) -> anyhow::Error {
+    anyhow::anyhow!(
+        "not moved: {e}. It was started here again, but it isn't healthy here: {back}. Nothing of it is left there. \
+         Its log says why (`journalctl --user -u fleetlayer-<name>` on Linux, ~/Library/Logs/fleetlayer-<name>.log on a \
+         Mac); its service keeps restarting it, so once that's fixed it comes back by itself"
+    )
+}
+
+/// `FLEETLAYER_MOVE_TEST_FAIL=back`: something else takes its port here while it's stopped, so started here again it
+/// can't listen. This process holds the port until it exits.
+fn test_take_port_here(j: &Journal) {
+    if std::env::var("FLEETLAYER_MOVE_TEST_FAIL").is_ok_and(|v| v == "back")
+        && let Some(listen) = &j.here_health.listen
+        && let Ok(taken) = std::net::TcpListener::bind(listen.as_str())
+    {
+        std::mem::forget(taken);
+    }
+}
+
+/// An address to check a service at from this machine: one that listens on every address is reached on loopback.
+fn reachable_here(listen: &str) -> String {
+    match listen.rsplit_once(':') {
+        Some(("" | "0.0.0.0" | "*", port)) => format!("127.0.0.1:{port}"),
+        Some(("[::]", port)) => format!("[::1]:{port}"),
+        _ => listen.to_string(),
+    }
 }
 
 /// Whether a file is a key that signs for a component (the AI auth hub's `signing-key`, or `<tokens>.signing-key`
@@ -606,7 +652,7 @@ async fn finish(kind: &Kind, here: &Here, dest: &Dest, mut j: Journal) -> anyhow
         if let Err(e) = attempt.await {
             eprintln!("The move failed ({e}); undoing it there and starting it here again.");
             fail_back(kind, here, dest, &j, false)?;
-            relink_here().await;
+            back_here(kind, &j).await.map_err(|b| not_back(&e, &b))?;
             anyhow::bail!("not moved: {e}. It's running here again, as before.");
         }
         j.at(Stage::Healthy)?;
@@ -728,7 +774,12 @@ pub async fn run(a: MoveArgs) -> anyhow::Result<()> {
                 j.destination
             );
             fail_back(&kind, &here, &dest, &j, a.force)?;
-            relink_here().await;
+            back_here(&kind, &j).await.map_err(|b| {
+                anyhow::anyhow!(
+                    "rolled back: nothing of it is left on {}, and it was started here again, but {b}",
+                    j.destination
+                )
+            })?;
             println!(
                 "Rolled back: {} runs here again, and nothing of it is left on {}.",
                 kind.describe(),
@@ -998,16 +1049,35 @@ pub async fn run(a: MoveArgs) -> anyhow::Result<()> {
             },
             timeout_secs: a.health_timeout,
         },
+        here_health: HealthRequest {
+            listen: i.listen.as_deref().map(reachable_here),
+            node_name: (kind == Kind::Node).then(|| node_name.clone()).flatten(),
+            public_key: (kind == Kind::Node).then(|| public_key.clone()).flatten(),
+            linked: false,
+            plugin: match &kind {
+                Kind::Plugin(n) => Some(n.clone()),
+                _ => None,
+            },
+            // As long as it took to start here before, on a machine that may be busy: never shorter than half a minute.
+            timeout_secs: a.health_timeout.max(30),
+        },
         keep_old: a.keep_old,
     };
     j.save().map_err(abort)?;
 
     // Stop it here.
     if let Err(e) = stop_here(&kind, &here, &i, link_url.as_deref(), &mut j) {
-        let _ = restart_here(&kind, &here, &j);
-        relink_here().await;
+        let back = match restart_here(&kind, &here, &j) {
+            Ok(()) => back_here(&kind, &j)
+                .await
+                .map_err(|b| anyhow::anyhow!("{e}; started here again, it isn't healthy: {b}")),
+            Err(b) => {
+                relink_here().await;
+                Err(anyhow::anyhow!("{e}; and it couldn't be started here again: {b}"))
+            }
+        };
         j.remove();
-        return Err(abort(e));
+        return Err(abort(back.err().unwrap_or(e)));
     }
     println!("Stopped it here.");
 
@@ -1028,7 +1098,7 @@ pub async fn run(a: MoveArgs) -> anyhow::Result<()> {
         Err(e) => {
             eprintln!("The copy failed ({e}); undoing it there and starting it here again.");
             fail_back(&kind, &here, &dest, &j, false)?;
-            relink_here().await;
+            back_here(&kind, &j).await.map_err(|b| not_back(&e, &b))?;
             anyhow::bail!("not moved: {e}. It's running here again, as before.");
         }
     }
