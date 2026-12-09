@@ -246,7 +246,17 @@ pub async fn snapshot(herdr: &str, claude_sessions: &Path, checked: &mut Checked
     let regs = claude_registrations(claude_sessions).await;
     checked.retain(|pane, _| sessions.iter().any(|s| s.pane == *pane));
     for s in &mut sessions {
-        let Some(id) = s.session_id.clone() else { continue };
+        let Some(id) = s.session_id.clone() else {
+            // herdr couldn't read the ID: a Claude Code session with a config folder of its own (CLAUDE_CONFIG_DIR),
+            // whose transcripts herdr doesn't look in. Named from the registry by the process in its foreground, so
+            // it isn't listed twice, once by its ID from its hooks and once as a bare pane (sc-11687). Only a session
+            // registered where this plugin reads (`claude_sessions`): its folder's `sessions/` linked to the default
+            // one, as such a folder usually is to share the registry.
+            if s.harness == "claude" && !regs.is_empty() {
+                s.session_id = unnamed(herdr, &s.pane, &regs, checked).await;
+            }
+            continue;
+        };
         if let Some(job) = parked_job(&regs, &id) {
             s.session_id = Some(job);
             continue;
@@ -272,6 +282,33 @@ pub async fn snapshot(herdr: &str, claude_sessions: &Path, checked: &mut Checked
         }
     }
     Ok(sessions)
+}
+
+/// The Claude Code session in the foreground of `pane`, which herdr reported with no ID, asked once for each set of
+/// registered sessions (a new one, or one renewed by `/clear`, asks again).
+async fn unnamed(herdr: &str, pane: &str, regs: &[Registration], checked: &mut Checked) -> Option<String> {
+    let key = unnamed_key(regs);
+    if let Some((k, found)) = checked.get(pane)
+        && *k == key
+    {
+        return found.clone();
+    }
+    let foreground = foreground_pids(herdr, pane).await;
+    let found = own_session(regs, &foreground, "");
+    // No foreground to go by (herdr restarting, process-info timing out) isn't an answer: asked again next time, not
+    // kept until the registry changes.
+    if !foreground.is_empty() {
+        checked.insert(pane.to_string(), (key, found.clone()));
+    }
+    found
+}
+
+/// What [`unnamed`] keeps its answer under: the registered sessions, so it asks again when they change. Never a
+/// session ID, so it can't be mistaken for one herdr reported.
+fn unnamed_key(regs: &[Registration]) -> String {
+    let mut ids: Vec<&str> = regs.iter().map(|r| r.session_id.as_str()).collect();
+    ids.sort_unstable();
+    format!("?{}", ids.join(","))
 }
 
 // ---------------------------------------------------------------- Claude Code's background sessions
@@ -1213,6 +1250,14 @@ mod tests {
             "a scratch session that exited, which herdr still names, isn't the pane's either"
         );
         assert_eq!(super::shown_instead(&shell, &[], "scratch"), None, "a herdr without process-info changes nothing");
+        // sc-11687: a pane herdr reports with no ID (a session with its own CLAUDE_CONFIG_DIR) is named by the session
+        // in its foreground; a background session in it isn't the pane's.
+        assert_eq!(super::own_session(&shell, &pids, "").as_deref(), Some("agent-own"));
+        assert_eq!(super::own_session(&shell, &[4242], ""), None, "no Claude Code session in the foreground");
+        assert_ne!(super::unnamed_key(&shell), "agent-own");
+        let mut more = shell.clone();
+        more.push(super::Registration { pid: 9, session_id: "new".into(), kind: None, parked_job_id: None });
+        assert_ne!(super::unnamed_key(&shell), super::unnamed_key(&more), "a new session asks again");
         assert_eq!(
             super::shown_instead(&shell, &[4242], "codex-id"),
             None,
