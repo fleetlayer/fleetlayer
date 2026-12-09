@@ -833,9 +833,11 @@ impl Snapshot {
 /// 5-10 s whenever the last read was more than a few seconds old, while the plane's fleet read took 1-5 s). Past
 /// [`FRESH`] the kept one is shown and [`Cache::refresher`] reads a new one in the background; only a viewer with
 /// nothing kept (the first page after the dashboard starts) waits for a read. After an action ([`Cache::forget`]) a
-/// page waits up to [`AFTER_ACTION`] for that read, so it shows the change. A read that fails while a good snapshot is
-/// kept (the control plane restarting) keeps the good one for up to [`OUTAGE`], so a routine restart never blanks a
-/// page.
+/// page waits up to [`AFTER_ACTION`] for that read, so it shows the change, and a request decided here shows decided
+/// at once ([`Cache::decided`]). A read that can't reach the control plane while a good snapshot is kept for that viewer
+/// (a restart) keeps the good one for up to [`OUTAGE`], so a routine restart never blanks a page; a refusal replaces it
+/// at once. The refresher reads every viewer's snapshot through one queue, one at a time: fine for a household, but
+/// with many viewers on a slow control plane a person's refresh waits behind others'.
 ///
 /// The snapshots are held only while one is looked up or put back, never while one is read from the control plane: a
 /// refresh that takes seconds never holds up a person's action that can go on what's kept ([`Cache::kept`], sc-10605).
@@ -855,8 +857,9 @@ pub struct Cache {
     background: std::sync::atomic::AtomicBool,
     /// Wakes a page waiting after an action when a read is put back.
     read_done: tokio::sync::Notify,
-    /// Since when the fleet's reads have failed while a good snapshot was kept instead.
-    failing_since: std::sync::Mutex<Option<Instant>>,
+    /// Requests decided here, by ID (approved or not) and when: shown decided until a read shows them so, however slow
+    /// that read is.
+    decided: std::sync::Mutex<std::collections::HashMap<String, (bool, Instant)>>,
 }
 
 impl Default for Cache {
@@ -872,16 +875,18 @@ impl Default for Cache {
             asked: Default::default(),
             background: Default::default(),
             read_done: tokio::sync::Notify::new(),
-            failing_since: Default::default(),
+            decided: Default::default(),
         }
     }
 }
 
-/// A viewer's snapshot, when it was read, and whether something changed since ([`Cache::forget`]).
+/// A viewer's snapshot, when it was read, whether something changed since ([`Cache::forget`]), and since when reads
+/// of their fleet have found the control plane unreachable while this one was kept instead.
 struct Kept {
     at: Instant,
     snap: std::sync::Arc<Snapshot>,
     changed: bool,
+    failing_since: Option<Instant>,
 }
 
 /// The parts read once for every viewer.
@@ -904,8 +909,10 @@ const KEPT_FOR: Duration = Duration::from_secs(60);
 /// How long a snapshot is shown while a new one is read in the background.
 const STALE_FOR: Duration = Duration::from_secs(10 * 60);
 
-/// How long a page after an action waits for the read that shows it.
-const AFTER_ACTION: Duration = Duration::from_secs(2);
+/// How long a page after an action waits for the read that shows it: longer than a read takes when the control plane
+/// is slow (1-5 s on 9 Dec 2026, sc-11652). A decided request shows decided at once whatever the wait
+/// ([`Cache::decided`]).
+const AFTER_ACTION: Duration = Duration::from_secs(6);
 
 /// How long failing reads keep the last good snapshot before a page says the control plane can't be reached.
 const OUTAGE: Duration = Duration::from_secs(30);
@@ -939,6 +946,34 @@ impl Cache {
 
     /// [`Cache::get`], and how it was found.
     pub async fn get_found(&self, source: &Source, person: Option<&str>) -> (std::sync::Arc<Snapshot>, Found) {
+        let (snap, found) = self.find(source, person).await;
+        (self.with_decided(snap), found)
+    }
+
+    /// A request decided here: shown decided from now on, until a read shows it so or a minute has passed.
+    pub fn decided(&self, id: &str, approved: bool) {
+        let mut d = self.decided.lock().unwrap_or_else(|e| e.into_inner());
+        d.retain(|_, (_, at)| at.elapsed() < KEPT_FOR);
+        d.insert(id.to_string(), (approved, Instant::now()));
+    }
+
+    /// `snap` with the requests decided here shown decided, when a read hasn't caught up with them yet.
+    fn with_decided(&self, snap: std::sync::Arc<Snapshot>) -> std::sync::Arc<Snapshot> {
+        let mut d = self.decided.lock().unwrap_or_else(|e| e.into_inner());
+        d.retain(|_, (_, at)| at.elapsed() < KEPT_FOR);
+        if !snap.approvals.iter().any(|a| a.status == "pending" && d.contains_key(&a.id)) {
+            return snap;
+        }
+        let mut s = (*snap).clone();
+        for a in s.approvals.iter_mut().filter(|a| a.status == "pending") {
+            if let Some((approved, _)) = d.get(&a.id) {
+                a.status = if *approved { "approved" } else { "denied" }.into();
+            }
+        }
+        std::sync::Arc::new(s)
+    }
+
+    async fn find(&self, source: &Source, person: Option<&str>) -> (std::sync::Arc<Snapshot>, Found) {
         let key = person.map(str::to_string);
         if let Some(s) = self.within(&key, FRESH).await {
             return (s, Found::Fresh);
@@ -1017,43 +1052,41 @@ impl Cache {
         per.get(key).filter(|k| !k.changed && k.at.elapsed() < STALE_FOR).map(|k| k.snap.clone())
     }
 
-    /// Read `key`'s snapshot from the control plane and keep it; the caller holds `refresh`. A read whose fleet failed
-    /// keeps the good snapshot already kept for up to [`OUTAGE`] of failures, and answers with that.
+    /// Read `key`'s snapshot from the control plane and keep it; the caller holds `refresh`. A read that couldn't reach
+    /// the control plane for the fleet (a restart) keeps that viewer's good snapshot for up to [`OUTAGE`] and answers
+    /// with it; a refusal (their access taken away) replaces it at once.
     async fn read(&self, source: &Source, key: Option<String>) -> std::sync::Arc<Snapshot> {
         let generation = self.generation.load(std::sync::atomic::Ordering::SeqCst);
-        let s = std::sync::Arc::new(self.fetch(source, key.as_deref()).await);
+        let (s, down) = self.fetch(source, key.as_deref()).await;
+        let s = std::sync::Arc::new(s);
         let mut per = self.per_person.lock().await;
         per.retain(|_, k| k.at.elapsed() < STALE_FOR);
-        if per.len() >= KEPT {
-            per.clear();
-        }
-        let failed = s.errors.contains_key("fleet");
-        {
-            let mut since = self.failing_since.lock().unwrap_or_else(|e| e.into_inner());
-            if !failed {
-                *since = None;
-            } else if let Some(good) = per.get(&key).filter(|k| !k.snap.errors.contains_key("fleet")) {
-                let started = *since.get_or_insert_with(Instant::now);
-                if started.elapsed() < OUTAGE {
-                    tracing::info!(failing_for = ?started.elapsed(), "the fleet can't be read: showing the last snapshot");
-                    let good = good.snap.clone();
-                    drop(since);
-                    drop(per);
-                    self.read_done.notify_waiters();
-                    return good;
-                }
+        if down && let Some(good) = per.get_mut(&key).filter(|k| !k.snap.errors.contains_key("fleet")) {
+            let started = *good.failing_since.get_or_insert_with(Instant::now);
+            if started.elapsed() < OUTAGE {
+                tracing::info!(failing_for = ?started.elapsed(), "the fleet can't be read: showing the last snapshot");
+                let good = good.snap.clone();
+                drop(per);
+                self.read_done.notify_waiters();
+                return good;
             }
         }
         if self.generation.load(std::sync::atomic::Ordering::SeqCst) == generation {
-            per.insert(key, Kept { at: Instant::now(), snap: s.clone(), changed: false });
+            if per.len() >= KEPT && !per.contains_key(&key) {
+                // The one who looked longest ago makes room.
+                let oldest = per.iter().min_by_key(|(_, k)| k.at).map(|(k, _)| k.clone());
+                oldest.map(|o| per.remove(&o));
+            }
+            per.insert(key, Kept { at: Instant::now(), snap: s.clone(), changed: false, failing_since: None });
         }
         drop(per);
         self.read_done.notify_waiters();
         s
     }
 
-    /// One round of calls to the control plane for `person`'s snapshot.
-    async fn fetch(&self, source: &Source, person: Option<&str>) -> Snapshot {
+    /// One round of calls to the control plane for `person`'s snapshot, and whether the fleet's read failed because the
+    /// control plane couldn't be reached (rather than refused it).
+    async fn fetch(&self, source: &Source, person: Option<&str>) -> (Snapshot, bool) {
         match source {
             Source::Control(c) => {
                 let mine = async {
@@ -1079,6 +1112,7 @@ impl Cache {
                 };
                 let ((fleet, events, readings, approvals, windows, keys, held, notify), shared) =
                     tokio::join!(mine, self.shared(c));
+                let down = matches!(fleet, Err(Failed::Down(_)));
                 let mut s = Snapshot::from_parts(fleet, events, approvals, windows, readings, shared.tools)
                     .with_links(shared.links)
                     .with_approver_keys(keys)
@@ -1095,9 +1129,9 @@ impl Cache {
                     let nodes: std::collections::HashSet<String> = s.nodes.iter().map(|n| n.name.clone()).collect();
                     s.tools.retain(|t| nodes.contains(&t.node));
                 }
-                s
+                (s, down)
             }
-            Source::Demo(d) => d.snapshot(),
+            Source::Demo(d) => (d.snapshot(), false),
         }
     }
 
@@ -1166,11 +1200,10 @@ mod tests {
     async fn a_kept_snapshot_never_waits_for_a_refresh() {
         let cache = Cache::default();
         let snap = std::sync::Arc::new(Snapshot::default());
-        cache
-            .per_person
-            .lock()
-            .await
-            .insert(Some("p".into()), Kept { at: Instant::now(), snap: snap.clone(), changed: false });
+        cache.per_person.lock().await.insert(
+            Some("p".into()),
+            Kept { at: Instant::now(), snap: snap.clone(), changed: false, failing_since: None },
+        );
         cache.age(Duration::from_secs(30)).await;
         let reading = cache.refresh.lock().await;
         let kept = tokio::time::timeout(Duration::from_millis(200), cache.kept(Some("p"))).await;
@@ -1189,37 +1222,52 @@ mod tests {
         assert!(cache.kept(Some("p")).await.is_some(), "a read after the forget is kept");
     }
 
-    /// A fake control plane whose fleet read answers with one node (`OK`), hangs (`HANG`) or fails (`FAIL`), and how
-    /// many fleet reads it has had.
+    /// A fake control plane whose fleet read answers with one node (`OK`), hangs (`HANG`), fails (`FAIL`, a 500) or
+    /// refuses (`REFUSE`, a 403) for the person named `mode_for` (everyone while it's empty), with one pending request,
+    /// and how many fleet reads it has had.
     const OK: u8 = 0;
     const HANG: u8 = 1;
     const FAIL: u8 = 2;
+    const REFUSE: u8 = 3;
 
     struct Plane {
         mode: std::sync::atomic::AtomicU8,
+        mode_for: std::sync::Mutex<String>,
         reads: std::sync::atomic::AtomicUsize,
     }
 
     async fn plane() -> (std::sync::Arc<crate::web::App>, std::sync::Arc<Plane>) {
         use axum::routing::get;
-        let p = std::sync::Arc::new(Plane { mode: OK.into(), reads: 0.into() });
+        let p = std::sync::Arc::new(Plane { mode: OK.into(), mode_for: Default::default(), reads: 0.into() });
         let p1 = p.clone();
         let router = axum::Router::new()
             .route(
                 "/v1/fleet",
-                get(move || async move {
+                get(move |h: axum::http::HeaderMap| async move {
                     p1.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    match p1.mode.load(std::sync::atomic::Ordering::SeqCst) {
+                    let who = h.get("fleetlayer-person").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+                    let only = p1.mode_for.lock().unwrap().clone();
+                    let mode = if only.is_empty() || only == who {
+                        p1.mode.load(std::sync::atomic::Ordering::SeqCst)
+                    } else {
+                        OK
+                    };
+                    match mode {
                         HANG => {
                             tokio::time::sleep(Duration::from_secs(60)).await;
                             (axum::http::StatusCode::OK, axum::Json(json!({})))
                         }
                         FAIL => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, axum::Json(json!({}))),
+                        REFUSE => (axum::http::StatusCode::FORBIDDEN, axum::Json(json!({"message": "no"}))),
                         _ => {
                             (axum::http::StatusCode::OK, axum::Json(json!({"nodes": [{"name": "n1"}], "sessions": []})))
                         }
                     }
                 }),
+            )
+            .route(
+                "/v1/approvals",
+                get(|| async { axum::Json(json!({"approvals": [{"id": "r1", "status": "pending"}]})) }),
             )
             .fallback(|| async { axum::Json(json!({})) });
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1291,28 +1339,67 @@ mod tests {
         assert_eq!((found, reads(&p)), (Found::Fresh, 2));
     }
 
-    /// A deploy restarting the control plane never blanks a page: failing reads keep the last good snapshot for
-    /// [`OUTAGE`], then the page says the fleet can't be read, and the first good read clears it (Nathan saw "Can't
-    /// reach the control plane" on Needs you after a 12 s restart, 9 Dec 2026).
+    /// The page after deciding a request shows it decided, however slow the control plane is.
+    #[tokio::test]
+    async fn a_decided_request_shows_decided_at_once() {
+        let (app, p) = plane().await;
+        tokio::spawn(Cache::refresher(app.clone()));
+        while !app.cache.background.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let (s, _) = app.cache.get_found(&app.source, None).await;
+        assert_eq!(s.pending_approvals().len(), 1);
+        set(&p, HANG);
+        app.cache.decided("r1", true);
+        app.cache.forget().await;
+        app.cache.age(Duration::from_secs(5)).await;
+        let (s, _) = app.cache.get_found(&app.source, None).await;
+        assert!(s.pending_approvals().is_empty(), "shown decided while the read hangs");
+        assert_eq!(s.approvals[0].status, "approved");
+    }
+
+    /// A deploy restarting the control plane never blanks a page: reads that can't reach it keep that viewer's last
+    /// good snapshot for [`OUTAGE`], then the page says the fleet can't be read, and the first good read clears it
+    /// (Nathan saw "Can't reach the control plane" on Needs you after a 12 s restart, 9 Dec 2026). Each viewer has
+    /// their own clock, so another's good reads never stretch it.
     #[tokio::test]
     async fn a_restart_keeps_the_last_snapshot_until_a_real_outage() {
         let (app, p) = plane().await;
-        let get = || app.cache.get(&app.source, Some("p"));
-        assert!(!get().await.errors.contains_key("fleet"));
+        let get = |who: &'static str| app.cache.get(&app.source, Some(who));
+        assert!(!get("a").await.errors.contains_key("fleet"));
+        assert!(!get("b").await.errors.contains_key("fleet"));
+        *p.mode_for.lock().unwrap() = "a".into();
         set(&p, FAIL);
         app.cache.age(Duration::from_secs(5)).await;
-        let s = get().await;
+        let s = get("a").await;
         assert!(!s.errors.contains_key("fleet") && s.nodes.len() == 1, "kept through a few seconds of failures");
-        assert!(app.cache.failing_since.lock().unwrap().is_some());
+        assert!(!get("b").await.errors.contains_key("fleet"), "b reads fine meanwhile");
+        let since = |who: &str| app.cache.per_person.try_lock().unwrap()[&Some(who.to_string())].failing_since;
+        assert!(since("a").is_some(), "b's good read doesn't reset a's clock");
 
-        *app.cache.failing_since.lock().unwrap() = Instant::now().checked_sub(OUTAGE + Duration::from_secs(1));
+        app.cache.per_person.lock().await.get_mut(&Some("a".to_string())).unwrap().failing_since =
+            Instant::now().checked_sub(OUTAGE + Duration::from_secs(1));
         app.cache.age(Duration::from_secs(5)).await;
-        assert!(get().await.errors.contains_key("fleet"), "past the outage, the page says so");
+        assert!(get("a").await.errors.contains_key("fleet"), "past the outage, the page says so");
 
         set(&p, OK);
         app.cache.age(Duration::from_secs(5)).await;
-        assert!(!get().await.errors.contains_key("fleet"), "it recovers by itself");
-        assert!(app.cache.failing_since.lock().unwrap().is_none());
+        assert!(!get("a").await.errors.contains_key("fleet"), "it recovers by itself");
+        assert!(since("a").is_none());
+    }
+
+    /// A refusal (the viewer's access taken away) is never ridden out: their next page shows no fleet.
+    #[tokio::test]
+    async fn a_refused_read_replaces_the_snapshot_at_once() {
+        let (app, p) = plane().await;
+        assert_eq!(app.cache.get(&app.source, Some("a")).await.nodes.len(), 1);
+        assert_eq!(app.cache.get(&app.source, Some("b")).await.nodes.len(), 1);
+        *p.mode_for.lock().unwrap() = "a".into();
+        set(&p, REFUSE);
+        app.cache.age(Duration::from_secs(5)).await;
+        let a = app.cache.get(&app.source, Some("a")).await;
+        assert!(a.errors.contains_key("fleet") && a.nodes.is_empty(), "{:?}", a.errors);
+        assert_eq!(app.cache.get(&app.source, Some("b")).await.nodes.len(), 1);
     }
 
     #[test]

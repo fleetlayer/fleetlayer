@@ -549,9 +549,9 @@ An action (an answer, a message, Esc) doesn't wait for them: it goes on what the
 while that still shows the session and the same question or prompt, and only otherwise reads them first.
 A page never waits for them either, once the dashboard has read something for the person: past three seconds it shows
 what was last read and reads again in the background, one read at a time. Only a person's first page after the
-dashboard starts waits for a read, and the first page after an action waits up to two seconds for the read that
-shows it. When reads fail (the control plane restarting), pages keep showing the last good read for 30 seconds before
-they say the control plane can't be reached. Every page answers with a `Server-Timing` header (sign-in, the read and
+dashboard starts waits for a read, and the first page after an action waits up to six seconds for the read that
+shows it (a request decided there shows decided at once). When the control plane can't be reached (a restart), pages
+keep showing the last good read for 30 seconds before they say the control plane can't be reached. Every page answers with a `Server-Timing` header (sign-in, the read and
 whether it was `fresh`, `stale` or `read` for this page, and the total), which a browser's developer tools show; a
 page slower than half a second is logged with it.
 

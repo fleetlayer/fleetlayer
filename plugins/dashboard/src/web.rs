@@ -2499,6 +2499,7 @@ async fn decide(
         Source::Control(c) => match c.decide(&id, approve, app.acting_as(&v)).await {
             Ok(_) => {
                 tracing::info!(who = %v.label(), id, approve, "decided a request from the dashboard");
+                app.cache.decided(&id, approve);
                 format!("{} the request.", if approve { "Approved" } else { "Denied" })
             }
             Err(e) => failed_words(&e),
