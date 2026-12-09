@@ -180,20 +180,24 @@ fun ChatList(
                 Modifier
                     .fillMaxWidth()
                     .drawWithContent {
-                        if (part != null) drawPanel(part, panelFill, panelEdge, 16.dp.toPx(), above.toPx(), gap.toPx())
+                        if (part != null) drawPanel(part, panelFill, panelEdge, (16.dp - PANEL_PAD).toPx(), above.toPx(), gap.toPx())
                         if (glow > 0f) drawRoundRect(accent.copy(alpha = 0.16f * glow), cornerRadius = CornerRadius(10.dp.toPx()))
                         drawContent()
                     }
                     // As tall as the iPhone's list cells at least, what's in it in their middle.
                     .heightIn(min = CELL)
                     .padding(start = 16.dp, end = 16.dp, top = above, bottom = gap)
-                    // Inside a panel, its own margins.
-                    .then(if (part != null) Modifier.padding(start = 12.dp, end = 12.dp, top = if (part.top) 9.dp else 0.dp, bottom = if (part.bottom) 9.dp else 0.dp) else Modifier),
+                    // Inside a panel, room above its first line and below its last. Its sides are drawn outside the
+                    // line instead, so opening a run moves nothing sideways (the craftsman, 9 Dec).
+                    .then(if (part != null) Modifier.padding(top = if (part.top) 9.dp else 0.dp, bottom = if (part.bottom) 9.dp else 0.dp) else Modifier),
                 contentAlignment = Alignment.CenterStart,
             ) { cell(entry) }
         }
     }
 }
+
+/** How far a panel reaches out past the lines in it, on each side. */
+private val PANEL_PAD = 10.dp
 
 /** Where an entry sits in an open run of tool steps' panel: its first line has the top edge, its last the bottom. */
 internal data class PanelPart(val top: Boolean, val bottom: Boolean)
