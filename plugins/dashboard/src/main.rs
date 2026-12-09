@@ -230,6 +230,9 @@ fn build(
     app.view_only = cfg.view_only;
     app.browser = browser;
     app.node = peer.cloned();
+    if let Some(p) = peer {
+        app.cache.open_through(p.clone());
+    }
     let heartbeat = cfg.heartbeat.map(|h| Heartbeat { token_file: expand(home, &h.token_file), ..h });
     Ok((Arc::new(app), cfg.listen, heartbeat))
 }

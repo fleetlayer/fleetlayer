@@ -32,6 +32,10 @@ pub mod method {
     /// Plugin → node: every node's transcripts searched (`link::TranscriptQuery`, plus `forPerson?`) → `{hits,
     /// missing, partial?, indexing?}`, as `POST /v1/search` answers; grant `transcript.read`.
     pub const TRANSCRIPT_SEARCH: &str = "_fleetlayer.dev/transcript/search";
+    /// Plugin → node: `{fleet: {sessions: [{node, sessionId, summary}]}}`, sessions from a fleet the control plane
+    /// answered, → the same with each sealed summary opened by this node where it's sealed to it, or "Sealed" and
+    /// `sealedProblem` (the dashboard, for the person signed in, sc-10505); grant `transcript.read`.
+    pub const SUMMARIES_OPEN: &str = "_fleetlayer.dev/summaries/open";
     /// Plugin → node: a summary event (`crate::summary::SummaryEvent`), for the control plane.
     pub const SUMMARY_PUBLISH: &str = "_fleetlayer.dev/summary/publish";
     /// Node → summaries plugin: a session's catch-up. `{sessionId}` → `crate::summary::Catchup`.

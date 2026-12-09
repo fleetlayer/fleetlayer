@@ -146,7 +146,9 @@ to keep all summaries sealed.
   catch-ups an hour for it (6 unless set, 0 for none), since each one spends your AI usage.
 - Search and mentions (`fleetlayer summaries <words>`, `--mentions`, `fleetlayer find`) find nothing in sealed
   summaries. Searching on the reader's side comes later.
-- The dashboard shows "Sealed", and so does a phone that hasn't been made a reader (above).
+- The dashboard opens them through its own node where that node is one of their readers ([reading sealed
+  summaries](../dashboard.md#reading-sealed-summaries)), and shows "Sealed" elsewhere, as does a phone that hasn't
+  been made a reader (above).
 - Summaries written before it was turned on stay as they were.
 
 ## Reading them
