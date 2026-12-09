@@ -445,7 +445,7 @@ mod tests {
         assert!(ci.contains(r#"href="/usage?tag=ci" aria-current="page""#), "{ci}");
         assert!(!o.contains("An account taken out"), "an account the index no longer lists isn't counted");
         assert!(page(&s, &ctx(now), Some("nope")).contains("No account is tagged nope"));
-        assert!(!o.contains("capacity.host") && !o.contains("Queues now"));
+        assert!(!o.contains("capacity.host") && !o.contains("Waiting for room"));
         assert!(!o.contains('\u{2014}'), "no em dashes");
         assert!(!o.contains("<script"));
     }

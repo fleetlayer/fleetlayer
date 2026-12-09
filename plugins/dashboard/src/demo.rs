@@ -46,7 +46,7 @@ fn capabilities() -> Value {
     json!({"say": {"multiline": true, "whileWorking": "queue",
             "pictures": {"max": 4, "maxBytes": 5242880, "totalBytes": 8388608, "types": ["image/png", "image/jpeg"]},
             "files": {"max": 4, "maxBytes": 5242880, "totalBytes": 8388608}},
-        "prompts": {"answer": {"multiQuestion": true, "multiSelect": true, "other": true, "multiSelectOther": true}},
+        "prompts": {"answer": {"multiQuestion": true, "multiSelect": true, "multiSelectOther": true}},
         "commands": true,
         "commandList": [
             {"command": "/compact", "description": "Summarise the conversation so far to free up context"},
@@ -504,7 +504,7 @@ impl Demo {
             x["meta"]["forms"] = json!([{"id": "q_rn41", "version": 1, "plugin": "questions", "priority": "high",
                 "askedAt": iso(now - 12 * min), "questions": [{"header": "Version", "kind": "one",
                 "question": "The release has a breaking change to the export API. Which version should it ship as?",
-                "recommended": 0, "other": true, "options": [
+                "recommended": 0, "options": [
                     {"label": "2.0.0", "description": "A major version: the export API changes shape"},
                     {"label": "1.9.0", "description": "A minor version, with the old export kept for one release"},
                     {"label": "Hold it", "description": "Ship next week with the migration guide"}]}]}]);
@@ -514,14 +514,15 @@ impl Demo {
                 "title": "Two things before the new sign-up screens go to review", "askedAt": iso(now - 26 * min),
                 "questions": [
                     {"header": "Steps", "kind": "yesNo", "question": "Should the team invite step be skippable?",
-                        "options": [{"label": "Yes"}, {"label": "No"}], "other": true},
-                    {"header": "Copy", "kind": "text", "other": true,
+                        "options": [{"label": "Yes"}, {"label": "No"}]},
+                    {"header": "Copy", "kind": "text",
                         "question": "What should the welcome screen's heading say?"}]}]);
         }
         // A step only the person can do (sc-10984): one click on Done, or a note; never a Yes/No.
         if let Some(x) = sessions.iter_mut().find(|x| x["sessionId"] == "f4e2") {
             x["meta"]["forms"] = json!([{"id": "q_dk3p", "version": 1, "plugin": "questions",
-                "askedAt": iso(now - 18 * min), "questions": [{"header": "Deploy key", "kind": "done", "other": true,
+                "title": "Add a deploy key for edge",
+                "askedAt": iso(now - 18 * min), "questions": [{"header": "Deploy key", "kind": "done",
                 "question": "The new VPS needs a deploy key before the rollout:\n1. Create a deploy key in the hosting console\n2. Paste it into the empty \"VPS deploy key\" item in the Deploy vault",
                 "options": [{"label": "Done"}]}]}]);
         }
@@ -538,7 +539,7 @@ impl Demo {
         ended["ended"] = json!({"at": iso(now - 70 * min)});
         ended["meta"]["running"] = json!(false);
         ended["meta"]["forms"] = json!([{"id": "q_vc2e", "version": 1, "plugin": "questions",
-            "askedAt": iso(now - 75 * min), "questions": [{"kind": "one", "other": true,
+            "askedAt": iso(now - 75 * min), "questions": [{"kind": "one",
             "question": "The launch video spells it \"sign-up\" and the site says \"signup\". Which should both use?",
             "options": [{"label": "sign-up"}, {"label": "signup"}]}]}]);
         sessions.push(ended);
@@ -1299,7 +1300,13 @@ mod tests {
                 {
                     let waiting = crate::questions::waiting(&s, None, &d.answered(at), at);
                     let pending = s.pending_approvals();
-                    crate::todo::page(&crate::todo::entries(&waiting, &pending, &s.sessions), None, Default::default(), Ok(()), &c)
+                    crate::todo::page(
+                        &crate::todo::entries(&waiting, &pending, &s.sessions),
+                        None,
+                        Default::default(),
+                        Ok(()),
+                        &c,
+                    )
                 },
             ]
             .concat()

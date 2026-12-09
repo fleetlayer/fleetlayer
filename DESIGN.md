@@ -162,6 +162,10 @@ One of each. A new variant needs a reason in its commit, and an entry here.
 - **A click is instant.** A list you work through (Needs you) loads every item's content with the page, so choosing
   a row, a filter or the next item shows it without a request, and the live stream keeps the list current (Nathan, 9
   Dec 2026: clicking was "incredibly slow and annoying"). Sending still waits to be taken (below).
+- **A list beside its item scrolls on its own.** On a wide screen the page stays still and the list and the open item
+  each scroll inside the window; the wheel moves the one under the pointer, and the chosen row is scrolled to only
+  when it's out of view (Nathan, 9 Dec 2026: a long card moved only once the list reached its end; after Send the list
+  went back to the top). On a phone, one at a time.
 - **Answering moves you on.** Once an item is answered (an answer, Done, Approve, Deny, or words sent to its agent),
   the button shows a calm spinner until the answer is taken, so you know it went through; then the next one opens, its box ready to type in: the one below it in the list as filtered, else the one
   above, never a blank pane and never back to the first. With nothing left, the list's "All caught up". The address
