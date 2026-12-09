@@ -5,7 +5,12 @@
 # (.github/workflows/screenshots.yml).
 project: docspring/fleetlayer
 threshold:
-  "**": 0.1 # browser anti-aliasing
+  # A light fill or a hairline must count: at 0.1, a grey box turning white (about 0.05 on this per-pixel colour scale)
+  # read as unchanged (Android build 2798, 10 Dec 2026). Should browser anti-aliasing show up as scattered single-pixel
+  # changes, turn on ignoring anti-aliased pixels rather than raise this again.
+  "**": 0.05
+  # The iPhone app's shots come from a simulator, which renders a little differently from run to run.
+  "ios/**": 0.1
   # The AI auth hub's sign-in steps flip between two anti-aliasings of the step heading run to run (0.15% of the
   # page, approved both ways on 7 Dec), so this one shot allows a little more.
   "hub-signin-light-1440": 0.25
