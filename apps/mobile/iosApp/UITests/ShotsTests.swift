@@ -52,7 +52,7 @@ final class ShotsTests: XCTestCase {
             shows: "The hosting console is down"),
         // The question before the system's own about notifications (sc-11101).
         Screen(name: "notifications", arguments: ["-demoPage", "notifications"], shows: "Should the release ship as 2.0.0?"),
-        Screen(name: "newsession", arguments: ["-demoPage", "new"], shows: "Usage tier"),
+        Screen(name: "newsession", arguments: ["-demoPage", "new"], shows: "Session manager"),
         Screen(
             name: "prompt-form", arguments: ["-demoExtras", "-demoPrompt", "form", "-place.sessions", "onboarding-1@server"],
             shows: "Inline annotations"),
@@ -103,6 +103,22 @@ final class ShotsTests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).firstMatch
     }
 
+    /**
+     * Waits until `element` is wholly on the screen and has stopped moving: a sheet still sliding in already has its
+     * words, and its picture caught half-way (CI build 2970's New Session and recovery kit).
+     */
+    private static func settle(_ app: XCUIApplication, _ element: XCUIElement) {
+        let screen = app.windows.firstMatch.frame
+        var last = CGRect.null
+        let end = Date().addingTimeInterval(10)
+        while Date() < end {
+            let now = element.frame
+            if !now.isEmpty, screen.contains(now), now == last { return }
+            last = now
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+    }
+
     func testTakesPicturesOfTheApp() throws {
         guard let folder = ProcessInfo.processInfo.environment["SHOTS"] else { throw XCTSkip("no folder for pictures (SHOTS)") }
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
@@ -123,6 +139,7 @@ final class ShotsTests: XCTestCase {
                     app.terminate()
                     continue
                 }
+                Self.settle(app, Self.find(app, screen.shows))
                 if let caption = screen.picture { _ = Self.find(app, caption).waitForExistence(timeout: 20) }
                 screen.then?(app)
                 // A beat for scrolling and transitions to settle.
