@@ -46,6 +46,7 @@ mod skill_check;
 #[cfg(test)]
 mod skill_commands;
 mod tailnet;
+mod todo_cmd;
 mod up;
 
 use std::path::PathBuf;
@@ -385,6 +386,11 @@ enum Command {
     /// Whether the person is at their desk, on their phone, away or asleep: check before background work nobody may
     /// read, and record it when they tell you they're going out (`set away --for 1h --note lunch`).
     Presence(presence::PresenceArgs),
+    /// What the person answered on Needs you, here (`todo done -q words`).
+    Todo {
+        #[command(subcommand)]
+        command: todo_cmd::TodoCommand,
+    },
     /// Machines rented on demand for agents: `create build --reason "…" --wait` gives a box with a node on it, shared
     /// with you; pause it when you're done.
     Machines {
@@ -2453,6 +2459,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         let Command::Presence(args) = cli.command else { unreachable!() };
         return presence::run(&socket, args, cli.json).await;
     }
+    if let Command::Todo { .. } = &cli.command {
+        let Command::Todo { command } = cli.command else { unreachable!() };
+        return todo_cmd::run(&socket, command, cli.json).await;
+    }
     if let Command::Machines { .. } = &cli.command {
         let Command::Machines { command } = cli.command else { unreachable!() };
         return machines::run(&socket, command, cli.json).await;
@@ -3258,6 +3268,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Mcp { .. }
         | Command::Lease { .. }
         | Command::Presence(_)
+        | Command::Todo { .. }
         | Command::Ask(_)
         | Command::Machines { .. }
         | Command::Attach { .. }

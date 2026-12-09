@@ -119,6 +119,9 @@ own address as before:
   so a pinned dashboard tab tells you when an agent needs you. The badge is drawn by
   [`@fleetlayer/tab-badge`](https://github.com/fleetlayer/fleetlayer/tree/main/crates/fleetlayer-tab-badge), a small
   module with no dependencies that any web app can use.
+- **What you answered** stays on Needs you after it leaves the list: every question, task, prompt and approval you
+  dealt with, newest first, searchable, with a box under each to send that session a follow-up (an ended one is
+  resumed with it). See [What you answered](plugins/questions.md#what-you-answered).
 - **Sessions**: every running session, grouped by whether it needs you, is working, idle or finished, with who
   started it, its model (its harness until it says one) and its latest one-line summary, its usage tier and whether it's paused for usage
   ([Pausing](usage.md#pausing-optional-sessions)); filter by node, or by session manager from the Managers page. On machines with `projects:` in their node.yaml,

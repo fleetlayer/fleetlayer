@@ -1039,6 +1039,7 @@ impl Handler for FromNode {
                 crate::proposals::propose(app, tenant, &self.node, r).await
             }
             l::method::FORM_ANSWER => answer(&crate::forms::from_terminal(app, tenant, &self.node, params(p)?).await?),
+            l::method::TODO_DONE => crate::todo_done::for_node(app, tenant, &self.node, params(p)?).await,
             l::method::SECRET_ASK => {
                 let r: fleetlayer_secrets::workload::Ask = params(p)?;
                 crate::secret_asks::file(app, tenant, &self.node, r).await

@@ -87,6 +87,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 
 - [The dashboard: machines, sessions, events and what needs you, live; a question or a request for your approval appears the moment it's asked](dashboard.md#live-updates)
 - [Needs you: every question, step, approval and stopped prompt in one list, filtered by kind or by whether it needs your desk, each with a box to write to its agent, and the next item opened as you answer](dashboard.md#the-pages)
+- [Everything you answered stays: questions, tasks, prompts and approvals, searchable, each still with a box to send its session a follow-up (an ended one resumes with it)](plugins/questions.md#what-you-answered)
 - [The dashboard's tab shows how many questions and approvals wait for you, on its icon and in its title, even in the background](dashboard.md#the-pages)
 - [A public demo of the dashboard to click around, with a made-up fleet: demo.fleetlayer.ai](https://demo.fleetlayer.ai/)
 - [A page for each session on the dashboard: its conversation as a live chat, read as you, with the pictures its agent shows, a message box that writes as you with pictures and files if you like, its prompts answered in place, and its handoffs](dashboard.md#the-pages)

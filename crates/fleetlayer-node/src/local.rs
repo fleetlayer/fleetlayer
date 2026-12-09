@@ -381,6 +381,11 @@ impl Local {
                 let a: fleetlayer_protocol::forms::TerminalAnswer = params(a)?;
                 node.link.ask_again(&node.name, l::method::FORM_ANSWER, &a).await
             }
+            // The node owner's Needs you history from this node's sessions (`fleetlayer todo done`, sc-11953).
+            "node/todo_done" => {
+                let q = json!({"q": p.get("q"), "limit": p.get("limit"), "before": p.get("before")});
+                node.link.ask_again(&node.name, l::method::TODO_DONE, &q).await
+            }
             "node/parser_test" => crate::parsers::test(&p).await,
             "node/endpoints" | "node/endpoint_config" | "node/endpoint_parser" => {
                 let peer = node.link.peer_or_wait(&node.name).await?;

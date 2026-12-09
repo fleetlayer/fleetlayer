@@ -223,7 +223,7 @@ fn approval_item(a: &Value) -> Value {
 
 /// An approval's title: what it asks, without who (the item's `from` says that): "Call “reveal/deploy”, a tool of the
 /// 1password plugin on secrets". A request worded otherwise (a proposal) keeps its own line's first line.
-fn approval_title(a: &Value) -> String {
+pub(crate) fn approval_title(a: &Value) -> String {
     let (verb, to) = (a["verb"].as_str().unwrap_or_default(), a["to"].as_str().unwrap_or_default());
     let asks = (!verb.is_empty() && !to.is_empty())
         .then(|| fleetlayer_protocol::plain::plain_text(&fleetlayer_protocol::plain::ask_predicate_parts(verb, to)));
@@ -251,7 +251,7 @@ pub fn form_title(f: &Form) -> String {
 }
 
 /// A harness prompt's short title.
-fn prompt_title(p: &Value) -> String {
+pub(crate) fn prompt_title(p: &Value) -> String {
     match p["kind"].as_str() {
         Some("permission") => format!("Wants to run {}", p["tool"]["name"].as_str().unwrap_or("a tool")),
         Some("plan") => "Has a plan to approve".into(),

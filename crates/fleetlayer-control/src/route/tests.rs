@@ -218,7 +218,9 @@ pub(super) mod start {
             if p["tab"] == "broken" {
                 return Err(RpcError::refused("herdr couldn't open a tab"));
             }
-            Ok(json!({"node": "home", "tab": p["tab"], "address": "w1-1", "sessionId": "s1", "promptError": null}))
+            // A resume names no tab: the node answers with the session's own.
+            let tab = p["tab"].as_str().unwrap_or("review");
+            Ok(json!({"node": "home", "tab": tab, "address": "w1-1", "sessionId": "s1", "promptError": null}))
         }
     }
 
@@ -1370,6 +1372,24 @@ pub(super) mod start {
         let served = home.served.lock().await.clone();
         let prompt = served[1]["prompt"].as_str().unwrap_or_default();
         assert!(prompt.contains("dana") && prompt.ends_with("fix the build"), "{prompt}");
+
+        // A follow-up from Needs you's history resumes an ended session with their words (sc-11953): checked as a
+        // say, typed as theirs, with the line naming them on a node they don't own.
+        let words = "A follow-up on your question q_7, answered 10 Dec 2026 09:00 UTC: use Postgres";
+        resume_as_person_with(&app, "default", "person:nathan", "home", "s0", Some(words), "phone").await.unwrap();
+        // Dana may start here but not message: a resume's first prompt is a message, so it's refused.
+        let e = resume_as_person_with(&app, "default", "person:dana", "home", "s0", Some("hi"), "phone").await;
+        assert!(e.unwrap_err().message.contains("first prompt is a message"));
+        let policy = "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: person:dana, can: [start, message], to: \"*@home\" }\n";
+        crate::authz::store(&app.db, "default", policy).await.unwrap();
+        resume_as_person_with(&app, "default", "person:dana", "home", "s0", Some("hi"), "phone").await.unwrap();
+        let e = resume_as_person_with(&app, "default", "person:nathan", "home", "s0", Some("/clear"), "phone").await;
+        assert_eq!(e.unwrap_err().code, fleetlayer_protocol::rpc::code::INVALID_PARAMS);
+        let served = home.served.lock().await.clone();
+        assert_eq!((served[2]["resume"].as_str(), served[2]["prompt"].as_str()), (Some("s0"), Some(words)));
+        let theirs = served[3]["prompt"].as_str().unwrap_or_default();
+        assert!(theirs.contains("dana") && theirs.ends_with("hi"), "{theirs}");
+        assert_eq!(served.len(), 4, "a refused prompt resumes nothing");
     }
 
     /// A person's start that waits for an approval is approved with the usage tier it will get: the approval

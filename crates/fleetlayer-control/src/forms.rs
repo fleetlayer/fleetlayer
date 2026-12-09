@@ -59,12 +59,15 @@ pub(crate) async fn answer_as(
     let started = std::time::Instant::now();
     let page =
         crate::api::Speak::Refused("a page's chat doesn't answer questions: answer it in the app or the dashboard");
-    let (tenant, who, _) = crate::api::acting_person_by(&app, &headers, "answers a question", &a.to, page).await?;
+    let (tenant, who, person_id) =
+        crate::api::acting_person_by(&app, &headers, "answers a question", &a.to, page).await?;
     let person = who.strip_prefix("person:").unwrap_or(&who).to_string();
     // Bounded before anything is recorded; the node checks the answer against its form, and who it's for.
     if let Some(problem) = fleetlayer_protocol::forms::answers_problem(&a.answers) {
         return Err((StatusCode::BAD_REQUEST, problem));
     }
+    // The form as the person saw it, for their history (sc-11953), read before the answer takes it away.
+    let history = crate::todo_done::form_done(&app, &tenant, &a.to, &a.form_id, &a.answers, a.dismiss).await;
     let by = AnsweredBy { person, from: answered_from(&app, &headers).await, at: jiff::Timestamp::now() };
     let action = l::SessionAction::FormAnswer {
         form_id: a.form_id,
@@ -80,7 +83,17 @@ pub(crate) async fn answer_as(
         to = %a.to, ok = done.is_ok(), check_ms = checked.as_millis() as u64,
         total_ms = started.elapsed().as_millis() as u64, "a question's answer went to its node"
     );
-    done.map_err(crate::api::rpc_status)
+    let done = done.map_err(crate::api::rpc_status)?;
+    if let Some(d) = history.filter(|_| taken(&done)) {
+        let via = crate::todo_done::via(&app, &headers).await;
+        crate::todo_done::record(&app, &tenant, crate::todo_done::Done { person: person_id, via, ..d }).await;
+    }
+    Ok(done)
+}
+
+/// Whether the node took the answer (the first to this version of the form).
+fn taken(done: &l::SessionActed) -> bool {
+    done.form.as_ref().is_some_and(|f| f.taken)
 }
 
 /// What the person answered from: their device's name, or the service's token name (the dashboard).
@@ -115,6 +128,7 @@ pub async fn from_terminal(
         return Err(RpcError::invalid_params(problem));
     }
     let caller = format!("{tab}@{node}");
+    let history = crate::todo_done::form_done(app, tenant, &a.to, &a.form_id, &a.answers, a.dismiss).await;
     let by = AnsweredBy {
         person: owner_handle(app, tenant, node).await,
         from: terminal_name(&caller, &a.to),
@@ -127,7 +141,14 @@ pub async fn from_terminal(
         by: Some(by),
         dismiss: a.dismiss,
     };
-    crate::route::answer_from_terminal(app, tenant, &caller, &a.to, action).await
+    let done = crate::route::answer_from_terminal(app, tenant, &caller, &a.to, action).await?;
+    // In its owner's history, when a person owns the machine (sc-11953).
+    if let (Some(d), Ok(Some(crate::people::Owner::Person(id)))) =
+        (history.filter(|_| taken(&done)), crate::people::owner_of_node(&app.db, tenant, node).await)
+    {
+        crate::todo_done::record(app, tenant, crate::todo_done::Done { person: id, via: "terminal".into(), ..d }).await;
+    }
+    Ok(done)
 }
 
 /// Who a terminal's answer is from: the person who owns its machine, or "someone" on a machine nobody owns.

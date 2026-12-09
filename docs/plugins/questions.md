@@ -156,6 +156,26 @@ Questions are answered through `POST /v1/sessions/form-answer`, approvals decide
 prompts answered through the session's prompt route, as before. A snooze is the only state Needs you keeps (each person's,
 on the control plane), so an item leaves every device the moment its question, prompt or approval goes.
 
+### What you answered
+
+Nothing you answer disappears. Every question you answered or dismissed, task you ticked done, prompt you answered
+and request you approved or refused is kept in your history, with what was asked and what you said, where and from
+which device. It's kept for good: nothing prunes it. Open any of it and there's still a box: what you write goes to
+that session as a follow-up in your own words ("A follow-up on your question q_7 ("Which database?"), answered 10 Dec
+2026 09:00 UTC: …"), and a session that has ended is resumed, as you, with it as its first message.
+
+| Call (as the person) | What it does |
+|---|---|
+| `GET /v1/todo/done?limit=100&before=<doneAt>&q=<words>` | `{items}`, newest first, only yours: `id`, `kind` (question, task, page, prompt, approval), `item` (the Needs you ID it was), `title`, `asked`, `answer`, `answerText`, `askedAt`, `doneAt` (milliseconds), `via` (phone, dashboard, terminal), `session {node, sessionId, name, ended}`. `q` matches the title, the answer and the session's name |
+| `POST /v1/todo/done/<id>/note` `{"text", "key"}` | the follow-up; `done: "resumed"` when it resumed an ended session. A retry with the same `key` is sent once |
+
+From a terminal, `fleetlayer todo done [-q words]` lists your answers to that machine's own sessions, on a machine you
+own: every agent there can run it, so it shows nothing from elsewhere.
+
+On a fleet that seals what sessions say (`sealed_summaries` or `sealed_names`), the control plane keeps no question or
+answer in the clear: such a row has `sealed: true` and only its kind, session and times, and a follow-up still works.
+Sealing its words to your devices, so the apps can show them, is still to come.
+
 These rules are checked by a model (`fleetlayer-models`, `questions`: one answer, taken stays taken, the right
 version, delivered once, ended unanswered only by the agent or a person, and an answer taken never dropped, even when
 its session has ended or its node restarted). [Questions for a person](../protocol.md#questions-for-a-person-forms-on-a-session) in the

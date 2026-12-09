@@ -62,6 +62,14 @@ fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: a
   to look at: a Done step they tick once they've looked, with their words if they have any.
 - At most eight open questions per session. Withdraw the ones you no longer need, so the person isn't asked for nothing.
 
+## Follow-ups on answered questions
+
+- The person keeps every answer in their history and can send a follow-up from it later. It arrives in your session
+  as their own words, starting "A follow-up on your question q_N ("title"), answered <when>: …". Treat it as their
+  answer changing or adding to what they said; if your session had ended, it resumes you with it.
+- In a terminal on a machine they own, `fleetlayer todo done -q <words>` lists what they answered to that machine's
+  sessions (`--json` for the rows).
+
 ## Your questions outlive you
 
 - A question stays open when your session ends, is closed or its machine restarts or deploys. The person still sees
