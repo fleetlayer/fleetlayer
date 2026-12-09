@@ -2886,7 +2886,19 @@ pub(crate) async fn say_posted(app: Arc<App>, headers: HeaderMap, s: PostSay) ->
         done
     });
     let done = task.await.map_err(|e| internal(e.into()))?;
-    Ok(Json(serde_json::to_value(done.map_err(rpc_status)?).unwrap_or_default()))
+    Ok(Json(serde_json::to_value(done.map_err(say_status)?).unwrap_or_default()))
+}
+
+/// A say's failure as an HTTP answer: a refusal that typed nothing, or one that says how far it got (`data.typed`), as
+/// [`rpc_status`] maps it; anything else (the node didn't answer in time, its link dropped) may have typed it, so it's
+/// 504 with the node's words, never a 4xx that reads as refused (sc-10531). A repeat of its ID gets 409
+/// `outcome_unknown`.
+fn say_status(e: fleetlayer_protocol::rpc::RpcError) -> (StatusCode, String) {
+    let says_how_far = e.data.as_ref().is_some_and(|d| d.get("typed").is_some());
+    if crate::sends::nothing_typed(&e) || says_how_far {
+        return rpc_status(e);
+    }
+    (StatusCode::GATEWAY_TIMEOUT, serde_json::to_string(&e).unwrap_or(e.message))
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -3221,6 +3233,19 @@ pub use revoke::post_approval_revoke;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A say the node didn't answer in time may have been typed: 504, not a 400 that reads as refused (sc-10531).
+    #[test]
+    fn a_say_whose_outcome_is_unknown_is_a_timeout_not_a_refusal() {
+        use fleetlayer_protocol::rpc::{RpcError, code};
+        let late = RpcError::new(code::INTERNAL_ERROR, "link/session_act_serve didn't answer within 35s");
+        let (status, body) = say_status(late);
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+        assert!(body.contains("didn't answer within 35s"), "{body}");
+        assert_eq!(say_status(RpcError::new(code::REFUSED, "no")).0, StatusCode::FORBIDDEN, "nothing typed");
+        let left = RpcError { data: Some(json!({"typed": "left"})), ..RpcError::new(code::INTERNAL_ERROR, "left") };
+        assert_eq!(say_status(left).0, StatusCode::BAD_REQUEST, "it says how far it got");
+    }
 
     #[test]
     fn the_plane_says_where_to_sign_in_only_when_its_settings_do() {
