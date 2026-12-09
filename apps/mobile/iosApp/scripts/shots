@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# The iPhone app's pictures for VisualCI (UITests/ShotsTests.swift): every screen of the made-up fleet, light and dark.
+# Usage: scripts/shots <simulator ID> <screenshots folder> [screen,screen…]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+sim=${1:?usage: scripts/shots <simulator ID> <screenshots folder> [screens]}
+shots=${2:?usage: scripts/shots <simulator ID> <screenshots folder> [screens]}
+mkdir -p "$shots"
+xcrun simctl boot "$sim" 2>/dev/null || true
+xcrun simctl bootstatus "$sim" -b >/dev/null
+xcodegen generate --quiet
+export TEST_RUNNER_SHOTS="$shots"
+if [ -n "${3:-}" ]; then export TEST_RUNNER_SHOTS_ONLY="$3"; fi
+xcodebuild test -project FleetlayerNext.xcodeproj -scheme Fleetlayer -destination "id=$sim" \
+  ${DERIVED_DATA:+-derivedDataPath "$DERIVED_DATA"} -only-testing:FleetlayerUITests/ShotsTests

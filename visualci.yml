@@ -16,23 +16,8 @@ threshold:
   "hub-signin-light-1440": 0.25
 uploads:
   - path: screenshots
-# The iPhone app's Liquid Glass tab bar renders a pixel or so differently each run, so the bar goes unchecked on the
-# screens that show it: the bottom 260 px of a 3x picture, which is the whole bar and stops under the buttons just
-# above it (Approve, Disconnect).
-# The conversation hides the bar, and its message box is there, so it's checked whole.
-ignore:
-  - snapshots: "ios/sessions*"
-    region: { bottom: 260 }
-  - snapshots: "ios/search*"
-    region: { bottom: 260 }
-  - snapshots: "ios/machines*"
-    region: { bottom: 260 }
-  - snapshots: "ios/usage*"
-    region: { bottom: 260 }
-  - snapshots: "ios/settings*"
-    region: { bottom: 260 }
-  - snapshots: "ios/first-*"
-    region: { bottom: 260 }
+# The iPhone app's tab bar is the shared app's own (sc-11874), drawn the same on every run, so every iPhone shot is
+# checked whole.
 # The iPhone app's (ios/*), from its UI test on a simulator, are a suite of their own (`--name ios`,
 # .github/workflows/ios-screenshots.yml). The Mac approver's (mac/*), from the app's `--snapshots` on a macOS runner,
 # are the `mac` suite (.github/workflows/approve.yml). The Android app's (android/*), drawn on the JVM by

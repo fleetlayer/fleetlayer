@@ -1,0 +1,137 @@
+import XCTest
+
+/// The iPhone tab of fleetlayer.ai/screenshots: the shared app's screens from its made-up fleet at a fixed moment
+/// (`-demo -frozen`), light and dark, the same screens as the Android app's pictures
+/// (androidApp/src/test/.../ScreenshotsTest.kt), opened by the same launch arguments (sc-11874).
+///
+/// Runs only when `SHOTS` names a folder (`scripts/shots <simulator> <folder>`, or CI's iPhone screenshots job);
+/// writes `<screen>-<light|dark>.png` there.
+@MainActor
+final class ShotsTests: XCTestCase {
+    /// A screen's launch arguments, words on it that say it has loaded, and what's done on it before its picture.
+    private struct Screen {
+        let name: String
+        let arguments: [String]
+        let shows: String
+        var picture: String? = nil
+        var large = false
+        var then: ((XCUIApplication) -> Void)? = nil
+    }
+
+    private static let screens: [Screen] = [
+        // The first run (sc-11014): the sign-in screen as just installed, then one computer and no sessions.
+        Screen(name: "signin", arguments: ["-fresh"], shows: "Use a device token"),
+        Screen(name: "first-sessions", arguments: ["-demoFleet", "one"], shows: "Your sessions show up here"),
+        Screen(name: "first-machines", arguments: ["-demoFleet", "one", "-place.tab", "2"], shows: "laptop"),
+        Screen(name: "sessions", arguments: [], shows: "Paused for usage until"),
+        Screen(name: "conversation", arguments: ["-place.sessions", "planning-1@server"], shows: "Why do some rows show twice?"),
+        // At work: the last run of tool steps opened into its panel, and the working line with its clock.
+        Screen(
+            name: "conversation-working", arguments: ["-demoWorking", "-place.sessions", "planning-1@server"],
+            shows: "Why do some rows show twice?",
+            then: { app in
+                let runs = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Ran 1 shell command"))
+                runs.element(boundBy: runs.count - 1).tap()
+            }),
+        // A file sent with a message: named under it, never opened.
+        Screen(
+            name: "conversation-file", arguments: ["-demoExtras", "-place.sessions", "release-1@studio"], shows: "error-rates.csv",
+            picture: "Build time by step"),
+        Screen(name: "search", arguments: ["-demoSearch", "build"], shows: "Not searched"),
+        Screen(name: "machines", arguments: ["-place.tab", "2"], shows: "Machines"),
+        Screen(name: "usage", arguments: ["-place.tab", "4"], shows: "Usage"),
+        Screen(name: "settings", arguments: ["-place.tab", "3"], shows: "Settings"),
+        // A lone step with words typed in its box, which is always open: Send and Done beside it.
+        Screen(
+            name: "step-note", arguments: ["-demoExtras", "-demoForm", "step", "-place.sessions", "docs-1@server"],
+            shows: "Write to the agent",
+            then: { app in
+                ShotsTests.find(app, "Write to the agent").tap()
+                Thread.sleep(forTimeInterval: 1)
+                app.typeText("The hosting console is down for maintenance until noon.")
+            }),
+        // The question before the system's own about notifications (sc-11101).
+        Screen(name: "notifications", arguments: ["-demoPage", "notifications"], shows: "Should the release ship as 2.0.0?"),
+        Screen(name: "newsession", arguments: ["-demoPage", "new"], shows: "Usage tier"),
+        Screen(
+            name: "prompt-form", arguments: ["-demoExtras", "-demoPrompt", "form", "-place.sessions", "onboarding-1@server"],
+            shows: "Inline annotations"),
+        Screen(
+            name: "prompt-plan", arguments: ["-demoExtras", "-demoPrompt", "plan", "-place.sessions", "onboarding-1@server"],
+            shows: "Tell Claude what to change"),
+        Screen(
+            name: "prompt-permission",
+            arguments: ["-demoExtras", "-demoPrompt", "permission", "-place.sessions", "onboarding-1@server"],
+            shows: "No, and tell Claude what to do differently"),
+        Screen(name: "approval", arguments: ["-demoApprover", "-demoPage", "ap_1"], shows: "For 10 minutes"),
+        Screen(name: "proposal", arguments: ["-demoApprover", "-demoPage", "ap_2"], shows: "Three sessions this week wrote dates"),
+        // Both again at a large text size: the agent's words beside the orange bar, which alone marks them (sc-11403).
+        Screen(name: "approval-large", arguments: ["-demoApprover", "-demoPage", "ap_1"], shows: "For 10 minutes", large: true),
+        Screen(
+            name: "proposal-large", arguments: ["-demoApprover", "-demoPage", "ap_2"], shows: "Three sessions this week wrote dates",
+            large: true),
+        // Needs you (sc-11406): away from the desk, what needs it folded into one row; at the desk, one list; a step and a
+        // question opened.
+        Screen(
+            name: "needs-you", arguments: ["-demoApprover", "-demoExtras", "-demoPresence", "away", "-place.tab", "5"],
+            shows: "for your desk"),
+        Screen(
+            name: "needs-you-desk", arguments: ["-demoApprover", "-demoExtras", "-demoPresence", "desk", "-place.tab", "5"],
+            shows: "Paste the staging token"),
+        Screen(name: "needs-you-step", arguments: ["-demoPage", "todo:form:server:deploy-1:t-2"], shows: "Write to the agent"),
+        // A step whose session has ended: the line says Done resumes it, and the box has no send of its own.
+        Screen(name: "needs-you-ended", arguments: ["-demoPage", "todo:form:server:support-1:t-4"], shows: "answering resumes it"),
+        Screen(name: "needs-you-question", arguments: ["-demoExtras", "-demoPage", "todo:form:server:docs-1:f-1"], shows: "Send answer"),
+        // The fleet's paired browsers, and pairing one (sc-9994): the code pasted, as a phone with no camera does.
+        Screen(name: "browsers", arguments: ["-demoPage", "browsers"], shows: "Chrome on MacBook"),
+        Screen(name: "pair", arguments: ["-demoPage", "pair"], shows: "Paste it from Copy code on the dashboard."),
+        // The fleet's recovery kit (sc-11335): before it's made, the kit just made, and the screen once it is.
+        Screen(name: "recovery-kit-new", arguments: ["-demoPage", "planeroot.new"], shows: "Make the recovery kit"),
+        Screen(name: "recovery-kit-made", arguments: ["-demoPage", "planeroot.kit"], shows: "Save the kit"),
+        Screen(name: "recovery-kit", arguments: ["-demoPage", "planeroot"], shows: "Fleet key"),
+        // A QR code from `fleetlayer up` just scanned (sc-11018): the one question before the phone connects.
+        Screen(name: "connect", arguments: ["-fresh", "-demoPage", "signin.pair"], shows: "Connect to laptop"),
+        Screen(name: "connect-long", arguments: ["-fresh", "-demoPage", "signin.pair.long"], shows: "Connect to studio-workstation-2"),
+        // Joining the person's chain with a code from a device that's already theirs (sc-10755): the code typed, whose
+        // chain it is, and the three numbers to type there.
+        Screen(name: "join", arguments: ["-fresh", "-demoPage", "signin.join"], shows: "K7QMP-4XR2D"),
+        Screen(name: "join-asked", arguments: ["-fresh", "-demoPage", "signin.join.asked"], shows: "dana's devices?"),
+        Screen(name: "join-numbers", arguments: ["-fresh", "-demoPage", "signin.join.numbers"], shows: "Type these on your other device"),
+    ]
+
+    private static func find(_ app: XCUIApplication, _ text: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).firstMatch
+    }
+
+    func testTakesPicturesOfTheApp() throws {
+        guard let folder = ProcessInfo.processInfo.environment["SHOTS"] else { throw XCTSkip("no folder for pictures (SHOTS)") }
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        // `SHOTS_ONLY` names screens to take (comma-separated), for a quick look at a few.
+        let only = ProcessInfo.processInfo.environment["SHOTS_ONLY"].map { Set($0.split(separator: ",").map(String.init)) }
+        var missed: [String] = []
+        for screen in Self.screens where only?.contains(screen.name) ?? true {
+            for theme in ["light", "dark"] {
+                let app = XCUIApplication()
+                // One language and time zone, so the times read as the Android app's pictures do (9:41 in California).
+                app.launchEnvironment["TZ"] = "America/Los_Angeles"
+                app.launchArguments = ["-demo", "-plain", "-frozen", "-demoTheme", theme, "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+                    + (screen.large ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"] : [])
+                    + screen.arguments
+                app.launch()
+                guard Self.find(app, screen.shows).waitForExistence(timeout: 20) else {
+                    missed.append("\(screen.name)-\(theme): no \"\(screen.shows)\"")
+                    app.terminate()
+                    continue
+                }
+                if let caption = screen.picture { _ = Self.find(app, caption).waitForExistence(timeout: 20) }
+                screen.then?(app)
+                // A beat for scrolling and transitions to settle.
+                Thread.sleep(forTimeInterval: 1.5)
+                let file = URL(fileURLWithPath: folder).appendingPathComponent("\(screen.name)-\(theme).png")
+                try XCUIScreen.main.screenshot().pngRepresentation.write(to: file)
+                app.terminate()
+            }
+        }
+        XCTAssert(missed.isEmpty, "screens that didn't open: \(missed.joined(separator: "; "))")
+    }
+}
