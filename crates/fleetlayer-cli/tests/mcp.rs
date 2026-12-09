@@ -3,74 +3,19 @@
 //! `scripts/on-dev test -p fleetlayer-cli --test mcp -- --nocapture` (after `cargo build --workspace --bins`).
 
 mod common;
+#[path = "common/fleet.rs"]
+mod fleet;
 
+use fleet::{Machine, wait_until};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Stdio;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 fn bin_dir() -> PathBuf {
     common::bin_dir(&["fleetlayer-control", "fleetlayer-node"])
-}
-
-fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(secs);
-    while Instant::now() < until {
-        if f() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    panic!("timed out waiting for {what}");
-}
-
-struct Machine {
-    home: PathBuf,
-}
-
-impl Machine {
-    fn command(&self, program: &str) -> Command {
-        let dir = bin_dir();
-        let mut c = Command::new(dir.join(program));
-        c.env("HOME", &self.home)
-            .env("FLEETLAYER_INSTANCE", "mcp-laptop")
-            .env("FLEETLAYER_MOVE_SERVICES", "process")
-            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
-            .env_remove("XDG_CONFIG_HOME")
-            .env_remove("XDG_RUNTIME_DIR")
-            .env_remove("FLEETLAYER_CONFIG")
-            .env_remove("FLEETLAYER_SOCKET")
-            .env_remove("FLEETLAYER_WHY")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("FLEETLAYER_SESSION_ADDRESS")
-            .env_remove("HERDR_PANE_ID")
-            .current_dir(&self.home);
-        c
-    }
-
-    fn fleetlayer(&self, args: &[&str]) -> Output {
-        self.command("fleetlayer").args(args).output().unwrap()
-    }
-
-    fn write(&self, rel: &str, text: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        let p = self.home.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(&p, text).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-
-    /// Start or stop a service. A stop never panics: it runs in `Drop`, where a panic while the test is already
-    /// failing aborts the whole run ("panic in a destructor during cleanup") and hides the test's own message.
-    fn service(&self, verb: &str, component: &str) {
-        let out = self.command("fleetlayer").args(["move-receive", "service", verb, component]).output();
-        if verb == "start" {
-            let out = out.unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        }
-    }
 }
 
 struct Stop<'a>(&'a Machine);
@@ -171,7 +116,7 @@ fn text(r: &Value) -> &str {
 #[test]
 fn the_nodes_own_tools_answer_as_the_cli_does() {
     let root = tempfile::Builder::new().prefix("flmcp").tempdir().unwrap();
-    let m = Machine { home: root.path().join("laptop") };
+    let m = Machine::new(root.path(), "laptop", "mcp-", bin_dir());
     std::fs::create_dir_all(&m.home).unwrap();
     let (port, h) = (common::free_port(), m.home.display().to_string());
     m.write(".local/state/fleetlayer/control/admin-token", &"a".repeat(64));

@@ -34,6 +34,8 @@ pub struct Machine {
     pub instance: String,
     /// Where the binaries are (`common::bin_dir`).
     pub bins: PathBuf,
+    /// Variables every program run on this machine gets besides the usual ones ([`Machine::with_env`]).
+    pub env: Vec<(String, String)>,
 }
 
 impl Machine {
@@ -41,7 +43,13 @@ impl Machine {
     pub fn new(root: &Path, name: &str, prefix: &str, bins: PathBuf) -> Machine {
         let home = root.join(name);
         std::fs::create_dir_all(&home).unwrap();
-        Machine { home, instance: format!("{prefix}{name}"), bins }
+        Machine { home, instance: format!("{prefix}{name}"), bins, env: vec![] }
+    }
+
+    /// This machine, with `key` set to `value` for every program it runs (`FLEETLAYER_ACP_HOST=manual`, say).
+    pub fn with_env(mut self, key: &str, value: &str) -> Machine {
+        self.env.push((key.to_string(), value.to_string()));
+        self
     }
 
     pub fn command(&self, program: &str) -> Command {
@@ -60,11 +68,14 @@ impl Machine {
             .env_remove("FLEETLAYER_CONFIG")
             .env_remove("FLEETLAYER_SOCKET")
             .env_remove("FLEETLAYER_WHY")
+            .env_remove("FLEETLAYER_PERSON")
+            .env_remove("FLEETLAYER_PRESENCE")
             .env_remove("CLAUDE_CODE_SESSION_ID")
             .env_remove("FLEETLAYER_SESSION_ID")
             .env_remove("FLEETLAYER_SESSION_ADDRESS")
             .env_remove("HERDR_PANE_ID")
             .current_dir(&self.home);
+        c.envs(self.env.iter().map(|(k, v)| (k, v)));
         c
     }
 
@@ -104,6 +115,39 @@ impl Machine {
             let out = out.unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         }
+    }
+
+    /// A control plane's config here, listening on `port` (and a free port for its hooks), with its admin token and
+    /// audit key.
+    pub fn control(&self, port: u16) {
+        let h = self.home.display();
+        self.write(".local/state/fleetlayer/control/admin-token", &"a".repeat(64));
+        self.write(".local/state/fleetlayer/control/audit-key", &"k".repeat(64));
+        self.write(
+            ".config/fleetlayer/control.yaml",
+            &format!(
+                "db: {h}/.local/state/fleetlayer/control/control.db\nlisten: 127.0.0.1:{port}\nhooks_listen: 127.0.0.1:{}\nadmin_token_file: {h}/.local/state/fleetlayer/control/admin-token\naudit_key_file: {h}/.local/state/fleetlayer/control/audit-key\n",
+                free_port()
+            ),
+        );
+    }
+
+    /// A node's config here, named `name`, linking to the control plane on `port` with `token`; `rest` is the rest of
+    /// its node.yaml (plugins, say).
+    pub fn node(&self, name: &str, port: u16, token: &str, rest: &str) {
+        let h = self.home.display();
+        self.write(".config/fleetlayer/node-token", token);
+        self.write(
+            ".config/fleetlayer/node.yaml",
+            &format!(
+                "name: {name}\nskills: false\ncontrol:\n  url: \"ws://127.0.0.1:{port}/v1/link\"\n  token_file: {h}/.config/fleetlayer/node-token\n{rest}"
+            ),
+        );
+    }
+
+    /// Wait for this machine's node to link, or fail with why ([`crate::common::wait_linked`]).
+    pub fn wait_linked(&self, what: &str) {
+        crate::common::wait_linked(what, &[(&self.home, &|| self.fleetlayer(&["--json", "status"]))]);
     }
 
     pub fn linked(&self) -> bool {

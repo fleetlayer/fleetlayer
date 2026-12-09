@@ -10,104 +10,21 @@
 #![cfg(unix)]
 
 mod common;
+#[path = "common/fleet.rs"]
+mod fleet;
 
+use fleet::Machine;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::time::{Duration, Instant};
 
 fn bin_dir() -> PathBuf {
     common::bin_dir(&["fleetlayer-control", "fleetlayer-node", "fleetlayer-acp"])
 }
 
-struct Machine {
-    home: PathBuf,
-    instance: String,
-}
-
-impl Machine {
-    fn new(root: &Path, name: &str) -> Machine {
-        let home = root.join(name);
-        std::fs::create_dir_all(&home).unwrap();
-        Machine { home, instance: format!("acp-{name}") }
-    }
-
-    fn command(&self, program: &str) -> Command {
-        let dir = bin_dir();
-        let mut c = Command::new(dir.join(program));
-        c.env("HOME", &self.home)
-            .env("FLEETLAYER_INSTANCE", &self.instance)
-            .env("FLEETLAYER_MOVE_SERVICES", "process")
-            // The test runs the agent host itself: no user service is set up.
-            .env("FLEETLAYER_ACP_HOST", "manual")
-            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
-            .env_remove("XDG_CONFIG_HOME")
-            .env_remove("XDG_RUNTIME_DIR")
-            .env_remove("FLEETLAYER_CONFIG")
-            .env_remove("FLEETLAYER_SOCKET")
-            .env_remove("FLEETLAYER_WHY")
-            .env_remove("FLEETLAYER_PERSON")
-            .env_remove("FLEETLAYER_PRESENCE")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("FLEETLAYER_SESSION_ADDRESS")
-            .env_remove("HERDR_PANE_ID")
-            .current_dir(&self.home);
-        c
-    }
-
-    fn fleetlayer(&self, args: &[&str]) -> Output {
-        self.command("fleetlayer").args(args).output().unwrap()
-    }
-
-    fn control_cli(&self, args: &[&str]) -> Output {
-        self.command("fleetlayer-control")
-            .arg("--config")
-            .arg(self.home.join(".config/fleetlayer/control.yaml"))
-            .args(args)
-            .output()
-            .unwrap()
-    }
-
-    fn write(&self, rel: &str, text: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        let p = self.home.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(&p, text).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-
-    /// Start or stop a service. A stop never panics: it runs in `Drop`, where a panic while the test is already
-    /// failing aborts the whole run ("panic in a destructor during cleanup") and hides the test's own message.
-    fn service(&self, verb: &str, component: &str) {
-        let out = self.command("fleetlayer").args(["move-receive", "service", verb, component]).output();
-        if verb == "start" {
-            let out = out.unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        }
-    }
-
-    fn control(&self, port: u16) {
-        let h = self.home.display();
-        self.write(".local/state/fleetlayer/control/admin-token", &"a".repeat(64));
-        self.write(".local/state/fleetlayer/control/audit-key", &"k".repeat(64));
-        self.write(
-            ".config/fleetlayer/control.yaml",
-            &format!(
-                "db: {h}/.local/state/fleetlayer/control/control.db\nlisten: 127.0.0.1:{port}\nhooks_listen: 127.0.0.1:{}\nadmin_token_file: {h}/.local/state/fleetlayer/control/admin-token\naudit_key_file: {h}/.local/state/fleetlayer/control/audit-key\n",
-                common::free_port()
-            ),
-        );
-    }
-
-    fn node(&self, name: &str, port: u16, token: &str, rest: &str) {
-        let h = self.home.display();
-        self.write(".config/fleetlayer/node-token", token);
-        self.write(
-            ".config/fleetlayer/node.yaml",
-            &format!(
-                "name: {name}\nskills: false\ncontrol:\n  url: \"ws://127.0.0.1:{port}/v1/link\"\n  token_file: {h}/.config/fleetlayer/node-token\n{rest}"
-            ),
-        );
-    }
+/// A machine of this test, whose programs run the agent host only when the test starts it (no user service).
+fn machine(root: &Path, name: &str) -> Machine {
+    Machine::new(root, name, "acp-", bin_dir()).with_env("FLEETLAYER_ACP_HOST", "manual")
 }
 
 struct Fleet {
@@ -191,7 +108,7 @@ fn text(o: &Output) -> (String, String) {
 #[test]
 fn an_acp_agent_runs_as_a_session_with_no_terminal() {
     let root = tempfile::Builder::new().prefix("flacp").tempdir().unwrap();
-    let mut f = Fleet { m: Machine::new(root.path(), "box"), _root: root, host: None };
+    let mut f = Fleet { m: machine(root.path(), "box"), _root: root, host: None };
     let port = common::free_port();
     f.m.control(port);
     let out = f.m.control_cli(&["node", "add", "box"]);
