@@ -388,9 +388,15 @@ internal fun snoozeChoices(id: String, now: Instant, act: (TodoAction) -> Unit):
 }
 
 /** "Snoozed until 6:00 PM", with the weekday when it isn't today, or "Snoozed until you're at your desk". */
-internal fun snoozedLine(snooze: TodoItem.Snooze, now: Instant): String = when (snooze) {
+internal fun snoozedLine(
+    snooze: TodoItem.Snooze,
+    now: Instant,
+    // The platform's clock words; a test passes its own (Android's need the platform, which a JVM test doesn't have).
+    time: (Instant, Boolean) -> String = { at, weekday -> clockTime(at, weekday) },
+    oneDay: (Instant, Instant) -> Boolean = { a, b -> sameDay(a, b) },
+): String = when (snooze) {
     TodoItem.Snooze.Desk -> "Snoozed until you're at your desk"
-    is TodoItem.Snooze.Until -> Instant.fromEpochMilliseconds(snooze.ms).let { "Snoozed until ${clockTime(it, weekday = !sameDay(it, now))}" }
+    is TodoItem.Snooze.Until -> Instant.fromEpochMilliseconds(snooze.ms).let { "Snoozed until ${time(it, !oneDay(it, now))}" }
 }
 
 private const val EVENING = 18

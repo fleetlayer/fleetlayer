@@ -215,10 +215,13 @@ class TodosTests {
     fun aSnoozedItemSaysUntilWhen() {
         val now = kotlin.time.Instant.fromEpochSeconds(1_796_146_860)
         assertEquals("Snoozed until you're at your desk", ai.fleetlayer.mobile.ui.snoozedLine(TodoItem.Snooze.Desk, now))
-        val later = ai.fleetlayer.mobile.ui.snoozedLine(TodoItem.Snooze.Until(now.toEpochMilliseconds() + 3_600_000), now)
-        assertTrue(later.startsWith("Snoozed until "), later)
-        val tomorrow = ai.fleetlayer.mobile.ui.snoozedLine(TodoItem.Snooze.Until(now.toEpochMilliseconds() + 30 * 3_600_000), now)
-        assertTrue(tomorrow.length > later.length, "another day names its weekday: $tomorrow")
+        // The words for a time are the platform's: stand-ins here, so only what this line decides is tested.
+        val time = { _: kotlin.time.Instant, weekday: Boolean -> if (weekday) "Wed 6:00 PM" else "6:00 PM" }
+        val day = { a: kotlin.time.Instant, b: kotlin.time.Instant -> (a - b).inWholeHours < 12 }
+        val hour = TodoItem.Snooze.Until(now.toEpochMilliseconds() + 3_600_000)
+        assertEquals("Snoozed until 6:00 PM", ai.fleetlayer.mobile.ui.snoozedLine(hour, now, time, day))
+        val tomorrow = TodoItem.Snooze.Until(now.toEpochMilliseconds() + 30 * 3_600_000)
+        assertEquals("Snoozed until Wed 6:00 PM", ai.fleetlayer.mobile.ui.snoozedLine(tomorrow, now, time, day))
     }
 
     @Test
