@@ -59,7 +59,7 @@ fun SettingsScreen(push: (Route) -> Unit) {
         TopTitle("Settings")
         FormScroll {
             // What people come here for first: approving and being told, on this phone.
-            FormSection(header = "This phone", gap = 4.dp) {
+            FormSection(header = "This phone") {
                 row { PushRow(it, "Approve from this phone", lineStart = TILED_LINE, leading = { SettingTile(Symbols.faceid) }) { push(Route.Approver) } }
                 // Notifications the person put off at the app's question, or refused at the system's (sc-11101).
                 when {
