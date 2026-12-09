@@ -373,11 +373,12 @@ impl App {
         }
     }
 
-    /// The sign-in service's passkey page for approval `id`, coming back to the confirm page here.
+    /// The sign-in service's passkey page for approval `id`, coming back to the confirm page here with this viewer's
+    /// [`approve_key`] for it, so the passkey alone approves (one touch, Nathan 9 Dec 2026).
     fn stepup_url(&self, v: &Viewer, id: &str) -> Option<String> {
         let (issuer, base, person) = (self.issuer.as_deref()?, self.base_url.as_deref()?, v.person.as_ref()?);
         let e = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
-        let back = format!("{base}/_/approvals/{}/confirm", e(id));
+        let back = format!("{base}/_/approvals/{}/confirm?k={}", e(id), approve_key(&v.csrf, id));
         Some(format!("{issuer}/stepup?tenant={}&approval={}&return={}", e(&person.tenant), e(id), e(&back)))
     }
 
@@ -2451,7 +2452,11 @@ async fn decide(
         "deny" => false,
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };
-    let to = f.back.as_deref();
+    decided(&headers, f.back.as_deref(), decide_now(&app, &v, &id, approve).await)
+}
+
+/// Decide request `id` as `v`, and the words saying how it went (`Err` when it didn't).
+async fn decide_now(app: &App, v: &Viewer, id: &str, approve: bool) -> Result<String, String> {
     // Opening a role window needs the approver's own passkey for that request: only a signed-in person, through a
     // delegate token, approves one here (the control plane checks the step-up); never the admin token. So an approval
     // goes ahead only when a fresh read shows the request, and that it doesn't open a window or this person may.
@@ -2465,37 +2470,33 @@ async fn decide(
             Source::Demo(d) => Some(d.snapshot().approvals),
         };
         let Some(list) = fresh else {
-            return decided(
-                &headers,
-                to,
-                Err("The request can't be read from the control plane right now, so nothing was approved. Try again."
-                    .into()),
+            return Err(
+                "The request can't be read from the control plane right now, so nothing was approved. Try again."
+                    .into(),
             );
         };
         let Some(a) = list.iter().find(|a| a.id == id && a.status == "pending") else {
-            return decided(&headers, to, Err("That request isn't waiting any more.".into()));
+            return Err("That request isn't waiting any more.".into());
         };
-        if a.verb == "activate" && !app.powers(&v).await.windows {
-            return decided(
-                &headers,
-                to,
-                Err("Opening a role window is approved with your passkey: sign in to the dashboard as yourself, or approve it from your deck.".into()),
-            );
+        if a.verb == "activate" && !app.powers(v).await.windows {
+            return Err("Opening a role window is approved with your passkey: sign in to the dashboard as yourself, or \
+                        approve it from your deck."
+                .into());
         }
     }
     let msg = match &app.source {
         Source::Demo(_) => Ok(format!("Demo: the request would be {}.", if approve { "approved" } else { "denied" })),
-        Source::Control(c) => match c.decide(&id, approve, app.acting_as(&v)).await {
+        Source::Control(c) => match c.decide(id, approve, app.acting_as(v)).await {
             Ok(_) => {
                 tracing::info!(who = %v.label(), id, approve, "decided a request from the dashboard");
-                app.cache.decided(&id, approve);
+                app.cache.decided(id, approve);
                 Ok(format!("{} the request.", if approve { "Approved" } else { "Denied" }))
             }
             Err(e) => Err(failed_words(&e)),
         },
     };
     app.cache.forget().await;
-    decided(&headers, to, msg)
+    msg
 }
 
 /// A decision's outcome: as JSON (`{ok, words}`) to Needs you's script, which decides in the background (Nathan, 9
@@ -2561,8 +2562,24 @@ async fn close_window(
     back(&headers, f.back.as_deref(), &msg)
 }
 
+/// What only this viewer's own Approve link carries back from the sign-in service for request `id`: a hash of their
+/// session's CSRF token and the request. Another site can't make it, so a link to the confirm page from anywhere else
+/// never approves anything; only the Approve button the person pressed, followed by their passkey for that request,
+/// does.
+fn approve_key(csrf: &str, id: &str) -> String {
+    use sha2::Digest;
+    hex::encode(&sha2::Sha256::digest(format!("fleetlayer dashboard approve v1\0{csrf}\0{id}").as_bytes())[..16])
+}
+
+/// Whether `a` and `b` are equal, taking as long whichever byte differs.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
 /// `/_/approvals/<id>/confirm`: where the sign-in service's passkey page sends the person back. The step-up is
-/// recorded; this page shows the request once more and approves it with one press, within the five minutes it holds.
+/// recorded. Coming back from the person's own Approve (its [`approve_key`]), the passkey was the approval: it's
+/// approved here at once and the person goes back to Needs you, on to the next item. Otherwise (an old link) this page
+/// shows the request once more and approves it with one press, within the five minutes the step-up holds.
 async fn confirm(
     State(app): St,
     headers: HeaderMap,
@@ -2572,9 +2589,11 @@ async fn confirm(
     let here = format!("/_/approvals/{}/confirm", form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>());
     // Arriving from the sign-in service is a cross-site navigation, which doesn't carry the SameSite=Strict session
     // cookie: go round once through a page here, so the browser sends it.
+    let key = q.get("k").filter(|k| k.len() == 32 && k.bytes().all(|b| b.is_ascii_hexdigit()));
     if auth::session_id(&headers).is_none() && !q.contains_key("again") {
+        let k = key.map(|k| format!("&k={k}")).unwrap_or_default();
         return Html(fleetlayer_web::continue_page(
-            &format!("{here}?again=1"),
+            &format!("{here}?again=1{k}"),
             fleetlayer_web::Hop::Continue,
             "Fleetlayer",
         ))
@@ -2600,7 +2619,26 @@ async fn confirm(
             r#"<p>Approving this from the dashboard needs you signed in as yourself, and the dashboard's delegate token.</p><a class="btn btn-block" href="/needs-you">Back to Needs you</a>"#,
         );
     }
-    // Anything but a window: the request as access control words it, with the agent's own text.
+    // The person's own Approve, then their passkey: that's the approval.
+    if let Some(k) = key
+        && same(k.as_bytes(), approve_key(&v.csrf, &id).as_bytes())
+    {
+        let (Ok(msg) | Err(msg)) = decide_now(&app, &v, &id, true).await;
+        return back(&headers, Some("/needs-you"), &msg);
+    }
+    // Anything but a window: the request in plain words where it has them, else as access control words it, with the
+    // agent's own text.
+    if let Some(body) = views::plain_request(a, Some(&crate::names::asker_title(&a.from))) {
+        return simple(
+            StatusCode::OK,
+            "Approve this request?",
+            &format!(
+                r#"{body}<p>Your passkey confirmed it. Approve within five minutes.</p><form class="login-form" method="post" action="/_/approvals/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="back" value="/needs-you"><button class="btn btn-primary btn-block" name="decision" value="approve">Approve</button></form><a class="btn btn-ghost btn-block" href="/needs-you">Not now</a>"#,
+                esc(&form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>()),
+                esc(&v.csrf),
+            ),
+        );
+    }
     if !a.to.starts_with("window:") {
         return simple(
             StatusCode::OK,
@@ -4438,6 +4476,31 @@ mod tests {
         let (status, h, _) = get(&app, "/_/approvals/ap_win/confirm?again=1", None).await;
         assert_eq!(status, StatusCode::SEE_OTHER);
         assert_eq!(h[header::LOCATION], "/_/login?next=%2F_%2Fapprovals%2Fap_win%2Fconfirm");
+    }
+
+    /// One touch (Nathan, 9 Dec 2026): coming back from the passkey page with the key only the person's own Approve
+    /// link carries approves at once and returns to Needs you; a confirm link from anywhere else approves nothing.
+    #[tokio::test]
+    async fn the_passkey_alone_approves_when_it_comes_back_from_the_persons_own_approve() {
+        let (app, cookie, csrf, seen) = signed_in_person("delegate").await;
+        let k = approve_key(&csrf, "ap_win");
+        let (_, _, page) = get(&app, "/needs-you?item=approval%2Fap_win", Some(&cookie)).await;
+        assert!(page.contains(&format!("%2Fconfirm%3Fk%3D{k}")), "Needs you's link carries it: {page}");
+        // Cross-site, without the cookie: the round through a page here keeps the key.
+        let (_, _, body) = get(&app, &format!("/_/approvals/ap_win/confirm?k={k}"), None).await;
+        assert!(body.contains(&format!("again=1&amp;k={k}")) || body.contains(&format!("again=1&k={k}")), "{body}");
+        // Any other key, or none: the page to approve from, nothing approved.
+        let wrong = format!("/_/approvals/ap_win/confirm?again=1&k={}", "0".repeat(32));
+        let (status, _, body) = get(&app, &wrong, Some(&cookie)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Open the window"), "{body}");
+        assert!(seen.lock().unwrap().is_empty(), "nothing approved");
+        let (status, h, _) = get(&app, &format!("/_/approvals/ap_win/confirm?again=1&k={k}"), Some(&cookie)).await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert!(h[header::LOCATION].to_str().unwrap().starts_with("/needs-you?"), "{:?}", h[header::LOCATION]);
+        assert_eq!(seen.lock().unwrap().last().cloned(), Some(("ap_win".to_string(), Some("p_sam".to_string()))));
+        // Another person's key for the same request isn't this one's.
+        assert_ne!(approve_key("another-session", "ap_win"), k);
     }
 
     #[tokio::test]

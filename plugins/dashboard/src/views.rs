@@ -63,6 +63,31 @@ pub(crate) fn agent_words(a: &Approval) -> String {
     }
 }
 
+/// A request that reads better in plain words than as its tool's arguments (a 1Password reveal): which items, to run
+/// what, where, the agent's reason set apart, and everything the request holds (its line and arguments) behind
+/// "Details". `asker` (HTML, as `names::asker_title` makes it) leads the sentence where nothing above names who asks.
+/// None for any other request.
+pub(crate) fn plain_request(a: &Approval, asker: Option<&str>) -> Option<String> {
+    let r = fleetlayer_protocol::plain::reveal(a.detail.as_deref()?)?;
+    let items = r.items.iter().map(|i| format!("<strong>{}</strong>", esc(i))).collect::<Vec<_>>().join(", ");
+    let what = match (&r.command, &r.dir) {
+        (Some(c), Some(d)) => format!(" to run <code>{}</code> in <span class=\"addr\">{}</span>", esc(c), esc(d)),
+        (Some(c), None) => format!(" to run <code>{}</code>", esc(c)),
+        _ => String::new(),
+    };
+    let lead = match asker {
+        Some(who) => format!("{who} wants"),
+        None => "Wants".into(),
+    };
+    Some(format!(
+        "<p class=\"ask-plain\">{lead} {items} from 1Password{what}.</p>{}\
+         <details class=\"ask-raw\"><summary>Details</summary><pre class=\"detail-block\">{}\n\n{}</pre></details>",
+        r.why.map(|w| format!("<p class=\"why\">{}</p>", esc(&w))).unwrap_or_default(),
+        esc(&a.line),
+        esc(a.detail.as_deref().unwrap_or_default()),
+    ))
+}
+
 /// One line of detail as `one` makes it; several in a [`detail_block`].
 fn short_or_block(d: &str, one: impl Fn(&str) -> String) -> String {
     if d.trim_end().contains('\n') { detail_block(d) } else { one(d) }
@@ -1719,6 +1744,28 @@ mod tests {
     }
 
     /// A multi-line detail keeps its lines; only a diff hunk's + and - lines are marked, never a list's "- item".
+    /// A 1Password reveal reads in plain words, its reason set apart; the set's hash and full paths only under Details.
+    #[test]
+    fn a_reveal_request_is_said_in_plain_words() {
+        let a = Approval {
+            line: "\u{201C}ds infra\u{201D} on mac wants to call \u{201C}reveal/5c6f\u{201D}".into(),
+            detail: Some(
+                "reveal {\"refs\": [\"op://tokens/terraform/credential\"], \"set\": \"5c6f\", \"why\": \"plan only\", \
+                 \"command\": [\"bash\", \"/tmp/x/plan.sh\"], \"cwd\": \"/code/racks\"}"
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        let html = plain_request(&a, None).unwrap();
+        let plain = html.split("<details").next().unwrap();
+        assert!(plain.contains("<strong>tokens / terraform / credential</strong> from 1Password"), "{html}");
+        assert!(plain.contains("<code>bash plan.sh</code>") && plain.contains("racks"), "{html}");
+        assert!(plain.contains(r#"<p class="why">plan only</p>"#), "{html}");
+        assert!(!plain.contains("5c6f") && !plain.contains("/tmp/x"), "only under Details: {html}");
+        assert!(html.contains("<summary>Details</summary>") && html.contains("5c6f"), "{html}");
+        assert!(plain_request(&Approval { detail: Some("call {}".into()), ..Default::default() }, None).is_none());
+    }
+
     #[test]
     fn a_detail_block_keeps_lines_and_marks_only_the_diff() {
         let d = "FROM FLEETLAYER: x\n\nTHE CHANGE:\n--- a\n+++ b\n@@ -1 +1 @@\n-Old <b>\n+New\n context\n\nTHE NEW TEXT:\n- a rule\n";

@@ -32,7 +32,9 @@ their sessions don't). The same goes for role windows (the ones whose `asked_by`
 Some requests take more than a click: an 'ask each time' secret, or any call a tool always asks about. Only your own
 Touch ID or Face ID approves those, or your passkey on that very request. A button in the dashboard, an approve
 token or the admin token never does, so an agent that can reach your browser or a token can't approve its own
-request. The dashboard shows "Approve with passkey" for them. A few take your device alone, because the machine that
+request. The dashboard shows "Approve with passkey" for them: one press, then one touch of your passkey, which is the
+approval. A 1Password reveal is shown in plain words (which items, to run what, where, and the agent's reason), with
+everything the request holds under Details. A few take your device alone, because the machine that
 acts checks its signature itself: a change to your own instruction file, and promoting a guest
 ([connected fleets](connected-fleets.md#promoting-a-guest)), where the control plane signer builds the text your device shows.
 

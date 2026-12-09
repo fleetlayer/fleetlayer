@@ -453,13 +453,15 @@ fn detail(e: &Entry<'_, '_>, next: Option<&str>, can: Result<(), &str>, c: &Ctx)
                 r#"<section class="todo-approval"><h2>{}</h2><div class="todo-from"><span>{}</span></div><div class="todo-ask">{}{}</div>{}{}<div class="todo-actions">{}</div></section>"#,
                 ask_title(a),
                 asker_title(&a.from),
-                a.detail
-                    .as_deref()
-                    .filter(|d| !d.trim().is_empty())
-                    .map(|d| if d.trim_end().contains('\n') {
-                        views::detail_block(d)
-                    } else {
-                        format!("<p>{}</p>", esc(&views::sentence(d)))
+                views::plain_request(a, None)
+                    .or_else(|| {
+                        a.detail.as_deref().filter(|d| !d.trim().is_empty()).map(|d| {
+                            if d.trim_end().contains('\n') {
+                                views::detail_block(d)
+                            } else {
+                                format!("<p>{}</p>", esc(&views::sentence(d)))
+                            }
+                        })
                     })
                     .unwrap_or_default(),
                 a.expires_at.map(|t| format!(" Expires {}.", esc(&views::until(t, c.now)))).unwrap_or_default(),

@@ -286,6 +286,57 @@ pub fn asker_in_sentence(who: &str) -> String {
     }
 }
 
+/// A request to reveal 1Password items for a command (the 1Password plugin's `reveal` tool, its detail being the tool's
+/// name and arguments as the node's gate writes them), in the words a person reads: which items, to run what, where,
+/// and why. Everything else the detail holds (the set's hash, the full paths) stays in the request's details.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reveal {
+    /// Each item as "vault / item / field".
+    pub items: Vec<String>,
+    /// The command, each path cut to its last part ("bash plan.sh").
+    pub command: Option<String>,
+    /// The folder it runs in, its last part.
+    pub dir: Option<String>,
+    /// The agent's reason.
+    pub why: Option<String>,
+}
+
+/// [`Reveal`] from a request's detail, or None when it isn't one (or was cut short).
+pub fn reveal(detail: &str) -> Option<Reveal> {
+    let v: serde_json::Value = serde_json::from_str(detail.strip_prefix("reveal ")?).ok()?;
+    let items: Vec<String> = v["refs"]
+        .as_array()?
+        .iter()
+        .filter_map(|r| r.as_str())
+        .map(|r| match r.strip_prefix("op://") {
+            Some(path) => path.split('/').filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" / "),
+            None => r.to_string(),
+        })
+        .map(|r| one_line(&r))
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    let last = |p: &str| p.trim_end_matches('/').rsplit('/').next().unwrap_or(p).to_string();
+    let command =
+        v["command"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .map(|x| {
+                        if x.contains('/') && !x.starts_with('-') && !x.contains(' ') { last(x) } else { x.to_string() }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .map(|c| one_line(&c))
+            .filter(|c| !c.is_empty());
+    let dir = v["cwd"].as_str().map(last).map(|d| one_line(&d)).filter(|d| !d.is_empty());
+    let why = v["why"].as_str().map(one_line).filter(|w| !w.is_empty());
+    Some(Reveal { items, command, dir, why })
+}
+
 /// One line for a request to do `verb` to `to`, as `who`: "The cookies-from-browser plugin on laptop wants to send
 /// its “x” set to server", "planning on server wants to use laptop's browser".
 pub fn ask_line(who: &str, verb: &str, to: &str) -> String {
@@ -319,6 +370,21 @@ fn capitalised(mut parts: Vec<Part>) -> Vec<Part> {
 
 #[cfg(test)]
 mod tests {
+    /// A 1Password reveal reads as which items, to run what, where and why: no set hash, no full paths.
+    #[test]
+    fn a_reveal_request_reads_as_items_command_folder_and_why() {
+        let detail = "reveal {\n  \"refs\": [\"op://tokens/terraform/credential\"],\n  \"set\": \"5c6f\",\n  \
+                      \"why\": \"plan only\",\n  \"command\": [\"bash\", \"/private/tmp/x/scratchpad/plan.sh\"],\n  \
+                      \"cwd\": \"/Users/me/code/racks\"\n}";
+        let r = reveal(detail).unwrap();
+        assert_eq!(r.items, ["tokens / terraform / credential"]);
+        assert_eq!(r.command.as_deref(), Some("bash plan.sh"));
+        assert_eq!(r.dir.as_deref(), Some("racks"));
+        assert_eq!(r.why.as_deref(), Some("plan only"));
+        assert!(reveal("call {\"refs\": [\"op://a/b/c\"]}").is_none(), "another tool");
+        assert!(reveal("reveal {\"refs\": [").is_none(), "cut short");
+    }
+
     use super::*;
 
     #[test]
