@@ -351,12 +351,13 @@ private fun ItemView(item: TimelineItem, user: String?, session: Session, agent:
 internal fun MiniButton(title: String, enabled: Boolean = true, destructive: Boolean = false, prominent: Boolean = false, action: () -> Unit) {
     val tint = if (destructive) colours.red else colours.accent
     val filled = prominent && enabled
+    val fill = if (destructive) colours.red else colours.accentFill
     Txt(
         title,
         Type.footnote.weight(if (filled) FontWeight.SemiBold else FontWeight.Medium),
         if (filled) Color.White else if (enabled) tint else colours.tertiary,
         Modifier
-            .background(if (filled) tint else if (enabled) tint.copy(alpha = 0.15f) else colours.fillTertiary, RoundedCornerShape(50))
+            .background(if (filled) fill else if (enabled) tint.copy(alpha = 0.15f) else colours.fillTertiary, RoundedCornerShape(50))
             .then(if (enabled) Modifier.clickable(remember { MutableInteractionSource() }, indication = null, onClick = action) else Modifier)
             .padding(horizontal = 10.dp, vertical = 4.dp),
         maxLines = 1,
@@ -804,7 +805,7 @@ private fun OptionCard(
                 Box(
                     Modifier
                         .size(20.dp)
-                        .background(if (picked) colours.accent else Color.Transparent, RoundedCornerShape(5.dp))
+                        .background(if (picked) colours.accentFill else Color.Transparent, RoundedCornerShape(5.dp))
                         .border(1.5.dp, if (picked) colours.accent else colours.tertiary, RoundedCornerShape(5.dp)),
                     contentAlignment = Alignment.Center,
                 ) { if (picked) Symbol(Symbols.checkmark, Color.White, 12.dp) }
@@ -857,7 +858,7 @@ internal fun WordsField(
             Box(
                 Modifier
                     .size(30.dp)
-                    .background(colours.accent, CircleShape)
+                    .background(colours.accentFill, CircleShape)
                     .clickable(remember { MutableInteractionSource() }, indication = null, enabled = enabled && !sending, onClick = send)
                     .semantics { contentDescription = "Send" },
                 contentAlignment = Alignment.Center,

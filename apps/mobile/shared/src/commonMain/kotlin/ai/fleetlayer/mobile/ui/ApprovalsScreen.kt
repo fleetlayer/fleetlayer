@@ -227,7 +227,7 @@ fun BigButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val fill = when {
-        prominent && enabled -> colours.accent
+        prominent && enabled -> colours.accentFill
         prominent -> colours.fillTertiary
         // The bordered button: the system's glass.
         else -> colours.bar

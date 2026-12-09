@@ -317,7 +317,7 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
                 Modifier
                     .size(CONTROL)
                     .graphicsLayer { alpha = if (shows) 1f else 0f }
-                    .background(if (sendable) colours.accent else colours.sendOff, CircleShape)
+                    .background(if (sendable) colours.accentFill else colours.sendOff, CircleShape)
                     .clickable(remember { MutableInteractionSource() }, indication = null, enabled = sendable && shows) {
                         val text = draft
                         keep("")
