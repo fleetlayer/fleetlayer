@@ -52,3 +52,69 @@ fn newest(dir: &Path) -> SystemTime {
     }
     t
 }
+
+/// One node a test waits on: its home folder, and how to run `fleetlayer --json status` as it.
+#[allow(dead_code, reason = "not every test waits for a node to link")]
+pub type Node<'a> = (&'a Path, &'a dyn Fn() -> std::process::Output);
+
+/// How long a test waits for its nodes to link. Generous: a loaded CI runner starts a control plane and a node in a
+/// few seconds, but some runs take much longer (sc-11795).
+#[allow(dead_code, reason = "not every test waits for a node to link")]
+pub const LINK_SECS: u64 = 60;
+
+/// Wait for every one of `nodes` to link to its control plane (its status says `control.connected`), for up to
+/// [`LINK_SECS`]. On a timeout the test fails with each node's status and the tails of every log under its state
+/// folder (the node's, the control plane's, the plugins'), since a bare "timed out waiting for the node to link" says
+/// nothing about why (sc-9551, sc-11795).
+#[allow(dead_code, reason = "not every test waits for a node to link")]
+pub fn wait_linked(what: &str, nodes: &[Node]) {
+    wait_linked_showing(what, nodes, &[]);
+}
+
+/// [`wait_linked`], with the logs of `also` on a timeout too: a home that runs the control plane but none of `nodes`
+/// (a hub a node joins, the machine a plane moved to), whose plane's log says why a link was refused.
+#[allow(dead_code, reason = "not every test waits for a node to link")]
+pub fn wait_linked_showing(what: &str, nodes: &[Node], also: &[&Path]) {
+    let linked = |status: &dyn Fn() -> std::process::Output| {
+        serde_json::from_slice::<serde_json::Value>(&status().stdout).is_ok_and(|s| s["control"]["connected"] == true)
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(LINK_SECS);
+    while std::time::Instant::now() < until {
+        if nodes.iter().all(|(_, status)| linked(*status)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let mut why = String::new();
+    let homes = nodes.iter().map(|(home, status)| (*home, Some(status))).chain(also.iter().map(|h| (*h, None)));
+    for (home, status) in homes {
+        let said = status.map_or("(runs no node waited on)".to_string(), |status| {
+            let out = status();
+            format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+        });
+        why.push_str(&format!("\n=== {}: status {said}", home.display()));
+        for log in logs(&home.join(".local/state"), 4) {
+            let text = String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default()).into_owned();
+            let lines: Vec<&str> = text.lines().collect();
+            let tail = lines[lines.len().saturating_sub(25)..].join("\n");
+            why.push_str(&format!("\n--- {} ---\n{tail}", log.display()));
+        }
+    }
+    panic!("timed out waiting for {what} after {LINK_SECS}s{why}");
+}
+
+/// Every `.log` file under `dir`, `depth` folders down at most.
+#[allow(dead_code, reason = "not every test waits for a node to link")]
+fn logs(dir: &Path, depth: usize) -> Vec<PathBuf> {
+    let mut found = vec![];
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() && depth > 0 {
+            found.extend(logs(&path, depth - 1));
+        } else if path.extension().is_some_and(|e| e == "log") {
+            found.push(path);
+        }
+    }
+    found.sort();
+    found
+}

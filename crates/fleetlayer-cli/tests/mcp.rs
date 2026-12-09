@@ -75,11 +75,6 @@ impl Machine {
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         }
     }
-
-    fn linked(&self) -> bool {
-        let out = self.fleetlayer(&["--json", "status"]);
-        serde_json::from_slice::<Value>(&out.stdout).is_ok_and(|s| s["control"]["connected"] == true)
-    }
 }
 
 struct Stop<'a>(&'a Machine);
@@ -210,7 +205,7 @@ fn the_nodes_own_tools_answer_as_the_cli_does() {
     m.service("start", "control");
     m.service("start", "node");
     let _stop = Stop(&m);
-    wait_until("the node to link", 30, || m.linked());
+    common::wait_linked("the node to link", &[(&m.home, &|| m.fleetlayer(&["--json", "status"]))]);
 
     // A running Claude Code session the node knows: its registry file, as Claude Code writes it, for a live process
     // (this test's).

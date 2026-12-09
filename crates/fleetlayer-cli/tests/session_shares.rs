@@ -90,11 +90,6 @@ impl Machine {
         }
     }
 
-    fn linked(&self) -> bool {
-        let out = self.fleetlayer(&["--json", "status"]);
-        serde_json::from_slice::<Value>(&out.stdout).is_ok_and(|s| s["control"]["connected"] == true)
-    }
-
     /// Someone who signs in, through an invite redeemed on the command line.
     fn person(&self, handle: &str) {
         let code = self.control_cli(&["invite", "add", "--handle", handle]);
@@ -147,7 +142,7 @@ fn a_session_is_shared_listed_and_unshared() {
     m.service("start", "control");
     m.service("start", "node");
     let _stop = Stop(&m);
-    wait_until("the node to link", 30, || m.linked());
+    common::wait_linked("the node to link", &[(&m.home, &|| m.fleetlayer(&["--json", "status"]))]);
 
     // A running Claude Code session the node knows, as Claude Code registers it, for a live process (this test's).
     let session = "11111111-2222-4333-8444-666666666666";

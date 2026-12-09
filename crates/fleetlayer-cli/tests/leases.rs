@@ -101,26 +101,8 @@ impl Machine {
 
     /// Wait for the node to link, or fail with why: its status (the last error linking) and the end of the node's and
     /// the control plane's logs (sc-9551: a flaky "timed out waiting for the node to link" said nothing more).
-    fn wait_linked(&self, what: &str, secs: u64) {
-        let until = Instant::now() + Duration::from_secs(secs);
-        while Instant::now() < until {
-            if self.linked() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(300));
-        }
-        let status = String::from_utf8_lossy(&self.fleetlayer(&["--json", "status"]).stdout).into_owned();
-        let run = self.home.join(".local/state/fleetlayer/run");
-        let mut logs = String::new();
-        for entry in std::fs::read_dir(&run).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.extension().is_some_and(|e| e == "log") {
-                let text = std::fs::read_to_string(&path).unwrap_or_default();
-                let tail: Vec<&str> = text.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect();
-                logs.push_str(&format!("\n--- {} ---\n{}", path.display(), tail.join("\n")));
-            }
-        }
-        panic!("timed out waiting for {what} after {secs}s\nstatus: {status}{logs}");
+    fn wait_linked(&self, what: &str) {
+        common::wait_linked(what, &[(&self.home, &|| self.fleetlayer(&["--json", "status"]))]);
     }
 
     fn linked(&self) -> bool {
@@ -215,7 +197,7 @@ fn a_dead_waiter_leaves_the_line_and_a_waiter_keeps_its_place_through_a_restart(
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     f.hub.service("start", "control");
     f.hub.service("start", "node");
-    f.hub.wait_linked("the node to link", 30);
+    f.hub.wait_linked("the node to link");
     wait_until("the authority to answer", 60, || line(&f.hub).is_some());
     let run = |m: &Machine, reason: &str, cmd: &[&str]| {
         let mut args = vec!["lease", "run", "build", "--reason", reason, "--at", "leases@hub", "--"];
@@ -274,7 +256,7 @@ fn a_dead_waiter_leaves_the_line_and_a_waiter_keeps_its_place_through_a_restart(
     for round in ["first", "second"] {
         f.hub.service("stop", "node");
         f.hub.service("start", "node");
-        f.hub.wait_linked("the node to link again", 60);
+        f.hub.wait_linked("the node to link again");
         wait_until("the authority to answer again", 60, || line(&f.hub).is_some());
         wait_until(&format!("the waiter back in line after the {round} restart"), 60, || {
             line(&f.hub).is_some_and(|(_, w)| w == ["keeps"])
@@ -348,7 +330,7 @@ fn the_node_keeps_no_files_open_after_its_calls() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     f.hub.service("start", "control");
     f.hub.service("start", "node");
-    f.hub.wait_linked("the node to link", 30);
+    f.hub.wait_linked("the node to link");
     wait_until("the authority to answer", 60, || line(&f.hub).is_some());
     let total = |m: &std::collections::BTreeMap<String, usize>| m.values().sum::<usize>();
     // Warm up: whatever is opened once (pools, the first tool process) is open before counting.
@@ -403,7 +385,7 @@ fn one_slot_fleet(prefix: &str) -> Fleet {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     f.hub.service("start", "control");
     f.hub.service("start", "node");
-    f.hub.wait_linked("the node to link", 30);
+    f.hub.wait_linked("the node to link");
     wait_until("the authority to answer", 60, || line(&f.hub).is_some());
     f
 }
@@ -479,7 +461,7 @@ fn a_waiting_run_stopped_with_term_or_hup_withdraws_and_exits() {
     assert!(looking.try_wait().unwrap().is_none(), "still looking for the authority");
     assert_eq!(stop_with(&mut looking, "TERM", 10), Some(143), "SIGTERM while looking for the authority");
     f.hub.service("start", "node");
-    f.hub.wait_linked("the node to link again", 60);
+    f.hub.wait_linked("the node to link again");
     if let Ok(pid) = std::fs::read_to_string(&work_pid) {
         let _ = Command::new("kill").arg(pid.trim()).status();
     }

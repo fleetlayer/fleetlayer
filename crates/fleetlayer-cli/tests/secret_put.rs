@@ -88,7 +88,13 @@ fn a_secret_put_on_another_node_reaches_only_that_node() {
     stop.0.insert(0, (&alpha, "node"));
     beta.service("start", "node");
     stop.0.insert(0, (&beta, "node"));
-    wait_until("both nodes to link", 60, || alpha.linked() && beta.linked());
+    common::wait_linked(
+        "both nodes to link",
+        &[
+            (&alpha.home, &|| alpha.fleetlayer(&["--json", "status"])),
+            (&beta.home, &|| beta.fleetlayer(&["--json", "status"])),
+        ],
+    );
     wait_until("beta's keys in the fleet", 60, || {
         alpha.fleet()["nodes"]
             .as_array()
