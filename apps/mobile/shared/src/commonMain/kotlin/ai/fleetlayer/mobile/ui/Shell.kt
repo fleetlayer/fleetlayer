@@ -119,7 +119,14 @@ sealed interface Route {
  * Where the app opens (the launch arguments of the made-up fleet's pictures): a tab, a search, a session, or one of
  * the screens reached by taps (`-demoPage`).
  */
-data class Start(val tab: Int? = null, val search: String? = null, val session: String? = null, val page: String? = null) {
+data class Start(
+    val tab: Int? = null,
+    val search: String? = null,
+    val session: String? = null,
+    val page: String? = null,
+    /** Words already in a step's box, with the caret and no keyboard (`-demoTyped`). */
+    val typed: String? = null,
+) {
     /** The tab a page is on. */
     val pageTab: Int?
         get() = when (page) {
@@ -145,6 +152,9 @@ data class Start(val tab: Int? = null, val search: String? = null, val session: 
 /** The page the app was opened on (`-demoPage`), for the screens that open a sheet of their own for it. */
 val LocalStartPage = staticCompositionLocalOf<String?> { null }
 
+/** Words the app was opened with in a step's box (`-demoTyped`). */
+val LocalStartTyped = staticCompositionLocalOf<String?> { null }
+
 /**
  * The app's frame: its theme; the first screen until a fleet is connected, then the tabs with a stack of screens in
  * each; and the phone's lock over all of it.
@@ -161,6 +171,7 @@ fun Shell(model: AppModel, lock: Lock = remember { Lock(OpenLock()) }, start: St
         LocalModel provides model,
         LocalPalette provides if (dark) Palette.dark else Palette.light,
         LocalStartPage provides start.page,
+        LocalStartTyped provides start.typed,
     ) {
         LaunchedEffect(Unit) { IconSet.load() }
         val enabled = model.current != null

@@ -124,6 +124,11 @@ data class DemoOptions(
     val one: Boolean = false,
     /** `planning` is at work from the start (`-demoWorking`), for the conversation's working line. */
     val working: Boolean = false,
+    /**
+     * Words already in a step's box (`-demoTyped "…"`), which has the caret and no software keyboard, for the pictures:
+     * the simulator under test has no hardware keyboard, and the software one would cover half the screen.
+     */
+    val typed: String? = null,
 ) {
     /** Tuesday 1 December 2026, 9:41 in the morning in California. */
     val launched: Instant = if (frozen) Instant.fromEpochSeconds(1_796_146_860) else Clock.System.now()
@@ -157,6 +162,7 @@ data class DemoOptions(
                 blip = after("-demoBlip")?.let { raw -> Blip.entries.firstOrNull { it.name.lowercase() == raw } },
                 one = after("-demoFleet") == "one",
                 working = "-demoWorking" in arguments,
+                typed = after("-demoTyped"),
             )
         }
     }

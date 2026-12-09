@@ -30,6 +30,7 @@ fun App(arguments: List<String> = emptyList(), phone: Phone? = null) {
             search = options.search.takeIf { options.on },
             session = options.session,
             page = options.page.takeIf { options.on },
+            typed = options.typed.takeIf { options.on },
         ),
     )
 }

@@ -66,12 +66,15 @@ running on a laptop add up: four of them, each with its SpringBoard busy, once f
 place by numbers in the made-up messages ("Answer 150."), which reviewers would have read too. So the numbers appear
 only under the tests' own launch argument, and the demo stays something a stranger can read.
 
-**Screenshots that keep themselves up to date.** One UI test walks the made-up fleet and saves every screen, light
-and dark: sessions, a conversation, search, machines, usage, settings and the approvals. CI runs it on a simulator of
+**Screenshots that keep themselves up to date.** One UI test opens every screen of the made-up fleet in turn, light
+and dark, each by the launch arguments the Android app's pictures use, so both platforms show the same screens
+(`apps/mobile/iosApp/UITests/ShotsTests.swift`; `scripts/shots <simulator> <folder> [screens]` runs it). It takes the
+shared app people run, not a copy kept for pictures: the iPhone pictures once came from an older SwiftUI app that
+nobody used any more, and showed a tab bar the real one had lost. CI runs it on a simulator of
 its own for every change to the app (`.github/workflows/ios-screenshots.yml`) and sends the pictures to
 [VisualCI](https://visualci.com) as a suite of their own. A changed screen waits there for review; once approved on
 main it's published at a stable address ([the gallery's list](https://app.visualci.com/g/docspring/fleetlayer.json)),
-and the website's screenshots page (fleetlayer.ai/screenshots) and the App Store listing take them from there. It doubles as an end-to-end run of the app. The workflow runs on every
+and the website's screenshots page (fleetlayer.ai/screenshots) and the App Store listing take them from there. The workflow runs on every
 push, so the check always arrives, but a quick job decides first: when the app didn't change, it sends VisualCI an
 empty build (`visualci build create --name ios --subset`, then `finalize --allow-empty`) that carries the last
 pictures forward, and the macOS runner isn't asked for. A workflow skipped with `paths:` would leave no check at all.
