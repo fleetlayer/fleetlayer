@@ -136,10 +136,13 @@ await page.unroute("**/needs-you?fragment=1*");
 
 // 6. Answering moves on once the answer is taken: the post is held, then played as taken or refused.
 let release = () => {};
+let posts = 0;
 let verdict = { ok: true, words: "Answered." };
 await page.route("**/_/questions/**", async (route) => {
   if (route.request().method() !== "POST") return route.continue();
-  await new Promise((r) => { release = r; });
+  const go = new Promise((r) => { release = r; });
+  posts += 1;
+  await go;
   return route.fulfill({ status: verdict.ok ? 200 : 422, contentType: "application/json", body: JSON.stringify(verdict) });
 });
 await page.goto(`${base}/needs-you`, { waitUntil: "networkidle" });
@@ -150,6 +153,13 @@ for (const href of all.slice(0, -1)) {
 }
 check(asking, "an item answered on a question card, with one below it");
 const after = all[all.indexOf(asking) + 1];
+// Waits until the answer's post is being held, so `release` lets that one go (not the one before it).
+const held = async (before) => {
+  for (let waited = 0; posts === before; waited += 25) {
+    if (waited > 5000) fail("the answer was never sent");
+    await page.waitForTimeout(25);
+  }
+};
 // The spinner's turn so far, in milliseconds; null when there's none.
 const spun = () => page.evaluate(() => {
   const b = document.querySelector(".todo-item:not([hidden]) .is-busy");
@@ -157,7 +167,9 @@ const spun = () => page.evaluate(() => {
   return a ? Number(a.currentTime) : null;
 });
 await page.locator(".todo-item:not([hidden]) form.q-answer textarea").first().fill("go with the smaller one");
+let sent = posts;
 await page.keyboard.press("Control+Enter");
+await held(sent);
 await page.waitForTimeout(150);
 let turn = await spun();
 check(turn !== null, "the pressed button shows a spinner while the answer goes");
@@ -189,8 +201,9 @@ for (const href of all) {
 if (refusing) {
   verdict = { ok: false, words: "Someone dismissed that question." };
   await page.locator(".todo-item:not([hidden]) form.q-answer textarea").first().fill("kept when refused");
+  sent = posts;
   await page.keyboard.press("Control+Enter");
-  await page.waitForTimeout(150);
+  await held(sent);
   release();
   await page.waitForTimeout(400);
   check(await open() === refusing, `a refused answer stays on its item: ${await open()}`);
