@@ -591,9 +591,11 @@ async fn start_checked(
         }
         return started;
     }
-    // A person who starts a session isn't its parent: nobody is told when it's done.
+    // A person who starts a session isn't its parent: nobody is told when it's done. Nor is a shell (`-@node`, any
+    // process of that node's user) on another node (sc-11233): a parent may close and read its children.
     if let Ok(s) = &started
         && !caller.starts_with("person:")
+        && (crate::parents::kind_of(&caller) != "shell" || caller == format!("-@{child_node}"))
         && let Err(e) = crate::parents::record(
             app,
             tenant,
