@@ -303,6 +303,7 @@ a .named .mach, a .named .on { color: inherit; }
 .node-restart { margin-top: calc(-1 * var(--space-2xs)); padding: 0 var(--space-md) 0.625rem calc(var(--space-md) + 6px + 0.875rem + 9rem + var(--space-md)); }
 .node-restart:last-child { padding-bottom: 1.25rem; }
 .node-restart summary { cursor: pointer; width: max-content; }
+.node-restart.is-running { display: flex; flex-wrap: wrap; gap: var(--space-sm); align-items: center; }
 .node-restart form { display: flex; flex-wrap: wrap; gap: var(--space-2xs); align-items: center; margin-top: var(--space-2xs); }
 .node-restart form .hint { flex-basis: 100%; margin: 0; }
 .n-id { grid-area: id; display: grid; min-width: 0; }

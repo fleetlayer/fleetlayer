@@ -165,8 +165,11 @@ and asks before it starts. The control plane restarts them one at a time as you 
 needed?, reason?}`), each decided as your `close` on it, so a session you may not close is passed over; the next
 starts once the last is back in its tab. A working one waits up to 10 minutes for its turn to end and is passed over
 if it doesn't; the first failure stops it. The node's row and heading say how far it has got ("Restarting 2 of 5:
-api") while it runs, and how it went for ten minutes after. It runs in the control plane: one restarted mid-roll leaves
-the sessions already done as they are and doesn't carry on.
+api") while it runs, and how it went for ten minutes after. To stop it, press **Stop** beside the progress on the
+dashboard, or long-press the heading on the phone and choose "Stop restarting": the session being restarted finishes
+coming back, and no other starts ("Stopped after 2 of 5"). Only you, who started it, see Stop; an admin can stop anyone's
+with `DELETE /v1/nodes/restart?node=<node>`. It runs in the control plane: one restarted mid-roll leaves the sessions
+already done as they are and doesn't carry on.
 
 **Rolling.** `--all`, `--harness`, `--project` or `--tab` (`*` matches any run of characters) restart this node's
 sessions one at a time, each waited on until it's back (with `--on` or `--fleet`, until the fleet shows it back).

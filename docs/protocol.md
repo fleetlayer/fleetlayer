@@ -898,8 +898,13 @@ enrolled with its token) are removed with it, however it goes. With it:
   the next starts once the control plane's view shows the last back. Answers 200 `{node, sessions}` at once; 409 when the node
   isn't linked, has none to restart, or is being restarted already; never from a page's speak token. While it runs
   and for ten minutes after, the node's entry in the fleet has `restarting` `{of, done, current?, skipped, failed?,
-  ended}`: counts and session IDs only (`skipped` a list of them), since anyone who may see the node sees it. Who
-  started it and why each was passed over are in the control plane's log.
+  stopped, ended}`: counts and session IDs only (`skipped` a list of them), since anyone who may see the node sees it,
+  and `yours: true` in the fleet of the person who started it (a person's fleet only). Who started it and why each was
+  passed over are in the control plane's log.
+- `DELETE /v1/nodes/restart?node=<node>` stops that roll (sc-10491), for the person who started it or an admin: the
+  session being restarted finishes, and no other starts; `restarting` then has `stopped: true`. Answers 200 `{node,
+  done, of}`; 409 when none they may stop is under way there (someone else's roll is answered the same, so the answer
+  says nothing of a node the caller may not see); never from a page's speak token.
 - `POST /v1/sessions/clear-input` `{to}` empties a Claude Code session's input line, whatever is in it (the Clear
   beside "Unsent text in its input line is holding up your messages"): text Fleetlayer didn't type there holds up
   every say, refused with `reason: "typing"`. Checked as the person's `attach`, rate-limited and audited as them. 200

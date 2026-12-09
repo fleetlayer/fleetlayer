@@ -576,6 +576,17 @@ impl Demo {
             "sessions": on_laptop, "full": null});
         nodes[2]["capacity"] = json!({"limits": {"maxSessions": on_workers}, "sessions": on_workers,
             "full": format!("{on_workers} of its {on_workers} sessions are open (capacity.max_sessions)")});
+        // The studio's sessions restarting one at a time, started by the viewer, so its row shows Stop (sc-10491).
+        let on_studio: Vec<Value> = sessions
+            .iter()
+            .filter(|x| x["node"] == "studio" && x["ended"].is_null())
+            .map(|x| x["sessionId"].clone())
+            .collect();
+        // The last of them restarting now, every one before it done.
+        if let Some(current) = on_studio.last() {
+            nodes[1]["restarting"] = json!({"of": on_studio.len(), "done": on_studio.len() - 1, "current": current,
+                "skipped": [], "stopped": false, "ended": false, "yours": true});
+        }
         let fleet = json!({"nodes": nodes, "sessions": sessions});
 
         let ev = |id: i64,

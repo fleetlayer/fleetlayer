@@ -131,6 +131,15 @@ struct SessionsView: View {
         }
     }
 
+    /// Stop restarting on a node's heading (sc-10491): only for whoever started it; the session under way finishes.
+    private func stopRestart(_ node: String) {
+        Task {
+            restartSaid[node] = await model.stopNodeRestart(node)
+            try? await Task.sleep(for: .seconds(6))
+            restartSaid[node] = nil
+        }
+    }
+
     /// Sessions dragged onto a section of the person's own groups (or onto the ungrouped ones) move there.
     private func drop(_ dropped: [String], on section: SessionSection) -> Bool {
         guard model.settings.grouping == .custom else { return false }
@@ -356,7 +365,13 @@ struct SessionsView: View {
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
-                                if let a = agents(section) {
+                                if model.fleet.nodes.first(where: { $0.name == title })?.restarting?.canStop == true {
+                                    Button {
+                                        stopRestart(title)
+                                    } label: {
+                                        Label("Stop restarting", systemImage: "stop.fill")
+                                    }
+                                } else if let a = agents(section) {
                                     if a.needing > 0 {
                                         Button {
                                             restartAsk = RestartAsk(node: title, needed: true, count: a.needing)

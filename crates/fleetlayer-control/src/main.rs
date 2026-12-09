@@ -2985,7 +2985,10 @@ async fn serve(
         .route("/v1/sessions/send-now", axum::routing::post(api::post_send_now))
         .route("/v1/plugins/call", axum::routing::post(plugin_calls::post))
         .route("/v1/sessions/restart", axum::routing::post(api::restart::post_restart))
-        .route("/v1/nodes/restart", axum::routing::post(api::restart::post_node_restart))
+        .route(
+            "/v1/nodes/restart",
+            axum::routing::post(api::restart::post_node_restart).delete(api::restart::delete_node_restart),
+        )
         .route("/v1/sessions/withdraw", axum::routing::post(api::post_withdraw))
         .route("/v1/sessions/clear-input", axum::routing::post(api::post_clear_input))
         .route("/v1/sessions/model", axum::routing::post(api::model::post_model))

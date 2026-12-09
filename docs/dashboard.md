@@ -40,7 +40,8 @@ own address as before:
   node's sessions against its `capacity.max_sessions` ("28 of 30 sessions"), marked "full", with why on hover, while
   its limits refuse new ones ([Keep a machine out of swap](guides/day-to-day.md#keep-a-machine-out-of-swap-a-cap-and-a-memory-floor)).
   **Restart sessions…** under a node restarts its Claude Code and Codex sessions one at a time, all of them or only
-  those that need a restart, as you (each decided as your `close` on it), and the row says how far it has got. For a
+  those that need a restart, as you (each decided as your `close` on it), and the row says how far it has got, with
+  **Stop** beside it for you who started it (the session under way finishes, no other starts). For a
   signed-in person, a link leads to the sign-in service's form for putting a secret on one of your machines, encrypted
   end to end in your browser and signed with your passkey ([credentials](credentials.md)). A machine short of room
   with two or more sessions working on it and no lease for it offers **Let them take turns**: one tap makes its builds
@@ -552,6 +553,7 @@ while that still shows the session and the same question or prompt, and only oth
 | `POST /v1/sessions/say`, `/interrupt`, `/send-now` | A session's message box (words, pictures and files), Stop and Send now, as the person named in `Fleetlayer-Person`. |
 | `POST /v1/sessions/restart` | Restart in a session's Details, as the person named in `Fleetlayer-Person` (their `close`). |
 | `POST /v1/nodes/restart` | Restart sessions on a node in Machines, as the person named in `Fleetlayer-Person` (each session decided as their `close`). |
+| `DELETE /v1/nodes/restart` | Stop beside a node's Restart sessions progress, as the person who started it. |
 | `POST /v1/sessions/answer` | A session's prompt card: its blocked prompt answered as the person named in `Fleetlayer-Person`. |
 | `GET /v1/sessions/start`, `POST /v1/sessions/start` | New session: the machines, folders, harnesses and models the person may start with, and the start itself, as the person named in `Fleetlayer-Person`. |
 | `POST /v1/plugins/call` | Leases: each lease's payload and reason, and Release or Cancel, asked of the leases plugin as the person named in `Fleetlayer-Person` (`call` on `plugin:leases@<node>`). |
