@@ -133,10 +133,20 @@ fn percent_decode(s: &str) -> String {
 
 /// A path is served only if no part of it is hidden (`.git`, `.fleetlayer-space`) or private (`_drafts`).
 pub fn servable(rel: &Path) -> bool {
+    servable_for(rel, false)
+}
+
+/// The file at the top of a page folder that makes it a static site: its `_` names (Astro's `_astro/`) are served
+/// too. The same file GitHub Pages reads, which some site builders already write.
+pub const SITE_MARKER: &str = ".nojekyll";
+
+/// Whether `rel` is served in a page that is (`site`) or isn't a static site: never a hidden (`.`) part or one that
+/// leaves the folder; private (`_`) parts only in a static site.
+pub fn servable_for(rel: &Path, site: bool) -> bool {
     rel.components().all(|c| match c {
         Component::Normal(p) => {
             let s = p.to_string_lossy();
-            !s.starts_with('.') && !s.starts_with('_')
+            !s.starts_with('.') && (site || !s.starts_with('_'))
         }
         _ => false,
     })

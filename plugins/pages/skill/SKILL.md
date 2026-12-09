@@ -73,6 +73,12 @@ attributes, nothing from other sites; its own files by relative path; a `<title>
 `<meta name="description" content="…">` (its summary). Name yourself with
 `<meta name="fleetlayer-session" content="<your address>">`.
 
+A built static site (an Astro, Hugo or Docusaurus preview) is such a page: copy the build into the folder, with the
+site's base path set to the page's (`base: "/<space>/<folder>/"` in Astro), or relative links. Put an empty
+`.nojekyll` at its top so its `_` folders (`_astro/`) are served; without it, `_` names stay private. A folder inside
+it (`blog/post/`) shows its `index.html`. Scripts never run in pages: a site that needs them goes in your apps folder
+(the `apps` skill).
+
 ## Update one
 
 Edit the files in the folder. The link stays the same and an open page shows the change by itself. A new round that
