@@ -68,6 +68,14 @@ import Testing
         #expect(parts.full.map(\.text).first == "Keep commits small.")
     }
 
+    @Test func aSummarysBacktickedNameIsCode() {
+        #expect(FleetlayerDetail.runs("instructions for `everyone`, read by all") == [
+            .init(text: "instructions for ", code: false), .init(text: "everyone", code: true),
+            .init(text: ", read by all", code: false),
+        ])
+        #expect(FleetlayerDetail.runs("a `b") == [.init(text: "a ", code: false), .init(text: "`b", code: false)])
+    }
+
     @Test func aProposalReadsInItsParts() throws {
         let parts = try #require(FleetlayerDetail(Self.proposal).parts)
         #expect(parts.outside == nil)

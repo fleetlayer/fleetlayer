@@ -1,5 +1,10 @@
 package ai.fleetlayer.mobile.ui
 
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import ai.fleetlayer.mobile.app.ApprovalDetail
 import ai.fleetlayer.mobile.app.Approvals
 import ai.fleetlayer.mobile.app.SummaryReading
@@ -314,10 +319,10 @@ private fun FleetlayersDetail(detail: FleetlayerDetail) {
             if (parts == null) {
                 CodeBox(detail.lines)
             } else {
-                Txt(parts.summary, Type.subheadline, colours.secondary)
+                BasicText(withCode(parts.summary), style = Type.subheadline.copy(color = colours.secondary))
                 Spacer(Modifier.height(2.dp))
                 Txt("The change", Type.footnote.weight(FontWeight.SemiBold), colours.secondary)
-                CodeBox(parts.change)
+                CodeBox(parts.change, hunks = true)
                 Spacer(Modifier.height(2.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Txt("The new text in full", Type.footnote.weight(FontWeight.SemiBold), colours.secondary)
@@ -331,8 +336,24 @@ private fun FleetlayersDetail(detail: FleetlayerDetail) {
 }
 
 /** Lines in the code face in a box that scrolls, a diff's added and removed lines tinted. */
+/** The control plane's words with each `backticked` name in the monospaced face, as a message's code is, without its backticks. */
+internal fun withCode(text: String): AnnotatedString {
+    val code = SpanStyle(fontFamily = monospaced)
+    return buildAnnotatedString {
+        // An odd number of backticks leaves the last one as written.
+        val pieces = text.split('`')
+        pieces.forEachIndexed { n, piece ->
+            when {
+                n % 2 == 0 -> append(piece)
+                n == pieces.lastIndex -> append("`$piece")
+                else -> withStyle(code) { append(piece) }
+            }
+        }
+    }
+}
+
 @Composable
-private fun CodeBox(lines: List<FleetlayerDetail.Line>) {
+private fun CodeBox(lines: List<FleetlayerDetail.Line>, hunks: Boolean = false) {
     Box(
         Modifier
             .fillMaxWidth()
@@ -343,20 +364,24 @@ private fun CodeBox(lines: List<FleetlayerDetail.Line>) {
     ) {
         SelectionContainer {
             Column {
-                for (line in lines) {
-                    val ink = when (line.mark) {
-                        FleetlayerDetail.Mark.ADDED -> colours.green
-                        FleetlayerDetail.Mark.REMOVED -> colours.red
-                        null -> colours.label
+                lines.forEachIndexed { n, line ->
+                    // A diff's hunk headers ("@@ -2,3 +2,4 @@") say nothing to a reader: the first is left out, and
+                    // each later one becomes a thin rule between hunks. Every other line of a diff starts with a
+                    // space, "+" or "-", so nothing else can be taken for one.
+                    if (hunks && line.text.startsWith("@@")) {
+                        if (n > 0) Box(Modifier.fillMaxWidth().padding(vertical = 5.dp).height(1.dp).background(colours.separator))
+                        return@forEachIndexed
+                    }
+                    val (ink, tint) = when (line.mark) {
+                        FleetlayerDetail.Mark.ADDED -> colours.okInk to colours.green.copy(alpha = 0.12f)
+                        FleetlayerDetail.Mark.REMOVED -> colours.badInk to colours.red.copy(alpha = 0.12f)
+                        null -> colours.label to Color.Transparent
                     }
                     Txt(
                         line.text.ifEmpty { " " },
                         Type.caption.mono().copy(letterSpacing = 0.05.sp, lineHeight = 16.sp),
                         ink,
-                        Modifier
-                            .fillMaxWidth()
-                            .background(if (line.mark == null) Color.Transparent else ink.copy(alpha = 0.12f))
-                            .padding(horizontal = 4.dp),
+                        Modifier.fillMaxWidth().background(tint).padding(horizontal = 4.dp),
                     )
                 }
             }

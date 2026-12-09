@@ -83,6 +83,9 @@ data class Palette(
     val warnInk: Color = if (dark) Color(0xFFF0BA59) else Color(0xFF945A00),
     val warnWash: Color = if (dark) Color(0xFF2F210C) else Color(0xFFFFF2D2),
     val okWash: Color = if (dark) Color(0xFF15291A) else Color(0xFFDCF7E1),
+    /** A diff's added and removed lines: words dark enough to read on their own pale tint in light mode. */
+    val okInk: Color = if (dark) Color(0xFF7FD69A) else Color(0xFF1D6B39),
+    val badInk: Color = if (dark) Color(0xFFFF8E85) else Color(0xFFA62520),
     /** A paused agent's square. */
     val idle: Color = if (dark) Color(0xFF2D333D) else Color(0xFFD9DFE6),
     /** Behind code and commands. */

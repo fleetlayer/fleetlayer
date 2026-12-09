@@ -195,6 +195,22 @@ public struct FleetlayerDetail: Equatable, Sendable {
         public var full: [Line]
     }
 
+    /// A piece of the control plane's words: a `backticked` name is code, shown without its backticks.
+    public struct Run: Equatable, Sendable {
+        public var text: String
+        public var code: Bool
+    }
+
+    /// `text` in runs of words and code. An odd backtick out is kept as written.
+    public static func runs(_ text: String) -> [Run] {
+        let pieces = text.split(separator: "`", omittingEmptySubsequences: false).map(String.init)
+        return pieces.enumerated().compactMap { n, piece in
+            if n % 2 == 0 { return piece.isEmpty ? nil : Run(text: piece, code: false) }
+            if n == pieces.count - 1 { return Run(text: "`" + piece, code: false) }
+            return Run(text: piece, code: true)
+        }
+    }
+
     public var lines: [Line]
     /// The agent's one line, when the detail has one.
     public var reason: String?

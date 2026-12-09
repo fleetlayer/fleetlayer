@@ -1,0 +1,1 @@
+- **A proposed change reads more easily on the phone and the Mac.** The diff leaves out its `@@` line-number headers (a thin rule separates two hunks), added and removed lines are dark green and dark red in light mode so they read on their tint, and a name the summary puts in backticks shows as code.
