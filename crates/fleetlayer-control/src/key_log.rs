@@ -350,6 +350,13 @@ mod tests {
 
     /// A cell's provisioner derives the key log's verifier from the secret with fleetlayer-tlog alone, before the
     /// control plane exists: it must be the key the control plane then signs with.
+    /// A control plane with no key_log_key_file signs with a key derived from a public value: no binding vouches
+    /// for it.
+    #[test]
+    fn the_unkeyed_log_key_is_the_one_no_binding_vouches_for() {
+        assert_eq!(signer(None).verifier().to_string(), fleetlayer_plane::key_log::UNKEYED_KEY);
+    }
+
     #[test]
     fn the_shared_derivation_is_the_key_the_plane_signs_with() {
         let ours = signer(Some(b"a cell's secret")).verifier();

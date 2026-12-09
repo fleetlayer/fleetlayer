@@ -49,8 +49,17 @@ fn well_formed(root: &str, key: &str) -> Result<(), String> {
     if key.is_empty() || key.len() > MAX_KEY || key.contains(char::is_whitespace) {
         return Err(format!("the key log's key is a note verifier of at most {MAX_KEY} characters"));
     }
+    if key == UNKEYED_KEY {
+        return Err("the key log's key is the one a control plane with no key_log_key_file signs with, made from a \
+                    public value, so anyone can sign as it: give the control plane a key_log_key_file first"
+            .into());
+    }
     Ok(())
 }
+
+/// The key log key of a control plane with no `key_log_key_file`: derived from a public value, so no binding vouches
+/// for it (fleetlayer-control's tests check it against the derivation).
+pub const UNKEYED_KEY: &str = "fleetlayer-keys-v2/902eae81edb0b367+ca921aae+AcIKoQO5z/VhM16XZFU2HmBxDvL0F8FwKleXbocgTicW";
 
 impl Binding {
     /// Sign a binding of `key` to `root` with an admin's key.
@@ -97,6 +106,19 @@ mod tests {
             admins,
             recovered: false,
         }
+    }
+
+    /// The key of a control plane with no key_log_key_file is made from a public value: an admin can't vouch for it,
+    /// and a binding for it (made by hand) counts for nothing.
+    #[test]
+    fn no_binding_vouches_for_the_unkeyed_key() {
+        let a = EdSigner::new(crate::Key::from_seed(&[1; 32]));
+        let why = Binding::make("fr_x", UNKEYED_KEY, &a, 100).unwrap_err();
+        assert!(why.contains("key_log_key_file"), "{why}");
+        let mut forged = Binding::make("fr_x", KEY, &a, 100).unwrap();
+        forged.key = UNKEYED_KEY.into();
+        forged.sig = b64(&a.sign(&bytes("fr_x", UNKEYED_KEY, a.admin(), 100)));
+        assert!(forged.check(&state(vec![a.admin().clone()])).unwrap_err().contains("key_log_key_file"));
     }
 
     #[test]
