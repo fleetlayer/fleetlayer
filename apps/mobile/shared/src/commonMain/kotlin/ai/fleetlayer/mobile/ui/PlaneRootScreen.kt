@@ -129,7 +129,7 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
                                 FormRow(it) {
                                     Txt(
                                         "Your fleet lists this phone as an admin, but its key isn't here: a phone restored from a backup can't sign. Keep the old phone until another admin device or the kit replaces it.",
-                                        Type.body, colours.orange,
+                                        Type.body, colours.warnInk,
                                     )
                                 }
                             }
@@ -187,7 +187,7 @@ private fun KitSheet(kit: RecoveryKit, dismiss: () -> Unit) {
                                 (kit.why?.let { "The control plane refused it ($it), and may still have kept it." }
                                     ?: "The control plane's answer was lost, so it may not have been taken.") +
                                     " Keep this kit anyway: if it was taken, it's the one that recovers your fleet. Settings › Recovery kit shows which once it's sure.",
-                                Type.body, colours.orange,
+                                Type.body, colours.warnInk,
                             )
                         }
                     }

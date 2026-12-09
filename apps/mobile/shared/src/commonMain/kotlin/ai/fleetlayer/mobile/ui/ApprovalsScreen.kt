@@ -114,7 +114,7 @@ fun ApprovalsScreen(open: (String) -> Unit) {
                 if (approvals?.enrolment?.active == false) {
                     Unavailable("Waiting to be confirmed", Symbols.personBadgeKey)
                 } else {
-                    Empty("Nothing waiting for you")
+                    Empty("All caught up")
                 }
             }
         }

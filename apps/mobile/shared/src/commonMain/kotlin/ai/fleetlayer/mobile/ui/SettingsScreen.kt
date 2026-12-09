@@ -78,7 +78,7 @@ fun SettingsScreen(push: (Route) -> Unit) {
                 row { ToggleRow(it, "Expand tool calls", settings.expandTools) { on -> model.settings = model.settings.copy(expandTools = on) } }
                 row { ToggleRow(it, "Disable all animations", settings.still) { on -> model.settings = model.settings.copy(still = on) } }
             }
-            FormSection(gap = 4.dp) {
+            FormSection {
                 row { PushRow(it, "Approve from this phone") { push(Route.Approver) } }
                 if (model.planeRoots() != null) row { PushRow(it, "Recovery kit") { push(Route.PlaneRoot) } }
             }

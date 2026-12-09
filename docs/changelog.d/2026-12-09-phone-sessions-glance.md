@@ -1,0 +1,4 @@
+- **The phone's Sessions screen opens on the fleet at a glance.** One square per running session in its state's colour, then how many need you, are working and are done, in the homepage's display face. Under each session's name is what it's doing (the fleet's summary line) where the folder was, rows lose their chevrons, and a machine's heading has a dot that says whether it's online, with its session count at the edge.
+- **Amber words are a deeper amber,** readable on the light background; bright amber is kept for squares and bars. The tab bar's badge is amber too.
+- **At large text the tab bar shows its icons alone** rather than labels that run into each other.
+- **An empty approvals list says "All caught up",** the same words as everywhere else.

@@ -380,7 +380,7 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(text("Three sessions this week wrote dates").exists, "the agent's reason isn't shown on its own")
         XCTAssertTrue(text("+Write dates as 3 Dec 2026").exists, "the diff isn't shown line for line")
         app.buttons["Approve"].tap()
-        XCTAssertTrue(text("Nothing waiting").waitForExistence(timeout: 8), "the proposal stayed after it was approved")
+        XCTAssertTrue(text("All caught up").waitForExistence(timeout: 8), "the proposal stayed after it was approved")
     }
 
     func testAPermissionPromptShowsItsCommandAndTakesAnAnswer() {

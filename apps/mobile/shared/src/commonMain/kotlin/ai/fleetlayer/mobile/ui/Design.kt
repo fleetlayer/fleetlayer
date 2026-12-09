@@ -186,6 +186,12 @@ object Type {
     /** A big number, as Usage's share left. */
     val bigNumber get() = style(64f, 64f, -0.04f, FontWeight.SemiBold, display = true)
     val title get() = style(22f, 26f, -0.02f, FontWeight.SemiBold, display = true)
+
+    /** A count at a glance, as the Sessions screen's three. */
+    val count get() = style(26f, 28f, -0.02f, FontWeight.SemiBold, display = true)
+
+    /** A group's heading over its rows. */
+    val group get() = style(14f, 18f, 0.005f, FontWeight.SemiBold, display = true)
     val headline get() = style(17f, 22f, -0.012f, FontWeight.SemiBold)
     val body get() = style(17f, 22f, -0.012f)
     val callout get() = style(16f, 21f, -0.011f)

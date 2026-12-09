@@ -285,7 +285,7 @@ fun BoxScope.Unavailable(
 
 /**
  * A list with nothing in it yet (DESIGN.md's empty states, sc-11014): what shows up here and, maybe, how, with no
- * picture, in the top third of the screen. With no [detail], it's the one quiet line of "Nothing waiting for you".
+ * picture, in the top third of the screen. With no [detail], it's the one quiet line of "All caught up".
  */
 @Composable
 fun BoxScope.Empty(title: String, detail: String? = null) {

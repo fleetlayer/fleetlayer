@@ -405,27 +405,52 @@ private fun Fleets() {
     }
 }
 
-/** How many sessions need the person, are working, or have finished since they looked. */
+/**
+ * The fleet at a glance: one square per running session in its state's colour (up to [GLANCE_SQUARES], then how many
+ * more), and how many need the person, are working, or have finished since they looked.
+ */
 @Composable
 private fun Counts(now: Instant) {
     val model = LocalModel.current
     val counts = model.counts(now)
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 19.7.dp)) {
-        listOf(
-            Triple(StatusMark.NEEDS_YOU, "Need you", counts.needYou),
-            Triple(StatusMark.WORKING, "Working", counts.working),
-            Triple(StatusMark.UNREAD, "Finished", counts.finished),
-        ).forEach { (mark, title, n) ->
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                MarkView(mark, 8.dp)
-                Spacer(Modifier.width(6.dp))
-                Txt("$n", Type.subheadline.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"), if (n == 0) colours.tertiary else colours.label)
-                Spacer(Modifier.width(6.dp))
-                Txt(title, Type.caption, colours.secondary, maxLines = 1)
+    val marks = model.fleet.sessions.filter { it.running }.map { statusMark(it, now, model.settings.justFinishedFor) }
+        // What waits on the person first, then what's working, then what's done.
+        .sortedBy { GLANCE_ORDER.indexOf(it).let { i -> if (i < 0) GLANCE_ORDER.size else i } }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        if (marks.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                marks.take(GLANCE_SQUARES).chunked(4).forEach { line ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) { line.forEach { MarkView(it, 14.dp, glyphs = false) } }
+                }
+                if (marks.size > GLANCE_SQUARES) {
+                    Txt("+${marks.size - GLANCE_SQUARES}", Type.caption.weight(FontWeight.SemiBold), colours.secondary, maxLines = 1)
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            listOf(
+                Triple(counts.needYou, if (counts.needYou == 1) "needs you" else "need you", colours.warnInk),
+                Triple(counts.working, "working", colours.accent),
+                Triple(counts.finished, "done", colours.green),
+            ).forEach { (n, title, ink) ->
+                Column {
+                    Txt("$n", Type.count.copy(fontFeatureSettings = "tnum"), if (n == 0) colours.tertiary else ink, maxLines = 1)
+                    Spacer(Modifier.height(3.dp))
+                    Txt(title, Type.footnote, colours.secondary, maxLines = 1)
+                }
             }
         }
     }
 }
+
+/** How many squares the glance shows before it says how many more. */
+private const val GLANCE_SQUARES = 12
+
+private val GLANCE_ORDER = listOf(StatusMark.NEEDS_YOU, StatusMark.WORKING, StatusMark.JUST_FINISHED, StatusMark.UNREAD)
 
 /**
  * A session being dragged onto a group (Custom grouping), as the iPhone's list lets a row be dragged: held, lifted
@@ -541,7 +566,7 @@ private fun GroupHeader(section: SessionSection, title: String, folded: Boolean,
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(start = Measure.cardSide + 15.dp, end = Measure.cardSide + Measure.rowSide, top = if (first) 22.dp else 29.dp, bottom = 11.dp)
+            .padding(start = Measure.cardSide + 4.dp, end = Measure.cardSide + Measure.rowSide, top = if (first) 18.dp else 22.dp, bottom = 6.dp)
             .onGloballyPositioned { drag.place(key, section, it.boundsInRoot()) }
             // Where a dragged session would go.
             .background(if (targeted) colours.accent.copy(alpha = 0.18f) else Color.Transparent, RoundedCornerShape(8.dp))
@@ -554,11 +579,18 @@ private fun GroupHeader(section: SessionSection, title: String, folded: Boolean,
             )
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Symbol(Symbols.chevron, colours.secondary, 11.dp, Modifier.rotate(turn))
+        // Grouped by machine, whether it's online, as a dot before its name.
+        model.fleet.nodes.find { it.name == title }?.takeIf { model.settings.grouping == Grouping.NODE }?.let {
+            Box(Modifier.size(7.dp).background(if (it.online == true) colours.green else colours.tertiary, CircleShape))
+        }
         section.icon?.let { IconSquare(it, 18.dp) }
-        Txt(title, Type.headline, colours.secondary, Modifier.weight(1f), maxLines = 1)
+        // The name and its fold chevron together; the count sits at the far edge.
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Txt(title, Type.group, colours.secondary, Modifier.weight(1f, fill = false), maxLines = 1)
+            Symbol(Symbols.chevron, colours.tertiary, 10.dp, Modifier.rotate(turn))
+        }
         val named = { id: String -> section.sessions.find { it.sessionId == id }?.let { it.tab ?: it.title } }
         (said ?: node?.restarting?.words(named))?.let { Txt(it, Type.footnote, colours.secondary, maxLines = 1) }
         // Stop restarting (sc-10491): only for whoever started it; the session under way finishes first.
@@ -611,10 +643,8 @@ private fun GroupHeader(section: SessionSection, title: String, folded: Boolean,
                 dismiss = { asking = null },
             )
         }
-        if (folded) {
-            if (section.sessions.any { it.status == Status.BLOCKED }) MarkView(StatusMark.NEEDS_YOU, 9.dp)
-            Txt("${section.sessions.size}", Type.headline.copy(fontFeatureSettings = "tnum"), colours.secondary)
-        }
+        if (folded && section.sessions.any { it.status == Status.BLOCKED }) MarkView(StatusMark.NEEDS_YOU, 9.dp)
+        Txt("${section.sessions.size}", Type.footnote.copy(fontFeatureSettings = "tnum"), colours.tertiary)
     }
 }
 
@@ -767,9 +797,8 @@ private fun SessionCard(session: Session, section: SessionSection, place: Place,
                 .padding(Measure.rowInsets(compact)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // No chevron: every row opens, and the time sits at the edge as in the proposal.
             SessionRow(session, now, showsNode = model.settings.grouping == Grouping.NONE, modifier = Modifier.weight(1f))
-            Spacer(Modifier.width(13.dp))
-            Chevron()
         }
         if (menu) {
             val items = buildList {
@@ -856,8 +885,8 @@ fun SessionRow(session: Session, now: Instant, showsNode: Boolean, modifier: Mod
             if (foot.isNotEmpty()) Txt(foot.joinToString(" · "), Type.caption, colours.tertiary, maxLines = 1)
             session.pausedForUsage?.let { pause ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Symbol(Symbols.pauseCircleFill, colours.orange, 13.dp)
-                    Txt(paused(pause, now), Type.caption, colours.orange, maxLines = 1)
+                    Symbol(Symbols.pauseCircleFill, colours.warnInk, 13.dp)
+                    Txt(paused(pause, now), Type.caption, colours.warnInk, maxLines = 1)
                 }
             }
         }

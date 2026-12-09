@@ -460,7 +460,7 @@ private fun MineView(message: SentMessage, state: OutboxMessage.State?, chats: C
             is OutboxMessage.State.Held -> if (held?.isHeldInBox == true && sendsLeft) {
                 // Its text is in the session's input box with something beside it (sc-10153): Send anyway enters the
                 // box as it is, Retry sends this message again under its own ID.
-                Txt(held.waiting ?: "It's in the session's input box, not sent yet", Type.caption, colours.orange, align = TextAlign.End)
+                Txt(held.waiting ?: "It's in the session's input box, not sent yet", Type.caption, colours.warnInk, align = TextAlign.End)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     MiniButton("Send anyway", prominent = true) { chats.sendAnyway(message.id) }
                     MiniButton("Retry") { chats.retry(message.id) }
@@ -472,7 +472,7 @@ private fun MineView(message: SentMessage, state: OutboxMessage.State?, chats: C
                     // Why it isn't known, when this try is the one that went unanswered (sc-10512).
                     else -> held?.waiting?.let { "$it: it may or may not have been sent" } ?: "It may or may not have been sent"
                 }
-                Txt(words, Type.caption, colours.orange, align = TextAlign.End)
+                Txt(words, Type.caption, colours.warnInk, align = TextAlign.End)
                 Actions(message.id, send = "Send again", chats)
             }
             is OutboxMessage.State.Failed -> {
@@ -690,7 +690,7 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
     ) {
         val summary = form.title ?: form.questions.firstOrNull()?.question ?: form.topic ?: "Question"
         FoldRow(folded, summary, colours.secondary, toggle = { folded = !folded }) {
-            form.topic?.let { Txt(it.uppercase(), Type.caption.weight(FontWeight.SemiBold), colours.orange, Modifier.weight(1f)) } ?: Spacer(Modifier.weight(1f))
+            form.topic?.let { Txt(it.uppercase(), Type.caption.weight(FontWeight.SemiBold), colours.warnInk, Modifier.weight(1f)) } ?: Spacer(Modifier.weight(1f))
         }
         if (folded) {
             FormProblem(state)

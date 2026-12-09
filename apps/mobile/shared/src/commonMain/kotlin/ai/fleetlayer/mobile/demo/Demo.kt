@@ -900,7 +900,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                     "statusChangedAt" to time(launched - ago),
                 ),
                 "mark" to obj("unread" to unread, "muted" to false),
-            )
+            ).also { m -> DEMO_DOING[tab]?.let { m["summary"] = JsonPrimitive(it) } }
         }
         val sessions = mutableListOf(session("server", "planning", if (working) "working" else "idle", 1, 60.seconds))
         val names = listOf("billing", "search", "docs", "release", "onboarding", "api", "mobile", "infra", "support", "design")
@@ -1194,4 +1194,21 @@ private val START_OPTIONS = obj(
             ),
         ),
     ),
+)
+
+/** What each made-up session is doing, as the fleet's summary line says it. */
+private val DEMO_DOING = mapOf(
+    "planning" to "Timing the build with cargo --timings",
+    "billing" to "Writing the invoice export",
+    "search" to "Ranking results by how recent they are",
+    "docs" to "Rewriting the install guide",
+    "release" to "Done: the release notes for 0.4.15",
+    "onboarding" to "Running the sign-up tests",
+    "api" to "Adding paging to the sessions list",
+    "mobile" to "Building the iPhone app",
+    "infra" to "Moving the backups to the new bucket",
+    "support" to "Answering the question about exports",
+    "design" to "Drawing the settings icons",
+    "deploy" to "Deploying the site",
+    "review" to "Reviewing the paging change",
 )
