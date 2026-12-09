@@ -43,12 +43,8 @@ pub mod sessions {
     pub const FILTERED: &str = "No sessions here";
 }
 
-pub mod approvals {
+pub mod todo {
     pub const TITLE: &str = "Nothing waiting for you";
-}
-
-pub mod questions {
-    pub const TITLE: &str = "No questions for you";
 }
 
 pub mod common {

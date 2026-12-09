@@ -26,12 +26,12 @@ impl Counts {
     }
 }
 
-/// A page with the number of questions waiting on the viewer in its sidebar, and what they can answer in its title
+/// A page with everything waiting on the viewer by Needs you in its sidebar, and what they can answer in its title
 /// and on its tab's icon (drawn by dashboard.js from `data-waiting`).
 pub(crate) fn with_counts(page: String, n: Counts) -> String {
     let mut page = page;
-    if n.questions > 0 {
-        let q = n.questions;
+    if n.waiting > 0 {
+        let q = n.waiting;
         page = page.replacen(
             crate::web::QUESTIONS_COUNT,
             &format!(r#"<span class="nav-count" data-questions aria-label="{q} waiting">{q}</span>"#),
@@ -80,12 +80,15 @@ mod tests {
     /// The count is on the page as it's served (title and `data-waiting`, for the icon), and nothing at zero.
     #[test]
     fn a_page_carries_its_counts() {
-        let page = format!("<head><title>Questions · Fleetlayer</title></head><body class=\"app\" data-waiting=\"0\">{}", crate::web::QUESTIONS_COUNT);
+        let page = format!(
+            "<head><title>Questions · Fleetlayer</title></head><body class=\"app\" data-waiting=\"0\">{}",
+            crate::web::QUESTIONS_COUNT
+        );
         let none = with_counts(page.clone(), Counts::default());
         assert_eq!(none, page);
         let some = with_counts(page.clone(), Counts { questions: 2, waiting: 3 });
         assert!(some.contains("<title>(3) Questions · Fleetlayer</title>"), "{some}");
-        assert!(some.contains(r#"data-waiting="3""#) && some.contains(r#"aria-label="2 waiting">2<"#), "{some}");
+        assert!(some.contains(r#"data-waiting="3""#) && some.contains(r#"aria-label="3 waiting">3<"#), "{some}");
         let many = with_counts(page, Counts { questions: 0, waiting: 120 });
         assert!(many.contains("<title>(99+) ") && many.contains(r#"data-waiting="120""#), "{many}");
     }

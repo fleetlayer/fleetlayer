@@ -56,7 +56,7 @@ pub fn detail_block(d: &str) -> String {
 /// What the agent wrote on a sensitive tool's request, set apart by a bar beside it (a control plane keeps it apart
 /// from the detail it wrote itself), or nothing. No heading saying whose words they are: it's obvious (Nathan, 8 Dec
 /// 2026).
-fn agent_words(a: &Approval) -> String {
+pub(crate) fn agent_words(a: &Approval) -> String {
     match a.agent_detail.as_deref().filter(|d| !d.trim().is_empty()) {
         Some(d) => format!("<div class=\"agent-words\">{}</div>", short_or_block(d, esc)),
         None => String::new(),
@@ -157,7 +157,7 @@ pub(crate) fn os_word(os: Option<&str>) -> &'static str {
 }
 
 /// A detail as a sentence: a full stop added when it ends without one.
-fn sentence(s: &str) -> String {
+pub(crate) fn sentence(s: &str) -> String {
     let s = s.trim();
     if s.is_empty() || s.ends_with(['.', '!', '?', ':']) { s.to_string() } else { format!("{s}.") }
 }
@@ -238,7 +238,7 @@ fn session_dot(s: &Session) -> String {
 pub use crate::names::{addr, session_title};
 use crate::names::{ask_sub, asker_title};
 
-fn approval_buttons(id: &str, verb: &str, strong: bool, may_decide: bool, c: &Ctx) -> String {
+pub(crate) fn approval_buttons(id: &str, verb: &str, strong: bool, may_decide: bool, c: &Ctx) -> String {
     // A request they see but someone else decides (their agent's that goes to an admin, someone else's browser
     // takeover): shown, without buttons.
     if !may_decide {
@@ -452,7 +452,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
         cell("/machines", "Machines online", online_machines, format!("of {}", machines.len()), ""),
         cell("/sessions", "Sessions", live.len(), format!("{working} working"), ""),
         cell(
-            "/approvals",
+            "/needs-you",
             fleetlayer_protocol::copy::status::NEEDS_YOU,
             waiting,
             format!(
@@ -1001,8 +1001,8 @@ fn manager_word(m: &str) -> &str {
 fn questions_tag(x: &Session) -> String {
     match x.forms().len() {
         0 => String::new(),
-        1 => r#" <a class="tag is-warn" href="/questions">Has a question</a>"#.into(),
-        n => format!(r#" <a class="tag is-warn" href="/questions">Has {n} questions</a>"#),
+        1 => r#" <a class="tag is-warn" href="/needs-you">Has a question</a>"#.into(),
+        n => format!(r#" <a class="tag is-warn" href="/needs-you">Has {n} questions</a>"#),
     }
 }
 
@@ -1231,46 +1231,11 @@ fn notifications(n: &crate::model::Notifications, c: &Ctx) -> String {
     o
 }
 
-pub fn approvals(s: &Snapshot, c: &Ctx) -> String {
+/// The devices that approve with Touch ID or Face ID, on the Access page: a new one is listed at once, and one nobody
+/// meant to add can be removed while its first ten minutes run. Nothing when there are none.
+pub fn approver_devices(s: &Snapshot, c: &Ctx) -> String {
     let now = c.now;
-    let mut o = errors(s);
-    o.push_str(&page_head(
-        "Approvals",
-        if s.approver_keys.is_empty() {
-            "Requests waiting for a person's answer."
-        } else {
-            "Requests waiting for a person's answer, and the devices that approve with Touch ID or Face ID."
-        },
-    ));
-    let pending = s.pending_approvals();
-    if pending.is_empty() {
-        o.push_str(&crate::first_run::quiet(crate::first_run::approvals::TITLE));
-    } else {
-        o.push_str(r#"<section aria-labelledby="req-h">"#);
-        o.push_str(&sec_head("req-h", "Requests", Some(pending.len()), None));
-        o.push_str(r#"<div class="list">"#);
-        for a in &pending {
-            let _ = write!(
-                o,
-                r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><div class="row-sub">{}{}{}</div></div><div class="row-end"><span class="row-meta">{}</span>{}</div></div>"#,
-                tile("key", "warn"),
-                asker_title(&a.from),
-                ask_sub(a, |d| esc(&sentence(d))),
-                a.expires_at.map(|e| format!(" Expires {}.", esc(&until(e, now)))).unwrap_or_default(),
-                agent_words(a),
-                esc(&ago(a.created_at, now)),
-                approval_buttons(&a.id, &a.verb, a.strong, a.may_decide, c),
-            );
-        }
-        o.push_str("</div>");
-        if !c.can_act {
-            o.push_str(r#"<p class="hint">You can see these but not decide them here: that needs <code>admin</code> on the dashboard in the access policy, and the dashboard's delegate token (“The dashboard” in the docs).</p>"#);
-        }
-        o.push_str("</section>");
-    }
-
-    // The devices that approve with Touch ID or Face ID: a new one is listed here at once, and one nobody meant to add
-    // can be removed while its first ten minutes run.
+    let mut o = String::new();
     if !s.approver_keys.is_empty() {
         o.push_str(r#"<section aria-labelledby="keys-h">"#);
         o.push_str(&sec_head("keys-h", "Approving devices", Some(s.approver_keys.len()), None));
@@ -1892,15 +1857,20 @@ mod tests {
         assert!(o.contains(r#"<div class="mgroup is-paused">"#) && o.contains("Paused to a snapshot"), "{o}");
         assert!(!o.contains("rented-2</span></span> is offline"), "a paused box isn't a problem: {o}");
         assert!(o.contains("old-mini</span></span> is offline"), "a machine that's really offline still is: {o}");
-        assert!(o.contains(r#"<a href="/approvals">Needs you</a>"#), "{o}");
+        assert!(o.contains(r#"<a href="/needs-you">Needs you</a>"#), "{o}");
     }
 
-    /// Approvals has the requests and the approving devices; Access keeps the windows and nothing to decide.
+    /// A request opened on Needs you (`crate::todo`), as the first entry.
+    fn approvals(s: &Snapshot, c: &Ctx) -> String {
+        crate::todo::page(&crate::todo::entries(&[], &s.pending_approvals()), None, Ok(()), c)
+    }
+
+    /// Needs you has the requests; Access keeps the windows and the approving devices, and nothing to decide.
     #[test]
     fn approvals_and_access_are_separate_pages() {
         let s = crate::demo::Demo::new().snapshot();
         let a = approvals(&s, &ctx());
-        assert!(a.contains("<h1>Approvals</h1>") && a.contains(r#"action="/_/approvals/ap_7d21""#), "{a}");
+        assert!(a.contains("<h1>Needs you</h1>") && a.contains(r#"action="/_/approvals/ap_7d21""#), "{a}");
         let x = access(&s, &ctx());
         assert!(!x.contains("/_/approvals/ap_7d21") && x.contains(r#"id="win-h""#), "{x}");
     }

@@ -47,7 +47,6 @@ fn an_answer_is_read_off_the_card_as_shown() {
         {"question": "Why?", "kind": "text"}]}));
     let a = answers(&many, &fields(&[("q0", "0"), ("q0", "2"), ("t0", "and d"), ("t1", "because")])).unwrap();
     assert_eq!(a[0], QuestionAnswer { chosen: vec![0, 2], text: Some("and d".into()) });
-    assert_eq!(answer_lines(&many, &a), vec!["a, c, “and d”", "“because”"]);
     assert_eq!(answers(&many, &fields(&[("q0", "0")])).unwrap_err(), "Answer each question first.");
 }
 
@@ -98,11 +97,6 @@ fn the_list_puts_high_priority_and_stopped_sessions_first_then_the_oldest() {
     assert_eq!(keys(&[]), ["n/b/q_hi/1", "n/c/prompt/p1", "n/a/q_old/1", "n/a/q_new/1"]);
     let done = Answered {
         key: "n/a/q_old/1".into(),
-        node: "n".into(),
-        session_id: "a".into(),
-        session: "a@n".into(),
-        what: "old".into(),
-        lines: vec![],
         at: 0,
     };
     assert_eq!(keys(&[done]), ["n/b/q_hi/1", "n/c/prompt/p1", "n/a/q_new/1"], "answered here a moment ago");
@@ -113,11 +107,6 @@ async fn answered_recently_keeps_the_last_ten_for_a_day() {
     let r = Recent::default();
     let a = |n: i64| Answered {
         key: format!("k{}", n / 1000),
-        node: "n".into(),
-        session_id: "s".into(),
-        session: "s@n".into(),
-        what: String::new(),
-        lines: vec![],
         at: n,
     };
     for n in 0..12 {
@@ -135,12 +124,6 @@ fn a_questions_web_address_is_a_link_and_the_rest_stays_escaped() {
     assert!(html.contains(r#"<a href="https://signin.example.com/account/links" target="_blank" rel="noopener noreferrer">https://signin.example.com/account/links</a>"#), "{html}");
     assert!(html.contains("&lt;b&gt;sign in&lt;/b&gt;."), "{html}");
     assert_eq!(linked("no address here"), "no address here");
-}
-
-#[test]
-fn an_answered_rows_session_reads_like_the_waiting_cards() {
-    assert_eq!(session_label("pr-review@reviewer", "reviewer"), "<b>pr-review</b> on reviewer");
-    assert_eq!(session_label("a<b@n", "n"), "<b>a&lt;b</b> on n");
 }
 
 #[test]
@@ -179,7 +162,6 @@ fn a_lone_step_is_one_click_done_or_a_note_and_in_a_form_a_box_to_tick() {
         vec![QuestionAnswer { chosen: vec![0], text: Some("it's in the vault".into()) }],
         "words don't untick it"
     );
-    assert_eq!(answer_lines(&step, &both), vec!["Done, “it's in the vault”"]);
     let words = answers(&step, &fields(&[("t0", "the console is down")])).unwrap();
     assert_eq!(words, vec![QuestionAnswer { chosen: vec![], text: Some("the console is down".into()) }]);
     assert_eq!(answers(&step, &fields(&[])).unwrap_err(), "Choose an answer first.");

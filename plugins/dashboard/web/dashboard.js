@@ -175,7 +175,7 @@ function swapKeeping(target, html) {
   }
 }
 
-// The counts in the sidebar: questions waiting on the viewer, and requests they may decide. Every change (the live
+// The count by Needs you in the sidebar: questions waiting on the viewer plus requests they may decide. Every change (the live
 // stream, a refreshed view, an answer sent from this page) comes through here, and is announced as the
 // `fleetlayer:counts` event on document, {questions, approvals} (numbers), for whatever else shows them (the tab's icon).
 const setCounts = (() => {
@@ -197,7 +197,7 @@ const setCounts = (() => {
       c.setAttribute("aria-label", `${n} waiting`);
     });
   };
-  return (counts) => {
+  const set = (counts) => {
     let changed = false;
     for (const k of ["questions", "approvals"]) {
       const n = counts[k];
@@ -208,10 +208,12 @@ const setCounts = (() => {
       }
     }
     if (!changed) return;
-    show("data-questions", "/questions", now.questions ?? 0);
-    show("data-approvals", "/approvals", now.approvals ?? 0);
+    show("data-questions", "/needs-you", (now.questions ?? 0) + (now.approvals ?? 0));
     document.dispatchEvent(new CustomEvent("fleetlayer:counts", { detail: { questions: now.questions ?? 0, approvals: now.approvals ?? 0 } }));
   };
+  // One question fewer (answered on this page), whatever the counts were.
+  set.answered = () => set({ questions: Math.max(0, (now.questions ?? 1) - 1) });
+  return set;
 })();
 
 // On a phone the sidebar is a menu: the button opens it over the page; a tap outside it, a link in it or Escape
@@ -1082,7 +1084,7 @@ document.addEventListener("submit", (e) => {
   // Cmd+Enter (Ctrl+Enter off a Mac) sends the answer being typed (Nathan, 7 Dec); plain Enter stays a new line.
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.isComposing) return;
-    const f = e.target.closest?.("form.q-answer, .q-item .chat-prompt form");
+    const f = e.target.closest?.("form.q-answer, .todo-pane .chat-prompt form");
     if (!f) return;
     e.preventDefault();
     const send = f.querySelector('[data-step-send]:not([disabled])') || f.querySelector('button[type="submit"]:not([disabled])');
@@ -1102,7 +1104,7 @@ document.addEventListener("submit", (e) => {
 
   document.addEventListener("submit", async (e) => {
     const f = e.target;
-    if (!f.matches("form.q-answer, .q-item .chat-prompt form")) return;
+    if (!f.matches("form.q-answer, .todo-pane .chat-prompt form")) return;
     e.preventDefault();
     if (f.classList.contains("is-sending")) return;
     const card = f.closest(".chat-prompt");
@@ -1144,15 +1146,16 @@ document.addEventListener("submit", (e) => {
         // Answered: it goes at once (Nathan, 7 Dec: it used to sit there until the next live update), and the counts
         // that named it go down; the live view then puts it under "Answered recently".
         if (keep) delete keep.dataset.dirty;
-        const gone = f.closest(".q-item") || card;
+        const gone = card;
         gone.remove();
         document.querySelectorAll("#q-waiting .count").forEach((c) => {
           const n = Number(c.textContent) - 1;
           if (n > 0) c.textContent = String(n);
           else c.remove();
         });
-        const left = document.querySelector("[data-questions]");
-        if (left) setCounts({ questions: Math.max(0, Number(left.textContent || 0) - 1) });
+        setCounts.answered();
+        // On Needs you the next one opens in its place.
+        if (location.pathname === "/needs-you") location.assign("/needs-you");
       } else {
         controls.forEach((el) => { el.disabled = false; });
         if (!out && pressed && pressed.textContent.trim() === "Send") pressed.textContent = "Send again";

@@ -15,7 +15,7 @@ look around, not the only way in. The same dashboard works with a control plane 
 ## The pages
 
 The pages are down the left (on a phone, behind the Menu button), in three groups: what's happening (Overview,
-Sessions, Questions, Approvals, Managers, Events), the fleet (Machines, Capacity, Leases, Usage, Services, Sync, Architecture, Readings) and its
+Sessions, Needs you, Managers, Events), the fleet (Machines, Capacity, Leases, Usage, Services, Sync, Architecture, Readings) and its
 admin (People, Teams, Rules, Access, Guests).
 
 - **Overview**: what needs you first (an agent waiting at a prompt, a request to approve, an open admin window, an
@@ -77,16 +77,17 @@ admin (People, Teams, Rules, Access, Guests).
   service's clients (the `signin.clients` reading, which needs the `reading.publish` grant on the sign-in plugin) and
   the links (`/v1/links`). Behind a proxy that serves TLS, set `public_scheme: https` in `gateway.yaml` so the links say
   https.
-- **Questions**: everything your agents are waiting on you for, with the number in the sidebar: the questions they
-  asked without stopping (`fleetlayer ask`, [fleetlayer-questions](plugins/questions.md)) and sessions stopped on a
-  harness question or permission prompt. High priority and stopped sessions come first, then the oldest; each shows
-  its session (linked to its page), when it was asked, the question and its options. Answer in place (pick an
-  option, write your own words; Cmd+Enter, or Ctrl+Enter, sends) or open the session. A step for you to do
+- **Needs you**: everything waiting on you, in one list in the order it was asked, with its number in the sidebar: the
+  questions agents asked without stopping and the steps they left for you (`fleetlayer ask`, `--done`,
+  [fleetlayer-questions](plugins/questions.md)), sessions stopped on a harness question or permission prompt, and
+  requests waiting for your approval ([Approvals](approvals.md)). Each row is a title and who asked; the selected one
+  opens beside the list (on a phone, on its own) with the card that answers it: pick an option or write your own words
+  (Cmd+Enter, or Ctrl+Enter, sends), or Approve and Deny. A step for you to do
   (`fleetlayer ask --done`) shows its steps numbered and one **Done** that answers at once, with **Can't do it yet**
-  for a note instead. Only questions for you are listed (one `--to` someone else
-  isn't), and the answer goes as you, checked by the control plane and the asking node like the phone's. Answered
-  ones leave the list; what you answered here in the last day is under Answered recently. A session's page shows its
-  questions at the end of its conversation too, and Sessions marks a session that has one.
+  for a note instead. Only what's for you is listed (a question `--to` someone
+  else isn't), and an answer goes as you, checked by the control plane and the asking node like the phone's. Answered
+  ones leave the list and the next one opens. A session's page shows its questions at the end of its conversation
+  too, and Sessions marks a session that has one. `/questions` and `/approvals` lead here.
 
   Every page's tab shows how many things you can answer from the dashboard: these, and the requests waiting for your
   approval. The number is in the title ("(3) Overview · Fleetlayer") and on the tab's icon, as Gmail shows unread mail,
@@ -132,14 +133,10 @@ admin (People, Teams, Rules, Access, Guests).
   and how many sessions it holds on each node, linking to those sessions. Sessions no manager holds (a plain terminal)
   get their own list.
 - **Events**: the newest hundred events (webhooks, CI results, schedules) and which sessions each reached.
-- **Approvals**: requests waiting for a person's approval, with Approve and Deny ([Approvals](approvals.md)), and the
-  devices that approve with Touch ID or Face ID, a new one removable while its first ten minutes run. Words an agent
-  wrote into a request sit beside an orange bar. On a control plane whose approvals come only from people's devices
-  (`chain_approvals`, [Device chains](device-chains.md#control-planes-whose-approvals-come-only-from-chains)), the dashboard's
-  Approve is refused.
 - **Access**: the signed-in person's [Notifications](#notifications) (Slack, email or both for shares and mentions),
-  and the windowed roles (`docs/access-control.md`, "Windows"): which are open and until when, with Close now, and the
-  recent windows.
+  the windowed roles (`docs/access-control.md`, "Windows"): which are open and until when, with Close now, and the
+  recent windows, and the devices that approve with Touch ID or Face ID, a new one removable while its first ten
+  minutes run.
 - **Sync**: each folder the [file-sync plugin](guides/sync.md) keeps the same on other nodes, from the node that sends
   it: how many files, the version sent and when, files it left out, and each target's state (up to date, offline and
   waiting, waiting for an approval, refused by the access policy or failing, with what to do), from the `file-sync.set`
@@ -238,7 +235,7 @@ live view, opens it for the counts alone.
   its view at once, even with the cursor in an answer box, and after 30 seconds away opens the stream afresh: a
   laptop's sleep can leave a stream that looks open but carries nothing.
 - While the dashboard can't read the fleet from the control plane (a restart or a deploy), a refresh keeps what's on
-  screen and the page shows Reconnecting: the Questions page never says "Nothing waiting" because a read failed.
+  screen and the page shows Reconnecting: Needs you never says "Nothing waiting" because a read failed.
 - A heartbeat comment every 15 seconds keeps proxies from closing a quiet stream, and the answer carries
   `X-Accel-Buffering: no` and `Cache-Control: no-cache`. A proxy in front must not buffer or compress
   `text/event-stream` (Caddy and Traefik don't by default; nginx needs `proxy_buffering off` unless it honours that

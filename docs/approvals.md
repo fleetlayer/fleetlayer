@@ -13,7 +13,7 @@ You answer in whichever place you see it first:
 - **On your phone:** the Fleetlayer app's Approvals tab. Approve with Face ID, or Deny.
 - **On your Mac:** a window opens with the request, ready for your fingerprint. Touch to approve ("Touch ID to
   approve"), or press Deny.
-- **In the dashboard:** the Approvals page, from any browser you're signed in on.
+- **In the dashboard:** Needs you, from any browser you're signed in on.
 
 The first answer wins, and the others close. Every request and every answer goes into the audit log.
 
@@ -155,7 +155,7 @@ key is removed (or, while the Mac is still signing in, nothing is added), and so
 
 **Your first device, and every one after it.**
 - **The first device** you enrol approves as soon as you've confirmed it: you enrol a device to use it. It's listed
-  at once under "Approving devices" on the dashboard's Approvals page, and announced on the `access` channel
+  at once under "Approving devices" on the dashboard's Access page, and announced on the `access` channel
   (`access.approver`). If you didn't add it, Remove it there or from the phone.
 - **Every device after that** also needs a yes from one you already have. The enrolment request shows up on that
   device like any other request, and you approve it with Touch ID or Face ID there. It counts once both are done
