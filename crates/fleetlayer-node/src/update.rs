@@ -60,6 +60,9 @@ use sha2::{Digest, Sha256};
 use crate::Node;
 
 const REPO: &str = "fleetlayer/fleetlayer";
+/// Every binary a release ships: the same as release.yml's `BINARIES` (and main-macos.yml's, which main-build.yml
+/// reads too), which a test checks. One missing here is never updated (sc-10501: mail, plane-signer and cells stayed at
+/// their first-installed version).
 pub const BINARIES: &[&str] = &[
     "fleetlayer",
     "fleetlayer-node",
@@ -84,6 +87,8 @@ pub const BINARIES: &[&str] = &[
     "fleetlayer-machines",
     "fleetlayer-presence",
     "fleetlayer-questions",
+    "fleetlayer-mail",
+    "fleetlayer-plane-signer",
     "fleetlayer-capacity",
     "fleetlayer-spend",
     "fleetlayer-herdr-fleet",
@@ -94,6 +99,7 @@ pub const BINARIES: &[&str] = &[
     "fleetlayer-matrix",
     "fleetlayer-slack",
     "fleetlayer-approve-mac",
+    "fleetlayer-cells",
     "fleetlayer-sync-server",
 ];
 
@@ -1375,6 +1381,29 @@ mod tests {
         assert!(!newer("v0.1.0", "0.2.0"));
         assert!(!newer("nightly", "0.1.0"));
         assert_eq!(parse_version("v1.2.3-rc1"), Some((1, 2, 3)));
+    }
+
+    /// The binaries a node updates are the ones a release ships (sc-10501), so a new one can't be left out again.
+    #[test]
+    fn binaries_match_the_release_workflows() {
+        let ours: std::collections::BTreeSet<&str> = BINARIES.iter().copied().collect();
+        assert_eq!(ours.len(), BINARIES.len(), "a binary is named twice");
+        for (name, yml) in [
+            ("release.yml", include_str!("../../../.github/workflows/release.yml")),
+            ("main-macos.yml", include_str!("../../../.github/workflows/main-macos.yml")),
+        ] {
+            let doc: serde_json::Value = yaml_serde::from_str(yml).unwrap();
+            let list = doc["jobs"]["build"]["env"]["BINARIES"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: jobs.build.env.BINARIES"));
+            let theirs: std::collections::BTreeSet<&str> = list.split_whitespace().collect();
+            assert_eq!(ours, theirs, "update.rs's BINARIES and {name}'s differ");
+        }
+        // install.sh installs the same set (it skips one an older release doesn't have yet).
+        let install = include_str!("../../../install.sh");
+        let line = install.lines().find_map(|l| l.strip_prefix("binaries=\"")).expect("install.sh: binaries=\"…\"");
+        let theirs: std::collections::BTreeSet<&str> = line.trim_end_matches('"').split_whitespace().collect();
+        assert_eq!(ours, theirs, "update.rs's BINARIES and install.sh's differ");
     }
 
     fn release(dir: &Path, content: &str, skill: Option<&str>) {
