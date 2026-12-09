@@ -336,10 +336,78 @@ pub async fn remove(db: &Db, tenant: &str) -> anyhow::Result<bool> {
     Ok(r.rows_affected() > 0)
 }
 
+tokio::task_local! {
+    static ONE_VIEW: OneView;
+}
+
+/// A node's sessions as the database holds them.
+type NodeSessions = Arc<Vec<serde_json::Value>>;
+
+/// What [`consistently`] keeps for the work it runs: each tenant's policy, the fleet's directory and each node's
+/// sessions, each read once.
+#[derive(Default)]
+struct OneView {
+    policy: std::sync::Mutex<HashMap<String, Arc<Compiled>>>,
+    fleet: std::sync::Mutex<Option<Arc<Fleet>>>,
+    node_sessions: std::sync::Mutex<HashMap<(String, String), NodeSessions>>,
+    recorded_tabs: std::sync::Mutex<HashMap<(String, String, String), Vec<String>>>,
+}
+
+/// Run `work` (one request's many access decisions) on one view of the policy and the directory: each is checked
+/// against the database once, not before every decision. A person's `GET /v1/fleet` decides a few hundred times, and
+/// checked each time it made 5,400 statements and took 140 ms on a quiet copy of a 90-session fleet (1-5 s on the busy
+/// plane, sc-11652). A change made meanwhile applies from the next request, as it would had the request come a moment
+/// earlier. One request's decisions only: never wrap a loop, a stream or a connection, whose decisions would then
+/// stay on a view that a revoked rule no longer matches.
+pub async fn consistently<F: std::future::Future>(work: F) -> F::Output {
+    if ONE_VIEW.try_with(|_| ()).is_ok() {
+        return work.await;
+    }
+    ONE_VIEW.scope(OneView::default(), work).await
+}
+
+/// `node`'s sessions as [`crate::db::node_sessions`] reads them, read once under [`consistently`].
+async fn node_sessions(db: &Db, tenant: &str, node: &str) -> anyhow::Result<NodeSessions> {
+    let key = (tenant.to_string(), node.to_string());
+    if let Ok(Some(s)) =
+        ONE_VIEW.try_with(|v| v.node_sessions.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned())
+    {
+        return Ok(s);
+    }
+    let s = Arc::new(crate::db::node_sessions(db, tenant, node).await?);
+    let _ = ONE_VIEW.try_with(|v| v.node_sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(key, s.clone()));
+    Ok(s)
+}
+
+/// The tabs the session `id` on `node` went by ([`crate::db::recorded_tabs`]), read once under [`consistently`].
+async fn recorded_tabs(db: &Db, tenant: &str, node: &str, id: &str) -> anyhow::Result<Vec<String>> {
+    let key = (tenant.to_string(), node.to_string(), id.to_string());
+    if let Ok(Some(t)) =
+        ONE_VIEW.try_with(|v| v.recorded_tabs.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned())
+    {
+        return Ok(t);
+    }
+    let t = crate::db::recorded_tabs(db, tenant, node, id).await?;
+    let _ = ONE_VIEW.try_with(|v| v.recorded_tabs.lock().unwrap_or_else(|e| e.into_inner()).insert(key, t.clone()));
+    Ok(t)
+}
+
 impl Authz {
     /// The policy that decides in a tenant: its stored version 2 policy, else the built-in default ([`effective`]),
-    /// reloaded when the stored text changed (`acl apply` from another process).
+    /// reloaded when the stored text changed (`acl apply` from another process). Under [`consistently`], read once.
     pub async fn policy(&self, db: &Db, tenant: &str) -> anyhow::Result<Arc<Compiled>> {
+        if let Ok(Some(c)) =
+            ONE_VIEW.try_with(|v| v.policy.lock().unwrap_or_else(|e| e.into_inner()).get(tenant).cloned())
+        {
+            return Ok(c);
+        }
+        let c = self.policy_now(db, tenant).await?;
+        let _ = ONE_VIEW
+            .try_with(|v| v.policy.lock().unwrap_or_else(|e| e.into_inner()).insert(tenant.to_string(), c.clone()));
+        Ok(c)
+    }
+
+    async fn policy_now(&self, db: &Db, tenant: &str) -> anyhow::Result<Arc<Compiled>> {
         let (text, builtin_default) = effective(db, tenant).await?;
         if builtin_default {
             if self.policy.read().await.contains_key(tenant) {
@@ -372,8 +440,17 @@ impl Authz {
         Ok(c)
     }
 
-    /// Who belongs where, reloaded when it changed.
+    /// Who belongs where, reloaded when it changed. Under [`consistently`], read once.
     pub async fn fleet(&self, db: &Db) -> anyhow::Result<Arc<Fleet>> {
+        if let Ok(Some(f)) = ONE_VIEW.try_with(|v| v.fleet.lock().unwrap_or_else(|e| e.into_inner()).clone()) {
+            return Ok(f);
+        }
+        let f = self.fleet_now(db).await?;
+        let _ = ONE_VIEW.try_with(|v| *v.fleet.lock().unwrap_or_else(|e| e.into_inner()) = Some(f.clone()));
+        Ok(f)
+    }
+
+    async fn fleet_now(&self, db: &Db) -> anyhow::Result<Arc<Fleet>> {
         let version = Fleet::version(db).await?;
         if let Some((v, f)) = &*self.fleet.read().await
             && *v == version
@@ -691,12 +768,12 @@ pub async fn session_names(app: &App, tenant: &str, target: &str) -> Vec<String>
     if name.is_empty() || name == "-" || name.contains(':') {
         return only();
     }
-    let Ok(sessions) = crate::db::node_sessions(&app.db, tenant, node).await else { return only() };
+    let Ok(sessions) = node_sessions(&app.db, tenant, node).await else { return only() };
     let mut tabs: Vec<String> = vec![];
     let mut ids: Vec<String> = vec![];
     // A name that is one session's ID and another's tab is the session with that ID.
     let by_id = sessions.iter().any(|s| s["sessionId"].as_str() == Some(name));
-    for s in &sessions {
+    for s in sessions.iter() {
         let id = s["sessionId"].as_str().unwrap_or_default();
         let tab = s["meta"]["tab"].as_str().filter(|t| !t.is_empty());
         if id == name || (!by_id && tab == Some(name)) {
@@ -728,7 +805,7 @@ pub async fn session_names(app: &App, tenant: &str, target: &str) -> Vec<String>
     }
     // An ended session, or one that has had other tabs: every tab name it went by is recorded, newest first.
     for id in ids.clone().iter().chain(std::iter::once(&name.to_string())) {
-        for t in crate::db::recorded_tabs(&app.db, tenant, node, id).await.unwrap_or_default() {
+        for t in recorded_tabs(&app.db, tenant, node, id).await.unwrap_or_default() {
             if !tabs.contains(&t) {
                 tabs.push(t);
             }
@@ -2090,6 +2167,29 @@ async fn read_allowed_in(
 
 #[cfg(test)]
 mod tests {
+    /// A request's decisions are made on one view of the policy, read once (sc-11652: a person's fleet read decided
+    /// a few hundred times and read the policy before each); the next request sees a change.
+    #[tokio::test]
+    async fn one_request_decides_on_one_view_of_the_policy() {
+        let app = crate::peers::tests::app().await;
+        let t = crate::db::DEFAULT_TENANT;
+        super::store(&app.db, t, "version: 2\ndefault: deny\n").await.unwrap();
+        let first = app.authz.policy(&app.db, t).await.unwrap();
+        super::consistently(async {
+            let a = app.authz.policy(&app.db, t).await.unwrap();
+            super::store(&app.db, t, "version: 2\ndefault: allow\n").await.unwrap();
+            let b = app.authz.policy(&app.db, t).await.unwrap();
+            assert!(std::sync::Arc::ptr_eq(&a, &b), "the same view for the whole request");
+            assert!(std::sync::Arc::ptr_eq(&a, &first));
+            // Nested, the same view still.
+            let c = super::consistently(async { app.authz.policy(&app.db, t).await.unwrap() }).await;
+            assert!(std::sync::Arc::ptr_eq(&a, &c));
+        })
+        .await;
+        let next = app.authz.policy(&app.db, t).await.unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&next, &first), "the next request sees the change");
+    }
+
     #[test]
     fn a_person_is_refused_in_plain_words_and_an_agent_in_policy_terms() {
         let p = super::refusal("person:masha", "attach", "fitness@app-builds", "no rule allows it");
