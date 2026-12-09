@@ -17,3 +17,6 @@
 - **The key log asks its witnesses at most once a minute**, the rate a witness list promises for it, and a log's key
   and origin come from its secret alone (`fleetlayer_tlog::key_leaf::log_signer`), so a hosted cell's log can be listed
   with witnesses before the cell exists.
+- **A control plane set up before the key log keeps working until an admin vouches for its key.** Nodes that trust it
+  and have no witnesses take signed records unchecked against the log until an admin runs `fleetlayer plane root
+  key-log`, with a notice on their health; from then on they check.

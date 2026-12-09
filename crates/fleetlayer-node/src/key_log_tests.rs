@@ -364,6 +364,34 @@ async fn an_older_plane_is_taken_unchecked_only_where_nothing_was_relied_on() {
     assert!(e.why.contains("doesn't serve the key log"), "{e:?}");
 }
 
+/// A plane set up before the key log has no admin binding for its key until an admin runs `fleetlayer plane root
+/// key-log`: a node that trusts it and has no witnesses goes on taking signed records (as before the log), never one
+/// with witnesses or a hosted one, and once a key was kept, a binding that's gone doesn't let anything through.
+#[tokio::test]
+async fn an_unvouched_log_is_taken_unchecked_only_by_a_trusting_node_that_kept_no_key() {
+    crate::test_watchdog::watch();
+    let a = admin(1);
+    let root = root_named("fr_x", vec![a.admin().clone()]);
+    let mut f = Fake::new("fr_x", 3, &a);
+    let bound = std::mem::take(&mut f.bindings);
+    let dir = tempfile::tempdir().unwrap();
+    check(dir.path(), &f, None, &root, &[policy(1, false)], NOW).await.unwrap();
+    let w = f.witnesses();
+    let e = check(dir.path(), &f, Some(&w), &root, &[policy(1, false)], NOW).await.unwrap_err();
+    assert!(e.why.contains("vouched"), "{e:?}");
+    assert!(check_in(dir.path(), &f, None, true, &root, &[policy(1, false)], NOW).await.is_err());
+    // Vouched for: checked from then on, and a binding that later goes missing doesn't make it unchecked again.
+    f.bindings = bound;
+    f.log(Kind::Policy, "default", 1);
+    check(dir.path(), &f, None, &root, &[policy(1, false)], NOW + REUSE).await.unwrap();
+    f.bindings.clear();
+    restart(dir.path()).await;
+    let e = check(dir.path(), &f, None, &root, &[policy(2, false)], NOW + REUSE + LAG_WITHOUT_WITNESSES + 1)
+        .await
+        .unwrap_err();
+    assert!(e.why.contains("vouched"), "{e:?}");
+}
+
 #[tokio::test]
 async fn evidence_is_kept_once_until_acknowledged() {
     crate::test_watchdog::watch();

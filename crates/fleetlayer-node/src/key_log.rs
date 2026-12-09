@@ -294,7 +294,8 @@ struct Loaded {
     /// When the plane was last asked (this node's clock, seconds), and why that refresh failed, if it did.
     asked: Option<i64>,
     failed: Option<Refused>,
-    /// The plane doesn't serve the key log at all, and nothing was relied on yet: records are taken unchecked.
+    /// The plane doesn't serve the key log at all, or no admin vouched for its key yet, and nothing was relied on yet:
+    /// records are taken unchecked (only by a node that trusts its plane and has no witnesses).
     unserved: bool,
 }
 
@@ -915,12 +916,28 @@ async fn refresh_from(dir: &Path, home: &Home, src: &impl Source, w: Option<&Wit
         }
         return Err(not_yet("the control plane doesn't serve the key log"));
     };
+    // A plane whose key log no admin has vouched for yet (one set up before the log, until an admin runs `fleetlayer
+    // plane root key-log`): like one that doesn't serve the log, taken unchecked only by a node that trusts its plane,
+    // has no witnesses and never kept a key. One that kept a key goes on standing by it.
+    if w.is_none() && !hosted && vouched(&reply.log_key, &reply.bindings, root, now).is_none() {
+        let mut st = lock(home);
+        st.unserved = st.kept.key.is_none();
+        if st.unserved {
+            set_notice(Some(
+                "no admin has vouched for the control plane's key log key yet (an admin runs `fleetlayer plane root \
+                 key-log`): signed records are taken unchecked against it"
+                    .into(),
+            ));
+            return Ok(None);
+        }
+    }
     let kept = {
         let mut st = lock(home);
         st.unserved = false;
         st.kept.clone()
     };
     clear_notice_if("doesn't serve the key log");
+    clear_notice_if("no admin has vouched");
     let Checked { next, cp, log, changed, anchored } = check_checkpoint(&kept, w, root, &reply, now)?;
     // The plane root's own version: a new key is kept only once its log shows it as newest.
     let head = Record { kind: Kind::Root.name().into(), subject: root.root.clone(), seq: root.version, hash: root.hash.clone(), held: true };
