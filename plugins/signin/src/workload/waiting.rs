@@ -263,7 +263,7 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
         body.push_str(
             "<p class=\"row-warn\"><svg class=\"i\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 4 3 20h18Z\"/>\
              <path d=\"M12 10v4M12 17v.5\"/></svg><span>The list of machines waiting is nearly full, so a new machine may \
-             be refused until older requests lapse, a day after each was made. Requests for machines outside your fleet \
+             be refused until older requests lapse, which takes a day at most. Requests for machines outside your fleet \
              aren't shown.</span></p>",
         );
     }
