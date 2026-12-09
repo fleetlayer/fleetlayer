@@ -82,7 +82,8 @@ pub async fn post_node_restart(
 
 /// `DELETE /v1/nodes/restart?node=<node>`: stop a node's Restart sessions under way (sc-10491), for the person who
 /// started it or an admin. The session being restarted finishes, and no other starts; the node's `restarting` then
-/// says `stopped`. Answers `{node, done, of}`: how far it got. Never for a page's chat.
+/// says `stopped`. Answers `{node, done, of}`: how far it got; 409 when none they may stop is under way there (someone
+/// else's roll is answered the same, so the answer tells nothing of a node they may not see). Never for a page's chat.
 pub async fn delete_node_restart(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -92,10 +93,8 @@ pub async fn delete_node_restart(
     let (tenant, who, _) = acting_person_by(&app, &headers, "stops a node's restart", &q.node, refused).await?;
     let handle = who.strip_prefix("person:").unwrap_or_default();
     let admin = crate::security::admins(&app, &tenant).await.iter().any(|a| a == handle);
-    let (done, of) = crate::rolling::stop(&app, &tenant, &q.node, &who, admin).map_err(|e| {
-        let code = if e.starts_with("someone else") { StatusCode::FORBIDDEN } else { StatusCode::CONFLICT };
-        (code, format!("{}: {e}", q.node))
-    })?;
+    let (done, of) = crate::rolling::stop(&app, &tenant, &q.node, &who, admin)
+        .map_err(|e| (StatusCode::CONFLICT, format!("{}: {e}", q.node)))?;
     Ok(Json(serde_json::json!({"node": q.node, "done": done, "of": of})))
 }
 
@@ -154,15 +153,30 @@ mod tests {
         let speak = as_sam("speak", "pages-chat-3").await;
         let e = stop(speak).await.unwrap_err();
         assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("doesn't stop"), "{}", e.1);
-        let e = stop(dash.clone()).await.unwrap_err();
-        assert!(e.0 == StatusCode::CONFLICT && e.1.contains("no restart"), "nothing under way: {}", e.1);
+        let nothing = stop(dash.clone()).await.unwrap_err();
+        assert!(
+            nothing.0 == StatusCode::CONFLICT && nothing.1.contains("no restart"),
+            "nothing under way: {}",
+            nothing.1
+        );
         crate::rolling::under_way(DEFAULT_TENANT, "laptop", "person:someone", 4);
         let e = stop(dash.clone()).await.unwrap_err();
-        assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("only they or an admin"), "{}", e.1);
+        assert_eq!(e, nothing, "someone else's is answered as none: it says nothing of a node they may not see");
+        // An admin stops anyone's.
+        let i = crate::people::NewInvite { handle: "ada", role: "admin", teams: &[], person: None };
+        let code = crate::people::invite(db, DEFAULT_TENANT, i, "admin").await.unwrap();
+        let r = crate::people::invite_redeem(db, &code, crate::people::Redeemer::New { display_name: "ada" });
+        let ada = r.await.unwrap().person;
+        let mut as_ada = bearer(&db::add_token(db, DEFAULT_TENANT, "dashboard-ada", "delegate").await.unwrap());
+        as_ada.insert(PERSON_HEADER, ada.parse().unwrap());
+        let Json(ok) = stop(as_ada).await.unwrap();
+        assert_eq!(ok, serde_json::json!({"node": "laptop", "done": 0, "of": 4}));
+        // Its starter stops their own.
         crate::rolling::under_way(DEFAULT_TENANT, "laptop", "person:sam", 4);
         let Json(ok) = stop(dash.clone()).await.unwrap();
         assert_eq!(ok, serde_json::json!({"node": "laptop", "done": 0, "of": 4}));
         let shown = crate::rolling::shown(DEFAULT_TENANT, "laptop").unwrap();
+        crate::rolling::forget(DEFAULT_TENANT, "laptop");
         assert_eq!(shown["stopped"], true);
     }
 }

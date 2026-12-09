@@ -79,11 +79,10 @@ pub(crate) async fn node_restart_stop(
         (Source::Control(c), person) => c.delete_for(&path, person).await,
     };
     match answer {
-        Ok(a) => {
+        Ok(_) => {
             tracing::info!(who = %v.label(), %node, "a node's restart stopped, from the dashboard");
             app.cache.forget().await;
-            let (done, of) = (a["done"].as_u64().unwrap_or_default(), a["of"].as_u64().unwrap_or_default());
-            back(true, &format!("Stopping on {node}: {done} of {of} restarted. The one under way finishes first."))
+            back(true, &format!("Stopping on {node} after the session it's restarting now."))
         }
         Err(Failed::Refused(m) | Failed::Missing(m)) => {
             back(false, &format!("Not stopped: {}.", m.trim_end_matches('.')))
@@ -170,9 +169,9 @@ fn progress(r: &Value, name: impl Fn(&str) -> Option<String>) -> String {
     let named = |v: &Value| v.as_str().and_then(&name);
     let skipped = r["skipped"].as_array().map(Vec::len).unwrap_or_default();
     let mut words = if r["stopped"] == true && r["ended"] == true {
-        format!("Stopped after restarting {done} of {of} sessions")
+        format!("Stopped after {done} of {of}")
     } else if r["stopped"] == true {
-        format!("Stopping once the session under way is back: {done} of {of} done")
+        format!("Stopping after this one: {done} of {of} done")
     } else if r["ended"] == true {
         format!("Restarted {done} of {of} sessions")
     } else {
@@ -203,9 +202,9 @@ mod tests {
         assert_eq!(progress(&r, name), "Restarted 1 of 3 sessions; stopped at a session.");
         let r =
             serde_json::json!({"of": 3, "done": 1, "current": "s1", "skipped": [], "stopped": true, "ended": false});
-        assert_eq!(progress(&r, name), "Stopping once the session under way is back: 1 of 3 done.");
+        assert_eq!(progress(&r, name), "Stopping after this one: 1 of 3 done.");
         let r = serde_json::json!({"of": 3, "done": 2, "skipped": [], "stopped": true, "ended": true});
-        assert_eq!(progress(&r, name), "Stopped after restarting 2 of 3 sessions.");
+        assert_eq!(progress(&r, name), "Stopped after 2 of 3.");
     }
 
     #[test]

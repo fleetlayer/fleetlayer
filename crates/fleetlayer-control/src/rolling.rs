@@ -73,11 +73,13 @@ pub fn mark_yours(fleet: &mut Value, tenant: &str, who: &str) {
 pub fn stop(app: &App, tenant: &str, node: &str, who: &str, admin: bool) -> Result<(usize, usize), &'static str> {
     let answer = {
         let mut all = rolls();
+        // Someone else's roll is answered as none at all: the answer says nothing about a node they may not see.
+        let none = "no restart of its sessions that you started is under way";
         let Some(r) = all.get_mut(&(tenant.to_string(), node.to_string())).filter(|r| r.ended.is_none()) else {
-            return Err("no restart of its sessions is under way");
+            return Err(none);
         };
         if r.by != who && !admin {
-            return Err("someone else is restarting its sessions: only they or an admin can stop it");
+            return Err(none);
         }
         r.stopped = true;
         (r.done, r.of)
@@ -91,6 +93,12 @@ pub fn stop(app: &App, tenant: &str, node: &str, who: &str, admin: bool) -> Resu
 #[cfg(test)]
 pub fn under_way(tenant: &str, node: &str, by: &str, of: usize) {
     rolls().insert((tenant.into(), node.into()), Roll { by: by.into(), of, ..Default::default() });
+}
+
+/// Forget `node`'s roll: for tests, which share this process's rolls.
+#[cfg(test)]
+pub fn forget(tenant: &str, node: &str) {
+    rolls().remove(&(tenant.to_string(), node.to_string()));
 }
 
 /// Take session `id` as the roll's next, unless it was stopped: one step, so a stop never lands between the check and
@@ -295,6 +303,7 @@ mod tests {
         assert_eq!(fleet["nodes"][0]["restarting"]["yours"], true);
         assert!(fleet["nodes"][1].get("restarting").is_none(), "a node with no roll gets nothing");
         mark_yours(&mut fleet, "t-stop", "person:lee");
+        forget("t-stop", "box");
         assert_eq!(fleet["nodes"][0]["restarting"]["yours"], false, "only who started it");
     }
 

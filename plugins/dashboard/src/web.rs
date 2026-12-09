@@ -2898,7 +2898,10 @@ mod tests {
         // Stop (sc-10491): sent as the person, its answer said.
         let r = post_form(&app, "/_/nodes/laptop/restart/stop", &sam, format!("csrf={csrf}")).await;
         let to = r.headers()[header::LOCATION].to_str().unwrap().to_string();
-        assert!(get_page(&app, &to, &sam).await.contains("Stopping on laptop: 1 of 3 restarted."), "{to}");
+        assert!(
+            get_page(&app, &to, &sam).await.contains("Stopping on laptop after the session it&#39;s restarting now."),
+            "{to}"
+        );
         let said = seen.lock().unwrap().clone();
         assert!(said.contains(&("stop restart node=laptop".into(), Some("p_sam".into()))), "{said:?}");
         // A forged form, a node outside the view: nothing reaches the control plane.
@@ -2906,6 +2909,10 @@ mod tests {
         let r = post_form(&app, "/_/nodes/laptop/restart", &sam, "csrf=forged".into()).await;
         assert_ne!(r.status(), StatusCode::SEE_OTHER);
         let r = post_form(&app, "/_/nodes/billing/restart", &sam, format!("csrf={csrf}")).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        let r = post_form(&app, "/_/nodes/laptop/restart/stop", &sam, "csrf=forged".into()).await;
+        assert_ne!(r.status(), StatusCode::SEE_OTHER);
+        let r = post_form(&app, "/_/nodes/billing/restart/stop", &sam, format!("csrf={csrf}")).await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
         assert_eq!(seen.lock().unwrap().len(), before);
     }
