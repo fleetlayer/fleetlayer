@@ -60,6 +60,14 @@ import Testing
 
         """
 
+    /// The apps' pictures show the made-up proposal in its parts, as a real one would be.
+    @Test func theDemoProposalReadsInItsParts() throws {
+        let parts = try #require(FleetlayerDetail(DemoProposal.detail).parts)
+        #expect(parts.summary.contains("every agent on every machine"))
+        #expect(parts.change.first?.text == "@@ -2,3 +2,4 @@")
+        #expect(parts.full.map(\.text).first == "Keep commits small.")
+    }
+
     @Test func aProposalReadsInItsParts() throws {
         let parts = try #require(FleetlayerDetail(Self.proposal).parts)
         #expect(parts.outside == nil)
