@@ -1709,7 +1709,7 @@ mod tests {
         let file = |who: &'static str, id: &'static str| {
             let app = app.clone();
             async move {
-                crate::approvals::file_as(&app, DEFAULT_TENANT, id, who, "call", "tool:deploy", 0, "deploy it")
+                crate::approvals::file_as(&app, DEFAULT_TENANT, id, who, "call", "tool:deploy", 0, "deploy it", None)
                     .await
                     .unwrap();
             }

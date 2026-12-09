@@ -221,8 +221,8 @@ pub async fn file_support(
     }
 }
 
-/// File a request with an ID chosen beforehand (an approver key's enrolment keeps it), and announce it. Always files:
-/// for requests that need the person whatever the policy says.
+/// File a request with an ID chosen beforehand (an approver key's enrolment keeps it), and announce it, to `goes_to`
+/// (None for the tenant's admins). Always files: for requests that need the person whatever the policy says.
 pub async fn file_as(
     app: &App,
     tenant: &str,
@@ -232,8 +232,10 @@ pub async fn file_as(
     target: &str,
     hold_ms: i64,
     detail: &str,
+    goes_to: Option<&str>,
 ) -> anyhow::Result<Status> {
-    file_with_id(app, tenant, id, who, verb, target, hold_ms, Some(detail), Filing::default()).await
+    file_with_id(app, tenant, id, who, verb, target, hold_ms, Some(detail), Filing { goes_to, ..Filing::default() })
+        .await
 }
 
 async fn file_with_id(

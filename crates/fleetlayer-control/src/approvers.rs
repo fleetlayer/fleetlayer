@@ -207,8 +207,8 @@ fn valid_name(name: &str) -> bool {
         && !name.chars().any(|c| c.is_control() || fleetlayer_protocol::plain::is_hidden(c))
 }
 
-/// Enrol a key for person `handle`, asked by `who` (`<tab>@<node>`): stored as pending, and a request filed that only
-/// that person can approve.
+/// Enrol a key for person `handle`, any member of the tenant, asked by `who` (`<tab>@<node>`): stored as pending, and a
+/// request filed that only that person can approve.
 pub async fn enroll(
     app: &App,
     tenant: &str,
@@ -238,10 +238,10 @@ pub async fn enroll(
     }
     let fleet = app.authz.fleet(&app.db).await.map_err(|e| e.to_string())?;
     let t = fleet.tenant(tenant).ok_or("no such tenant")?;
-    match t.people.get(handle) {
-        Some(p) if p.role == "admin" => {}
-        Some(_) => return Err(format!("person:{handle} isn't one of the tenant's admins, who decide requests")),
-        None => return Err(format!("person:{handle} isn't a member of the tenant")),
+    // Anyone in the tenant enrols a key for themselves (sc-10502): it decides only what they may decide (the requests
+    // that go to them, and an admin's), checked on every use by `stepup::person_may_decide`.
+    if !t.people.contains_key(handle) {
+        return Err(format!("person:{handle} isn't a member of the tenant"));
     }
     let id = format!("{PREFIX}{}", new_id());
     let target = format!("approver:{handle}/{id}");
@@ -279,10 +279,23 @@ pub async fn enroll(
     if added != 1 {
         return Err(format!("person:{handle} already has {MAX_KEYS} approver keys: remove one first"));
     }
-    let filed =
-        crate::approvals::file_as(app, tenant, &request_id, who, "enroll", &target, crate::policy::ONCE, &detail)
-            .await
-            .map_err(|e| e.to_string())?;
+    // It goes to its own person, not the admins (sc-10502): only they approve it, so only they are asked, and a member,
+    // who decides only what goes to her, can take its passkey step (`signin::post_stepup`) and vouch for it from her
+    // first key.
+    let to = format!("person:{handle}");
+    let filed = crate::approvals::file_as(
+        app,
+        tenant,
+        &request_id,
+        who,
+        "enroll",
+        &target,
+        crate::policy::ONCE,
+        &detail,
+        Some(&to),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     let _ = filed;
     Ok(Enrolled {
         id: id.clone(),
@@ -801,5 +814,69 @@ mod tests {
         assert_eq!(enrols("enroll", "approver:nathan/x"), None);
         assert_eq!(enrols("call", "approver:nathan/apk_x"), None);
         assert!(valid_name("MacBook Touch ID") && !valid_name("") && !valid_name(" x") && !valid_name("a\nb"));
+    }
+
+    /// A member who isn't an admin enrols a key for herself (sc-10502): once she confirms it, it decides the requests
+    /// that go to her, and still not the ones that go to the tenant's admins.
+    #[tokio::test]
+    async fn a_member_enrols_a_key_that_decides_only_her_own_requests() {
+        use ring::rand::SystemRandom;
+        use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+        use std::sync::Arc;
+        let app = Arc::new(App {
+            db: crate::db::open_memory().await.unwrap(),
+            links: Default::default(),
+            hook_limits: Default::default(),
+            admin_token_hash: crate::revocation::AdminToken::fixed(None),
+            streams: Default::default(),
+            authz: Default::default(),
+            audit: crate::audit::Audit::new(None),
+        });
+        let db = &app.db;
+        let i = crate::people::NewInvite { handle: "kim", role: "member", teams: &[], person: None };
+        let code = crate::people::invite(db, crate::db::DEFAULT_TENANT, i, "admin").await.unwrap();
+        let kim = crate::people::invite_redeem(db, &code, crate::people::Redeemer::New { display_name: "Kim" })
+            .await
+            .unwrap()
+            .person;
+        let rng = SystemRandom::new();
+        let pair = || {
+            let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, doc.as_ref(), &rng).unwrap()
+        };
+        let (sign, read) = (pair(), pair());
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let t = crate::db::DEFAULT_TENANT;
+        let (sk, rk) = (b64(sign.public_key().as_ref()), b64(read.public_key().as_ref()));
+        let e = enroll(&app, t, "person:kim", "device phone", "kim", "Kim's phone", &sk, &rk, None).await.unwrap();
+        assert!(
+            enroll(&app, t, "person:ana", "device phone", "ana", "Phone", &sk, &rk, None).await.is_err(),
+            "not a member"
+        );
+        assert!(matches!(confirm(db, t, &e.id, &e.request, &kim, true, None).await.unwrap(), Step::Active { .. }));
+        for (id, goes_to) in [("ap_hers", Some("person:kim")), ("ap_admins", None)] {
+            sqlx::query(
+                "INSERT INTO approvals (tenant, id, subject, verb, target, status, hold_ms, created_at, goes_to)
+                 VALUES ('default', ?, 'build@laptop', 'call', 'tool:deploy@laptop', 'pending', 0, ?, ?)",
+            )
+            .bind(id)
+            .bind(now_ms())
+            .bind(goes_to)
+            .execute(db)
+            .await
+            .unwrap();
+        }
+        let issuer = crate::api::signin_issuer();
+        let decide = async |id: &str| {
+            let r = request(db, t, id).await.unwrap().unwrap();
+            let msg = decision_bytes_v2(t, issuer.as_deref(), &r, true).unwrap();
+            let mut h = axum::http::HeaderMap::new();
+            h.insert(KEY_HEADER, e.id.parse().unwrap());
+            h.insert(SIGNATURE_HEADER, b64(sign.sign(&rng, &msg).unwrap().as_ref()).parse().unwrap());
+            check_decision(&app, t, &h, &r, true).await
+        };
+        let (_, pid, as_admin) = decide("ap_hers").await.unwrap();
+        assert_eq!((pid.as_str(), as_admin), (kim.as_str(), false));
+        assert!(decide("ap_admins").await.unwrap_err().contains("isn't one of the tenant's admins"));
     }
 }
