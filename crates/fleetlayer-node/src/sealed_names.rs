@@ -165,11 +165,18 @@ pub fn start(node: &Node) {
 }
 
 /// Whether a send from here must seal its address: this node seals names already, or the control plane says it does
-/// now. Refused when the plane can't be asked, rather than sending a name it may expect sealed.
+/// now. Its last welcome answers that without asking again, so a send goes through while the plane restarts or is slow
+/// (sc-11763); a plane that comes back sealing stops what this worked out in the clear (sc-10145). Asked from the
+/// fleet only before any welcome, and refused when the plane can't be asked then, rather than sending a name it may
+/// expect sealed.
 pub async fn sealing(node: &Node) -> Result<bool, RpcError> {
     let generation = node.link.sealed_generation();
     if on(node) {
         return Ok(true);
+    }
+    if node.link.welcomed_unsealed() {
+        crate::link::named_clear(generation);
+        return Ok(false);
     }
     let Some(f) = crate::sealed::fleet(node).await else {
         return Err(RpcError::not_here(
@@ -882,5 +889,29 @@ mod tests {
         // Stale, or sealed to another node: not opened.
         assert!(open_with("server", &server, &both, &sealed, ms + MAX_AGE_MS + 1).is_err());
         assert!(open_with("elsewhere", &server, &both, &sealed, ms).is_err());
+    }
+
+    /// A send doesn't ask the control plane again whether names are sealed when its welcome already said they aren't, so
+    /// it goes through while the plane restarts (sc-11763: sends refused on a node during a deploy). With no welcome yet,
+    /// and no plane to ask, it's refused as before; once the node begins sealing, it seals.
+    #[tokio::test]
+    async fn a_welcome_without_sealing_answers_while_the_plane_cant_be_asked() {
+        let home = tempfile::tempdir().unwrap();
+        let node = crate::Node::for_test(home.path());
+        crate::sealed::forget_fleet();
+        let e = super::sealing(&node).await.unwrap_err();
+        assert!(e.message.contains("couldn't ask the control plane"), "{}", e.message);
+
+        node.link.set_welcomed_unsealed(true);
+        assert!(!super::sealing(&node).await.unwrap(), "the welcome's answer, with no link to ask");
+
+        // Held to its generation inside a request: the node beginning to seal stops what it worked out in the clear.
+        crate::link::one_request(async {
+            assert!(!super::sealing(&node).await.unwrap());
+            node.link.began_sealing();
+            assert!(node.link.peer().await.is_none(), "a clear name worked out before sealing isn't sent");
+        })
+        .await;
+        assert!(super::sealing(&node).await.unwrap(), "sealed from then on");
     }
 }
