@@ -2650,6 +2650,22 @@ fn the_source_is_what_the_trusted_proxy_appended() {
     assert_eq!(s(&HeaderMap::new(), None, 1), "unknown");
 }
 
+/// With no proxy said to be in front, a client's own X-Forwarded-For chooses nothing: each forged entry is the same
+/// connection, so a flood of enrolments meets the per-address limit (hosted audit, sc-11826).
+#[test]
+fn no_proxy_is_trusted_unless_the_config_says() {
+    use axum::http::HeaderMap;
+    let dir = tempfile::tempdir().unwrap();
+    let w = crate::workload::Workload::open(dir.path(), vec![]).unwrap();
+    assert_eq!(w.trusted_proxies, 0);
+    let peer: Option<std::net::SocketAddr> = Some("198.51.100.4:5000".parse().unwrap());
+    for forged in ["1.1.1.1", "2.2.2.2", "3.3.3.3"] {
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-for", forged.parse().unwrap());
+        assert_eq!(crate::workload::source(&h, peer, w.trusted_proxies), "198.51.100.4", "{forged}");
+    }
+}
+
 /// The device approving `ap_ask_dev` in the stand-in control plane: its key ID and its signature
 /// (and of `ap_ask_old`, asked for and decided long ago).
 static DEVICE: std::sync::OnceLock<(String, String, String)> = std::sync::OnceLock::new();

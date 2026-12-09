@@ -540,7 +540,7 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
             let w_admins = w.admins;
             let w_callbacks = w.device_callbacks;
             let w_untrusted = w.untrusted_control_plane;
-            anyhow::ensure!(w_trusted.unwrap_or(1) <= 5, "workload.trusted_proxies: 0 to 5");
+            anyhow::ensure!(w_trusted.unwrap_or(0) <= 5, "workload.trusted_proxies: 0 to 5");
             let mut audiences = vec![];
             for a in w.audiences {
                 anyhow::ensure!(
@@ -565,7 +565,9 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
                 audiences.push(workload::Audience { name: a.name, lifetime_secs: lifetime });
             }
             let mut w = workload::Workload::open(&dir, audiences)?;
-            w.trusted_proxies = w_trusted.unwrap_or(1);
+            // None in front unless said: a client's own X-Forwarded-For must never choose its address for the
+            // per-address limits (sc-11826).
+            w.trusted_proxies = w_trusted.unwrap_or(0);
             w.untrusted_control_plane = w_untrusted.unwrap_or_else(|| hosted_address(&cfg.control_plane));
             if let Some(schemes) = w_callbacks {
                 for s in &schemes {

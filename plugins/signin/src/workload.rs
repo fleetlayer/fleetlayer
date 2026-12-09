@@ -141,7 +141,8 @@ pub(crate) struct Enrolling {
 pub struct Workload {
     pub keys: Keys,
     pub audiences: Vec<Audience>,
-    /// Proxies in front that append to X-Forwarded-For (`source`).
+    /// Proxies in front that append to X-Forwarded-For (`source`): none unless the config says, since with none in front
+    /// the header is the client's own words (sc-11826).
     pub trusted_proxies: usize,
     /// Workload admins from the config (`workload: admins:`), `(tenant, person)`: beside `admins.json` (`admins.rs`).
     pub admins: Vec<(String, String)>,
@@ -292,7 +293,7 @@ impl Workload {
             stepups_file,
             used: Mutex::new(used),
             used_file,
-            trusted_proxies: 1,
+            trusted_proxies: 0,
             admins: vec![],
             untrusted_control_plane: false,
             pins_file,

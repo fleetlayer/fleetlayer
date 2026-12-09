@@ -39,6 +39,7 @@ Add the audience to its config (`docs/plugins/signin.md`) and restart it:
 
 ```yaml
 workload:
+  trusted_proxies: 1         # behind a reverse proxy; leave it out when clients connect straight to it
   audiences:
     - name: openbao-workload
       lifetime: 300          # seconds, 30 to 900
