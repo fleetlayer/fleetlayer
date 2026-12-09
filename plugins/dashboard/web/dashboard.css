@@ -441,7 +441,11 @@ code.json { font-size: var(--text-xs); color: var(--color-ink-2); overflow-wrap:
 .legend-line { display: inline-block; width: 1.25rem; border-top: 1.5px dashed var(--color-accent); }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
+  /* Every animation plays once, at once; an endless one would otherwise turn 1,000 times a second. Spinners are
+     exempt (Nathan: reduced motion never applies to spinners) and name themselves below at their own speed. */
+  *, *::before, *::after {
+    animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important;
+  }
 }
 
 /* ---------------------------------------------------------------- people, teams and rules (admin.rs) */
@@ -858,7 +862,11 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 .btn-primary.is-busy::after, .box-send.is-busy::after {
   border-color: color-mix(in oklab, var(--color-on-accent) 30%, transparent); border-top-color: var(--color-on-accent);
 }
-@media (prefers-reduced-motion: reduce) { .btn.is-busy::after, .box-send.is-busy::after { animation-duration: 2.4s; } }
+/* Reduced motion never applies to spinners (Nathan): it turns at its own speed. The blanket rule above would otherwise
+   stop it, or spin it 1,000 times a second as he saw on 9 Dec with Reduce Motion on. */
+@media (prefers-reduced-motion: reduce) {
+  .btn.is-busy::after, .box-send.is-busy::after { animation: btn-spin 1.4s linear infinite !important; }
+}
 /* Needs you (sc-11407): the list, and the selected entry beside it; on a phone, one or the other. */
 .todo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: var(--space-md); align-items: start; }
 .todo-list { border: 1px solid var(--color-rule); border-radius: var(--radius-lg); background: var(--color-surface); overflow: hidden; }
