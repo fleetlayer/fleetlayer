@@ -316,8 +316,8 @@ const words = await page.evaluate(() => [...document.querySelectorAll("a.todo-ro
 const pick = words[1].split(" ").find((w) => w.length > 3 && words.some((x) => !x.includes(w)));
 check(pick, `a word that narrows the list (${words[1]})`);
 await page.locator(`a.todo-row[href="${everyRow[1]}"]`).click();
-let asked = 0;
-const count = (r) => { if (!r.url().includes("fragment=1")) asked += 1; };
+let filterAsked = 0;
+const count = (r) => { if (!r.url().includes("fragment=1")) filterAsked += 1; };
 page.on("request", count);
 await page.evaluate(() => document.activeElement?.blur());
 await page.keyboard.press("/");
@@ -333,7 +333,7 @@ check(await page.locator(".todo-none").innerText() === "Nothing matches", "and i
 await page.keyboard.press("Escape");
 check((await rows()).length === everyRow.length, "Esc clears the filter");
 check(new URL(page.url()).searchParams.get("q") === null, "and the address");
-check(asked === 0, `filtering made no request (${asked})`);
+check(filterAsked === 0, `filtering made no request (${filterAsked})`);
 page.off("request", count);
 await page.emulateMedia({ reducedMotion: "no-preference", colorScheme: "light" });
 
