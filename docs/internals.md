@@ -744,7 +744,8 @@ works):
 
 **How it works.** An agent asks its person something with `fleetlayer ask` and carries on
 ([Questions](plugins/questions.md)). The questions plugin on the asking session's node keeps the question: open, then
-answered, withdrawn or replaced by a new version. People answer from any of their devices, each showing the version it
+answered, withdrawn by its agent, dismissed by a person or replaced by a new version. A question outlives its session
+(an ended session's answer resumes it), so nothing else ends one. People answer from any of their devices, each showing the version it
 last loaded, and the control plane may pass the same answer on twice. The plugin takes the first answer to the open
 version, writes it to `questions.json` before it tells the device "taken", and sends it to the session with the
 question's ID as its delivery ID, so the node hands it over once.
@@ -756,8 +757,10 @@ stateDiagram-v2
     state "answered, not sent yet" as Answered
     state "answered and sent" as Sent
     state "withdrawn" as Withdrawn
+    state "dismissed, the agent told" as Dismissed
     Answered --> Sent: sent to the session, its ID the delivery ID
     Open --> Answered: the first answer to the open version, written to disk
+    Open --> Dismissed: a person dismisses it, written to disk
     Open --> Withdrawn: the agent withdraws it
     Sent --> Answered: the plugin restarts
     [*] --> Open
