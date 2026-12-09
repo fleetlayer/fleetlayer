@@ -189,7 +189,7 @@ pub fn detail(warning: &str, (who, verb, target): (&str, &str, &str), hold_ms: i
         format!("{} minutes, and its connections end then", hold_ms / 60_000)
     };
     let asker = if valid_caller(who) {
-        fleetlayer_protocol::plain::principal(who)
+        fleetlayer_protocol::plain::caller(who)
     } else {
         "an agent whose name can't be shown".into()
     };

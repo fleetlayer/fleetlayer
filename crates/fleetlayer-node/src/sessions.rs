@@ -71,9 +71,11 @@ impl Session {
     pub fn tab(&self) -> Option<&str> {
         self.meta.tab.as_deref()
     }
-    /// Its tab, or its session ID when the tab is reserved, before the ID itself is checked.
+    /// Its tab, or its session ID when the tab is reserved or names more than one session (`*`, every session on the
+    /// node, and `-`, its shell: sc-11881), before the ID itself is checked.
     fn unchecked_name(&self) -> &str {
-        self.tab().filter(|t| !fleetlayer_protocol::ext::reserved_tab(t)).unwrap_or(&self.session_id)
+        let usable = |t: &&str| !fleetlayer_protocol::ext::reserved_tab(t) && !matches!(t.trim(), "*" | "-");
+        self.tab().filter(usable).unwrap_or(&self.session_id)
     }
 
     /// The name it acts under (`<name>@<node>`): its tab, or its session ID when it has none or the tab reads like
@@ -1599,6 +1601,8 @@ mod tests {
             ("s3", "Person:nathan"),
             ("s4", " team:ops"),
             ("plugin:x", "plugin:y"),
+            ("s6", "*"),
+            ("s7", "-"),
         ];
         r.replace("herdr", Role::Manager, tabs.iter().map(|(id, t)| info(id, t, json!({}))).collect()).await;
         let name = |id: &'static str| {
@@ -1609,6 +1613,9 @@ mod tests {
         assert_eq!(name("s2").await, "s2");
         assert_eq!(name("s3").await, "s3");
         assert_eq!(name("s4").await, "s4");
+        // Nor every session there, nor the node's shell (sc-11881)
+        assert_eq!(name("s6").await, "s6");
+        assert_eq!(name("s7").await, "s7");
         // An ID that itself reads like a reserved name (sc-10071): escaped, so it names nothing the policy knows
         assert_eq!(name("plugin:x").await, "session-plugin-x");
         assert!(!fleetlayer_protocol::ext::reserved_tab(&name("plugin:x").await));
