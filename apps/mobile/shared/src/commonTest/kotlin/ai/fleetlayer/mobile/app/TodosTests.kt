@@ -212,6 +212,16 @@ class TodosTests {
     }
 
     @Test
+    fun aSnoozedItemSaysUntilWhen() {
+        val now = kotlin.time.Instant.fromEpochSeconds(1_796_146_860)
+        assertEquals("Snoozed until you're at your desk", ai.fleetlayer.mobile.ui.snoozedLine(TodoItem.Snooze.Desk, now))
+        val later = ai.fleetlayer.mobile.ui.snoozedLine(TodoItem.Snooze.Until(now.toEpochMilliseconds() + 3_600_000), now)
+        assertTrue(later.startsWith("Snoozed until "), later)
+        val tomorrow = ai.fleetlayer.mobile.ui.snoozedLine(TodoItem.Snooze.Until(now.toEpochMilliseconds() + 30 * 3_600_000), now)
+        assertTrue(tomorrow.length > later.length, "another day names its weekday: $tomorrow")
+    }
+
+    @Test
     fun anActionsAnswerReadsLeniently() {
         assertEquals(TodoActed(true), TodoActed.from(ByteArray(0)))
         assertEquals(TodoActed(true), TodoActed.from("""{"ok":true}""".encodeToByteArray()))
