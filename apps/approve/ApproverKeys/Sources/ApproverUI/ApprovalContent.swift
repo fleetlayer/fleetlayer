@@ -6,6 +6,7 @@ import SwiftUI
 /// Fleetlayer's. Drawn only from a fetched `ApprovalAnswer`.
 public struct ApprovalContent: View {
     let answer: ApprovalAnswer
+    @Environment(\.colorScheme) private var scheme
 
     public init(_ answer: ApprovalAnswer) {
         self.answer = answer
@@ -93,10 +94,10 @@ public struct ApprovalContent: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("From Fleetlayer").font(.caption).foregroundStyle(.secondary).textCase(.uppercase)
                 if let parts = detail.parts {
-                    Text(verbatim: parts.summary).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(withCode(parts.summary)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                     label("The change").padding(.top, 2)
-                    codeBox(parts.change, height: 220).accessibilityIdentifier("approval.change")
+                    codeBox(parts.change, height: 220, hunks: true).accessibilityIdentifier("approval.change")
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         label("The new text in full")
                         Text(verbatim: parts.fullNote).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
@@ -116,18 +117,43 @@ public struct ApprovalContent: View {
     }
 
     /// Lines in the code face in a box that scrolls, a diff's added and removed lines tinted.
-    private func codeBox(_ lines: [FleetlayerDetail.Line], height: CGFloat) -> some View {
+    /// The control plane's words with each `backticked` name in the monospaced face, without its backticks.
+    private func withCode(_ text: String) -> AttributedString {
+        FleetlayerDetail.runs(text).reduce(into: AttributedString()) { all, run in
+            var piece = AttributedString(run.text)
+            if run.code { piece.font = .callout.monospaced() }
+            all += piece
+        }
+    }
+
+    /// A diff's added and removed words: dark enough to read on their pale tint in light mode, as on the phone.
+    private func ink(_ mark: FleetlayerDetail.Mark?) -> Color {
+        let dark = scheme == .dark
+        switch mark {
+        case .added: return dark ? Color(red: 0.50, green: 0.84, blue: 0.60) : Color(red: 0.11, green: 0.42, blue: 0.22)
+        case .removed: return dark ? Color(red: 1.0, green: 0.56, blue: 0.52) : Color(red: 0.65, green: 0.15, blue: 0.13)
+        case nil: return .primary
+        }
+    }
+
+    /// `hunks`: the lines are a diff, whose "@@ -2,3 +2,4 @@" headers say nothing to a reader. The first is left out
+    /// and each later one becomes a thin rule between hunks; every other line of a diff starts with a space, + or -.
+    private func codeBox(_ lines: [FleetlayerDetail.Line], height: CGFloat, hunks: Bool = false) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(lines) { line in
-                    Text(verbatim: line.text.isEmpty ? " " : line.text)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(line.mark == .added ? Color.green : line.mark == .removed ? Color.red : Color.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 4)
-                        .background(
-                            line.mark == .added ? Color.green.opacity(0.12) : line.mark == .removed ? Color.red.opacity(0.12) : Color.clear)
+                ForEach(Array(lines.enumerated()), id: \.element.id) { n, line in
+                    if hunks && line.text.hasPrefix("@@") {
+                        if n > 0 { Divider().padding(.vertical, 5) }
+                    } else {
+                        Text(verbatim: line.text.isEmpty ? " " : line.text)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(ink(line.mark))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 4)
+                            .background(
+                                line.mark == .added ? Color.green.opacity(0.12) : line.mark == .removed ? Color.red.opacity(0.12) : Color.clear)
+                    }
                 }
             }
             .textSelection(.enabled)

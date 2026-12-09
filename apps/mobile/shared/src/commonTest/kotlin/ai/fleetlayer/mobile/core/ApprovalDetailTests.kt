@@ -126,4 +126,14 @@ class FleetlayersDetailTest {
         assertEquals("THE CHANGE (built by Fleetlayer from the stored texts):", read.reason)
         assertEquals(listOf("@@ -1 +1 @@", "-Old", "+New", " context"), assertNotNull(read.parts).change.map { it.text })
     }
+
+    @Test
+    fun aSummarysBacktickedNameIsDrawnAsCodeWithoutItsBackticks() {
+        val shown = ai.fleetlayer.mobile.ui.withCode("docs@server proposes new fleet instructions for `everyone`, read by every agent.")
+        assertEquals("docs@server proposes new fleet instructions for everyone, read by every agent.", shown.text)
+        val code = shown.spanStyles.single()
+        assertEquals("everyone", shown.text.substring(code.start, code.end))
+        // A lone backtick is left as written.
+        assertEquals("a `b", ai.fleetlayer.mobile.ui.withCode("a `b").text)
+    }
 }
