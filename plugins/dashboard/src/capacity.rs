@@ -172,7 +172,7 @@ pub(crate) fn resets_at(t: i64, now: i64) -> String {
 
 fn machines_section(s: &Snapshot, hosts: &[&Reading], c: &Ctx) -> String {
     let mut o = String::from(r#"<section aria-labelledby="cap-machines">"#);
-    o.push_str(&sec_head("cap-machines", "Machines", Some(hosts.len()), Some(("/machines", "Nodes and plugins"))));
+    o.push_str(&sec_head("cap-machines", "Measured", Some(hosts.len()), None));
     let unmeasured: Vec<String> =
         s.machines().into_iter().map(|(m, _)| m).filter(|m| !hosts.iter().any(|h| &h.key == m)).collect();
     if hosts.is_empty() {

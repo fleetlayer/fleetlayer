@@ -1301,3 +1301,17 @@ if (document.body.classList.contains("framed")) {
     window.open(u.href, "_blank", "noopener");
   });
 }
+
+// A page's tab bar (sc-11572): the left and right arrows move between its tabs, Home and End to the ends.
+document.addEventListener("keydown", (e) => {
+  const bar = e.target instanceof Element && e.target.closest(".tabbar");
+  if (!bar || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+  const tabs = [...bar.querySelectorAll("a")];
+  const i = tabs.indexOf(e.target);
+  if (i < 0) return;
+  const next = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: tabs.length - 1 }[e.key];
+  const to = tabs[(next + tabs.length) % tabs.length];
+  e.preventDefault();
+  to.focus();
+  to.scrollIntoView({ block: "nearest", inline: "nearest" });
+});
