@@ -93,6 +93,37 @@ impl Entry<'_, '_> {
         o
     }
 
+    /// Everything the filter box matches, in lower case: its title, who asked, and the words of what it asks (every
+    /// question, its options), so a question he knows is there turns up by any word of it.
+    fn find(&self) -> String {
+        let mut o = vec![];
+        match self {
+            Entry::Asked(w) => {
+                o.push(w.session.address());
+                o.extend(w.session.title.clone());
+                match &w.item {
+                    Item::Form(f) => {
+                        o.extend(f.title.clone());
+                        for q in &f.questions {
+                            o.push(q.header.clone());
+                            o.push(q.question.clone());
+                            o.extend(q.options.iter().map(|x| x.label.clone()));
+                        }
+                    }
+                    Item::Prompt(_) => o.extend(w.session.prompt_line()),
+                }
+            }
+            Entry::Approval(a, _) => {
+                o.push(a.from.clone());
+                o.push(fleetlayer_protocol::plain::plain_text(&fleetlayer_protocol::plain::ask_predicate_parts(
+                    &a.verb, &a.to,
+                )));
+                o.push(a.to.clone());
+            }
+        }
+        o.join(" ").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    }
+
     /// Who asked: a session's name with its computer, or whoever sent the request.
     fn who(&self) -> String {
         match self {
@@ -220,18 +251,20 @@ impl Where {
 /// The filter the address asks for (`?kind=`, `?where=`); the script applies the same in the page, without a
 /// request.
 #[derive(Clone, Copy, Debug)]
-pub struct Filter {
+pub struct Filter<'q> {
     pub kind: Option<Kind>,
     pub place: Where,
+    /// The filter box's words (`?q=`): the script narrows the list by them; the page only fills the box.
+    pub q: &'q str,
 }
 
-impl Default for Filter {
+impl Default for Filter<'_> {
     fn default() -> Self {
-        Filter { kind: None, place: Where::All }
+        Filter { kind: None, place: Where::All, q: "" }
     }
 }
 
-impl Filter {
+impl Filter<'_> {
     fn shows(&self, e: &Entry<'_, '_>) -> bool {
         self.kind.is_none_or(|k| e.kind() == k) && self.place.shows(&e.needs())
     }
@@ -303,7 +336,7 @@ pub fn entries<'a, 'b>(
 pub fn page(
     entries: &[Entry<'_, '_>],
     selected: Option<&str>,
-    filter: Filter,
+    filter: Filter<'_>,
     can: Result<(), &str>,
     c: &Ctx,
 ) -> String {
@@ -326,7 +359,8 @@ pub fn page(
         let tags: String = needs.iter().map(|n| format!(r#"<span class="todo-need">{}</span>"#, n.label())).collect();
         let _ = write!(
             o,
-            r#"<a class="todo-row" role="listitem" href="/needs-you?item={}" data-kind="{}" data-needs="{}"{}{}>{}<span class="todo-text"><span class="todo-title">{}</span><span class="todo-who">{}{}</span></span>{}</a>"#,
+            r#"<a class="todo-row" role="listitem" data-find="{}" href="/needs-you?item={}" data-kind="{}" data-needs="{}"{}{}>{}<span class="todo-text"><span class="todo-title">{}</span><span class="todo-who">{}{}</span></span>{}</a>"#,
+            esc(&e.find()),
             esc(&enc(&e.key())),
             e.kind().key(),
             needs.iter().map(|n| n.key()).collect::<Vec<_>>().join(" "),
@@ -360,7 +394,7 @@ pub fn page(
 
 /// The filter bar: every kind, then where the person is, as links the script follows in the page. Each kind says how
 /// many it has where they are.
-fn filter_bar(entries: &[Entry<'_, '_>], f: Filter) -> String {
+fn filter_bar(entries: &[Entry<'_, '_>], f: Filter<'_>) -> String {
     let href = |kind: Option<Kind>, place: Where| {
         let mut q = vec![];
         if let Some(k) = kind {
@@ -374,7 +408,13 @@ fn filter_bar(entries: &[Entry<'_, '_>], f: Filter) -> String {
     let count = |kind: Option<Kind>| {
         entries.iter().filter(|e| kind.is_none_or(|k| e.kind() == k) && f.place.shows(&e.needs())).count()
     };
-    let mut o = String::from(r#"<div class="todo-filters"><nav class="segmented" aria-label="Kind">"#);
+    // The filter box (Nathan, 10 Dec): words narrow the list as they're typed, in the page; `/` comes here, Esc
+    // clears it. What's typed is in the address (`?q=`), so a live update or a reload keeps it.
+    let mut o = format!(
+        r#"<div class="todo-filters"><label class="todo-find" data-keep="todo-find">{}<input class="input" type="search" name="q" value="{}" placeholder="Filter" aria-label="Filter Needs you" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label><nav class="segmented" aria-label="Kind">"#,
+        icon("search"),
+        esc(f.q),
+    );
     for kind in [None].into_iter().chain(Kind::ALL.map(Some)) {
         let _ = write!(
             o,
