@@ -9,6 +9,9 @@ import FleetGrid from "../components/home/FleetGrid.astro";
 import { site, repo } from "../../site.config.mjs";
 import "../styles/homepage.css";
 
+// Where the waitlist form posts: the cloud app. A dev server points PUBLIC_WAITLIST_URL at a dev copy of it.
+const waitlistUrl = import.meta.env.PUBLIC_WAITLIST_URL ?? "https://app.fleetlayer.ai/waitlist/join";
+
 const title = "Fleetlayer: manage your AI agents across every machine";
 // "Why I built this": Nathan's words, a draft he edits here (and in homepage.md, which repeats them).
 const why = {
@@ -33,6 +36,9 @@ const why = {
           <a class="hp-link" href={repo}>View on GitHub <span aria-hidden="true">→</span></a>
         </div>
         <p class="hp-hero__proof">Free and open source · Works with Claude Code and Codex, in herdr, tmux, Rex or Orca</p>
+        <p class="hp-hero__hosted">
+          <a href="#waitlist">Rather not run the servers? Join the hosted waitlist <span aria-hidden="true">→</span></a>
+        </p>
       </div>
       <HeroDemo />
     </section>
@@ -131,34 +137,108 @@ fleetlayer up</code></pre>
         <a href="/docs/walkthrough/">Ten-minute walkthrough</a>
         <a href="/docs/features/">Every feature</a>
       </p>
-      <!-- Fleetlayer Cloud's waitlist: a short form that continues on app.fleetlayer.ai. Docs link to /#waitlist, which
-           opens it. -->
+      <!-- The hosted waitlist, in one step: the form posts to the cloud app (JSON from the script below; an ordinary
+           form post without JavaScript, which comes back as /?waitlist=sent|invalid|busy#waitlist). The hero and the
+           nav link to /#waitlist, which opens it. "website" is a honeypot: people never see it, so it stays empty. -->
       <details class="hp-waitlist" id="waitlist">
-        <summary>Rather not run a server? Join the Fleetlayer Cloud waitlist</summary>
-        <form class="hp-waitlist__form" method="get" action="https://app.fleetlayer.ai/">
+        <summary>Rather not run the servers? Join the hosted waitlist</summary>
+        <p class="hp-waitlist__line">
+          We're building a hosted Fleetlayer: we run the control plane, and machines for your agents are ready in a
+          click. It stays open source, and you can move to your own machines whenever you like.
+        </p>
+        <form class="hp-waitlist__form" method="post" action={waitlistUrl} novalidate>
           <label for="waitlist-email" class="sr-only">Email</label>
           <input id="waitlist-email" name="email" type="email" autocomplete="email" required maxlength="254"
-            placeholder="you@example.com" />
+            placeholder="you@example.com" aria-describedby="waitlist-status" />
           <button type="submit" class="btn btn--quiet">Join the waitlist</button>
           <fieldset>
             <legend class="sr-only">Who's it for? (optional)</legend>
-            <label><input type="radio" name="for" value="own" /> My own agents</label>
-            <label><input type="radio" name="for" value="team" /> My team's agents</label>
+            <label><input type="radio" name="audience" value="own" /> My own agents</label>
+            <label><input type="radio" name="audience" value="team" /> My team's agents</label>
           </fieldset>
+          <div class="hp-waitlist__trap" aria-hidden="true">
+            <label>Website <input name="website" type="text" tabindex="-1" autocomplete="off" /></label>
+          </div>
+          <p class="hp-waitlist__status" id="waitlist-status" role="status" aria-live="polite"></p>
+          <p class="hp-waitlist__privacy">
+            We keep your email address and what you tell us, and use them only to tell you about hosted Fleetlayer;
+            every email has a link to leave.
+          </p>
         </form>
+        <div class="hp-waitlist__sent" hidden>
+          <p><strong>Check your inbox:</strong> we sent a link to <span class="hp-waitlist__address"></span>.</p>
+          <button type="button" class="hp-waitlist__again">Wrong address?</button>
+        </div>
       </details>
     </section>
   </div>
   <script>
-    // /#waitlist (linked from the docs) opens the waitlist form and puts the cursor in it.
+    // /#waitlist (the hero, the nav, the docs) opens the waitlist form and puts the cursor in it.
+    const details = document.getElementById("waitlist") as HTMLDetailsElement | null;
+    const form = details?.querySelector("form") as HTMLFormElement | null;
+    const sent = details?.querySelector(".hp-waitlist__sent") as HTMLElement | null;
+    const status = details?.querySelector(".hp-waitlist__status") as HTMLElement | null;
+    const email = form?.querySelector<HTMLInputElement>('input[name="email"]');
     const openWaitlist = () => {
-      if (location.hash !== "#waitlist") return;
-      const details = document.getElementById("waitlist") as HTMLDetailsElement | null;
-      if (!details) return;
+      if (location.hash !== "#waitlist" || !details) return;
       details.open = true;
-      details.querySelector("input")?.focus({ preventScroll: true });
+      if (form && !form.hidden) email?.focus({ preventScroll: true });
     };
+    const showSent = (address: string) => {
+      if (!form || !sent) return;
+      sent.querySelector(".hp-waitlist__address")!.textContent = address || "your address";
+      form.hidden = true;
+      sent.hidden = false;
+    };
+    const say = (text: string) => {
+      if (status) status.textContent = text;
+    };
+    // Back from a form post without JavaScript.
+    const back = new URLSearchParams(location.search).get("waitlist");
+    if (back && details) {
+      details.open = true;
+      if (back === "sent") showSent("");
+      if (back === "invalid") say("That address doesn't look right.");
+      if (back === "busy") say("Too many tries from your network. Try again in ten minutes.");
+    }
     openWaitlist();
     addEventListener("hashchange", openWaitlist);
+    sent?.querySelector(".hp-waitlist__again")?.addEventListener("click", () => {
+      if (!form || !sent) return;
+      sent.hidden = true;
+      form.hidden = false;
+      say("");
+      email?.select();
+    });
+    form?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = new FormData(form);
+      const address = String(data.get("email") ?? "").trim();
+      const button = form.querySelector("button[type=submit]") as HTMLButtonElement;
+      button.disabled = true;
+      say("");
+      try {
+        const response = await fetch(form.action, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            email: address,
+            audience: data.get("audience") || null,
+            website: String(data.get("website") ?? ""),
+          }),
+        });
+        const body = await response.json().catch(() => ({}));
+        if (response.status === 202) {
+          (window as any).plausible?.("Waitlist: Submitted");
+          showSent(address);
+        } else {
+          say(body.message ?? "That didn't go through. Try again in a moment.");
+        }
+      } catch {
+        say("That didn't go through. Check your connection and try again.");
+      } finally {
+        button.disabled = false;
+      }
+    });
   </script>
 </Marketing>

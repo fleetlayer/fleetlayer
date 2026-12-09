@@ -660,6 +660,7 @@
 }
 .hp-waitlist {
   margin-top: var(--space-sm);
+  scroll-margin-top: 6rem; /* below the sticky nav */
   font-size: var(--text-sm);
 }
 .hp-waitlist summary {
@@ -713,6 +714,66 @@
 }
 .hp-waitlist__form input[type="radio"] {
   accent-color: var(--color-accent);
+}
+.hp-waitlist__line {
+  max-width: 34rem;
+  margin: var(--space-md) auto 0;
+  color: var(--color-muted);
+}
+.hp-waitlist__form[hidden],
+.hp-waitlist__sent[hidden] {
+  display: none;
+}
+.hp-waitlist__trap {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.hp-waitlist__status:empty {
+  display: none;
+}
+.hp-waitlist__status {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--color-fail);
+}
+.hp-waitlist__privacy {
+  flex-basis: 100%;
+  max-width: 34rem;
+  margin: var(--space-xs) auto 0;
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+.hp-waitlist__sent {
+  margin-top: var(--space-md);
+}
+.hp-waitlist__sent p {
+  margin: 0 0 var(--space-xs);
+}
+.hp-waitlist__again {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+.hp-hero__hosted {
+  margin-top: var(--space-xs);
+  font-size: var(--text-sm);
+}
+.hp-hero__hosted a {
+  color: var(--color-muted);
+  text-decoration: underline;
+  text-decoration-color: var(--color-rule-2);
+  text-underline-offset: 0.2em;
+}
+.hp-hero__hosted a:hover {
+  color: var(--color-accent);
 }
 
 /* On a phone: the frame's side lines go (they'd sit on the screen's edge), and the hero shows the phone alone, at a
