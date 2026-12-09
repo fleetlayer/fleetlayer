@@ -120,6 +120,8 @@ data class DemoOptions(
     val blip: Blip? = null,
     /** A made-up fleet of one computer with no sessions yet (`-demoFleet one`), for the pictures of the first run. */
     val one: Boolean = false,
+    /** `planning` is at work from the start (`-demoWorking`), for the conversation's working line. */
+    val working: Boolean = false,
 ) {
     /** Tuesday 1 December 2026, 9:41 in the morning in California. */
     val launched: Instant = if (frozen) Instant.fromEpochSeconds(1_796_146_860) else Clock.System.now()
@@ -151,6 +153,7 @@ data class DemoOptions(
                 root = "-demoRoot" in arguments || after("-demoPage") in setOf("planeroot", "planeroot.new", "planeroot.kit", "browsers", "pair"),
                 blip = after("-demoBlip")?.let { raw -> Blip.entries.firstOrNull { it.name.lowercase() == raw } },
                 one = after("-demoFleet") == "one",
+                working = "-demoWorking" in arguments,
             )
         }
     }
@@ -202,7 +205,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
 
     /** Sessions started from the app's New Session pane, listed in the fleet after the made-up ones. */
     private val started = mutableListOf<MutableMap<String, JsonElement>>()
-    private var working = false
+    private var working = options.working
 
     /** Whether the session that asks for permission still does. */
     private var asking = true
