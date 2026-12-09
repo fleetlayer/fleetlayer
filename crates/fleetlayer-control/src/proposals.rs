@@ -531,7 +531,7 @@ pub fn detail(who: &str, part: &str, base: i64, current: &str, text: &str, why: 
         ));
     }
     let whom =
-        if part == EVERYONE { "every agent on every node".to_string() } else { format!("every agent on {part}") };
+        if part == EVERYONE { "every agent on every machine".to_string() } else { format!("every agent on {part}") };
     out.push_str(&format!(
         "FROM FLEETLAYER: {} proposes new fleet instructions for `{part}`, read by {whom} in every session. Based on \
          version {base} of that part.\n\n{WHY_LABEL}\n{}\n\n",
@@ -619,7 +619,7 @@ async fn apply(
         )
     } else {
         match crate::instructions::write_part(&mut tx, tenant, part, Some(text), as_by).await {
-            Ok(Some(v)) => ("applied", format!("approved by {who}: it's version {v}, on every node soon")),
+            Ok(Some(v)) => ("applied", format!("approved by {who}: it's version {v}, on every machine soon")),
             Ok(None) => ("applied", format!("approved by {who}; {part} already said that")),
             Err(e) => ("refused", format!("approved, but it couldn't be applied: {e}")),
         }

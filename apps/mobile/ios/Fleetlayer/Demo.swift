@@ -393,7 +393,7 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
     ]
     /// A proposed change to the fleet's instructions, as the control plane writes its detail.
     private static let proposal = """
-        FROM FLEETLAYER: docs@server proposes new fleet instructions for `everyone`, read by every agent on every node in every session. Based on version 4 of that part.
+        FROM FLEETLAYER: docs@server proposes new fleet instructions for `everyone`, read by every agent on every machine in every session. Based on version 4 of that part.
 
         THE AGENT'S REASON (its own words, one line, not checked):
         Three sessions this week wrote dates as 12/03, which reads differently in different countries.
