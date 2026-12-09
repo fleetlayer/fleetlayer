@@ -392,6 +392,21 @@ async fn an_unvouched_log_is_taken_unchecked_only_by_a_trusting_node_that_kept_n
     assert!(e.why.contains("vouched"), "{e:?}");
 }
 
+/// A refresh that fails while the last good check is too old to answer from is on the node's health (deliveries are
+/// refused); one that fails while the last check still answers isn't, nor is evidence (kept on its own).
+#[test]
+fn a_failing_refresh_is_on_health_only_while_it_stops_deliveries() {
+    let failed = not_yet("the key log's witnesses didn't cosign");
+    let fresh = Kept { checked_at: NOW - 10, ..Kept::default() };
+    let old = Kept { checked_at: NOW - 61, ..Kept::default() };
+    assert_eq!(failing_line(Some(&failed), &fresh, 60, NOW), None);
+    let line = failing_line(Some(&failed), &old, 60, NOW).unwrap();
+    assert!(line.contains("didn't cosign") && line.contains("refuses deliveries"), "{line}");
+    assert!(failing_line(Some(&failed), &Kept::default(), 60, NOW).is_some(), "never checked");
+    assert_eq!(failing_line(None, &old, 60, NOW), None);
+    assert_eq!(failing_line(Some(&evidence("x")), &old, 60, NOW), None);
+}
+
 #[tokio::test]
 async fn evidence_is_kept_once_until_acknowledged() {
     crate::test_watchdog::watch();

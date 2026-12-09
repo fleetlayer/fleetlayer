@@ -20,3 +20,6 @@
 - **A control plane set up before the key log keeps working until an admin vouches for its key.** Nodes that trust it
   and have no witnesses take signed records unchecked against the log until an admin runs `fleetlayer plane root
   key-log`, with a notice on their health; from then on they check.
+- **A node whose key log check has lapsed says so on its health.** When its witnesses haven't cosigned within its
+  `max_lag` (or the control plane doesn't answer) and it's refusing deliveries that carry a signed fleet key or policy,
+  `fleetlayer status` shows why until a refresh passes.

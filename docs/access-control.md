@@ -1179,6 +1179,9 @@ the log.
   has no witnesses takes signed records unchecked against the log, as before it, and its health says why; a node with
   witnesses, or one that doesn't trust its control plane, takes none. Once a node has kept a key it stands by it: a
   binding that later goes missing never makes it take records unchecked.
+- **On the node's health.** A node whose key log refresh fails while its last good check is older than the lag
+  allows (its witnesses didn't cosign in time, the control plane doesn't answer) says so on its health, with the
+  reason, for as long as it refuses deliveries that carry a signed fleet key or policy; the next good refresh clears it.
 - **Version 1 of the log.** The log's first version named records in its leaves. A plane started on this version
   logs that version's leaves again, once and in order, under the new origin, naming each in the audit log
   (`key_log.rebuild`) before its leaf is written; the old tables stay as they were. A run cut short goes on where it

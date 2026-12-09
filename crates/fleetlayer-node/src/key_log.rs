@@ -93,6 +93,9 @@ static HOMES: Mutex<BTreeMap<PathBuf, Arc<Home>>> = Mutex::new(BTreeMap::new());
 static EVIDENCE: Mutex<Vec<String>> = Mutex::new(vec![]);
 static NOTICE: Mutex<Option<String>> = Mutex::new(None);
 static STALE: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+/// Why the last refresh failed, while the last good check is too old to answer from: the node refuses deliveries that
+/// carry signed records until a refresh passes.
+static FAILING: Mutex<Option<String>> = Mutex::new(None);
 static NO_WITNESSES_SAID: AtomicBool = AtomicBool::new(false);
 
 /// Set the witnesses from node.yaml's `key_log:`, and whether this node trusts its plane, once, when it starts.
@@ -125,6 +128,7 @@ pub fn problems() -> Vec<String> {
     let mut out: Vec<String> = EVIDENCE.lock().unwrap_or_else(|e| e.into_inner()).clone();
     out.extend(NOTICE.lock().unwrap_or_else(|e| e.into_inner()).clone());
     out.extend(STALE.lock().unwrap_or_else(|e| e.into_inner()).values().cloned());
+    out.extend(FAILING.lock().unwrap_or_else(|e| e.into_inner()).clone());
     if hosted() && witnesses().is_none() {
         out.push(
             "this node doesn't trust its control plane and has no key_log witnesses in node.yaml, so it takes no \
@@ -133,6 +137,26 @@ pub fn problems() -> Vec<String> {
         );
     }
     out
+}
+
+fn failing_line(failed: Option<&Refused>, kept: &Kept, lag: i64, now: i64) -> Option<String> {
+    let blocking = kept.checked_at == 0 || now - kept.checked_at > lag;
+    failed.filter(|f| !f.evidence && blocking).map(|f| {
+        format!(
+            "the key log: {}; until a refresh passes, this node refuses deliveries that carry a signed fleet key or policy",
+            f.why
+        )
+    })
+}
+
+/// After a refresh: a failure is on the node's health only while it stops deliveries (no good check within the lag).
+fn set_failing(failed: Option<&Refused>, kept: &Kept, lag: i64, now: i64) {
+    let v = failing_line(failed, kept, lag, now);
+    let mut cur = FAILING.lock().unwrap_or_else(|e| e.into_inner());
+    if v.is_some() && cur.is_none() {
+        tracing::warn!("{}", v.as_deref().unwrap_or_default());
+    }
+    *cur = v;
 }
 
 fn set_notice(v: Option<String>) {
@@ -886,6 +910,11 @@ async fn refresh(dir: &Path, home: &Home, src: &impl Source, w: Option<&Witnesse
             }
         }
         _ => {}
+    }
+    if !st.unserved {
+        set_failing(out.as_ref().err(), &st.kept, lag(w), now);
+    } else {
+        set_failing(None, &st.kept, lag(w), now);
     }
     out
 }
