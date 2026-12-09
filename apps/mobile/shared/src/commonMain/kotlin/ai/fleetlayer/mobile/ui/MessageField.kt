@@ -45,6 +45,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -55,6 +57,12 @@ import kotlinx.coroutines.launch
 private val FIELD_PADDING_H = 14.dp
 private val FIELD_PADDING_V = 8.dp
 private val CONTROL = 38.dp
+
+/** The message box's corners: round ends while it's one line. */
+private val FIELD_CORNER = 19.dp
+
+/** The send button inside the box, with as much room around it as keeps it round in the box's round end. */
+private val SEND = 32.dp
 
 /**
  * The message box. A composable of its own, holding what's typed: a keystroke redraws this and nothing else, however
@@ -288,7 +296,25 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
                 }
             }
             if (session.takesMessages) {
-                MessageField(draft, ::type, Modifier.weight(1f), diverts = { old, new -> takesText && Sayable.spill(old, new) != null })
+                // One pill: the words, and the send button at its trailing end, on the last line as the words grow.
+                Row(Modifier.weight(1f).background(colours.field, RoundedCornerShape(FIELD_CORNER)), verticalAlignment = Alignment.Bottom) {
+                    MessageField(draft, ::type, Modifier.weight(1f), diverts = { old, new -> takesText && Sayable.spill(old, new) != null }, bare = true)
+                    Box(
+                        Modifier
+                            .padding((CONTROL - SEND) / 2)
+                            .size(SEND)
+                            .background(if (sendable) colours.accentFill else colours.sendOff, CircleShape)
+                            .clickable(remember { MutableInteractionSource() }, indication = null, enabled = sendable) {
+                                val text = draft
+                                keep("")
+                                chats.say(text, session, attached, files)
+                                hold(DraftFiles())
+                                sent()
+                            }
+                            .semantics { contentDescription = "Send" },
+                        contentAlignment = Alignment.Center,
+                    ) { Symbol(Symbols.arrowUp, if (sendable) Color.White else colours.field, 17.dp) }
+                }
             } else {
                 // Its node can't type into this kind of session yet: said here, not found out by a refused message.
                 Box(Modifier.weight(1f).heightIn(min = CONTROL), contentAlignment = Alignment.CenterStart) {
@@ -311,22 +337,6 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
                     contentAlignment = Alignment.Center,
                 ) { Symbol(Symbols.stopFill, Color.Black, 15.dp) }
             }
-            // Kept in its place where messages can't be typed, so the row doesn't move.
-            val shows = session.takesMessages
-            Box(
-                Modifier
-                    .size(CONTROL)
-                    .graphicsLayer { alpha = if (shows) 1f else 0f }
-                    .background(if (sendable) colours.accentFill else colours.sendOff, CircleShape)
-                    .clickable(remember { MutableInteractionSource() }, indication = null, enabled = sendable && shows) {
-                        val text = draft
-                        keep("")
-                        chats.say(text, session, attached, files)
-                        hold(DraftFiles())
-                        sent()
-                    },
-                contentAlignment = Alignment.Center,
-            ) { Symbol(Symbols.arrowUp, if (sendable) Color.White else colours.chatBar, 20.dp) }
         }
     }
 }
@@ -336,7 +346,8 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
  * (`MessageField.ios.kt`), so paste, the edit menu, dictation and selection are iOS's own (sc-10158); elsewhere
  * [ComposeMessageField]. `diverts`: whether a change from the first text to the second goes somewhere else than the
  * box (a long paste, as a file): `change` hears it, and the box keeps what it had. Compose's field shows only what
- * `change` keeps, so it needs no telling; the text view is told before it changes.
+ * `change` keeps, so it needs no telling; the text view is told before it changes. `bare`: no box of its own, for a box
+ * that holds it and more (the composer's, with the send button inside).
  */
 @Composable
 internal expect fun MessageField(
@@ -345,11 +356,12 @@ internal expect fun MessageField(
     modifier: Modifier = Modifier,
     hint: String = "Message",
     diverts: (String, String) -> Boolean = { _, _ -> false },
+    bare: Boolean = false,
 )
 
 /** Compose's own text field as the message box: Android's and the desktop build's. */
 @Composable
-internal fun ComposeMessageField(text: String, change: (String) -> Unit, modifier: Modifier = Modifier, hint: String = "Message") {
+internal fun ComposeMessageField(text: String, change: (String) -> Unit, modifier: Modifier = Modifier, hint: String = "Message", bare: Boolean = false) {
     val style = Type.body.copy(color = colours.label)
     BasicTextField(
         text,
@@ -363,7 +375,7 @@ internal fun ComposeMessageField(text: String, change: (String) -> Unit, modifie
         decorationBox = { inner ->
             Box(
                 Modifier
-                    .background(colours.field, RoundedCornerShape(19.dp))
+                    .then(if (bare) Modifier else Modifier.background(colours.field, RoundedCornerShape(FIELD_CORNER)))
                     .heightIn(min = CONTROL)
                     .padding(horizontal = FIELD_PADDING_H, vertical = FIELD_PADDING_V),
                 contentAlignment = Alignment.CenterStart,

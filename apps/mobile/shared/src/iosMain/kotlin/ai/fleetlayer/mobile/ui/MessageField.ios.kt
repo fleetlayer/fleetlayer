@@ -64,7 +64,7 @@ private const val CORNER = 19.0
  */
 @OptIn(ExperimentalForeignApi::class, ExperimentalComposeUiApi::class)
 @Composable
-internal actual fun MessageField(text: String, change: (String) -> Unit, modifier: Modifier, hint: String, diverts: (String, String) -> Boolean) {
+internal actual fun MessageField(text: String, change: (String) -> Unit, modifier: Modifier, hint: String, diverts: (String, String) -> Boolean, bare: Boolean) {
     val changed by rememberUpdatedState(change)
     val diverted by rememberUpdatedState(diverts)
     val focusManager = LocalFocusManager.current
@@ -87,7 +87,8 @@ internal actual fun MessageField(text: String, change: (String) -> Unit, modifie
     }
     typing.ended = { if (focused) focusManager.clearFocus() }
     box.onHeight = { height = it }
-    val look = Look(colours.field, colours.label, colours.tertiary, colours.accent)
+    // Bare: the box around it draws the fill and the corners.
+    val look = Look(if (bare) Color.Transparent else colours.field, colours.label, colours.tertiary, colours.accent)
     UIKitView(
         factory = {
             box.words.delegate = typing
