@@ -147,41 +147,49 @@ pub async fn owner_of(node: &Node, target: &str, max_age: i64) -> Result<Option<
         return Err(format!("{target:?} isn't a node's name"));
     }
     let now = jiff::Timestamp::now().as_second();
-    if let Some(p) = SEEN.lock().await.get(target)
+    // Remembered per key, never per name alone: a name anchored afresh to another machine's key is asked again, with
+    // no earlier answer to fall back on and a floor of its own, so one machine's owner never stands for another's
+    // (sc-11911).
+    let kid = expected_kid(node, target)?;
+    let remembered = format!("{target} {kid}");
+    if let Some(p) = SEEN.lock().await.get(&remembered)
         && now - p.fetched <= max_age / 4
     {
         return Ok(p.owner.clone());
     }
     // Not held while asking: one slow answer doesn't hold up every other lookup.
-    let got = ask_owner(node, target).await;
+    let got = ask_owner(node, target, &kid).await;
     let mut seen = SEEN.lock().await;
     let path = crate::sync::state_dir(node).join("owners-seen.json");
     let mut floors = crate::sync::read_map(&path);
-    let floor = floors.get(target).and_then(Value::as_i64).unwrap_or(0);
-    let owned = settle(seen.get(target), floor, got, now, max_age)?;
+    let floor = floors.get(&remembered).and_then(Value::as_i64).unwrap_or(0);
+    let owned = settle(seen.get(&remembered), floor, got, now, max_age)?;
     if owned.at > floor {
-        floors.insert(target.to_string(), json!(owned.at));
+        floors.insert(remembered.clone(), json!(owned.at));
         if let Err(e) = crate::sync::write_map(&path, &floors) {
             return Err(format!("keeping the newest owner seen for {target}: {e}"));
         }
     }
-    seen.insert(target.to_string(), owned.clone());
+    seen.insert(remembered, owned.clone());
     Ok(owned.owner)
 }
 
-async fn ask_owner(node: &Node, target: &str) -> Result<(Option<String>, i64), String> {
+/// The key an owner answer about `target` must be about ([`expected_kid`]): this node's own workload key, or the one
+/// this node anchored another's sealing keys to (sc-10404). A name the sign-in service now pins for another machine
+/// must never pass that machine's owner off onto the keys this node seals to.
+fn expected_kid(node: &Node, target: &str) -> Result<String, String> {
+    if target == node.name {
+        return Ok(wl::NodeKey::load_or_create(&key_path(node))?.fingerprint());
+    }
+    anchored_key(node, target).ok_or_else(|| {
+        format!("{target}'s keys aren't anchored on this machine, so no owner can be tied to the keys it seals to")
+    })
+}
+
+/// Ask the sign-in service who owns `target`, taking the answer only when it's about the key `expect` names.
+async fn ask_owner(node: &Node, target: &str, expect: &str) -> Result<(Option<String>, i64), String> {
     let issuer = issuer(node)?;
     let key = wl::NodeKey::load_or_create(&key_path(node))?;
-    // The key the answer must be about: this node's own, or the workload key this node anchored another's sealing keys
-    // to (sc-10404). A name the sign-in service now pins for another machine must never pass that machine's owner off
-    // onto the keys this node seals to.
-    let expect = if target == node.name {
-        key.fingerprint()
-    } else {
-        anchored_key(node, target).ok_or_else(|| {
-            format!("{target}'s keys aren't anchored on this machine, so no owner can be tied to the keys it seals to")
-        })?
-    };
     let req = wl::Request {
         purpose: "owner".into(),
         node: node.name.clone(),
@@ -207,7 +215,7 @@ async fn ask_owner(node: &Node, target: &str) -> Result<(Option<String>, i64), S
     }
     // Its own owner is read off its own key's pin, and another node's off the key this node anchored for it, never
     // another key pinned under the same name: a name reused for a new machine names the new machine's owner (sc-10404).
-    if v["kid"].as_str() != Some(expect.as_str()) {
+    if v["kid"].as_str() != Some(expect) {
         return Err(if target == node.name {
             "the sign-in service answered for another key than this node's".into()
         } else {
@@ -799,7 +807,7 @@ mod tests {
         let name = node.name.clone();
         let ask = async |v: Value| {
             *answer.lock().unwrap() = v;
-            ask_owner(&node, &name).await
+            ask_owner(&node, &name, &expected_kid(&node, &name)?).await
         };
         assert_eq!(ask(json!({"pinned": true, "owner": "p_a", "ownerAt": 5})).await.unwrap(), (Some("p_a".into()), 5));
         assert_eq!(ask(json!({"pinned": true, "owner": null, "ownerAt": 5})).await.unwrap(), (None, 5));
@@ -818,7 +826,7 @@ mod tests {
         // "spare" was anchored to Bob's key; the name, reused, is pinned to Alice's new machine.
         let other = async |v: Value| {
             *answer.lock().unwrap() = v;
-            ask_owner(&node, "spare").await
+            ask_owner(&node, "spare", &expected_kid(&node, "spare")?).await
         };
         let e =
             other(json!({"pinned": true, "owner": "p_alice", "ownerAt": 9, "kid": "SHA256:bob"})).await.unwrap_err();
@@ -841,6 +849,28 @@ mod tests {
         crate::sync::write_map(&pins, &pin(true)).unwrap();
         let e = other(json!({"pinned": true, "owner": "p_bob", "ownerAt": 4, "kid": "SHA256:bob"})).await.unwrap_err();
         assert!(e.contains("aren't anchored"), "a refused pin has no owner: {e}");
+
+        // owner_of remembers each answer for the key it was about, never the name alone (sc-11911): "spare" anchored
+        // afresh to another machine's key is asked again at once, an older ownerAt than the first key's counts for the
+        // new one, and a failed ask never falls back on another key's owner.
+        let anchor_to = |key: &str| {
+            let p = json!({"x25519": "age1x", "pq": "age1pq1x", "anchored": {"checked": 1, "binding_at": 1,
+                           "issuer": "https://signin.example", "key": key}});
+            crate::sync::write_map(&pins, &std::collections::HashMap::from([("spare".to_string(), p)])).unwrap();
+        };
+        let owner = async |v: Value| {
+            *answer.lock().unwrap() = v;
+            owner_of(&node, "spare", 3600).await
+        };
+        anchor_to("SHA256:sc11911-k1");
+        let bob = json!({"pinned": true, "owner": "p_bob", "ownerAt": 40, "kid": "SHA256:sc11911-k1"});
+        assert_eq!(owner(bob.clone()).await.unwrap().as_deref(), Some("p_bob"));
+        anchor_to("SHA256:sc11911-k2");
+        let alice = json!({"pinned": true, "owner": "p_alice", "ownerAt": 10, "kid": "SHA256:sc11911-k2"});
+        assert_eq!(owner(alice).await.unwrap().as_deref(), Some("p_alice"), "asked again, with a floor of its own");
+        anchor_to("SHA256:sc11911-k3");
+        let e = owner(bob).await.unwrap_err();
+        assert!(e.contains("another key than the one this machine anchored"), "no fall-back to another key's: {e}");
     }
 
     #[tokio::test]
