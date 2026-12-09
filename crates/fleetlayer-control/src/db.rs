@@ -2172,10 +2172,12 @@ pub async fn recent_events_with_bodies(db: &Db, tenant: &str, limit: i64) -> any
 }
 
 async fn recent(db: &Db, tenant: &str, limit: i64, bodies: bool) -> anyhow::Result<Vec<serde_json::Value>> {
+    // The body only when asked for: a webhook's payload can be large, and the plain list never shows it.
     let rows = sqlx::query(
-        "SELECT id, channel, kind, subject, summary, source, at, deliveries, body FROM events WHERE tenant = ?
-         ORDER BY id DESC LIMIT ?",
+        "SELECT id, channel, kind, subject, summary, source, at, deliveries, CASE WHEN ? THEN body END FROM events
+         WHERE tenant = ? ORDER BY id DESC LIMIT ?",
     )
+    .bind(bodies)
     .bind(tenant)
     .bind(limit)
     .fetch_all(db)
@@ -2201,6 +2203,24 @@ async fn recent(db: &Db, tenant: &str, limit: i64, bodies: bool) -> anyhow::Resu
 
 #[cfg(test)]
 mod tests {
+    /// The newest events of a tenant are read from an index in ID order, not sorted out of all of the tenant's events
+    /// (sc-10629: 1-3 s on a production database, holding a pooled connection throughout). The plan is what this
+    /// pins: a test database is too small for the sort to be slow.
+    #[tokio::test]
+    async fn the_newest_events_are_read_in_order_without_sorting_them_all() {
+        use sqlx::Row;
+        let db = super::open_memory().await.unwrap();
+        for sql in [
+            "EXPLAIN QUERY PLAN SELECT id FROM events WHERE tenant = 'default' ORDER BY id DESC LIMIT 10",
+            "EXPLAIN QUERY PLAN SELECT MAX(id) FROM events WHERE tenant = 'default'",
+        ] {
+            let plan: Vec<String> =
+                sqlx::query(sql).fetch_all(&db).await.unwrap().iter().map(|r| r.get::<String, _>(3)).collect();
+            assert!(plan.iter().any(|p| p.contains("events_tenant")), "{sql}: {plan:?}");
+            assert!(!plan.iter().any(|p| p.contains("TEMP B-TREE")), "{sql}: {plan:?}");
+        }
+    }
+
     /// A database a newer build migrated is refused at start, naming its newest migration and what to do, instead of
     /// sqlx's bare error (sc-8627: a rolled-back image crash-looped on it).
     #[tokio::test]
