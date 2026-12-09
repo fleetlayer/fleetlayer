@@ -188,7 +188,11 @@ pub fn detail(warning: &str, (who, verb, target): (&str, &str, &str), hold_ms: i
     } else {
         format!("{} minutes, and its connections end then", hold_ms / 60_000)
     };
-    let asker = if valid_caller(who) { one(who) } else { "an agent whose name can't be shown".into() };
+    let asker = if valid_caller(who) {
+        fleetlayer_protocol::plain::principal(who)
+    } else {
+        "an agent whose name can't be shown".into()
+    };
     format!(
         "FROM FLEETLAYER: {asker} asks to {verb} {}, a sensitive tool, and isn't its owner's agent.\n\n⚠ {}\n\nApproving \
          lets it for {holds}.\n",

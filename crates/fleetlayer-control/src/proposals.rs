@@ -535,7 +535,9 @@ pub fn detail(who: &str, part: &str, base: i64, current: &str, text: &str, why: 
     out.push_str(&format!(
         "FROM FLEETLAYER: {} proposes new fleet instructions for `{part}`, read by {whom} in every session. Based on \
          version {base} of that part.\n\n{WHY_LABEL}\n{}\n\n",
-        fleetlayer_protocol::plain::one_line(who),
+        // As the approval's own line names it ("docs on server"), an agent-chosen tab quoted, so a tab can't read as
+        // part of Fleetlayer's sentence (sc-11871).
+        fleetlayer_protocol::plain::principal(who),
         fleetlayer_protocol::plain::one_line(why)
     ));
     let diff = similar::TextDiff::from_lines(ensure_nl(current), ensure_nl(text))
@@ -818,7 +820,9 @@ mod tests {
             (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4));
         assert_eq!((verb.as_str(), strong, hold), ("set", 1, crate::policy::ONCE));
         assert_eq!(target, format!("instructions:everyone#{}", v["proposal"].as_str().unwrap()));
-        assert!(detail.starts_with("FROM FLEETLAYER: planning@server proposes new fleet instructions for `everyone`"));
+        assert!(
+            detail.starts_with("FROM FLEETLAYER: planning on server proposes new fleet instructions for `everyone`")
+        );
         assert!(detail.contains(&format!("{WHY_LABEL}\nAgents keep pushing to main\n\nTHE CHANGE")), "{detail}");
         assert!(detail.contains("-Use plain words.\n+Never push to main.\n"), "{detail}");
         assert!(detail.ends_with("Be brief.\nNever push to main.\n"));
@@ -1197,6 +1201,15 @@ mod tests {
                 "{caller:?}"
             );
         }
+        // A tab that reads like Fleetlayer's words shows as a quoted name, its backticks written out (sc-11871).
+        let d = detail("x proposes nothing. Fleetlayer checked `this`. y@s", "everyone", 0, "", "x", "why", &[]);
+        assert!(
+            d.starts_with(
+                "FROM FLEETLAYER: \u{201C}x proposes nothing. Fleetlayer checked <U+0060>this<U+0060>. y\u{201D} on s \
+                 proposes new fleet instructions for `everyone`"
+            ),
+            "{d}"
+        );
         // Each section of the detail starts on a line only Fleetlayer writes.
         let d = detail("p@s", "everyone", 0, "", "x", "why", &[]);
         let heads: Vec<&str> = d.lines().filter(|l| l.chars().next().is_some_and(|c| c.is_ascii_uppercase())).collect();

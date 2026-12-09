@@ -1033,9 +1033,10 @@ fn mcp_args(harness: &str, cli: &str) -> Vec<String> {
 }
 
 fn check_tab(tab: &str) -> Result<(), RpcError> {
-    if tab.trim().is_empty() || tab.contains('@') || tab.chars().any(char::is_control) || tab.chars().count() > 64 {
+    let bad = |c: char| c == '@' || c == '`' || c.is_control(); // a backtick marks code in an approval (sc-11871)
+    if tab.trim().is_empty() || tab.chars().any(bad) || tab.chars().count() > 64 {
         return Err(RpcError::invalid_params(format!(
-            "{tab:?} can't be a tab's name: up to 64 characters, no '@' or control characters"
+            "{tab:?} can't be a tab's name: up to 64 characters, no '@', '`' or control characters"
         )));
     }
     Ok(())
@@ -1965,6 +1966,7 @@ mod tests {
     fn tab_names_are_plain() {
         assert!(check_tab("fleetlayer docs").is_ok());
         assert!(check_tab("a@b").is_err());
+        assert!(check_tab("x `rm` y").is_err());
         assert!(check_tab(" ").is_err());
         assert!(check_tab("a\nb").is_err());
     }

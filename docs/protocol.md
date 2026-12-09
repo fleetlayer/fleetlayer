@@ -1190,7 +1190,8 @@ or a desktop app. The plugin keeps each question; the node only shows it and pas
 `fleetlayer session start|resume` asks its node on the local socket: `node/session_open` `{tab?, cwd?, harness?,
 prompt?, resume?, resumeTab?, model?, effort?, preset?, manager?, notify?, tier?, on?, why?, wait?, caller?}` → `{node, tab, address, sessionId, promptError,
 promptDelivered}`, plus `{reply, replyStatus}` with `wait` (`true` or seconds): the caller's node waits for the turn
-to finish, from its registry or the control plane's fleet view, then reads the reply as a transcript read. For another node it goes
+to finish, from its registry or the control plane's fleet view, then reads the reply as a transcript read. A `tab` is at most 64 characters, with no `@`,
+backtick or control characters: a backtick would mark code in the sentences approvals show. For another node it goes
 through the control plane (`link/session_start` → `link/session_serve`, [link.md](link.md)), checked as `start` on
 `<tab>@<node>`. A node whose `node.yaml` sets `capacity:` limits is refused while it's full, and any node while it's
 drained (`fleetlayer node drain`, [Elastic agent capacity](guides/elastic-capacity.md)), before anything is asked

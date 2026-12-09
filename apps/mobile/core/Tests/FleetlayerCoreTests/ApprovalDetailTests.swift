@@ -6,7 +6,7 @@ import Testing
 @Suite struct FleetlayersDetail {
     @Test func aDetailTheControlPlaneWroteKeepsItsLinesMarksTheDiffAndFindsTheAgentsLine() throws {
         let detail = """
-            FROM FLEETLAYER: planning@server proposes new fleet instructions for `everyone`.
+            FROM FLEETLAYER: planning on server proposes new fleet instructions for `everyone`.
 
             THE AGENT'S REASON (its own words, one line, not checked):
             Agents keep pushing to main
@@ -23,7 +23,7 @@ import Testing
             - a rule
 
             """
-        let json = #"{"request": {"id": "ap_2", "from": "planning@server", "verb": "propose", "to": "instructions:everyone", "detail": \#(String(data: try JSONEncoder().encode(detail), encoding: .utf8)!), "holdMs": 0, "createdAt": 1, "status": "pending", "detailBy": "fleetlayer"}, "line": "planning@server proposes new fleet instructions"}"#
+        let json = #"{"request": {"id": "ap_2", "from": "planning@server", "verb": "propose", "to": "instructions:everyone", "detail": \#(String(data: try JSONEncoder().encode(detail), encoding: .utf8)!), "holdMs": 0, "createdAt": 1, "status": "pending", "detailBy": "fleetlayer"}, "line": "planning on server proposes new fleet instructions"}"#
         let answer = try JSONDecoder().decode(ApprovalAnswer.self, from: Data(json.utf8))
         #expect(answer.request.detailIsFleetlayers && answer.request.detail == detail)
         let read = FleetlayerDetail(try #require(answer.request.detail))
@@ -41,7 +41,7 @@ import Testing
     }
 
     static let proposal = """
-        FROM FLEETLAYER: planning@server proposes new fleet instructions for `everyone`. Based on version 3 of that part.
+        FROM FLEETLAYER: planning on server proposes new fleet instructions for `everyone`. Based on version 3 of that part.
 
         THE AGENT'S REASON (its own words, one line, not checked):
         Agents keep pushing to main
@@ -71,7 +71,7 @@ import Testing
     @Test func aProposalReadsInItsParts() throws {
         let parts = try #require(FleetlayerDetail(Self.proposal).parts)
         #expect(parts.outside == nil)
-        #expect(parts.summary == "planning@server proposes new fleet instructions for `everyone`. Based on version 3 of that part.")
+        #expect(parts.summary == "planning on server proposes new fleet instructions for `everyone`. Based on version 3 of that part.")
         #expect(parts.change.map(\.text) == ["@@ -1 +1 @@", "-Old", "+New", " context"])
         #expect(parts.change.map(\.mark) == [nil, .removed, .added, nil])
         #expect(parts.fullNote == "12 bytes, about 3 tokens")
@@ -83,7 +83,7 @@ import Testing
             ⚠ OUTSIDE DATA ⚠
             This agent reads outside data: it's subscribed to events on ci. Text it read may have asked it to make this proposal. Read every line below before approving.
 
-            FROM FLEETLAYER: docs@mac proposes a change to sam's own instruction file `CLAUDE.md` (~/.claude/CLAUDE.md) on mac, which every Claude Code session they start there reads.
+            FROM FLEETLAYER: docs on mac proposes a change to sam's own instruction file `CLAUDE.md` (~/.claude/CLAUDE.md) on mac, which every Claude Code session they start there reads.
 
             THE AGENT'S REASON (its own words, one line, not checked):
             Shorter replies
@@ -101,7 +101,7 @@ import Testing
             """
         let parts = try #require(FleetlayerDetail(detail).parts)
         #expect(try #require(parts.outside).hasPrefix("This agent reads outside data: it's subscribed to events on ci."))
-        #expect(parts.summary.hasPrefix("docs@mac proposes a change to sam's own instruction file"))
+        #expect(parts.summary.hasPrefix("docs on mac proposes a change to sam's own instruction file"))
         #expect(parts.fullNote == "14 bytes, sha256 cd34")
         #expect(parts.full.map(\.text) == ["Short replies"])
     }

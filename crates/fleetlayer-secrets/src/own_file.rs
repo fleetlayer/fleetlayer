@@ -95,6 +95,19 @@ pub fn from_line(who: &str, person: &str, name: &str, path: &str, node: &str) ->
     format!(
         "FROM FLEETLAYER: {} proposes a change to {}'s own instruction file `{name}` ({path}) on {node}, which every \
          Claude Code session they start there reads.",
+        // "docs on server", an agent-chosen tab quoted (sc-11871).
+        fleetlayer_protocol::plain::principal(who),
+        fleetlayer_protocol::plain::one_line(person),
+    )
+}
+
+/// [`from_line`] as control planes wrote it before sc-11871, with the proposer as `tab@node`. A node still takes a
+/// detail in this form, so a proposal filed before its control plane updated can be applied after; nothing writes it.
+/// Remove it once v0.4.30 is out and has run a week (look again on 10 Jan 2027).
+pub fn from_line_before_quoting(who: &str, person: &str, name: &str, path: &str, node: &str) -> String {
+    format!(
+        "FROM FLEETLAYER: {} proposes a change to {}'s own instruction file `{name}` ({path}) on {node}, which every \
+         Claude Code session they start there reads.",
         fleetlayer_protocol::plain::one_line(who),
         fleetlayer_protocol::plain::one_line(person),
     )
