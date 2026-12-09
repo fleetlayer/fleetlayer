@@ -146,7 +146,10 @@ fun ChatList(
     }
     // Two rows with one key would stop the app (the list refuses them): the first one is shown.
     val reversed = remember(entries) { entries.distinctBy { it.id }.asReversed() }
+    val panels = remember(entries) { panelParts(entries) }
     val accent = colours.accent
+    val panelFill = colours.code
+    val panelEdge = colours.separator
     // A finger held still long enough to start a text selection: the list doesn't scroll until it lifts, so dragging
     // it extends the selection (Nathan, 8 Dec: the drag scrolled the chat instead).
     var holding by remember { mutableStateOf(false) }
@@ -172,20 +175,84 @@ fun ChatList(
             // The working and done lines sit right under what they follow.
             val above = if (entry.kind == ChatEntry.Kind.Working || entry.kind is ChatEntry.Kind.Done) 0.dp else gap
             val glow = if (lit?.first == entry.id) lit.second else 0f
+            val part = panels[entry.id]
             Box(
                 Modifier
                     .fillMaxWidth()
                     .drawWithContent {
+                        if (part != null) drawPanel(part, panelFill, panelEdge, 16.dp.toPx(), above.toPx(), gap.toPx())
                         if (glow > 0f) drawRoundRect(accent.copy(alpha = 0.16f * glow), cornerRadius = CornerRadius(10.dp.toPx()))
                         drawContent()
                     }
                     // As tall as the iPhone's list cells at least, what's in it in their middle.
                     .heightIn(min = CELL)
-                    .padding(start = 16.dp, end = 16.dp, top = above, bottom = gap),
+                    .padding(start = 16.dp, end = 16.dp, top = above, bottom = gap)
+                    // Inside a panel, its own margins.
+                    .then(if (part != null) Modifier.padding(start = 12.dp, end = 12.dp, top = if (part.top) 9.dp else 0.dp, bottom = if (part.bottom) 9.dp else 0.dp) else Modifier),
                 contentAlignment = Alignment.CenterStart,
             ) { cell(entry) }
         }
     }
+}
+
+/** Where an entry sits in an open run of tool steps' panel: its first line has the top edge, its last the bottom. */
+internal data class PanelPart(val top: Boolean, val bottom: Boolean)
+
+/** Each open run's line and its steps, which share one quiet panel. */
+internal fun panelParts(entries: List<ChatEntry>): Map<String, PanelPart> {
+    val out = HashMap<String, PanelPart>()
+    fun row(e: ChatEntry) = (e.kind as? ChatEntry.Kind.Row)?.row
+    var i = 0
+    while (i < entries.size) {
+        val fold = row(entries[i]) as? TimelineRow.Folded
+        if (fold == null || !fold.fold.expanded) {
+            i++
+            continue
+        }
+        var end = i
+        while (end + 1 < entries.size && row(entries[end + 1]) is TimelineRow.Tool) end++
+        for (k in i..end) out[entries[k].id] = PanelPart(top = k == i, bottom = k == end)
+        i = end + 1
+    }
+    return out
+}
+
+/** This entry's slice of a panel: a rounded card on a hairline, inset `side` from the edges, across the gap between rows. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPanel(part: PanelPart, fill: Color, edge: Color, side: Float, above: Float, below: Float) {
+    val r = 14.dp.toPx()
+    val left = side
+    val right = size.width - side
+    val top = if (part.top) above else 0f
+    val bottom = if (part.bottom) size.height - below else size.height
+    val shape = androidx.compose.ui.geometry.RoundRect(
+        rect = androidx.compose.ui.geometry.Rect(left, top, right, bottom),
+        topLeft = CornerRadius(if (part.top) r else 0f), topRight = CornerRadius(if (part.top) r else 0f),
+        bottomLeft = CornerRadius(if (part.bottom) r else 0f), bottomRight = CornerRadius(if (part.bottom) r else 0f),
+    )
+    drawPath(androidx.compose.ui.graphics.Path().apply { addRoundRect(shape) }, fill)
+    // The hairline: the sides always, the top and bottom only where the panel starts and ends.
+    val hair = 1f
+    val h = hair / 2
+    val line = androidx.compose.ui.graphics.Path().apply {
+        moveTo(left + h, if (part.top) top + r else top)
+        if (part.top) {
+            arcTo(androidx.compose.ui.geometry.Rect(left + h, top + h, left + 2 * r - h, top + 2 * r - h), 180f, 90f, false)
+            lineTo(right - r, top + h)
+            arcTo(androidx.compose.ui.geometry.Rect(right - 2 * r + h, top + h, right - h, top + 2 * r - h), 270f, 90f, false)
+        } else {
+            moveTo(right - h, top)
+        }
+        lineTo(right - h, if (part.bottom) bottom - r else bottom)
+        if (part.bottom) {
+            arcTo(androidx.compose.ui.geometry.Rect(right - 2 * r + h, bottom - 2 * r + h, right - h, bottom - h), 0f, 90f, false)
+            lineTo(left + r, bottom - h)
+            arcTo(androidx.compose.ui.geometry.Rect(left + h, bottom - 2 * r + h, left + 2 * r - h, bottom - h), 90f, 90f, false)
+        } else {
+            moveTo(left + h, bottom)
+        }
+        lineTo(left + h, if (part.top) top + r else top)
+    }
+    drawPath(line, edge, style = androidx.compose.ui.graphics.drawscope.Stroke(hair))
 }
 
 /** One entry of a session's conversation. */
@@ -217,7 +284,7 @@ fun EntryView(entry: ChatEntry, session: Session, agent: String?, user: String?,
         is ChatEntry.Kind.Prompt -> PromptView(session, kind.prompt, chats)
         is ChatEntry.Kind.Form -> FormView(session, kind.form, chats)
         is ChatEntry.Kind.FormNote -> FormNoteLine(kind.text)
-        ChatEntry.Kind.Working -> WorkingLine()
+        ChatEntry.Kind.Working -> WorkingLine(session.changedAt)
         is ChatEntry.Kind.Done -> DoneLine(kind.at)
         ChatEntry.Kind.Older -> Box(Modifier.fillMaxWidth().height(20.dp), contentAlignment = Alignment.Center) {
             if (conversation.loadingOlder) Spinner()
@@ -249,9 +316,13 @@ private fun Line(row: TimelineRow, session: Session, agent: String?, user: Strin
                     ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Symbol(Symbols.chevron, colours.secondary, 9.dp, Modifier.rotate(turn))
-                Spacer(Modifier.width(6.dp))
-                Txt(fold.summary + (fold.seconds?.let { " · ${duration(it)}" } ?: ""), Type.footnote, colours.secondary)
+                // The logo's square, grey: steps the agent took, not an agent of its own.
+                Box(Modifier.size(8.dp).background(colours.tertiary.copy(alpha = 0.7f), RoundedCornerShape(2.dp)))
+                Spacer(Modifier.width(9.dp))
+                Txt(fold.summary, Type.footnote.weight(FontWeight.Medium), colours.label.copy(alpha = 0.82f), maxLines = 1)
+                fold.seconds?.let { Txt(" · ${duration(it)}", Type.footnote.copy(fontFeatureSettings = "tnum"), colours.secondary, maxLines = 1) }
+                Spacer(Modifier.weight(1f))
+                if (switch) Symbol(Symbols.chevron, colours.tertiary, 10.dp, Modifier.rotate(turn))
             }
         }
         is TimelineRow.Tool -> {
@@ -259,8 +330,7 @@ private fun Line(row: TimelineRow, session: Session, agent: String?, user: Strin
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clickable(remember { MutableInteractionSource() }, indication = null) { look(tool) }
-                    .padding(start = 14.dp),
+                    .clickable(remember { MutableInteractionSource() }, indication = null) { look(tool) },
             ) {
                 val symbol = when {
                     tool.result == null -> Symbols.circleDotted
@@ -281,7 +351,12 @@ private fun Line(row: TimelineRow, session: Session, agent: String?, user: Strin
     }
 }
 
-private fun duration(seconds: Int): String = if (seconds < 60) "${seconds}s" else "${seconds / 60}m ${seconds % 60}s"
+/** How long something took or has run: "12s", "4m", "4m 10s", "1h 5m". */
+internal fun duration(seconds: Int): String = when {
+    seconds < 60 -> "${seconds}s"
+    seconds < 3600 -> if (seconds % 60 == 0) "${seconds / 60}m" else "${seconds / 60}m ${seconds % 60}s"
+    else -> if (seconds % 3600 / 60 == 0) "${seconds / 3600}h" else "${seconds / 3600}h ${seconds % 3600 / 60}m"
+}
 
 internal fun androidx.compose.ui.text.TextStyle.mono() = copy(fontFamily = monospaced)
 
@@ -498,10 +573,6 @@ private fun Actions(id: String, send: String?, chats: Chats) {
     }
 }
 
-/**
- * Shown under the conversation while the agent works: a word with a light passing across it. A small movement, so
- * Reduce Motion leaves it running; turning off the app's own Animations, and its pictures (`-frozen`), stop it.
- */
 /** Under a finished turn: when it ended, kept current while it's on screen. */
 @Composable
 private fun DoneLine(at: Instant) {
@@ -514,36 +585,52 @@ private fun DoneLine(at: Instant) {
     Txt(doneAt(at, now), Type.caption.copy(fontFeatureSettings = "tnum"), colours.tertiary, Modifier.fillMaxWidth())
 }
 
+/**
+ * Shown under the conversation while the agent works: three of the logo's squares, a light running through them, and
+ * how long it has been at it. A small movement, so Reduce Motion leaves it running; turning off the app's own
+ * Animations, and its pictures (`-frozen`), hold it still.
+ */
 @Composable
-private fun WorkingLine() {
+private fun WorkingLine(since: Instant?) {
     val model = LocalModel.current
-    val style = Type.subheadline.weight(FontWeight.Medium)
-    if (model.settings.still || model.frozen) {
-        Txt("Working…", style, colours.secondary, Modifier.fillMaxWidth())
-        return
+    val still = model.settings.still || model.frozen
+    val now by produceState(DisplayClock.now, still) {
+        while (!still) {
+            delay(1.seconds)
+            value = DisplayClock.now
+        }
     }
-    val across by rememberInfiniteTransition("sheen").animateFloat(
-        -0.6f, 1f, infiniteRepeatable(tween(2600, easing = LinearEasing)), label = "sheen",
-    )
-    val light = colours.label.copy(alpha = 0.5f)
-    Box(Modifier.fillMaxWidth()) {
-        Txt(
-            "Working…",
-            style,
-            colours.secondary,
-            Modifier
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    val w = size.width
-                    drawRect(
-                        Brush.horizontalGradient(listOf(Color.Transparent, light, Color.Transparent), startX = across * w, endX = (across + 0.6f) * w),
-                        blendMode = BlendMode.SrcAtop,
-                    )
-                },
+    val phase = if (still) {
+        0f
+    } else {
+        val beat by rememberInfiniteTransition("working").animateFloat(
+            0f, 3f, infiniteRepeatable(tween(1500, easing = LinearEasing)), label = "working",
         )
+        beat
+    }
+    val fill = colours.accentFill
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            for (i in 0 until 3) {
+                // The lit square moves along: full, then fading behind it, as the mock-up's 1, .55, .25.
+                val behind = ((phase - i) % 3f + 3f) % 3f
+                val alpha = when {
+                    still -> listOf(1f, 0.55f, 0.25f)[i]
+                    behind < 1f -> 1f - 0.45f * behind
+                    behind < 2f -> 0.55f - 0.3f * (behind - 1f)
+                    else -> 0.25f + 0.75f * (behind - 2f)
+                }
+                Box(Modifier.size(7.dp).graphicsLayer { this.alpha = alpha }.background(fill, RoundedCornerShape(2.dp)))
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        val seconds = since?.let { secondsSince(it, now) }
+        Txt(if (seconds == null) "Working" else "Working · ${duration(seconds)}", Type.subheadline.copy(fontFeatureSettings = "tnum"), colours.secondary, maxLines = 1)
     }
 }
+
+/** Whole seconds from `since` to `now`, or null when the clocks disagree (a time ahead of this phone's). */
+private fun secondsSince(since: Instant, now: Instant): Int? = (now - since).inWholeSeconds.takeIf { it >= 0 }?.toInt()
 
 /** The tool call a permission prompt asks about: what it is on one line, and what it would run on a tap. */
 @Composable

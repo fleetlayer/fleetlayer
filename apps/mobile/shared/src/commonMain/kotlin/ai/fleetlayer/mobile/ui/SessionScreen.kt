@@ -585,12 +585,22 @@ private fun Header(session: Session?, back: () -> Unit, menu: (() -> Unit)?) {
             }
             if (session != null) {
                 Column(Modifier.align(Alignment.Center).padding(horizontal = 56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    val mark = statusMark(session, DisplayClock.now, justFinished = null)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        MarkView(statusMark(session, DisplayClock.now, justFinished = null), 9.dp)
+                        MarkView(mark, 10.dp)
                         Spacer(Modifier.width(7.dp))
                         Txt(session.name, Type.headline, maxLines = 1)
                     }
-                    session.sharedBy?.let { Txt("shared by $it", Type.caption, colours.secondary, maxLines = 1) }
+                    // Where it runs, and in words what the square says only in colour (working has no glyph).
+                    val nodes = LocalModel.current.fleet.nodes
+                    val where = session.sharedBy?.let { "shared by $it" }
+                        ?: nodes.firstOrNull { it.name == session.node }?.let { it.machine ?: it.name } ?: session.node
+                    val doing = when (mark) {
+                        StatusMark.NEEDS_YOU -> "needs you"
+                        StatusMark.WORKING -> "working"
+                        else -> null
+                    }
+                    Txt(listOfNotNull(where, doing).joinToString(" · "), Type.caption, colours.secondary, maxLines = 1)
                 }
             }
             if (menu != null) RoundButton(Modifier.align(Alignment.CenterEnd), "More", menu) { Symbol(Symbols.ellipsisCircle, colours.label, 25.dp) }

@@ -6,6 +6,7 @@ import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -58,6 +59,11 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "first-machines" to Screen(listOf("-demoFleet", "one", "-place.tab", "2"), "laptop"),
             "sessions" to Screen(listOf(), "Paused for usage until"),
             "conversation" to Screen(listOf("-place.sessions", "planning-1@server"), "Why do some rows show twice?"),
+            // At work: the last run of tool steps opened into its panel, and the working line with its clock.
+            "conversation-working" to Screen(listOf("-demoWorking", "-place.sessions", "planning-1@server"), "Why do some rows show twice?") {
+                onAllNodesWithText("Ran 1 shell command").onLast().performClick()
+                waitForIdle()
+            },
             // A file sent with a message: named under it, never opened.
             "conversation-file" to Screen(listOf("-demoExtras", "-place.sessions", "release-1@studio"), "error-rates.csv", picture = "Build time by step"),
             "search" to Screen(listOf("-demoSearch", "build"), "Not searched"),
