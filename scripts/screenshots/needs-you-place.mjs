@@ -12,7 +12,8 @@
 // 5. Opened without ?item=: that one gone, the next below opens, and the list stays the list.
 // 6. An answer sent with Ctrl+Enter: the pressed button shows one calm spinner until the post comes back, steady
 //    through live refreshes (never started over); then the next one opens, its box ready. A refused post keeps the
-//    item, says why and keeps the words (Nathan, 9 Dec: he waits to see it went through).
+//    item, says why and keeps the words (Nathan, 9 Dec: he waits to see it went through). With Reduce Motion on and in
+//    dark mode, as Nathan has them, it turns at the same speed.
 // 7. On a phone, with no filter chosen, what needs the desk is hidden, and the address says so.
 // 8. Scrolled down a list taller than the window, an answer sent on a lower item: the next row is chosen and in view,
 //    and the list stayed where it was (Nathan, 9 Dec: it went back to the top, the next row out of sight).
@@ -207,6 +208,12 @@ check(turn !== null, "the pressed button shows a spinner while the answer goes")
 check(await page.evaluate(() => document.querySelectorAll(".is-busy").length) === 1, "one spinner, not two");
 const speed = await turnsPerSecond();
 check(speed > 0.5 && speed < 0.9, `the spinner turns calmly, about 0.7 turns a second (${speed.toFixed(2)})`);
+// Nathan's own settings: Reduce Motion and dark mode. A blanket reduced-motion rule once made this spinner turn about
+// a thousand times a second (10 Dec); reduced motion never applies to spinners.
+await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
+const reduced = await turnsPerSecond();
+check(reduced > 0.5 && reduced < 0.9, `with Reduce Motion on, the spinner still turns at about 0.7 turns a second (${reduced.toFixed(2)})`);
+await page.emulateMedia({ reducedMotion: "no-preference", colorScheme: "light" });
 turn = await spun();
 await page.evaluate(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); });
 for (let i = 0; i < 8; i++) {
