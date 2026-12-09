@@ -16,6 +16,8 @@
 // 7. On a phone, with no filter chosen, what needs the desk is hidden, and the address says so.
 // 8. Scrolled down a list taller than the window, an answer sent on a lower item: the next row is chosen and in view,
 //    and the list stayed where it was (Nathan, 9 Dec: it went back to the top, the next row out of sight).
+// 9. A card taller than the window: the wheel over it scrolls it to its last question; the list and the page don't
+//    move (Nathan, 9 Dec: the card moved only once the list had scrolled to its end).
 //
 // Exits non-zero on the first thing that isn't so.
 const base = process.argv[2] ?? "http://127.0.0.1:7690";
@@ -232,9 +234,9 @@ for (const href of listed.slice(1, -1).reverse()) {
 }
 check(lower, "a lower item answered on a question card, with one below it");
 const next = listed[listed.indexOf(lower) + 1];
-await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-const y = await page.evaluate(() => window.scrollY);
-check(y > 0, "the list is taller than the window");
+const listTop = () => page.evaluate(() => document.querySelector(".todo-list").scrollTop);
+await page.evaluate(() => { const l = document.querySelector(".todo-list"); l.scrollTop = l.scrollHeight; });
+check(await listTop() > 0, "the list is taller than the window, and scrolls on its own");
 await answerAll("lower down");
 sent = posts;
 await page.keyboard.press("Control+Enter");
@@ -243,12 +245,37 @@ release();
 await page.waitForTimeout(400);
 await comeBack();
 check(await open() === next, `the next row is chosen (${next}), not ${await open()}`);
-check(await page.evaluate(() => window.scrollY) > 0, "the list didn't go back to the top");
+check(await listTop() > 0, "the list didn't go back to the top");
 const seen = await page.evaluate(() => {
   const r = document.querySelector("a.todo-row[aria-current]").getBoundingClientRect();
-  return r.top >= 0 && r.bottom <= window.innerHeight;
+  const l = document.querySelector(".todo-list").getBoundingClientRect();
+  return r.top >= l.top && r.bottom <= l.bottom && r.bottom <= window.innerHeight;
 });
 check(seen, "the next row is in view");
+
+// 9. A card taller than the window scrolls on its own, to its last question, and the list and the page stay put.
+await page.goto(`${base}/needs-you`, { waitUntil: "networkidle" });
+let tall = null;
+for (const href of await rows()) {
+  await page.locator(`a.todo-row[href="${href}"]`).click();
+  if (await page.evaluate(() => { const p = document.querySelector(".todo-pane"); return p.scrollHeight > p.clientHeight + 40; })) { tall = href; break; }
+}
+check(tall, "a card taller than a 420px window");
+const listWas = await listTop();
+const pane = await page.locator(".todo-pane").boundingBox();
+await page.mouse.move(pane.x + pane.width / 2, pane.y + Math.min(pane.height / 2, 150));
+for (let i = 0; i < 12; i++) { await page.mouse.wheel(0, 400); await page.waitForTimeout(40); }
+await page.waitForTimeout(300);
+const end = await page.evaluate(() => {
+  const p = document.querySelector(".todo-pane");
+  const last = [...p.querySelectorAll(".todo-item:not([hidden]) textarea, .todo-item:not([hidden]) button")].pop();
+  const r = last.getBoundingClientRect();
+  return { bottom: p.scrollTop + p.clientHeight >= p.scrollHeight - 2, seen: r.bottom <= window.innerHeight && r.top >= 0, y: window.scrollY };
+});
+check(end.bottom, "the wheel over the card scrolls it to its end");
+check(end.seen, "its last question and buttons are in view");
+check(await listTop() === listWas, "the list didn't move");
+check(end.y === 0, `the page itself didn't scroll (${end.y})`);
 await page.unroute("**/_/questions/**");
 
 // 7. A phone hides what needs the desk unless chosen otherwise, and says so in the address.

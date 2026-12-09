@@ -878,6 +878,16 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 .todo-pane .q-form { background: var(--color-surface); }
 .todo-from { display: flex; align-items: center; justify-content: space-between; gap: var(--space-xs); min-width: 0; }
 .todo-back { display: none; }
+/* Beside each other, the list and the card each scroll on their own, inside the window, and the page doesn't (Nathan,
+   9 Dec: a card of three long questions moved only once the list had scrolled to its end). The wheel scrolls the
+   one under the pointer. */
+@media (min-width: 48.01rem) {
+  main.wrap:has(> .todo) { height: 100dvh; display: flex; flex-direction: column; padding-bottom: var(--space-md); }
+  main.wrap:has(> .todo) > * { flex: none; }
+  main.wrap:has(> .todo) > .todo { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+  .todo-list, .todo-pane { min-height: 0; max-height: 100%; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  .todo-pane { position: static; padding: 2px; margin: -2px; }
+}
 .todo-approval { display: grid; gap: var(--space-sm); padding: var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-lg); background: var(--color-surface); }
 .todo-approval h2 { margin: 0; font-size: var(--text-lg); }
 .todo-ask p { margin: 0; color: var(--color-ink-2); }
