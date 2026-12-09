@@ -524,6 +524,11 @@ mod tests {
             let want = format!("private const val {kotlin_name} = \"{line}\"");
             assert!(kotlin.contains(&want), "Demo.kt should have: {want}");
         }
+        // The demo's Needs you item carries the title /v1/todo gives it (what it asks, sc-11793): the iPhone's
+        // screenshot test finds the row by it.
+        let title = plain_text(&ask_predicate_parts("call", "tool:1password/reveal/deploy@secrets"));
+        let want = format!("\"kind\" to \"approval\", \"title\" to \"{title}\"");
+        assert!(kotlin.contains(&want), "Demo.kt should have: {want}");
     }
 
     /// Each surface styles the same parts: names, computers and code apart from the deck's words.
