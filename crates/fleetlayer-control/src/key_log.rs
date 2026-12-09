@@ -50,9 +50,10 @@ pub fn configure(log: Log) -> anyhow::Result<()> {
     LOG.set(log).map_err(|_| anyhow::anyhow!("the key log is configured already"))
 }
 
-/// The control plane's key log: the one [`configure`] set, or an unkeyed one with no witnesses (tests, tools).
+/// The control plane's key log: the one [`configure`] set, or an unkeyed one with no witnesses (tools). Tests get a
+/// keyed one, as a configured plane has: no admin can vouch for the unkeyed key.
 pub fn log() -> &'static Log {
-    LOG.get_or_init(|| new(None))
+    LOG.get_or_init(|| new(cfg!(test).then_some(b"a test plane's key log key".as_slice())))
 }
 
 /// Log `leaf` in the transaction `conn` holds, which takes the record it stands for, and return the receipt that
