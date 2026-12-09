@@ -259,11 +259,17 @@ a .named .mach, a .named .on { color: inherit; }
 .pill-warn { background: var(--color-warn-soft); color: var(--color-warn-ink); }
 .pill-bad { background: var(--color-bad-soft); color: var(--color-bad); }
 .pill-quiet { background: var(--color-surface-2); color: var(--color-ink-3); }
-/* Leases: on a phone each cell keeps to one line but the reason and how it ended, so the table scrolls sideways
-   instead of squeezing every cell into a tall column. A wide screen wraps them, so every column fits. */
+/* Leases: the reason and how it ended keep room for a few words a line, so the query and the holder give way
+   instead (craftsman, 10 Dec). On a phone every other cell keeps to one line, so the table scrolls sideways
+   instead of squeezing every cell into a tall column. */
+.lease-table td.lease-wrap { min-width: 14rem; }
+/* Nine columns: closer cells so the reason's room doesn't push the Release button out of sight. */
+.lease-table th, .lease-table td { padding-inline: var(--space-sm); }
+.lease-table :is(th, td):first-child { padding-inline-start: var(--space-md); }
+.lease-table :is(th, td):last-child { padding-inline-end: var(--space-md); }
 @media (max-width: 48rem) {
   .lease-table td { white-space: nowrap; }
-  .lease-table td.lease-wrap { white-space: normal; min-width: 14rem; }
+  .lease-table td.lease-wrap { white-space: normal; }
 }
 .lease-note { margin: calc(-1 * var(--space-2xs)) 0 var(--space-sm); font-size: var(--text-sm); color: var(--color-ink-3); }
 
