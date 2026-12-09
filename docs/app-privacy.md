@@ -29,7 +29,8 @@ Nothing else: the app has no analytics, no advertising, no tracking and no accou
   your fleet through the relay to Apple or Google, and on to your phone.
 - **Your fleet.** The app connects to the control plane address you type in, and to that fleet's sign-in page. Session
   names, conversations, the messages and pictures you send, and usage readings travel between your phone and those
-  servers over HTTPS. Whoever runs the fleet (usually you) holds that data.
+  servers over HTTPS. Whoever runs the fleet (usually you) holds that data. So does what the phone's keys sign, with
+  their public halves and the phone's name when it joins your device chain; the keys themselves never leave the phone.
 - **Icons.** If you ask the app to fetch a website's icon for a session, it requests that icon from the website you
   name.
 - **The demo fleet.** "Look around a demo fleet" is made-up data inside the app. Nothing leaves the phone.
@@ -38,8 +39,17 @@ Nothing else: the app has no analytics, no advertising, no tracking and no accou
 
 - The device token your fleet gave the phone: in the iOS Keychain on an iPhone, and on Android in a file encrypted
   with a key in the phone's Android Keystore.
-- If you set up approving from the phone: two keys in the Secure Enclave on an iPhone, or in the Android Keystore's
-  secure hardware, which never leave it.
+- Keys in the Secure Enclave on an iPhone, or in the Android Keystore's secure hardware on Android, which never leave
+  it:
+  - if you set up approving from the phone, its two approver keys;
+  - if the phone is on your device chain (the list of devices that act for you on your fleet), a chain key, which signs
+    your approvals and adds or removes your other devices, and a login key, which signs the phone in to your fleet;
+  - if the phone keeps your fleet's recovery kit, the fleet's admin key, unlocked with Face ID or your fingerprint each
+    time it signs.
+- What the phone checks those against: your fleet's ID and the record of your device chain (its devices' names and
+  public keys), in the app's own files.
+- While you make a recovery kit: its recovery seed, kept like the device token until the kit has been shown to you,
+  then deleted. The kit itself is shown once, and kept only where you save it.
 - Recent conversations, your settings, and messages still to be sent, in the app's own files. Deleting the app removes
   them.
 - Pictures and files you choose or take are sent only to the session you send them to, and kept in the app's files
@@ -72,4 +82,4 @@ account with us to delete.
 
 hello@fleetlayer.ai
 
-Last changed: 8 December 2026.
+Last changed: 10 December 2026.
