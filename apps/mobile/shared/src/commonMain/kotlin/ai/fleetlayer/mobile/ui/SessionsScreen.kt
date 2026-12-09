@@ -413,9 +413,7 @@ private fun Fleets() {
 private fun Counts(now: Instant) {
     val model = LocalModel.current
     val counts = model.counts(now)
-    val marks = model.fleet.sessions.filter { it.running }.map { statusMark(it, now, model.settings.justFinishedFor) }
-        // What waits on the person first, then what's working, then what's done.
-        .sortedBy { GLANCE_ORDER.indexOf(it).let { i -> if (i < 0) GLANCE_ORDER.size else i } }
+    val marks = model.fleet.sessions.filter { it.running }.map { statusMark(it, now, model.settings.justFinishedFor) }.glanceOrder()
     Row(
         Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -446,11 +444,6 @@ private fun Counts(now: Instant) {
         }
     }
 }
-
-/** How many squares the glance shows before it says how many more. */
-private const val GLANCE_SQUARES = 12
-
-private val GLANCE_ORDER = listOf(StatusMark.NEEDS_YOU, StatusMark.WORKING, StatusMark.JUST_FINISHED, StatusMark.UNREAD)
 
 /**
  * A session being dragged onto a group (Custom grouping), as the iPhone's list lets a row be dragged: held, lifted
