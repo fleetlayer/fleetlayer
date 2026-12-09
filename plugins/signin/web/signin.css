@@ -162,5 +162,10 @@ details > .section + .section { margin-top: var(--space-lg); }
 .row-owner { color: var(--color-ink-3); font-size: var(--text-sm); }
 .waiting .fp, .row-note .fp { overflow-wrap: normal; font-size: var(--text-xs); color: var(--color-ink-2); }
 .row-note { font-size: var(--text-sm); color: var(--color-ink-3); }
-.row-warn { display: flex; gap: var(--space-2xs); font-size: var(--text-sm); color: var(--color-warn-ink); }
-.row-warn svg.i { flex: none; margin-top: 2px; }
+/* The one row that needs care stands out: the warning tint and its ink (amber as text fails contrast on white), the
+   icon in the dashboard's amber. */
+.row-warn {
+  display: flex; gap: var(--space-2xs); padding: var(--space-3xs) var(--space-2xs); border-radius: var(--radius-md);
+  background: var(--color-warn-soft); color: var(--color-warn-ink); font-size: var(--text-sm);
+}
+.row-warn svg.i { flex: none; margin-top: 2px; stroke: var(--color-warn); }
