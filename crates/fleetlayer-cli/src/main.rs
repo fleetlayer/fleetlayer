@@ -656,7 +656,7 @@ enum SessionCommand {
         /// Close it even over an unsent draft, losing that text.
         #[arg(long)]
         discard_draft: bool,
-        /// Close it even though its last message still waits on the person.
+        /// Close it even while it still waits on the person.
         #[arg(long)]
         force: bool,
         #[arg(long, env = "FLEETLAYER_WHY")]
