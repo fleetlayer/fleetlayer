@@ -152,6 +152,38 @@ async function stillBox(page, locator) {
   }
 }
 
+/** Wait until the page's DOM has gone 300ms without a change (at most 5 seconds): the dashboard's live updates land
+ * after networkidle and move what's below them. */
+async function quiet(page) {
+  await page.evaluate(
+    () =>
+      new Promise((done) => {
+        let timer;
+        const end = () => {
+          observer.disconnect();
+          clearTimeout(cap);
+          done();
+        };
+        const observer = new MutationObserver(() => {
+          clearTimeout(timer);
+          timer = setTimeout(end, 300);
+        });
+        observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+        timer = setTimeout(end, 300);
+        const cap = setTimeout(end, 5000);
+      }),
+  );
+}
+
+/** Back to the top and two frames for the scroll to land, after the page has gone quiet: a full-page shot taken while
+ * the page is scrolled puts the sticky nav and session header in the middle of the content (the craftsman, build
+ * 2568's session-question-light-390, scrolled 110px). */
+async function atTop(page) {
+  await quiet(page);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+}
+
 async function selectOpen(page, theme) {
   await page.goto(base + "/sessions/new", { waitUntil: "networkidle" });
   await page.evaluate(() => document.fonts.ready);
@@ -260,6 +292,7 @@ try {
         await page.evaluate(() => {
           for (const foot of document.querySelectorAll(".chat-foot")) foot.style.position = "static";
         });
+        await atTop(page);
         await page.screenshot({
           path: `${out}/${name}-${theme}-${width}.png`,
           fullPage: true,
@@ -276,8 +309,12 @@ try {
         // The shot is clipped to the form's box as measured just before it's taken. Anything above it that lays out
         // late (the page's live refresh, the Sharing list) moves the form down after that, and the shot shows the list
         // above it instead (sc-11058's shot, once, on a branch that didn't touch the dashboard). So wait until the box
-        // is the same over several frames.
+        // is the same over several frames, once the form is in view and the page's live updates have gone quiet (a box
+        // still for five frames was still measured before the live view's late layout at 390: the craftsman, build
+        // 2552).
         const form = page.locator(".share-form");
+        await form.scrollIntoViewIfNeeded();
+        await quiet(page);
         await stillBox(page, form);
         await form.screenshot({ path: `${out}/session-share-form-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
         if (width === 1440) await selectOpen(page, theme);
