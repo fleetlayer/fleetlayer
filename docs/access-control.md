@@ -1125,10 +1125,10 @@ the log.
   below). Up to 100,000 sources are counted at once; when that's full, the counts seen least recently go. The plane asks its witnesses to cosign a few seconds after each record it logs, rather than at the
   next minute, so a new record shows in a witnessed checkpoint soon after it's taken.
 - **Nodes take a record only as its subject's newest.** A node reads every leaf of the log itself, from the address
-  in its node.yaml (never one the plane sends it to), and hashes them onto the tree it keeps: they must give the
-  root of the checkpoint it checks against, so it knows every leaf of that checkpoint and relies on no proof the plane
+  in its node.yaml (never one the control plane sends it to), and hashes them onto the tree it keeps: they must give the
+  root of the checkpoint it checks against, so it knows every leaf of that checkpoint and relies on no proof the control plane
   picks. It reads in the background, at most every 30 seconds (sooner when a version it's sent isn't there yet), one
-  read at a time, and answers from what it read. Before it takes a new plane root version or a tenant's new policy
+  read at a time, and answers from what it read. Before it takes a new fleet key version or a tenant's new policy
   version, and each time it uses one it holds, it looks for that version's tag:
   - the version must be logged with the hash the node has, the next version must not be logged, and no version in
     the 64 after that either (one logged after a gap means one was left out);
@@ -1141,18 +1141,18 @@ the log.
     that stops answering, or someone using up the read
     limits, only makes the node fall back on that check; once it's older than `max_lag`, the node refuses new and
     held versions alike and says why;
-  - it takes the log's key only from a binding by an admin of the root it pins, now, dated no more than 5 minutes
+  - it takes the log's key only from a binding by an admin of the fleet key it pins, now, dated no more than 5 minutes
     ahead of its clock, and keeps the key with the newest binding it took: another key needs a newer binding, and is
     kept only once the node has read its whole log and it shows the root's version the node holds as newest. Until
     then the key and log it kept stand. A key an admin rotated this way shows as a notice on the node's health;
-  - it checks the witnesses' cosignatures with the keys in its own node.yaml and counts its own quorum (the plane
+  - it checks the witnesses' cosignatures with the keys in its own node.yaml and counts its own quorum (the control plane
     only picks which checkpoint to send), dated within `max_lag` and no more than 5 minutes ahead of its clock. A
     witnessed checkpoint smaller than what the node read (its witnesses behind, or added since) must match its own
     leaves at that size, and only the leaves within it count.
 
   ```yaml
   key_log:
-    witnesses: [witness.example+1234abcd+BO…]   # the key log's witnesses (the plane's key_log_witnesses)
+    witnesses: [witness.example+1234abcd+BO…]   # the key log's witnesses (the control plane's key_log_witnesses)
     quorum: 1          # how many must cosign (all of them when absent)
     max_lag: 3600      # how old their newest cosignatures may be, in seconds (60 to a week)
   ```
@@ -1161,16 +1161,16 @@ the log.
   each page of leaves against the log's own signed checkpoint at exactly that size before it keeps it, and reads at
   most 65,536 leaves a read: a node new to a big log, or far behind, gets there over a few reads and takes nothing
   meanwhile. It reads a log of up to 1,000,000 leaves (64 MB on disk, about 100 MB in memory) and refuses a bigger
-  one plainly. What it keeps belongs to the plane root: after its user re-pins the plane to another root, it starts
+  one plainly. What it keeps belongs to the fleet key: after its user re-pins the control plane to another fleet key, it starts
   again, findings included. Leaves that don't give the signed root, a tree that shrank or forked, a version past a
   gap and a record logged with another hash are kept as findings on the node's health, across restarts, each once and
   at most 32 waiting, until a person looks into them and runs `fleetlayer node key-log ack` (they're kept, as
   acknowledged). A tree other than the one the node read (one that shrank, forked, or whose leaves don't give the
-  root the plane signed) stops it taking or trusting any root or policy version until a person runs `fleetlayer node
+  root the control plane signed) stops it taking or trusting any root or policy version until a person runs `fleetlayer node
   key-log ack`, across restarts; `--reset` also forgets the leaves it read and reads the log again from the start,
-  for a tree the plane replaced. Any other finding stops it until a read passes, across restarts too. A key change
+  for a tree the control plane replaced. Any other finding stops it until a read passes, across restarts too. A key change
   never rolls the root back: a new key whose log shows an older root version than the old log did is refused. Without `key_log` witnesses a node reads the latest checkpoint the log
-  signed: that catches a plane rolling this node back, or serving it a version the log shows a newer one of, never
+  signed: that catches a control plane rolling this node back, or serving it a version the log shows a newer one of, never
   one showing other nodes another history or keeping a newer version out of the log altogether, and the node's log
   says so when it starts checking. A node that doesn't trust its plane (a hosted cell's) takes no new root or policy
   version until node.yaml lists witnesses.

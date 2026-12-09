@@ -166,11 +166,15 @@ pub async fn stored(db: &Db, tenant: &str) -> anyhow::Result<Option<String>> {
     // The key log is append-only and records every signed version: one it records that the database no longer holds
     // means the policy table was edited, and deciding with anything else (an older version, the built-in default)
     // would undo what an admin signed. Refuse instead (sc-10981).
-    let logged: Option<i64> =
-        sqlx::query_scalar("SELECT MAX(record_seq) FROM key_log WHERE kind = 'policy' AND subject = ?")
-            .bind(tenant)
-            .fetch_one(db)
-            .await?;
+    // Both versions of the log: version 2 (`key_leaves`) takes every new record, and version 1's rows (`key_log`, kept
+    // as they were) are logged into it again only once at start.
+    let logged: Option<i64> = sqlx::query_scalar(
+        "SELECT MAX(record_seq) FROM (SELECT record_seq FROM key_leaves WHERE kind = 'policy' AND subject = ?1
+         UNION ALL SELECT record_seq FROM key_log WHERE kind = 'policy' AND subject = ?1)",
+    )
+    .bind(tenant)
+    .fetch_one(db)
+    .await?;
     let newest = crate::signed_policy::newest(db, tenant).await?;
     if let Some(v) = logged
         && newest.as_ref().is_none_or(|p| i64::try_from(p.version).unwrap_or(i64::MAX) < v)

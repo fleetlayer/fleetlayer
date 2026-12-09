@@ -401,7 +401,8 @@ async fn the_operator_can_neither_open_a_window_nor_change_the_policy() {
     assert_eq!(crate::authz::stored(&app.db, DEFAULT_TENANT).await.unwrap(), None);
     // A signed version the key log records but the database lost: no falling back to the default.
     sqlx::query(
-        "INSERT INTO key_log (seq, kind, subject, record_seq, hash, at, sig) VALUES (999, 'policy', 'default', 1, 'h', 0, x'00')",
+        "INSERT INTO key_leaves (seq, root, kind, subject, record_seq, hash, at, sig)
+         VALUES (999, 'fr_x', 'policy', 'default', 1, 'h', 0, x'00')",
     )
     .execute(&app.db)
     .await

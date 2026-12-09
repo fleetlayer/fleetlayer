@@ -216,7 +216,7 @@ async fn checked_root(node: &Node, places: &[PathBuf]) -> Result<(Vec<State>, re
         hash: s.hash.clone(),
         held: seen.as_ref() == Some(&mark),
     };
-    crate::key_log::prove(node, &s, vec![head]).await.map_err(|why| format!("the plane's root: {why}"))?;
+    crate::key_log::prove(node, &s, vec![head]).await.map_err(|why| format!("the fleet key: {why}"))?;
     if seen.as_ref() != Some(&mark) {
         write_json(&seen_path, &mark)?;
     }

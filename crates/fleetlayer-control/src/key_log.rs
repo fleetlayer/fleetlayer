@@ -237,7 +237,7 @@ pub async fn rebuild(app: &crate::App) -> anyhow::Result<u64> {
         sqlx::query_as("SELECT seq, kind, subject, record_seq, hash FROM key_log ORDER BY seq").fetch_all(&app.db).await?;
     let root = crate::plane_root::state(&app.db).await.map_err(|e| anyhow::anyhow!(e))?.map(|s| s.root);
     let Some(root) = root.or_else(|| rows.is_empty().then(String::new)) else {
-        tracing::info!("key log: version 1's leaves wait for the plane root before they're logged again");
+        tracing::info!("key log: version 1's leaves wait for the fleet key before they're logged again");
         return Ok(0);
     };
     let mut logged = 0;

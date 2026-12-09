@@ -475,7 +475,7 @@ impl Source for Http {
     async fn leaves(&self, from: u64, to: u64) -> Result<l::KeyLeaves, String> {
         self.get("/v1/key-log/leaves", &[("from", from.to_string()), ("to", to.to_string())])
             .await?
-            .ok_or_else(|| "the plane doesn't serve the key log's leaves".to_string())
+            .ok_or_else(|| "the control plane doesn't serve the key log's leaves".to_string())
     }
 }
 
@@ -492,7 +492,7 @@ pub fn check_page(
 ) -> Result<Vec<(Bytes32, Bytes32)>, Refused> {
     if page.leaves.len() as u64 != to - from {
         return Err(evidence(format!(
-            "the plane sent {} key log leaves for {from} to {to}, not {}",
+            "the control plane sent {} key log leaves for {from} to {to}, not {}",
             page.leaves.len(),
             to - from
         )));
@@ -609,13 +609,13 @@ pub struct Checked {
 /// log's signature, and with witnesses `w` their quorum's cosignatures, fresh.
 pub fn check_checkpoint(kept: &Kept, w: Option<&Witnesses>, root: &Root, reply: &l::KeyCheckpoint, now: i64) -> Result<Checked, Refused> {
     if reply.bindings.len() > l::MAX_KEY_BINDINGS {
-        return Err(not_yet(format!("the plane sent more than {} key log bindings", l::MAX_KEY_BINDINGS)));
+        return Err(not_yet(format!("the control plane sent more than {} key log bindings", l::MAX_KEY_BINDINGS)));
     }
     let mut next = kept.clone();
     let mut changed = None;
     let Some(at) = vouched(&reply.log_key, &reply.bindings, root, now) else {
         return Err(not_yet(format!(
-            "no admin of the plane root has vouched for its key log key {} (an admin runs `fleetlayer plane root key-log`)",
+            "no admin of the fleet key has vouched for its key log key {} (an admin runs `fleetlayer plane root key-log`)",
             reply.log_key
         )));
     };
@@ -799,10 +799,10 @@ async fn walk(dir: &Path, src: &impl Source, home: &Home, staged: bool, cp: &Che
             cp.root
         } else {
             let at = src.checkpoint(None, Some(to)).await.map_err(|e| not_yet(format!("the key log's checkpoint at {to}: {e}")))?;
-            let note = at.and_then(|a| a.checkpoint).ok_or_else(|| not_yet(format!("the plane has no key log checkpoint at {to}")))?;
+            let note = at.and_then(|a| a.checkpoint).ok_or_else(|| not_yet(format!("the control plane has no key log checkpoint at {to}")))?;
             let (c, _) = Checkpoint::open(&note, log).map_err(|e| evidence(format!("the key log's checkpoint at {to}: {e}")))?;
             if c.size != to {
-                return Err(evidence(format!("the plane sent the key log's checkpoint at {} for {to}", c.size)));
+                return Err(evidence(format!("the control plane sent the key log's checkpoint at {} for {to}", c.size)));
             }
             c.root
         };
@@ -927,7 +927,7 @@ async fn refresh_from(dir: &Path, home: &Home, src: &impl Source, w: Option<&Wit
     let unrooted = |s: Result<Standing, Refused>| match s {
         Err(e) => Some(e),
         Ok(Standing::Missing) => Some(not_yet(format!(
-            "the plane root's version {} isn't in the key log yet, so its key isn't taken",
+            "the fleet key's version {} isn't in the key log yet, so its key isn't taken",
             root.version
         ))),
         Ok(_) => None,
@@ -953,7 +953,7 @@ async fn refresh_from(dir: &Path, home: &Home, src: &impl Source, w: Option<&Wit
         // The old log showed a newer root version than the new one does: a new key mustn't roll the root back.
         if let Ok(Standing::Older { newest, .. }) = standing(&st.mirror, &root.root, &head, st.kept.checked_size) {
             return Err(evidence(format!(
-                "the key log's new key's log shows the plane root's version {} as its newest, but its old one held \
+                "the key log's new key's log shows the fleet key's version {} as its newest, but its old one held \
                  version {newest}",
                 root.version
             )));
@@ -1019,7 +1019,7 @@ fn evaluate(dir: &Path, home: &Home, root: &Root, records: &[Record], (w, hosted
     let lag = lag(w);
     let mut st = lock(home);
     if st.kept.plane_root.as_deref() != Some(root.root.as_str()) {
-        return Answer::NotReady("this node hasn't read the key log for this plane root yet".into());
+        return Answer::NotReady("this node hasn't read the key log for this fleet key yet".into());
     }
     if let Some(f) = &st.kept.forked {
         return Answer::Refused(fork(format!("{} (seen {})", f.why, when(f.at))));
@@ -1067,7 +1067,7 @@ fn evaluate(dir: &Path, home: &Home, root: &Root, records: &[Record], (w, hosted
                 });
             }
             Ok(Standing::Older { newest, next_at }) => {
-                let why = format!("the key log holds {} {} version {newest}, but the plane sent version {}", r.kind, r.subject, r.seq);
+                let why = format!("the key log holds {} {} version {newest}, but the control plane sent version {}", r.kind, r.subject, r.seq);
                 // Held: trusted for the lag from the first good check that covered the next version; one no check
                 // covered yet (read, not checked) stays trusted until one does.
                 let since = st.kept.covered_since(next_at);
