@@ -1154,11 +1154,11 @@ fn github_body(kind: &str, j: &Value) -> Value {
     Value::Object(out)
 }
 
-/// Whether `e` is a bot editing a comment on an issue or a pull request (sc-11698), which a subscription hears only with
-/// `--bot-edits`. A bot's new comment, and a person's edit of a bot's comment, aren't.
+/// Whether `e` is a bot editing a comment (on an issue, a pull request, a commit or a discussion: every event with a
+/// `comment` that sets `botEdit`, sc-11698), which a subscription hears only with `--bot-edits`. A bot's new comment,
+/// and a person's edit of a bot's comment, aren't.
 pub fn bot_edit(e: &fleetlayer_protocol::ext::Event) -> bool {
-    matches!(e.kind.as_str(), "github.issue_comment" | "github.pull_request_review_comment")
-        && e.body.get("botEdit").and_then(Value::as_bool) == Some(true)
+    e.kind.starts_with("github.") && e.body.get("botEdit").and_then(Value::as_bool) == Some(true)
 }
 
 /// Replace the endpoint's secret wherever it appears in what's delivered: the summary, subject and every string in

@@ -25,8 +25,8 @@ only events of those kinds, and `--failures` keeps CI results (GitHub workflow r
 statuses, CircleCI) only when they failed, timed out or didn't start, leaving other kinds alone. `--actions` keeps only
 events with those GitHub actions (`opened,created,submitted`: no edits, no `synchronize`), `--skip-bots` drops what a
 bot did or wrote, and `--skip-author <login>` what that login did or wrote; none of those three touches an event
-without that field or a CI result. A bot editing a comment on an issue or a pull request (a CI or review bot keeping
-its status comment current) reaches no subscription unless it asks with `--bot-edits`; the bot's new comment, and a
+without that field or a CI result. A bot editing a comment (on an issue, a pull
+request, a commit or a discussion; a CI or review bot keeping its status comment current) reaches no subscription unless it asks with `--bot-edits`; the bot's new comment, and a
 person editing the bot's comment, still come. Such an edit is stored on the channel all the same: `fleetlayer events
 --all` shows it. Subscribing again to the same channel and subject replaces its filters; `fleetlayer subscriptions` shows them. A subscription is to a tab, and remembers the session that made it: while that session runs, its events reach it under whatever name it has now, so renaming it keeps them; once it's gone, they go to the tab, and so to a new session there. A check suite or check run
 that GitHub Actions reports is never delivered to a subscriber: its workflow runs say the same, one message each.
