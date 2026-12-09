@@ -474,7 +474,7 @@ fun AskText(title: String, placeholder: String, initial: String = "", confirm: S
                     contentAlignment = Alignment.Center,
                 ) { Txt("Cancel", Type.body, colours.label) }
                 Box(
-                    Modifier.weight(1f).height(48.dp).background(colours.accent, RoundedCornerShape(50)).clickable {
+                    Modifier.weight(1f).height(48.dp).background(colours.accentFill, RoundedCornerShape(50)).clickable {
                         dismiss()
                         take(text)
                     },
@@ -674,7 +674,7 @@ fun BarText(title: String, enabled: Boolean = true, bold: Boolean = false, go: (
 /** A round button of the system's glass in a sheet's or a page's bar, holding a symbol (✕ to cancel, ✓ to save). */
 @Composable
 fun BarSymbol(symbol: androidx.compose.ui.graphics.vector.ImageVector, prominent: Boolean = false, enabled: Boolean = true, size: Dp = 17.dp, go: () -> Unit) {
-    val fill = if (prominent && enabled) colours.accent else colours.bar
+    val fill = if (prominent && enabled) colours.accentFill else colours.bar
     Box(
         Modifier
             .size(44.dp)

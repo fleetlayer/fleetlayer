@@ -71,6 +71,12 @@ data class Palette(
     val sendOff: Color = if (dark) Color(0xFF2D333D) else Color(0xFFD9DFE6),
     /** The round buttons over a conversation (the system's glass, as it looks over the screen's background). */
     val glass: Color = if (dark) Color(0xFF13171E) else Color(0xFFFFFFFF),
+    /**
+     * The accent as a fill under white words or icons (a primary button, the send arrow, a ticked box): in dark, the
+     * deeper blue, since text on our blue is always white (fleetlayer.ai's --color-accent-fill). The accent itself
+     * stays for links and text.
+     */
+    val accentFill: Color = if (dark) Color(0xFF1C7DEE) else Color(0xFF006CE2),
     /** A pale wash of the accent: a selected tab's pill, a picked choice. */
     val accentWash: Color = if (dark) Color(0xFF132643) else Color(0xFFE0EEFF),
     /** Amber words (amber itself is for marks and bars), and amber's wash behind them. */
