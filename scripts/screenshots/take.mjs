@@ -11,7 +11,7 @@
 //
 // Writes <out>/<page>-<theme>-<width>.png. Chromium only. PLAYWRIGHT_MODULE and CHROMIUM_PATH point it at another
 // Playwright build or browser (a laptop's), for trying it outside CI.
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 
 const base = process.argv[2] ?? "http://127.0.0.1:7690";
 const out = process.argv[3] ?? "screenshots";
@@ -152,6 +152,51 @@ async function stillBox(page, locator) {
   }
 }
 
+/** Wait until the page's DOM has gone 300ms without a change (at most 5 seconds): the dashboard's live updates land
+ * after networkidle and move what's below them. */
+async function quiet(page) {
+  await page.evaluate(
+    () =>
+      new Promise((done) => {
+        let timer;
+        const end = () => {
+          observer.disconnect();
+          clearTimeout(cap);
+          done();
+        };
+        const observer = new MutationObserver(() => {
+          clearTimeout(timer);
+          timer = setTimeout(end, 300);
+        });
+        observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+        timer = setTimeout(end, 300);
+        const cap = setTimeout(end, 5000);
+      }),
+  );
+}
+
+/** Back to the top and two frames for the scroll to land, after the page has gone quiet: a full-page shot taken while
+ * the page is scrolled puts the sticky nav and session header in the middle of the content (the craftsman, build
+ * 2568's session-question-light-390, scrolled 110px). */
+async function atTop(page) {
+  await quiet(page);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+}
+
+/** An element shot taken until two captures in a row are identical (at most five tries), then written to `path`: what
+ * a live page moves between Playwright's measuring and capturing doesn't end up in VisualCI. */
+async function steadyShot(locator, path) {
+  const opts = { animations: "disabled", caret: "hide" };
+  let last = await locator.screenshot(opts);
+  for (let i = 0; i < 4; i++) {
+    const next = await locator.screenshot(opts);
+    if (next.equals(last)) break;
+    last = next;
+  }
+  writeFileSync(path, last);
+}
+
 async function selectOpen(page, theme) {
   await page.goto(base + "/sessions/new", { waitUntil: "networkidle" });
   await page.evaluate(() => document.fonts.ready);
@@ -260,6 +305,7 @@ try {
         await page.evaluate(() => {
           for (const foot of document.querySelectorAll(".chat-foot")) foot.style.position = "static";
         });
+        await atTop(page);
         await page.screenshot({
           path: `${out}/${name}-${theme}-${width}.png`,
           fullPage: true,
@@ -273,13 +319,16 @@ try {
         // The Share form on its own: its "For" sits below the fold of the Details panel in session-share (sc-11058).
         await page.goto(base + "/sessions/workers/d1f0?share=1", { waitUntil: "networkidle" });
         await page.evaluate(() => document.fonts.ready);
-        // The shot is clipped to the form's box as measured just before it's taken. Anything above it that lays out
-        // late (the page's live refresh, the Sharing list) moves the form down after that, and the shot shows the list
-        // above it instead (sc-11058's shot, once, on a branch that didn't touch the dashboard). So wait until the box
-        // is the same over several frames.
+        // The form sits in the details panel, which scrolls inside its own box, so it's an element shot (Playwright
+        // scrolls inner boxes to it; a full-page capture is one window tall here and cuts it off). Live updates landing
+        // between measuring and capturing showed the Sharing list above it instead (#215's builds 2498 and 2577, #216's
+        // 2552). So: in view, the page quiet, the box still, and then shot again until two captures in a row are the
+        // same, byte for byte.
         const form = page.locator(".share-form");
+        await form.scrollIntoViewIfNeeded();
+        await quiet(page);
         await stillBox(page, form);
-        await form.screenshot({ path: `${out}/session-share-form-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
+        await steadyShot(form, `${out}/session-share-form-${theme}-${width}.png`);
         if (width === 1440) await selectOpen(page, theme);
       }
       if (!browserKeys && !firstRun && width === 390) await stepNote(page, theme, width);
