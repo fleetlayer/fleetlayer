@@ -307,4 +307,13 @@ class PushOpenTodoTests {
         // From a control plane before Needs you: the session, as before.
         assertEquals("docs-1@server", ai.fleetlayer.mobile.core.PushOpen.read("""{"node":"server","sessionId":"docs-1"}""")?.session)
     }
+
+    @Test
+    fun aTitlesFirstLineStandsApartFromTheRest() {
+        assertEquals("Rotate the key" to null, ai.fleetlayer.mobile.ui.titleParts("Rotate the key"))
+        assertEquals(
+            "The new VPS needs a deploy key:" to "1. Create it\n2. Paste it",
+            ai.fleetlayer.mobile.ui.titleParts("The new VPS needs a deploy key:\n1. Create it\n2. Paste it\n"),
+        )
+    }
 }

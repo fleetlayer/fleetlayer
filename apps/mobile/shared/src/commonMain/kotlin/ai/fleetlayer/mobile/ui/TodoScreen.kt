@@ -207,8 +207,13 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                     .padding(top = 8.dp, bottom = 40.dp + LocalBottomClearance.current),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                // In the display face, as a question's words are in a conversation.
-                Txt(item.title, Type.headline.copy(fontFamily = Faces.display))
+                // The first line in the display face, as a question's words are in a conversation; the rest (a step's
+                // numbered list) as body text, so four lines don't read as one shout.
+                val (head, rest) = titleParts(item.title)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Txt(head, Type.headline.copy(fontFamily = Faces.display))
+                    rest?.let { Txt(it, Type.body) }
+                }
                 // Who asked, then what's true of it now, kept together.
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Txt(item.from.words, Type.subheadline, colours.secondary, maxLines = 1)
@@ -404,3 +409,10 @@ private const val MORNING = 9
 
 /** A request's margin, wider than a list's, like the system's readable width. */
 private val DETAIL_SIDE = 20.dp
+
+/** An item's title split at its first line break: the line for the display face, and what follows it, if anything. */
+internal fun titleParts(title: String): Pair<String, String?> {
+    val head = title.substringBefore('\n').trim()
+    val rest = title.substringAfter('\n', "").trim().ifEmpty { null }
+    return head to rest
+}
