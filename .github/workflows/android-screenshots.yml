@@ -73,7 +73,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.app == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     env:
       VISUALCI_TOKEN: ${{ secrets.VISUALCI_TOKEN }}
     steps:
@@ -126,14 +126,16 @@ jobs:
         if: env.VISUALCI_TOKEN != ''
         timeout-minutes: 2
         run: echo "VISUALCI_BUILD_ID=$(visualci build create --name android)" >> "$GITHUB_ENV"
-      # A failed first try (Maven Central refusing a busy runner) runs once more after a pause.
+      # A failed try (Maven Central refusing a busy runner) runs again after a pause, twice: its 429s can last more than
+      # a minute (9 Dec 2026, both tries a minute apart refused).
       - name: Draw the pictures
         id: draw
-        timeout-minutes: 25
+        timeout-minutes: 35
         run: |
           shots() { docker run --rm -v "$PWD/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh screenshots; }
           status=0
-          shots || { echo "::warning::Gradle failed; trying once more in a minute"; sleep 60; shots; } || status=$?
+          shots || { echo "::warning::Gradle failed; trying again in 90 s"; sleep 90; shots; } \
+            || { echo "::warning::Gradle failed again; one last try in 3 minutes"; sleep 180; shots; } || status=$?
           # The container writes Gradle's files as root; the cache step saves them only once they're the runner's.
           sudo chown -R "$(id -u):$(id -g)" apps/mobile/out apps/mobile/.gradle-home || true
           exit $status
@@ -160,7 +162,9 @@ jobs:
       - name: Own Gradle's files
         if: always() && steps.gradle-cache.outputs.cache-hit != 'true'
         run: sudo chown -R "$(id -u):$(id -g)" apps/mobile/.gradle-home || true
-      - if: always() && steps.gradle-cache.outputs.cache-hit != 'true'
+      # Saved from main only: a pull request's copy served only its own reruns, and filled the repository's 10 GB of
+      # caches until GitHub evicted main's (9 Dec 2026, sc-11825).
+      - if: always() && github.event_name == 'push' && steps.gradle-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
