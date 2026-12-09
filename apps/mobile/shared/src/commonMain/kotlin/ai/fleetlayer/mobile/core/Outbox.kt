@@ -304,7 +304,8 @@ sealed interface SendOutcome {
                 503 -> if (APIError.saysNodeOffline(body)) TryLater(OFFLINE) else NoAnswer
                 429 -> TryLater(null)
                 // The node took it and didn't answer in time, or its link dropped (sc-10531): it may have been typed.
-                504 -> OutcomeUnknown(unanswered(text), askAgain = true)
+                // A proxy's own 504 (no node error in it) is no answer, as before.
+                504 -> if (parsed?.code != null) OutcomeUnknown(unanswered(text), askAgain = true) else NoAnswer
                 in 500 until 600 -> NoAnswer
                 // Typed into the input line, then refused because the line read something else: the text is there and
                 // not the control plane's to enter, as with left_gone, so it's held, not failed.
