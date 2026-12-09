@@ -7,7 +7,7 @@
 //! database, the inserts that ran a checkpoint were the slowest 0.1% by a factor of hundreds.
 //!
 //! [`crate::db::open`] turns the automatic checkpoint off, and [`run`] checkpoints every few seconds on a
-//! connection of its own, taken out of the pool so it never holds a request's place. A PASSIVE checkpoint never takes
+//! connection of its own, outside the pool so it never holds a request's place. A PASSIVE checkpoint never takes
 //! the write lock and never waits for one, so writers go on appending to the WAL while it copies and syncs.
 //! `/healthz` reports degraded when no checkpoint has finished for [`STALE`] or the WAL has grown past [`WAL_WARN`]
 //! pages (a reader holding an old snapshot keeps a checkpoint from finishing), and a slow checkpoint is logged with its
@@ -46,12 +46,12 @@ fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The checkpoints' own connection, taken out of the pool: [`stop`] closes it before the pool closes, so the pool's
+/// The checkpoints' own connection, outside the pool: [`stop`] closes it before the pool closes, so the pool's
 /// last connection is the database's last, and SQLite folds the WAL into the database file as it closes.
 static CONN: tokio::sync::Mutex<Option<sqlx::SqliteConnection>> = tokio::sync::Mutex::const_new(None);
 static STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Checkpoint the WAL every [`EVERY`], on a connection taken out of `db`'s pool, until [`stop`].
+/// Checkpoint the WAL every [`EVERY`], on a connection of its own with `db`'s settings, until [`stop`].
 pub async fn run(db: Db) {
     state().started = Some(Instant::now());
     loop {
@@ -61,8 +61,8 @@ pub async fn run(db: Db) {
                 return;
             }
             if conn.is_none() {
-                match db.acquire().await {
-                    Ok(c) => *conn = Some(c.detach()),
+                match connect(&db).await {
+                    Ok(c) => *conn = Some(c),
                     Err(e) => state().error = Some(format!("no connection for checkpoints: {e}")),
                 }
             }
@@ -79,6 +79,14 @@ pub async fn run(db: Db) {
         }
         tokio::time::sleep(EVERY).await;
     }
+}
+
+/// A connection of its own, with the pool's settings, whose statements sqlx never logs as slow: a slow checkpoint is
+/// logged once, by [`once`], with what it copied, not again as a slow `PRAGMA`.
+async fn connect(db: &Db) -> sqlx::Result<sqlx::SqliteConnection> {
+    use sqlx::ConnectOptions;
+    let opts = (*db.connect_options()).clone().disable_statement_logging();
+    opts.connect().await
 }
 
 /// Close the checkpoints' connection for good: at shutdown, before the pool closes.
@@ -155,7 +163,7 @@ mod tests {
         for _ in 0..1500 {
             sqlx::query("INSERT INTO t VALUES (zeroblob(4000))").execute(&db).await.unwrap();
         }
-        let mut conn = db.acquire().await.unwrap().detach();
+        let mut conn = connect(&db).await.unwrap();
         let (wal, behind) = once(&mut conn).await.unwrap();
         assert!(wal > 1000, "the WAL held every page until the checkpoint: {wal}");
         assert_eq!(behind, 0, "and the checkpoint copied them all");
