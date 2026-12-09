@@ -457,8 +457,10 @@ pub async fn add_start(State(app): State<Arc<App>>, headers: HeaderMap, Json(b):
         let held = !people.vouches(&app.store.dir, &person, used.as_deref());
         (c.user_id, c.passkeys.iter().map(|k| k.passkey.cred_id().clone()).collect::<Vec<_>>(), held)
     };
-    let name =
-        clean_name(&b.name).unwrap_or_else(|| app.seen(&headers).device.unwrap_or_else(|| "Passkey".to_string()));
+    let name = clean_name(&b.name).unwrap_or_else(|| {
+        crate::control::device_of(headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or_default())
+            .unwrap_or_else(|| "Passkey".to_string())
+    });
     let label = match app.control.person(&person).await {
         Ok(Some(v)) => v.display_name,
         _ => person.clone(),
@@ -482,7 +484,12 @@ pub struct AddFinish {
 }
 
 /// `POST /account/passkeys/add/finish {id, credential}`: the new passkey, kept.
-pub async fn add_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<AddFinish>) -> Response {
+pub async fn add_finish(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    peer: crate::workload::Peer,
+    Json(b): Json<AddFinish>,
+) -> Response {
     if !same_origin(&app, &headers) {
         return bad(StatusCode::FORBIDDEN, "not from this service's own page");
     }
@@ -526,7 +533,7 @@ pub async fn add_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(b)
             return bad(StatusCode::INTERNAL_SERVER_ERROR, "the passkey couldn't be saved");
         }
     }
-    events(&app, &headers, &a.person, "passkey_added", &a.name).await;
+    events(&app, &headers, peer, &a.person, "passkey_added", &a.name).await;
     Json(json!({"added": true})).into_response()
 }
 
@@ -538,7 +545,12 @@ pub struct RemoveBody {
 
 /// `POST /account/passkeys/remove {id, credential}`: with a confirmation made for removing that passkey, remove it
 /// (never the last), and end the sessions it last verified.
-pub async fn remove(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<RemoveBody>) -> Response {
+pub async fn remove(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    peer: crate::workload::Peer,
+    Json(b): Json<RemoveBody>,
+) -> Response {
     if !same_origin(&app, &headers) {
         return bad(StatusCode::FORBIDDEN, "not from this service's own page");
     }
@@ -577,14 +589,14 @@ pub async fn remove(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Js
         Ok(e) => e,
         Err(e) => {
             tracing::error!("ending the sessions of a removed passkey: {e:#}");
-            events(&app, &headers, &person, "passkey_removed", &name).await;
+            events(&app, &headers, peer, &person, "passkey_removed", &name).await;
             return bad(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "the passkey is removed, but its browsers couldn't all be signed out: use Sign out everywhere",
             );
         }
     };
-    events(&app, &headers, &person, "passkey_removed", &name).await;
+    events(&app, &headers, peer, &person, "passkey_removed", &name).await;
     if here.is_some_and(|h| ended.contains(&h)) {
         let mut resp = Json(json!({"removed": true, "redirect": "/login"})).into_response();
         resp.headers_mut().append(header::SET_COOKIE, app.session_cookie("", 0));
@@ -600,7 +612,12 @@ pub struct RenameBody {
 }
 
 /// `POST /account/passkeys/rename {passkey, name}`: only the signed-in session; a name is only a label.
-pub async fn rename(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<RenameBody>) -> Response {
+pub async fn rename(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    peer: crate::workload::Peer,
+    Json(b): Json<RenameBody>,
+) -> Response {
     if !same_origin(&app, &headers) {
         return bad(StatusCode::FORBIDDEN, "not from this service's own page");
     }
@@ -627,14 +644,21 @@ pub async fn rename(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Js
     }
     drop(people);
     // Told like an add: a rename is how a passkey someone slipped in would be made to look like the person's own.
-    events(&app, &headers, &person, "passkey_renamed", &format!("{before} → {name}")).await;
+    events(&app, &headers, peer, &person, "passkey_renamed", &format!("{before} → {name}")).await;
     Json(json!({"renamed": true})).into_response()
 }
 
 /// Tell each of the person's tenants (the audit log, and the security channel for their email).
 /// The event in each of the person's tenants' audit logs (and their security email).
-pub(crate) async fn events(app: &App, headers: &HeaderMap, person: &str, kind: &str, name: &str) {
-    let seen = app.seen(headers);
+pub(crate) async fn events(
+    app: &App,
+    headers: &HeaderMap,
+    peer: crate::workload::Peer,
+    person: &str,
+    kind: &str,
+    name: &str,
+) {
+    let seen = app.seen(headers, peer);
     if let Ok(Some(view)) = app.control.person(person).await {
         for m in &view.tenants {
             app.control.event_from(&m.tenant, person, kind, None, name, &seen).await;

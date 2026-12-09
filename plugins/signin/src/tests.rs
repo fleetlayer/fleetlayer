@@ -368,6 +368,8 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                     s.events.push(format!("{} {}", b["kind"].as_str().unwrap_or(""), b["client"].as_str().unwrap_or("-")));
                     // The detail beside it, for tests that check what an event says.
                     s.events.push(format!("detail:{} {}", b["kind"].as_str().unwrap_or(""), b["detail"].as_str().unwrap_or("")));
+                    // And the address it names, for tests of where a request came from.
+                    s.events.push(format!("ip:{} {}", b["kind"].as_str().unwrap_or(""), b["ip"].as_str().unwrap_or("-")));
                     Json(json!({}))
                 }
             }),
@@ -418,6 +420,7 @@ fn app_with(dir: &std::path::Path, control: &str, backchannel: Option<String>) -
         stepup_return_origins: vec![],
         dashboard: Some("https://dashboard.example.com".into()),
         fleet: Some("https://control.example.com".into()),
+        trusted_proxies: 0,
         clients: vec![
             client("hub"),
             client("vault"),
@@ -1137,6 +1140,7 @@ async fn on_plain_http_localhost_the_cookie_isnt_secure_and_everywhere_else_it_i
         stepup_return_origins: vec![],
         dashboard: None,
         fleet: None,
+        trusted_proxies: 0,
         clients: vec![],
     };
     let local = Arc::new(web::App::new(settings, store, keys, crate::control::Control::new(&control, "t")).unwrap());
@@ -1164,6 +1168,7 @@ async fn with_upstream(
         stepup_return_origins: vec![],
         dashboard: None,
         fleet: None,
+        trusted_proxies: 0,
         clients: vec![web::Client {
             name: "hub".into(),
             redirect_uris: vec!["https://hub.example.com/cb".into()],
@@ -3786,4 +3791,31 @@ fn a_hosted_planes_address_isnt_trusted_by_default() {
     assert!(!crate::hosted_address("https://fleet.example.com"));
     assert!(!crate::hosted_address("http://127.0.0.1:7700"));
     assert!(crate::hosted_address("not a url"));
+}
+
+/// A security event names the connection's own address when nothing is said to be in front, whatever X-Forwarded-For
+/// the client wrote, with or without a `workload:` section (hosted audit on #272, sc-11826).
+#[tokio::test]
+async fn a_security_event_names_the_connections_address_not_a_forged_one() {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let control = control_plane(seen.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(dir.path(), &control);
+    assert!(a.workload.is_none() && a.settings.trusted_proxies == 0);
+    let mut key = SoftPasskey::new(true);
+    let cookie = register(&a, &mut key).await;
+    let req = Request::builder()
+        .method("POST")
+        .uri("/logout/everywhere")
+        .header(header::COOKIE, &cookie)
+        .header(header::ORIGIN, ORIGIN)
+        .header("x-forwarded-for", "6.6.6.6")
+        .extension(axum::extract::ConnectInfo::<std::net::SocketAddr>("198.51.100.4:5000".parse().unwrap()))
+        .body(Body::empty())
+        .unwrap();
+    let resp = web::router(a.clone()).oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let events = seen.lock().unwrap().events.clone();
+    assert!(events.contains(&"ip:signed_out 198.51.100.4".to_string()), "{events:?}");
+    assert!(!events.iter().any(|e| e.contains("6.6.6.6")), "{events:?}");
 }

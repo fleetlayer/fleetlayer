@@ -740,6 +740,7 @@ pub fn source(headers: &HeaderMap, peer: Option<std::net::SocketAddr>, trusted: 
 }
 
 /// The connection's address, when the server keeps it (`into_make_service_with_connect_info`).
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Peer(pub Option<std::net::SocketAddr>);
 
 impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Peer {
