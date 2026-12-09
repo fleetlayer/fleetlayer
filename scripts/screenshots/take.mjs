@@ -11,7 +11,7 @@
 //
 // Writes <out>/<page>-<theme>-<width>.png. Chromium only. PLAYWRIGHT_MODULE and CHROMIUM_PATH point it at another
 // Playwright build or browser (a laptop's), for trying it outside CI.
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 
 const base = process.argv[2] ?? "http://127.0.0.1:7690";
 const out = process.argv[3] ?? "screenshots";
@@ -184,6 +184,19 @@ async function atTop(page) {
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
 }
 
+/** An element shot taken until two captures in a row are identical (at most five tries), then written to `path`: what
+ * a live page moves between Playwright's measuring and capturing doesn't end up in VisualCI. */
+async function steadyShot(locator, path) {
+  const opts = { animations: "disabled", caret: "hide" };
+  let last = await locator.screenshot(opts);
+  for (let i = 0; i < 4; i++) {
+    const next = await locator.screenshot(opts);
+    if (next.equals(last)) break;
+    last = next;
+  }
+  writeFileSync(path, last);
+}
+
 async function selectOpen(page, theme) {
   await page.goto(base + "/sessions/new", { waitUntil: "networkidle" });
   await page.evaluate(() => document.fonts.ready);
@@ -306,25 +319,16 @@ try {
         // The Share form on its own: its "For" sits below the fold of the Details panel in session-share (sc-11058).
         await page.goto(base + "/sessions/workers/d1f0?share=1", { waitUntil: "networkidle" });
         await page.evaluate(() => document.fonts.ready);
-        // The form's box in the page itself, not the window: the session page scrolls itself (to its newest message, as
-        // live updates land), and an element shot is clipped in window coordinates, so a scroll between measuring and
-        // capturing showed the Sharing list above the form instead (#215's builds 2498 and 2577, #216's 2552). A
-        // full-page capture clipped to the page's coordinates doesn't move with the scroll. Taken once the page's
-        // live updates have gone quiet and the box has held still.
+        // The form sits in the details panel, which scrolls inside its own box, so it's an element shot (Playwright
+        // scrolls inner boxes to it; a full-page capture is one window tall here and cuts it off). Live updates landing
+        // between measuring and capturing showed the Sharing list above it instead (#215's builds 2498 and 2577, #216's
+        // 2552). So: in view, the page quiet, the box still, and then shot again until two captures in a row are the
+        // same, byte for byte.
         const form = page.locator(".share-form");
+        await form.scrollIntoViewIfNeeded();
         await quiet(page);
         await stillBox(page, form);
-        const clip = await form.evaluate((el) => {
-          const r = el.getBoundingClientRect();
-          return { x: r.left + window.scrollX, y: r.top + window.scrollY, width: r.width, height: r.height };
-        });
-        await page.screenshot({
-          path: `${out}/session-share-form-${theme}-${width}.png`,
-          fullPage: true,
-          clip,
-          animations: "disabled",
-          caret: "hide",
-        });
+        await steadyShot(form, `${out}/session-share-form-${theme}-${width}.png`);
         if (width === 1440) await selectOpen(page, theme);
       }
       if (!browserKeys && !firstRun && width === 390) await stepNote(page, theme, width);
