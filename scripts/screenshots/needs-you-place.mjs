@@ -14,6 +14,8 @@
 //    through live refreshes (never started over); then the next one opens, its box ready. A refused post keeps the
 //    item, says why and keeps the words (Nathan, 9 Dec: he waits to see it went through).
 // 7. On a phone, with no filter chosen, what needs the desk is hidden, and the address says so.
+// 8. Scrolled down a list taller than the window, an answer sent on a lower item: the next row is chosen and in view,
+//    and the list stayed where it was (Nathan, 9 Dec: it went back to the top, the next row out of sight).
 //
 // Exits non-zero on the first thing that isn't so.
 const base = process.argv[2] ?? "http://127.0.0.1:7690";
@@ -217,6 +219,36 @@ if (refusing) {
   check(await page.locator(".todo-item:not([hidden]) form.q-answer textarea").first().inputValue() === "kept when refused", "the words are still there");
   check(await page.evaluate(() => !document.querySelector(".is-busy")), "the spinner is gone");
 }
+
+// 8. A list taller than the window: sending on a lower item keeps the place and shows the next row.
+await page.setViewportSize({ width: 1280, height: 420 });
+verdict = { ok: true, words: "Answered." };
+await page.goto(`${base}/needs-you`, { waitUntil: "networkidle" });
+const listed = await rows();
+let lower = null;
+for (const href of listed.slice(1, -1).reverse()) {
+  await page.locator(`a.todo-row[href="${href}"]`).click();
+  if (await page.locator(".todo-item:not([hidden]) form.q-answer textarea").count()) { lower = href; break; }
+}
+check(lower, "a lower item answered on a question card, with one below it");
+const next = listed[listed.indexOf(lower) + 1];
+await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+const y = await page.evaluate(() => window.scrollY);
+check(y > 0, "the list is taller than the window");
+await answerAll("lower down");
+sent = posts;
+await page.keyboard.press("Control+Enter");
+await held(sent);
+release();
+await page.waitForTimeout(400);
+await comeBack();
+check(await open() === next, `the next row is chosen (${next}), not ${await open()}`);
+check(await page.evaluate(() => window.scrollY) > 0, "the list didn't go back to the top");
+const seen = await page.evaluate(() => {
+  const r = document.querySelector("a.todo-row[aria-current]").getBoundingClientRect();
+  return r.top >= 0 && r.bottom <= window.innerHeight;
+});
+check(seen, "the next row is in view");
 await page.unroute("**/_/questions/**");
 
 // 7. A phone hides what needs the desk unless chosen otherwise, and says so in the address.

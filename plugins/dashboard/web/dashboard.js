@@ -244,6 +244,12 @@ const todoApply = () => {
 };
 // The open item's box, ready to type in.
 const todoReady = () => document.querySelector(".todo-item:not([hidden]) textarea, .todo-item:not([hidden]) input[type=text]")?.focus({ preventScroll: true });
+// Beside the card (not on a phone, where the card takes the screen), the open row in view: scrolled to only when it
+// isn't, never a jump (Nathan, 9 Dec: after Send, the list went back to the top and the next row out of sight).
+const todoReveal = () => {
+  if (window.matchMedia("(max-width: 48rem)").matches) return;
+  document.querySelector("a.todo-row[aria-current]:not([hidden])")?.scrollIntoView({ block: "nearest" });
+};
 // Opens `item` (chosen: it goes in the address, and on a phone the card takes the screen).
 const todoSelect = (item, chosen) => {
   if (chosen) todoSet({ item }); else todoGo(item);
@@ -268,6 +274,7 @@ const todoOnward = (gone, item) => {
   const next = todoNext(was, keys, rows.filter((r) => todoShows(r, f) && todoKeyOf(r) !== was).map(todoKeyOf));
   if (!next && !gone) return was;
   todoSelect(next, Boolean(todoInAddress()));
+  todoReveal();
   todoReady();
   return was;
 };
@@ -291,6 +298,7 @@ if (todoOn()) {
   if (window.matchMedia("(max-width: 48rem)").matches && !asked.has("where") && !asked.has("item")) todoSet({ where: "away" });
   todoItem();
   todoApply();
+  todoReveal();
   document.addEventListener("click", (e) => {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     const row = e.target.closest?.("a.todo-row");
