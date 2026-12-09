@@ -544,6 +544,19 @@ Every process of the dashboard node's Unix user can claim to be the dashboard, s
 the dashboard serves. Run the dashboard on a Unix user and node of its own, with no agents beside it. Until both
 settings are there the dashboard reads with its delegate token as before, and a machine that seals refuses that.
 
+## Reading sealed summaries
+
+Where summaries are sealed ([sealed summaries](plugins/summaries.md#sealed-summaries)), the control plane holds only
+envelopes and the dashboard would show "Sealed" for every session. With the same two settings as for conversations
+(above: `transcript.read` in its node.yaml entry, and the policy naming it in `act_for_people`), the dashboard hands the sealed summaries of the fleet it read for the signed-in person to its own node,
+which opens the ones sealed to it, as `fleetlayer fleet` does, and shows their sentences. Which sessions are there is the
+control plane's answer for that person; the node opens nothing it isn't a reader of. Its machine is a reader of the
+machines whose keys it has anchored at the sign-in service, and with `summaries: {same_owner: true}` only of those with
+its own owner, so a dashboard on the admins' machine shows the admins' machines' summaries, and a member's own machines'
+summaries stay "Sealed" there. The login key's holder sees "Sealed", since nobody signed in to read for. The node asks
+the control plane whether the dashboard may still read for that person, keeps a yes for five minutes, and the control
+plane audits it as the dashboard reading for them once a day.
+
 ## What it reads
 
 Its calls to the control plane, made at most once every three seconds however many people are looking (plus, for

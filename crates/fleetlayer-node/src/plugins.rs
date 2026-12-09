@@ -743,6 +743,22 @@ impl Handler for FromPlugin {
                     let person = p["forPerson"].as_str().map(str::to_string);
                     answer(&crate::transcripts::search_all_for(&self.node, query, caller, person).await?)
                 }
+                ext::method::SUMMARIES_OPEN => {
+                    // What summaries say is what conversations said: the same grant as reading them, and the same
+                    // opt-in for reading for people, the policy's `act_for_people` (sc-10505): the dashboard shows
+                    // what this opens to whoever signs in, not to this node's own user. The node opens only what's
+                    // sealed to it, from a sender and for a place it believes, as for `fleetlayer fleet`.
+                    self.grant("transcript.read")?;
+                    let person = p["forPerson"].as_str().ok_or_else(|| RpcError::invalid_params("forPerson"))?;
+                    let caller = format!("plugin:{}", self.plugin.name());
+                    crate::sealed::acting_for(&self.node, &caller, person).await?;
+                    let mut v =
+                        p.get("fleet").filter(|f| f.is_object()).cloned().ok_or_else(|| {
+                            RpcError::invalid_params("fleet: {sessions: [{node, sessionId, summary}]}")
+                        })?;
+                    crate::sealed::open_in(&self.node, crate::sealed::Answer::Fleet, &mut v).await;
+                    Ok(v)
+                }
                 ext::method::FLEET_QUERY => {
                     self.grant("fleet.query")?;
                     let mut v: Value = self

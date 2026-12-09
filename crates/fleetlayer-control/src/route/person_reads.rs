@@ -17,6 +17,39 @@ pub enum PersonVia<'a> {
 /// The person a plugin reads for (`person`, their ID), as `person:<handle>`, when the policy names the plugin in
 /// `act_for_people`; audited as "<plugin> for <person>".
 pub async fn acting_for(app: &App, tenant: &str, plugin: &str, person: &str) -> Result<String, RpcError> {
+    let who = may_act_for(app, tenant, plugin, person).await?;
+    audit_act_for(app, tenant, plugin, person, &who).await;
+    Ok(who)
+}
+
+/// [`acting_for`], audited once a day for each plugin and person: the dashboard checks it at every refresh before its
+/// node opens a person's sealed summaries (`link/act_for`, sc-10505), and an entry every few seconds would bury the
+/// log. A refusal is never kept: the next check asks the policy again.
+pub async fn acting_for_daily(app: &App, tenant: &str, plugin: &str, person: &str) -> Result<String, RpcError> {
+    use std::sync::{LazyLock, Mutex};
+    use std::time::Instant;
+    /// When each tenant, plugin and person was last audited.
+    type Audited = std::collections::HashMap<(String, String, String), Instant>;
+    static AUDITED: LazyLock<Mutex<Audited>> = LazyLock::new(Default::default);
+    const DAY: Duration = Duration::from_secs(24 * 3600);
+    let who = may_act_for(app, tenant, plugin, person).await?;
+    let key = (tenant.to_string(), plugin.to_string(), person.to_string());
+    let due = {
+        let mut seen = AUDITED.lock().unwrap_or_else(|e| e.into_inner());
+        seen.retain(|_, at| at.elapsed() < DAY);
+        let due = !seen.contains_key(&key);
+        if due {
+            seen.insert(key, Instant::now());
+        }
+        due
+    };
+    if due {
+        audit_act_for(app, tenant, plugin, person, &who).await;
+    }
+    Ok(who)
+}
+
+async fn may_act_for(app: &App, tenant: &str, plugin: &str, person: &str) -> Result<String, RpcError> {
     let named = app.authz.policy(&app.db, tenant).await.is_ok_and(|p| p.acts_for_people(plugin));
     if !plugin.starts_with("plugin:") || !named {
         // `reason` is what a plugin goes by (the dashboard reads with its delegate token instead), never the words.
@@ -30,16 +63,18 @@ pub async fn acting_for(app: &App, tenant: &str, plugin: &str, person: &str) -> 
         .await
         .map_err(RpcError::internal)?
         .ok_or_else(|| RpcError::refused(format!("{person} isn't a member here")))?;
-    let who = format!("person:{handle}");
+    Ok(format!("person:{handle}"))
+}
+
+async fn audit_act_for(app: &App, tenant: &str, plugin: &str, person: &str, who: &str) {
     let e = crate::audit::Entry {
         decision: "allowed".into(),
         subject: plugin.into(),
         verb: "act_for".into(),
-        target: who.clone(),
+        target: who.into(),
         reason: format!("{plugin} for {person}"),
     };
     let _ = app.audit.record(&app.db, tenant, e).await;
-    Ok(who)
 }
 
 /// A person's ID, for [`l::TranscriptServe::reader`]. None when they can't be found (the session's node then refuses

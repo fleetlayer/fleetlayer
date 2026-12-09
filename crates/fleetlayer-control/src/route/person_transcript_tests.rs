@@ -173,3 +173,29 @@ fn act_for_people_takes_one_plugin_on_one_node() {
         assert!(p(bad).is_err(), "{bad}");
     }
 }
+
+/// The dashboard's node asks before it opens a person's sealed summaries (`link/act_for`, sc-10505): refused, with
+/// `not_set_up`, until the policy names the plugin on that node in `act_for_people`; then allowed, and audited once
+/// a day for each plugin and person however often it's asked.
+#[tokio::test]
+async fn opening_summaries_for_a_person_needs_act_for_people_and_is_audited_once_a_day() {
+    let (app, _home) = fleet().await;
+    let i = crate::people::NewInvite { handle: "nathan", role: "member", teams: &[], person: None };
+    let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+    let who = crate::people::Redeemer::New { display_name: "nathan" };
+    let id = crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person;
+    let act_for = crate::route::acting_for_daily;
+    crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+    let e = act_for(&app, "default", "plugin:dashboard@laptop", &id).await.unwrap_err();
+    assert_eq!(e.data.as_ref().map(|d| d["reason"].clone()), Some(json!("not_set_up")));
+
+    let named = "version: 2\ndefault: allow\nask: []\nact_for_people: [\"plugin:dashboard@laptop\"]\n";
+    crate::authz::store(&app.db, "default", named).await.unwrap();
+    assert!(act_for(&app, "default", "plugin:dashboard@home", &id).await.is_err(), "another node's plugin");
+    for _ in 0..3 {
+        assert_eq!(act_for(&app, "default", "plugin:dashboard@laptop", &id).await.unwrap(), "person:nathan");
+    }
+    let audited: Vec<(String,)> =
+        sqlx::query_as("SELECT target FROM audit_log WHERE verb = 'act_for'").fetch_all(&app.db).await.unwrap();
+    assert_eq!(audited, vec![("person:nathan".to_string(),)], "once, however often it's asked");
+}

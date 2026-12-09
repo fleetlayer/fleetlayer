@@ -1393,6 +1393,13 @@ impl Handler for FromNode {
             l::method::TRANSCRIPT_SEARCH => {
                 answer(&crate::route::search_transcripts(app, tenant, &self.node, params(p)?).await?)
             }
+            l::method::ACT_FOR => {
+                let caller = p["caller"].as_str().ok_or_else(|| RpcError::invalid_params("caller"))?;
+                let person = p["forPerson"].as_str().ok_or_else(|| RpcError::invalid_params("forPerson"))?;
+                let caller = format!("{caller}@{}", self.node);
+                crate::route::acting_for_daily(app, tenant, &caller, person).await?;
+                answer(&json!({}))
+            }
             l::method::TRANSCRIPT_SEARCH_ALL => {
                 let s: l::TranscriptSearchAll = params(p)?;
                 let caller = format!("{}@{}", s.caller, self.node);

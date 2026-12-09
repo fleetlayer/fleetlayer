@@ -44,6 +44,10 @@ pub mod method {
     pub const EVENTS: &str = "link/events";
     /// Node → control plane: every node and session in the fleet.
     pub const FLEET: &str = "link/fleet";
+    /// Node → control plane: whether one of its plugins may read for a person (`{caller: "plugin:<name>",
+    /// forPerson}` → `{}`), as the policy's `act_for_people` says, before the node opens sealed summaries for them
+    /// (sc-10505). Refused with `data.reason: "not_set_up"` where it may not.
+    pub const ACT_FOR: &str = "link/act_for";
     /// Node → control plane: sessions anywhere in the fleet, ended ones too, whose tab, folder or summaries match a
     /// text (sc-8854). `{text}` → `{sessions: [{sessionId, node, tab, cwd, status, lastActiveAt, running,
     /// summary}]}`, only those the node may see.

@@ -152,8 +152,9 @@ it's decided as the agent it is, and a node's request naming such a caller is re
 
 The dashboard shows each signed-in person the conversations they may read. A machine that seals its transcripts seals
 each page to the node that asks, so the dashboard reads through its own node, as `plugin:dashboard@<node>` for the
-person ([Reading sealed conversations](dashboard.md#reading-sealed-conversations)). The policy names each plugin that
-may do that:
+person ([Reading sealed conversations](dashboard.md#reading-sealed-conversations)). Its node opens the person's sealed
+summaries for it the same way ([Reading sealed summaries](dashboard.md#reading-sealed-summaries)). The policy names
+each plugin that may do that:
 
 ```yaml
 act_for_people: ["plugin:dashboard@gateway"]
@@ -163,7 +164,7 @@ act_for_people: ["plugin:dashboard@gateway"]
 - **Decided as the person:** their `read` on the session, under every name it goes by, as on their phone. The plugin's
   own rules don't widen it, and a person who isn't a member is refused.
 - **Audited** as `act_for` by the plugin on `person:<handle>`, and on the session's machine as a transcript read by
-  the plugin for that person's ID.
+  the plugin for that person's ID. Opening a person's sealed summaries is audited once a day for each person.
 - Every process of that node's Unix user can claim to be the plugin, and so read as anyone it serves: give the node a
   Unix user of its own, with no agents.
 

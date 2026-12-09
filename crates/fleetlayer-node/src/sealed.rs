@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 use fleetlayer_plane::envelope::{self, Envelope, Letter, Reader};
 use fleetlayer_plane::root::{Admin, Alg};
 use fleetlayer_protocol::link as l;
+use fleetlayer_protocol::rpc::RpcError;
 use fleetlayer_protocol::summary::{SummaryEvent, SummaryPeriod, SummaryRecord};
 use serde_json::{Value, json};
 
@@ -645,6 +646,32 @@ pub async fn open_in(node: &Node, what: Answer, answer: &mut Value) {
     let o = Opener { me: &node.pq_identity, senders: owners_senders(node).await, sealed_since: since };
     let mut guard = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     read(what, answer, &o, guard.get_or_insert_with(Seen::default));
+}
+
+/// How long the control plane's yes to a plugin reading for a person is kept: the dashboard opens summaries at
+/// every refresh, every few seconds, and a policy that takes a plugin out of `act_for_people` stops it within this.
+const ACTS_FOR_KEPT: Duration = Duration::from_secs(300);
+
+/// Whether the control plane lets `caller` (`plugin:<name>`, this node's) read for `person` (their ID), as the policy's
+/// `act_for_people` says (`link/act_for`, sc-10505); a yes is kept for [`ACTS_FOR_KEPT`], a refusal never.
+pub async fn acting_for(node: &Node, caller: &str, person: &str) -> Result<(), RpcError> {
+    use std::sync::{LazyLock, Mutex};
+    static KEPT: LazyLock<Mutex<HashMap<(String, String), Instant>>> = LazyLock::new(Default::default);
+    if !person.starts_with("p_") || person.len() > 64 {
+        return Err(RpcError::invalid_params("forPerson is a person's ID (p_…)"));
+    }
+    let key = (caller.to_string(), person.to_string());
+    {
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|_, at| at.elapsed() < ACTS_FOR_KEPT);
+        if kept.contains_key(&key) {
+            return Ok(());
+        }
+    }
+    let _: Value =
+        node.link.ask_again(&node.name, l::method::ACT_FOR, &json!({"caller": caller, "forPerson": person})).await?;
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Instant::now());
+    Ok(())
 }
 
 pub fn read(what: Answer, answer: &mut Value, o: &Opener, seen: &mut Seen) {

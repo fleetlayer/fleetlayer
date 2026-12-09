@@ -82,9 +82,66 @@ pub async fn search(peer: &Peer, q: &str, person: &str) -> Got {
     got(peer.request_within(ext::method::TRANSCRIPT_SEARCH, &p, Duration::from_secs(60)).await)
 }
 
+/// The sealed summaries in `fleet` (a person's `GET /v1/fleet` answer), opened by the dashboard's node where they're
+/// sealed to it (sc-10505), in place: only the sessions whose summary is sealed are sent, and each comes back opened, or
+/// "Sealed" with `sealedProblem` when the node isn't one of its readers. A dashboard whose node.yaml entry doesn't grant
+/// `transcript.read`, a policy that doesn't name it in `act_for_people`, or a node that doesn't answer, leaves them as the control plane sent them ("Sealed").
+pub async fn open_summaries(peer: &Peer, fleet: &mut Value, person: &str) {
+    let Some(list) = fleet.get_mut("sessions").and_then(Value::as_array_mut) else { return };
+    let sealed: Vec<usize> = (0..list.len()).filter(|i| list[*i]["summary"].get("sealed").is_some()).collect();
+    if sealed.is_empty() {
+        return;
+    }
+    let sessions: Vec<Value> = sealed
+        .iter()
+        .map(|i| json!({"node": list[*i]["node"], "sessionId": list[*i]["sessionId"], "summary": list[*i]["summary"]}))
+        .collect();
+    let p = json!({"fleet": {"sessions": sessions}, "forPerson": person});
+    let opened = match got(peer.request_within(ext::method::SUMMARIES_OPEN, &p, Duration::from_secs(20)).await) {
+        Got::Answer(v) => v,
+        Got::NotSetUp => return,
+        Got::Failed(e) => {
+            tracing::warn!("the node couldn't open the sealed summaries: {e}");
+            return;
+        }
+    };
+    put_back(list, &sealed, &opened);
+}
+
+/// Each opened summary back on its session, by its place in the list sent (a node's answer that doesn't line up, the
+/// same node and session at each place, changes nothing there).
+fn put_back(list: &mut [Value], sealed: &[usize], opened: &Value) {
+    let Some(back) = opened["sessions"].as_array() else { return };
+    for (i, s) in sealed.iter().zip(back) {
+        let at = &mut list[*i];
+        if at["node"] == s["node"] && at["sessionId"] == s["sessionId"] && s["summary"].is_object() {
+            at["summary"] = s["summary"].clone();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the sealed summaries go to the node, and what it opened goes back to the session at the same place.
+    #[test]
+    fn opened_summaries_go_back_to_their_sessions() {
+        let mut list = vec![
+            json!({"node": "a", "sessionId": "s1", "summary": {"sentence": "Readable"}}),
+            json!({"node": "a", "sessionId": "s2", "summary": {"sentence": "Sealed", "sealed": {"v": 1}}}),
+            json!({"node": "b", "sessionId": "s3", "summary": {"sentence": "Sealed", "sealed": {"v": 1}}}),
+        ];
+        let sealed = vec![1, 2];
+        let opened = json!({"sessions": [
+            {"node": "a", "sessionId": "s2", "summary": {"sentence": "Fixed the build"}},
+            {"node": "x", "sessionId": "s3", "summary": {"sentence": "Not at its place"}},
+        ]});
+        put_back(&mut list, &sealed, &opened);
+        assert_eq!(list[0]["summary"]["sentence"], "Readable");
+        assert_eq!(list[1]["summary"]["sentence"], "Fixed the build");
+        assert_eq!(list[2]["summary"]["sentence"], "Sealed", "an answer for another place changes nothing");
+    }
 
     #[test]
     fn a_refusal_about_its_setup_falls_back_and_any_other_is_shown() {

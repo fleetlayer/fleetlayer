@@ -860,6 +860,8 @@ pub struct Cache {
     /// Requests decided here, by ID (approved or not) and when: shown decided until a read shows them so, however slow
     /// that read is.
     decided: std::sync::Mutex<std::collections::HashMap<String, (bool, Instant)>>,
+    /// The dashboard's own node, which opens the sealed summaries in a signed-in person's fleet (sc-10505).
+    node: std::sync::OnceLock<fleetlayer_plugin::Peer>,
 }
 
 impl Default for Cache {
@@ -876,6 +878,7 @@ impl Default for Cache {
             background: Default::default(),
             read_done: tokio::sync::Notify::new(),
             decided: Default::default(),
+            node: std::sync::OnceLock::new(),
         }
     }
 }
@@ -1110,8 +1113,13 @@ impl Cache {
                         },
                     )
                 };
-                let ((fleet, events, readings, approvals, windows, keys, held, notify), shared) =
+                let ((mut fleet, events, readings, approvals, windows, keys, held, notify), shared) =
                     tokio::join!(mine, self.shared(c));
+                // A signed-in person's sealed summaries, opened by the dashboard's own node where they're sealed to it
+                // (sc-10505): the control plane answered which sessions they may read, and holds only the envelopes.
+                if let (Ok(f), Some(person), Some(peer)) = (fleet.as_mut(), person, self.node.get()) {
+                    crate::through_node::open_summaries(peer, f, person).await;
+                }
                 let down = matches!(fleet, Err(Failed::Down(_)));
                 let mut s = Snapshot::from_parts(fleet, events, approvals, windows, readings, shared.tools)
                     .with_links(shared.links)
@@ -1133,6 +1141,11 @@ impl Cache {
             }
             Source::Demo(d) => (d.snapshot(), false),
         }
+    }
+
+    /// The dashboard's node, set once at start: sealed summaries are opened through it from then on.
+    pub fn open_through(&self, peer: fleetlayer_plugin::Peer) {
+        let _ = self.node.set(peer);
     }
 
     /// The snapshot kept for `person` (as [`Cache::get`] names them), however old within [`KEPT_FOR`], without reading
