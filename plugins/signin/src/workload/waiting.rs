@@ -70,14 +70,14 @@ fn assess(pins: &Pins, e: &Enrolling, tenant: &str, plane_key: &str) -> Assessed
     if let Some(other) = pins.keys.get(&e.kid).filter(|p| p.node != e.node) {
         notes.push((
             true,
-            format!("This key is trusted for the node {} already: confirming moves it to {}.", other.node, e.node),
+            format!("This key is trusted for the machine {} already: confirming moves it to {}.", other.node, e.node),
         ));
     }
     let old = pins.keys.iter().find(|(k, p)| p.node == e.node && p.tenant == tenant && **k != e.kid);
     if let Some((old, _)) = old {
         notes.push((
             false,
-            format!("It replaces the key {old} this node had: tick it only if you gave the node a new key."),
+            format!("It replaces the key {old} this machine had: tick it only if you gave it a new one."),
         ));
     }
     Assessed { check, notes, replaces: old.is_some() }
@@ -103,10 +103,10 @@ async fn rows(app: &App, w: &Workload, tenant: &str) -> Result<(Vec<Row>, Vec<St
             Err(_) => return Err(()),
         };
         let seen = assess(&*w.pins.lock().await, &e, tenant, &plane_key);
-        let mut label = owner_label(owner.as_deref(), &named);
+        let mut label = short_owner(owner.as_deref(), &named);
         let recorded = w.pins.lock().await.keys.values().find(|p| p.node == e.node && p.tenant == tenant).cloned();
         if let Some(r) = recorded.filter(|r| r.owner_at > 0 && r.owner != owner) {
-            label = format!("{label}, handed over from {}", owner_label(r.owner.as_deref(), ""));
+            label = format!("{label}, handed over from {}", short_owner(r.owner.as_deref(), ""));
         }
         out.push(Row { node: e.node, kid: e.kid, owner, label, seen });
     }
@@ -114,46 +114,77 @@ async fn rows(app: &App, w: &Workload, tenant: &str) -> Result<(Vec<Row>, Vec<St
     Ok((out, not))
 }
 
-/// One row of the list: a checkbox (ticked when its key matches), the node, its fingerprint, its owner and any notes.
+/// Who owns a machine, as a row shows it: a person's handle, a team, everyone, or nobody (the admins'). The ID recorded
+/// stays in the row's data, never on screen.
+fn short_owner(owner: Option<&str>, named: &str) -> String {
+    match owner {
+        None => "nobody: the admins'".into(),
+        Some("tenant") => "everyone".into(),
+        Some(o) => match (o.split_once(':'), named.strip_prefix("person:")) {
+            (Some(("team", team)), _) => format!("team {team}"),
+            (_, Some(handle)) => handle.to_string(),
+            _ => o.to_string(),
+        },
+    }
+}
+
+/// A fingerprint kept whole, wrapping only after a colon on a narrow screen.
+fn fingerprint(fp: &str) -> String {
+    format!("<code class=\"fp\">{}</code>", esc(fp).replace(':', ":<wbr>"))
+}
+
+/// A warning line under a row, in the warning colour with its icon.
+fn warn_line(text: &str) -> String {
+    format!(
+        "<p class=\"row-warn\"><svg class=\"i\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 4 3 20h18Z\"/>\
+         <path d=\"M12 10v4M12 17v.5\"/></svg><span>{}</span></p>",
+        esc(text)
+    )
+}
+
+/// One row of the list: a checkbox (ticked when the key matches, on a trusted plane), the machine's name and owner,
+/// its fingerprint, and what to know before ticking it. A matching key needs no words: the tick says it.
 fn row_html(tenant: &str, r: &Row, trusted: bool) -> String {
     let item = json!({"node": r.node, "kid": r.kid, "owner": r.owner}).to_string();
-    let key = match &r.seen.check {
-        // Untrusted, the plane's verdict isn't shown: it could put "matches" on whichever row it chose.
-        _ if !trusted => "compare the fingerprint with <code>fleetlayer identity status</code> on it".to_string(),
-        KeyCheck::Matches => "matches the key it uses with Fleetlayer".to_string(),
-        KeyCheck::Other(fp) => format!(
-            "<strong>Fleetlayer knows this node by another key</strong> (<code>{}</code>): don't confirm unless you gave \
-             it a new key on purpose and its <code>fleetlayer identity status</code> shows the one above",
-            esc(fp)
-        ),
-        KeyCheck::Unknown => "Fleetlayer has no key on record for it: compare the fingerprint with \
-                              <code>fleetlayer identity status</code> on it"
-            .to_string(),
-    };
-    let notes: String = r
-        .seen
-        .notes
-        .iter()
-        .map(|(warn, n)| if *warn { format!(" <strong>{}</strong>", esc(n)) } else { format!(" {}", esc(n)) })
-        .collect();
+    let mut lines = String::new();
+    // Untrusted, the plane's verdict isn't shown: it could put "matches" on whichever row it chose.
+    if trusted {
+        match &r.seen.check {
+            KeyCheck::Matches => {}
+            KeyCheck::Other(fp) => {
+                lines.push_str(&warn_line(
+                    "Fleetlayer knows this machine by another key. Confirm only if you gave it a new one.",
+                ));
+                lines.push_str(&format!("<p class=\"row-note\">Was {}</p>", fingerprint(fp)));
+            }
+            KeyCheck::Unknown => lines.push_str("<p class=\"row-note\">Fleetlayer has no key on record for it.</p>"),
+        }
+    }
+    for (warn, n) in &r.seen.notes {
+        if *warn {
+            lines.push_str(&warn_line(n));
+        } else {
+            lines.push_str(&format!("<p class=\"row-note\">{}</p>", esc(n)));
+        }
+    }
     format!(
-        "<li><label><input type=\"checkbox\"{} data-for=\"{}\" data-item=\"{}\"> <strong>{}</strong> <code>{}</code></label>\
-         <br>Owner: {}. Key: {key}.{notes}</li>",
+        "<li><label><input type=\"checkbox\"{} data-for=\"{}\" data-item=\"{}\"><span class=\"row-name\">\
+         <strong>{}</strong> <span class=\"row-owner\">{}</span></span></label>{}{lines}</li>",
         if r.seen.ticked(trusted) { " checked" } else { "" },
         esc(tenant),
         esc(&item),
         esc(&r.node),
-        esc(&r.kid),
         esc(&r.label),
+        fingerprint(&r.kid),
     )
 }
 
-/// The button's words for `n` ticked nodes (the page's script keeps them current as boxes change).
+/// The button's words for `n` ticked machines (the page's script keeps them current as boxes change).
 fn confirm_label(n: usize) -> String {
     match n {
-        0 => "Confirm nodes".into(),
-        1 => "Confirm 1 node".into(),
-        n => format!("Confirm {n} nodes"),
+        0 => "Tick a machine to confirm".into(),
+        1 => "Confirm 1 machine".into(),
+        n => format!("Confirm {n} machines"),
     }
 }
 
@@ -172,9 +203,9 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
             format!("/login?return={}", form_urlencoded::byte_serialize(b"/workload/confirm").collect::<String>());
         return page(
             StatusCode::OK,
-            "Sign in to confirm nodes",
+            "Sign in to confirm machines",
             &format!(
-                "<p>To confirm nodes, sign in again with your passkey. Signing in through another provider isn't \
+                "<p>To confirm machines, sign in again with your passkey. Signing in through another provider isn't \
                  enough.</p>\
                  <a class=\"btn btn-primary btn-block\" href=\"{}\">Sign in with your passkey</a>",
                 esc(&login)
@@ -191,7 +222,7 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
             .iter()
             .filter(|m| m.role == "admin")
             .find_map(|m| administers(&app, &person, &m.tenant).err())
-            .unwrap_or_else(|| "only an admin of a fleet can confirm its nodes' keys".into());
+            .unwrap_or_else(|| "only an admin of a fleet can confirm its machines' keys".into());
         return page(StatusCode::FORBIDDEN, "Not yours to confirm", &format!("<p>{}</p>", esc(&why)));
     }
     let one = admin_of.len() == 1;
@@ -205,22 +236,20 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
             body.push_str(&format!("<h2>{}</h2>", esc(&m.name)));
         }
         if rows.is_empty() {
-            body.push_str("<p>No node is waiting to be confirmed.</p>");
+            body.push_str("<p>No machine is waiting to be confirmed.</p>");
             continue;
         }
         let trusted = !w.untrusted_control_plane;
         let ticked = rows.iter().filter(|r| r.seen.ticked(trusted)).count();
         let list: String = rows.iter().map(|r| row_html(&m.tenant, r, trusted)).collect();
         let how = if trusted {
-            "A new node whose key matches the key it uses with Fleetlayer is ticked."
+            ""
         } else {
-            "This sign-in service doesn't take the control plane's word for a node's key: compare each fingerprint \
-             with <code>fleetlayer identity status</code> on its node, and tick the ones that match."
+            " This sign-in service doesn't take the control plane's word for a machine's key, so nothing comes ticked."
         };
         body.push_str(&format!(
-            "<p>Each node proves who it is with its own key, which it uses for sealed messages, secrets and \
-             short-lived tokens. Confirm a node when its fingerprint matches the one <code>fleetlayer identity \
-             status</code> shows on it. {how}</p><ul class=\"waiting\">{list}</ul>\
+            "<p>Confirm a machine when its fingerprint matches what <code>fleetlayer identity status</code> shows on \
+             it.{how}</p><ul class=\"waiting\">{list}</ul>\
              <button class=\"btn btn-primary btn-block\" data-tenant=\"{}\"{}>{}</button>",
             esc(&m.tenant),
             if ticked == 0 { " disabled" } else { "" },
@@ -233,18 +262,23 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
     if hidden > 0 {
         let fleet = if one { "your fleet" } else { "your fleets" };
         body.push_str(&if hidden == 1 {
-            format!("<p>1 more request names a node that isn't in {fleet}, so it isn't shown.</p>")
+            format!(
+                "<p class=\"row-note\">1 more request names a machine that isn't in {fleet}, so it isn't shown.</p>"
+            )
         } else {
-            format!("<p>{hidden} more requests name nodes that aren't in {fleet}, so they aren't shown.</p>")
+            format!(
+                "<p class=\"row-note\">{hidden} more requests name machines that aren't in {fleet}, so they aren't \
+                 shown.</p>"
+            )
         });
     }
     page_with(
         StatusCode::OK,
         Some(Mark::Key),
-        "Confirm nodes' keys",
+        "Confirm machines' keys",
         &format!(
             "{body}{MESSAGE_SLOT}\
-             <script>const label = n => n === 1 ? 'Confirm 1 node' : n ? 'Confirm ' + n + ' nodes' : 'Confirm nodes';\
+             <script>const label = n => n === 1 ? 'Confirm 1 machine' : n ? 'Confirm ' + n + ' machines' : 'Tick a machine to confirm';\
              const boxes = t => [...document.querySelectorAll('input[data-for]')].filter(i => i.dataset.for === t && i.checked && !i.disabled);\
              const recount = b => {{ const n = boxes(b.dataset.tenant).length; b.textContent = label(n); b.disabled = !n; }};\
              document.querySelectorAll('input[data-for]').forEach(i => i.addEventListener('change', () =>\

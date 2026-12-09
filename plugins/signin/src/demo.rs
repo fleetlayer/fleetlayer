@@ -268,7 +268,7 @@ mod tests {
             ("/stepup?tenant=home&approval=ap_registry", true, 200, "Push the v0.5.0 images"),
             ("/stepup?tenant=home&approval=ap_phone", true, 200, "Is this your device?"),
             (vault.as_str(), true, 403, "You don't have access to <b>vault</b>"),
-            ("/workload/confirm", true, 200, "Confirm 1 node"),
+            ("/workload/confirm", true, 200, "Confirm 1 machine"),
         ] {
             let (got, html) = get(&app, uri, signed_in).await;
             assert_eq!(got, status, "{uri}: {html}");

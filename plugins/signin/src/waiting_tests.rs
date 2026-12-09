@@ -51,11 +51,17 @@ async fn an_admin_confirms_every_waiting_node_with_one_passkey_sign_in() {
         assert!(page.text.contains(&format!("<strong>{n}</strong>")), "{n}: {}", page.text);
     }
     assert!(!page.text.contains("intruder"), "a name that isn't the fleet's isn't listed: {}", page.text);
-    assert!(page.text.contains("1 more request names a node that isn't in your fleet"), "but counted: {}", page.text);
+    assert!(
+        page.text.contains("1 more request names a machine that isn't in your fleet"),
+        "but counted: {}",
+        page.text
+    );
     assert_eq!(page.text.matches("type=\"checkbox\" checked").count(), 1, "only the matching key: {}", page.text);
-    assert!(page.text.contains("matches the key it uses with Fleetlayer"), "{}", page.text);
-    assert!(page.text.contains("knows this node by another key"), "{}", page.text);
+    assert!(page.text.contains("knows this machine by another key"), "{}", page.text);
     assert!(page.text.contains("no key on record"), "{}", page.text);
+    assert!(page.text.contains(">Confirm 1 machine<"), "the button counts the ticks: {}", page.text);
+    // The owner by handle; its ID stays in the row's data, never on screen.
+    assert!(!page.text.contains("(p_nathan)"), "{}", page.text);
     // A node that asks after the passkey was used isn't vouched for by it.
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     enrol(&late, "agents-late").await;
@@ -114,8 +120,9 @@ async fn an_untrusted_control_plane_ticks_nothing() {
     assert_eq!(page.status, StatusCode::OK, "{}", page.text);
     assert!(page.text.contains("<strong>agents</strong>"), "{}", page.text);
     assert!(!page.text.contains(" checked"), "{}", page.text);
-    assert!(page.text.contains("compare each fingerprint"), "{}", page.text);
-    assert!(!page.text.contains("matches the key"), "the plane's verdict isn't shown: {}", page.text);
+    assert!(page.text.contains("so nothing comes ticked"), "{}", page.text);
+    assert!(!page.text.contains("another key") && !page.text.contains("no key on record"), "no verdict: {}", page.text);
+    assert!(page.text.contains("Tick a machine to confirm") && page.text.contains(" disabled>"), "{}", page.text);
 }
 
 /// A key that replaces one already confirmed for its node is never ticked, even when the control plane vouches for it:

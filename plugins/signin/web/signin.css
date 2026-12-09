@@ -145,3 +145,22 @@ details > .section + .section { margin-top: var(--space-lg); }
 .pk-everywhere form { margin: 0; }
 /* The way back to the account page, last on the page. */
 .login-card .pk-back { margin-top: var(--space-sm); }
+
+/* The list of machines waiting to be confirmed (/workload/confirm, sc-11680): a wider card so a fingerprint fits on
+   one line, and rows on hairline dividers: a checkbox, the machine and its owner, its fingerprint, then what to know. */
+.login:has(.waiting) { max-width: 35rem; }
+.waiting { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--color-rule); }
+.waiting li {
+  display: grid; grid-template-columns: 1.25rem minmax(0, 1fr); column-gap: var(--space-xs); row-gap: var(--space-3xs);
+  padding: var(--space-xs) 0; border-bottom: 1px solid var(--color-rule);
+}
+.waiting li > label { display: contents; cursor: pointer; }
+.waiting li > :not(label) { grid-column: 2; margin: 0; }
+.waiting input[type="checkbox"] { grid-column: 1; margin: 0.25em 0 0; accent-color: var(--color-accent); }
+.waiting input[type="checkbox"]:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.waiting .row-name { grid-column: 2; }
+.row-owner { color: var(--color-ink-3); font-size: var(--text-sm); }
+.waiting .fp, .row-note .fp { overflow-wrap: normal; font-size: var(--text-xs); color: var(--color-ink-2); }
+.row-note { font-size: var(--text-sm); color: var(--color-ink-3); }
+.row-warn { display: flex; gap: var(--space-2xs); font-size: var(--text-sm); color: var(--color-warn-ink); }
+.row-warn svg.i { flex: none; margin-top: 2px; }
