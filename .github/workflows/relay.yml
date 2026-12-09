@@ -110,7 +110,7 @@ jobs:
       # never an older one finishing after a newer one, or a re-run of an old run.
       - id: newest
         name: Still main's newest
-        run: scripts/ci/still-newest .github/workflows/relay.yml "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+        run: scripts/ci/still-newest .github/workflows/relay.yml "$GITHUB_SHA"
       - name: Tag main
         if: github.ref == 'refs/heads/main' && steps.newest.outputs.ok == 'true'
         env:

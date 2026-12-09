@@ -7,16 +7,20 @@
 #
 #   scripts/ci/still-newest .github/workflows/demo.yml <commit>
 #
-# Prints ok=true or ok=false (for $GITHUB_OUTPUT), and says why it's skipped in $GITHUB_STEP_SUMMARY when it is.
+# Writes ok=true or ok=false to $GITHUB_OUTPUT itself (or prints it, outside Actions), and says why it's skipped as a
+# notice and in $GITHUB_STEP_SUMMARY: run it without redirecting its output, which carries the notice.
 # Needs main's history: check out with fetch-depth: 0.
 set -euo pipefail
 [ $# -eq 2 ] || { echo "usage: scripts/ci/still-newest <workflow file> <commit>" >&2; exit 2; }
 workflow=$1 commit=$2
 cd "$(git rev-parse --show-toplevel)"
+answer() {
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "ok=$1" >> "$GITHUB_OUTPUT"; else echo "ok=$1"; fi
+}
 skip() {
   echo "::notice::not moving :main: $1"
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "Not moving :main: $1" >> "$GITHUB_STEP_SUMMARY"; fi
-  echo "ok=false"
+  answer false
   exit 0
 }
 git fetch --quiet origin main
@@ -30,4 +34,4 @@ newer=$(git log --format=%h -1 "$commit..origin/main" -- "${paths[@]/#/:(glob)}"
 if [ -n "$newer" ]; then
   skip "main's $newer, after $commit, changes what this image is built from, and its own run moves the tag"
 fi
-echo "ok=true"
+answer true

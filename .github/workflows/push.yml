@@ -111,7 +111,7 @@ jobs:
       # never an older one finishing after a newer one, or a re-run of an old run.
       - id: newest
         name: Still main's newest
-        run: scripts/ci/still-newest .github/workflows/push.yml "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+        run: scripts/ci/still-newest .github/workflows/push.yml "$GITHUB_SHA"
       - name: Tag main
         if: steps.newest.outputs.ok == 'true'
         env:
