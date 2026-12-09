@@ -834,7 +834,7 @@ private fun OptionCard(
 
 /** A field for a prompt's typed answer, lit while it's the one chosen. */
 @Composable
-private fun WordsField(
+internal fun WordsField(
     placeholder: String,
     text: String,
     chosen: Boolean,
@@ -853,7 +853,7 @@ private fun WordsField(
 }
 
 /** How many lines a question's own-words box grows to before it scrolls. */
-private const val WORDS_LINES = 8
+internal const val WORDS_LINES = 8
 
 @Composable
 private fun SendButton(

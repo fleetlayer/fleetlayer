@@ -30,6 +30,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -150,7 +155,7 @@ fun ApprovalScreen(id: String, back: () -> Unit) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val scroll = rememberScrollState()
             ScrollsToTop(scroll)
-            Column(Modifier.fillMaxSize().headerFade(colours.screen) { scroll.value.toFloat() }.verticalScroll(scroll).padding(bottom = 140.dp + LocalBottomClearance.current)) {
+            Column(Modifier.fillMaxSize().headerFade(colours.screen) { scroll.value.toFloat() }.windowInsetsPadding(WindowInsets.ime.only(WindowInsetsSides.Bottom)).verticalScroll(scroll).padding(bottom = 140.dp + LocalBottomClearance.current)) {
                 if (shown != null) {
                     (approvals.enrolment?.fleet ?: shown.fleet?.takeIf { approvals.chain != null })?.let { fleet ->
                         Row(Modifier.padding(horizontal = DETAIL_SIDE).padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -160,6 +165,8 @@ fun ApprovalScreen(id: String, back: () -> Unit) {
                         }
                     }
                     ApprovalContent(shown, Modifier.padding(horizontal = DETAIL_SIDE, vertical = 16.dp))
+                    // Words for the agent that asked, deciding nothing (Nathan, 9 Dec): how he redirects it.
+                    SayBox(shown.request.from, Modifier.padding(horizontal = DETAIL_SIDE).padding(top = 8.dp))
                 } else if (detail.problem == null) {
                     Box(Modifier.fillMaxWidth().padding(top = 60.dp), contentAlignment = Alignment.Center) { Spinner() }
                 }

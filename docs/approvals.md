@@ -10,7 +10,8 @@ Each request reaches you wherever you are, with everything you need to decide:
 
 You answer in whichever place you see it first:
 
-- **On your phone:** the Fleetlayer app's Approvals tab. Approve with Face ID, or Deny.
+- **On your phone:** the Fleetlayer app's Approvals tab. Approve with Face ID, or Deny. The box under the request
+  writes to the agent that asked without deciding, to tell it what to do instead.
 - **On your Mac:** a window opens with the request, ready for your fingerprint. Touch to approve ("Touch ID to
   approve"), or press Deny.
 - **In the dashboard:** Needs you, from any browser you're signed in on.
