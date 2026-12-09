@@ -203,7 +203,7 @@ async fn a_nearly_full_list_says_so_without_counting_other_fleets_requests() {
     assert!(!page.text.contains("nearly full"), "one short of three-quarters: {}", page.text);
     w.start_enrolment("elsewhere-last", "pk".into(), "SHA256:last", now).await.unwrap();
     let page = call(&app, "GET", "/workload/confirm", Some(&session), None, "").await;
-    assert!(page.text.contains("The list of machines waiting is nearly full"), "{}", page.text);
+    assert!(page.text.contains("The waiting list is nearly full"), "{}", page.text);
     assert!(
         !page.text.contains("elsewhere") && !page.text.contains("more request"),
         "no names, no count: {}",

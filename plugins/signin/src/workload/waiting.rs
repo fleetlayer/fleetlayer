@@ -262,9 +262,9 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
     if nearly_full(w.waiting_enrolments(now_ms()).await.len()) {
         body.push_str(
             "<p class=\"row-warn\"><svg class=\"i\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 4 3 20h18Z\"/>\
-             <path d=\"M12 10v4M12 17v.5\"/></svg><span>The list of machines waiting is nearly full, so a new machine may \
-             be refused until older requests lapse, which takes a day at most. Requests for machines outside your fleet \
-             aren't shown.</span></p>",
+             <path d=\"M12 10v4M12 17v.5\"/></svg><span>The waiting list is nearly full, so a new machine may be turned \
+             away for up to a day while older requests expire. Machines from other fleets wait here too, so you see \
+             only part of the list.</span></p>",
         );
     }
     page_with(
