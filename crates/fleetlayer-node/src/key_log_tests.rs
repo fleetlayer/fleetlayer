@@ -405,6 +405,11 @@ fn a_failing_refresh_is_on_health_only_while_it_stops_deliveries() {
     assert!(failing_line(Some(&failed), &Kept::default(), 60, NOW).is_some(), "never checked");
     assert_eq!(failing_line(None, &old, 60, NOW), None);
     assert_eq!(failing_line(Some(&evidence("x")), &old, 60, NOW), None);
+    // A reason from a remote reply goes on health as one plain, short line.
+    let remote = not_yet(format!("witness said: \x1b[31mred\nnext{}", "x".repeat(1000)));
+    let line = failing_line(Some(&remote), &old, 60, NOW).unwrap();
+    assert!(!line.chars().any(char::is_control), "{line:?}");
+    assert!(line.chars().count() < MAX_REASON + 150, "{}", line.len());
 }
 
 #[tokio::test]

@@ -144,9 +144,21 @@ fn failing_line(failed: Option<&Refused>, kept: &Kept, lag: i64, now: i64) -> Op
     failed.filter(|f| !f.evidence && blocking).map(|f| {
         format!(
             "the key log: {}; until a refresh passes, this node refuses deliveries that carry a signed fleet key or policy",
-            f.why
+            plain(&f.why, MAX_REASON)
         )
     })
+}
+
+/// The longest reason a health line carries: it can hold text the control plane or a witness sent (an error body).
+const MAX_REASON: usize = 300;
+
+/// `s` as one plain line of at most `max` characters: control characters become spaces.
+fn plain(s: &str, max: usize) -> String {
+    let mut out: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).take(max).collect();
+    if s.chars().count() > max {
+        out.push('…');
+    }
+    out
 }
 
 /// After a refresh: a failure is on the node's health only while it stops deliveries (no good check within the lag).
