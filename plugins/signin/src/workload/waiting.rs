@@ -84,10 +84,10 @@ fn assess(pins: &Pins, e: &Enrolling, tenant: &str, plane_key: &str) -> Assessed
 }
 
 /// The nodes waiting in `tenant`: each request whose node the control plane says is enrolled there, with the owner it
-/// would get and how its key compares; and the keys of the requests not listed. Err: the control plane can't be
+/// would get and how its key compares. Err: the control plane can't be
 /// reached.
-async fn rows(app: &App, w: &Workload, tenant: &str) -> Result<(Vec<Row>, Vec<String>), ()> {
-    let (mut out, mut not) = (vec![], vec![]);
+async fn rows(app: &App, w: &Workload, tenant: &str) -> Result<Vec<Row>, ()> {
+    let mut out = vec![];
     for e in w.waiting_enrolments(now_ms()).await {
         let (owner, named, plane_key) = match app.control.workload_check(tenant, &e.node, None).await {
             Ok(crate::control::WorkloadCheck::Allowed { owner, owner_id, sign_key, enrolment, .. })
@@ -95,11 +95,8 @@ async fn rows(app: &App, w: &Workload, tenant: &str) -> Result<(Vec<Row>, Vec<St
             {
                 (Some(owner_id).filter(|o| !o.is_empty()), owner, sign_key)
             }
-            // Not one of this fleet's nodes: not listed here (anyone can ask in any node's name), only counted.
-            Ok(_) => {
-                not.push(e.kid);
-                continue;
-            }
+            // Not one of this fleet's nodes: not listed here (anyone can ask in any node's name).
+            Ok(_) => continue,
             Err(_) => return Err(()),
         };
         let seen = assess(&*w.pins.lock().await, &e, tenant, &plane_key);
@@ -111,7 +108,7 @@ async fn rows(app: &App, w: &Workload, tenant: &str) -> Result<(Vec<Row>, Vec<St
         out.push(Row { node: e.node, kid: e.kid, owner, label, seen });
     }
     out.sort_by(|a, b| a.node.cmp(&b.node));
-    Ok((out, not))
+    Ok(out)
 }
 
 /// Who owns a machine, as a row shows it: a person's handle, a team, everyone, or nobody (the admins'). The ID recorded
@@ -179,6 +176,11 @@ fn row_html(tenant: &str, r: &Row, trusted: bool) -> String {
     )
 }
 
+/// Whether `waiting` requests fill three-quarters of the list's room ([`PENDING_MAX`](super::PENDING_MAX)).
+fn nearly_full(waiting: usize) -> bool {
+    waiting * 4 >= super::PENDING_MAX * 3
+}
+
 /// The button's words for `n` ticked machines (the page's script keeps them current as boxes change).
 fn confirm_label(n: usize) -> String {
     match n {
@@ -227,11 +229,8 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
     }
     let one = admin_of.len() == 1;
     let mut body = String::new();
-    let (mut listed, mut unlisted) = (std::collections::HashSet::new(), std::collections::HashSet::new());
     for m in &admin_of {
-        let Ok((rows, not)) = rows(&app, w, &m.tenant).await else { return unreachable() };
-        listed.extend(rows.iter().map(|r| r.kid.clone()));
-        unlisted.extend(not);
+        let Ok(rows) = rows(&app, w, &m.tenant).await else { return unreachable() };
         if !one {
             body.push_str(&format!("<h2>{}</h2>", esc(&m.name)));
         }
@@ -256,21 +255,17 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
             confirm_label(ticked),
         ));
     }
-    // Requests naming nodes that aren't the admin's: never listed (anyone can ask in any name), but counted, so a list
-    // filled with them can't hide that real nodes are refused for want of room.
-    let hidden = unlisted.difference(&listed).count();
-    if hidden > 0 {
-        let fleet = if one { "your fleet" } else { "your fleets" };
-        body.push_str(&if hidden == 1 {
-            format!(
-                "<p class=\"row-note\">1 more request names a machine that isn't in {fleet}, so it isn't shown.</p>"
-            )
-        } else {
-            format!(
-                "<p class=\"row-note\">{hidden} more requests name machines that aren't in {fleet}, so they aren't \
-                 shown.</p>"
-            )
-        });
+    // Requests naming machines that aren't the admin's are never listed or counted: on a sign-in service several
+    // organisations share, a count would tell an admin how many machines wait in the others' fleets (sc-11828). What
+    // the admin needs is only that new machines may be refused for want of room, which any machine can learn anyway
+    // by asking and getting a 429: said once the list is three-quarters full.
+    if nearly_full(w.waiting_enrolments(now_ms()).await.len()) {
+        body.push_str(
+            "<p class=\"row-warn\"><svg class=\"i\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 4 3 20h18Z\"/>\
+             <path d=\"M12 10v4M12 17v.5\"/></svg><span>The list of machines waiting is nearly full, so a new machine may \
+             be refused until older requests lapse, a day after each was made. Requests for machines outside your fleet \
+             aren't shown.</span></p>",
+        );
     }
     page_with(
         StatusCode::OK,

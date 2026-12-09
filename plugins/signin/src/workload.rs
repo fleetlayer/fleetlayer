@@ -47,7 +47,7 @@ const ENROL_LIFE_MS: i64 = 24 * 60 * 60_000;
 /// Confirming needs a passkey used this recently.
 const CONFIRM_FRESH_MS: i64 = 10 * 60_000;
 /// At most this many enrolments wait at once.
-const PENDING_MAX: usize = 200;
+pub(crate) const PENDING_MAX: usize = 200;
 /// Signed enrolments a minute: from one address, for one node name, and from anywhere (a backstop). Only requests
 /// whose signature checks out count, so junk can't use them up.
 const ENROL_PER_SOURCE: usize = 10;
