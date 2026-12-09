@@ -40,9 +40,10 @@ pub struct Done {
     pub ended: bool,
 }
 
-/// The rows of `GET /v1/todo/done` (an array, or `{"done": [...]}`), newest first.
+/// The rows of `GET /v1/todo/done` (`{"items": [...]}`, or a bare array), newest first.
 pub fn parse(v: &Value) -> Vec<Done> {
-    let rows = v.as_array().or_else(|| v["done"].as_array()).cloned().unwrap_or_default();
+    let rows =
+        v.as_array().or_else(|| v["items"].as_array()).or_else(|| v["done"].as_array()).cloned().unwrap_or_default();
     let ms = |x: &Value| x.as_i64().or_else(|| x.as_str().and_then(crate::capacity::iso_ms)).unwrap_or(0);
     let s = |x: &Value| x.as_str().unwrap_or_default().to_string();
     let mut o: Vec<Done> = rows
@@ -167,12 +168,17 @@ impl Done {
                 let a = answers.and_then(|a| a.get(i));
                 let _ =
                     write!(o, r#"<div class="todo-done-q"><p>{}</p>"#, esc(q["question"].as_str().unwrap_or_default()));
-                let labels: Vec<&str> = a
-                    .and_then(|a| a["chosen"].as_array())
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|n| n.as_u64().and_then(|n| q["options"][n as usize]["label"].as_str()))
-                    .collect();
+                // A form's answer chooses by `chosen`; a prompt's by `pick` or `picks` (sc-11953).
+                let picked: Vec<u64> = a
+                    .map(|a| {
+                        let list = |k: &str| {
+                            a[k].as_array().into_iter().flatten().filter_map(Value::as_u64).collect::<Vec<_>>()
+                        };
+                        [list("chosen"), list("picks"), a["pick"].as_u64().into_iter().collect()].concat()
+                    })
+                    .unwrap_or_default();
+                let labels: Vec<&str> =
+                    picked.iter().filter_map(|&n| q["options"][n as usize]["label"].as_str()).collect();
                 if !labels.is_empty() && q["kind"] != "done" {
                     let _ = write!(o, r#"<p class="todo-done-a">{}</p>"#, esc(&labels.join(", ")));
                 }

@@ -176,7 +176,7 @@ fn every_card_is_in_the_page_and_the_filter_hides_rows() {
 /// row has no words; nothing of it without a history.
 #[test]
 fn done_shows_what_was_asked_and_answered() {
-    let done = done::parse(&json!({"done": [
+    let done = done::parse(&json!({"items": [
         {"id": "d_1", "item": "form:w:a1:q_1", "kind": "question", "title": "Which region first?",
          "asked": {"questions": [{"question": "Which region first?", "kind": "one", "options": [{"label": "eu"}, {"label": "us"}]}]},
          "answer": [{"chosen": [1], "text": "us, <quietly>"}], "answerText": "us. us, quietly",
