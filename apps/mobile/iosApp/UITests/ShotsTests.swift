@@ -145,6 +145,23 @@ final class ShotsTests: XCTestCase {
         }
     }
 
+    /**
+     * The screen once it has stopped changing: two pictures 0.3 s apart that are the same, or the last one after 8 s
+     * (a spinner never stops). The app draws its own movement (a sheet rising is a translation the accessibility frames
+     * don't show), so `settle` alone let CI's slow runner catch the New Session sheet half-way up (build 3910).
+     */
+    private static func still() -> Data {
+        var last = XCUIScreen.main.screenshot().pngRepresentation
+        let end = Date().addingTimeInterval(8)
+        while Date() < end {
+            Thread.sleep(forTimeInterval: 0.3)
+            let now = XCUIScreen.main.screenshot().pngRepresentation
+            if now == last { return now }
+            last = now
+        }
+        return last
+    }
+
     func testTakesPicturesOfTheApp() throws {
         guard let folder = ProcessInfo.processInfo.environment["SHOTS"] else { throw XCTSkip("no folder for pictures (SHOTS)") }
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
@@ -184,7 +201,7 @@ final class ShotsTests: XCTestCase {
                         }
                     }
                     let file = URL(fileURLWithPath: folder).appendingPathComponent("\(screen.name)-\(theme).png")
-                    try XCUIScreen.main.screenshot().pngRepresentation.write(to: file)
+                    try Self.still().write(to: file)
                     problem = nil
                 }
                 if let problem { missed.append("\(screen.name)-\(theme): \(problem)") }
