@@ -480,6 +480,12 @@ fn walk(kit: bool) {
         .output()
         .unwrap();
     assert!(!out.status.success(), "the operator approved on a chain-approvals plane: {}", text(&out));
+    assert!(
+        text(&out)
+            .contains(&format!("request {} is approved only from a device on the deciding person's own chain", r1.id)),
+        "the operator's approve failed for another reason: {}",
+        text(&out)
+    );
     let (approved, shown) = approve(&r1.id, "not the passphrase");
     assert!(!approved, "a wrong passphrase approved:\n{shown}");
     assert_eq!(status_of(&f.plane, &r1.id), "pending", "{shown}");
@@ -506,6 +512,7 @@ fn walk(kit: bool) {
     assert_eq!(status, 404, "replayed on its own request: {body}");
     let (status, body) = post(port, &format!("/v1/approvals/{}", r2.id), &headers, r#"{"approve":true}"#);
     assert_eq!(status, 403, "replayed on another request: {body}");
+    assert!(body.contains("doesn't match request"), "replayed on another request, refused for another reason: {body}");
     assert_eq!(status_of(&f.plane, &r2.id), "pending");
     let _ = second.kill();
     let _ = second.wait();
