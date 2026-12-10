@@ -81,6 +81,9 @@ pub struct Relay {
     /// Clients blocked for abuse, read from the database at start and every minute.
     blocked_clients: std::sync::RwLock<Vec<names::Blocked>>,
     generation: AtomicU64,
+    /// The relay has given out `names_per_week` new names in the last 7 days, shown in `/healthz`: set by a refused
+    /// claim, and worked out again every minute so it clears once the week frees up.
+    pub(crate) week_full: AtomicBool,
     started: Instant,
 }
 
@@ -252,6 +255,7 @@ pub async fn start(cfg: Config, own_tls: bool) -> anyhow::Result<Running> {
         handshaking: Mutex::default(),
         blocked_clients: std::sync::RwLock::new(blocked_clients),
         generation: AtomicU64::new(0),
+        week_full: AtomicBool::new(false),
         started: Instant::now(),
         cfg,
     });
@@ -376,7 +380,11 @@ impl Relay {
                 // An alert, never a stop: many clients together could otherwise cut the owner off for the month.
                 let over = total >= self.cfg.limits.bytes_per_month;
                 if over && !t.over_cap.swap(true, Ordering::Relaxed) {
-                    tracing::warn!(label, total, "a name passed its monthly bytes: look at who uses it, and block if it's abuse");
+                    tracing::warn!(
+                        label,
+                        total,
+                        "a name passed its monthly bytes: look at who uses it, and block if it's abuse"
+                    );
                 }
             }
             Err(e) => tracing::warn!(label, error = %e, "couldn't count a name's bytes"),
@@ -410,12 +418,14 @@ impl Relay {
                 .filter(|(_, t)| t.over_cap.load(Ordering::Relaxed))
                 .map(|(l, _)| l.clone())
                 .collect::<Vec<_>>(),
+            "newNamesFullThisWeek": self.week_full.load(Ordering::Relaxed),
             "uptimeSeconds": self.started.elapsed().as_secs(),
         })
     }
 }
 
-/// Every minute: counts each tunnel's bytes, ends tunnels of names blocked since, and once a day releases idle names.
+/// Every minute: counts each tunnel's bytes, ends tunnels of names blocked since, checks the week's new names, and
+/// once a day releases idle names.
 async fn housekeeping(relay: Arc<Relay>) {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
     let mut last_sweep: Option<Instant> = None;
@@ -441,6 +451,17 @@ async fn housekeeping(relay: Arc<Relay>) {
         match names::blocked_clients(&relay.db).await {
             Ok(list) => *relay.blocked_clients.write().expect("blocked clients") = list,
             Err(e) => tracing::warn!(error = %e, "couldn't read blocked clients"),
+        }
+        match names::new_this_week(&relay.db, Relay::now()).await {
+            Ok(n) => {
+                let full = n >= i64::from(relay.cfg.limits.names_per_week);
+                if full && !relay.week_full.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(new_names = n, "the relay has given out this week's new names: claims are refused");
+                } else if !full {
+                    relay.week_full.store(false, Ordering::Relaxed);
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "couldn't count the week's new names"),
         }
         if last_sweep.is_none_or(|t| t.elapsed() > Duration::from_secs(86_400)) {
             last_sweep = Some(Instant::now());

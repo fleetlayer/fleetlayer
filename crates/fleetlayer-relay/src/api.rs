@@ -76,11 +76,13 @@ async fn claim(
         return (StatusCode::FORBIDDEN, "this address is blocked").into_response();
     }
     let by = names::address_hash(&relay.salt, client);
-    let limit = relay.cfg.limits.names_per_address_per_day;
-    match names::claim(&relay.db, &key, &by, Relay::now(), limit).await {
+    let limits = &relay.cfg.limits;
+    let caps = names::Caps { per_day: limits.names_per_address_per_day, per_week: limits.names_per_week };
+    match names::claim(&relay.db, &key, &by, Relay::now(), caps).await {
         Ok(Claim::Name { label, new }) => {
             if new {
                 tracing::info!(label, "a new name");
+                relay.week_full.store(false, std::sync::atomic::Ordering::Relaxed);
             }
             let status = if new { StatusCode::CREATED } else { StatusCode::OK };
             (status, Json(json!({ "label": label, "address": relay.address(&label) }))).into_response()
@@ -88,12 +90,41 @@ async fn claim(
         Ok(Claim::TooMany) => {
             (StatusCode::TOO_MANY_REQUESTS, "this address has claimed its names for today").into_response()
         }
+        Ok(Claim::WeekFull { frees_at }) => {
+            if !relay.week_full.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!(
+                    per_week = limits.names_per_week,
+                    frees_at,
+                    "the relay has given out this week's new names: claims are refused until older ones leave the 7 days"
+                );
+            }
+            (StatusCode::SERVICE_UNAVAILABLE, week_full_message(frees_at)).into_response()
+        }
         Ok(Claim::Blocked(_)) => (StatusCode::FORBIDDEN, "this key's name is blocked").into_response(),
         Err(e) => {
             tracing::error!(error = %e, "claiming a name failed");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
+}
+
+/// What a control plane refused for the week's cap is told: the day a name frees up (in UTC), and the way round it.
+fn week_full_message(frees_at: i64) -> String {
+    let again = jiff::Timestamp::from_second(frees_at)
+        .map(|t| format!("Try again on {}", t.strftime("%A %-d %b")))
+        .unwrap_or_else(|_| "Try again next week".to_owned());
+    format!(
+        "the relay has given out all its new names for this week. {again}, or connect this machine with Tailscale \
+         instead: fleetlayer.ai/docs/guides/your-phone/"
+    )
+}
+
+#[test]
+fn week_full_names_the_day() {
+    // Noon UTC on 15 Dec 2026.
+    let msg = week_full_message(1_797_336_000);
+    assert!(msg.contains("Try again on Tuesday 15 Dec, or connect"), "{msg}");
+    assert!(msg.contains("fleetlayer.ai/docs/guides/your-phone/"), "{msg}");
 }
 
 async fn tunnel(State(relay): State<Arc<Relay>>, ws: WebSocketUpgrade) -> Response {
